@@ -1,0 +1,332 @@
+# 0x0E Castam 证明与等式
+
+## 命题即类型
+
+类型不只是数据的分类，也可以表示命题。
+
+一个类型有值，就表示对应的命题成立；没有值，就表示命题不成立。比如，`Void` 没有值，所以它表示假；`Unit` 有一个值 `{}`，所以它表示真。
+
+## 等式类型
+
+在 Castam 中，最简单的命题是等式。`Equal(x, y)` 是一个表示 `x` 等于 `y` 的类型，它的值就是 `x` 等于 `y` 的证明。如果 `x` 与 `y` 不相等，那就不会有这个类型的值。
+
+```ctm
+Equal: <A: Type>(A, A) -> Type
+```
+
+`A` 是隐式的，平时写 `Equal(x, y)`，类型可以直接从 `x` 和 `y` 推断。推断不出时写 `Equal<Int>(x, y)`。
+
+`Equal` 是神谕类型，不能用 `choice` 定义。`Equal(x, y)` 只在 `x` 和 `y` 归一化相等时有证明，普通 `choice` 表达不了这种带索引的构造子。
+
+等式的证明只有一个构造子：
+
+```ctm
+Refl: <A: Type, x: A>(erase Equal(x, x))
+```
+
+`Refl` 不带参数，`A` 和 `x` 由期望类型推断。`Refl` 表示 `x` 与 `x` 相等的证明，显然这是恒成立的。`erase` 表示这个证明只在类型检查时存在，运行时不占空间。
+
+```ctm
+oneEqOne: erase Equal(1, 1)
+oneEqOne = Refl
+```
+
+`1` 和 `1` 是同一个表达式，`Refl` 的类型 `Equal(x, x)` 取 `x = 1`，正好是 `Equal(1, 1)`。
+
+`plus(Z, m)` 也能直接 `Refl`：
+
+```ctm
+plusZLeft: (m: Nat) -> erase Equal(plus(Z, m), m)
+plusZLeft = (m) => Refl
+```
+
+回顾一下 `plus` 的定义：
+
+```ctm
+plus: (Nat, Nat) -> Nat
+plus <- (@Z, b) => b
+     <| (@S(a), b) => S(plus(a, b))
+```
+
+可以发现，从定义上看，`plus(Z, m)` 会被归约成 `m`。目标从 `Equal(plus(Z, m), m)` 变成 `Equal(m, m)`，`Refl` 正好能构造。这里的归约发生在类型检查时，不是运行时。
+
+## 归纳证明
+
+`plus(n, Z) = n` 不能直接 `Refl`，因为 `plus(n, Z)` 不会自动归约成 `n`。
+
+```ctm
+plusZRight: (n: Nat) -> erase Equal(plus(n, Z), n)
+```
+
+先写 `Z` 分支：
+
+```ctm
+plusZRight <- (@Z) => Refl
+           <| (@S(n)) => ?
+```
+
+`plus(Z, Z)` 归约成 `Z`，目标是 `Equal(Z, Z)`，那直接就是 `Refl`。
+
+那对于 `S(k)` 分支，我们想要证明：
+
+```text
+Equal(plus(S(k), Z), S(k))
+```
+
+按 `plus` 的定义，`plus(S(k), Z)` 是 `S(plus(k, Z))`，所以目标变成：
+
+```text
+Equal(S(plus(k, Z)), S(k))
+```
+
+归纳假设 `plusZRight(k)` 是：
+
+```text
+Equal(plus(k, Z), k)
+```
+
+目标正好是归纳假设的两边各套一个 `S`。这里需要一个东西，把 `Equal(a, b)` 变成 `Equal(S(a), S(b))`。这个东西叫 `cong`：
+
+```ctm
+cong: <A: Type, B: Type, x: A, y: A>(
+  f: (A) -> B, erase Equal(x, y)
+) -> Equal(f(x), f(y))
+```
+
+`cong` 是 congruence（同余）的缩写。
+
+所以 `S(k)` 分支写成：
+
+```ctm
+plusZRight <- (@Z) => Refl
+           <| (@S(k)) => cong(S, plusZRight(k))
+```
+
+`cong(S, plusZRight(k))` 把 `plusZRight(k)` 的两边套上 `S`，得到 `Equal(S(plus(k, Z)), S(k))`，由刚刚我们的推演，这正好就是目标。
+
+`cong` 本身对任何 `f` 都恒成立。它在这里的作用，是把归纳假设从 `k` 推到 `k + 1`。这样我们就使用数学归纳法完成了 `plusZRight` 的证明，可以发现 `plusZRight` 对每个自然数 `n` 都有取值，即命题成立。
+
+再看一条引理：
+
+```ctm
+plusS: (n: Nat, m: Nat) -> erase Equal(plus(n, S(m)), S(plus(n, m)))
+plusS <- (@Z, m) => Refl
+      <| (@S(k), m) => cong(S, plusS(k, m))
+```
+
+当 `n = Z` 时，`plus(Z, S(m))` 展开成 `S(m)`，右边的 `S(plus(Z, m))` 也是 `S(m)`，两边一样，`Refl` 就行。
+
+当 `n = S(k)` 时，`plus(S(k), S(m))` 展开成：
+
+```ctm
+S(plus(k, S(m)))
+```
+
+而 `S(plus(S(k), m))` 展开成：
+
+```ctm
+S(S(plus(k, m)))
+```
+
+`plusS(k, m)` 说的是 `Equal(plus(k, S(m)), S(plus(k, m)))`。两边套上 `S`：
+
+```ctm
+Equal(S(plus(k, S(m))), S(S(plus(k, m))))
+```
+
+这正好是 `n = S(k)` 的目标。所以这一分支写 `cong(S, plusS(k, m))`。
+
+## sym 和 trans
+
+`sym` 是 symmetry（对称性）的缩写，用来交换等式的两边：
+
+```ctm
+sym: <A: Type, x: A, y: A>(erase Equal(x, y)) -> Equal(y, x)
+
+sym(plusZRight(m))
+// Equal(m, plus(m, Z))
+```
+
+`plusZRight(m)` 是 `Equal(plus(m, Z), m)`，那么 `sym(plusZRight(m))` 就是 `Equal(m, plus(m, Z))`。
+
+`trans` 是 transitivity（传递性）的缩写，用来把两条等式接起来：
+
+```ctm
+trans: <A: Type, x: A, y: A, z: A>(
+  erase Equal(x, y), erase Equal(y, z)
+) -> Equal(x, z)
+
+trans(plusZLeft(m), sym(plusZRight(m)))
+// Equal(plus(Z, m), plus(m, Z))
+```
+
+`plusZLeft(m)` 是 `Equal(plus(Z, m), m)`，`sym(plusZRight(m))` 是 `Equal(m, plus(m, Z))`，接起来就是 `Equal(plus(Z, m), plus(m, Z))`。
+
+## rewrite
+
+`rewrite` 用一条等式改写目标：
+
+```ctm
+rewrite: <A: Type, x: A, y: A, P: A -> Type>(
+  erase Equal(x, y), P(x)
+) -> P(y)
+```
+
+如果 `proof: Equal(x, y)`，`rewrite(proof, expr)` 会把目标里的 `x` 换成 `y`。能改写，是因为 `proof` 就是 `x = y` 的证明。
+
+对 `plus` 的交换律的证明可以写成：
+
+```ctm
+plusComm: (n: Nat, m: Nat) -> erase Equal(plus(n, m), plus(m, n))
+plusComm <- (@Z, m) => sym(plusZRight(m))
+         <| (@S(k), m) =>
+              rewrite(plusComm(k, m),
+                rewrite(plusS(m, k), Refl))
+```
+
+先看 `n = Z`。目标是 `Equal(plus(Z, m), plus(m, Z))`。`plus(Z, m)` 展开成 `m`，所以目标就是 `Equal(m, plus(m, Z))`。`plusZRight(m)` 说的是 `Equal(plus(m, Z), m)`，`sym` 把它反过来，正好是这个目标。
+
+再看 `n = S(k)`。目标是 `Equal(plus(S(k), m), plus(m, S(k)))`。`plus(S(k), m)` 展开成 `S(plus(k, m))`，目标变成：
+
+```text
+Equal(S(plus(k, m)), plus(m, S(k)))
+```
+
+归纳假设 `plusComm(k, m)` 是 `Equal(plus(k, m), plus(m, k))`。先用它把目标里的 `plus(k, m)` 换掉：
+
+```text
+Equal(S(plus(m, k)), plus(m, S(k)))
+```
+
+`plusS(m, k)` 是 `Equal(plus(m, S(k)), S(plus(m, k)))`。再用它把 `plus(m, S(k))` 换掉：
+
+```text
+Equal(S(plus(m, k)), S(plus(m, k)))
+```
+
+两边一样，`Refl` 收尾。
+
+把这两步写在一起，就是：
+
+```ctm
+rewrite(plusComm(k, m),
+  rewrite(plusS(m, k), Refl))
+```
+
+嵌套 `rewrite` 的顺序是外层先改写，内层再改写，`Refl` 最后。步骤多了容易看晕，可以用 `let` 给证明命名：
+
+```ctm
+plusComm <- (@S(k), m) =>
+  let {
+    ih = plusComm(k, m),
+    step = plusS(m, k)
+  } in
+  rewrite(ih,
+    rewrite(step, Refl))
+```
+
+## Dec
+
+`Dec` 是 decidable（可判定的）的缩写，表示一个命题是否可判定：
+
+```ctm
+Dec: (A: Type) -> Type
+Dec = (A: Type) => choice { Yes(A), No((A) -> Void) }
+```
+
+`Dec(A)` 的值只有两种：
+
+- `Yes(proof)`：`A` 成立，`proof` 是 `A` 的证明。
+- `No(contra)`：`A` 不成立，`contra` 能把 `A` 变成 `Void`。
+
+等式也可以判定：
+
+```ctm
+decEq11: Dec(Equal(1, 1))
+decEq11 = Yes(Refl)
+```
+
+`1` 和 `1` 归一化后相同，`Refl` 能证明 `Equal(1, 1)`。
+
+`No` 的负载是一个函数。`Equal(1, 2)` 没有证明，所以这个函数的分支不可能执行。Castam 用 `impossible` 标记不可能分支：
+
+```ctm
+no12: Equal(1, 2) -> Void
+no12 = (@Refl) => impossible
+```
+
+`impossible` 表示这个分支不可能到达。编译器会检查 `@Refl` 确实匹配不了 `Equal(1, 2)`，此时相当于分支返回 `Void`。
+
+```ctm
+decEq12: Dec(Equal(1, 2))
+decEq12 = No(no12)
+```
+
+自然数等式的判定可以写完整。先写两个“构造子不同”的反证：
+
+```ctm
+noZS: (k: Nat) -> Equal(Z, S(k)) -> Void
+noZS = (k, @Refl) => impossible
+
+noSZ: (k: Nat) -> Equal(S(k), Z) -> Void
+noSZ = (k, @Refl) => impossible
+```
+
+`@Refl` 匹配 `Equal(Z, S(k))` 或 `Equal(S(k), Z)` 时，`Z` 和 `S(k)` 归约后不同，这个分支不可能，所以用 `impossible`。
+
+`S(k)` 和 `S(j)` 的分支要先知道 `S` 是单射：
+
+```ctm
+sInjective: <k: Nat, j: Nat>(Equal(S(k), S(j))) -> Equal(k, j)
+sInjective = <k, j>(@Refl) => Refl
+```
+
+如果 `S(k)` 等于 `S(j)`，`@Refl` 模式会让 `S(k)` 和 `S(j)` 统一，`k` 和 `j` 也跟着统一。所以分支里的 `Refl` 就是 `Equal(k, j)` 的证明。
+
+有了 `sInjective`，`noSS` 可以写成：
+
+```ctm
+noSS: <k: Nat, j: Nat>(c: Equal(k, j) -> Void)
+   -> Equal(S(k), S(j)) -> Void
+noSS = <k, j>(c, p) => c(sInjective(p))
+```
+
+`p` 是 `Equal(S(k), S(j))` 的证明，`sInjective(p)` 把它变成 `Equal(k, j)`，再交给 `c`，得到 `Void`。
+
+现在 `decEqNat` 可以写完整：
+
+```ctm
+decEqNat: (n: Nat, m: Nat) -> Dec(Equal(n, m))
+decEqNat <- (@Z, Z) => Yes(Refl)
+          <| (@Z, S(k)) => No(noZS(k))
+          <| (@S(k), Z) => No(noSZ(k))
+          <| (@S(k), S(j)) =>
+               decEqNat(k, j) |> (
+                 (@Yes(p)) => Yes(cong(S, p))
+                 <| (@No(c)) => No(noSS(c))
+               )
+```
+
+`Z` / `Z` 直接 `Yes(Refl)`。`Z` / `S(k)` 和 `S(k)` / `Z` 用 `noZS` / `noSZ`。`S(k)` / `S(j)` 先递归判定 `k` 和 `j`：`Yes(p)` 时用 `cong(S, p)` 得到 `Equal(S(k), S(j))` 的证明；`No(c)` 时用 `noSS(c)` 得到反证。
+
+## refinement
+
+refinement 是“类型 + 谓词”。比如“等于 1 的整数”可以写成：
+
+```ctm
+One: (Int) -> Type
+One = (x) => Equal(x, 1)
+
+one: { value: Int, proof: erase One(value) }
+one = { value = 1, proof = Refl }
+```
+
+`One(1)` 归一化为 `Equal(1, 1)`，`Refl` 就是 `proof`。`proof` 标 `erase`，运行时不存在。
+
+refinement 不需要单独语法：`{ value: A, proof: P(value) }` 就是依赖组合，`proof` 用 `erase`。
+
+## 证明擦除
+
+等式的证明运行时不存在。`Refl`、`cong`、`sym`、`trans`、`rewrite` 的证明参数都标 `erase`，`Equal` 的类型索引也在运行时擦除。
+
+所以证明不会给运行时增加开销。`plusComm` 在编译期检查，运行时没有 `plusComm` 这个值；它只影响类型检查。

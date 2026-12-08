@@ -1,0 +1,275 @@
+# 0x08 Castam 接口与重载
+
+## 接口与实现
+
+在 Castam 中，接口用于定义一组方法的集合。具体的类型想要实现这些方法，需要通过 `impl` 关键字来提供接口的实现。之后泛型函数就可以通过约束来使用这些方法。
+
+内建的 `Eq` 接口就用于表示可比较相等的类型：
+
+```ctm
+Eq = interface (A: Type) => {
+  eq: (A, A) -> Bool
+}
+```
+
+`Eq` 接受一个类型参数 `A`，返回一个接口组合类型。`Eq(Int)`、`Eq(String)` 都是接口组合类型，里面放着接口要求的方法。
+
+要实现 `Eq` 接口，需要使用 `impl` 关键字提供方法集合的实现：
+
+```ctm
+Color = choice { Red, Green, Blue }
+
+Eq(Color) = impl {
+  eq = (@Red, @Red) => True
+    <| (@Green, @Green) => True
+    <| (@Blue, @Blue) => True
+    <| _ => False
+}
+```
+
+`impl` 后跟的是接口组合的值。实现后，编译器在寻找 `Eq(Color)` 时就会使用该接口组合值。同一接口对同一类型只能有一份实现，这与键不能重复绑定的机制类似。
+
+## 约束
+
+在函数定义中，可以对类型参数进行约束，要求其实现特定的接口。例如：
+
+```ctm
+Show = interface (A: Type) => {
+  show: (A) -> String
+}
+
+Show(Color) = impl {
+  show =
+    @Red => "Red"
+    <| @Green => "Green"
+    <| @Blue => "Blue"
+}
+
+hello: <A: Type | Show(A)>(A) -> String = <A>(x) => "Hello, " + show(x)
+```
+
+这里的 `<A: Type | Show(A)>` 表示类型参数 `A` 必须实现 `Show` 接口。`|` 左侧与隐式泛型的语法一致，右侧则用于接口约束。
+
+```ctm
+hello(Red) // "Hello, Red"
+```
+
+注意 `show` 函数是通过接口约束来使用的，编译器会根据类型参数 `A` 的具体类型找到对应的接口实现。当 `A` 是具体类型时，编译器直接找全局实例；`A` 是抽象类型时，就必须由约束提供。
+
+多个约束之间用 `&` 分隔：
+
+```ctm
+showEq: <A: Type | Show(A) & Eq(A)>(A, A) -> String = <A>(x, y) =>
+  show(x) + (if eq(x, y) then " == " else " != ") + show(y)
+```
+
+还可以对实现接口的类型进行约束：
+
+```ctm
+Ord = interface (A: Type | Eq(A)) => {
+  less: (A, A) -> Bool
+}
+```
+
+则实现 `Ord` 接口的类型必须先实现 `Eq` 接口。在写约束时，如果已有 `Ord` 约束，则编译器会自动推导出 `Eq` 约束，无需再显式写出：
+
+```ctm
+Ord(Color) = impl {
+  less =
+    (@Red, @Green) => True
+    <| (@Red, @Blue) => True
+    <| (@Green, @Blue) => True
+    <| _ => False
+}
+
+showOrd: <A: Type | Ord(A) & Show(A)>(A, A) -> String = <A>(x, y) =>
+  show(x) + (if less(x, y) then " < " else if eq(x, y) then " == " else " > ") + show(y)
+```
+
+## 运算符重载
+
+在 Castam 中，大多数运算符都是接口的语法糖，实现了相应的接口就等同于重载了该运算符。
+
+### 重载比较运算符
+
+实现 `Eq` 接口可以重载 `==` 和 `!=` 运算符。
+
+`a == b` 等价于 `eq(a, b)`，`a != b` 等价于 `!eq(a, b)`。
+
+实现 `Ord` 接口可以重载 `<`、`>`、`<=` 和 `>=` 运算符。
+
+`a < b` 等价于 `less(a, b)`，`a > b` 等价于 `less(b, a)`，`a <= b` 等价于 `!less(b, a)`，`a >= b` 等价于 `!less(a, b)`。注意实现 `Ord` 接口的类型必须先实现 `Eq` 接口。
+
+### 重载算术运算符
+
+实现 `Add` 接口可以重载 `+` 运算符：
+
+```ctm
+Add = interface (A: Type) => {
+  add: (A, A) -> A
+}
+```
+
+`a + b` 等价于 `add(a, b)`。`String` 的 `+` 也走 `Add(String)`：
+
+```ctm
+Add(String) = impl { add = concat }
+
+"Hello, " + "Castam" // "Hello, Castam"
+```
+
+实现 `Mul` 接口可以重载 `*` 运算符：
+
+```ctm
+Mul = interface (A: Type) => {
+  mul: (A, A) -> A
+}
+```
+
+`a * b` 等价于 `mul(a, b)`。
+
+实现 `Neg` 接口可以重载一元负号 `-` 运算符：
+
+```ctm
+Neg = interface (A: Type) => {
+  neg: (A) -> A
+}
+```
+
+`-a` 等价于 `neg(a)`。当 `Add` 和 `Neg` 接口都实现时，可以重载 `-` 运算符的二元形式，即 `a - b` 等价于 `add(a, neg(b))`。
+
+实现 `Div` 接口可以重载 `/` 运算符：
+
+```ctm
+Div = interface (A: Type) => {
+  div: (A, A) -> A
+}
+```
+
+`a / b` 等价于 `div(a, b)`。
+
+## 数字与数值字面量
+
+`Num` 是数值类型的约束包：
+
+```ctm
+Num = interface (A: Type | Add(A) & Mul(A)) => {
+  fromInt: Int -> A
+}
+```
+
+可以看出数值类型要求加法和乘法接口的实现，同时提供一个从整数转换为该数值类型的函数 `fromInt`。内建类型如 `Int`、`Float` 都在标准库实现了 `Num` 接口。
+
+### 整数字面量
+
+整数字面量是泛型的，可以根据上下文推导出具体的数值类型，默认是 `Int`。例如：
+
+```ctm
+x: Int = 1   // 推导为 Int。这里使用了 Num(Int) 中的 fromInt()。
+y: Float = 1 // 推导为 Float。这里使用了 Num(Float) 中的 fromInt()。
+z = 2        // 推导为 Int。因为无期望类型，默认为 Int。
+```
+
+其中 `Nat` 和 `Fin` 是一个例外，它们没有实现 `Num` 接口，但仍可以写 `2` 得到 `S(S(Z))` 或 `FS(FS(FZ))`。这是因为像 `2` 这样的字面量是 `Nat` 或 `Fin` 的语法糖。
+
+### 小数字面量
+
+小数字面量只可能是 `Float` 类型。
+
+```ctm
+pi = 3.14 // 推导为 Float
+```
+
+## 类型转换
+
+`as` 不是通用的类型转换。它只做两件事。
+
+第一件是带检查的类型标注：把值的类型显式写出来，让编译器确认它确实是这个类型。
+
+```ctm
+x: Int = 1
+x as Int   // 正确：x 已经是 Int
+x as Float // 错误：Int 不是 Float
+```
+
+第二件是 `newtype` 组合的包装和拆开。`newtype` 组合的底层表示和普通组合一样，所以可以用 `as` 在两者之间显式转换：
+
+```ctm
+Comb = newtype { value: Int }
+x: Int = 1
+
+{ value = x } as Comb // 正确：包成 Comb
+y: Comb = x           // 错误：普通组合不会隐式变成 newtype
+y: Comb = { value = x } as Comb // 正确
+```
+
+普通 `choice` 类型没有 `as` 转换。`Nil as List(Int)` 只是把 `Nil` 的类型写成 `List(Int)`，不是从别的类型转过来；`newtype choice` 没有底层结构，也不能用 `as`。
+
+如果要转换任意两个类型，用 `Cast` 接口。`Cast(A, B)` 表示可以把 `A` 转成 `B`：
+
+```ctm
+Cast = interface (A: Type, B: Type) => {
+  cast: A -> B
+}
+```
+
+标准库实现了 `Int` 到 `Float` 的 `Cast`，所以可以写：
+
+```ctm
+x: Float = cast(1)
+```
+
+这里的 `1` 是 `Int`，期望类型是 `Float`，编译器找到 `Cast(Int, Float)`，所以 `cast(1)` 成立。找不到对应的 `Cast` 就报错。
+
+## 泛型实现
+
+泛型类型也可以实现接口：
+
+```ctm
+Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
+  eq = (@None, @None) => True
+    <| (@Some(x), @Some(y)) => eq(x, y)
+    <| _ => False
+}
+```
+
+这里的 `A` 由后面的 `impl <...>` 引入；`<A: Type | Eq(A)>` 同时说明 `A` 是一个类型，并且有 `Eq(A)`。没有这个绑定，`Maybe(A)` 里的 `A` 就是凭空出现的，编译器不知道它是什么。
+
+`impl <...>` 里的变量要和实例头对得上：头里出现的变量，都要在 `<...>` 里绑定；`<...>` 里的变量，也要在实例头里出现。只出现在约束里的变量，决定不了实例对应哪个类型，编译器就不知道该用哪一份。
+
+具体实例不需要隐式绑定，直接写 `Eq(Color) = impl { ... }` 就行；只有头里有自由变量时，才写 `impl <...>`。
+
+实例头本身必须是一个类型应用，比如 `Eq(Maybe(A))`、`Eq(Color)`。不能只写 `Eq = impl { ... }`，因为编译器要用 `Eq(T)` 去匹配目标，光有 `Eq` 不知道是哪个 `T`。
+
+匹配实例时，`=` 定义的别名会展开，比如 `IntList = List(Int)`；`newtype` 和 `<-` 定义的递归类型看类型构造子，不展开。
+
+同一组输入最多只能有一份实例。比如同时写 `Eq(Maybe(A))` 和 `Eq(Maybe(Int))`，后者更具体，但两者能重叠；编译器不会替你选，直接报错。
+
+## 接口组合与一致性
+
+接口在运行时是一组方法的组合；`impl` 是这个组合的值。约束 `<A: Type | Eq(A)>` 会插入一个隐式的接口组合参数，方法调用从接口组合值里取。
+
+```ctm
+contains: <A: Type | Eq(A)>(A, List(A)) -> Bool
+contains <- <A: Type | Eq(A)>(
+  (x, @Nil) => False
+  <| (x, @Cons(car, cdr)) =>
+    if eq(x, car) then True else contains(x, cdr)
+)
+```
+
+概念上，它相当于多了一个接口组合参数：
+
+```ctm
+contains: <A: Type>(d: Eq(A), A, List(A)) -> Bool
+```
+
+函数体里的 `eq(x, car)` 就是 `d.eq(x, car)`。
+
+这里的 `d` 是一个 `Eq(A)` 的接口组合值；`<A: Type | Eq(A)>` 是约束，两者不是一回事。约束会在调用点变成隐式的接口组合参数，编译器负责找到对应的值。
+
+同一对“接口 + 类型”只能有一份全局 `impl`。`Eq(Color)` 写两次会报错；`Eq(Maybe(A))` 和 `Eq(Maybe(Int))` 这种能重叠的实例也会报错。编译器不会替你选更具体的那个。
+
+`eq(Red, Red)` 能直接在顶层写，是因为 `Color` 有 `Eq(Color)`。如果在一个没有 `Eq(A)` 约束的泛型函数里写 `eq(x, y)`，就会报错：方法名只在对应约束下可见，不是全局函数。两个约束提供同名方法时，用限定名区分，比如 `Add.add`、`Mul.mul`、`Cast.cast`。
+
+`impl` 默认作为隐式的接口组合参数传递。需要显式传接口组合时，底层形式仍然保留，例如 `EqComb(A)`，但 surface 上优先使用约束。

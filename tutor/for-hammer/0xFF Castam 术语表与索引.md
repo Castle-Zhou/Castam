@@ -1,0 +1,183 @@
+# 0xFF Castam 术语表与索引
+
+## 术语
+
+| 术语                    | 含义                                                 | 备注                                   |
+| ----------------------- | ---------------------------------------------------- | -------------------------------------- |
+| 组合                    | 有序键值对 `{ l = v, ... }`                          | 结构类型；键顺序重要                   |
+| 键                      | 组合的成员名                                         | 组合是键值对                           |
+| 变体                    | `choice { l(A), ... }`                               | 多选一                                 |
+| 构造子                  | `Some`、`None`、`Cons` 等                            | `choice` 的标签                        |
+| `newtype`               | 给组合或 `choice` 名义身份；构造子前让构造子全局唯一 | 运行时无额外包装                       |
+| `mutual`                | 互递归定义块，返回组合                               | `c = mutual { ... }`                   |
+| `refinement`            | 类型 + 谓词，用依赖组合表达                          | `{ value: A, proof: P(value) }`        |
+| 类型命名空间            | `类型名.名字`；`@ = 类型名` 可整体打开               | 只挂在独特类型上                       |
+| 依赖组合                | `{ n: Nat, xs: Vect(n, A) }`                         | Sigma / existential                    |
+| 索引族                  | 用值索引的类型，如 `Vect(n, A)`、`Fin(n)`            | 索引运行时擦除                         |
+| 类型层                  | 编译期：类型、索引、证明、类型级计算                 | 不进入运行时                           |
+| 值层                    | 运行期：值、函数调用、`World(M)(s)` 令牌             | 进入运行时，除非 `erase`               |
+| 多重性                  | 值在运行时能用多少次                                 | 默认、`affine`、`linear`、`erase`      |
+| `affine`                | 最多一次，可丢弃                                     | `World(M)(s)` 令牌                     |
+| `linear`                | 恰好一次，不可丢弃                                   | 文件、锁等资源                         |
+| `erase`                 | 运行时不存在                                         | 类型参数、索引、证明                   |
+| 擦除                    | 类型 / 索引 / 证明 / `erase` 值不进入运行时          | 见 0x0F                                |
+| 神谕类型                | 运行时提供实现或编译器内置的类型                     | `Int`、`Float`、`Equal`、`World(M)(s)` |
+| `World(M)(s)` 令牌      | `affine World(M)(s)`                                 | 外部世界的仿射句柄                     |
+| 类型参数                | `List(A)` 的 `A`                                     | 类型层                                 |
+| 值参数                  | `inc(x)` 的 `x`                                      | 值层                                   |
+| 类型级参数              | `Vect(n, A)` 的 `n`                                  | 类型层，可以是 `Nat`                   |
+| 接口                    | `interface (A: Type) => { ... }`                     | 一组方法的组合类型                     |
+| 实例 / 实现             | `Eq(Int) = impl { ... }`                             | 接口组合值                             |
+| `Equal`                 | 命题等式 `Equal(x, y)`                               | 原语，不是 `Eq` 接口                   |
+| `Refl`                  | `Equal(x, x)` 的证明                                 | 构造子                                 |
+| `cong`                  | 等式两边套函数                                       | congruence，同余                       |
+| `sym`                   | 交换等式两边                                         | symmetry，对称                         |
+| `trans`                 | 连接两条等式                                         | transitivity，传递                     |
+| `rewrite`               | 用等式改写目标                                       | `rewrite(proof, expr)`                 |
+| `Dec`                   | 可判定：`Yes(proof)` / `No(contra)`                  | 不是 `Bool`                            |
+| `impossible`            | 不可能分支的标记                                     | 编译器检查分支不可达                   |
+| `Actor`                 | 并发计算单元                                         | `Actor(M)` 是句柄                      |
+| `Channel`               | 消息通道                                             | `Channel(A)` 是普通句柄                |
+| `mailbox`               | `actor` 的消息队列                                   | 按发送顺序处理                         |
+| 模块                    | 一个 `.ctm` 文件                                     | 文件名是模块名                         |
+| `export` / `exportImpl` | 导出值和实现                                         | 模块最后                               |
+| `import` / `importImpl` | 导入值和实现                                         | 字符串路径                             |
+| `project.ctm`           | 项目清单                                             | 根目录、库、入口                       |
+
+## 关键字
+
+| 关键字                        | 用途                                                  | 示例                                                 |
+| ----------------------------- | ----------------------------------------------------- | ---------------------------------------------------- |
+| `newtype`（类型前）           | 给组合 / `choice` 名义身份                            | `A = newtype { q: Int }`                             |
+| `newtype`（构造子前）         | 构造子进全局表，程序内唯一                            | `newtype True`                                       |
+| `mutual`                      | 互递归块                                              | `c = mutual { ... }`                                 |
+| `choice`                      | 变体类型                                              | `Maybe = (A: Type) => choice { Some(A), None }`      |
+| `interface`                   | 接口声明                                              | `Eq = interface (A: Type) => { eq: (A, A) -> Bool }` |
+| `impl`                        | 实例实现                                              | `Eq(Int) = impl { eq = eqInt }`                      |
+| `export` / `exportImpl`       | 导出值和实现                                          | `export { Color }`                                   |
+| `import` / `importImpl`       | 导入值和实现                                          | `import("src/color")`                                |
+| `if` / `then` / `else`        | 条件表达式                                            | `if b then x else y`                                 |
+| `let` / `in`                  | 局部绑定                                              | `let { x = 1 } in x`                                 |
+| `where`                       | 局部绑定；`where 类型名` 解构类型命名空间             | `x where { ... }`；`x where PIN`                     |
+| `as`                          | 类型标注 / 转换                                       | `x as Int`                                           |
+| `erase` / `affine` / `linear` | 多重性                                                | `affine World(M)(s)`                                 |
+| `impossible`                  | 不可能分支                                            | `(@Refl) => impossible`                              |
+| `TypeUniverse`                | 宇宙层级构造器；`TypeUniverse(i): TypeUniverse(S(i))` | `Type = TypeUniverse(0)`                             |
+| `Type`                        | 第 0 层宇宙；`TypeUniverse(0)` 的简写                 | `Int: Type`                                          |
+| `_`                           | 通配符 / section 参数                                 | `(@Cons(_, cdr))`                                    |
+
+## 语法速查
+
+### 绑定
+
+```ctm
+x = 1                 // 非递归；RHS 同名从外部找
+f <- (@Z) => 0        // 递归；RHS 同名指向自身
+x: Int = 1            // 类型标注
+```
+
+### 函数
+
+```ctm
+inc: (Int) -> Int = (x) => x + 1
+id: <A: Type>(A) -> A = <A>(x) => x
+add: (Int, Int) -> Int = (x, y) => x + y
+```
+
+### 组合
+
+```ctm
+Person = { name: String, age: Int }
+p = { name = "ham", age = 3 }
+p.name
+```
+
+### 类型命名空间
+
+```ctm
+PIN = newtype String
+
+PIN {
+  isValid: (PIN) -> Bool
+}
+
+@ = PIN              // 全部拿进来
+@{ isValid } = PIN   // 只拿一个
+isValid("1234" as PIN)
+
+normalize = (s) => trim(toLower(s)) where String
+```
+
+### 变体
+
+```ctm
+Maybe = (A: Type) => choice { Some(A), None }
+x: Maybe(Int) = Some(3)
+```
+
+### 模式
+
+```ctm
+(@Some(x)) => x
+(@Cons(car, cdr)) => car
+@{ x, y } = p
+```
+
+### 分支和管道
+
+```ctm
+value |> f
+
+(@Some(x)) => x
+<| (@None) => 0
+```
+
+### 多重性
+
+```ctm
+affine World(M)(s)
+linear File
+erase Nat
+```
+
+### 接口
+
+```ctm
+Eq = interface (A: Type) => { eq: (A, A) -> Bool }
+Eq(Int) = impl { eq = eqInt }
+```
+
+### 模块
+
+```ctm
+color = import("src/color")
+@{ Color } = import("src/color")
+importImpl "src/color"
+
+export { Color }
+exportImpl { Eq(Color) }
+```
+
+## 章节索引
+
+| 编号   | 章节               |
+| ------ | ------------------ |
+| `0x00` | 值与类型           |
+| `0x01` | 函数               |
+| `0x02` | 组合               |
+| `0x03` | 变体与模式匹配     |
+| `0x04` | 递归               |
+| `0x05` | 泛型               |
+| `0x06` | 错误处理           |
+| `0x07` | 分支与控制流       |
+| `0x08` | 接口与重载         |
+| `0x09` | 依赖类型与索引族   |
+| `0x0A` | 函子、应用式与单子 |
+| `0x0B` | 数组               |
+| `0x0C` | 神谕与状态机       |
+| `0x0D` | 模块与工程化       |
+| `0x0E` | 证明与等式         |
+| `0x0F` | 编译与运行时表示   |
+| `0xFD` | 测试与纯模型       |
+| `0xFE` | 标准库 API         |
+| `0xFF` | 术语表与索引       |
