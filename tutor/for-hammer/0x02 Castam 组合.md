@@ -14,7 +14,9 @@ Person = { name: String, age: Int }
 
 > 提示：组合类型的键顺序很重要，即使键的名称和类型相同，但顺序不同，也会被视为不同的类型。如 `{ x: Int, y: Int }` 和 `{ y: Int, x: Int }` 是不同的组合类型。
 
-组合的类型层级取各键类型的较高层。如果键类型分别在 `TypeUniverse(i)` 和 `TypeUniverse(j)`，整个组合在较高的那一层。
+组合的类型层级取各键类型所在宇宙的较高层。如果键类型分别在 `TypeUniverse(i)` 和 `TypeUniverse(j)`，整个组合位于 `TypeUniverse(max(i, j))`。例如 `{ x: Int, y: Type }: TypeUniverse(1)`，因为 `Int: TypeUniverse(0)`，而 `Type: TypeUniverse(1)`。
+
+取 `max` 是组合类型的形成规则，不要求先把各键类型提升到同一层。累积是另一条规则，它允许低层类型通过更高层宇宙的检查，例如由 `Int: TypeUniverse(0)` 得到 `Int: TypeUniverse(1)`。
 
 ## 组合
 

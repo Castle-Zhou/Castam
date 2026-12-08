@@ -31,7 +31,9 @@ Maybe(Nat) // 等价于前面定义的 MaybeNat
 List <- (A: Type) => choice { Nil, Cons(A, List(A)) }
 ```
 
-`Maybe` 和 `List` 都留在 `TypeUniverse(0)`，因为它们的参数在 `TypeUniverse(0)`，返回值也在 `TypeUniverse(0)`。
+对于 `A: Type`，`Maybe(A)` 和 `List(A)` 都留在 `TypeUniverse(0)`，因为 `A` 在第 0 层，构造结果也在第 0 层。`Maybe` 和 `List` 自身的类型是 `(A: Type) -> Type`，这个函数类型位于 `TypeUniverse(1)`，因为参数类型 `Type` 本身位于第 1 层。类型构造器本身的层级与构造结果的层级要分别计算。
+
+`Maybe(Type)` 不合法，因为 `Type` 在第 1 层，而 `Maybe` 的参数要求第 0 层。累积只允许从低到高，编译器也不会因此自动为 `Maybe` 引入宇宙多态。
 
 类型构造器可以有多个参数：
 
@@ -81,7 +83,11 @@ the = (A: Type) => (x: A) => x
 
 注意 the 的类型签名不是 `Type -> A -> A`，而是为第一个参数命了名。这是因为后面的参数会依赖这个参数。如果不依赖，也可以选择为其命名，这样可以提高可读性。
 
-函数类型的层级取参数和返回类型的较高层。`the: (A: Type) -> A -> A` 里，`A` 在 `TypeUniverse(0)`，返回的 `A` 也在 `TypeUniverse(0)`，整个函数类型留在 `TypeUniverse(0)`。如果参数在 `TypeUniverse(i)`、返回在 `TypeUniverse(j)`，整个函数类型在较高的那一层。
+函数类型的层级按 Π 类型的形成规则计算：如果参数类型 `A` 本身位于 `TypeUniverse(i)`，返回类型 `B` 位于 `TypeUniverse(j)`，那么 `(x: A) -> B` 位于 `TypeUniverse(max(i, j))`。这里看的是参数类型和返回类型各自所在的宇宙，不是参数值所在的宇宙。
+
+`the: (A: Type) -> A -> A` 里，第一个参数类型是 `Type`，而 `Type: TypeUniverse(1)`。绑定后，`A: TypeUniverse(0)`，所以 `A -> A` 位于第 0 层，完整的函数类型位于 `TypeUniverse(max(1, 0))`，即 `TypeUniverse(1)`。
+
+应用类型参数后，`the(Int): Int -> Int`，这个剩余函数类型位于第 0 层。类似地，`g: (A: TypeUniverse(1)) -> String` 的完整类型位于第 2 层，因为 `TypeUniverse(1): TypeUniverse(2)`；这与 `g` 能通过累积接受 `Int` 和 `Type` 是两件事。
 
 使用时，需要为类型参数 `A` 指定具体类型：
 

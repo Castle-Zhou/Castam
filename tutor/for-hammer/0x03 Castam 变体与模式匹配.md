@@ -13,7 +13,7 @@ Shape = choice { Circle(Float), Rectangle(Float, Float) }
 
 这里的构造子分别是 `Some`、`None`、`Circle` 和 `Rectangle`。它们以类似于函数调用的语法来定义和构造值。
 
-`choice` 的类型层级取各构造子负载的较高层。如果负载类型分别在 `TypeUniverse(i)` 和 `TypeUniverse(j)`，整个变体在较高的那一层。
+`choice` 的类型层级取各构造子负载所在宇宙的较高层。如果负载类型分别在 `TypeUniverse(i)` 和 `TypeUniverse(j)`，整个变体位于 `TypeUniverse(max(i, j))`。取 `max` 是变体类型的形成规则，不要求先把各负载类型提升到同一层；累积则允许低层类型通过更高层宇宙的检查。
 
 变体类型的值只能是其中一个构造。例如：
 

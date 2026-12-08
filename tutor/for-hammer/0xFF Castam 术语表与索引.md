@@ -46,25 +46,26 @@
 
 ## 关键字
 
-| 关键字                        | 用途                                                  | 示例                                                 |
-| ----------------------------- | ----------------------------------------------------- | ---------------------------------------------------- |
-| `newtype`（类型前）           | 给组合 / `choice` 名义身份                            | `A = newtype { q: Int }`                             |
-| `newtype`（构造子前）         | 构造子进全局表，程序内唯一                            | `newtype True`                                       |
-| `mutual`                      | 互递归块                                              | `c = mutual { ... }`                                 |
-| `choice`                      | 变体类型                                              | `Maybe = (A: Type) => choice { Some(A), None }`      |
-| `interface`                   | 接口声明                                              | `Eq = interface (A: Type) => { eq: (A, A) -> Bool }` |
-| `impl`                        | 实例实现                                              | `Eq(Int) = impl { eq = eqInt }`                      |
-| `export` / `exportImpl`       | 导出值和实现                                          | `export { Color }`                                   |
-| `import` / `importImpl`       | 导入值和实现                                          | `import("src/color")`                                |
-| `if` / `then` / `else`        | 条件表达式                                            | `if b then x else y`                                 |
-| `let` / `in`                  | 局部绑定                                              | `let { x = 1 } in x`                                 |
-| `where`                       | 局部绑定；`where 类型名` 解构类型命名空间             | `x where { ... }`；`x where PIN`                     |
-| `as`                          | 类型标注 / 转换                                       | `x as Int`                                           |
-| `erase` / `affine` / `linear` | 多重性                                                | `affine World(M)(s)`                                 |
-| `impossible`                  | 不可能分支                                            | `(@Refl) => impossible`                              |
-| `TypeUniverse`                | 宇宙层级构造器；`TypeUniverse(i): TypeUniverse(S(i))` | `Type = TypeUniverse(0)`                             |
-| `Type`                        | 第 0 层宇宙；`TypeUniverse(0)` 的简写                 | `Int: Type`                                          |
-| `_`                           | 通配符 / section 参数                                 | `(@Cons(_, cdr))`                                    |
+| 关键字                        | 用途                                                  | 示例                                                  |
+| ----------------------------- | ----------------------------------------------------- | ----------------------------------------------------- |
+| `newtype`（类型前）           | 给组合 / `choice` 名义身份                            | `A = newtype { q: Int }`                              |
+| `newtype`（构造子前）         | 构造子进全局表，程序内唯一                            | `newtype True`                                        |
+| `mutual`                      | 互递归块                                              | `c = mutual { ... }`                                  |
+| `choice`                      | 变体类型                                              | `Maybe = (A: Type) => choice { Some(A), None }`       |
+| `interface`                   | 接口声明                                              | `Eq = interface (A: Type) => { eq: (A, A) -> Bool }`  |
+| `impl`                        | 实例实现                                              | `Eq(Int) = impl { eq = eqInt }`                       |
+| `export` / `exportImpl`       | 导出值和实现                                          | `export { Color }`                                    |
+| `import` / `importImpl`       | 导入值和实现                                          | `import("src/color")`                                 |
+| `if` / `then` / `else`        | 条件表达式                                            | `if b then x else y`                                  |
+| `let` / `in`                  | 局部绑定                                              | `let { x = 1 } in x`                                  |
+| `where`                       | 局部绑定；`where 类型名` 解构类型命名空间             | `x where { ... }`；`x where PIN`                      |
+| `as`                          | 类型标注 / 转换                                       | `x as Int`                                            |
+| `erase` / `affine` / `linear` | 多重性                                                | `affine World(M)(s)`                                  |
+| `impossible`                  | 不可能分支                                            | `(@Refl) => impossible`                               |
+| `TypeUniverse`                | 宇宙层级构造器；`TypeUniverse(i): TypeUniverse(S(i))` | `Type = TypeUniverse(0)`                              |
+| `Type`                        | 第 0 层宇宙；`TypeUniverse(0)` 的简写                 | `Int: Type`                                           |
+| 累积（cumulativity）          | 低层类型可直接用于更高层                              | `A: TypeUniverse(i)`，`i ≤ j` 时 `A: TypeUniverse(j)` |
+| `_`                           | 通配符 / section 参数                                 | `(@Cons(_, cdr))`                                     |
 
 ## 语法速查
 

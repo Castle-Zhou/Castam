@@ -17,6 +17,8 @@ Type // 即 TypeUniverse(0)
 TypeUniverse: (i: Nat) -> TypeUniverse(S(i))
 ```
 
+`A: TypeUniverse(i)` 且 `i ≤ j` 时，也有 `A: TypeUniverse(j)`；低层类型可以直接用于更高层。
+
 ## 等式与证明
 
 ```ctm
