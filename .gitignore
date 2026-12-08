@@ -2,6 +2,8 @@
 dist/
 coverage
 release
+.cache/
+*.fasl
 
 # Environment variables
 .env
