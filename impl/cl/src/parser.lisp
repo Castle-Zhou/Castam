@@ -64,7 +64,8 @@
 ;; rules of postfix punctuator
 ;; (punc . (r-power parse-fn))
 (defparameter *postfix-rules*
-  '(("(" . (80 parse-application))))
+  '(("(" . (80 parse-application))
+    ("." . (80 parse-projection))))
 
 (defun infix-priority (token)
   "get the priority of the punctuator token, returns (l-power r-power)"
@@ -184,6 +185,22 @@
        :function left
        :arguments (nreverse arguments)
        :span (span-between start-token end-token)))))
+
+(defun parse-projection (parser left start-token)
+  "parse a key's projection after the combination"
+  (parser-expect-punctuator parser ".")
+  (let ((key-token (parser-peek parser)))
+    (unless (eq (token-kind key-token) :identifier)
+      (signal-parser-error
+       parser
+       (format nil
+               "expected a key after '.', got ~S"
+               (token-lexeme key-token))))
+    (parser-consume parser)
+    (make-surface-projection
+     :object left
+     :key (token-lexeme key-token)
+     :span (span-between start-token key-token))))
 
 (defun parse-expression-raw (source)
   "parse a source string into a surface expression"
