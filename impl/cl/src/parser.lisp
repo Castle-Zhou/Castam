@@ -262,7 +262,9 @@
   (let ((start-token (parser-peek parser))
         (items '()))
     (loop until (parser-eof-p parser)
-          do (push (parse-item parser) items))
+          do (push (parse-item parser) items)
+             (when (parser-punctuator-p parser ",")
+               (parser-consume parser)))
     (make-surface-program
      :items (nreverse items)
      :span (if items

@@ -175,3 +175,67 @@
 ;; surface-import-impl
 ;; surface-export
 ;; surface-export-impl
+
+;;; debugger
+
+(defun surface-ast->s-expression (node)
+  "convert a surface ast node to s-expression list"
+  (etypecase node
+    (surface-program
+     `(:program
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-program-items node))))
+    ;; (surface-combination)
+    ;; (surface-combination-type)
+    ;; (surface-newtype)
+    (surface-projection
+     `(:projection
+       ,(surface-ast->s-expression
+         (surface-projection-object node))
+       ,(surface-projection-key node)))
+    (surface-binding
+     `(,(if (surface-binding-recursive-p node)
+            :recursive-binding
+            :binding)
+       ,(surface-binding-name node)
+       ,(when (surface-binding-annotation node)
+          (surface-ast->s-expression
+           (surface-binding-annotation node)))
+       ,(surface-ast->s-expression
+         (surface-binding-value node))))
+    (surface-signature
+     `(:signature
+       ,(surface-signature-name node)
+       ,(surface-ast->s-expression
+         (surface-signature-annotation node))))
+    ;; (surface-multiplicity)
+    ;; (surface-choice)
+    ;; (surface-constructor)
+    (surface-literal
+     `(:literal
+       ,(surface-literal-kind node)
+       ,(surface-literal-lexeme node)))
+    (surface-variable
+     `(:variable
+       ,(surface-variable-name node)))
+    ;; (surface-function-type)
+    ;; (surface-lambda)
+    ;; (surface-section)
+    ;; (surface-parameter)
+    (surface-application
+     `(:application
+       ,(surface-ast->s-expression
+         (surface-application-function node))
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-application-arguments node))))
+    ;; (surface-implicit-application)
+    ;; (surface-prefix)
+    (surface-infix
+     `(:infix
+       ,(surface-infix-operator node)
+       ,(surface-ast->s-expression (surface-infix-left node))
+       ,(surface-ast->s-expression (surface-infix-right node))))
+    ;; (surface-as)
+    ;; (surface-if)
+    ;; (surface-sequence)
+    ))
