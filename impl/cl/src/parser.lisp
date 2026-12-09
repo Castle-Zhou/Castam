@@ -1,0 +1,198 @@
+(in-package #:castam)
+
+(defstruct parser
+  tokens
+  (index 0))
+
+(define-condition parser-error (error)
+  ((message
+    :initarg :message
+    :reader parser-error-message)
+   (token
+    :initarg :token
+    :reader parser-error-token))
+  (:report
+   (lambda (condition stream)
+     (let ((token (parser-error-token condition)))
+       (format stream "Parse error at ~D:~D: ~A"
+               (token-line token)
+               (token-column token)
+               (parser-error-message condition))))))
+
+(defun signal-parser-error (parser message)
+  "signal a parser error at the current token with message"
+  (error 'parser-error
+         :message message
+         :token (parser-peek parser)))
+
+(defun parser-peek (parser &optional (offset 0))
+  "peek current token"
+  (aref (parser-tokens parser)
+        (+ (parser-index parser) offset)))
+
+(defun parser-consume (parser)
+  "consume a token"
+  (let ((token (parser-peek parser)))
+    (unless (parser-eof-p parser)
+      (incf (parser-index parser)))
+    token))
+
+;;; span's utility fn
+
+(defun span-between (start-token end-token)
+  "get the span between start-token and end-token"
+  (make-span
+   :start-line (token-line start-token)
+   :start-column (token-column start-token)
+   :end-line (token-line end-token)
+   :end-column (+ (token-column end-token)
+                  (length (token-lexeme end-token)))))
+
+(defun token-span (token)
+  "get the span of the token"
+  (span-between token token))
+
+;; priority of infix operators
+;; (op . (l-power r-power))
+(defparameter *infix-priority*
+  '(("+" . (50 51))
+    ("-" . (50 51))
+    ("*" . (60 61))
+    ("/" . (60 61))
+    ("%" . (60 61))))
+
+;; rules of postfix punctuator
+;; (punc . (r-power parse-fn))
+(defparameter *postfix-rules*
+  '(("(" . (80 parse-application))))
+
+(defun infix-priority (token)
+  "get the priority of the punctuator token, returns (l-power r-power)"
+  (when (eq (token-kind token) :punctuator)
+    (cdr (assoc (token-lexeme token)
+                *infix-priority*
+                :test #'string=))))
+
+(defun postfix-rule (token)
+  "get the postfix rule of the punctuator token"
+  (when (eq (token-kind token) :punctuator)
+    (cdr (assoc (token-lexeme token)
+                *postfix-rules*
+                :test #'string=))))
+
+(defun parser-eof-p (parser)
+  "check if the current token is eof"
+  (let ((token (parser-peek parser)))
+    (eq (token-kind token) :eof)))
+
+(defun parser-punctuator-p (parser lexeme)
+  "check if the current token is punctuator `lexeme'"
+  (let ((token (parser-peek parser)))
+    (and (eq (token-kind token) :punctuator)
+         (string= (token-lexeme token) lexeme))))
+
+(defun parser-expect-punctuator (parser lexeme)
+  "consume punctuator `lexeme' or else throw error"
+  (if (parser-punctuator-p parser lexeme)
+      (parser-consume parser)
+      (signal-parser-error
+       parser
+       (format nil
+               "expected ~S, got ~S"
+               lexeme
+               (token-lexeme (parser-peek parser))))))
+
+(defun parse-prefix (parser)
+  "parse prefix expression"
+  (let ((token (parser-peek parser)))
+    (cond
+      ((member (token-kind token)
+               '(:integer :float :string))
+       (parser-consume parser)
+       (make-surface-literal
+        :kind (token-kind token)
+        :lexeme (token-lexeme token)
+        :value (token-value token)
+        :span (token-span token)))
+
+      ((eq (token-kind token)
+           :identifier)
+       (parser-consume parser)
+       (make-surface-variable
+        :name (token-lexeme token)
+        :span (token-span token)))
+
+      ((parser-punctuator-p parser "(")
+       (parser-consume parser)
+       (let ((expression (parse-expression parser)))
+         (parser-expect-punctuator parser ")")
+         expression))
+
+      (t
+       (signal-parser-error
+        parser
+        (format nil
+                "expected an expression, got ~S"
+                (token-lexeme token)))))))
+
+(defun parse-expression (parser &optional (min-binding-power 0))
+  "parse a ctm expresysion, but the binding power must be greater than given arg"
+  (let* ((start-token (parser-peek parser))
+         (left (parse-prefix parser)))
+    (loop
+      (let ((rule (postfix-rule (parser-peek parser))))
+        (cond
+          (rule
+           (destructuring-bind (priority parse-function) rule
+             (when (< priority min-binding-power)
+               (return left))
+             (setf left
+                   (funcall parse-function parser left start-token))))
+          (t
+           (let* ((operator (parser-peek parser))
+                  (priority (infix-priority operator)))
+             (unless priority
+               (return left))
+
+             (destructuring-bind (left-power right-power) priority
+               (when (< left-power min-binding-power)
+                 (return left))
+
+               (parser-consume parser)
+
+               (let ((right (parse-expression parser right-power)))
+                 (setf left (make-surface-infix
+                             :operator (token-lexeme operator)
+                             :left left
+                             :right right
+                             :span (span-between start-token
+                                                 (parser-peek parser -1)))))))))))))
+
+(defun parse-application (parser left start-token)
+  "parse a function application after its function expression"
+  (parser-expect-punctuator parser "(")
+  (let ((arguments '()))
+    (unless (parser-punctuator-p parser ")")
+      (loop
+        (push (parse-expression parser) arguments)
+        (if (parser-punctuator-p parser ",")
+            (parser-consume parser)
+            (return))))
+
+    (let ((end-token (parser-expect-punctuator parser ")")))
+      (make-surface-application
+       :function left
+       :arguments (nreverse arguments)
+       :span (span-between start-token end-token)))))
+
+(defun parse-expression-raw (source)
+  "parse a source string into a surface expression"
+  (let ((parser (make-parser :tokens (tokenize source))))
+    (let ((expression (parse-expression parser)))
+      (unless (parser-eof-p parser)
+        (signal-parser-error
+         parser
+         (format nil
+                 "unexpected token ~S"
+                 (token-lexeme (parser-peek parser)))))
+      expression)))

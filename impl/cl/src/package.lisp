@@ -8,7 +8,8 @@
            #:token-value
            #:token-line
            #:token-column
-           #:lex-error
-           #:lex-error-message
-           #:lex-error-line
-           #:lex-error-column))
+           #:lexer-error
+           #:lexer-error-message
+           #:lexer-error-line
+           #:lexer-error-column
+           #:parse-raw))
