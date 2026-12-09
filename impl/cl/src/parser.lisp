@@ -103,6 +103,8 @@
                lexeme
                (token-lexeme (parser-peek parser))))))
 
+;;; expression
+
 (defun parse-prefix (parser)
   "parse prefix expression"
   (let ((token (parser-peek parser)))
@@ -213,3 +215,62 @@
                  "unexpected token ~S"
                  (token-lexeme (parser-peek parser)))))
       expression)))
+
+;;; top level
+
+(defun parse-item (parser)
+  "parse a binding or a signature"
+  (let ((name-token (parser-peek parser)))
+    (unless (eq (token-kind name-token) :identifier)
+      (signal-parser-error
+       parser
+       (format nil
+               "expected a binding name, got ~S"
+               (token-lexeme name-token))))
+    (parser-consume parser)
+    (let ((annotation (when (parser-punctuator-p parser ":")
+                        (parser-consume parser)
+                        (parse-expression parser))))
+      (cond
+        ((or (parser-punctuator-p parser "=")
+             (parser-punctuator-p parser "<-"))
+         (let ((recursive-p (string= "<-"
+                                     (token-lexeme
+                                      (parser-peek parser)))))
+           (parser-consume parser)
+           (let ((value (parse-expression parser)))
+             (make-surface-binding
+              :name (token-lexeme name-token)
+              :annotation annotation
+              :value value
+              :recursive-p recursive-p
+              :span (span-between name-token
+                                  (parser-peek parser -1))))))
+        (annotation
+         (make-surface-signature
+          :name (token-lexeme name-token)
+          :annotation annotation
+          :span (span-between name-token
+                              (parser-peek parser -1))))
+        (t
+         (signal-parser-error
+          parser
+          "expected an annotation, '=' or '<-' after the key name"))))))
+
+(defun parse-program (parser)
+  "parse top level bindings and signatures into a surface program"
+  (let ((start-token (parser-peek parser))
+        (items '()))
+    (loop until (parser-eof-p parser)
+          do (push (parse-item parser) items))
+    (make-surface-program
+     :items (nreverse items)
+     :span (if items
+               (span-between start-token
+                             (parser-peek parser -1))
+               (token-span start-token)))))
+
+(defun parse-program-raw (source)
+  "parse a source string into a surface program"
+  (parse-program
+   (make-parser :tokens (tokenize source))))

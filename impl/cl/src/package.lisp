@@ -12,4 +12,5 @@
            #:lexer-error-message
            #:lexer-error-line
            #:lexer-error-column
-           #:parse-raw))
+           #:parse-expression-raw
+           #:parse-program-raw))
