@@ -4,6 +4,22 @@
   tokens
   (index 0))
 
+(defstruct parenthesized-entry
+  name
+  expression
+  annotation
+  span)
+
+(defstruct parenthesized
+  entries
+  span)
+
+(defstruct function-heading
+  implicit-parameters
+  constraints
+  parenthesized
+  span)
+
 (define-condition parser-error (error)
   ((message
     :initarg :message
@@ -61,6 +77,9 @@
     ("/" . (60 61))
     ("%" . (60 61))))
 
+(defconstant +lambda-priority+ 10)
+(defconstant +function-type-priority+ 20)
+
 ;; rules of postfix punctuator
 ;; (punc . (r-power parse-fn))
 (defparameter *postfix-rules*
@@ -86,11 +105,14 @@
   (let ((token (parser-peek parser)))
     (eq (token-kind token) :eof)))
 
+(defun token-punctuator-p (token lexeme)
+  "check if the token is punctuator `lexeme'"
+  (and (eq (token-kind token) :punctuator)
+       (string= (token-lexeme token) lexeme)))
+
 (defun parser-punctuator-p (parser lexeme)
   "check if the current token is punctuator `lexeme'"
-  (let ((token (parser-peek parser)))
-    (and (eq (token-kind token) :punctuator)
-         (string= (token-lexeme token) lexeme))))
+  (token-punctuator-p (parser-peek parser) lexeme))
 
 (defun parser-expect-punctuator (parser lexeme)
   "consume punctuator `lexeme' or else throw error"
@@ -104,6 +126,117 @@
                (token-lexeme (parser-peek parser))))))
 
 ;;; expression
+
+(defun parse-parenthesized-entry (parser)
+  "parse one parenthesized entry without deciding its role"
+  (let ((start-token (parser-peek parser)))
+    (if (and (eq (token-kind start-token) :identifier)
+             (token-punctuator-p (parser-peek parser 1) ":"))
+        (let ((name-token (parser-consume parser)))
+          (parser-expect-punctuator parser ":")
+          (let ((annotation (parse-expression parser)))
+            (make-parenthesized-entry
+             :name (token-lexeme name-token)
+             :expression nil
+             :annotation annotation
+             :span (span-between start-token
+                                 (parser-peek parser -1)))))
+        (let ((expression (parse-expression parser)))
+          (make-parenthesized-entry
+           :name nil
+           :expression expression
+           :annotation nil
+           :span (span-between start-token
+                               (parser-peek parser -1)))))))
+
+(defun parse-parenthesized (parser)
+  "parse parenthesized entries without deciding their role"
+  (let ((start-token (parser-expect-punctuator parser "("))
+        (entries '()))
+    (unless (parser-punctuator-p parser ")")
+      (loop
+        (push (parse-parenthesized-entry parser) entries)
+        (if (parser-punctuator-p parser ",")
+            (parser-consume parser)
+            (return))))
+    (let ((end-token (parser-expect-punctuator parser ")")))
+      (make-parenthesized
+       :entries (nreverse entries)
+       :span (span-between start-token end-token)))))
+
+(defun resolve-parenthesized (parser node)
+  "resolve temporary parenthesized forms unless an arrow follows"
+  (cond
+    ((function-heading-p node)
+     (unless (or (parser-punctuator-p parser "=>")
+                 (parser-punctuator-p parser "->"))
+       (signal-parser-error
+        parser
+        "implicit function heading requires '=>' or '->'"))
+     node)
+    ((not (parenthesized-p node))
+     node)
+    (t
+     (let ((entries (parenthesized-entries node)))
+       (cond
+         ((or (parser-punctuator-p parser "=>")
+              (parser-punctuator-p parser "->"))
+          node)
+         ((and (= (length entries) 1)
+               (null (parenthesized-entry-name (first entries)))
+               (null (parenthesized-entry-annotation (first entries))))
+          (parenthesized-entry-expression (first entries)))
+         (t
+          (signal-parser-error
+           parser
+           "parenthesized entries require '=>' or '->'")))))))
+
+(defun parse-implicit-parameter (parser)
+  "parse one implicit parameter"
+  (let ((name-token (parser-peek parser)))
+    (unless (eq (token-kind name-token) :identifier)
+      (signal-parser-error
+       parser
+       (format nil "expected an implicit parameter name, got ~S"
+               (token-lexeme name-token))))
+    (parser-consume parser)
+    (let ((annotation
+            (when (parser-punctuator-p parser ":")
+              (parser-consume parser)
+              (parse-expression parser))))
+      (make-surface-parameter
+       :name (token-lexeme name-token)
+       :annotation annotation
+       :span (span-between name-token (parser-peek parser -1))))))
+
+(defun parse-function-heading (parser)
+  "parse implicit parameters and their parenthesized function heading"
+  (let ((start-token (parser-expect-punctuator parser "<"))
+        (parameters '())
+        (constraints '()))
+    (when (parser-punctuator-p parser ">")
+      (signal-parser-error parser "implicit parameter list must not be empty"))
+    (loop
+      (push (parse-implicit-parameter parser) parameters)
+      (if (parser-punctuator-p parser ",")
+          (parser-consume parser)
+          (return)))
+    (when (parser-punctuator-p parser "|")
+      (parser-consume parser)
+      (loop
+        (push (parse-expression parser) constraints)
+        (if (parser-punctuator-p parser "&")
+            (parser-consume parser)
+            (return))))
+    (parser-expect-punctuator parser ">")
+    (unless (parser-punctuator-p parser "(")
+      (signal-parser-error parser "expected '(' after implicit parameters"))
+    (let ((parenthesized (parse-parenthesized parser)))
+      (make-function-heading
+       :implicit-parameters (nreverse parameters)
+       :constraints (nreverse constraints)
+       :parenthesized parenthesized
+       :span (span-between start-token (parser-peek parser -1))))))
 
 (defun parse-prefix (parser)
   "parse prefix expression"
@@ -126,10 +259,10 @@
         :span (token-span token)))
 
       ((parser-punctuator-p parser "(")
-       (parser-consume parser)
-       (let ((expression (parse-expression parser)))
-         (parser-expect-punctuator parser ")")
-         expression))
+       (parse-parenthesized parser))
+
+      ((parser-punctuator-p parser "<")
+       (parse-function-heading parser))
 
       (t
        (signal-parser-error
@@ -141,10 +274,20 @@
 (defun parse-expression (parser &optional (min-binding-power 0))
   "parse a ctm expresysion, but the binding power must be greater than given arg"
   (let* ((start-token (parser-peek parser))
-         (left (parse-prefix parser)))
+         (left (resolve-parenthesized parser (parse-prefix parser))))
     (loop
       (let ((rule (postfix-rule (parser-peek parser))))
         (cond
+          ((parser-punctuator-p parser "->")
+           (when (< +function-type-priority+ min-binding-power)
+             (return left))
+           (setf left
+                 (parse-function-arrow parser left start-token)))
+          ((parser-punctuator-p parser "=>")
+           (when (< +lambda-priority+ min-binding-power)
+             (return left))
+           (setf left
+                 (parse-lambda parser left start-token)))
           (rule
            (destructuring-bind (priority parse-function) rule
              (when (< priority min-binding-power)
@@ -170,6 +313,129 @@
                              :right right
                              :span (span-between start-token
                                                  (parser-peek parser -1)))))))))))))
+
+(defun function-type-parameters (parser left start-token)
+  "convert an expression or parenthesized entries into function type parameters"
+  (if (parenthesized-p left)
+      (mapcar
+       (lambda (entry)
+         (if (parenthesized-entry-name entry)
+             (make-surface-parameter
+              :name (parenthesized-entry-name entry)
+              :annotation (parenthesized-entry-annotation entry)
+              :span (parenthesized-entry-span entry))
+             (make-surface-parameter
+              :name nil
+              :annotation (parenthesized-entry-expression entry)
+              :span (parenthesized-entry-span entry))))
+       (parenthesized-entries left))
+      (list (make-surface-parameter
+             :name nil
+             :annotation left
+             :span (span-between start-token
+                                 (parser-peek parser -1))))))
+
+(defun parse-function-arrow (parser left start-token &optional implicit-parameters implicit-constraints)
+  "parse a function type after its parameter list"
+  (let* ((implicit-parameters
+           (or implicit-parameters
+               (when (function-heading-p left)
+                 (function-heading-implicit-parameters left))))
+         (implicit-constraints
+           (or implicit-constraints
+               (when (function-heading-p left)
+                 (function-heading-constraints left))))
+         (left (if (function-heading-p left)
+                   (function-heading-parenthesized left)
+                   left))
+         (parameters (function-type-parameters parser left start-token)))
+    (parser-expect-punctuator parser "->")
+    (let ((result (parse-expression parser +function-type-priority+)))
+      (make-surface-function-type
+       :implicit-parameters implicit-parameters
+       :implicit-constraints implicit-constraints
+       :parameters parameters
+       :result result
+       :span (span-between start-token (parser-peek parser -1))))))
+
+(defun lambda-parameters (parser left)
+  "convert an expression or parenthesized entries into lambda parameters"
+  (cond
+    ((surface-variable-p left)
+     (list (make-surface-parameter
+            :name (surface-variable-name left)
+            :annotation nil
+            :span (surface-variable-span left))))
+    ((surface-function-type-p left)
+     (mapcar
+      (lambda (parameter)
+        (cond
+          ((surface-parameter-name parameter)
+           parameter)
+          ((surface-variable-p (surface-parameter-annotation parameter))
+           (make-surface-parameter
+            :name (surface-variable-name
+                   (surface-parameter-annotation parameter))
+            :annotation nil
+            :span (surface-parameter-span parameter)))
+          (t
+           (signal-parser-error
+            parser
+            "lambda parameters must be identifiers or annotated identifiers"))))
+      (surface-function-type-parameters left)))
+    ((parenthesized-p left)
+     (mapcar
+      (lambda (entry)
+        (cond
+          ((parenthesized-entry-name entry)
+           (make-surface-parameter
+            :name (parenthesized-entry-name entry)
+            :annotation (parenthesized-entry-annotation entry)
+            :span (parenthesized-entry-span entry)))
+          ((surface-variable-p (parenthesized-entry-expression entry))
+           (let ((expression (parenthesized-entry-expression entry)))
+             (make-surface-parameter
+              :name (surface-variable-name expression)
+              :annotation nil
+              :span (surface-variable-span expression))))
+          (t
+           (signal-parser-error
+            parser
+            "lambda parameters must be identifiers or annotated identifiers"))))
+      (parenthesized-entries left)))
+    (t
+     (signal-parser-error parser "invalid lambda parameter list"))))
+
+(defun parse-lambda (parser left start-token &optional implicit-parameters implicit-constraints)
+  "parse a lambda after its parameter list"
+  (let* ((implicit-parameters
+           (or implicit-parameters
+               (when (function-heading-p left)
+                 (function-heading-implicit-parameters left))))
+         (implicit-constraints
+           (or implicit-constraints
+               (when (function-heading-p left)
+                 (function-heading-constraints left))))
+         (left (if (function-heading-p left)
+                   (function-heading-parenthesized left)
+                   left))
+         (parameters (lambda-parameters parser left))
+         (result-annotation (when (surface-function-type-p left)
+                              (surface-function-type-result left))))
+    (when (surface-function-type-p left)
+      (setf implicit-parameters
+            (surface-function-type-implicit-parameters left)
+            implicit-constraints
+            (surface-function-type-implicit-constraints left)))
+    (parser-expect-punctuator parser "=>")
+    (let ((body (parse-expression parser +lambda-priority+)))
+      (make-surface-lambda
+       :implicit-parameters implicit-parameters
+       :implicit-constraints implicit-constraints
+       :parameters parameters
+       :result-annotation result-annotation
+       :body body
+       :span (span-between start-token (parser-peek parser -1))))))
 
 (defun parse-application (parser left start-token)
   "parse a function application after its function expression"

@@ -81,6 +81,7 @@
 ;; function type expression
 (defstruct surface-function-type
   implicit-parameters
+  implicit-constraints
   parameters
   result
   span)
@@ -88,6 +89,7 @@
 ;; lambda function
 (defstruct surface-lambda
   implicit-parameters
+  implicit-constraints
   parameters
   result-annotation
   body
@@ -102,7 +104,6 @@
 (defstruct surface-parameter
   name
   annotation
-  constraints
   span)
 
 ;; function's application
@@ -218,10 +219,36 @@
     (surface-variable
      `(:variable
        ,(surface-variable-name node)))
-    ;; (surface-function-type)
-    ;; (surface-lambda)
+    (surface-function-type
+     `(:function-type
+       ,(mapcar #'surface-ast->s-expression
+                (surface-function-type-implicit-parameters node))
+       ,(mapcar #'surface-ast->s-expression
+                (surface-function-type-implicit-constraints node))
+       ,(mapcar #'surface-ast->s-expression
+                (surface-function-type-parameters node))
+       ,(surface-ast->s-expression
+         (surface-function-type-result node))))
+    (surface-lambda
+     `(:lambda
+       ,(mapcar #'surface-ast->s-expression
+                (surface-lambda-implicit-parameters node))
+       ,(mapcar #'surface-ast->s-expression
+                (surface-lambda-implicit-constraints node))
+       ,(mapcar #'surface-ast->s-expression
+                (surface-lambda-parameters node))
+       ,(when (surface-lambda-result-annotation node)
+          (surface-ast->s-expression
+           (surface-lambda-result-annotation node)))
+       ,(surface-ast->s-expression
+         (surface-lambda-body node))))
     ;; (surface-section)
-    ;; (surface-parameter)
+    (surface-parameter
+     `(:parameter
+       ,(surface-parameter-name node)
+       ,(when (surface-parameter-annotation node)
+          (surface-ast->s-expression
+           (surface-parameter-annotation node)))))
     (surface-application
      `(:application
        ,(surface-ast->s-expression
