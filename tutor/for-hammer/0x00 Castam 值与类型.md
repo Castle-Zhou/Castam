@@ -16,10 +16,10 @@
 它们都有类型：
 
 ```ctm
-1:      Int
-3.14:   Float
+1:        Int
+3.14:     Float
 "Castam": String
-{}:     Unit
+{}:       Unit
 ```
 
 从上面的例子我们可以发现，每个值都有类型，类型写在值的右边，中间用 `:` 隔开，如 `1: Int` 表示 `1` 的类型是 `Int`。
@@ -31,7 +31,7 @@
 在 Castam 里，表达式是可以计算出值的代码片段。例如：
 
 ```ctm
-1 + 2  // 计算出 3
+1 + 2    // 计算出 3
 "Castam" // 计算出 "Castam"
 ```
 
@@ -97,5 +97,5 @@ Int: TypeUniverse(1) // 累积：第 0 层的类型也是第 1 层的类型
 
 ```ctm
 answer: Int = "Castam" // 类型错误：String 不是 Int
-{}: Int             // 类型错误：{} 是 Unit
+{}: Int                // 类型错误：{} 是 Unit
 ```
