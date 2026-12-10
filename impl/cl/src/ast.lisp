@@ -255,7 +255,12 @@
          (surface-application-function node))
        ,@(mapcar #'surface-ast->s-expression
                  (surface-application-arguments node))))
-    ;; (surface-implicit-application)
+    (surface-implicit-application
+     `(:implicit-application
+       ,(surface-ast->s-expression
+         (surface-implicit-application-function node))
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-implicit-application-arguments node))))
     ;; (surface-prefix)
     (surface-infix
      `(:infix

@@ -71,7 +71,8 @@
 ;; priority of infix operators
 ;; (op . (l-power r-power))
 (defparameter *infix-priority*
-  '(("+" . (50 51))
+  '(("<" . (40 41))
+    ("+" . (50 51))
     ("-" . (50 51))
     ("*" . (60 61))
     ("/" . (60 61))
@@ -79,6 +80,7 @@
 
 (defconstant +lambda-priority+ 10)
 (defconstant +function-type-priority+ 20)
+(defconstant +implicit-application-priority+ 80)
 
 ;; rules of postfix punctuator
 ;; (punc . (r-power parse-fn))
@@ -271,48 +273,95 @@
                 "expected an expression, got ~S"
                 (token-lexeme token)))))))
 
+(defun parse-infix-expression (parser left start-token min-binding-power)
+  "parse an infix continuation, or return nil when none applies"
+  (let* ((operator (parser-peek parser))
+         (priority (infix-priority operator)))
+    (when priority
+      (destructuring-bind (left-power right-power) priority
+        (when (>= left-power min-binding-power)
+          (parser-consume parser)
+          (let ((right (parse-expression parser right-power)))
+            (make-surface-infix
+             :operator (token-lexeme operator)
+             :left left
+             :right right
+             :span (span-between start-token
+                                 (parser-peek parser -1)))))))))
+
+(defun parse-expression-step (parser left start-token min-binding-power)
+  "parse one expression continuation and also returns whether parsing should continue"
+  (let* ((rule (postfix-rule (parser-peek parser)))
+         (implicit-node
+           (when (and (parser-punctuator-p parser "<")
+                      (>= +implicit-application-priority+
+                          min-binding-power))
+             (try-parse-implicit-application
+              parser left start-token))))
+    (cond
+      ((parser-punctuator-p parser "->")
+       (if (< +function-type-priority+ min-binding-power)
+           (values left nil)
+           (values (parse-function-arrow parser left start-token) t)))
+      ((parser-punctuator-p parser "=>")
+       (if (< +lambda-priority+ min-binding-power)
+           (values left nil)
+           (values (parse-lambda parser left start-token) t)))
+      (implicit-node
+       (values implicit-node t))
+      (rule
+       (destructuring-bind (priority parse-function) rule
+         (if (< priority min-binding-power)
+             (values left nil)
+             (values (funcall parse-function parser left start-token) t))))
+      (t
+       (let ((node (parse-infix-expression
+                    parser left start-token min-binding-power)))
+         (if node
+             (values node t)
+             (values left nil)))))))
+
 (defun parse-expression (parser &optional (min-binding-power 0))
-  "parse a ctm expresysion, but the binding power must be greater than given arg"
+  "parse an expression with the given minimum binding power"
   (let* ((start-token (parser-peek parser))
          (left (resolve-parenthesized parser (parse-prefix parser))))
     (loop
-      (let ((rule (postfix-rule (parser-peek parser))))
-        (cond
-          ((parser-punctuator-p parser "->")
-           (when (< +function-type-priority+ min-binding-power)
-             (return left))
-           (setf left
-                 (parse-function-arrow parser left start-token)))
-          ((parser-punctuator-p parser "=>")
-           (when (< +lambda-priority+ min-binding-power)
-             (return left))
-           (setf left
-                 (parse-lambda parser left start-token)))
-          (rule
-           (destructuring-bind (priority parse-function) rule
-             (when (< priority min-binding-power)
-               (return left))
-             (setf left
-                   (funcall parse-function parser left start-token))))
-          (t
-           (let* ((operator (parser-peek parser))
-                  (priority (infix-priority operator)))
-             (unless priority
-               (return left))
+      (multiple-value-bind (next continue-p)
+          (parse-expression-step parser left start-token min-binding-power)
+        (unless continue-p
+          (return left))
+        (setf left next)))))
 
-             (destructuring-bind (left-power right-power) priority
-               (when (< left-power min-binding-power)
-                 (return left))
+(defun parse-implicit-application (parser left start-token)
+  "parse an implicit application after its function expression"
+  (parser-expect-punctuator parser "<")
+  (when (parser-punctuator-p parser ">")
+    (signal-parser-error parser "implicit argument list must not be empty"))
+  (let ((arguments '()))
+    (loop
+      (push (parse-expression parser) arguments)
+      (if (parser-punctuator-p parser ",")
+          (parser-consume parser)
+          (return)))
+    (let ((end-token (parser-expect-punctuator parser ">")))
+      (make-surface-implicit-application
+       :function left
+       :arguments (nreverse arguments)
+       :span (span-between start-token end-token)))))
 
-               (parser-consume parser)
-
-               (let ((right (parse-expression parser right-power)))
-                 (setf left (make-surface-infix
-                             :operator (token-lexeme operator)
-                             :left left
-                             :right right
-                             :span (span-between start-token
-                                                 (parser-peek parser -1)))))))))))))
+(defun try-parse-implicit-application (parser left start-token)
+  "try an implicit application followed by a call, or restore the parser"
+  (let ((checkpoint (parser-index parser)))
+    (handler-case
+        (let ((node (parse-implicit-application parser left start-token)))
+          (if (parser-punctuator-p parser "(")
+              node
+              (progn
+                (setf (parser-index parser) checkpoint)
+                nil)))
+      (parser-error ()
+        (setf (parser-index parser) checkpoint)
+        nil))))
 
 (defun function-type-parameters (parser left start-token)
   "convert an expression or parenthesized entries into function type parameters"
