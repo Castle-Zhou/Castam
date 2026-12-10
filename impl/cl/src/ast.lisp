@@ -194,7 +194,10 @@
      `(:combination-type
        ,@(mapcar #'surface-ast->s-expression
                  (surface-combination-type-keys node))))
-    ;; (surface-newtype)
+    (surface-newtype
+     `(:newtype
+       ,(surface-ast->s-expression
+         (surface-newtype-type node))))
     (surface-projection
      `(:projection
        ,(surface-ast->s-expression
@@ -282,7 +285,12 @@
        ,(surface-infix-operator node)
        ,(surface-ast->s-expression (surface-infix-left node))
        ,(surface-ast->s-expression (surface-infix-right node))))
-    ;; (surface-as)
+    (surface-as
+     `(:as
+       ,(surface-ast->s-expression
+         (surface-as-expression node))
+       ,(surface-ast->s-expression
+         (surface-as-type node))))
     ;; (surface-if)
     ;; (surface-sequence)
     ))

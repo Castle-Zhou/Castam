@@ -80,13 +80,15 @@
 
 (defconstant +lambda-priority+ 10)
 (defconstant +function-type-priority+ 20)
-(defconstant +implicit-application-priority+ 80)
+(defconstant +postfix-priority+ 80)
+(defconstant +as-priority+ 70)
 
-;; rules of postfix punctuator
-;; (punc . (r-power parse-fn))
+;; rules of postfix forms
+;; (token . (priority parse-fn))
 (defparameter *postfix-rules*
-  '(("(" . (80 parse-application))
-    ("." . (80 parse-projection))))
+  `(("(" . (,+postfix-priority+ parse-application))
+    ("." . (,+postfix-priority+ parse-projection))
+    ("as" . (,+as-priority+ parse-as))))
 
 (defun infix-priority (token)
   "get the priority of the punctuator token, returns (l-power r-power)"
@@ -96,11 +98,10 @@
                 :test #'string=))))
 
 (defun postfix-rule (token)
-  "get the postfix rule of the punctuator token"
-  (when (eq (token-kind token) :punctuator)
-    (cdr (assoc (token-lexeme token)
-                *postfix-rules*
-                :test #'string=))))
+  "get the postfix rule of the token"
+  (cdr (assoc (token-lexeme token)
+              *postfix-rules*
+              :test #'string=)))
 
 (defun parser-eof-p (parser)
   "check if the current token is eof"
@@ -262,6 +263,8 @@
         :span (token-span token)))
       ((parser-keyword-p parser "choice")
        (parse-choice parser))
+      ((parser-keyword-p parser "newtype")
+       (parse-newtype parser))
       ((eq (token-kind token)
            :identifier)
        (parser-consume parser)
@@ -302,7 +305,7 @@
   (let* ((rule (postfix-rule (parser-peek parser)))
          (implicit-node
            (when (and (parser-punctuator-p parser "<")
-                      (>= +implicit-application-priority+
+                      (>= +postfix-priority+
                           min-binding-power))
              (try-parse-implicit-application
               parser left start-token))))
@@ -519,13 +522,21 @@
 
 (defun parse-constructor (parser)
   "parse a constructor of choice type"
-  (let ((name-token (parser-peek parser)))
+  (let ((start-token (parser-peek parser))
+        (unique-p (when (parser-keyword-p parser "newtype")
+                    (parser-consume parser)
+                    t))
+        (name-token (parser-peek parser)))
     (unless (eq (token-kind name-token) :identifier)
       (signal-parser-error
        parser
        (format nil
                "expected a constructor name, got ~S"
                (token-lexeme name-token))))
+    (when (parser-keyword-p parser "newtype")
+      (signal-parser-error
+       parser
+       "expected a constructor name after 'newtype'"))
     (parser-consume parser)
     (let ((payload-types '()))
       (when (parser-punctuator-p parser "(")
@@ -543,8 +554,8 @@
       (make-surface-constructor
        :name (token-lexeme name-token)
        :payload-types (nreverse payload-types)
-       :unique-p nil
-       :span (span-between name-token
+       :unique-p unique-p
+       :span (span-between start-token
                            (parser-peek parser -1))))))
 
 (defun parse-choice (parser)
@@ -586,6 +597,25 @@
            :keys items
            :span (span-between start-token
                                end-token))))))
+
+(defun parse-newtype (parser)
+  "parse a newtype expression"
+  (let ((start-token (parser-consume parser)))
+    (let ((type (parse-expression parser +postfix-priority+)))
+      (make-surface-newtype
+       :type type
+       :span (span-between start-token
+                           (parser-peek parser -1))))))
+
+(defun parse-as (parser left start-token)
+  "parse an as expression after its expression"
+  (parser-consume parser)
+  (let ((type (parse-expression parser (1+ +as-priority+))))
+    (make-surface-as
+     :expression left
+     :type type
+     :span (span-between start-token
+                         (parser-peek parser -1)))))
 
 (defun parse-projection (parser left start-token)
   "parse a key's projection after the combination"
