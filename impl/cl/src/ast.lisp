@@ -15,12 +15,12 @@
 
 ;; conbination structure
 (defstruct surface-combination
-  fields
+  keys
   span)
 
 ;; combination type expression
 (defstruct surface-combination-type
-  fields
+  keys
   span)
 
 ;; newtype
@@ -186,8 +186,14 @@
      `(:program
        ,@(mapcar #'surface-ast->s-expression
                  (surface-program-items node))))
-    ;; (surface-combination)
-    ;; (surface-combination-type)
+    (surface-combination
+     `(:combination
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-combination-keys node))))
+    (surface-combination-type
+     `(:combination-type
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-combination-type-keys node))))
     ;; (surface-newtype)
     (surface-projection
      `(:projection

@@ -272,6 +272,8 @@
        (parse-parenthesized parser))
       ((parser-punctuator-p parser "<")
        (parse-function-heading parser))
+      ((parser-punctuator-p parser "{")
+       (parse-combination parser))
       (t
        (signal-parser-error
         parser
@@ -561,6 +563,29 @@
      :constructors (nreverse constructors)
      :span (span-between start-token
                          (parser-peek parser -1)))))
+
+;;; record type
+
+(defun parse-combination (parser)
+  "parse combination or its type expression"
+  (let ((start-token (parser-expect-punctuator parser "{"))
+        (items '()))
+    (loop until (parser-punctuator-p parser "}")
+          do (push (parse-item parser) items)
+             (when (parser-punctuator-p parser ",")
+               (parser-consume parser)))
+    (let ((end-token (parser-expect-punctuator parser "}"))
+          (items (nreverse items)))
+      (if (and items
+               (every #'surface-signature-p items))
+          (make-surface-combination-type
+           :keys items
+           :span (span-between start-token
+                               end-token))
+          (make-surface-combination
+           :keys items
+           :span (span-between start-token
+                               end-token))))))
 
 (defun parse-projection (parser left start-token)
   "parse a key's projection after the combination"
