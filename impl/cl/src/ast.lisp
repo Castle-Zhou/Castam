@@ -210,8 +210,17 @@
        ,(surface-ast->s-expression
          (surface-signature-annotation node))))
     ;; (surface-multiplicity)
-    ;; (surface-choice)
-    ;; (surface-constructor)
+    (surface-choice
+     `(:choice
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-choice-constructors node))))
+    (surface-constructor
+     `(,(if (surface-constructor-unique-p node)
+            :unique-constructor
+            :constructor)
+       ,(surface-constructor-name node)
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-constructor-payload-types node))))
     (surface-literal
      `(:literal
        ,(surface-literal-kind node)
@@ -231,17 +240,17 @@
          (surface-function-type-result node))))
     (surface-lambda
      `(:lambda
-       ,(mapcar #'surface-ast->s-expression
-                (surface-lambda-implicit-parameters node))
-       ,(mapcar #'surface-ast->s-expression
-                (surface-lambda-implicit-constraints node))
-       ,(mapcar #'surface-ast->s-expression
-                (surface-lambda-parameters node))
-       ,(when (surface-lambda-result-annotation node)
-          (surface-ast->s-expression
-           (surface-lambda-result-annotation node)))
-       ,(surface-ast->s-expression
-         (surface-lambda-body node))))
+          ,(mapcar #'surface-ast->s-expression
+            (surface-lambda-implicit-parameters node))
+        ,(mapcar #'surface-ast->s-expression
+                 (surface-lambda-implicit-constraints node))
+        ,(mapcar #'surface-ast->s-expression
+                 (surface-lambda-parameters node))
+        ,(when (surface-lambda-result-annotation node)
+           (surface-ast->s-expression
+            (surface-lambda-result-annotation node)))
+        ,(surface-ast->s-expression
+          (surface-lambda-body node))))
     ;; (surface-section)
     (surface-parameter
      `(:parameter

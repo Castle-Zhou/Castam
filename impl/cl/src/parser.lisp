@@ -127,7 +127,13 @@
                lexeme
                (token-lexeme (parser-peek parser))))))
 
-;;; expression
+(defun parser-keyword-p (parser lexeme)
+  "check if the current token is keyword identifier `lexeme'"
+  (let ((token (parser-peek parser)))
+    (and (eq (token-kind token) :identifier)
+         (string= (token-lexeme token) lexeme))))
+
+;;; parenthesis
 
 (defun parse-parenthesized-entry (parser)
   "parse one parenthesized entry without deciding its role"
@@ -240,6 +246,8 @@
        :parenthesized parenthesized
        :span (span-between start-token (parser-peek parser -1))))))
 
+;;; basic expression
+
 (defun parse-prefix (parser)
   "parse prefix expression"
   (let ((token (parser-peek parser)))
@@ -252,20 +260,18 @@
         :lexeme (token-lexeme token)
         :value (token-value token)
         :span (token-span token)))
-
+      ((parser-keyword-p parser "choice")
+       (parse-choice parser))
       ((eq (token-kind token)
            :identifier)
        (parser-consume parser)
        (make-surface-variable
         :name (token-lexeme token)
         :span (token-span token)))
-
       ((parser-punctuator-p parser "(")
        (parse-parenthesized parser))
-
       ((parser-punctuator-p parser "<")
        (parse-function-heading parser))
-
       (t
        (signal-parser-error
         parser
@@ -332,6 +338,8 @@
           (return left))
         (setf left next)))))
 
+;;; function application
+
 (defun parse-implicit-application (parser left start-token)
   "parse an implicit application after its function expression"
   (parser-expect-punctuator parser "<")
@@ -362,6 +370,25 @@
       (parser-error ()
         (setf (parser-index parser) checkpoint)
         nil))))
+
+(defun parse-application (parser left start-token)
+  "parse a function application after its function expression"
+  (parser-expect-punctuator parser "(")
+  (let ((arguments '()))
+    (unless (parser-punctuator-p parser ")")
+      (loop
+        (push (parse-expression parser) arguments)
+        (if (parser-punctuator-p parser ",")
+            (parser-consume parser)
+            (return))))
+
+    (let ((end-token (parser-expect-punctuator parser ")")))
+      (make-surface-application
+       :function left
+       :arguments (nreverse arguments)
+       :span (span-between start-token end-token)))))
+
+;;; lambda
 
 (defun function-type-parameters (parser left start-token)
   "convert an expression or parenthesized entries into function type parameters"
@@ -486,22 +513,54 @@
        :body body
        :span (span-between start-token (parser-peek parser -1))))))
 
-(defun parse-application (parser left start-token)
-  "parse a function application after its function expression"
-  (parser-expect-punctuator parser "(")
-  (let ((arguments '()))
-    (unless (parser-punctuator-p parser ")")
-      (loop
-        (push (parse-expression parser) arguments)
-        (if (parser-punctuator-p parser ",")
-            (parser-consume parser)
-            (return))))
+;;; choice type
 
-    (let ((end-token (parser-expect-punctuator parser ")")))
-      (make-surface-application
-       :function left
-       :arguments (nreverse arguments)
-       :span (span-between start-token end-token)))))
+(defun parse-constructor (parser)
+  "parse a constructor of choice type"
+  (let ((name-token (parser-peek parser)))
+    (unless (eq (token-kind name-token) :identifier)
+      (signal-parser-error
+       parser
+       (format nil
+               "expected a constructor name, got ~S"
+               (token-lexeme name-token))))
+    (parser-consume parser)
+    (let ((payload-types '()))
+      (when (parser-punctuator-p parser "(")
+        (parser-consume parser)
+        (when (parser-punctuator-p parser ")")
+          (signal-parser-error
+           parser
+           "payload of the constructor must not be empty"))
+        (loop
+          (push (parse-expression parser) payload-types)
+          (if (parser-punctuator-p parser ",")
+              (parser-consume parser)
+              (return)))
+        (parser-expect-punctuator parser ")"))
+      (make-surface-constructor
+       :name (token-lexeme name-token)
+       :payload-types (nreverse payload-types)
+       :unique-p nil
+       :span (span-between name-token
+                           (parser-peek parser -1))))))
+
+(defun parse-choice (parser)
+  "parse a choice type define expression"
+  (let ((start-token (parser-peek parser))
+        (constructors '()))
+    (parser-consume parser)
+    (parser-expect-punctuator parser "{")
+    (loop
+      until (parser-punctuator-p parser "}")
+      do  (push (parse-constructor parser) constructors)
+          (when (parser-punctuator-p parser ",")
+            (parser-consume parser)))
+    (parser-expect-punctuator parser "}")
+    (make-surface-choice
+     :constructors (nreverse constructors)
+     :span (span-between start-token
+                         (parser-peek parser -1)))))
 
 (defun parse-projection (parser left start-token)
   "parse a key's projection after the combination"
