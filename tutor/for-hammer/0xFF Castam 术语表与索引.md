@@ -10,6 +10,7 @@
 | 构造子                  | `Some`、`None`、`Cons` 等                            | `choice` 的标签                        |
 | `newtype`               | 给组合或 `choice` 名义身份；构造子前让构造子全局唯一 | 运行时无额外包装                       |
 | `mutual`                | 互递归定义块，返回组合                               | `c = mutual { ... }`                   |
+| `total`                 | 函数对所有输入都终止的保证                           | 普通函数类型不承诺终止                 |
 | `refinement`            | 类型 + 谓词，用依赖组合表达                          | `{ value: A, proof: P(value) }`        |
 | 类型命名空间            | `类型名.名字`；`@ = 类型名` 可整体打开               | 只挂在独特类型上                       |
 | 依赖组合                | `{ n: Nat, xs: Vect(n, A) }`                         | Sigma / existential                    |
@@ -36,6 +37,11 @@
 | `rewrite`               | 用等式改写目标                                       | `rewrite(proof, expr)`                 |
 | `Dec`                   | 可判定：`Yes(proof)` / `No(contra)`                  | 不是 `Bool`                            |
 | `impossible`            | 不可能分支的标记                                     | 编译器检查分支不可达                   |
+| `Rel`                   | 类型上的递归关系                                     | `total ((A, A) -> Type)`               |
+| `Acc`                   | 沿某个关系不会无限递归的证据                         | `Acc(R, x)`                            |
+| `WellFounded`           | 关系中的所有值都可访问                               | `total ((x: A) -> Acc(R, x))`          |
+| `wfRec`                 | 一般良基递归器                                       | 递归调用提供关系证明                   |
+| `measureRec`            | 自然数度量递归器                                     | 由 `wfRec` 派生                        |
 | `Actor`                 | 并发计算单元                                         | `Actor(M)` 是句柄                      |
 | `Channel`               | 消息通道                                             | `Channel(A)` 是普通句柄                |
 | `mailbox`               | `actor` 的消息队列                                   | 按发送顺序处理                         |
@@ -43,6 +49,7 @@
 | `export` / `exportImpl` | 导出值和实现                                         | 模块最后                               |
 | `import` / `importImpl` | 导入值和实现                                         | 字符串路径                             |
 | `project.ctm`           | 项目清单                                             | 根目录、库、入口                       |
+| `castam`                | Castam 的统一命令行工具                              | 编译、运行、测试和包管理               |
 
 ## 关键字
 
@@ -51,6 +58,7 @@
 | `newtype`（类型前）           | 给组合 / `choice` 名义身份                            | `A = newtype { q: Int }`                              |
 | `newtype`（构造子前）         | 构造子进全局表，程序内唯一                            | `newtype True`                                        |
 | `mutual`                      | 互递归块                                              | `c = mutual { ... }`                                  |
+| `total`                       | 函数类型的终止保证                                    | `total (Nat -> Nat)`                                  |
 | `choice`                      | 变体类型                                              | `Maybe = (A: Type) => choice { Some(A), None }`       |
 | `interface`                   | 接口声明                                              | `Eq = interface (A: Type) => { eq: (A, A) -> Bool }`  |
 | `impl`                        | 实例实现                                              | `Eq(Int) = impl { eq = eqInt }`                       |
@@ -83,6 +91,7 @@ x: Int = 1            // 类型标注
 inc: (Int) -> Int = (x) => x + 1
 id: <A: Type>(A) -> A = <A>(x) => x
 add: (Int, Int) -> Int = (x, y) => x + y
+totalInc: total (Int -> Int) = (x) => x + 1
 ```
 
 ### 组合
@@ -179,6 +188,7 @@ exportImpl { Eq(Color) }
 | `0x0D` | 模块与工程化       |
 | `0x0E` | 证明与等式         |
 | `0x0F` | 编译与运行时表示   |
+| `0x10` | 良基递归           |
 | `0xFD` | 测试与纯模型       |
 | `0xFE` | 标准库 API         |
 | `0xFF` | 术语表与索引       |

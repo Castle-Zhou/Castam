@@ -40,6 +40,8 @@ plusComm: (n: Nat, m: Nat) -> erase Equal(plus(n, m), plus(m, n))
 
 `plusComm` 在编译期检查，运行时没有这个值。
 
+`total` 属性也只用于编译期检查。普通函数和 total 函数的运行时表示相同，函数值上不需要额外的 total 标记。
+
 `erase` 值参数运行时也不存在：
 
 ```ctm

@@ -43,6 +43,52 @@ Dec: (A: Type) -> Type
 Dec = (A: Type) => choice { Yes(A), No((A) -> Void) }
 ```
 
+## 良基递归
+
+```ctm
+Rel = (A: Type) => total ((A, A) -> Type)
+
+Acc: <A: Type>(R: Rel(A), x: A) -> Type
+AccIntro: <A: Type, R: Rel(A), x: A>(
+  below: total ((y: A, R(y, x)) -> Acc(R, y))
+) -> Acc(R, x)
+
+WellFounded: <A: Type>(Rel(A)) -> Type
+WellFounded = <A>(R) => total ((x: A) -> Acc(R, x))
+
+wfRec: <I: Type, R: Rel(I), B: total ((I) -> Type)>(
+  erase WellFounded(R),
+  step: total (
+    (x: I, rec: (y: I, erase R(y, x)) -> B(y)) -> B(x)
+  )
+) -> total ((x: I) -> B(x))
+
+Less: (Nat, Nat) -> Type
+Less = (m, n) => {
+  k: Nat,
+  proof: erase Equal(S(plus(m, k)), n)
+}
+
+decLess: (m: Nat, n: Nat) -> Dec(Less(m, n))
+wfNatLess: erase WellFounded(Less)
+
+MeasureLess: <A: Type>(total ((A) -> Nat), A, A) -> Type
+MeasureLess = <A>(measure, y, x) => Less(measure(y), measure(x))
+
+wfMeasure: <A: Type>(measure: total ((A) -> Nat))
+  -> erase WellFounded((y, x) => MeasureLess(measure, y, x))
+
+measureRec: <A: Type, B: total ((A) -> Type)>(
+  measure: total ((A) -> Nat),
+  step: total (
+    (x: A, rec: (y: A, erase Less(measure(y), measure(x))) -> B(y))
+      -> B(x)
+  )
+) -> total ((x: A) -> B(x))
+```
+
+`wfRec` 是一般良基递归器。`measureRec` 是由它派生的自然数度量形式。
+
 ## 列表类型
 
 ```ctm
@@ -567,6 +613,9 @@ Char 的函数也在 `Char` 命名空间下；`@ = Char` 的用法和 `String` �
 ```ctm
 plus: (Nat, Nat) -> Nat
 pred: (Nat) -> Maybe(Nat)
+half: total (Nat -> Nat)
+isOdd: total (Nat -> Bool)
+halfLess: (k: Nat) -> erase Less(half(S(S(k))), S(S(k)))
 ```
 
 ## os
