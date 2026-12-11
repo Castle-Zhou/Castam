@@ -80,6 +80,36 @@ WellFounded = <A>(R) => total ((x: A) -> Acc(R, x))
 wfNatLess: erase WellFounded(Less)
 ```
 
+再看一个完整的证明。自然数前驱关系可以写成：
+
+```ctm
+Pred: (Nat, Nat) -> Type
+Pred = (y, x) => Equal(S(y), x)
+```
+
+`Pred(y, x)` 表示 `x = S(y)`。每个自然数只有有限个前驱，因此这个关系是良基的：
+
+```ctm
+wfPred: (n: Nat) -> Acc(Pred, n)
+wfPred <-
+  (@Z) =>
+    AccIntro((y, p) =>
+      absurd(noSZ(y)(p))
+    )
+
+  <| (@S(k)) =>
+    AccIntro((y, p) =>
+      rewrite(
+        sym(sInjective(p)),
+        wfPred(k)
+      )
+    )
+```
+
+在 `Z` 分支，`p: Equal(S(y), Z)` 不可能成立，所以用 `noSZ` 和 `absurd` 消去。在 `S(k)` 分支，`p: Equal(S(y), S(k))`。`sInjective(p)` 给出 `Equal(y, k)`，取对称后改写 `wfPred(k)`，就得到需要的 `Acc(Pred, y)`。
+
+`wfPred` 自身是构造子子项递归，因此是 total。它也给出了一份 `WellFounded(Pred)` 证据，而不是一条无条件的公理。
+
 ## 良基递归器
 
 有了良基关系，就可以写出通用的递归器：
@@ -104,6 +134,20 @@ rec(y, proof)
 `proof` 必须证明 `R(y, x)`。因此，每次递归都必须沿着已经证明良基的关系前进。
 
 `wfRec` 的递归最终落在 `Acc` 的 `below` 证据上。每次递归都消耗更小的可访问性证据，所以结果可以确认 total。`step` 本身也必须是 total，不能在不调用 `rec` 的情况下引入其他不终止计算。
+
+计算时，可以用内部辅助递归器 `wfRecAcc` 把这个过程写清楚：
+
+```text
+wfRecAcc(x, AccIntro(below), step)
+  = step(x, (y, r) => wfRecAcc(y, below(y, r), step))
+
+wfRec(wf, step)(x)
+  = wfRecAcc(x, wf(x), step)
+```
+
+`wf(x)` 给出 `Acc(R, x)`，`AccIntro(below)` 暴露出所有前驱的可访问性证据。每次 `rec(y, r)` 都取出 `below(y, r)`，再对这份更小的证据递归。
+
+类型级归约也遵循这个规则。`wf(x)` 能归约为 `AccIntro(below)` 时，`wfRec` 展开一步；`wf(x)` 是变量或其他中性表达式时，`wfRec` 保持阻塞。`rec(y, r)` 只有在对应的 `below(y, r)` 可用时才继续归约，不做无条件的不动点展开。
 
 > 提示：这里的签名省略了宇宙参数。完整的宇宙层级仍按 `TypeUniverse` 的规则计算。
 
@@ -200,36 +244,81 @@ natToBin(4) // [False, False, True]
 
 编译器的构造子子项检查和 size-change 检查，可以看成自动寻找这些良基证据。自动检查成功时，不需要手写 `Acc` 或 `wfRec`。自动检查无法覆盖所有会终止的函数，需要 total 保证时可以显式给出证据。
 
+## 核心与库
+
+核心只需要 `Acc`、`AccIntro`、`wfRec` 和对 `Acc` 的归约规则。`Rel`、`WellFounded`、`Less` 和 `MeasureLess` 都可以用已有的依赖类型定义。
+
+`wfNatLess`、`wfPred` 和 `wfMeasure` 是库中的定理，不是无条件接受的公理。`measureRec`、反向拉取和字典序也是由核心递归原理派生的工具。
+
 ## 互递归
 
-互递归可以把所有调用合并成一个递归域。设有两个函数：
+互递归可以把所有调用合并成一个递归域。每个构造子表示调用哪个函数，负载表示调用参数。返回类型可以由这个构造子决定，因此不同的互递归函数不必有相同的参数和返回类型。
 
-```ctm
-f: A -> FResult
-g: B -> GResult
+例如，可以用两个函数计算二进制对数：
+
+```text
+logFloor(Z)      = Z
+logFloor(S(Z))   = Z
+logFloor(n ≥ 2)  = logFloorSucc(half(n))
+
+logFloorSucc(n)  = S(logFloor(n))
 ```
 
-把调用哪个函数、传入什么参数写成一个变体：
+它们互相调用，而且 `logFloor` 在折半结果上递归，不是构造子子项递归。先把两种调用写成一个变体：
 
 ```ctm
-Call = choice { CallF(A), CallG(B) }
+LogCall = choice { LogFloor(Nat), LogFloorSucc(Nat) }
 
-Result: Call -> Type
-Result =
-  (@CallF(_)) => FResult
-  <| (@CallG(_)) => GResult
+double: Nat -> Nat
+double <- (@Z) => Z
+       <| (@S(k)) => S(S(double(k)))
+
+logMeasure: LogCall -> Nat
+logMeasure =
+  (@LogFloor(n)) => double(n)
+  <| (@LogFloorSucc(n)) => S(double(n))
 ```
 
-然后直接在 `Call` 上定义递归关系 `R`。例如，在 `CallF(x)` 分支中调用 `g(y)`，递归器会要求：
+`logMeasure(LogFloor(n)) = 2 * n`，`logMeasure(LogFloorSucc(n)) = 2 * n + 1`。两条递归边分别需要以下引理：
 
 ```ctm
-rec(CallG(y), proof)
-// proof: erase R(CallG(y), CallF(x))
+logHalfLess: (k: Nat) -> erase Less(
+  S(double(half(S(S(k))))),
+  double(S(S(k)))
+)
+
+logSuccLess: (n: Nat) -> erase Less(double(n), S(double(n)))
 ```
 
-反方向的调用也一样。只要整个 `R` 是良基的，任意长度的互递归链都不会无限持续。`Result(call)` 保证了不同函数可以有不同的参数和返回类型。
+第一条对应 `logFloor(n)` 调用 `logFloorSucc(half(n))`，第二条对应 `logFloorSucc(n)` 调用 `logFloor(n)`。于是互递归可以统一写成：
 
-带终止证明的 `mutual` 块使用同样的原理。块内的互相调用被翻译成对这个统一递归域的调用，关系证明仍写在各个分支中。结构互递归由 size-change 自动处理，不需要显式写出这个变体。
+```ctm
+logFloorLoop: total (LogCall -> Nat)
+logFloorLoop = measureRec(
+  logMeasure,
+  (call, rec) =>
+    call |> (
+      (@LogFloor(n)) =>
+        n |> (
+          (@Z) => Z
+          <| (@S(Z)) => Z
+          <| (@S(S(k))) =>
+            rec(LogFloorSucc(half(n)), logHalfLess(k))
+        )
+
+      <| (@LogFloorSucc(n)) =>
+        S(rec(LogFloor(n), logSuccLess(n)))
+    )
+)
+
+logFloor: total (Nat -> Nat)
+logFloor = (n) => logFloorLoop(LogFloor(n))
+
+logFloorSucc: total (Nat -> Nat)
+logFloorSucc = (n) => logFloorLoop(LogFloorSucc(n))
+```
+
+带终止证明的 `mutual` 块使用同样的编码。块内函数名对应这里的构造子，`rec` 的关系证明写在各个分支中。结构互递归仍由 size-change 自动处理，不需要显式写出这个变体。
 
 ## 整数递归
 
@@ -252,9 +341,37 @@ factorial <- (n) =>
 
 这个定义对负数不会遇到 `0`，因此会对负数一直递归。它是合法的普通值层函数，但不能对整个 `Int` 取得 total 保证。
 
-如果基础情况改成 `n <= 0`，函数就会对所有整数终止。要证明这一点，可以使用一个自然数度量：非正数的度量是 `Z`，正数 `n` 的度量是它对应的自然数。递归只发生在正数分支，所以 `n - 1` 的度量严格变小。
+如果基础情况改成 `n <= 0`，函数就会对所有整数终止。整数库提供正数命题、判定函数和终止度量：
 
-`if n > 0` 的条件仍然只是 `Bool`。构造证明时，需要把正数、非负数等条件写成命题，并提供相应的算术引理。编译器检查这些证明，不把布尔分支自动当成算术证明。
+```ctm
+Positive: Int -> Type
+
+decPositive: (n: Int) -> Dec(Positive(n))
+
+intMeasure: total (Int -> Nat)
+
+intMeasureStep: (n: Int, erase Positive(n))
+  -> erase Less(intMeasure(n - 1), intMeasure(n))
+```
+
+`intMeasure` 把非正数映射为 `Z`，把正数映射为对应的自然数。`intMeasureStep` 说明正数减一后度量严格变小。
+
+用 `decPositive` 取得分支证据后，可以写出完整的 total 阶乘：
+
+```ctm
+factorialTotal: total (Int -> Int)
+factorialTotal = measureRec(
+  intMeasure,
+  (n, rec) =>
+    decPositive(n) |> (
+      (@No(_)) => 1
+      <| (@Yes(p)) =>
+        n * rec(n - 1, intMeasureStep(n, p))
+    )
+)
+```
+
+`No` 分支包括零和负数，直接返回 `1`。`Yes(p)` 分支携带 `Positive(n)`，所以可以给递归调用提供变小证明。普通 `if n > 0` 只产生 `Bool`，本身不能替代这里的命题和引理。
 
 ## 擦除
 

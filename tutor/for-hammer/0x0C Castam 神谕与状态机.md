@@ -6,6 +6,8 @@
 
 但程序要读输入、写输出、取时钟、访问网络。这些操作会改变外部世界，不能是普通纯函数。
 
+涉及外部操作时，total 只保证语言内的计算能够正常完成，不承诺外部世界一定响应。控制台输入、网络等操作是否阻塞，由相应的神谕 API 说明。类型级计算还必须是纯的，不能使用这些外部操作。
+
 为了在保持纯函数性质的同时与外部世界交互，Castam 引入了世界令牌来表示外部世界：
 
 ```ctm
@@ -279,9 +281,9 @@ channelRecv: <A: Type>(Channel(A)) -> A
 SumMsg = choice { Add(Int), Get(Channel(Int)) }
 
 sumHandler: (Int, SumMsg) -> Int
-sumHandler = (total, @Add(n)) => total + n
-          <| (total, @Get(reply)) =>
-               let { u = channelSend(reply, total) } in total
+sumHandler = (sum, @Add(n)) => sum + n
+          <| (sum, @Get(reply)) =>
+               let { u = channelSend(reply, sum) } in sum
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
@@ -291,9 +293,9 @@ main = (w0) =>
     u1 = actorSend(actor, Add(1)),
     u2 = actorSend(actor, Add(2)),
     u3 = actorSend(actor, Get(send)),
-    total = channelRecv(recv)
+    sum = channelRecv(recv)
   } in
-  w0 |> os.start |> os.print(show(total)) |> os.exit
+  w0 |> os.start |> os.print(show(sum)) |> os.exit
 ```
 
 `send` 端点交给 `actor`，`recv` 留在主 `actor`。`channelRecv(recv)` 会阻塞，直到 `actor` 处理完前面的消息并回复。这里的并发只是计算：`worker` 只算总和，`print` 由主 `actor` 做。

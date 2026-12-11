@@ -2,6 +2,8 @@
 
 > 提示：Castam 的核心部分自动导入，绑定名是 `std`。想限定访问就写 `std.mapList`、`std.Bool`。集合和容器在可选模块里，按需 `import("std/...")`。各章的例子里为了短，可能直接写 `length`、`head`、`append`、`tail`；标准库以本附录的接口名为准。
 
+普通函数签名也可能导出编译器推断出的 total 属性。本附录在需要强调公开契约时显式写出 `total`，不把它当成每个非递归函数都必须重复的标注。
+
 ## 基础类型
 
 ```ctm
@@ -46,17 +48,23 @@ Dec = (A: Type) => choice { Yes(A), No((A) -> Void) }
 ## 良基递归
 
 ```ctm
-Rel = (A: Type) => total ((A, A) -> Type)
+Rel = <i: Nat, r: Nat>(A: TypeUniverse(i)) =>
+  total ((A, A) -> TypeUniverse(r))
 
-Acc: <A: Type>(R: Rel(A), x: A) -> Type
-AccIntro: <A: Type, R: Rel(A), x: A>(
+Acc: <i: Nat, r: Nat, A: TypeUniverse(i)>(
+  R: Rel<i, r>(A), x: A
+) -> TypeUniverse(max(i, r))
+
+AccIntro: <i: Nat, r: Nat, A: TypeUniverse(i), R: Rel<i, r>(A), x: A>(
   below: total ((y: A, R(y, x)) -> Acc(R, y))
 ) -> Acc(R, x)
 
-WellFounded: <A: Type>(Rel(A)) -> Type
-WellFounded = <A>(R) => total ((x: A) -> Acc(R, x))
+WellFounded: <i: Nat, r: Nat, A: TypeUniverse(i)>(
+  R: Rel<i, r>(A)
+) -> TypeUniverse(max(i, r))
+WellFounded = <i, r, A>(R) => total ((x: A) -> Acc(R, x))
 
-wfRec: <I: Type, R: Rel(I), B: total ((I) -> Type)>(
+wfRec: <i: Nat, r: Nat, j: Nat, I: TypeUniverse(i), R: Rel<i, r>(I), B: total ((I) -> TypeUniverse(j))>(
   erase WellFounded(R),
   step: total (
     (x: I, rec: (y: I, erase R(y, x)) -> B(y)) -> B(x)
@@ -72,13 +80,19 @@ Less = (m, n) => {
 decLess: (m: Nat, n: Nat) -> Dec(Less(m, n))
 wfNatLess: erase WellFounded(Less)
 
-MeasureLess: <A: Type>(total ((A) -> Nat), A, A) -> Type
-MeasureLess = <A>(measure, y, x) => Less(measure(y), measure(x))
+Pred: (Nat, Nat) -> Type
+Pred = (y, x) => Equal(S(y), x)
+wfPred: (n: Nat) -> Acc(Pred, n)
 
-wfMeasure: <A: Type>(measure: total ((A) -> Nat))
+MeasureLess: <i: Nat, A: TypeUniverse(i)>(
+  total ((A) -> Nat), A, A
+) -> Type
+MeasureLess = <i, A>(measure, y, x) => Less(measure(y), measure(x))
+
+wfMeasure: <i: Nat, A: TypeUniverse(i)>(measure: total ((A) -> Nat))
   -> erase WellFounded((y, x) => MeasureLess(measure, y, x))
 
-measureRec: <A: Type, B: total ((A) -> Type)>(
+measureRec: <i: Nat, j: Nat, A: TypeUniverse(i), B: total ((A) -> TypeUniverse(j))>(
   measure: total ((A) -> Nat),
   step: total (
     (x: A, rec: (y: A, erase Less(measure(y), measure(x))) -> B(y))
@@ -87,7 +101,9 @@ measureRec: <A: Type, B: total ((A) -> Type)>(
 ) -> total ((x: A) -> B(x))
 ```
 
-`wfRec` 是一般良基递归器。`measureRec` 是由它派生的自然数度量形式。
+`wfRec` 是一般良基递归器。`measureRec` 是由它派生的自然数度量形式。这里显式写出了宇宙参数；教程中的签名省略这些参数。`Acc` 和 `WellFounded` 的宇宙由索引类型与关系的层级共同决定。
+
+`Acc`、`AccIntro` 和 `wfRec` 属于核心。`Rel`、`WellFounded`、`Less`、`MeasureLess` 是库定义，`wfNatLess`、`wfPred` 和 `wfMeasure` 是库定理。
 
 ## 列表类型
 
@@ -616,7 +632,25 @@ pred: (Nat) -> Maybe(Nat)
 half: total (Nat -> Nat)
 isOdd: total (Nat -> Bool)
 halfLess: (k: Nat) -> erase Less(half(S(S(k))), S(S(k)))
+halfLessEven: (k: Nat, h: Nat,
+  erase Equal(plus(h, h), S(S(k)))
+) -> erase Less(h, S(S(k)))
+halfLessOdd: (k: Nat, h: Nat,
+  erase Equal(S(plus(h, h)), S(S(k)))
+) -> erase Less(h, S(S(k)))
 ```
+
+## Int
+
+```ctm
+Positive: Int -> Type
+decPositive: (n: Int) -> Dec(Positive(n))
+intMeasure: total (Int -> Nat)
+intMeasureStep: (n: Int, erase Positive(n))
+  -> erase Less(intMeasure(n - 1), intMeasure(n))
+```
+
+`intMeasure` 把非正数映射为 `Z`，把正数映射为对应的自然数。
 
 ## os
 

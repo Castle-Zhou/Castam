@@ -86,6 +86,24 @@ showOrd: <A: Type | Ord(A) & Show(A)>(A, A) -> String = <A>(x, y) =>
   show(x) + (if less(x, y) then " < " else if eq(x, y) then " == " else " > ") + show(y)
 ```
 
+## 接口中的 total
+
+接口方法可以要求 total：
+
+```ctm
+Normalize = interface (A: Type) => {
+  normalize: total ((A) -> A)
+}
+
+Normalize(Int) = impl {
+  normalize = (x) => x
+}
+```
+
+实现必须提供满足 total 要求的方法，可以由编译器自动确认，也可以显式给出终止依据。接口只要求普通函数时，实现仍然可以额外地是 total。
+
+通过接口约束调用方法时，调用者只能依赖接口声明的保证。具体实现额外具有的 total 属性可以随实现导出，但不会反向加强已经写好的普通接口约束。
+
 ## 运算符重载
 
 在 Castam 中，大多数运算符都是接口的语法糖，实现了相应的接口就等同于重载了该运算符。

@@ -74,3 +74,11 @@ maybeToResult: <A: Type, E: Type>(Maybe(A), E) -> Result(A, E) =
     <| (@Some(x), _) => Ok(x)
   )
 ```
+
+## total 与失败
+
+`Err(e)` 是一个正常返回的值，不妨碍函数 total。total 函数可以返回 `Result(A, E)`，用 `Ok` 和 `Err` 分别表示成功和失败。
+
+运行时不返回、模式匹配没有分支可处理、或者直接中止，都不等于返回 `Err(e)`。需要 total 保证时，这些情况不能被当成正常结果。
+
+`absurd` 是 total，因为 `Void` 没有输入需要处理。它不需要通过返回一个值来证明终止。
