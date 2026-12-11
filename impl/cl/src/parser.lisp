@@ -68,6 +68,8 @@
   "get the span of the token"
   (span-between token token))
 
+;;; priority or bindpower
+
 ;; priority of infix operators
 ;; (op . (l-power r-power))
 (defparameter *infix-priority*
@@ -81,6 +83,7 @@
 (defconstant +lambda-priority+ 10)
 (defconstant +function-type-priority+ 20)
 (defconstant +postfix-priority+ 80)
+(defconstant +prefix-priority+ 70)
 (defconstant +as-priority+ 70)
 
 ;; rules of postfix forms
@@ -102,6 +105,8 @@
   (cdr (assoc (token-lexeme token)
               *postfix-rules*
               :test #'string=)))
+
+;;; utility fn
 
 (defun parser-eof-p (parser)
   "check if the current token is eof"
@@ -133,6 +138,17 @@
   (let ((token (parser-peek parser)))
     (and (eq (token-kind token) :identifier)
          (string= (token-lexeme token) lexeme))))
+
+(defun parser-expect-keyword (parser lexeme)
+  "consume keyword `lexeme' or else throw error"
+  (if (parser-keyword-p parser lexeme)
+      (parser-consume parser)
+      (signal-parser-error
+       parser
+       (format nil
+               "expected ~S, got ~S"
+               lexeme
+               (token-lexeme (parser-peek parser))))))
 
 ;;; parenthesis
 
@@ -200,6 +216,8 @@
            parser
            "parenthesized entries require '=>' or '->'")))))))
 
+;;; implicit parameter sequence
+
 (defun parse-implicit-parameter (parser)
   "parse one implicit parameter"
   (let ((name-token (parser-peek parser)))
@@ -246,102 +264,6 @@
        :constraints (nreverse constraints)
        :parenthesized parenthesized
        :span (span-between start-token (parser-peek parser -1))))))
-
-;;; basic expression
-
-(defun parse-prefix (parser)
-  "parse prefix expression"
-  (let ((token (parser-peek parser)))
-    (cond
-      ((member (token-kind token)
-               '(:integer :float :string))
-       (parser-consume parser)
-       (make-surface-literal
-        :kind (token-kind token)
-        :lexeme (token-lexeme token)
-        :value (token-value token)
-        :span (token-span token)))
-      ((parser-keyword-p parser "choice")
-       (parse-choice parser))
-      ((parser-keyword-p parser "newtype")
-       (parse-newtype parser))
-      ((eq (token-kind token)
-           :identifier)
-       (parser-consume parser)
-       (make-surface-variable
-        :name (token-lexeme token)
-        :span (token-span token)))
-      ((parser-punctuator-p parser "(")
-       (parse-parenthesized parser))
-      ((parser-punctuator-p parser "<")
-       (parse-function-heading parser))
-      ((parser-punctuator-p parser "{")
-       (parse-combination parser))
-      (t
-       (signal-parser-error
-        parser
-        (format nil
-                "expected an expression, got ~S"
-                (token-lexeme token)))))))
-
-(defun parse-infix-expression (parser left start-token min-binding-power)
-  "parse an infix continuation, or return nil when none applies"
-  (let* ((operator (parser-peek parser))
-         (priority (infix-priority operator)))
-    (when priority
-      (destructuring-bind (left-power right-power) priority
-        (when (>= left-power min-binding-power)
-          (parser-consume parser)
-          (let ((right (parse-expression parser right-power)))
-            (make-surface-infix
-             :operator (token-lexeme operator)
-             :left left
-             :right right
-             :span (span-between start-token
-                                 (parser-peek parser -1)))))))))
-
-(defun parse-expression-step (parser left start-token min-binding-power)
-  "parse one expression continuation and also returns whether parsing should continue"
-  (let* ((rule (postfix-rule (parser-peek parser)))
-         (implicit-node
-           (when (and (parser-punctuator-p parser "<")
-                      (>= +postfix-priority+
-                          min-binding-power))
-             (try-parse-implicit-application
-              parser left start-token))))
-    (cond
-      ((parser-punctuator-p parser "->")
-       (if (< +function-type-priority+ min-binding-power)
-           (values left nil)
-           (values (parse-function-arrow parser left start-token) t)))
-      ((parser-punctuator-p parser "=>")
-       (if (< +lambda-priority+ min-binding-power)
-           (values left nil)
-           (values (parse-lambda parser left start-token) t)))
-      (implicit-node
-       (values implicit-node t))
-      (rule
-       (destructuring-bind (priority parse-function) rule
-         (if (< priority min-binding-power)
-             (values left nil)
-             (values (funcall parse-function parser left start-token) t))))
-      (t
-       (let ((node (parse-infix-expression
-                    parser left start-token min-binding-power)))
-         (if node
-             (values node t)
-             (values left nil)))))))
-
-(defun parse-expression (parser &optional (min-binding-power 0))
-  "parse an expression with the given minimum binding power"
-  (let* ((start-token (parser-peek parser))
-         (left (resolve-parenthesized parser (parse-prefix parser))))
-    (loop
-      (multiple-value-bind (next continue-p)
-          (parse-expression-step parser left start-token min-binding-power)
-        (unless continue-p
-          (return left))
-        (setf left next)))))
 
 ;;; function application
 
@@ -644,6 +566,168 @@
                  "unexpected token ~S"
                  (token-lexeme (parser-peek parser)))))
       expression)))
+
+;;; sequence literal
+
+(defun parse-sequence (parser)
+  "parse a sequence literal"
+  (let ((start-token (parser-expect-punctuator parser "["))
+        (elements '()))
+    (unless (parser-punctuator-p parser "]")
+      (loop
+        (push (parse-expression parser) elements)
+        (if (parser-punctuator-p parser ",")
+            (parser-consume parser)
+            (return))))
+
+    (let ((end-token (parser-expect-punctuator parser "]")))
+      (make-surface-sequence
+       :elements (nreverse elements)
+       :span (span-between start-token end-token)))))
+
+;;; basic expression
+
+(defun parse-if (parser)
+  "parse an if expression"
+  (let ((start-token (parser-expect-keyword parser "if")))
+    (let ((condition (parse-expression parser)))
+      (parser-expect-keyword parser "then")
+      (let ((then-branch (parse-expression parser)))
+        (parser-expect-keyword parser "else")
+        (let ((else-branch (parse-expression parser)))
+          (make-surface-if
+           :condition condition
+           :then-branch then-branch
+           :else-branch else-branch
+           :span (span-between start-token
+                               (parser-peek parser -1))))))))
+
+(defun parse-multiplicity (parser)
+  "parse a multiplicity annotation"
+  (let ((start-token (parser-consume parser)))
+    (let ((type (parse-expression parser +postfix-priority+)))
+      (make-surface-multiplicity
+       :kind (token-lexeme start-token)
+       :type type
+       :span (span-between start-token
+                           (parser-peek parser -1))))))
+
+(defun parse-prefix-operator (parser)
+  "parse a prefix operator and its operand"
+  (let ((operator-token (parser-consume parser)))
+    (let ((operand
+            (parse-expression parser (1+ +prefix-priority+))))
+      (make-surface-prefix
+       :operator (token-lexeme operator-token)
+       :operand operand
+       :span (span-between operator-token
+                           (parser-peek parser -1))))))
+
+(defun parse-prefix (parser)
+  "parse prefix expression"
+  (let ((token (parser-peek parser)))
+    (cond
+      ((member (token-kind token)
+               '(:integer :float :string))
+       (parser-consume parser)
+       (make-surface-literal
+        :kind (token-kind token)
+        :lexeme (token-lexeme token)
+        :value (token-value token)
+        :span (token-span token)))
+      ((parser-keyword-p parser "choice")
+       (parse-choice parser))
+      ((parser-keyword-p parser "newtype")
+       (parse-newtype parser))
+      ((parser-keyword-p parser "if")
+       (parse-if parser))
+      ((or (parser-keyword-p parser "affine")
+           (parser-keyword-p parser "linear")
+           (parser-keyword-p parser "erase"))
+       (parse-multiplicity parser))
+      ((eq (token-kind token)
+           :identifier)
+       (parser-consume parser)
+       (make-surface-variable
+        :name (token-lexeme token)
+        :span (token-span token)))
+      ((parser-punctuator-p parser "(")
+       (parse-parenthesized parser))
+      ((parser-punctuator-p parser "<")
+       (parse-function-heading parser))
+      ((parser-punctuator-p parser "{")
+       (parse-combination parser))
+      ((parser-punctuator-p parser "[")
+       (parse-sequence parser))
+      ((or (parser-punctuator-p parser "-")
+           (parser-punctuator-p parser "!")
+           (parser-punctuator-p parser "+"))
+       (parse-prefix-operator parser))
+      (t
+       (signal-parser-error
+        parser
+        (format nil
+                "expected an expression, got ~S"
+                (token-lexeme token)))))))
+
+(defun parse-infix-expression (parser left start-token min-binding-power)
+  "parse an infix continuation, or return nil when none applies"
+  (let* ((operator (parser-peek parser))
+         (priority (infix-priority operator)))
+    (when priority
+      (destructuring-bind (left-power right-power) priority
+        (when (>= left-power min-binding-power)
+          (parser-consume parser)
+          (let ((right (parse-expression parser right-power)))
+            (make-surface-infix
+             :operator (token-lexeme operator)
+             :left left
+             :right right
+             :span (span-between start-token
+                                 (parser-peek parser -1)))))))))
+
+(defun parse-expression-step (parser left start-token min-binding-power)
+  "parse one expression continuation and also returns whether parsing should continue"
+  (let* ((rule (postfix-rule (parser-peek parser)))
+         (implicit-node
+           (when (and (parser-punctuator-p parser "<")
+                      (>= +postfix-priority+
+                          min-binding-power))
+             (try-parse-implicit-application
+              parser left start-token))))
+    (cond
+      ((parser-punctuator-p parser "->")
+       (if (< +function-type-priority+ min-binding-power)
+           (values left nil)
+           (values (parse-function-arrow parser left start-token) t)))
+      ((parser-punctuator-p parser "=>")
+       (if (< +lambda-priority+ min-binding-power)
+           (values left nil)
+           (values (parse-lambda parser left start-token) t)))
+      (implicit-node
+       (values implicit-node t))
+      (rule
+       (destructuring-bind (priority parse-function) rule
+         (if (< priority min-binding-power)
+             (values left nil)
+             (values (funcall parse-function parser left start-token) t))))
+      (t
+       (let ((node (parse-infix-expression
+                    parser left start-token min-binding-power)))
+         (if node
+             (values node t)
+             (values left nil)))))))
+
+(defun parse-expression (parser &optional (min-binding-power 0))
+  "parse an expression with the given minimum binding power"
+  (let* ((start-token (parser-peek parser))
+         (left (resolve-parenthesized parser (parse-prefix parser))))
+    (loop
+      (multiple-value-bind (next continue-p)
+          (parse-expression-step parser left start-token min-binding-power)
+        (unless continue-p
+          (return left))
+        (setf left next)))))
 
 ;;; top level
 

@@ -218,7 +218,11 @@
        ,(surface-signature-name node)
        ,(surface-ast->s-expression
          (surface-signature-annotation node))))
-    ;; (surface-multiplicity)
+    (surface-multiplicity
+     `(:multiplicity
+       ,(surface-multiplicity-kind node)
+       ,(surface-ast->s-expression
+         (surface-multiplicity-type node))))
     (surface-choice
      `(:choice
        ,@(mapcar #'surface-ast->s-expression
@@ -279,18 +283,34 @@
          (surface-implicit-application-function node))
        ,@(mapcar #'surface-ast->s-expression
                  (surface-implicit-application-arguments node))))
-    ;; (surface-prefix)
+    (surface-prefix
+     `(:prefix
+       ,(surface-prefix-operator node)
+       ,(surface-ast->s-expression
+         (surface-prefix-operand node))))
     (surface-infix
      `(:infix
        ,(surface-infix-operator node)
-       ,(surface-ast->s-expression (surface-infix-left node))
-       ,(surface-ast->s-expression (surface-infix-right node))))
+       ,(surface-ast->s-expression
+         (surface-infix-left node))
+       ,(surface-ast->s-expression
+         (surface-infix-right node))))
     (surface-as
      `(:as
        ,(surface-ast->s-expression
          (surface-as-expression node))
        ,(surface-ast->s-expression
          (surface-as-type node))))
-    ;; (surface-if)
-    ;; (surface-sequence)
+    (surface-if
+     `(:if
+       ,(surface-ast->s-expression
+         (surface-if-condition node))
+       ,(surface-ast->s-expression
+         (surface-if-then-branch node))
+       ,(surface-ast->s-expression
+         (surface-if-else-branch node))))
+    (surface-sequence
+     `(:sequence
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-sequence-elements node))))
     ))
