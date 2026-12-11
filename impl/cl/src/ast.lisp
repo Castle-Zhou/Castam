@@ -54,6 +54,11 @@
   type
   span)
 
+;; total
+(defstruct surface-total
+  type
+  span)
+
 ;; choice type definition
 (defstruct surface-choice
   constructors
@@ -106,6 +111,11 @@
   annotation
   span)
 
+(defstruct surface-lambda-parameter
+  pattern
+  annotation
+  span)
+
 ;; function's application
 (defstruct surface-application
   function
@@ -151,12 +161,48 @@
 
 ;;; patterns
 
-;; surface-variable-pattern
-;; surface-wildcard-pattern
-;; surface-constructor-pattern
-;; surface-record-pattern
-;; surface-named-pattern
-;; surface-open-pattern
+;; variable pattern
+(defstruct surface-variable-pattern
+  name
+  span)
+
+;; wildcard pattern
+(defstruct surface-wildcard-pattern
+  span)
+
+;; constructor pattern
+(defstruct surface-constructor-pattern
+  name
+  arguments
+  span)
+
+;; named pattern
+(defstruct surface-named-pattern
+  name
+  pattern
+  span)
+
+;; record pattern entry
+(defstruct surface-record-pattern-entry
+  key
+  pattern
+  span)
+
+;; record pattern
+(defstruct surface-record-pattern
+  entries
+  span)
+
+;; open pattern
+(defstruct surface-open-pattern
+  name
+  span)
+
+;; pattern binding
+(defstruct surface-pattern-binding
+  pattern
+  value
+  span)
 
 ;;; branches
 
@@ -223,6 +269,10 @@
        ,(surface-multiplicity-kind node)
        ,(surface-ast->s-expression
          (surface-multiplicity-type node))))
+    (surface-total
+     `(:total
+       ,(surface-ast->s-expression
+         (surface-total-type node))))
     (surface-choice
      `(:choice
        ,@(mapcar #'surface-ast->s-expression
@@ -274,6 +324,13 @@
        ,(when (surface-parameter-annotation node)
           (surface-ast->s-expression
            (surface-parameter-annotation node)))))
+    (surface-lambda-parameter
+     `(:lambda-parameter
+       ,(surface-ast->s-expression
+         (surface-lambda-parameter-pattern node))
+       ,(when (surface-lambda-parameter-annotation node)
+          (surface-ast->s-expression
+           (surface-lambda-parameter-annotation node)))))
     (surface-application
      `(:application
        ,(surface-ast->s-expression
@@ -316,4 +373,51 @@
      `(:sequence
        ,@(mapcar #'surface-ast->s-expression
                  (surface-sequence-elements node))))
+    ;; pattern
+    (surface-variable-pattern
+     `(:variable-pattern ,(surface-variable-pattern-name node)))
+    (surface-wildcard-pattern
+     '(:wildcard-pattern))
+    (surface-constructor-pattern
+     `(:constructor-pattern
+       ,(surface-constructor-pattern-name node)
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-constructor-pattern-arguments node))))
+    (surface-named-pattern
+     `(:named-pattern
+       ,(surface-named-pattern-name node)
+       ,(surface-ast->s-expression
+         (surface-named-pattern-pattern node))))
+    (surface-record-pattern
+     `(:record-pattern
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-record-pattern-entries node))))
+    (surface-record-pattern-entry
+     `(:record-pattern-entry
+       ,(surface-record-pattern-entry-key node)
+       ,(surface-ast->s-expression
+         (surface-record-pattern-entry-pattern node))))
+    (surface-open-pattern
+     `(:open-pattern ,(surface-open-pattern-name node)))
+    (surface-pattern-binding
+     `(:pattern-binding
+       ,(surface-ast->s-expression
+         (surface-pattern-binding-pattern node))
+       ,(surface-ast->s-expression
+         (surface-pattern-binding-value node))))
+    ;; branches
+    ;; (surface-branches)
+    ;; (surface-let)
+    ;; (surface-where)
+    ;; (surface-hole)
+    ;; (surface-impossible)
+    ;; modules
+    ;; (surface-interface)
+    ;; (surface-impl)
+    ;; (surface-namespace)
+    ;; (surface-mutual)
+    ;; (surface-import)
+    ;; (surface-import-impl)
+    ;; (surface-export)
+    ;; (surface-export-impl)
     ))
