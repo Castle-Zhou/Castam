@@ -440,6 +440,16 @@
        :body body
        :span (span-between start-token (parser-peek parser -1))))))
 
+(defun parse-section (parser)
+  "parse a section lambda expression"
+  (let ((start-token (parser-expect-punctuator parser "`")))
+    (let ((body (parse-expression parser)))
+      (let ((end-token (parser-expect-punctuator parser "`")))
+        (make-surface-section
+         :body body
+         :span (span-between start-token
+                             end-token))))))
+
 ;;; choice type
 
 (defun parse-constructor (parser)
@@ -659,6 +669,8 @@
        (parse-combination parser))
       ((parser-punctuator-p parser "[")
        (parse-sequence parser))
+      ((parser-punctuator-p parser "`")
+       (parse-section parser))
       ((or (parser-punctuator-p parser "-")
            (parser-punctuator-p parser "!")
            (parser-punctuator-p parser "+"))

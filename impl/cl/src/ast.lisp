@@ -264,7 +264,10 @@
             (surface-lambda-result-annotation node)))
         ,(surface-ast->s-expression
           (surface-lambda-body node))))
-    ;; (surface-section)
+    (surface-section
+     `(:section
+       ,(surface-ast->s-expression
+         (surface-section-body node))))
     (surface-parameter
      `(:parameter
        ,(surface-parameter-name node)
