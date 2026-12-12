@@ -1,0 +1,460 @@
+(in-package #:castam-tests)
+
+(defun expr (source)
+  (parse-expression-raw source))
+
+(defun program* (source)
+  (parse-program-raw source))
+
+(defun first-item (source)
+  (first (castam::surface-program-items (program* source))))
+
+(defun binding-value* (source)
+  (castam::surface-binding-value (first-item source)))
+
+(defun infix-operator (node)
+  (castam::surface-infix-operator node))
+
+(defun infix-left (node)
+  (castam::surface-infix-left node))
+
+(defun infix-right (node)
+  (castam::surface-infix-right node))
+
+(defun parameter-pattern (parameter)
+  (castam::surface-pattern-parameter-pattern parameter))
+
+(defun first-lambda-pattern (node)
+  (parameter-pattern (first (castam::surface-lambda-parameters node))))
+
+(defun first-implicit-pattern (node)
+  (parameter-pattern
+   (if (castam::surface-lambda-p node)
+       (first (castam::surface-lambda-implicit-parameters node))
+       (first (castam::surface-function-type-implicit-parameters node)))))
+
+(test infix-precedence
+  (let ((node (expr "1 + 2 * 3")))
+    (is (string= "+" (infix-operator node)))
+    (is (string= "*" (infix-operator (infix-right node)))))
+  (let ((node (expr "(1 + 2) * 3")))
+    (is (string= "*" (infix-operator node)))
+    (is (string= "+" (infix-operator (infix-left node)))))
+  (let ((node (expr "1 - 2 - 3")))
+    (is (string= "-" (infix-operator (infix-left node)))))
+  (let ((node (expr "1 - -2")))
+    (is (castam::surface-prefix-p (infix-right node))))
+  (let ((node (expr "-f(x)")))
+    (is (castam::surface-application-p
+         (castam::surface-prefix-operand node))))
+  (let ((node (expr "a > b + c")))
+    (is (string= ">" (infix-operator node)))
+    (is (string= "+" (infix-operator (infix-right node)))))
+  (let ((node (expr "a < b + c")))
+    (is (string= "<" (infix-operator node))))
+  (let ((node (expr "a && b || c")))
+    (is (string= "||" (infix-operator node)))
+    (is (string= "&&" (infix-operator (infix-left node)))))
+  (let ((node (expr "w |> f |> g")))
+    (is (string= "|>" (infix-operator node)))
+    (is (string= "|>" (infix-operator (infix-left node)))))
+  (dolist (operator '("==" "!=" "<=" ">="))
+    (let ((node (expr (format nil "a ~A b" operator))))
+      (is (string= operator (infix-operator node))))))
+
+(test postfix-and-as
+  (let ((node (expr "f(1).name")))
+    (is (castam::surface-projection-p node))
+    (is (castam::surface-application-p
+         (castam::surface-projection-object node))))
+  (let ((node (expr "value.name(1)")))
+    (is (castam::surface-application-p node))
+    (is (castam::surface-projection-p
+         (castam::surface-application-function node))))
+  (is (castam::surface-application-p
+       (castam::surface-application-function (expr "f(1)(2)"))))
+  (let ((node (expr "x as Int + y")))
+    (is (castam::surface-infix-p node))
+    (is (castam::surface-as-p (infix-left node))))
+  (let ((node (expr "x as A as B")))
+    (is (castam::surface-as-p (castam::surface-as-expression node))))
+  (let ((node (expr "value.as")))
+    (is (string= "as" (castam::surface-projection-key node))))
+  (let ((node (expr "x as (Int -> Int)")))
+    (is (castam::surface-function-type-p (castam::surface-as-type node))))
+  (let ((node (expr "f(1)")))
+    (is (castam::surface-application-p node))))
+
+(test top-level-bindings
+  (let ((binding (first-item "x = 1")))
+    (is (castam::surface-binding-p binding))
+    (is (null (castam::surface-binding-annotation binding)))
+    (is (null (castam::surface-binding-recursive-p binding))))
+  (let ((binding (first-item "x: Int = 1")))
+    (is (castam::surface-variable-p
+         (castam::surface-binding-annotation binding))))
+  (is (castam::surface-binding-recursive-p (first-item "x <- value")))
+  (is (castam::surface-signature-p (first-item "answer: Int")))
+  (is (= 2 (length (castam::surface-program-items (program* "x = 1, y = 2")))))
+  (is (= 2 (length (castam::surface-program-items (program* "x = 1 y = 2")))))
+  (is (= 2 (length (castam::surface-program-items (program* "x = 1, y = 2,"))))))
+
+(test lambdas
+  (let ((node (expr "x => x + 1")))
+    (is (castam::surface-lambda-p node))
+    (is (castam::surface-variable-pattern-p (first-lambda-pattern node))))
+  (is (castam::surface-lambda-p
+       (castam::surface-lambda-body (expr "x => y => x + y"))))
+  (is (= 2 (length (castam::surface-lambda-parameters
+                    (expr "(x, y) => x + y")))))
+  (is (null (castam::surface-lambda-parameters (expr "() => 0"))))
+  (let ((node (expr "(x: Int) -> Int => x + 1")))
+    (is (castam::surface-variable-p
+         (castam::surface-lambda-result-annotation node)))
+    (is (castam::surface-variable-p
+         (castam::surface-pattern-parameter-annotation
+          (first (castam::surface-lambda-parameters node)))))))
+
+(test function-types-and-implicit-parameters
+  (let ((node (expr "Int -> Int")))
+    (is (castam::surface-function-type-p node))
+    (is (= 1 (length (castam::surface-function-type-parameters node)))))
+  (let ((node (expr "(A: Type) -> A -> A")))
+    (is (castam::surface-function-type-p
+         (castam::surface-function-type-result node)))
+    (is (string= "A"
+                 (castam::surface-parameter-name
+                  (first (castam::surface-function-type-parameters node))))))
+  (let ((node (expr "<A>(x) => x")))
+    (is (castam::surface-variable-pattern-p (first-implicit-pattern node))))
+  (let* ((node (expr "<A: Type>(A) -> A"))
+         (parameter (first (castam::surface-function-type-implicit-parameters node))))
+    (is (castam::surface-pattern-parameter-p parameter))
+    (is (string= "Type"
+                 (castam::surface-variable-name
+                  (castam::surface-pattern-parameter-annotation parameter)))))
+  (let ((node (expr "<A: Type, B: Type | Eq(A) & Show(B)>(x) => x")))
+    (is (= 2 (length (castam::surface-lambda-implicit-parameters node))))
+    (is (= 2 (length (castam::surface-lambda-implicit-constraints node)))))
+  (let ((node (expr "<A>(@Nil) => None")))
+    (is (castam::surface-constructor-pattern-p (first-lambda-pattern node)))))
+
+(test combinations
+  (let ((node (expr "{}")))
+    (is (castam::surface-combination-p node))
+    (is (null (castam::surface-combination-keys node))))
+  (is (castam::surface-combination-p (expr "{x = 1}")))
+  (is (castam::surface-combination-p (expr "{x: Int = 1}")))
+  (is (castam::surface-combination-type-p (expr "{x: Int, y: Int}")))
+  (is (= 2 (length (castam::surface-combination-keys (expr "{x = 1 y = 2}")))))
+  (is (= 2 (length (castam::surface-combination-keys (expr "{x = 1, y = 2,}")))))
+  (let ((node (expr "{ point = { x = 1 }, unit = {} }")))
+    (is (castam::surface-combination-p
+         (castam::surface-binding-value
+          (first (castam::surface-combination-keys node)))))
+    (is (castam::surface-combination-p
+         (castam::surface-binding-value
+          (second (castam::surface-combination-keys node))))))
+  (let ((node (expr "{x = 1}.x")))
+    (is (castam::surface-projection-p node))
+    (is (castam::surface-combination-p (castam::surface-projection-object node))))
+  (is (castam::surface-combination-type-p
+       (first (castam::surface-constructor-payload-types
+               (first (castam::surface-choice-constructors
+                       (expr "choice { Some({ value: A }), None }"))))))))
+
+(test choices-and-newtypes
+  (is (null (castam::surface-choice-constructors (expr "choice {}"))))
+  (let ((node (expr "choice { Some(A), None }")))
+    (is (= 2 (length (castam::surface-choice-constructors node)))))
+  (is (= 2 (length (castam::surface-choice-constructors
+                    (expr "choice { Some(A) None }")))))
+  (is (= 2 (length (castam::surface-choice-constructors
+                    (expr "choice { Some(A), None, }")))))
+  (is (castam::surface-newtype-p (expr "newtype String")))
+  (is (castam::surface-combination-type-p
+       (castam::surface-newtype-type (expr "newtype { x: Int }"))))
+  (let ((node (expr "newtype choice { newtype True, newtype False }")))
+    (is (every #'castam::surface-constructor-unique-p
+               (castam::surface-choice-constructors
+                (castam::surface-newtype-type node)))))
+  (is (castam::surface-newtype-p
+       (castam::surface-newtype-type (expr "newtype newtype String")))))
+
+(test special-expressions
+  (is (= 3 (length (castam::surface-sequence-elements (expr "[1, 2, 3]")))))
+  (is (null (castam::surface-sequence-elements (expr "[]"))))
+  (let ((node (expr "if b then x else if c then y else z")))
+    (is (castam::surface-if-p node))
+    (is (castam::surface-if-p (castam::surface-if-else-branch node))))
+  (let ((node (expr "affine World(M)(s)")))
+    (is (castam::surface-multiplicity-p node))
+    (is (castam::surface-application-p
+         (castam::surface-application-function
+          (castam::surface-multiplicity-type node)))))
+  (is (castam::surface-function-type-p
+       (castam::surface-total-type (expr "total (Nat -> Nat)"))))
+  (let* ((node (expr "`apply(`_ + 1`, _)`"))
+         (body (castam::surface-section-body node))
+         (arguments (castam::surface-application-arguments body)))
+    (is (castam::surface-section-p node))
+    (is (castam::surface-section-p (first arguments)))
+    (is (string= "_" (castam::surface-variable-name (second arguments))))))
+
+(test patterns
+  (let ((node (expr "(@Some(x)) => x")))
+    (is (castam::surface-constructor-pattern-p (first-lambda-pattern node)))
+    (is (castam::surface-variable-pattern-p
+         (first (castam::surface-constructor-pattern-arguments
+                 (first-lambda-pattern node))))))
+  (is (null (castam::surface-constructor-pattern-arguments
+             (first-lambda-pattern (expr "(@None) => default")))))
+  (let ((node (expr "(@Some(@Cons(x, _))) => x")))
+    (is (castam::surface-constructor-pattern-p (first-lambda-pattern node)))
+    (is (castam::surface-wildcard-pattern-p
+         (second (castam::surface-constructor-pattern-arguments
+                  (first (castam::surface-constructor-pattern-arguments
+                          (first-lambda-pattern node))))))))
+  (is (castam::surface-wildcard-pattern-p (first-lambda-pattern (expr "_ => value"))))
+  (let ((node (expr "(whole @ Some(x)) => whole")))
+    (is (castam::surface-named-pattern-p (first-lambda-pattern node)))
+    (is (string= "whole"
+                 (castam::surface-named-pattern-name
+                  (first-lambda-pattern node)))))
+  (is (castam::surface-record-pattern-p (first-lambda-pattern (expr "(@{x, y}) => x + y"))))
+  (is (castam::surface-record-pattern-p
+       (castam::surface-named-pattern-pattern
+        (first-lambda-pattern (expr "(point @ {x, y}) => point")))))
+  (let* ((binding (first-item "@{ a @ x, b @ y } = value"))
+         (pattern (castam::surface-pattern-binding-pattern binding))
+         (entries (castam::surface-record-pattern-entries pattern)))
+    (is (castam::surface-pattern-binding-p binding))
+    (is (string= "x" (castam::surface-record-pattern-entry-key (first entries))))
+    (is (string= "a"
+                 (castam::surface-variable-pattern-name
+                  (castam::surface-record-pattern-entry-pattern (first entries)))))
+    (is (string= "y" (castam::surface-record-pattern-entry-key (second entries)))))
+  (is (castam::surface-constructor-pattern-p
+       (castam::surface-pattern-binding-pattern (first-item "@Some(x) = Some(42)"))))
+  (is (castam::surface-open-pattern-p
+       (castam::surface-pattern-binding-pattern (first-item "@ = record"))))
+  (is (string= "z"
+               (castam::surface-open-pattern-name
+                (castam::surface-pattern-binding-pattern (first-item "z@ = record")))))
+  (is (castam::surface-constructor-pattern-p
+       (first-implicit-pattern (expr "<@False>(_) => Z"))))
+  (is (castam::surface-named-pattern-p
+       (first-implicit-pattern (expr "<whole @ Some(x)>(_) => whole")))))
+
+(test branches
+  (let* ((node (expr "(@False) => True <| (@True) => False"))
+         (branches (castam::surface-branches-branches node)))
+    (is (castam::surface-branches-p node))
+    (is (= 2 (length branches)))
+    (is (string= "False"
+                 (castam::surface-constructor-pattern-name
+                  (first-lambda-pattern (first branches)))))
+    (is (string= "True"
+                 (castam::surface-constructor-pattern-name
+                  (first-lambda-pattern (second branches))))))
+  (is (= 3 (length (castam::surface-branches-branches
+                    (expr "(@A) => a <| (@B) => b <| (@C) => c")))))
+  (let* ((node (expr "<A>(@Nil) => None <| <A>(@Cons(x, _)) => Some(x)"))
+         (branches (castam::surface-branches-branches node)))
+    (is (every (lambda (branch)
+                 (= 1 (length (castam::surface-lambda-implicit-parameters branch))))
+               branches)))
+  (let ((node (expr "<@False>(_) => Z <| <@True>(_) => S(Z)")))
+    (is (castam::surface-constructor-pattern-p
+         (first-implicit-pattern
+          (first (castam::surface-branches-branches node))))))
+  (is (castam::surface-branches-p
+       (expr "((@False) => True <| (@True) => False)"))))
+
+(test let-where-and-proofs
+  (let ((node (expr "let { x = 1, y = 2 } in x + y")))
+    (is (eq :bindings (castam::surface-let-kind node)))
+    (is (castam::surface-combination-p (castam::surface-let-target node))))
+  (let ((node (expr "let @{ x, y } = point in x")))
+    (is (eq :pattern (castam::surface-let-kind node)))
+    (is (castam::surface-record-pattern-p (castam::surface-let-target node))))
+  (let ((node (expr "let @ = record in x")))
+    (is (eq :open (castam::surface-let-kind node)))
+    (is (castam::surface-open-pattern-p (castam::surface-let-target node))))
+  (let ((node (expr "let z@ = record in z")))
+    (is (string= "z" (castam::surface-open-pattern-name
+                      (castam::surface-let-target node)))))
+  (let ((node (expr "let bob in age")))
+    (is (eq :open (castam::surface-let-kind node)))
+    (is (string= "bob" (castam::surface-variable-name
+                        (castam::surface-let-target node)))))
+  (let ((node (expr "x + y where { x = 1 }")))
+    (is (eq :bindings (castam::surface-where-kind node)))
+    (is (castam::surface-infix-p (castam::surface-where-body node))))
+  (let ((node (expr "isValid(\"1234\" as PIN) where PIN")))
+    (is (eq :open (castam::surface-where-kind node)))
+    (is (string= "PIN" (castam::surface-variable-name
+                        (castam::surface-where-target node)))))
+  (is (castam::surface-hole-p (expr "?")))
+  (is (castam::surface-impossible-p
+       (castam::surface-lambda-body (expr "(@Refl) => impossible")))))
+
+(test interfaces-and-instances
+  (let ((interface (binding-value* "Eq = interface (A: Type) => { eq: (A, A) -> Bool }")))
+    (is (castam::surface-interface-p interface))
+    (is (= 1 (length (castam::surface-interface-parameters interface))))
+    (is (castam::surface-combination-type-p
+         (castam::surface-interface-body interface))))
+  (let ((interface (binding-value*
+                    "Ord = interface (A: Type | Eq(A)) => { less: (A, A) -> Bool }")))
+    (is (= 1 (length (castam::surface-interface-constraints interface)))))
+  (let ((binding (first-item "Eq(Color) = impl { eq = (@Red, @Red) => True <| _ => False }")))
+    (is (castam::surface-instance-binding-p binding))
+    (is (castam::surface-application-p (castam::surface-instance-binding-head binding)))
+    (is (castam::surface-impl-p
+         (castam::surface-instance-binding-implementation binding))))
+  (let* ((binding (first-item
+                   "Eq(Maybe(A)) = impl <A: Type | Eq(A)> { eq = (@None, @None) => True <| _ => False }"))
+         (implementation (castam::surface-instance-binding-implementation binding)))
+    (is (= 1 (length (castam::surface-impl-implicit-parameters implementation))))
+    (is (= 1 (length (castam::surface-impl-implicit-constraints implementation))))
+    (is (castam::surface-combination-p (castam::surface-impl-body implementation)))))
+
+(test mutual-and-namespaces
+  (let ((node (expr "mutual { even <- (@Z) => True <| (@S(k)) => odd(k), odd <- (@Z) => False <| (@S(k)) => even(k) }")))
+    (is (castam::surface-mutual-p node))
+    (is (= 2 (length (castam::surface-mutual-items node))))
+    (is (every #'castam::surface-binding-recursive-p
+               (castam::surface-mutual-items node))))
+  (let ((node (expr "PIN { empty: PIN = \"\" as PIN }")))
+    (is (castam::surface-namespace-p node))
+    (is (string= "PIN" (castam::surface-variable-name
+                        (castam::surface-namespace-target node))))
+    (is (castam::surface-combination-p (castam::surface-namespace-body node))))
+  (is (null (castam::surface-combination-keys
+             (castam::surface-namespace-body (expr "PIN {}")))))
+  (is (castam::surface-namespace-p (first-item "PIN { empty: PIN = \"\" as PIN }"))))
+
+(test modules
+  (is (string= "src/util/color"
+               (castam::surface-import-path (binding-value* "color = import(\"src/util/color\")"))))
+  (is (string= "src/util/color"
+               (castam::surface-import-impl-path (first-item "importImpl \"src/util/color\""))))
+  (let* ((export (first-item "export { Color, describe }"))
+         (keys (castam::surface-combination-keys (castam::surface-export-value export))))
+    (is (castam::surface-export-p export))
+    (is (= 2 (length keys)))
+    (is (every (lambda (key)
+                 (castam::surface-variable-p (castam::surface-binding-value key)))
+               keys)))
+  (is (string= "main"
+               (castam::surface-variable-name
+                (castam::surface-export-value (first-item "export main")))))
+  (is (castam::surface-open-pattern-p
+       (castam::surface-pattern-binding-pattern
+        (first (castam::surface-combination-keys
+                (castam::surface-export-value (first-item "export { @ = import(\"color\") }")))))))
+  (let ((export (first-item "exportImpl { Eq(Color), Show(Color) }")))
+    (is (= 2 (length (castam::surface-export-impl-items export))))
+    (is (every (lambda (instance)
+                 (castam::surface-application-p
+                  (castam::surface-export-instance-head instance)))
+               (castam::surface-export-impl-items export))))
+  (let ((instance (first (castam::surface-export-impl-items
+                          (first-item "exportImpl { <A: Type | Eq(A)> Eq(Box(A)) }")))))
+    (is (= 1 (length (castam::surface-export-instance-implicit-parameters instance))))
+    (is (= 1 (length (castam::surface-export-instance-implicit-constraints instance)))))
+  (is (string= "src/util/color"
+               (castam::surface-export-impl-path
+                (first-item "exportImpl \"src/util/color\"")))))
+
+(test invalid-expressions
+  (dolist (source '("x ="
+                    "x =>"
+                    "Int ->"
+                    "(x, y)"
+                    "()"
+                    "(x + y) => x"
+                    "f<A>"
+                    "f<>(x)"
+                    "f<A,>(x)"
+                    "choice { newtype newtype Cons }"
+                    "(@)"
+                    "(@Some()) => x"
+                    "(@Some(x,)) => x"
+                    "(@Some(x) None) => x"
+                    "(@Some(x)) -> Int"
+                    "<A>"
+                    "<A:>"
+                    "<@>"
+                    "<@Some()>(_) => x"
+                    "<A: Type | Eq(A), B: Type>(x) => x"
+                    "1 <| (@A) => a"
+                    "(@A) => a <| 1"
+                    "(@A) => a <|"
+                    "let { x = 1 } x"
+                    "x where"))
+    (signals castam::parser-error
+      (parse-expression-raw source))))
+
+(test invalid-programs
+  (dolist (source '("@{x,} = value"
+                    "@{x y} = value"
+                    "@{a @} = value"
+                    "import()"
+                    "exportImpl <A: Type>"))
+    (signals castam::parser-error
+      (parse-program-raw source))))
+
+(test full-program
+  (let* ((source "Bool = newtype choice { newtype True, newtype False }
+not = (@False) => True <| (@True) => False
+Maybe = (A: Type) => choice { Some(A), None }
+List <- (A: Type) => choice { Nil, Cons(A, List(A)) }
+head: <A: Type>(List(A)) -> Maybe(A)
+head = <A>(@Nil) => None <| <A>(@Cons(x, _)) => Some(x)
+Eq = interface (A: Type) => { eq: (A, A) -> Bool }
+Eq(Bool) = impl { eq = (@True, @True) => True <| (@False, @False) => True <| _ => False }
+parity = mutual { even <- (@Z) => True <| (@S(k)) => odd(k), odd <- (@Z) => False <| (@S(k)) => even(k) }
+PIN = newtype String
+PIN { empty: PIN = \"\" as PIN }
+color = import(\"src/util/color\")
+importImpl \"src/util/color\"
+export { Bool, not, PIN }
+exportImpl { Eq(Bool) }")
+         (program (program* source))
+         (items (castam::surface-program-items program)))
+    (is (= 15 (length items)))
+    (is (castam::surface-choice-p
+         (castam::surface-newtype-type (castam::surface-binding-value (first items)))))
+    (is (castam::surface-branches-p (castam::surface-binding-value (second items))))
+    (is (castam::surface-interface-p (castam::surface-binding-value (seventh items))))
+    (is (castam::surface-instance-binding-p (eighth items)))
+    (is (castam::surface-mutual-p (castam::surface-binding-value (ninth items))))
+    (is (castam::surface-namespace-p (nth 10 items)))
+    (is (castam::surface-import-p (castam::surface-binding-value (nth 11 items))))
+    (is (castam::surface-import-impl-p (nth 12 items)))
+    (is (castam::surface-export-p (nth 13 items)))
+    (is (castam::surface-export-impl-p (nth 14 items)))
+    (is (listp (castam::surface-ast->s-expression program)))))
+
+(test rendering-empty-input-and-spans
+  (is (equal '(:infix "+"
+               (:literal :integer "1")
+               (:infix "*"
+                (:literal :integer "2")
+                (:literal :integer "3")))
+             (castam::surface-ast->s-expression (expr "1 + 2 * 3"))))
+  (is (null (castam::surface-program-items (program* ""))))
+  (is (null (castam::surface-program-items (program* "// only a comment"))))
+  (let ((second (second (castam::surface-program-items (program* "x = 1
+y = 2")))))
+    (is (= 2 (castam::span-start-line (castam::surface-binding-span second)))))
+  (handler-case
+      (parse-program-raw "x = 1 +")
+    (castam::parser-error (condition)
+      (is (= 1 (castam::token-line (castam::parser-error-token condition))))
+      (is (= 8 (castam::token-column (castam::parser-error-token condition))))))
+  (let ((node (expr "a < b + c")))
+    (is (string= "<" (infix-operator node))))
+  (is (not (castam::parenthesized-p (expr "(1 + 2)")))))

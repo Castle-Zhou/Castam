@@ -9,3 +9,14 @@
                  (:file "ast")
                  (:file "parser")
                  (:file "main")))))
+
+(asdf:defsystem #:castam/tests
+  :depends-on (#:castam #:fiveam)
+  :components
+  ((:module "tests"
+    :serial t
+    :components ((:file "package")
+                 (:file "parser"))))
+  :perform (asdf:test-op (operation component)
+             (declare (ignore operation component))
+             (uiop:symbol-call :castam-tests :run-tests)))
