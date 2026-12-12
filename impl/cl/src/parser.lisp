@@ -81,6 +81,7 @@
     ("/" . (60 61))
     ("%" . (60 61))))
 
+(defconstant +branches-priority+ 5)
 (defconstant +lambda-priority+ 10)
 (defconstant +function-type-priority+ 20)
 (defconstant +postfix-priority+ 80)
@@ -352,22 +353,18 @@
 ;;; implicit parameter sequence
 
 (defun parse-implicit-parameter (parser)
-  "parse one implicit parameter"
-  (let ((name-token (parser-peek parser)))
-    (unless (eq (token-kind name-token) :identifier)
-      (signal-parser-error
-       parser
-       (format nil "expected an implicit parameter name, got ~S"
-               (token-lexeme name-token))))
-    (parser-consume parser)
-    (let ((annotation
-            (when (parser-punctuator-p parser ":")
-              (parser-consume parser)
-              (parse-expression parser))))
-      (make-surface-parameter
-       :name (token-lexeme name-token)
-       :annotation annotation
-       :span (span-between name-token (parser-peek parser -1))))))
+  "parse one implicit parameter with an optional annotation"
+  (let ((start-token (parser-peek parser))
+        (pattern (parse-pattern parser))
+        (annotation
+          (when (parser-punctuator-p parser ":")
+            (parser-consume parser)
+            (parse-expression parser))))
+    (make-surface-pattern-parameter
+     :pattern pattern
+     :annotation annotation
+     :span (span-between start-token
+                         (parser-peek parser -1)))))
 
 (defun parse-function-heading (parser)
   "parse implicit parameters and their parenthesized function heading"
@@ -399,6 +396,30 @@
        :span (span-between start-token (parser-peek parser -1))))))
 
 ;;; function application
+
+(defun parse-branches (parser left start-token)
+  "parse ordered lambda branches"
+  (let ((branches
+          (cond
+            ((surface-lambda-p left)
+             (list left))
+            ((surface-branches-p left)
+             (surface-branches-branches left))
+            (t
+             (signal-parser-error parser "branches must start with a lambda")))))
+    (parser-expect-punctuator parser "<|")
+    (let ((right (parse-expression parser +branches-priority+)))
+      (cond
+        ((surface-lambda-p right)
+         (make-surface-branches
+          :branches (append branches (list right))
+          :span (span-between start-token (parser-peek parser -1))))
+        ((surface-branches-p right)
+         (make-surface-branches
+          :branches (append branches (surface-branches-branches right))
+          :span (span-between start-token (parser-peek parser -1))))
+        (t
+         (signal-parser-error parser "each branch must be a lambda"))))))
 
 (defun parse-implicit-application (parser left start-token)
   "parse an implicit application after its function expression"
@@ -518,7 +539,7 @@
 
 (defun make-lambda-variable-parameter (name annotation span)
   "make a lambda parameter from a name and optional annotation"
-  (make-surface-lambda-parameter
+  (make-surface-pattern-parameter
    :pattern (make-variable-pattern name span)
    :annotation annotation
    :span span))
@@ -556,7 +577,7 @@
       (lambda (entry)
         (cond
           ((parenthesized-entry-pattern entry)
-           (make-surface-lambda-parameter
+           (make-surface-pattern-parameter
             :pattern (parenthesized-entry-pattern entry)
             :annotation nil
             :span (parenthesized-entry-span entry)))
@@ -890,6 +911,10 @@
              (try-parse-implicit-application
               parser left start-token))))
     (cond
+      ((parser-punctuator-p parser "<|")
+       (if (< +branches-priority+ min-binding-power)
+           (values left nil)
+           (values (parse-branches parser left start-token) t)))
       ((parser-punctuator-p parser "->")
        (if (< +function-type-priority+ min-binding-power)
            (values left nil)

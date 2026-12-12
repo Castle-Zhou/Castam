@@ -111,7 +111,7 @@
   annotation
   span)
 
-(defstruct surface-lambda-parameter
+(defstruct surface-pattern-parameter
   pattern
   annotation
   span)
@@ -206,7 +206,10 @@
 
 ;;; branches
 
-;; surface-branches
+;; branches
+(defstruct surface-branches
+  branches
+  span)
 ;; surface-let
 ;; surface-where
 ;; surface-hole
@@ -324,13 +327,13 @@
        ,(when (surface-parameter-annotation node)
           (surface-ast->s-expression
            (surface-parameter-annotation node)))))
-    (surface-lambda-parameter
-     `(:lambda-parameter
+    (surface-pattern-parameter
+     `(:pattern-parameter
        ,(surface-ast->s-expression
-         (surface-lambda-parameter-pattern node))
-       ,(when (surface-lambda-parameter-annotation node)
+         (surface-pattern-parameter-pattern node))
+       ,(when (surface-pattern-parameter-annotation node)
           (surface-ast->s-expression
-           (surface-lambda-parameter-annotation node)))))
+           (surface-pattern-parameter-annotation node)))))
     (surface-application
      `(:application
        ,(surface-ast->s-expression
@@ -406,7 +409,10 @@
        ,(surface-ast->s-expression
          (surface-pattern-binding-value node))))
     ;; branches
-    ;; (surface-branches)
+    (surface-branches
+     `(:branches
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-branches-branches node))))
     ;; (surface-let)
     ;; (surface-where)
     ;; (surface-hole)
