@@ -210,21 +210,88 @@
 (defstruct surface-branches
   branches
   span)
-;; surface-let
-;; surface-where
-;; surface-hole
-;; surface-impossible
+;; let expression
+(defstruct surface-let
+  kind
+  target
+  value
+  body
+  span)
+
+;; where expression
+(defstruct surface-where
+  kind
+  target
+  body
+  span)
+
+;; hole
+(defstruct surface-hole
+  span)
+
+;; impossible branch
+(defstruct surface-impossible
+  span)
 
 ;;; modules
 
-;; surface-interface
-;; surface-impl
-;; surface-namespace
-;; surface-mutual
-;; surface-import
-;; surface-import-impl
-;; surface-export
-;; surface-export-impl
+;; interface expression
+(defstruct surface-interface
+  parameters
+  constraints
+  body
+  span)
+
+;; impl expression
+(defstruct surface-impl
+  implicit-parameters
+  implicit-constraints
+  body
+  span)
+
+;; instance binding
+(defstruct surface-instance-binding
+  head
+  implementation
+  span)
+
+;; type namespace
+(defstruct surface-namespace
+  target
+  body
+  span)
+
+;; mutual definition block
+(defstruct surface-mutual
+  items
+  span)
+;; import expression
+(defstruct surface-import
+  path
+  span)
+
+;; importImpl declaration
+(defstruct surface-import-impl
+  path
+  span)
+
+;; export declaration
+(defstruct surface-export
+  value
+  span)
+
+;; exportImpl declaration
+(defstruct surface-export-impl
+  path
+  items
+  span)
+
+;; exported interface instance
+(defstruct surface-export-instance
+  implicit-parameters
+  implicit-constraints
+  head
+  span)
 
 ;;; debugger
 
@@ -413,17 +480,66 @@
      `(:branches
        ,@(mapcar #'surface-ast->s-expression
                  (surface-branches-branches node))))
-    ;; (surface-let)
-    ;; (surface-where)
-    ;; (surface-hole)
-    ;; (surface-impossible)
+    (surface-let
+     `(:let ,(surface-let-kind node)
+       ,(surface-ast->s-expression (surface-let-target node))
+       ,(when (surface-let-value node)
+          (surface-ast->s-expression (surface-let-value node)))
+       ,(surface-ast->s-expression (surface-let-body node))))
+    (surface-where
+     `(:where ,(surface-where-kind node)
+       ,(surface-ast->s-expression (surface-where-target node))
+       ,(surface-ast->s-expression (surface-where-body node))))
+    (surface-hole
+     '(:hole))
+    (surface-impossible
+     '(:impossible))
     ;; modules
-    ;; (surface-interface)
-    ;; (surface-impl)
-    ;; (surface-namespace)
-    ;; (surface-mutual)
-    ;; (surface-import)
-    ;; (surface-import-impl)
-    ;; (surface-export)
-    ;; (surface-export-impl)
+    (surface-interface
+     `(:interface
+       ,(mapcar #'surface-ast->s-expression
+                (surface-interface-parameters node))
+       ,(mapcar #'surface-ast->s-expression
+                (surface-interface-constraints node))
+       ,(surface-ast->s-expression (surface-interface-body node))))
+    (surface-impl
+     `(:impl
+       ,(mapcar #'surface-ast->s-expression
+                (surface-impl-implicit-parameters node))
+       ,(mapcar #'surface-ast->s-expression
+                (surface-impl-implicit-constraints node))
+       ,(surface-ast->s-expression (surface-impl-body node))))
+    (surface-instance-binding
+     `(:instance-binding
+       ,(surface-ast->s-expression (surface-instance-binding-head node))
+       ,(surface-ast->s-expression
+         (surface-instance-binding-implementation node))))
+    (surface-namespace
+     `(:namespace
+       ,(surface-ast->s-expression (surface-namespace-target node))
+       ,(surface-ast->s-expression (surface-namespace-body node))))
+    (surface-mutual
+     `(:mutual
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-mutual-items node))))
+    (surface-import
+     `(:import ,(surface-import-path node)))
+    (surface-import-impl
+     `(:import-impl ,(surface-import-impl-path node)))
+    (surface-export
+     `(:export
+       ,(surface-ast->s-expression (surface-export-value node))))
+    (surface-export-impl
+     `(:export-impl
+       ,(surface-export-impl-path node)
+       ,(mapcar #'surface-ast->s-expression
+                (surface-export-impl-items node))))
+    (surface-export-instance
+     `(:export-instance
+       ,(mapcar #'surface-ast->s-expression
+                (surface-export-instance-implicit-parameters node))
+       ,(mapcar #'surface-ast->s-expression
+                (surface-export-instance-implicit-constraints node))
+       ,(surface-ast->s-expression
+         (surface-export-instance-head node))))
     ))
