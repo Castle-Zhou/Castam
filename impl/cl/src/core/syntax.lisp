@@ -170,3 +170,23 @@
            (make-core-var :index index :span (core-var-span var)))
          var))
    0))
+
+(defun core-subst-many (term replacements)
+  (let ((count (length replacements)))
+    (core-walk
+     term
+     (lambda (var depth)
+       (let* ((index (core-var-index var))
+              (relative (- index depth)))
+         (cond
+           ((< relative 0)
+            var)
+           ((< relative count)
+            (core-shift (nth relative replacements) depth 0))
+           (t
+            (make-core-var :index (- index count)
+                           :span (core-var-span var))))))
+     0)))
+
+(defun core-instantiate-group (body arguments)
+  (core-subst-many body (reverse arguments)))

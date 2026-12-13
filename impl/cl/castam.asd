@@ -10,7 +10,9 @@
                  (:file "parser")
                  (:module "core"
                   :serial t
-                  :components ((:file "syntax")))
+                  :components ((:file "syntax")
+                               (:file "env")
+                               (:file "print")))
                  (:file "main")))))
 
 (asdf:defsystem #:castam/tests
