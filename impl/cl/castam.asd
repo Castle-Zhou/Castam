@@ -8,6 +8,9 @@
                  (:file "lexer")
                  (:file "ast")
                  (:file "parser")
+                 (:module "core"
+                  :serial t
+                  :components ((:file "syntax")))
                  (:file "main")))))
 
 (asdf:defsystem #:castam/tests
@@ -16,7 +19,8 @@
   ((:module "tests"
     :serial t
     :components ((:file "package")
-                 (:file "parser"))))
+                 (:file "parser")
+                 (:file "core-syntax"))))
   :perform (asdf:test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :castam-tests :run-tests)))

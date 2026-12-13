@@ -1,40 +1,40 @@
 (in-package #:castam)
 
 (defstruct parser
-  tokens
-  (index 0))
+           tokens
+           (index 0))
 
 (defstruct parenthesized-entry
-  name
-  expression
-  annotation
-  pattern
-  span)
+           name
+           expression
+           annotation
+           pattern
+           span)
 
 (defstruct parenthesized
-  entries
-  span)
+           entries
+           span)
 
 (defstruct function-heading
-  implicit-parameters
-  constraints
-  parenthesized
-  span)
+           implicit-parameters
+           constraints
+           parenthesized
+           span)
 
 (define-condition parser-error (error)
-  ((message
-    :initarg :message
-    :reader parser-error-message)
-   (token
-    :initarg :token
-    :reader parser-error-token))
-  (:report
-   (lambda (condition stream)
-     (let ((token (parser-error-token condition)))
-       (format stream "Parse error at ~D:~D: ~A"
-               (token-line token)
-               (token-column token)
-               (parser-error-message condition))))))
+                  ((message
+                    :initarg :message
+                    :reader parser-error-message)
+                   (token
+                    :initarg :token
+                    :reader parser-error-token))
+                  (:report
+                   (lambda (condition stream)
+                     (let ((token (parser-error-token condition)))
+                       (format stream "Parse error at ~D:~D: ~A"
+                               (token-line token)
+                               (token-column token)
+                               (parser-error-message condition))))))
 
 (defun signal-parser-error (parser message)
   "signal a parser error at the current token with message"
@@ -74,20 +74,20 @@
 ;; priority of infix operators
 ;; (op . (l-power r-power))
 (defparameter *infix-priority*
-  '(("||" . (25 26))
-    ("&&" . (30 31))
-    ("|>" . (15 16))
-    ("==" . (40 41))
-    ("!=" . (40 41))
-    ("<=" . (40 41))
-    (">" . (40 41))
-    (">=" . (40 41))
-    ("<" . (40 41))
-    ("+" . (50 51))
-    ("-" . (50 51))
-    ("*" . (60 61))
-    ("/" . (60 61))
-    ("%" . (60 61))))
+              '(("||" . (25 26))
+                ("&&" . (30 31))
+                ("|>" . (15 16))
+                ("==" . (40 41))
+                ("!=" . (40 41))
+                ("<=" . (40 41))
+                (">" . (40 41))
+                (">=" . (40 41))
+                ("<" . (40 41))
+                ("+" . (50 51))
+                ("-" . (50 51))
+                ("*" . (60 61))
+                ("/" . (60 61))
+                ("%" . (60 61))))
 
 (defparameter *infix-terminators* '())
 
@@ -102,10 +102,10 @@
 ;; rules of postfix forms
 ;; (token . (priority parse-fn))
 (defparameter *postfix-rules*
-  `(("(" . (,+postfix-priority+ parse-application))
-    ("." . (,+postfix-priority+ parse-projection))
-    ("as" . (,+as-priority+ parse-as))
-    ("where" . (,+where-priority+ parse-where))))
+              `(("(" . (,+postfix-priority+ parse-application))
+                ("." . (,+postfix-priority+ parse-projection))
+                ("as" . (,+as-priority+ parse-as))
+                ("where" . (,+where-priority+ parse-where))))
 
 (defun infix-priority (token)
   "get the priority of the punctuator token, returns (l-power r-power)"
@@ -141,13 +141,13 @@
 (defun parser-expect-punctuator (parser lexeme)
   "consume punctuator `lexeme' or else throw error"
   (if (parser-punctuator-p parser lexeme)
-      (parser-consume parser)
-      (signal-parser-error
-       parser
-       (format nil
-               "expected ~S, got ~S"
-               lexeme
-               (token-lexeme (parser-peek parser))))))
+    (parser-consume parser)
+    (signal-parser-error
+     parser
+     (format nil
+             "expected ~S, got ~S"
+             lexeme
+             (token-lexeme (parser-peek parser))))))
 
 (defun parser-keyword-p (parser lexeme)
   "check if the current token is keyword identifier `lexeme'"
@@ -158,13 +158,13 @@
 (defun parser-expect-keyword (parser lexeme)
   "consume keyword `lexeme' or else throw error"
   (if (parser-keyword-p parser lexeme)
-      (parser-consume parser)
-      (signal-parser-error
-       parser
-       (format nil
-               "expected ~S, got ~S"
-               lexeme
-               (token-lexeme (parser-peek parser))))))
+    (parser-consume parser)
+    (signal-parser-error
+     parser
+     (format nil
+             "expected ~S, got ~S"
+             lexeme
+             (token-lexeme (parser-peek parser))))))
 
 ;;; parenthesis
 
@@ -177,42 +177,42 @@
        (format nil "expected a record pattern entry, got ~S"
                (token-lexeme start-token))))
     (if (token-punctuator-p (parser-peek parser 1) "@")
-        (let ((name-token (parser-consume parser)))
-          (parser-expect-punctuator parser "@")
-          (let ((key-token (parser-peek parser)))
-            (unless (eq (token-kind key-token) :identifier)
-              (signal-parser-error
-               parser
-               "expected a key after '@'"))
-            (parser-consume parser)
-            (make-surface-record-pattern-entry
-             :key (token-lexeme key-token)
-             :pattern (make-variable-pattern
-                       (token-lexeme name-token)
-                       (token-span name-token))
-             :span (span-between start-token key-token))))
-        (progn
+      (let ((name-token (parser-consume parser)))
+        (parser-expect-punctuator parser "@")
+        (let ((key-token (parser-peek parser)))
+          (unless (eq (token-kind key-token) :identifier)
+            (signal-parser-error
+             parser
+             "expected a key after '@'"))
           (parser-consume parser)
           (make-surface-record-pattern-entry
-           :key (token-lexeme start-token)
+           :key (token-lexeme key-token)
            :pattern (make-variable-pattern
-                     (token-lexeme start-token)
-                     (token-span start-token))
-           :span (token-span start-token))))))
+                     (token-lexeme name-token)
+                     (token-span name-token))
+           :span (span-between start-token key-token))))
+      (progn
+        (parser-consume parser)
+        (make-surface-record-pattern-entry
+         :key (token-lexeme start-token)
+         :pattern (make-variable-pattern
+                   (token-lexeme start-token)
+                   (token-span start-token))
+         :span (token-span start-token))))))
 
 (defun parse-record-pattern (parser &optional (at-p t))
   "parse a record pattern with an optional leading at sign"
   (let ((start-token (if at-p
-                         (parser-expect-punctuator parser "@")
-                         (parser-peek parser)))
+                       (parser-expect-punctuator parser "@")
+                       (parser-peek parser)))
         (entries '()))
     (parser-expect-punctuator parser "{")
     (unless (parser-punctuator-p parser "}")
       (loop
-        (push (parse-record-pattern-entry parser) entries)
-        (if (parser-punctuator-p parser ",")
-            (parser-consume parser)
-            (return))))
+       (push (parse-record-pattern-entry parser) entries)
+       (if (parser-punctuator-p parser ",")
+         (parser-consume parser)
+         (return))))
     (let ((end-token (parser-expect-punctuator parser "}")))
       (make-surface-record-pattern
        :entries (nreverse entries)
@@ -221,8 +221,8 @@
 (defun parse-constructor-pattern (parser &optional (at-p t))
   "parse a constructor pattern with an optional leading at sign"
   (let* ((start-token (if at-p
-                          (parser-expect-punctuator parser "@")
-                          (parser-peek parser)))
+                        (parser-expect-punctuator parser "@")
+                        (parser-peek parser)))
          (name-token (parser-peek parser)))
     (unless (eq (token-kind name-token) :identifier)
       (signal-parser-error
@@ -238,10 +238,10 @@
            parser
            "constructor pattern arguments must not be empty"))
         (loop
-          (push (parse-pattern parser) arguments)
-          (if (parser-punctuator-p parser ",")
-              (parser-consume parser)
-              (return)))
+         (push (parse-pattern parser) arguments)
+         (if (parser-punctuator-p parser ",")
+           (parser-consume parser)
+           (return)))
         (parser-expect-punctuator parser ")"))
       (make-surface-constructor-pattern
        :name (token-lexeme name-token)
@@ -253,8 +253,8 @@
   (let ((name-token (parser-consume parser)))
     (parser-expect-punctuator parser "@")
     (let ((pattern (if (parser-punctuator-p parser "{")
-                       (parse-record-pattern parser nil)
-                       (parse-constructor-pattern parser nil))))
+                     (parse-record-pattern parser nil)
+                     (parse-constructor-pattern parser nil))))
       (make-surface-named-pattern
        :name (token-lexeme name-token)
        :pattern pattern
@@ -264,75 +264,75 @@
   "parse a variable, wildcard, constructor, or named pattern"
   (let ((token (parser-peek parser)))
     (cond
-      ((parser-punctuator-p parser "@")
-       (if (token-punctuator-p (parser-peek parser 1) "{")
-           (parse-record-pattern parser)
-           (parse-constructor-pattern parser)))
-      ((and (eq (token-kind token) :identifier)
-            (token-punctuator-p (parser-peek parser 1) "@"))
-       (parse-named-pattern parser))
-      ((parser-keyword-p parser "_")
-       (parser-consume parser)
-       (make-surface-wildcard-pattern :span (token-span token)))
-      ((eq (token-kind token) :identifier)
-       (parser-consume parser)
-       (make-surface-variable-pattern
-        :name (token-lexeme token)
-        :span (token-span token)))
-      (t
-       (signal-parser-error
-        parser
-        (format nil "expected a pattern, got ~S"
-                (token-lexeme token)))))))
+     ((parser-punctuator-p parser "@")
+      (if (token-punctuator-p (parser-peek parser 1) "{")
+        (parse-record-pattern parser)
+        (parse-constructor-pattern parser)))
+     ((and (eq (token-kind token) :identifier)
+           (token-punctuator-p (parser-peek parser 1) "@"))
+      (parse-named-pattern parser))
+     ((parser-keyword-p parser "_")
+      (parser-consume parser)
+      (make-surface-wildcard-pattern :span (token-span token)))
+     ((eq (token-kind token) :identifier)
+      (parser-consume parser)
+      (make-surface-variable-pattern
+       :name (token-lexeme token)
+       :span (token-span token)))
+     (t
+      (signal-parser-error
+       parser
+       (format nil "expected a pattern, got ~S"
+               (token-lexeme token)))))))
 
 (defun parse-parenthesized-entry (parser)
   "parse one parenthesized entry without deciding its role"
   (let ((start-token (parser-peek parser)))
     (cond
-      ((or (parser-punctuator-p parser "@")
-           (parser-keyword-p parser "_")
-           (and (eq (token-kind start-token) :identifier)
-                (token-punctuator-p (parser-peek parser 1) "@")))
-       (let ((pattern (parse-pattern parser)))
-         (make-parenthesized-entry
-          :name nil
-          :expression nil
-          :annotation nil
-          :pattern pattern
-          :span (span-between start-token
-                              (parser-peek parser -1)))))
-      ((and (eq (token-kind start-token) :identifier)
-            (token-punctuator-p (parser-peek parser 1) ":"))
-       (let ((name-token (parser-consume parser)))
-         (parser-expect-punctuator parser ":")
-         (let ((annotation (parse-expression parser)))
-           (make-parenthesized-entry
-            :name (token-lexeme name-token)
-            :expression nil
-            :annotation annotation
-            :span (span-between start-token
-                                (parser-peek parser -1))))))
-      (t
-       (let ((expression (parse-expression parser)))
-         (make-parenthesized-entry
-          :name nil
-          :expression expression
-          :annotation nil
-          :span (span-between start-token
-                              (parser-peek parser -1))))))))
+     ((or (parser-punctuator-p parser "@")
+          (parser-keyword-p parser "_")
+          (and (eq (token-kind start-token) :identifier)
+               (token-punctuator-p (parser-peek parser 1) "@")))
+      (let ((pattern (parse-pattern parser)))
+        (make-parenthesized-entry
+         :name nil
+         :expression nil
+         :annotation nil
+         :pattern pattern
+         :span (span-between start-token
+                             (parser-peek parser -1)))))
+     ((and (eq (token-kind start-token) :identifier)
+           (token-punctuator-p (parser-peek parser 1) ":"))
+      (let ((name-token (parser-consume parser)))
+        (parser-expect-punctuator parser ":")
+        (let ((annotation (parse-expression parser)))
+          (make-parenthesized-entry
+           :name (token-lexeme name-token)
+           :expression nil
+           :annotation annotation
+           :span (span-between start-token
+                               (parser-peek parser -1))))))
+     (t
+      (let ((expression (parse-expression parser)))
+        (make-parenthesized-entry
+         :name nil
+         :expression expression
+         :annotation nil
+         :span (span-between start-token
+                             (parser-peek parser -1))))))))
 
 (defun parse-parenthesized (parser)
   "parse parenthesized entries without deciding their role"
   (let ((start-token (parser-expect-punctuator parser "("))
         (entries '())
         (*infix-terminators* (remove ">" *infix-terminators*
-                                    :test #'string= :count 1)))
+                                     :test #'string= :count 1)))
     (unless (parser-punctuator-p parser ")")
       (loop
-        (push (parse-parenthesized-entry parser) entries)
-        (if (parser-punctuator-p parser ",")
-            (parser-consume parser)
-            (return))))
+       (push (parse-parenthesized-entry parser) entries)
+       (if (parser-punctuator-p parser ",")
+         (parser-consume parser)
+         (return))))
     (let ((end-token (parser-expect-punctuator parser ")")))
       (make-parenthesized
        :entries (nreverse entries)
@@ -341,30 +341,30 @@
 (defun resolve-parenthesized (parser node)
   "resolve temporary parenthesized forms unless an arrow follows"
   (cond
-    ((function-heading-p node)
-     (unless (or (parser-punctuator-p parser "=>")
-                 (parser-punctuator-p parser "->"))
-       (signal-parser-error
-        parser
-        "implicit function heading requires '=>' or '->'"))
-     node)
-    ((not (parenthesized-p node))
-     node)
-    (t
-     (let ((entries (parenthesized-entries node)))
-       (cond
-         ((or (parser-punctuator-p parser "=>")
-              (parser-punctuator-p parser "->"))
-          node)
-         ((and (= (length entries) 1)
-               (null (parenthesized-entry-name (first entries)))
-               (null (parenthesized-entry-annotation (first entries)))
-               (null (parenthesized-entry-pattern (first entries))))
-          (parenthesized-entry-expression (first entries)))
-         (t
-          (signal-parser-error
-           parser
-           "parenthesized entries require '=>' or '->'")))))))
+   ((function-heading-p node)
+    (unless (or (parser-punctuator-p parser "=>")
+                (parser-punctuator-p parser "->"))
+      (signal-parser-error
+       parser
+       "implicit function heading requires '=>' or '->'"))
+    node)
+   ((not (parenthesized-p node))
+    node)
+   (t
+    (let ((entries (parenthesized-entries node)))
+      (cond
+       ((or (parser-punctuator-p parser "=>")
+            (parser-punctuator-p parser "->"))
+        node)
+       ((and (= (length entries) 1)
+             (null (parenthesized-entry-name (first entries)))
+             (null (parenthesized-entry-annotation (first entries)))
+             (null (parenthesized-entry-pattern (first entries))))
+        (parenthesized-entry-expression (first entries)))
+       (t
+        (signal-parser-error
+         parser
+         "parenthesized entries require '=>' or '->'")))))))
 
 ;;; implicit parameter sequence
 
@@ -373,9 +373,9 @@
   (let ((start-token (parser-peek parser))
         (pattern (parse-pattern parser))
         (annotation
-          (when (parser-punctuator-p parser ":")
-            (parser-consume parser)
-            (parse-expression parser))))
+         (when (parser-punctuator-p parser ":")
+           (parser-consume parser)
+           (parse-expression parser))))
     (make-surface-pattern-parameter
      :pattern pattern
      :annotation annotation
@@ -392,17 +392,17 @@
     (when (parser-punctuator-p parser ">")
       (signal-parser-error parser "implicit parameter list must not be empty"))
     (loop
-      (push (parse-implicit-parameter parser) parameters)
-      (if (parser-punctuator-p parser ",")
-          (parser-consume parser)
-          (return)))
+     (push (parse-implicit-parameter parser) parameters)
+     (if (parser-punctuator-p parser ",")
+       (parser-consume parser)
+       (return)))
     (when (parser-punctuator-p parser "|")
       (parser-consume parser)
       (loop
-        (push (parse-expression parser) constraints)
-        (if (parser-punctuator-p parser "&")
-            (parser-consume parser)
-            (return))))
+       (push (parse-expression parser) constraints)
+       (if (parser-punctuator-p parser "&")
+         (parser-consume parser)
+         (return))))
     (parser-expect-punctuator parser ">")
     (values (nreverse parameters) (nreverse constraints))))
 
@@ -410,41 +410,41 @@
   "parse implicit parameters and their parenthesized function heading"
   (let ((start-token (parser-peek parser)))
     (multiple-value-bind (parameters constraints)
-        (parse-implicit-list parser)
-      (unless (parser-punctuator-p parser "(")
-        (signal-parser-error parser "expected '(' after implicit parameters"))
-      (let ((parenthesized (parse-parenthesized parser)))
-        (make-function-heading
-         :implicit-parameters parameters
-         :constraints constraints
-         :parenthesized parenthesized
-         :span (span-between start-token (parser-peek parser -1)))))))
+                         (parse-implicit-list parser)
+                         (unless (parser-punctuator-p parser "(")
+                           (signal-parser-error parser "expected '(' after implicit parameters"))
+                         (let ((parenthesized (parse-parenthesized parser)))
+                           (make-function-heading
+                            :implicit-parameters parameters
+                            :constraints constraints
+                            :parenthesized parenthesized
+                            :span (span-between start-token (parser-peek parser -1)))))))
 
 ;;; function application
 
 (defun parse-branches (parser left start-token)
   "parse ordered lambda branches"
   (let ((branches
-          (cond
-            ((surface-lambda-p left)
-             (list left))
-            ((surface-branches-p left)
-             (surface-branches-branches left))
-            (t
-             (signal-parser-error parser "branches must start with a lambda")))))
+         (cond
+          ((surface-lambda-p left)
+           (list left))
+          ((surface-branches-p left)
+           (surface-branches-branches left))
+          (t
+           (signal-parser-error parser "branches must start with a lambda")))))
     (parser-expect-punctuator parser "<|")
     (let ((right (parse-expression parser +branches-priority+)))
       (cond
-        ((surface-lambda-p right)
-         (make-surface-branches
-          :branches (append branches (list right))
-          :span (span-between start-token (parser-peek parser -1))))
-        ((surface-branches-p right)
-         (make-surface-branches
-          :branches (append branches (surface-branches-branches right))
-          :span (span-between start-token (parser-peek parser -1))))
-        (t
-         (signal-parser-error parser "each branch must be a lambda"))))))
+       ((surface-lambda-p right)
+        (make-surface-branches
+         :branches (append branches (list right))
+         :span (span-between start-token (parser-peek parser -1))))
+       ((surface-branches-p right)
+        (make-surface-branches
+         :branches (append branches (surface-branches-branches right))
+         :span (span-between start-token (parser-peek parser -1))))
+       (t
+        (signal-parser-error parser "each branch must be a lambda"))))))
 
 (defun parse-implicit-application (parser left start-token)
   "parse an implicit application after its function expression"
@@ -454,10 +454,10 @@
   (let ((arguments '())
         (*infix-terminators* (cons ">" *infix-terminators*)))
     (loop
-      (push (parse-expression parser) arguments)
-      (if (parser-punctuator-p parser ",")
-          (parser-consume parser)
-          (return)))
+     (push (parse-expression parser) arguments)
+     (if (parser-punctuator-p parser ",")
+       (parser-consume parser)
+       (return)))
     (let ((end-token (parser-expect-punctuator parser ">")))
       (make-surface-implicit-application
        :function left
@@ -470,13 +470,13 @@
     (handler-case
         (let ((node (parse-implicit-application parser left start-token)))
           (if (parser-punctuator-p parser "(")
-              node
-              (progn
-                (setf (parser-index parser) checkpoint)
-                nil)))
+            node
+            (progn
+              (setf (parser-index parser) checkpoint)
+              nil)))
       (parser-error ()
-        (setf (parser-index parser) checkpoint)
-        nil))))
+                    (setf (parser-index parser) checkpoint)
+                    nil))))
 
 (defun parse-application (parser left start-token)
   "parse a function application after its function expression"
@@ -484,10 +484,10 @@
   (let ((arguments '()))
     (unless (parser-punctuator-p parser ")")
       (loop
-        (push (parse-expression parser) arguments)
-        (if (parser-punctuator-p parser ",")
-            (parser-consume parser)
-            (return))))
+       (push (parse-expression parser) arguments)
+       (if (parser-punctuator-p parser ",")
+         (parser-consume parser)
+         (return))))
 
     (let ((end-token (parser-expect-punctuator parser ")")))
       (make-surface-application
@@ -500,23 +500,23 @@
 (defun function-type-parameters (parser left start-token)
   "convert an expression or parenthesized entries into function type parameters"
   (if (parenthesized-p left)
-      (mapcar
-       (lambda (entry)
-         (if (parenthesized-entry-name entry)
-             (make-surface-parameter
-              :name (parenthesized-entry-name entry)
-              :annotation (parenthesized-entry-annotation entry)
-              :span (parenthesized-entry-span entry))
-             (make-surface-parameter
-              :name nil
-              :annotation (parenthesized-entry-expression entry)
-              :span (parenthesized-entry-span entry))))
-       (parenthesized-entries left))
-      (list (make-surface-parameter
-             :name nil
-             :annotation left
-             :span (span-between start-token
-                                 (parser-peek parser -1))))))
+    (mapcar
+     (lambda (entry)
+       (if (parenthesized-entry-name entry)
+         (make-surface-parameter
+          :name (parenthesized-entry-name entry)
+          :annotation (parenthesized-entry-annotation entry)
+          :span (parenthesized-entry-span entry))
+         (make-surface-parameter
+          :name nil
+          :annotation (parenthesized-entry-expression entry)
+          :span (parenthesized-entry-span entry))))
+     (parenthesized-entries left))
+    (list (make-surface-parameter
+           :name nil
+           :annotation left
+           :span (span-between start-token
+                               (parser-peek parser -1))))))
 
 (defun parenthesized-pattern-p (node)
   "check whether parenthesized entries contain a pattern"
@@ -527,41 +527,41 @@
 (defun parse-function-arrow (parser left start-token &optional implicit-parameters implicit-constraints)
   "parse a function type after its parameter list"
   (let* ((implicit-parameters
-           (or implicit-parameters
-               (when (function-heading-p left)
-                 (function-heading-implicit-parameters left))))
+          (or implicit-parameters
+              (when (function-heading-p left)
+                (function-heading-implicit-parameters left))))
          (implicit-constraints
-           (or implicit-constraints
-               (when (function-heading-p left)
-                 (function-heading-constraints left))))
+          (or implicit-constraints
+              (when (function-heading-p left)
+                (function-heading-constraints left))))
          (left (if (function-heading-p left)
-                   (function-heading-parenthesized left)
-                   left)))
+                 (function-heading-parenthesized left)
+                 left)))
     (if (parenthesized-pattern-p left)
-        (progn
-          (parser-expect-punctuator parser "->")
-          (let ((result (parse-expression parser +function-type-priority+)))
-            (unless (parser-punctuator-p parser "=>")
-              (signal-parser-error
-               parser
-               "patterns are not allowed in function type parameters"))
-            (parse-lambda parser left start-token
-                          implicit-parameters implicit-constraints result)))
-        (let ((parameters (function-type-parameters parser left start-token)))
-          (parser-expect-punctuator parser "->")
-          (let ((result (parse-expression parser +function-type-priority+)))
-            (make-surface-function-type
-             :implicit-parameters implicit-parameters
-             :implicit-constraints implicit-constraints
-             :parameters parameters
-             :result result
-             :span (span-between start-token (parser-peek parser -1))))))))
+      (progn
+        (parser-expect-punctuator parser "->")
+        (let ((result (parse-expression parser +function-type-priority+)))
+          (unless (parser-punctuator-p parser "=>")
+            (signal-parser-error
+             parser
+             "patterns are not allowed in function type parameters"))
+          (parse-lambda parser left start-token
+                        implicit-parameters implicit-constraints result)))
+      (let ((parameters (function-type-parameters parser left start-token)))
+        (parser-expect-punctuator parser "->")
+        (let ((result (parse-expression parser +function-type-priority+)))
+          (make-surface-function-type
+           :implicit-parameters implicit-parameters
+           :implicit-constraints implicit-constraints
+           :parameters parameters
+           :result result
+           :span (span-between start-token (parser-peek parser -1))))))))
 
 (defun make-variable-pattern (name span)
   "convert a name into a variable or wildcard pattern"
   (if (string= name "_")
-      (make-surface-wildcard-pattern :span span)
-      (make-surface-variable-pattern :name name :span span)))
+    (make-surface-wildcard-pattern :span span)
+    (make-surface-variable-pattern :name name :span span)))
 
 (defun make-lambda-variable-parameter (name annotation span)
   "make a lambda parameter from a name and optional annotation"
@@ -573,76 +573,76 @@
 (defun lambda-parameters (parser left)
   "convert an expression or parenthesized entries into lambda parameters"
   (cond
-    ((surface-variable-p left)
-     (list (make-lambda-variable-parameter
-            (surface-variable-name left)
+   ((surface-variable-p left)
+    (list (make-lambda-variable-parameter
+           (surface-variable-name left)
+           nil
+           (surface-variable-span left))))
+   ((surface-function-type-p left)
+    (mapcar
+     (lambda (parameter)
+       (cond
+        ((surface-parameter-name parameter)
+         (make-lambda-variable-parameter
+          (surface-parameter-name parameter)
+          (surface-parameter-annotation parameter)
+          (surface-parameter-span parameter)))
+        ((surface-variable-p (surface-parameter-annotation parameter))
+         (make-lambda-variable-parameter
+          (surface-variable-name
+           (surface-parameter-annotation parameter))
+          nil
+          (surface-parameter-span parameter)))
+        (t
+         (signal-parser-error
+          parser
+          "lambda parameters must be identifiers or annotated identifiers"))))
+     (surface-function-type-parameters left)))
+   ((parenthesized-p left)
+    (mapcar
+     (lambda (entry)
+       (cond
+        ((parenthesized-entry-pattern entry)
+         (make-surface-pattern-parameter
+          :pattern (parenthesized-entry-pattern entry)
+          :annotation nil
+          :span (parenthesized-entry-span entry)))
+        ((parenthesized-entry-name entry)
+         (make-lambda-variable-parameter
+          (parenthesized-entry-name entry)
+          (parenthesized-entry-annotation entry)
+          (parenthesized-entry-span entry)))
+        ((surface-variable-p (parenthesized-entry-expression entry))
+         (let ((expression (parenthesized-entry-expression entry)))
+           (make-lambda-variable-parameter
+            (surface-variable-name expression)
             nil
-            (surface-variable-span left))))
-    ((surface-function-type-p left)
-     (mapcar
-      (lambda (parameter)
-        (cond
-          ((surface-parameter-name parameter)
-           (make-lambda-variable-parameter
-            (surface-parameter-name parameter)
-            (surface-parameter-annotation parameter)
-            (surface-parameter-span parameter)))
-          ((surface-variable-p (surface-parameter-annotation parameter))
-           (make-lambda-variable-parameter
-            (surface-variable-name
-             (surface-parameter-annotation parameter))
-            nil
-            (surface-parameter-span parameter)))
-          (t
-           (signal-parser-error
-            parser
-            "lambda parameters must be identifiers or annotated identifiers"))))
-      (surface-function-type-parameters left)))
-    ((parenthesized-p left)
-     (mapcar
-      (lambda (entry)
-        (cond
-          ((parenthesized-entry-pattern entry)
-           (make-surface-pattern-parameter
-            :pattern (parenthesized-entry-pattern entry)
-            :annotation nil
-            :span (parenthesized-entry-span entry)))
-          ((parenthesized-entry-name entry)
-           (make-lambda-variable-parameter
-            (parenthesized-entry-name entry)
-            (parenthesized-entry-annotation entry)
-            (parenthesized-entry-span entry)))
-          ((surface-variable-p (parenthesized-entry-expression entry))
-           (let ((expression (parenthesized-entry-expression entry)))
-             (make-lambda-variable-parameter
-              (surface-variable-name expression)
-              nil
-              (surface-variable-span expression))))
-          (t
-           (signal-parser-error
-            parser
-            "lambda parameters must be identifiers or annotated identifiers"))))
-      (parenthesized-entries left)))
-    (t
-     (signal-parser-error parser "invalid lambda parameter list"))))
+            (surface-variable-span expression))))
+        (t
+         (signal-parser-error
+          parser
+          "lambda parameters must be identifiers or annotated identifiers"))))
+     (parenthesized-entries left)))
+   (t
+    (signal-parser-error parser "invalid lambda parameter list"))))
 
 (defun parse-lambda (parser left start-token &optional implicit-parameters implicit-constraints result-annotation)
   "parse a lambda after its parameter list"
   (let* ((implicit-parameters
-           (or implicit-parameters
-               (when (function-heading-p left)
-                 (function-heading-implicit-parameters left))))
+          (or implicit-parameters
+              (when (function-heading-p left)
+                (function-heading-implicit-parameters left))))
          (implicit-constraints
-           (or implicit-constraints
-               (when (function-heading-p left)
-                 (function-heading-constraints left))))
+          (or implicit-constraints
+              (when (function-heading-p left)
+                (function-heading-constraints left))))
          (left (if (function-heading-p left)
-                   (function-heading-parenthesized left)
-                   left))
+                 (function-heading-parenthesized left)
+                 left))
          (parameters (lambda-parameters parser left))
          (result-annotation (if (surface-function-type-p left)
-                                (surface-function-type-result left)
-                                result-annotation)))
+                              (surface-function-type-result left)
+                              result-annotation)))
     (when (surface-function-type-p left)
       (setf implicit-parameters
             (surface-function-type-implicit-parameters left)
@@ -696,10 +696,10 @@
            parser
            "payload of the constructor must not be empty"))
         (loop
-          (push (parse-expression parser) payload-types)
-          (if (parser-punctuator-p parser ",")
-              (parser-consume parser)
-              (return)))
+         (push (parse-expression parser) payload-types)
+         (if (parser-punctuator-p parser ",")
+           (parser-consume parser)
+           (return)))
         (parser-expect-punctuator parser ")"))
       (make-surface-constructor
        :name (token-lexeme name-token)
@@ -713,14 +713,14 @@
   (let ((start-token (parser-peek parser))
         (constructors '())
         (*infix-terminators* (remove ">" *infix-terminators*
-                                    :test #'string= :count 1)))
+                                     :test #'string= :count 1)))
     (parser-consume parser)
     (parser-expect-punctuator parser "{")
     (loop
-      until (parser-punctuator-p parser "}")
-      do  (push (parse-constructor parser) constructors)
-          (when (parser-punctuator-p parser ",")
-            (parser-consume parser)))
+     until (parser-punctuator-p parser "}")
+     do  (push (parse-constructor parser) constructors)
+     (when (parser-punctuator-p parser ",")
+       (parser-consume parser)))
     (parser-expect-punctuator parser "}")
     (make-surface-choice
      :constructors (nreverse constructors)
@@ -734,23 +734,23 @@
   (let ((start-token (parser-expect-punctuator parser "{"))
         (items '())
         (*infix-terminators* (remove ">" *infix-terminators*
-                                    :test #'string= :count 1)))
+                                     :test #'string= :count 1)))
     (loop until (parser-punctuator-p parser "}")
           do (push (parse-item parser) items)
-             (when (parser-punctuator-p parser ",")
-               (parser-consume parser)))
+          (when (parser-punctuator-p parser ",")
+            (parser-consume parser)))
     (let ((end-token (parser-expect-punctuator parser "}"))
           (items (nreverse items)))
       (if (and items
                (every #'surface-signature-p items))
-          (make-surface-combination-type
-           :keys items
-           :span (span-between start-token
-                               end-token))
-          (make-surface-combination
-           :keys items
-           :span (span-between start-token
-                               end-token))))))
+        (make-surface-combination-type
+         :keys items
+         :span (span-between start-token
+                             end-token))
+        (make-surface-combination
+         :keys items
+         :span (span-between start-token
+                             end-token))))))
 
 (defun parse-newtype (parser)
   "parse a newtype expression"
@@ -815,13 +815,13 @@
   (let ((start-token (parser-expect-punctuator parser "["))
         (elements '())
         (*infix-terminators* (remove ">" *infix-terminators*
-                                    :test #'string= :count 1)))
+                                     :test #'string= :count 1)))
     (unless (parser-punctuator-p parser "]")
       (loop
-        (push (parse-expression parser) elements)
-        (if (parser-punctuator-p parser ",")
-            (parser-consume parser)
-            (return))))
+       (push (parse-expression parser) elements)
+       (if (parser-punctuator-p parser ",")
+         (parser-consume parser)
+         (return))))
 
     (let ((end-token (parser-expect-punctuator parser "]")))
       (make-surface-sequence
@@ -837,8 +837,8 @@
     (parser-expect-punctuator parser "{")
     (loop until (parser-punctuator-p parser "}")
           do (push (parse-item parser) items)
-             (when (parser-punctuator-p parser ",")
-               (parser-consume parser)))
+          (when (parser-punctuator-p parser ",")
+            (parser-consume parser)))
     (parser-expect-punctuator parser "}")
     (make-surface-mutual
      :items (nreverse items)
@@ -860,17 +860,17 @@
     (parser-expect-punctuator parser "(")
     (unless (parser-punctuator-p parser ")")
       (loop
-        (push (parse-parenthesized-entry parser) entries)
-        (if (parser-punctuator-p parser ",")
-            (parser-consume parser)
-            (return))))
+       (push (parse-parenthesized-entry parser) entries)
+       (if (parser-punctuator-p parser ",")
+         (parser-consume parser)
+         (return))))
     (when (parser-punctuator-p parser "|")
       (parser-consume parser)
       (loop
-        (push (parse-expression parser) constraints)
-        (if (parser-punctuator-p parser "&")
-            (parser-consume parser)
-            (return))))
+       (push (parse-expression parser) constraints)
+       (if (parser-punctuator-p parser "&")
+         (parser-consume parser)
+         (return))))
     (parser-expect-punctuator parser ")")
     (values (function-type-parameters
              parser
@@ -884,76 +884,76 @@
   "parse an interface expression"
   (let ((start-token (parser-expect-keyword parser "interface")))
     (multiple-value-bind (parameters constraints)
-        (parse-interface-heading parser)
-      (parser-expect-punctuator parser "=>")
-      (let ((body (parse-combination parser)))
-        (make-surface-interface
-         :parameters parameters
-         :constraints constraints
-         :body body
-         :span (span-between start-token (parser-peek parser -1)))))))
+                         (parse-interface-heading parser)
+                         (parser-expect-punctuator parser "=>")
+                         (let ((body (parse-combination parser)))
+                           (make-surface-interface
+                            :parameters parameters
+                            :constraints constraints
+                            :body body
+                            :span (span-between start-token (parser-peek parser -1)))))))
 
 (defun parse-impl (parser)
   "parse an impl expression"
   (let ((start-token (parser-expect-keyword parser "impl")))
     (multiple-value-bind (parameters constraints)
-        (if (parser-punctuator-p parser "<")
-            (parse-implicit-list parser)
-            (values nil nil))
-      (let ((body (parse-combination parser)))
-        (make-surface-impl
-         :implicit-parameters parameters
-         :implicit-constraints constraints
-         :body body
-         :span (span-between start-token (parser-peek parser -1)))))))
+                         (if (parser-punctuator-p parser "<")
+                           (parse-implicit-list parser)
+                           (values nil nil))
+                         (let ((body (parse-combination parser)))
+                           (make-surface-impl
+                            :implicit-parameters parameters
+                            :implicit-constraints constraints
+                            :body body
+                            :span (span-between start-token (parser-peek parser -1)))))))
 
 (defun parse-let (parser)
   "parse a let expression"
   (let ((start-token (parser-expect-keyword parser "let")))
     (if (parser-punctuator-p parser "{")
-        (let ((target (parse-combination parser)))
-          (parser-expect-keyword parser "in")
-          (let ((body (parse-expression parser)))
-            (make-surface-let
-             :kind :bindings
-             :target target
-             :value nil
-             :body body
-             :span (span-between start-token (parser-peek parser -1)))))
-        (let* ((pattern-start (pattern-binding-start-p parser))
-               (target (if pattern-start
-                           (parse-pattern-or-open parser)
-                           (parse-expression parser +postfix-priority+)))
-               (open-p (or (not pattern-start)
-                           (surface-open-pattern-p target)))
-               (value (when pattern-start
-                        (parser-expect-punctuator parser "=")
-                        (parse-expression parser))))
-          (parser-expect-keyword parser "in")
-          (let ((body (parse-expression parser)))
-            (make-surface-let
-             :kind (if open-p :open :pattern)
-             :target target
-             :value value
-             :body body
-             :span (span-between start-token (parser-peek parser -1))))))))
+      (let ((target (parse-combination parser)))
+        (parser-expect-keyword parser "in")
+        (let ((body (parse-expression parser)))
+          (make-surface-let
+           :kind :bindings
+           :target target
+           :value nil
+           :body body
+           :span (span-between start-token (parser-peek parser -1)))))
+      (let* ((pattern-start (pattern-binding-start-p parser))
+             (target (if pattern-start
+                       (parse-pattern-or-open parser)
+                       (parse-expression parser +postfix-priority+)))
+             (open-p (or (not pattern-start)
+                         (surface-open-pattern-p target)))
+             (value (when pattern-start
+                      (parser-expect-punctuator parser "=")
+                      (parse-expression parser))))
+        (parser-expect-keyword parser "in")
+        (let ((body (parse-expression parser)))
+          (make-surface-let
+           :kind (if open-p :open :pattern)
+           :target target
+           :value value
+           :body body
+           :span (span-between start-token (parser-peek parser -1))))))))
 
 (defun parse-where (parser left start-token)
   "parse a where expression after its body"
   (parser-expect-keyword parser "where")
   (if (parser-punctuator-p parser "{")
-      (let ((target (parse-combination parser)))
-        (make-surface-where
-         :kind :bindings
-         :target target
-         :body left
-         :span (span-between start-token (parser-peek parser -1))))
-      (let ((target (parse-expression parser +postfix-priority+)))
-        (make-surface-where
-         :kind :open
-         :target target
-         :body left
-         :span (span-between start-token (parser-peek parser -1))))))
+    (let ((target (parse-combination parser)))
+      (make-surface-where
+       :kind :bindings
+       :target target
+       :body left
+       :span (span-between start-token (parser-peek parser -1))))
+    (let ((target (parse-expression parser +postfix-priority+)))
+      (make-surface-where
+       :kind :open
+       :target target
+       :body left
+       :span (span-between start-token (parser-peek parser -1))))))
 
 (defun parse-hole (parser)
   "parse a hole"
@@ -994,7 +994,7 @@
   "parse a prefix operator and its operand"
   (let ((operator-token (parser-consume parser)))
     (let ((operand
-            (parse-expression parser (1+ +prefix-priority+))))
+           (parse-expression parser (1+ +prefix-priority+))))
       (make-surface-prefix
        :operator (token-lexeme operator-token)
        :operand operand
@@ -1005,66 +1005,66 @@
   "parse prefix expression"
   (let ((token (parser-peek parser)))
     (cond
-      ((member (token-kind token)
-               '(:integer :float :string))
-       (parser-consume parser)
-       (make-surface-literal
-        :kind (token-kind token)
-        :lexeme (token-lexeme token)
-        :value (token-value token)
-        :span (token-span token)))
-      ((parser-keyword-p parser "choice")
-       (parse-choice parser))
-      ((parser-keyword-p parser "newtype")
-       (parse-newtype parser))
-      ((parser-keyword-p parser "if")
-       (parse-if parser))
-      ((parser-keyword-p parser "total")
-       (parse-total parser))
-      ((parser-keyword-p parser "let")
-       (parse-let parser))
-      ((parser-keyword-p parser "interface")
-       (parse-interface parser))
-      ((parser-keyword-p parser "mutual")
-       (parse-mutual parser))
-      ((parser-keyword-p parser "import")
-       (parse-import parser))
-      ((parser-keyword-p parser "impl")
-       (parse-impl parser))
-      ((parser-keyword-p parser "impossible")
-       (parse-impossible parser))
-      ((or (parser-keyword-p parser "affine")
-           (parser-keyword-p parser "linear")
-           (parser-keyword-p parser "erase"))
-       (parse-multiplicity parser))
-      ((eq (token-kind token)
-           :identifier)
-       (parser-consume parser)
-       (make-surface-variable
-        :name (token-lexeme token)
-        :span (token-span token)))
-      ((parser-punctuator-p parser "(")
-       (parse-parenthesized parser))
-      ((parser-punctuator-p parser "<")
-       (parse-function-heading parser))
-      ((parser-punctuator-p parser "{")
-       (parse-combination parser))
-      ((parser-punctuator-p parser "[")
-       (parse-sequence parser))
-      ((parser-punctuator-p parser "`")
-       (parse-section parser))
-      ((parser-punctuator-p parser "?")
-       (parse-hole parser))
-      ((or (parser-punctuator-p parser "-")
-           (parser-punctuator-p parser "!")
-           (parser-punctuator-p parser "+"))
-       (parse-prefix-operator parser))
-      (t
-       (signal-parser-error
-        parser
-        (format nil
-                "expected an expression, got ~S"
-                (token-lexeme token)))))))
+     ((member (token-kind token)
+              '(:integer :float :string))
+      (parser-consume parser)
+      (make-surface-literal
+       :kind (token-kind token)
+       :lexeme (token-lexeme token)
+       :value (token-value token)
+       :span (token-span token)))
+     ((parser-keyword-p parser "choice")
+      (parse-choice parser))
+     ((parser-keyword-p parser "newtype")
+      (parse-newtype parser))
+     ((parser-keyword-p parser "if")
+      (parse-if parser))
+     ((parser-keyword-p parser "total")
+      (parse-total parser))
+     ((parser-keyword-p parser "let")
+      (parse-let parser))
+     ((parser-keyword-p parser "interface")
+      (parse-interface parser))
+     ((parser-keyword-p parser "mutual")
+      (parse-mutual parser))
+     ((parser-keyword-p parser "import")
+      (parse-import parser))
+     ((parser-keyword-p parser "impl")
+      (parse-impl parser))
+     ((parser-keyword-p parser "impossible")
+      (parse-impossible parser))
+     ((or (parser-keyword-p parser "affine")
+          (parser-keyword-p parser "linear")
+          (parser-keyword-p parser "erase"))
+      (parse-multiplicity parser))
+     ((eq (token-kind token)
+          :identifier)
+      (parser-consume parser)
+      (make-surface-variable
+       :name (token-lexeme token)
+       :span (token-span token)))
+     ((parser-punctuator-p parser "(")
+      (parse-parenthesized parser))
+     ((parser-punctuator-p parser "<")
+      (parse-function-heading parser))
+     ((parser-punctuator-p parser "{")
+      (parse-combination parser))
+     ((parser-punctuator-p parser "[")
+      (parse-sequence parser))
+     ((parser-punctuator-p parser "`")
+      (parse-section parser))
+     ((parser-punctuator-p parser "?")
+      (parse-hole parser))
+     ((or (parser-punctuator-p parser "-")
+          (parser-punctuator-p parser "!")
+          (parser-punctuator-p parser "+"))
+      (parse-prefix-operator parser))
+     (t
+      (signal-parser-error
+       parser
+       (format nil
+               "expected an expression, got ~S"
+               (token-lexeme token)))))))
 
 (defun parse-infix-expression (parser left start-token min-binding-power)
   "parse an infix continuation, or return nil when none applies"
@@ -1072,67 +1072,67 @@
          (priority (infix-priority operator)))
     (when priority
       (destructuring-bind (left-power right-power) priority
-        (when (>= left-power min-binding-power)
-          (parser-consume parser)
-          (let ((right (parse-expression parser right-power)))
-            (make-surface-infix
-             :operator (token-lexeme operator)
-             :left left
-             :right right
-             :span (span-between start-token
-                                 (parser-peek parser -1)))))))))
+                          (when (>= left-power min-binding-power)
+                            (parser-consume parser)
+                            (let ((right (parse-expression parser right-power)))
+                              (make-surface-infix
+                               :operator (token-lexeme operator)
+                               :left left
+                               :right right
+                               :span (span-between start-token
+                                                   (parser-peek parser -1)))))))))
 
 (defun parse-expression-step (parser left start-token min-binding-power)
   "parse one expression continuation and also returns whether parsing should continue"
   (let* ((rule (postfix-rule (parser-peek parser)))
          (implicit-node
-           (when (and (parser-punctuator-p parser "<")
-                      (>= +postfix-priority+
-                          min-binding-power))
-             (try-parse-implicit-application
-              parser left start-token))))
+          (when (and (parser-punctuator-p parser "<")
+                     (>= +postfix-priority+
+                         min-binding-power))
+            (try-parse-implicit-application
+             parser left start-token))))
     (cond
-      ((parser-punctuator-p parser "<|")
-       (if (< +branches-priority+ min-binding-power)
-           (values left nil)
-           (values (parse-branches parser left start-token) t)))
-      ((parser-punctuator-p parser "->")
-       (if (< +function-type-priority+ min-binding-power)
-           (values left nil)
-           (values (parse-function-arrow parser left start-token) t)))
-      ((parser-punctuator-p parser "=>")
-       (if (< +lambda-priority+ min-binding-power)
-           (values left nil)
-           (values (parse-lambda parser left start-token) t)))
-      ((and (parser-punctuator-p parser "{")
-            (or (surface-variable-p left)
-                (surface-projection-p left))
-            (>= +postfix-priority+ min-binding-power))
-       (values (parse-namespace parser left start-token) t))
-      (implicit-node
-       (values implicit-node t))
-      (rule
-       (destructuring-bind (priority parse-function) rule
-         (if (< priority min-binding-power)
-             (values left nil)
-             (values (funcall parse-function parser left start-token) t))))
-      (t
-       (let ((node (parse-infix-expression
-                    parser left start-token min-binding-power)))
-         (if node
-             (values node t)
-             (values left nil)))))))
+     ((parser-punctuator-p parser "<|")
+      (if (< +branches-priority+ min-binding-power)
+        (values left nil)
+        (values (parse-branches parser left start-token) t)))
+     ((parser-punctuator-p parser "->")
+      (if (< +function-type-priority+ min-binding-power)
+        (values left nil)
+        (values (parse-function-arrow parser left start-token) t)))
+     ((parser-punctuator-p parser "=>")
+      (if (< +lambda-priority+ min-binding-power)
+        (values left nil)
+        (values (parse-lambda parser left start-token) t)))
+     ((and (parser-punctuator-p parser "{")
+           (or (surface-variable-p left)
+               (surface-projection-p left))
+           (>= +postfix-priority+ min-binding-power))
+      (values (parse-namespace parser left start-token) t))
+     (implicit-node
+      (values implicit-node t))
+     (rule
+      (destructuring-bind (priority parse-function) rule
+                          (if (< priority min-binding-power)
+                            (values left nil)
+                            (values (funcall parse-function parser left start-token) t))))
+     (t
+      (let ((node (parse-infix-expression
+                   parser left start-token min-binding-power)))
+        (if node
+          (values node t)
+          (values left nil)))))))
 
 (defun parse-expression (parser &optional (min-binding-power 0))
   "parse an expression with the given minimum binding power"
   (let* ((start-token (parser-peek parser))
          (left (resolve-parenthesized parser (parse-prefix parser))))
     (loop
-      (multiple-value-bind (next continue-p)
-          (parse-expression-step parser left start-token min-binding-power)
-        (unless continue-p
-          (return left))
-        (setf left next)))))
+     (multiple-value-bind (next continue-p)
+                          (parse-expression-step parser left start-token min-binding-power)
+                          (unless continue-p
+                            (return left))
+                          (setf left next)))))
 
 ;;; top level
 
@@ -1165,29 +1165,29 @@
   (let ((start-token (parser-expect-punctuator parser "{"))
         (items '())
         (*infix-terminators* (remove ">" *infix-terminators*
-                                    :test #'string= :count 1)))
+                                     :test #'string= :count 1)))
     (loop until (parser-punctuator-p parser "}")
           do (cond
-               ((pattern-binding-start-p parser)
-                (push (parse-pattern-binding parser) items))
-               ((and (eq (token-kind (parser-peek parser)) :identifier)
-                     (not (token-punctuator-p (parser-peek parser 1) ":"))
-                     (not (token-punctuator-p (parser-peek parser 1) "="))
-                     (not (token-punctuator-p (parser-peek parser 1) "<-")))
-                (let ((name-token (parser-consume parser)))
-                  (push (make-surface-binding
-                         :name (token-lexeme name-token)
-                         :annotation nil
-                         :value (make-surface-variable
-                                 :name (token-lexeme name-token)
-                                 :span (token-span name-token))
-                         :recursive-p nil
-                         :span (token-span name-token))
-                        items)))
-               (t
-                (push (parse-item parser) items)))
-             (when (parser-punctuator-p parser ",")
-               (parser-consume parser)))
+              ((pattern-binding-start-p parser)
+               (push (parse-pattern-binding parser) items))
+              ((and (eq (token-kind (parser-peek parser)) :identifier)
+                    (not (token-punctuator-p (parser-peek parser 1) ":"))
+                    (not (token-punctuator-p (parser-peek parser 1) "="))
+                    (not (token-punctuator-p (parser-peek parser 1) "<-")))
+               (let ((name-token (parser-consume parser)))
+                 (push (make-surface-binding
+                        :name (token-lexeme name-token)
+                        :annotation nil
+                        :value (make-surface-variable
+                                :name (token-lexeme name-token)
+                                :span (token-span name-token))
+                        :recursive-p nil
+                        :span (token-span name-token))
+                       items)))
+              (t
+               (push (parse-item parser) items)))
+          (when (parser-punctuator-p parser ",")
+            (parser-consume parser)))
     (let ((end-token (parser-expect-punctuator parser "}")))
       (make-surface-combination
        :keys (nreverse items)
@@ -1197,8 +1197,8 @@
   "parse an export declaration"
   (let ((start-token (parser-expect-keyword parser "export"))
         (value (if (parser-punctuator-p parser "{")
-                   (parse-export-combination parser)
-                   (parse-expression parser))))
+                 (parse-export-combination parser)
+                 (parse-expression parser))))
     (make-surface-export
      :value value
      :span (span-between start-token (parser-peek parser -1)))))
@@ -1207,61 +1207,61 @@
   "parse one exported interface instance"
   (let ((start-token (parser-peek parser)))
     (multiple-value-bind (parameters constraints)
-        (if (parser-punctuator-p parser "<")
-            (parse-implicit-list parser)
-            (values nil nil))
-      (let ((head (parse-expression parser)))
-        (make-surface-export-instance
-         :implicit-parameters parameters
-         :implicit-constraints constraints
-         :head head
-         :span (span-between start-token (parser-peek parser -1)))))))
+                         (if (parser-punctuator-p parser "<")
+                           (parse-implicit-list parser)
+                           (values nil nil))
+                         (let ((head (parse-expression parser)))
+                           (make-surface-export-instance
+                            :implicit-parameters parameters
+                            :implicit-constraints constraints
+                            :head head
+                            :span (span-between start-token (parser-peek parser -1)))))))
 
 (defun parse-export-impl (parser)
   "parse an exportImpl declaration"
   (let ((start-token (parser-expect-keyword parser "exportImpl")))
     (cond
-      ((eq (token-kind (parser-peek parser)) :string)
-       (let ((path-token (parser-consume parser)))
-         (make-surface-export-impl
-          :path (token-value path-token)
-          :items nil
-          :span (span-between start-token path-token))))
-      ((parser-punctuator-p parser "{")
-       (let ((items '()))
-         (parser-expect-punctuator parser "{")
-         (loop until (parser-punctuator-p parser "}")
-               do (push (parse-export-instance parser) items)
-                  (when (parser-punctuator-p parser ",")
-                    (parser-consume parser)))
-         (let ((end-token (parser-expect-punctuator parser "}")))
-           (make-surface-export-impl
-            :path nil
-            :items (nreverse items)
-            :span (span-between start-token end-token)))))
-      (t
-       (signal-parser-error parser "expected a module path or instance list")))))
+     ((eq (token-kind (parser-peek parser)) :string)
+      (let ((path-token (parser-consume parser)))
+        (make-surface-export-impl
+         :path (token-value path-token)
+         :items nil
+         :span (span-between start-token path-token))))
+     ((parser-punctuator-p parser "{")
+      (let ((items '()))
+        (parser-expect-punctuator parser "{")
+        (loop until (parser-punctuator-p parser "}")
+              do (push (parse-export-instance parser) items)
+              (when (parser-punctuator-p parser ",")
+                (parser-consume parser)))
+        (let ((end-token (parser-expect-punctuator parser "}")))
+          (make-surface-export-impl
+           :path nil
+           :items (nreverse items)
+           :span (span-between start-token end-token)))))
+     (t
+      (signal-parser-error parser "expected a module path or instance list")))))
 
 (defun parse-module-item (parser)
   "parse a top-level module item"
   (cond
-    ((parser-keyword-p parser "importImpl")
-     (parse-import-impl parser))
-    ((parser-keyword-p parser "exportImpl")
-     (parse-export-impl parser))
-    ((parser-keyword-p parser "export")
-     (parse-export parser))
-    (t
-     (parse-item parser))))
+   ((parser-keyword-p parser "importImpl")
+    (parse-import-impl parser))
+   ((parser-keyword-p parser "exportImpl")
+    (parse-export-impl parser))
+   ((parser-keyword-p parser "export")
+    (parse-export parser))
+   (t
+    (parse-item parser))))
 
 (defun parse-open-pattern (parser &optional name)
   "parse an open pattern"
   (let* ((start-token (if name
-                          (parser-consume parser)
-                          (parser-expect-punctuator parser "@")))
+                        (parser-consume parser)
+                        (parser-expect-punctuator parser "@")))
          (at-token (if name
-                       (parser-expect-punctuator parser "@")
-                       start-token)))
+                     (parser-expect-punctuator parser "@")
+                     start-token)))
     (make-surface-open-pattern
      :name name
      :span (span-between start-token at-token))))
@@ -1269,17 +1269,17 @@
 (defun parse-pattern-or-open (parser)
   "parse a pattern or an open pattern in binding position"
   (cond
-    ((parser-punctuator-p parser "@")
-     (if (token-punctuator-p (parser-peek parser 1) "=")
-         (parse-open-pattern parser)
-         (parse-pattern parser)))
-    ((and (eq (token-kind (parser-peek parser)) :identifier)
-          (token-punctuator-p (parser-peek parser 1) "@")
-          (token-punctuator-p (parser-peek parser 2) "="))
-     (parse-open-pattern
-      parser (token-lexeme (parser-peek parser))))
-    (t
-     (parse-pattern parser))))
+   ((parser-punctuator-p parser "@")
+    (if (token-punctuator-p (parser-peek parser 1) "=")
+      (parse-open-pattern parser)
+      (parse-pattern parser)))
+   ((and (eq (token-kind (parser-peek parser)) :identifier)
+         (token-punctuator-p (parser-peek parser 1) "@")
+         (token-punctuator-p (parser-peek parser 2) "="))
+    (parse-open-pattern
+     parser (token-lexeme (parser-peek parser))))
+   (t
+    (parse-pattern parser))))
 
 (defun parse-pattern-binding (parser)
   "parse a binding with a pattern on its left side"
@@ -1312,51 +1312,51 @@
 (defun parse-item (parser)
   "parse a binding or a signature"
   (cond
-    ((pattern-binding-start-p parser)
-     (parse-pattern-binding parser))
-    ((and (eq (token-kind (parser-peek parser)) :identifier)
-          (token-punctuator-p (parser-peek parser 1) "("))
-     (parse-instance-binding parser))
-    ((and (eq (token-kind (parser-peek parser)) :identifier)
-          (token-punctuator-p (parser-peek parser 1) "{"))
-     (parse-expression parser))
-    (t
-     (let ((name-token (parser-peek parser)))
-        (unless (eq (token-kind name-token) :identifier)
+   ((pattern-binding-start-p parser)
+    (parse-pattern-binding parser))
+   ((and (eq (token-kind (parser-peek parser)) :identifier)
+         (token-punctuator-p (parser-peek parser 1) "("))
+    (parse-instance-binding parser))
+   ((and (eq (token-kind (parser-peek parser)) :identifier)
+         (token-punctuator-p (parser-peek parser 1) "{"))
+    (parse-expression parser))
+   (t
+    (let ((name-token (parser-peek parser)))
+      (unless (eq (token-kind name-token) :identifier)
+        (signal-parser-error
+         parser
+         (format nil
+                 "expected a binding name, got ~S"
+                 (token-lexeme name-token))))
+      (parser-consume parser)
+      (let ((annotation (when (parser-punctuator-p parser ":")
+                          (parser-consume parser)
+                          (parse-expression parser))))
+        (cond
+         ((or (parser-punctuator-p parser "=")
+              (parser-punctuator-p parser "<-"))
+          (let ((recursive-p (string= "<-"
+                                      (token-lexeme
+                                       (parser-peek parser)))))
+            (parser-consume parser)
+            (let ((value (parse-expression parser)))
+              (make-surface-binding
+               :name (token-lexeme name-token)
+               :annotation annotation
+               :value value
+               :recursive-p recursive-p
+               :span (span-between name-token
+                                   (parser-peek parser -1))))))
+         (annotation
+          (make-surface-signature
+           :name (token-lexeme name-token)
+           :annotation annotation
+           :span (span-between name-token
+                               (parser-peek parser -1))))
+         (t
           (signal-parser-error
            parser
-           (format nil
-                   "expected a binding name, got ~S"
-                   (token-lexeme name-token))))
-        (parser-consume parser)
-        (let ((annotation (when (parser-punctuator-p parser ":")
-                            (parser-consume parser)
-                            (parse-expression parser))))
-          (cond
-            ((or (parser-punctuator-p parser "=")
-                 (parser-punctuator-p parser "<-"))
-             (let ((recursive-p (string= "<-"
-                                         (token-lexeme
-                                          (parser-peek parser)))))
-               (parser-consume parser)
-               (let ((value (parse-expression parser)))
-                 (make-surface-binding
-                  :name (token-lexeme name-token)
-                  :annotation annotation
-                  :value value
-                  :recursive-p recursive-p
-                  :span (span-between name-token
-                                      (parser-peek parser -1))))))
-            (annotation
-             (make-surface-signature
-              :name (token-lexeme name-token)
-              :annotation annotation
-              :span (span-between name-token
-                                  (parser-peek parser -1))))
-            (t
-             (signal-parser-error
-              parser
-              "expected an annotation, '=' or '<-' after the key name"))))))))
+           "expected an annotation, '=' or '<-' after the key name"))))))))
 
 (defun parse-program (parser)
   "parse top level bindings and signatures into a surface program"
@@ -1364,14 +1364,14 @@
         (items '()))
     (loop until (parser-eof-p parser)
           do (push (parse-module-item parser) items)
-             (when (parser-punctuator-p parser ",")
-               (parser-consume parser)))
+          (when (parser-punctuator-p parser ",")
+            (parser-consume parser)))
     (make-surface-program
      :items (nreverse items)
      :span (if items
-               (span-between start-token
-                             (parser-peek parser -1))
-               (token-span start-token)))))
+             (span-between start-token
+                           (parser-peek parser -1))
+             (token-span start-token)))))
 
 (defun parse-program-raw (source)
   "parse a source string into a surface program"
