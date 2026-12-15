@@ -643,6 +643,7 @@ halfLessOdd: (k: Nat, h: Nat,
 ## Int
 
 ```ctm
+Int.parse: String -> Maybe(Int)
 Positive: Int -> Type
 decPositive: (n: Int) -> Dec(Positive(n))
 intMeasure: total (Int -> Nat)
@@ -655,44 +656,56 @@ intMeasureStep: (n: Int, erase Positive(n))
 ## os
 
 ```ctm
+IO
 OSState = choice { Ready, Running, Done }
 OSWorld = World(OSState)
 
-start: affine OSWorld(Ready) -> affine OSWorld(Running)
-print: String -> affine OSWorld(Running) -> affine OSWorld(Running)
-readLine: affine OSWorld(Running) -> { line: String, next: affine OSWorld(Running) }
+start: affine OSWorld(Ready)
+  -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
+
+print: String -> affine IO -> affine IO
+readLine: affine IO -> { line: String, next: affine IO }
+randomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO }
+
 exit: affine OSWorld(Running) -> affine OSWorld(Done)
+exitFailure: Int -> affine OSWorld(Running) -> affine OSWorld(Done)
 ```
+
+`os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数。`print`、`readLine`、`randomInt` 挂在 `IO` 上；`exit` 正常退出（退出码 0），`exitFailure(code)` 以非零失败码退出。
 
 ## 并发
 
 ```ctm
 Actor: (M: Type) -> Type
-Channel: (A: Type) -> Type
+Join: (S: Type) -> Type
+Sender: (A: Type) -> Type
+Receiver: (A: Type) -> Type
 
-spawn: <S: Type, M: Type>(S, (S, M) -> S) -> Actor(M)
-actorSend: <M: Type>(Actor(M), M) -> Unit
-actorStop: <M: Type>(Actor(M)) -> Unit
-actorJoin: <M: Type>(Actor(M)) -> Unit
-
-spawnIO: <S: Type, M: Type, St: Type, s: St>(
+spawn: <S: Type, M: Type>(
+  affine IO,
   S,
-  (S, M, affine World(St)(s)) -> (S, affine World(St)(s)),
-  affine World(St)(s)
-) -> { actor: Actor(M), token: affine World(St)(s) }
+  (S, M, affine IO) -> (S, affine IO)
+) -> { io: affine IO, actor: Actor(M), join: linear Join(S) }
 
-spawnWith: <S: Type, M: Type, R: Type>(
-  S,
-  (S, M, R) -> (S, R),
-  R
-) -> Actor(M)
+actorSend: <M: Type>(Actor(M), M, affine IO)
+  -> { result: choice { Sent, Closed(M) }, io: affine IO }
 
-channel: <A: Type>() -> { send: Channel(A), recv: Channel(A) }
-channelSend: <A: Type>(Channel(A), A) -> Unit
-channelRecv: <A: Type>(Channel(A)) -> A
+actorStop: <M: Type>(Actor(M), affine IO) -> affine IO
+
+actorJoin: <S: Type>(linear Join(S), affine IO)
+  -> { state: S, io: affine IO }
+
+channel: <A: Type>(Nat, affine IO)
+  -> { tx: affine Sender(A), rx: affine Receiver(A), io: affine IO }
+
+channelSend: <A: Type>(affine Sender(A), A)
+  -> choice { Sent(affine Sender(A)), Closed }
+
+channelRecv: <A: Type>(affine Receiver(A))
+  -> choice { Msg(A, affine Receiver(A)), Closed }
 ```
 
-这是并发计算和并发 IO 的神谕。`spawnIO` 给子 `actor` 独立 `World(St)(s)`；`spawnWith` 把其它资源交给子 `actor`。
+这是并发计算和并发 IO 的神谕。`spawn` 分叉父 `IO`，给子 actor 独立 `affine IO`；actor 的最终状态和其中的 `World`/线性资源通过线性 `Join` 归还。`Sender(A)`/`Receiver(A)` 是仿射端点，通道负载要求无限制值。
 
 ## 运算符
 

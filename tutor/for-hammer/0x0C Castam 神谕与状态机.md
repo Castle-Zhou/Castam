@@ -56,7 +56,7 @@ op: affine World(M)(s) -> affine World(M)(t)
 
 ## IO 操作
 
-控制台是 OS 的一部分。入口从 `Ready` 开始，控制台操作在 `Running`，最后到 `Done`。
+OS 的生命周期由 `OSWorld` 令牌表示：入口从 `Ready` 开始，运行期在 `Running`，最后到 `Done`。
 
 ```ctm
 OSState = choice { Ready, Running, Done }
@@ -64,39 +64,59 @@ OSState = choice { Ready, Running, Done }
 OSWorld = World(OSState)
 
 initial: affine OSWorld(Ready)
-start: affine OSWorld(Ready) -> affine OSWorld(Running)
 ```
 
-对控制台令牌的操作，以最简单的读一行及打印一行为例：
+`OSWorld` 只负责进程生命周期和退出码；控制台、随机数这类共享服务使用另一类环境能力令牌 `affine IO`。`IO` 没有状态索引，不可复制，通过消费和返回传递使用权限。
+
+`os.start` 是启动边界，也是唯一发放根 `IO` 的地方：
 
 ```ctm
-readLine: affine OSWorld(Running) -> { line: String, next: affine OSWorld(Running) }
-print: String -> affine OSWorld(Running) -> affine OSWorld(Running)
+os.start: affine OSWorld(Ready)
+  -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
 ```
 
-`readLine` 消费令牌，返回读到的行和下一个令牌。`print` 消费令牌，打印字符串，返回下一个令牌。它们不改变状态，所以前后都是 `affine OSWorld(Running)`。
+它消费 `Ready` 令牌，返回运行中的 OS 令牌、根 `affine IO` 以及进程启动时确定的参数 `List(String)`。不存在通用的 `World -> IO` 转换。
 
-`start`、`print`、`readLine`、`exit` 来自 `os` 模块；例子里省略了 `os.`，完整程序里写 `os.start`、`os.print`、`os.readLine`、`os.exit`。
+进程退出由 `OSWorld` 令牌负责：
 
-`os.print` 在控制台的 `Running` 状态上操作：`print: String -> affine OSWorld(Running) -> affine OSWorld(Running)`。
+```ctm
+os.exit: affine OSWorld(Running) -> affine OSWorld(Done)
+os.exitFailure: Int -> affine OSWorld(Running) -> affine OSWorld(Done)
+```
 
-可以用 `let @{ ... } = ... in` 来解构 `readLine` 返回的组合，获取下一个令牌。
+`os.exit` 表示正常退出（退出码 0）；`os.exitFailure(code)` 表示失败退出，`code` 是非零失败退出码。
 
-由此，我们终于可以写出一个 Hello World 了：
+控制台和随机数属于挂在 `IO` 上的共享服务：
+
+```ctm
+os.print: String -> affine IO -> affine IO
+os.readLine: affine IO -> { line: String, next: affine IO }
+os.randomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO }
+```
+
+`os.print` 消费并返回新的 `IO`；`os.readLine` 返回读到的行和下一个 `IO`；`os.randomInt(lo, hi, io)` 返回闭区间 `[lo, hi]` 内的整数和下一个 `IO`。它们不改变 `OSWorld` 的状态。
+
+`start`、`print`、`readLine`、`randomInt`、`exit`、`exitFailure` 来自 `os` 模块；例子里省略了 `os.`，完整程序里写 `os.start`、`os.print`、`os.readLine`、`os.exit` 等。
+
+可以用依赖组合 `let { ... } in` 和模式绑定 `let @{ ... } = ... in` 来解构返回值、串联令牌。
+
+Hello World：
 
 ```ctm
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
-main = (w) =>
-  w |> os.start |> os.print("Hello World") |> os.exit
+main = (w0) =>
+  let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
+  let { io1 = io0 |> os.print("Hello World") } in
+  w1 |> os.exit
 ```
 
 试试读操作：
 
 ```ctm
-readHello: affine OSWorld(Running) -> affine OSWorld(Running)
-readHello = (w) =>
-  let @{ line, w @ next } = readLine(w) in
-  w |> print("Hello " + line)
+readHello: affine IO -> affine IO
+readHello = (io) =>
+  let @{ line, io1 @ next } = os.readLine(io) in
+  io1 |> os.print("Hello " + line)
 ```
 
 ## 状态机
@@ -253,77 +273,75 @@ pureOpen(pureInitial) // { log = Cons("open", Nil), state = Open }
 
 ## 并发神谕
 
-并发计算可以做成神谕。actor 和 channel 由运行时提供，类型检查器只看签名。
+并发计算和并发 IO 由运行时神谕提供，类型检查器只看签名。并发使用两类令牌：
+
+- `World(M)(s)`：独占状态令牌，不能被通用操作复制或分裂；要交给其它 actor，只能在状态或消息中移动。
+- `affine IO`：环境能力令牌，没有状态索引，不可复制；`spawn` 是唯一显式的 IO 能力分叉点，运行时为子 actor 的 handler 提供独立的 `affine IO`。
 
 ```ctm
+IO
 Actor: (M: Type) -> Type
-Channel: (A: Type) -> Type
+Join: (S: Type) -> Type
+Sender: (A: Type) -> Type
+Receiver: (A: Type) -> Type
 
-spawn: <S: Type, M: Type>(S, (S, M) -> S) -> Actor(M)
-actorSend: <M: Type>(Actor(M), M) -> Unit
-actorStop: <M: Type>(Actor(M)) -> Unit
-actorJoin: <M: Type>(Actor(M)) -> Unit
+spawn: <S: Type, M: Type>(
+  affine IO,
+  S,
+  (S, M, affine IO) -> (S, affine IO)
+) -> { io: affine IO, actor: Actor(M), join: linear Join(S) }
 
-channel: <A: Type>() -> { send: Channel(A), recv: Channel(A) }
-channelSend: <A: Type>(Channel(A), A) -> Unit
-channelRecv: <A: Type>(Channel(A)) -> A
+actorSend: <M: Type>(Actor(M), M, affine IO)
+  -> { result: choice { Sent, Closed(M) }, io: affine IO }
+
+actorStop: <M: Type>(Actor(M), affine IO) -> affine IO
+
+actorJoin: <S: Type>(linear Join(S), affine IO)
+  -> { state: S, io: affine IO }
+
+channel: <A: Type>(Nat, affine IO)
+  -> { tx: affine Sender(A), rx: affine Receiver(A), io: affine IO }
+
+channelSend: <A: Type>(affine Sender(A), A)
+  -> choice { Sent(affine Sender(A)), Closed }
+
+channelRecv: <A: Type>(affine Receiver(A))
+  -> choice { Msg(A, affine Receiver(A)), Closed }
 ```
 
-`Actor(M)` 是 `actor` 句柄，`M` 是消息类型。`spawn(state0, handler)` 创建 `actor`，`state0` 是初始状态，`handler` 是 `(状态, 消息) -> 新状态`。`actor` 的状态对外不可见，只能通过消息交互。
+`Actor(M)` 是可复制的发送句柄，`M` 是消息类型。`spawn(io, state0, handler)` 消费父 `IO` 并返回新的父 `IO`、句柄 `Actor(M)` 和线性结束句柄 `Join(S)`；运行时给子 actor 的 handler 提供自己的 `affine IO`。handler 逐条处理消息，消费并返回 `(状态, IO)`。actor 的状态 `S` 对外不可见，可以包含 `affine World(M)(s)`、线性文件、`Sender` 等资源；`actorJoin` 返回最终状态 `S`，线性 `Join(S)` 保证它必须恰好被使用一次。
 
-每个 `actor` 的 `mailbox` 按发送顺序处理。跨 `actor` 没有全局顺序。`actorSend` 异步投递，`actorStop` 请求停止，`actorJoin` 等 `actor` 退出。
+每个 actor 的 `mailbox` 按入队顺序处理，跨 actor 没有全局顺序，mailbox 有界。`actorStop` 在队列中排入停止请求，此前入队的消息处理完后退出；停止后的 `actorSend` 返回 `Closed(M)`，把消息原值退回。`actorJoin` 在还没有停止请求时先请求停止，等待退出并返回最终状态。
 
-`channel()` 返回发送端和接收端。`channelSend` 投递消息，`channelRecv` 阻塞等待。`Channel(A)` 是普通句柄，可以复制。多个生产者、多个消费者共享同一个 `channel`，唯一性由程序员保证。
+`channel(capacity, io)` 返回有向的仿射端点 `Sender(A)` 和 `Receiver(A)`；容量 `Nat` 提供有界缓冲和背压，`0` 表示会合。丢弃发送端即关闭，`channelRecv` 返回 `Closed`。通道负载 `A` 是无限制值；需要移动线性资源时走 actor 状态或 actor 消息。多个生产者通过共享可复制的 `Actor(M)` 句柄实现，多个消费者通过 actor 分发。
 
-一个求和的 `actor`：
+一个求和的 actor：
 
 ```ctm
-SumMsg = choice { Add(Int), Get(Channel(Int)) }
-
-sumHandler: (Int, SumMsg) -> Int
-sumHandler = (sum, @Add(n)) => sum + n
-          <| (sum, @Get(reply)) =>
-               let { u = channelSend(reply, sum) } in sum
+sumHandler: (Int, Int, affine IO) -> (Int, affine IO)
+sumHandler = (sum, n, io) => (sum + n, io)
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
+  let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
   let {
-    @{ send, recv } = channel(Int),
-    actor = spawn(0, sumHandler),
-    u1 = actorSend(actor, Add(1)),
-    u2 = actorSend(actor, Add(2)),
-    u3 = actorSend(actor, Get(send)),
-    sum = channelRecv(recv)
+    @{ io1 @ io, actor, join } = spawn(io0, 0, sumHandler),
+    @{ r1 @ result, io2 @ io } = actorSend(actor, 1, io1),
+    @{ r2 @ result, io3 @ io } = actorSend(actor, 2, io2),
+    @{ sum @ state, io4 @ io } = actorJoin(join, io3),
+    io5 = io4 |> os.print(show(sum))
   } in
-  w0 |> os.start |> os.print(show(sum)) |> os.exit
+  w1 |> os.exit
 ```
 
-`send` 端点交给 `actor`，`recv` 留在主 `actor`。`channelRecv(recv)` 会阻塞，直到 `actor` 处理完前面的消息并回复。这里的并发只是计算：`worker` 只算总和，`print` 由主 `actor` 做。
+`World` 状态机不能分叉：`Door` 的 `Closed` / `Open` 只能由一个所有者管理。要把状态机交给子 actor，就把它放进 actor 初始状态 `S` 或消息里移动过去，父 actor 之后不能再使用它，退出时通过 `Join` 取回。
 
-### 并发 IO
+## 神谕分类
 
-并发 IO 也由同一个神谕提供。`spawnIO` 给子 `actor` 分配自己的 `affine World(St)(s)`：
+神谕按操作形式分为集合形式和令牌形式两类。
 
-```ctm
-spawnIO: <S: Type, M: Type, St: Type, s: St>(
-  S,
-  (S, M, affine World(St)(s)) -> (S, affine World(St)(s)),
-  affine World(St)(s)
-) -> { actor: Actor(M), token: affine World(St)(s) }
-```
+集合形式神谕以“内建值 + 纯函数”的形式提供，操作只返回新值，不消费令牌，不改变已有值，遵守持久语义。`Int`、`Float`、`Char`、`String` 的运算、`Array` 的持久操作和纯随机函数都属于这一类。声明为 `total` 的纯操作可以参与类型级计算。
 
-`spawnIO(state0, handler, token)` 消费父 `actor` 的令牌，返回父 `actor` 的新令牌和子 `actor` 句柄。运行时给子 `actor` 分配一条独立的 `affine World(St)(s)`。父/子各一条，状态索引必须相同 `s`。
+令牌形式神谕的操作消费并返回线性或仿射令牌，用来表达外部效果和顺序。它们在严格求值下立即执行，只允许出现在值层，不参与类型级归约。`World(M)(s)` 是独占状态令牌，负责资源和协议状态；`affine IO` 是环境能力令牌，`spawn` 是它唯一显式的分叉点；`OSWorld(Ready / Running / Done)` 是进程生命周期令牌，`os.start` 进入运行期，`os.exit` 和 `os.exitFailure` 结束运行期。
 
-状态机不能分叉：`Door` 的 `Closed` / `Open` 只能由一个 `actor` 管；`print`、`readLine` 这种不改变状态类型的 IO 可以并发。
-
-其它资源用 `spawnWith`：
-
-```ctm
-spawnWith: <S: Type, M: Type, R: Type>(
-  S,
-  (S, M, R) -> (S, R),
-  R
-) -> Actor(M)
-```
-
-父 `actor` 把资源 `R` 完全交给子 `actor`，之后不再持有。`R` 可以是 `linear File`、`Lock`、`Channel(A)`。`spawnIO` 是 `R = affine World(St)(s)` 且父/子各一条的特例。
+令牌链在严格求值下消费推进，旧令牌失效。独占资源不可分叉，`IO` 只在 `spawn` 处显式分叉权限。操作结果用带类型的组合或 `choice` 显式返回。

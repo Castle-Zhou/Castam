@@ -23,7 +23,8 @@
 | `erase`                 | 运行时不存在                                         | 类型参数、索引、证明                   |
 | 擦除                    | 类型 / 索引 / 证明 / `erase` 值不进入运行时          | 见 0x0F                                |
 | 神谕类型                | 运行时提供实现或编译器内置的类型                     | `Int`、`Float`、`Equal`、`World(M)(s)` |
-| `World(M)(s)` 令牌      | `affine World(M)(s)`                                 | 外部世界的仿射句柄                     |
+| `World(M)(s)` 令牌      | `affine World(M)(s)`                                 | 独占状态令牌，状态索引运行时擦除       |
+| `IO`                    | `affine IO` 环境/并发能力令牌                        | 不可复制；`os.start` 发放根能力        |
 | 类型参数                | `List(A)` 的 `A`                                     | 类型层                                 |
 | 值参数                  | `inc(x)` 的 `x`                                      | 值层                                   |
 | 类型级参数              | `Vect(n, A)` 的 `n`                                  | 类型层，可以是 `Nat`                   |
@@ -44,9 +45,10 @@
 | `measureRec`            | 自然数度量递归器                                     | 由 `wfRec` 派生                        |
 | 视图                    | 携带观察结果及其与原值关系的值                       | `Parity(n)`                            |
 | 覆盖函数                | 为每个输入构造一个视图值                             | `parity: (n: Nat) -> Parity(n)`        |
-| `Actor`                 | 并发计算单元                                         | `Actor(M)` 是句柄                      |
-| `Channel`               | 消息通道                                             | `Channel(A)` 是普通句柄                |
-| `mailbox`               | `actor` 的消息队列                                   | 按发送顺序处理                         |
+| `Actor`                 | 并发计算单元                                         | `Actor(M)` 是可复制的发送句柄          |
+| `Join`                  | actor 的线性结束句柄                                 | `Join(S)` 恰好使用一次，取回最终状态   |
+| `Sender` / `Receiver`   | 通道的仿射发送/接收端点                              | 丢弃发送端即关闭，`recv` 返回 `Closed` |
+| `mailbox`               | `actor` 的消息队列                                   | 有界，按入队顺序处理                   |
 | 模块                    | 一个 `.ctm` 文件                                     | 文件名是模块名                         |
 | `export` / `exportImpl` | 导出值和实现                                         | 模块最后                               |
 | `import` / `importImpl` | 导入值和实现                                         | 字符串路径                             |

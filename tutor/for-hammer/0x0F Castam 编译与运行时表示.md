@@ -135,7 +135,9 @@ A = newtype { q: Int, r: Int }
 
 ## 并发的运行时表示
 
-`Actor(M)` 的状态、`mailbox`、`Channel(A)` 的消息队列由运行时管理。消息是运行时值，`actor` 和 `channel` 的句柄也是运行时值。
+`Actor(M)` 的状态、`mailbox`、`Sender(A)` / `Receiver(A)` 的消息队列由运行时管理。消息是运行时值，`actor`、`channel` 端点和线性 `Join` 句柄也是运行时值。
+
+`affine IO` 是编译期检查的环境能力令牌，没有状态索引，运行时可以擦除为零大小或权限见证，不需要保存资源状态。
 
 `actor` 的调度、`mailbox` 的顺序、`channel` 的阻塞由后端决定。类型检查器只看签名。
 
