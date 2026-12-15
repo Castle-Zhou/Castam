@@ -10,9 +10,14 @@
                  (:file "parser")
                  (:module "core"
                   :serial t
-                  :components ((:file "syntax")
+                  :components ((:file "value")
+                               (:file "syntax")
                                (:file "env")
-                               (:file "print")))
+                               (:file "print")
+                               (:file "level")
+                               (:file "eval")
+                               (:file "readback")
+                               (:file "conversion")))
                  (:file "main")))))
 
 (asdf:defsystem #:castam/tests
@@ -22,7 +27,9 @@
     :serial t
     :components ((:file "package")
                  (:file "parser")
-                 (:file "core-syntax"))))
+                 (:file "core-syntax")
+                 (:file "core-value")
+                 (:file "core-conversion"))))
   :perform (asdf:test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :castam-tests :run-tests)))

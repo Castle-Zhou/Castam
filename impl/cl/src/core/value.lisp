@@ -1,0 +1,84 @@
+(in-package #:castam)
+
+(define-condition core-eval-error (error)
+  ((kind :initarg :kind :reader core-eval-error-kind)
+   (message :initarg :message :reader core-eval-error-message)
+   (term :initarg :term :initform nil :reader core-eval-error-term))
+  (:report (lambda (condition stream)
+             (format stream "~A: ~A"
+                     (core-eval-error-kind condition)
+                     (core-eval-error-message condition)))))
+
+(defstruct sem-universe
+  level
+  term
+  span)
+
+(defstruct sem-pi-group
+  term
+  env
+  global-env
+  span)
+
+(defstruct sem-record-type
+  term
+  env
+  global-env
+  span)
+
+(defstruct sem-lam-group
+  binders
+  body
+  env
+  global-env
+  span)
+
+(defstruct sem-record-entry
+  name
+  value
+  span)
+
+(defstruct sem-record-value
+  entries
+  term
+  span)
+
+(defstruct sem-neutral-head
+  kind
+  value)
+
+(defstruct sem-neutral-app
+  arguments)
+
+(defstruct sem-neutral-projection
+  key)
+
+(defstruct sem-neutral
+  head
+  spine)
+
+(defun make-sem-neutral-var (level)
+  (make-sem-neutral
+   :head (make-sem-neutral-head :kind :var :value level)
+   :spine nil))
+
+(defun make-sem-neutral-global (id)
+  (make-sem-neutral
+   :head (make-sem-neutral-head :kind :global :value id)
+   :spine nil))
+
+(defun semantic-env-lookup (env index)
+  (unless (and (integerp index)
+               (>= index 0)
+               (< index (length env)))
+    (error 'core-eval-error
+           :kind :env-index-out-of-range
+           :message (format nil "semantic environment index ~S is out of range"
+                            index)))
+  (nth index env))
+
+(defun semantic-env-extend (env values)
+  (append (reverse values) env))
+
+(defun semantic-env-for-neutrals (levels)
+  (mapcar #'make-sem-neutral-var levels))

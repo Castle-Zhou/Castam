@@ -1,0 +1,370 @@
+(in-package #:castam)
+
+(defun %binder-metadata-compatible-p (left right)
+  (and (equal (core-binder-multiplicity left)
+              (core-binder-multiplicity right))
+       (equal (core-binder-visibility left)
+              (core-binder-visibility right))
+       (equal (core-binder-relevance left)
+              (core-binder-relevance right))))
+
+(defun %binder-lists-compatible-p (left-binders right-binders)
+  (and (= (length left-binders) (length right-binders))
+       (every #'%binder-metadata-compatible-p
+              left-binders
+              right-binders)))
+
+(defun %pi-group-total-p (pi-value)
+  (core-pi-group-total-p (sem-pi-group-term pi-value)))
+
+(defun %pi-group-binders (pi-value)
+  (core-pi-group-binders (sem-pi-group-term pi-value)))
+
+(defun %record-type-fields (record-type)
+  (core-record-type-fields (sem-record-type-term record-type)))
+
+(defun %type-value-p (value)
+  (or (sem-universe-p value)
+      (sem-pi-group-p value)
+      (sem-record-type-p value)))
+
+(defun %safe-apply (function arguments)
+  (handler-case
+      (values (apply-semantic-function function arguments) t)
+    (core-eval-error ()
+      (values nil nil))))
+
+(defun %safe-project (record key)
+  (handler-case
+      (values (project-semantic-record record key) t :equal)
+    (core-eval-error (condition)
+      (values nil nil
+              (if (eq (core-eval-error-kind condition) :missing-field)
+                  :field-mismatch
+                  :head-mismatch)))))
+
+(defun %check-pi-value (pi-type value)
+  (cond
+    ((sem-neutral-p value)
+     nil)
+    ((sem-lam-group-p value)
+     (if (%binder-lists-compatible-p
+          (%pi-group-binders pi-type)
+          (sem-lam-group-binders value))
+         nil
+         :binder-mismatch))
+    (t
+     :head-mismatch)))
+
+(defun %convert-value (type left right context)
+  (cond
+    ((sem-pi-group-p type)
+     (let ((reason (%check-pi-value type left)))
+       (unless (null reason)
+         (return-from %convert-value (values nil reason))))
+     (let ((reason (%check-pi-value type right)))
+       (unless (null reason)
+         (return-from %convert-value (values nil reason))))
+     (let* ((fresh-variables
+              (loop repeat (length (%pi-group-binders type))
+                    collect (compare-fresh-variable context)))
+            (left-applied nil)
+            (right-applied nil))
+       (multiple-value-bind (value ok)
+           (%safe-apply left fresh-variables)
+         (unless ok
+           (return-from %convert-value (values nil :head-mismatch)))
+         (setf left-applied value))
+       (multiple-value-bind (value ok)
+           (%safe-apply right fresh-variables)
+         (unless ok
+           (return-from %convert-value (values nil :head-mismatch)))
+         (setf right-applied value))
+       (let ((result-type (instantiate-pi-result type fresh-variables)))
+         (%convert-value result-type
+                         left-applied
+                         right-applied
+                         context))))
+    ((sem-record-type-p type)
+     (let ((fields (%record-type-fields type))
+           (prior-values nil))
+       (loop for field in fields
+             for index from 0
+             do (let* ((key (core-field-name field))
+                       (left-field nil)
+                       (right-field nil))
+                  (multiple-value-bind (value ok reason)
+                      (%safe-project left key)
+                    (unless ok
+                      (return-from %convert-value (values nil reason)))
+                    (setf left-field value))
+                  (multiple-value-bind (value ok reason)
+                      (%safe-project right key)
+                    (unless ok
+                      (return-from %convert-value (values nil reason)))
+                    (setf right-field value))
+                  (let ((field-type
+                          (instantiate-record-field-type type
+                                                         index
+                                                         prior-values)))
+                    (multiple-value-bind (ok reason)
+                        (%convert-value field-type
+                                        left-field
+                                        right-field
+                                        context)
+                      (unless ok
+                        (return-from %convert-value (values nil reason)))))
+                  (setf prior-values
+                        (append prior-values (list left-field)))))
+       (values t :equal)))
+    (t
+     (%convert-canonical left right context))))
+
+(defun %convert-type (left right context)
+  (cond
+    ((and (sem-universe-p left) (sem-universe-p right))
+     (if (level-equal-p (sem-universe-level left)
+                        (sem-universe-level right)
+                        context)
+         (values t :equal)
+         (values nil :universe-level)))
+    ((and (sem-pi-group-p left) (sem-pi-group-p right))
+     (unless (equal (%pi-group-total-p left)
+                    (%pi-group-total-p right))
+       (return-from %convert-type
+         (values nil :total-mismatch)))
+     (unless (%binder-lists-compatible-p
+              (%pi-group-binders left)
+              (%pi-group-binders right))
+       (return-from %convert-type
+         (values nil :binder-mismatch)))
+     (let ((prior-values nil)
+           (binder-count (length (%pi-group-binders left))))
+       (loop for index from 0 below binder-count
+             do (let ((left-domain
+                        (instantiate-pi-domain left prior-values))
+                      (right-domain
+                        (instantiate-pi-domain right prior-values)))
+                  (multiple-value-bind (ok reason)
+                      (%convert-type left-domain right-domain context)
+                    (unless ok
+                      (return-from %convert-type
+                        (values nil reason)))))
+                (setf prior-values
+                      (append prior-values
+                              (list (compare-fresh-variable context)))))
+       (let ((left-result (instantiate-pi-result left prior-values))
+             (right-result (instantiate-pi-result right prior-values)))
+         (%convert-type left-result right-result context))))
+    ((and (sem-record-type-p left) (sem-record-type-p right))
+     (let ((left-fields (%record-type-fields left))
+           (right-fields (%record-type-fields right)))
+       (unless (= (length left-fields) (length right-fields))
+         (return-from %convert-type
+           (values nil :field-mismatch)))
+       (let ((prior-values nil))
+         (loop for left-field in left-fields
+               for right-field in right-fields
+               for index from 0
+               do (unless (equal (core-field-name left-field)
+                                 (core-field-name right-field))
+                    (return-from %convert-type
+                      (values nil :field-mismatch)))
+                  (let ((left-type
+                          (instantiate-record-field-type left
+                                                         index
+                                                         prior-values))
+                        (right-type
+                          (instantiate-record-field-type right
+                                                         index
+                                                         prior-values)))
+                    (multiple-value-bind (ok reason)
+                        (%convert-type left-type right-type context)
+                      (unless ok
+                        (return-from %convert-type
+                          (values nil reason)))))
+                  (setf prior-values
+                        (append prior-values
+                                (list (compare-fresh-variable context)))))
+         (values t :equal))))
+    ((and (sem-neutral-p left) (sem-neutral-p right))
+     (%convert-neutral left right context))
+    (t
+     (values nil :type-head-mismatch))))
+
+(defun %convert-canonical (left right context)
+  (cond
+    ((and (sem-neutral-p left) (sem-neutral-p right))
+     (%convert-neutral left right context))
+    ((and (sem-lam-group-p left) (sem-lam-group-p right))
+     (unless (%binder-lists-compatible-p
+              (sem-lam-group-binders left)
+              (sem-lam-group-binders right))
+       (return-from %convert-canonical
+         (values nil :binder-mismatch)))
+     (let* ((fresh-variables
+              (loop repeat (length (sem-lam-group-binders left))
+                    collect (compare-fresh-variable context)))
+            (left-body (apply-semantic-function left fresh-variables))
+            (right-body (apply-semantic-function right fresh-variables)))
+       (%convert-canonical left-body right-body context)))
+    ((or (sem-lam-group-p left) (sem-lam-group-p right))
+     (let* ((closure (if (sem-lam-group-p left) left right))
+            (other (if (sem-lam-group-p left) right left)))
+       (unless (sem-neutral-p other)
+         (return-from %convert-canonical
+           (values nil :head-mismatch)))
+       (let* ((fresh-variables
+                (loop repeat (length (sem-lam-group-binders closure))
+                      collect (compare-fresh-variable context)))
+              (closure-body (apply-semantic-function closure fresh-variables))
+              (other-body (apply-semantic-function other fresh-variables)))
+         (%convert-canonical closure-body other-body context))))
+    ((and (sem-record-value-p left) (sem-record-value-p right))
+     (let ((left-entries (sem-record-value-entries left))
+           (right-entries (sem-record-value-entries right)))
+       (unless (= (length left-entries) (length right-entries))
+         (return-from %convert-canonical
+           (values nil :field-mismatch)))
+       (loop for left-entry in left-entries
+             for right-entry in right-entries
+             do (unless (equal (sem-record-entry-name left-entry)
+                               (sem-record-entry-name right-entry))
+                  (return-from %convert-canonical
+                    (values nil :field-mismatch)))
+                (multiple-value-bind (ok reason)
+                    (%convert-canonical
+                     (sem-record-entry-value left-entry)
+                     (sem-record-entry-value right-entry)
+                     context)
+                  (unless ok
+                    (return-from %convert-canonical
+                      (values nil reason)))))
+       (values t :equal)))
+    ((or (sem-record-value-p left) (sem-record-value-p right))
+     (let* ((record-value (if (sem-record-value-p left) left right))
+            (other (if (sem-record-value-p left) right left)))
+       (unless (sem-neutral-p other)
+         (return-from %convert-canonical
+           (values nil :head-mismatch)))
+       (dolist (entry (sem-record-value-entries record-value))
+         (let ((projected (project-semantic-record
+                           other
+                           (sem-record-entry-name entry))))
+           (multiple-value-bind (ok reason)
+               (%convert-canonical (sem-record-entry-value entry)
+                                   projected
+                                   context)
+             (unless ok
+               (return-from %convert-canonical
+                 (values nil reason))))))
+       (values t :equal)))
+    ((and (%type-value-p left) (%type-value-p right))
+     (%convert-type left right context))
+    (t
+     (values nil :head-mismatch))))
+
+(defun %convert-neutral (left right context)
+  (unless (and (sem-neutral-p left) (sem-neutral-p right))
+    (return-from %convert-neutral (values nil :head-mismatch)))
+  (let ((left-head (sem-neutral-head left))
+        (right-head (sem-neutral-head right)))
+    (unless (and (eq (sem-neutral-head-kind left-head)
+                     (sem-neutral-head-kind right-head))
+                 (equal (sem-neutral-head-value left-head)
+                        (sem-neutral-head-value right-head)))
+      (return-from %convert-neutral (values nil :head-mismatch))))
+  (let ((left-spine (sem-neutral-spine left))
+        (right-spine (sem-neutral-spine right)))
+    (unless (= (length left-spine) (length right-spine))
+      (return-from %convert-neutral (values nil :spine-mismatch)))
+    (loop for left-frame in left-spine
+          for right-frame in right-spine
+          do (cond
+               ((and (sem-neutral-app-p left-frame)
+                     (sem-neutral-app-p right-frame))
+                (let ((left-arguments
+                        (sem-neutral-app-arguments left-frame))
+                      (right-arguments
+                        (sem-neutral-app-arguments right-frame)))
+                  (unless (= (length left-arguments)
+                             (length right-arguments))
+                    (return-from %convert-neutral
+                      (values nil :spine-mismatch)))
+                  (loop for left-argument in left-arguments
+                        for right-argument in right-arguments
+                        do (multiple-value-bind (ok reason)
+                               (%convert-canonical left-argument
+                                                   right-argument
+                                                   context)
+                             (declare (ignore reason))
+                             (unless ok
+                               (return-from %convert-neutral
+                                 (values nil :spine-mismatch)))))))
+               ((and (sem-neutral-projection-p left-frame)
+                     (sem-neutral-projection-p right-frame))
+                (unless (equal (sem-neutral-projection-key left-frame)
+                               (sem-neutral-projection-key right-frame))
+                  (return-from %convert-neutral
+                    (values nil :spine-mismatch))))
+               (t
+                (return-from %convert-neutral
+                  (values nil :spine-mismatch))))))
+  (values t :equal))
+
+(defun convert-value (type left right)
+  (let ((context (make-compare-context)))
+    (%convert-value type left right context)))
+
+(defun convert-type (left right)
+  (let ((context (make-compare-context)))
+    (%convert-type left right context)))
+
+(defun convert-canonical (left right)
+  (let ((context (make-compare-context)))
+    (%convert-canonical left right context)))
+
+(defun convert-neutral (left right)
+  (let ((context (make-compare-context)))
+    (%convert-neutral left right context)))
+
+(defun %pi-group-with-total (pi-value total-p)
+  (let ((term (sem-pi-group-term pi-value)))
+    (if (equal (core-pi-group-total-p term) total-p)
+        pi-value
+        (let ((copy (copy-sem-pi-group pi-value))
+              (term-copy (copy-core-pi-group term)))
+          (setf (core-pi-group-total-p term-copy) total-p)
+          (setf (sem-pi-group-term copy) term-copy)
+          copy))))
+
+(defun type-compatible (actual expected)
+  (multiple-value-bind (equal reason)
+      (convert-type actual expected)
+    (when equal
+      (return-from type-compatible (values :yes :equal)))
+    (when (and (sem-universe-p actual) (sem-universe-p expected))
+      (let ((relation (level-leq (sem-universe-level actual)
+                                 (sem-universe-level expected))))
+        (return-from type-compatible
+          (case relation
+            (:yes (values :yes :universe-level))
+            (:no (values :no :universe-level))
+            (otherwise (values :unknown :blocked-level))))))
+    (when (and (sem-pi-group-p actual)
+               (sem-pi-group-p expected)
+               (%pi-group-total-p actual)
+               (not (%pi-group-total-p expected)))
+      (let ((stripped-actual (%pi-group-with-total actual nil))
+            (stripped-expected (%pi-group-with-total expected nil)))
+        (multiple-value-bind (ok sub-reason)
+            (convert-type stripped-actual stripped-expected)
+          (if ok
+              (return-from type-compatible (values :yes :total-subsumption))
+              (return-from type-compatible (values :no sub-reason))))))
+    (when (and (sem-pi-group-p actual)
+               (sem-pi-group-p expected)
+               (not (%pi-group-total-p actual))
+               (%pi-group-total-p expected))
+      (return-from type-compatible (values :no :total-direction)))
+    (values :no reason)))

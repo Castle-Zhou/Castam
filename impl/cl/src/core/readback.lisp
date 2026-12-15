@@ -1,0 +1,260 @@
+(in-package #:castam)
+
+(defun instantiate-pi-domain (pi-value prior-values)
+  (let* ((binders (core-pi-group-binders (sem-pi-group-term pi-value)))
+         (index (length prior-values)))
+    (when (>= index (length binders))
+      (error 'core-eval-error
+             :kind :pi-domain-out-of-range
+             :message "no remaining PiGroup binder domain to instantiate"))
+    (let ((binder (nth index binders))
+          (env (semantic-env-extend (sem-pi-group-env pi-value) prior-values)))
+      (eval-core (core-binder-type binder)
+                 env
+                 (sem-pi-group-global-env pi-value)))))
+
+(defun instantiate-pi-result (pi-value arguments)
+  (let ((binders (core-pi-group-binders (sem-pi-group-term pi-value))))
+    (unless (= (length binders) (length arguments))
+      (error 'core-eval-error
+             :kind :arity-mismatch
+             :message "PiGroup instantiation argument count does not match binders"))
+    (let ((env (semantic-env-extend (sem-pi-group-env pi-value) arguments)))
+      (eval-core (core-pi-group-result (sem-pi-group-term pi-value))
+                 env
+                 (sem-pi-group-global-env pi-value)))))
+
+(defun instantiate-record-field-type (record-type field-index prior-values)
+  (let* ((fields (core-record-type-fields
+                  (sem-record-type-term record-type)))
+         (field (nth field-index fields)))
+    (unless field
+      (error 'core-eval-error
+             :kind :field-index-out-of-range
+             :message "record field index is out of range"))
+    (unless (= field-index (length prior-values))
+      (error 'core-eval-error
+             :kind :record-telescope-mismatch
+             :message "record field type prior values do not match field index"))
+    (let ((env (semantic-env-extend (sem-record-type-env record-type)
+                                    prior-values)))
+      (eval-core (core-field-type field)
+                 env
+                 (sem-record-type-global-env record-type)))))
+
+(defun readback-neutral-head (head depth)
+  (let ((kind (sem-neutral-head-kind head))
+        (value (sem-neutral-head-value head)))
+    (cond
+      ((eq kind :var)
+       (unless (integerp value)
+         (error 'core-eval-error
+                :kind :invalid-neutral-head
+                :message "neutral variable head level must be an integer"))
+       (let ((index (- depth value 1)))
+         (when (minusp index)
+           (error 'core-eval-error
+                  :kind :negative-debruijn
+                  :message (format nil
+                                   "neutral level ~D cannot be read back at depth ~D"
+                                   value depth)))
+         (make-core-var :index index)))
+      ((eq kind :global)
+       (make-core-global :id value))
+      (t
+       (error 'core-eval-error
+              :kind :invalid-neutral-head
+              :message (format nil "unknown neutral head kind ~S" kind))))))
+
+(defun readback-neutral (neutral depth)
+  (let ((term (readback-neutral-head (sem-neutral-head neutral) depth)))
+    (dolist (frame (sem-neutral-spine neutral) term)
+      (cond
+        ((sem-neutral-app-p frame)
+         (setf term
+               (make-core-app-group
+                :function term
+                :arguments (mapcar (lambda (argument)
+                                     (readback-value argument depth))
+                                   (sem-neutral-app-arguments frame)))))
+        ((sem-neutral-projection-p frame)
+         (setf term
+               (make-core-projection
+                :object term
+                :key (sem-neutral-projection-key frame))))
+        (t
+         (error 'core-eval-error
+                :kind :invalid-neutral-frame
+                :message "unknown semantic neutral spine frame"))))))
+
+(defun readback-pi-group (pi-value depth)
+  (let* ((term (sem-pi-group-term pi-value))
+         (original-binders (core-pi-group-binders term))
+         (prior-values nil)
+         (current-depth depth)
+         (out-binders nil))
+    (dolist (binder original-binders)
+      (let* ((domain-value (instantiate-pi-domain pi-value prior-values))
+             (domain-term (readback-value domain-value current-depth))
+             (copy (copy-core-binder binder)))
+        (setf (core-binder-type copy) domain-term)
+        (push copy out-binders)
+        (let ((fresh (make-sem-neutral-var current-depth)))
+          (setf prior-values (append prior-values (list fresh))))
+        (incf current-depth)))
+    (let* ((result-value (instantiate-pi-result pi-value prior-values))
+           (result-term (readback-value result-value current-depth)))
+      (make-core-pi-group
+       :binders (nreverse out-binders)
+       :result result-term
+       :total-p (core-pi-group-total-p term)
+       :span (core-pi-group-span term)))))
+
+(defun readback-record-type (record-type depth)
+  (let* ((term (sem-record-type-term record-type))
+         (original-fields (core-record-type-fields term))
+         (prior-values nil)
+         (current-depth depth)
+         (out-fields nil))
+    (loop for field in original-fields
+          for index from 0
+          do (let* ((field-type-value
+                      (instantiate-record-field-type record-type
+                                                     index
+                                                     prior-values))
+                    (field-type-term (readback-value field-type-value
+                                                     current-depth))
+                    (copy (copy-core-field field)))
+               (setf (core-field-type copy) field-type-term)
+               (push copy out-fields)
+               (let ((fresh (make-sem-neutral-var current-depth)))
+                 (setf prior-values (append prior-values (list fresh))))
+               (incf current-depth)))
+    (make-core-record-type
+     :fields (nreverse out-fields)
+     :span (core-record-type-span term))))
+
+(defun readback-lam-group (lam depth)
+  (let* ((original-binders (sem-lam-group-binders lam))
+         (closure-env (sem-lam-group-env lam))
+         (global-env (sem-lam-group-global-env lam))
+         (prior-values nil)
+         (current-depth depth)
+         (out-binders nil))
+    (dolist (binder original-binders)
+      (let* ((type-env (semantic-env-extend closure-env prior-values))
+             (type-value (eval-core (core-binder-type binder)
+                                    type-env
+                                    global-env))
+             (type-term (readback-value type-value current-depth))
+             (copy (copy-core-binder binder)))
+        (setf (core-binder-type copy) type-term)
+        (push copy out-binders)
+        (let ((fresh (make-sem-neutral-var current-depth)))
+          (setf prior-values (append prior-values (list fresh))))
+        (incf current-depth)))
+    (let* ((body-value (apply-semantic-function lam prior-values))
+           (body-term (readback-value body-value current-depth)))
+      (make-core-lam-group
+       :binders (nreverse out-binders)
+       :body body-term
+       :span (sem-lam-group-span lam)))))
+
+(defun readback-value (value depth)
+  (cond
+    ((sem-universe-p value)
+     (make-core-universe
+      :level (level->core-at (sem-universe-level value) depth)
+      :span (sem-universe-span value)))
+    ((sem-pi-group-p value)
+     (readback-pi-group value depth))
+    ((sem-record-type-p value)
+     (readback-record-type value depth))
+    ((sem-lam-group-p value)
+     (readback-lam-group value depth))
+    ((sem-record-value-p value)
+     (make-core-record-value
+      :entries (mapcar
+                (lambda (entry)
+                  (make-core-record-entry
+                   :name (sem-record-entry-name entry)
+                   :value (readback-value (sem-record-entry-value entry)
+                                          depth)
+                   :span (sem-record-entry-span entry)))
+                (sem-record-value-entries value))
+      :span (sem-record-value-span value)))
+    ((sem-neutral-p value)
+     (readback-neutral value depth))
+    ((or (sem-level-zero-p value)
+         (sem-level-succ-p value)
+         (sem-level-max-p value)
+         (sem-level-neutral-p value))
+     (level->core-at value depth))
+    (t
+     (error 'core-eval-error
+            :kind :invalid-value
+            :message "cannot read back unknown semantic value"))))
+
+(defun readback-pi-eta (type value depth)
+  (let* ((term (sem-pi-group-term type))
+         (original-binders (core-pi-group-binders term))
+         (prior-values nil)
+         (current-depth depth)
+         (out-binders nil))
+    (dolist (binder original-binders)
+      (let* ((domain-value (instantiate-pi-domain type prior-values))
+             (domain-term (readback-value domain-value current-depth))
+             (copy (copy-core-binder binder)))
+        (setf (core-binder-type copy) domain-term)
+        (push copy out-binders)
+        (let ((fresh (make-sem-neutral-var current-depth)))
+          (setf prior-values (append prior-values (list fresh))))
+        (incf current-depth)))
+    (let* ((applied (apply-semantic-function value prior-values))
+           (result-type (instantiate-pi-result type prior-values))
+           (body-term (readback-at result-type applied current-depth)))
+      (make-core-lam-group
+       :binders (nreverse out-binders)
+       :body body-term
+       :span (sem-pi-group-span type)))))
+
+(defun readback-record-eta (type value depth)
+  (let* ((term (sem-record-type-term type))
+         (fields (core-record-type-fields term))
+         (prior-values nil)
+         (entries nil))
+    (loop for field in fields
+          for index from 0
+          do (let* ((key (core-field-name field))
+                    (field-type-value
+                      (instantiate-record-field-type type index prior-values))
+                    (field-value (project-semantic-record value key))
+                    (field-term (readback-at field-type-value
+                                             field-value
+                                             depth)))
+               (push (make-core-record-entry
+                      :name key
+                      :value field-term)
+                     entries)
+               (setf prior-values
+                     (append prior-values (list field-value)))))
+    (make-core-record-value
+     :entries (nreverse entries)
+     :span (sem-record-type-span type))))
+
+(defun readback-at (type value depth)
+  (cond
+    ((sem-pi-group-p type)
+     (readback-pi-eta type value depth))
+    ((sem-record-type-p type)
+     (readback-record-eta type value depth))
+    (t
+     (readback-value value depth))))
+
+(defun normalize-core (term global-env &key (env nil) (depth 0))
+  (readback-value (eval-core term env global-env) depth))
+
+(defun normalize-at (type-term term global-env &key (env nil) (depth 0))
+  (let* ((type-value (eval-core type-term env global-env))
+         (value (eval-core term env global-env)))
+    (readback-at type-value value depth)))
