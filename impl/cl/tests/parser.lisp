@@ -279,29 +279,25 @@
 
 (test let-where-and-proofs
   (let ((node (expr "let @ = { x = 1, y = 2 } in x + y")))
-    (is (eq :open (castam::surface-let-kind node)))
-    (is (castam::surface-open-pattern-p (castam::surface-let-target node)))
+    (is (castam::surface-open-pattern-p (castam::surface-let-pattern node)))
     (is (castam::surface-combination-p (castam::surface-let-value node))))
   (let ((node (expr "let @{ x, y } = point in x")))
-    (is (eq :pattern (castam::surface-let-kind node)))
-    (is (castam::surface-record-pattern-p (castam::surface-let-target node))))
+    (is (castam::surface-record-pattern-p (castam::surface-let-pattern node))))
   (let ((node (expr "let @ = record in x")))
-    (is (eq :open (castam::surface-let-kind node)))
-    (is (castam::surface-open-pattern-p (castam::surface-let-target node))))
+    (is (castam::surface-open-pattern-p (castam::surface-let-pattern node))))
   (let ((node (expr "let z@ = record in z")))
     (is (string= "z" (castam::surface-open-pattern-name
-                      (castam::surface-let-target node)))))
+                      (castam::surface-let-pattern node)))))
   (let ((node (expr "let @Some(n) = Some(10) else 0 in n")))
-    (is (eq :pattern (castam::surface-let-kind node)))
     (is (castam::surface-constructor-pattern-p
-         (castam::surface-let-target node)))
+         (castam::surface-let-pattern node)))
     (is (string= "0" (castam::surface-literal-lexeme
                       (castam::surface-let-else-branch node)))))
   (let ((node (expr "let @Some(n) = Some(10) in n")))
     (is (null (castam::surface-let-else-branch node))))
   (let ((node (expr "let x = 1 in x")))
     (is (castam::surface-variable-pattern-p
-         (castam::surface-let-target node))))
+         (castam::surface-let-pattern node))))
   (let ((node (expr "x + y where { x = 1 }")))
     (is (eq :bindings (castam::surface-where-kind node)))
     (is (castam::surface-infix-p (castam::surface-where-body node))))
@@ -394,6 +390,7 @@
                     "f<A,>(x)"
                     "choice { newtype newtype Cons }"
                     "(@)"
+                    "(@) => x"
                     "(@Some()) => x"
                     "(@Some(x,)) => x"
                     "(@Some(x) None) => x"

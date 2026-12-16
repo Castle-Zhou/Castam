@@ -155,18 +155,7 @@
         (surface-lambda-body node) name
         (append names bound-names))))
     ((surface-let-p node)
-     (let* ((target (surface-let-target node))
-            (bindings-node
-              (cond
-                ((and (eq (surface-let-kind node) :bindings)
-                      (surface-combination-p target))
-                 target)
-                ((and (eq (surface-let-kind node) :open)
-                      (surface-open-pattern-p target)
-                      (null (surface-open-pattern-name target))
-                      (surface-combination-p (surface-let-value node)))
-                 (surface-let-value node))
-                (t nil))))
+     (let ((bindings-node (surface-let-combination-value node)))
        (if bindings-node
            (let ((current-bound bound-names)
                  (found nil))

@@ -750,21 +750,11 @@
       core)))
 
 (defun validate-let-bindings (node)
-  (let* ((target (surface-let-target node))
-         (target
-           (cond
-             ((and (eq (surface-let-kind node) :bindings)
-                   (surface-combination-p target))
-              target)
-             ((and (eq (surface-let-kind node) :open)
-                   (surface-open-pattern-p target)
-                   (null (surface-open-pattern-name target))
-                   (surface-combination-p (surface-let-value node)))
-              (surface-let-value node))
-             (t
-              (elaborate-fail :unsupported-pattern
-                              "pattern or open let bindings are not supported in stage 2"
-                              node)))))
+  (let ((target (surface-let-combination-value node)))
+    (unless target
+      (elaborate-fail :unsupported-pattern
+                      "pattern let bindings are not supported in stage 2"
+                      node))
     (unless (surface-combination-p target)
       (elaborate-fail :unsupported-syntax
                       "let bindings must use a combination"

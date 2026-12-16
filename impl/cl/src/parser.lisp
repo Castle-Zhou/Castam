@@ -269,17 +269,35 @@
        :pattern pattern
        :span (span-between name-token (parser-peek parser -1))))))
 
-(defun parse-pattern (parser)
-  "parse a variable, wildcard, constructor, or named pattern"
+(defun parse-pattern (parser &optional allow-open-p)
+  "parse a pattern, optionally allowing open patterns in binding position"
   (let ((token (parser-peek parser)))
     (cond
      ((parser-punctuator-p parser "@")
-      (if (token-punctuator-p (parser-peek parser 1) "{")
-        (parse-record-pattern parser)
-        (parse-constructor-pattern parser)))
+      (cond
+        ((token-punctuator-p (parser-peek parser 1) "{")
+         (parse-record-pattern parser))
+        ((eq (token-kind (parser-peek parser 1)) :identifier)
+         (parse-constructor-pattern parser))
+        (allow-open-p
+         (let ((start-token (parser-consume parser)))
+           (make-surface-open-pattern
+            :name nil
+            :span (token-span start-token))))
+        (t
+         (signal-parser-error
+          parser
+          "open pattern is only allowed in binding position"))))
      ((and (eq (token-kind token) :identifier)
            (token-punctuator-p (parser-peek parser 1) "@"))
-      (parse-named-pattern parser))
+      (if (and allow-open-p
+               (token-punctuator-p (parser-peek parser 2) "="))
+        (let ((name-token (parser-consume parser)))
+          (parser-expect-punctuator parser "@")
+          (make-surface-open-pattern
+           :name (token-lexeme name-token)
+           :span (span-between name-token (parser-peek parser -1))))
+        (parse-named-pattern parser)))
      ((parser-keyword-p parser "_")
       (parser-consume parser)
       (make-surface-wildcard-pattern :span (token-span token)))
@@ -919,7 +937,7 @@
 (defun parse-let (parser)
   "parse a let expression"
   (let* ((start-token (parser-expect-keyword parser "let"))
-         (target (parse-pattern-or-open parser)))
+         (pattern (parse-pattern parser t)))
     (parser-expect-punctuator parser "=")
     (let* ((value (parse-expression parser))
            (else-branch
@@ -929,8 +947,7 @@
       (parser-expect-keyword parser "in")
       (let ((body (parse-expression parser)))
         (make-surface-let
-         :kind (if (surface-open-pattern-p target) :open :pattern)
-         :target target
+         :pattern pattern
          :value value
          :else-branch else-branch
          :body body
@@ -1252,37 +1269,10 @@
    (t
     (parse-item parser))))
 
-(defun parse-open-pattern (parser &optional name)
-  "parse an open pattern"
-  (let* ((start-token (if name
-                        (parser-consume parser)
-                        (parser-expect-punctuator parser "@")))
-         (at-token (if name
-                     (parser-expect-punctuator parser "@")
-                     start-token)))
-    (make-surface-open-pattern
-     :name name
-     :span (span-between start-token at-token))))
-
-(defun parse-pattern-or-open (parser)
-  "parse a pattern or an open pattern in binding position"
-  (cond
-   ((parser-punctuator-p parser "@")
-    (if (token-punctuator-p (parser-peek parser 1) "=")
-      (parse-open-pattern parser)
-      (parse-pattern parser)))
-   ((and (eq (token-kind (parser-peek parser)) :identifier)
-         (token-punctuator-p (parser-peek parser 1) "@")
-         (token-punctuator-p (parser-peek parser 2) "="))
-    (parse-open-pattern
-     parser (token-lexeme (parser-peek parser))))
-   (t
-    (parse-pattern parser))))
-
 (defun parse-pattern-binding (parser)
   "parse a binding with a pattern on its left side"
   (let ((start-token (parser-peek parser))
-        (pattern (parse-pattern-or-open parser)))
+        (pattern (parse-pattern parser t)))
     (parser-expect-punctuator parser "=")
     (let ((value (parse-expression parser)))
       (make-surface-pattern-binding

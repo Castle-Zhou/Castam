@@ -210,14 +210,23 @@
 (defstruct surface-branches
   branches
   span)
+
 ;; let expression
 (defstruct surface-let
-  kind
-  target
+  pattern
   value
   else-branch
   body
   span)
+
+(defun surface-let-combination-value (node)
+  "return the combination value of an open-pattern let, if any"
+  (let ((pattern (surface-let-pattern node))
+        (value (surface-let-value node)))
+    (when (and (surface-open-pattern-p pattern)
+               (null (surface-open-pattern-name pattern))
+               (surface-combination-p value))
+      value)))
 
 ;; where expression
 (defstruct surface-where
@@ -482,8 +491,7 @@
        ,@(mapcar #'surface-ast->s-expression
                  (surface-branches-branches node))))
     (surface-let
-     `(:let ,(surface-let-kind node)
-       ,(surface-ast->s-expression (surface-let-target node))
+     `(:let ,(surface-ast->s-expression (surface-let-pattern node))
        ,(when (surface-let-value node)
           (surface-ast->s-expression (surface-let-value node)))
        ,(when (surface-let-else-branch node)
