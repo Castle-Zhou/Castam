@@ -163,10 +163,10 @@ main: String = p.answer")))
     (is (eq :erased (castam::core-binder-relevance lam-binder)))))
 
 (test elaborate-let-if-logic-and-as
-  (elab-ok "main: Int = let { x = 42 } in x")
+  (elab-ok "main: Int = let @ = { x = 42 } in x")
   (elab-ok "x: Int = 1
-main: Int = let { y = x } in y")
-  (elab-ok "main: Int = let { x = 1, y = x } in y")
+main: Int = let @ = { y = x } in y")
+  (elab-ok "main: Int = let @ = { x = 1, y = x } in y")
   (let ((program
           (elab-ok "main: Bool -> Bool = b => b && !b")))
     (let ((body (castam::core-lam-group-body
@@ -206,7 +206,7 @@ x: Int = 2")))
   (is (eq :duplicate-binding
           (elab-code "f: (Int, Int) -> Int = (x, x) => x")))
   (is (eq :duplicate-binding
-          (elab-code "main: Int = let { x = 1, x = 2 } in x")))
+          (elab-code "main: Int = let @ = { x = 1, x = 2 } in x")))
   (is (eq :missing-definition
           (elab-code "answer: Int")))
   (is (eq :cannot-infer-lambda

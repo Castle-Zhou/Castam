@@ -176,29 +176,38 @@
        parser
        (format nil "expected a record pattern entry, got ~S"
                (token-lexeme start-token))))
-    (if (token-punctuator-p (parser-peek parser 1) "@")
-      (let ((name-token (parser-consume parser)))
-        (parser-expect-punctuator parser "@")
-        (let ((key-token (parser-peek parser)))
-          (unless (eq (token-kind key-token) :identifier)
-            (signal-parser-error
-             parser
-             "expected a key after '@'"))
-          (parser-consume parser)
-          (make-surface-record-pattern-entry
-           :key (token-lexeme key-token)
-           :pattern (make-variable-pattern
-                     (token-lexeme name-token)
-                     (token-span name-token))
-           :span (span-between start-token key-token))))
-      (progn
-        (parser-consume parser)
-        (make-surface-record-pattern-entry
-         :key (token-lexeme start-token)
-         :pattern (make-variable-pattern
-                   (token-lexeme start-token)
-                   (token-span start-token))
-         :span (token-span start-token))))))
+    (cond
+      ((token-punctuator-p (parser-peek parser 1) "=")
+       (let ((key-token (parser-consume parser)))
+         (parser-expect-punctuator parser "=")
+         (let ((pattern (parse-pattern parser)))
+           (make-surface-record-pattern-entry
+            :key (token-lexeme key-token)
+            :pattern pattern
+            :span (span-between start-token (parser-peek parser -1))))))
+      ((token-punctuator-p (parser-peek parser 1) "@")
+       (let ((name-token (parser-consume parser)))
+         (parser-expect-punctuator parser "@")
+         (let ((key-token (parser-peek parser)))
+           (unless (eq (token-kind key-token) :identifier)
+             (signal-parser-error
+              parser
+              "expected a key after '@'"))
+           (parser-consume parser)
+           (make-surface-record-pattern-entry
+            :key (token-lexeme key-token)
+            :pattern (make-variable-pattern
+                      (token-lexeme name-token)
+                      (token-span name-token))
+            :span (span-between start-token key-token)))))
+      (t
+       (parser-consume parser)
+       (make-surface-record-pattern-entry
+        :key (token-lexeme start-token)
+        :pattern (make-variable-pattern
+                  (token-lexeme start-token)
+                  (token-span start-token))
+        :span (token-span start-token))))))
 
 (defun parse-record-pattern (parser &optional (at-p t))
   "parse a record pattern with an optional leading at sign"
@@ -909,34 +918,23 @@
 
 (defun parse-let (parser)
   "parse a let expression"
-  (let ((start-token (parser-expect-keyword parser "let")))
-    (if (parser-punctuator-p parser "{")
-      (let ((target (parse-combination parser)))
-        (parser-expect-keyword parser "in")
-        (let ((body (parse-expression parser)))
-          (make-surface-let
-           :kind :bindings
-           :target target
-           :value nil
-           :body body
-           :span (span-between start-token (parser-peek parser -1)))))
-      (let* ((pattern-start (pattern-binding-start-p parser))
-             (target (if pattern-start
-                       (parse-pattern-or-open parser)
-                       (parse-expression parser +postfix-priority+)))
-             (open-p (or (not pattern-start)
-                         (surface-open-pattern-p target)))
-             (value (when pattern-start
-                      (parser-expect-punctuator parser "=")
-                      (parse-expression parser))))
-        (parser-expect-keyword parser "in")
-        (let ((body (parse-expression parser)))
-          (make-surface-let
-           :kind (if open-p :open :pattern)
-           :target target
-           :value value
-           :body body
-           :span (span-between start-token (parser-peek parser -1))))))))
+  (let* ((start-token (parser-expect-keyword parser "let"))
+         (target (parse-pattern-or-open parser)))
+    (parser-expect-punctuator parser "=")
+    (let* ((value (parse-expression parser))
+           (else-branch
+             (when (parser-keyword-p parser "else")
+               (parser-consume parser)
+               (parse-expression parser))))
+      (parser-expect-keyword parser "in")
+      (let ((body (parse-expression parser)))
+        (make-surface-let
+         :kind (if (surface-open-pattern-p target) :open :pattern)
+         :target target
+         :value value
+         :else-branch else-branch
+         :body body
+         :span (span-between start-token (parser-peek parser -1)))))))
 
 (defun parse-where (parser left start-token)
   "parse a where expression after its body"

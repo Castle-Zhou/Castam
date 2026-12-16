@@ -155,22 +155,36 @@
         (surface-lambda-body node) name
         (append names bound-names))))
     ((surface-let-p node)
-     (if (eq (surface-let-kind node) :bindings)
-         (let ((current-bound bound-names)
-               (found nil))
-           (dolist (key (surface-combination-keys
-                         (surface-let-target node)))
-             (when (surface-binding-p key)
-               (when (surface-free-variable-p
-                      (surface-binding-value key) name current-bound)
-                 (setf found t))
-               (setf current-bound
-                     (cons (surface-binding-name key) current-bound))))
-           (or found
-               (surface-free-variable-p
-                (surface-let-body node) name current-bound)))
-         (surface-free-variable-p
-          (surface-let-body node) name bound-names)))
+     (let* ((target (surface-let-target node))
+            (bindings-node
+              (cond
+                ((and (eq (surface-let-kind node) :bindings)
+                      (surface-combination-p target))
+                 target)
+                ((and (eq (surface-let-kind node) :open)
+                      (surface-open-pattern-p target)
+                      (null (surface-open-pattern-name target))
+                      (surface-combination-p (surface-let-value node)))
+                 (surface-let-value node))
+                (t nil))))
+       (if bindings-node
+           (let ((current-bound bound-names)
+                 (found nil))
+             (dolist (key (surface-combination-keys bindings-node))
+               (when (surface-binding-p key)
+                 (when (surface-free-variable-p
+                        (surface-binding-value key) name current-bound)
+                   (setf found t))
+                 (setf current-bound
+                       (cons (surface-binding-name key) current-bound))))
+             (or found
+                 (surface-free-variable-p
+                  (surface-let-body node) name current-bound)))
+           (or (surface-free-variable-p
+                (surface-let-body node) name bound-names)
+               (and (surface-let-else-branch node)
+                    (surface-free-variable-p
+                     (surface-let-else-branch node) name bound-names))))))
     ((surface-combination-p node)
      (some (lambda (key)
              (and (surface-binding-p key)

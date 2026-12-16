@@ -70,7 +70,7 @@ main: () -> pairType = () => { answer = 42, label = \"ok\" }")))
     (is (equal "{42, \"ok\"}"
                (castam::oracle-format-value record))))
   (let ((value (castam:run-source
-                "main: () -> Int = () => let { x = 40, y = x } in y")))
+                "main: () -> Int = () => let @ = { x = 40, y = x } in y")))
     (is (= 40 (castam::rt-integer-value value))))
   (let ((value (castam:run-source
                 "pick: Bool -> String = flag =>
@@ -103,7 +103,7 @@ main: () -> Int = () => sumY(make())")
                    "main: () -> Int = () => \"no\""
                    "main: () -> Int = () => unknown"
                    "main: () -> Bool = () => if 1 then True else False"
-                   "main: () -> Int = () => let { x = 1, x = 2 } in x"))
+                   "main: () -> Int = () => let @ = { x = 1, x = 2 } in x"))
     (let ((result (castam:run-source source)))
       (is (castam::diagnostic-p result))
       (unless (castam::diagnostic-p result)

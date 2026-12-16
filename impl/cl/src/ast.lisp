@@ -215,6 +215,7 @@
   kind
   target
   value
+  else-branch
   body
   span)
 
@@ -485,6 +486,8 @@
        ,(surface-ast->s-expression (surface-let-target node))
        ,(when (surface-let-value node)
           (surface-ast->s-expression (surface-let-value node)))
+       ,(when (surface-let-else-branch node)
+          (surface-ast->s-expression (surface-let-else-branch node)))
        ,(surface-ast->s-expression (surface-let-body node))))
     (surface-where
      `(:where ,(surface-where-kind node)
