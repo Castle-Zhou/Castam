@@ -19,6 +19,10 @@
                                (:file "readback")
                                (:file "conversion")
                                (:file "kernel")))
+                 (:module "elaborate"
+                  :serial t
+                  :components ((:file "resolve")
+                               (:file "infer")))
                  (:file "main")))))
 
 (asdf:defsystem #:castam/tests
@@ -31,7 +35,8 @@
                  (:file "core-syntax")
                  (:file "core-value")
                  (:file "core-conversion")
-                 (:file "core-kernel"))))
+                 (:file "core-kernel")
+                 (:file "elaborate"))))
   :perform (asdf:test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :castam-tests :run-tests)))
