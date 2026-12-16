@@ -109,75 +109,28 @@
                  (values index binding))))
     (values nil nil)))
 
-(defun surface-free-variable-p (node name &optional bound-names)
+(defun surface-pattern-bound-names (pattern)
   (cond
-    ((null node) nil)
-    ((surface-variable-p node)
-     (and (string= (surface-variable-name node) name)
-          (not (member name bound-names :test #'string=))))
-    ((surface-application-p node)
-     (or (surface-free-variable-p
-          (surface-application-function node) name bound-names)
-         (some (lambda (argument)
-                 (surface-free-variable-p argument name bound-names))
-               (surface-application-arguments node))))
-    ((surface-projection-p node)
-     (surface-free-variable-p
-      (surface-projection-object node) name bound-names))
-    ((surface-if-p node)
-     (or (surface-free-variable-p
-          (surface-if-condition node) name bound-names)
-         (surface-free-variable-p
-          (surface-if-then-branch node) name bound-names)
-         (surface-free-variable-p
-          (surface-if-else-branch node) name bound-names)))
-    ((surface-as-p node)
-     (surface-free-variable-p
-      (surface-as-expression node) name bound-names))
-    ((surface-prefix-p node)
-     (surface-free-variable-p
-      (surface-prefix-operand node) name bound-names))
-    ((surface-infix-p node)
-     (or (surface-free-variable-p
-          (surface-infix-left node) name bound-names)
-         (surface-free-variable-p
-          (surface-infix-right node) name bound-names)))
-    ((surface-lambda-p node)
-     (let ((names
-             (loop for parameter in (surface-lambda-parameters node)
-                   for pattern
-                     = (surface-pattern-parameter-pattern parameter)
-                   when (surface-variable-pattern-p pattern)
-                     collect (surface-variable-pattern-name pattern)
-                   when (surface-wildcard-pattern-p pattern)
-                     collect "_")))
-       (surface-free-variable-p
-        (surface-lambda-body node) name
-        (append names bound-names))))
-    ((surface-let-p node)
-     (let ((bindings-node (surface-let-combination-value node)))
-       (if bindings-node
-           (let ((current-bound bound-names)
-                 (found nil))
-             (dolist (key (surface-combination-keys bindings-node))
-               (when (surface-binding-p key)
-                 (when (surface-free-variable-p
-                        (surface-binding-value key) name current-bound)
-                   (setf found t))
-                 (setf current-bound
-                       (cons (surface-binding-name key) current-bound))))
-             (or found
-                 (surface-free-variable-p
-                  (surface-let-body node) name current-bound)))
-           (or (surface-free-variable-p
-                (surface-let-body node) name bound-names)
-               (and (surface-let-else-branch node)
-                    (surface-free-variable-p
-                     (surface-let-else-branch node) name bound-names))))))
-    ((surface-combination-p node)
-     (some (lambda (key)
-             (and (surface-binding-p key)
-                  (surface-free-variable-p
-                   (surface-binding-value key) name bound-names)))
-           (surface-combination-keys node)))
+    ((null pattern)
+     nil)
+    ((surface-variable-pattern-p pattern)
+     (list (surface-variable-pattern-name pattern)))
+    ((surface-wildcard-pattern-p pattern)
+     nil)
+    ((surface-constructor-pattern-p pattern)
+     (mapcan #'surface-pattern-bound-names
+             (surface-constructor-pattern-arguments pattern)))
+    ((surface-named-pattern-p pattern)
+     (cons (surface-named-pattern-name pattern)
+           (surface-pattern-bound-names
+            (surface-named-pattern-pattern pattern))))
+    ((surface-record-pattern-p pattern)
+     (mapcan (lambda (entry)
+               (surface-pattern-bound-names
+                (surface-record-pattern-entry-pattern entry)))
+             (surface-record-pattern-entries pattern)))
+    ((surface-open-pattern-p pattern)
+     (let ((name (surface-open-pattern-name pattern)))
+       (when name
+         (list name))))
     (t nil)))

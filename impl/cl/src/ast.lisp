@@ -219,15 +219,6 @@
   body
   span)
 
-(defun surface-let-combination-value (node)
-  "return the combination value of an open-pattern let, if any"
-  (let ((pattern (surface-let-pattern node))
-        (value (surface-let-value node)))
-    (when (and (surface-open-pattern-p pattern)
-               (null (surface-open-pattern-name pattern))
-               (surface-combination-p value))
-      value)))
-
 ;; where expression
 (defstruct surface-where
   kind

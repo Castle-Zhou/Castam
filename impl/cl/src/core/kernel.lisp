@@ -31,6 +31,7 @@
   multiplicity
   visibility
   relevance
+  definition
   span)
 
 (defstruct kernel-context
@@ -54,6 +55,7 @@
                                 (multiplicity :default)
                                 (visibility :explicit)
                                 (relevance :runtime)
+                                definition
                                 span)
   (let ((context (ensure-kernel-context context)))
     (make-kernel-context
@@ -64,6 +66,7 @@
             :multiplicity multiplicity
             :visibility visibility
             :relevance relevance
+            :definition definition
             :span span)
            (kernel-context-bindings context))
      :depth (1+ (kernel-context-depth context)))))
@@ -72,10 +75,19 @@
   (loop for level from (1- depth) downto 0
         collect (make-sem-neutral-var level)))
 
+(defun kernel-env-for-context (context)
+  (let* ((context (ensure-kernel-context context))
+         (bindings (kernel-context-bindings context))
+         (depth (length bindings)))
+    (loop for binding in bindings
+          for level from (1- depth) downto 0
+          collect (or (kernel-binding-definition binding)
+                      (make-sem-neutral-var level)))))
+
 (defun kernel-evaluate-type (global-env context term)
   (let ((context (ensure-kernel-context context)))
     (eval-core term
-               (kernel-env-for-depth (kernel-context-depth context))
+               (kernel-env-for-context context)
                global-env)))
 
 (defun core-term-span (term)
@@ -262,8 +274,7 @@
          :span (core-pi-group-span term))))))
 
 (defun kernel-infer-lam-group (global-env context term)
-  (let ((cur context)
-        (outer-depth (kernel-context-depth context)))
+  (let ((cur context))
     (dolist (binder (core-lam-group-binders term))
       (let ((binder-type (core-binder-type binder)))
         (unless binder-type
@@ -293,7 +304,7 @@
                      :span (core-lam-group-span term))))
       (make-sem-pi-group
        :term pi-term
-       :env (kernel-env-for-depth outer-depth)
+       :env (kernel-env-for-context context)
        :global-env global-env
        :span (core-lam-group-span term)))))
 
@@ -394,7 +405,7 @@
              :span (core-record-value-span term))))
       (make-sem-record-type
        :term record-type-term
-       :env (kernel-env-for-depth depth)
+       :env (kernel-env-for-context context)
        :global-env global-env
        :span (core-record-value-span term)))))
 
@@ -456,6 +467,7 @@
                 :multiplicity (core-binder-multiplicity binder)
                 :visibility (core-binder-visibility binder)
                 :relevance (core-binder-relevance binder)
+                :definition value-semantic
                 :span (core-binder-span binder)))
              (body-type (infer-core-term
                          global-env inner-context
@@ -522,7 +534,7 @@
                            :reason reason)))
          (let ((level (eval-level
                        level-term
-                       (kernel-env-for-depth (kernel-context-depth context))
+                       (kernel-env-for-context context)
                        global-env)))
            (make-sem-universe
             :level (make-sem-level-succ level)
@@ -686,7 +698,9 @@
                          global-env context binder-type-term))
            (value-term (core-let-value term)))
       (check-core-term global-env context value-term binder-type)
-      (let ((inner-context
+      (let* ((value-semantic
+               (kernel-evaluate-type global-env context value-term))
+             (inner-context
               (kernel-context-extend
                context
                (core-binder-name binder)
@@ -694,6 +708,7 @@
                :multiplicity (core-binder-multiplicity binder)
                :visibility (core-binder-visibility binder)
                :relevance (core-binder-relevance binder)
+               :definition value-semantic
                :span (core-binder-span binder))))
         (check-core-term global-env inner-context
                          (core-let-body term)

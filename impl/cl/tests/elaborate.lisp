@@ -66,6 +66,35 @@
             (castam::core-let-body term) predicate)))
       (t nil))))
 
+(defun core-form-count (term predicate)
+  (cond
+    ((null term) 0)
+    ((funcall predicate term) 1)
+    ((castam::core-if-p term)
+     (+ (core-form-count (castam::core-if-condition term) predicate)
+        (core-form-count (castam::core-if-then term) predicate)
+        (core-form-count (castam::core-if-else term) predicate)))
+    ((castam::core-lam-group-p term)
+     (core-form-count (castam::core-lam-group-body term) predicate))
+    ((castam::core-app-group-p term)
+     (+ (core-form-count (castam::core-app-group-function term) predicate)
+        (reduce #'+ (castam::core-app-group-arguments term)
+                :key (lambda (argument)
+                       (core-form-count argument predicate))
+                :initial-value 0)))
+    ((castam::core-record-value-p term)
+     (reduce #'+ (castam::core-record-value-entries term)
+             :key (lambda (entry)
+                    (core-form-count
+                     (castam::core-record-entry-value entry) predicate))
+             :initial-value 0))
+    ((castam::core-projection-p term)
+     (core-form-count (castam::core-projection-object term) predicate))
+    ((castam::core-let-p term)
+     (+ (core-form-count (castam::core-let-value term) predicate)
+        (core-form-count (castam::core-let-body term) predicate)))
+    (t 0)))
+
 (test elaborate-acceptance-example
   (let* ((source "pairType = { answer: Int, label: String }
 
@@ -205,8 +234,10 @@ x = 2")))
 x: Int = 2")))
   (is (eq :duplicate-binding
           (elab-code "f: (Int, Int) -> Int = (x, x) => x")))
-  (is (eq :duplicate-binding
+  (is (eq :duplicate-field
           (elab-code "main: Int = let @ = { x = 1, x = 2 } in x")))
+  (is (eq :duplicate-binding
+          (elab-code "main: Int = let @{ x, y = x } = { x = 1, y = 2 } in x")))
   (is (eq :missing-definition
           (elab-code "answer: Int")))
   (is (eq :cannot-infer-lambda
@@ -242,12 +273,17 @@ y: Int = 1"))))
           (elab-code "x <- 1")))
   (is (eq :unsupported-total
           (elab-code "f: total (Int -> Int)")))
-  (is (eq :unsupported-pattern
+  (is (eq :unsupported-choice-pattern
           (elab-code "f: Int -> Int = (@Some(x)) => x")))
-  (is (eq :unsupported-pattern
-          (elab-code "f: Int -> Int = _ => 1")))
-  (is (eq :unsupported-pattern
-          (elab-code "@Some(x) = value")))
+  (is (eq :unsupported-choice-pattern
+          (elab-code "main: Int = let @Some(n) = 1 else 0 in n")))
+  (is (eq :unsupported-choice-pattern
+          (elab-code "main: Int = let @Some(n) = 1 in n")))
+  (is (eq :unsupported-choice-pattern
+          (elab-code "@Some(x) = 1")))
+  (is (not (null (elab-definition
+                  (elab-ok "f: Int -> Int = _ => 1")
+                  "main:f"))))
   (is (eq :unsupported-where
           (elab-code "x: Int = 1 where { y = 2 }")))
   (is (eq :unsupported-hole
@@ -262,10 +298,74 @@ y: Int = 1"))))
           (elab-code "x: Int = 1 |> f")))
   (is (eq :unsupported-multiplicity
           (elab-code "f: (x: linear Int) -> Int = x => 1")))
-  (is (eq :unsupported-field-reference
-          (elab-code "v: { x: Int, y: Int } = { x = 1, y = x }")))
+  (is (eq :type-mismatch
+          (elab-code "v: { x: Int, y: Int } = { x = 1, y = \"bad\" }")))
+  (is (eq :unknown-name
+          (elab-code "v: { x: Int, y: Int } = { x = 1, y = z }")))
   (is (eq :unsupported-namespace
           (elab-code "PIN { empty: Int = 1 }"))))
+
+(test elaborate-record-value-field-references
+  (let* ((program
+           (elab-ok "v: { x: Int, y: Int } = { x = 1, y = x }"))
+         (definition (elab-definition program "main:v"))
+         (body (castam::core-definition-body definition)))
+    (is (castam::core-let-p body))
+    (is (castam::core-let-p (castam::core-let-body body)))
+    (let* ((inner (castam::core-let-body body))
+           (record (castam::core-let-body inner))
+           (entries (castam::core-record-value-entries record)))
+      (is (castam::core-record-value-p record))
+      (is (= 2 (length entries)))
+      (is (every (lambda (entry)
+                   (castam::core-var-p
+                    (castam::core-record-entry-value entry)))
+                 entries)))
+    (is (= 1 (core-form-count
+              body
+              (lambda (term)
+                (and (castam::core-literal-p term)
+                     (= 1 (castam::core-literal-value term))))))))
+  (let* ((program (elab-ok "v = { x = 1, y = x }"))
+         (body (castam::core-definition-body
+                (elab-definition program "main:v"))))
+    (is (castam::core-let-p body))
+    (is (= 1 (core-form-count
+              body
+              (lambda (term)
+                (and (castam::core-literal-p term)
+                     (= 1 (castam::core-literal-value term))))))))
+  (let* ((program
+           (elab-ok "nested = { a = { x = 1 }, b = a.x }
+v: Int = nested.b"))
+         (body (castam::core-definition-body
+                (elab-definition program "main:nested"))))
+    (is (castam::core-let-p body))
+    (is (= 1 (core-form-count
+              body
+              (lambda (term)
+                (and (castam::core-literal-p term)
+                     (= 1 (castam::core-literal-value term))))))))
+  (let ((program (elab-ok "main: () -> Int = () => { x = 40, y = x }.y")))
+    (is (elab-definition program "main:main")))
+  (elab-ok "pair = { x = 1, y = x }
+main: () -> Int = () => pair.y")
+  (elab-ok "v: { a: { x: Int }, b: Int } = { a = { x = 1 }, b = a.x }
+main: () -> Int = () => v.b")
+  (let* ((program
+           (elab-ok "id: (Int) -> Int = value => value
+dep: { A: Type, x: A, y: Int } = { A = Int, x = id(42), y = x }"))
+         (body (castam::core-definition-body
+                (elab-definition program "main:dep"))))
+    (is (castam::core-let-p body))
+    (is (castam::core-let-p (castam::core-let-body body)))
+    (is (castam::core-let-p
+         (castam::core-let-body (castam::core-let-body body))))
+    (is (= 1 (core-form-count
+              body
+              (lambda (term)
+                (and (castam::core-literal-p term)
+                     (= 42 (castam::core-literal-value term)))))))))
 
 (test elaborate-diagnostics-carry-code-span-and-details
   (let ((diagnostic (elab-diagnostic "x: Int = \"Castam\"")))
@@ -279,3 +379,299 @@ y: Int = 1"))))
   (let ((diagnostic (elab-diagnostic "x: Int = unknown")))
     (is (eq :unknown-name (castam::diagnostic-code diagnostic)))
     (is (castam::diagnostic-span diagnostic))))
+
+(test surface-pattern-bound-names-structural
+  (flet ((bound-names (source)
+           (let ((node (parse-expression-raw source)))
+             (castam::surface-pattern-bound-names
+              (castam::surface-let-pattern node)))))
+    (is (equal '("x") (bound-names "let x = 1 in x")))
+    (is (null (bound-names "let _ = 1 in 2")))
+    (is (equal '("n") (bound-names "let @Some(n) = value in n")))
+    (is (equal '("x" "y")
+               (bound-names "let @{ x, b = @Some(y) } = value in x")))
+    (is (equal '("a") (bound-names "let @{ a @ x } = value in a")))
+    (is (equal '("z") (bound-names "let z@ = record in z")))
+    (is (null (bound-names "let @ = record in x")))
+    (is (equal '("whole" "x" "y")
+               (bound-names "let whole @ { x, y } = record in whole")))))
+
+(defun elaborate-test-type (source)
+  (let* ((state (castam::make-elaboration-state
+                 :module-name "test"
+                 :global-env (castam::standard-core-environment)))
+         (core+type
+           (multiple-value-list
+            (castam::elaborate-surface-type
+             state (castam::empty-kernel-context)
+             (parse-expression-raw source)))))
+    (second core+type)))
+
+(defun let-pattern* (source)
+  (castam::surface-let-pattern (parse-expression-raw source)))
+
+(test elaborate-pattern-plan-data
+  (let* ((state (castam::make-elaboration-state
+                 :module-name "test"
+                 :global-env (castam::standard-core-environment)))
+         (record-type (elaborate-test-type "{ x: Int, y: Int }"))
+         (pattern (let-pattern* "let @{ x, y } = value in x"))
+         (plan (castam::elaborate-pattern
+                state (castam::empty-kernel-context) pattern record-type))
+         (bindings (castam::pattern-plan-bindings plan)))
+    (is (castam::pattern-plan-irrefutable-p plan))
+    (is (not (castam::pattern-plan-refutable-p plan)))
+    (is (equal '("x" "y")
+               (mapcar #'castam::pattern-binding-name bindings)))
+    (let ((x-core (castam::pattern-binding-core (first bindings)))
+          (y-core (castam::pattern-binding-core (second bindings))))
+      (is (castam::core-projection-p x-core))
+      (is (castam::core-var-p (castam::core-projection-object x-core)))
+      (is (string= "x" (castam::core-projection-key x-core)))
+      (is (castam::core-projection-p y-core))
+      (is (string= "y" (castam::core-projection-key y-core))))
+    (is (castam::sem-neutral-p
+         (castam::pattern-binding-type (first bindings)))))
+  (let* ((state (castam::make-elaboration-state
+                 :module-name "test"
+                 :global-env (castam::standard-core-environment)))
+         (record-type (elaborate-test-type "{ x: Int, y: Int }")))
+    (let ((plan (castam::elaborate-pattern
+                 state (castam::empty-kernel-context)
+                 (let-pattern* "let _ = value in 0") record-type)))
+      (is (null (castam::pattern-plan-bindings plan)))
+      (is (castam::pattern-plan-irrefutable-p plan)))
+    (let ((plan (castam::elaborate-pattern
+                 state (castam::empty-kernel-context)
+                 (let-pattern* "let whole @ { x, y } = value in whole")
+                 record-type)))
+      (is (equal '("whole" "x" "y")
+                 (mapcar #'castam::pattern-binding-name
+                         (castam::pattern-plan-bindings plan))))
+      (is (castam::core-var-p
+           (castam::pattern-binding-core
+            (first (castam::pattern-plan-bindings plan))))))
+    (let ((plan (castam::elaborate-pattern
+                 state (castam::empty-kernel-context)
+                 (let-pattern* "let @ = value in x") record-type)))
+      (is (equal '("x" "y")
+                 (mapcar #'castam::pattern-binding-name
+                         (castam::pattern-plan-bindings plan)))))
+    (let ((plan (castam::elaborate-pattern
+                 state (castam::empty-kernel-context)
+                 (let-pattern* "let z@ = value in z") record-type)))
+      (is (equal '("z" "x" "y")
+                 (mapcar #'castam::pattern-binding-name
+                         (castam::pattern-plan-bindings plan))))))
+  (let* ((state (castam::make-elaboration-state
+                 :module-name "test"
+                 :global-env (castam::standard-core-environment)))
+         (dep-type (elaborate-test-type "{ A: Type, x: A }"))
+         (plan (castam::elaborate-pattern
+                state (castam::empty-kernel-context)
+                (let-pattern* "let @{ A, x } = value in x") dep-type))
+         (bindings (castam::pattern-plan-bindings plan))
+         (x-type (castam::pattern-binding-type (second bindings))))
+    (is (equal '("A" "x")
+               (mapcar #'castam::pattern-binding-name bindings)))
+    (is (castam::sem-neutral-p x-type))
+    (is (some (lambda (frame)
+                (and (castam::sem-neutral-projection-p frame)
+                     (equal "A" (castam::sem-neutral-projection-key frame))))
+              (castam::sem-neutral-spine x-type))))
+  (let* ((state (castam::make-elaboration-state
+                 :module-name "test"
+                 :global-env (castam::standard-core-environment)))
+         (lambda-node (parse-expression-raw "(@Some(n)) => n"))
+         (pattern
+           (castam::surface-pattern-parameter-pattern
+            (first (castam::surface-lambda-parameters lambda-node))))
+         (int-type (elaborate-test-type "Int")))
+    (handler-case
+        (progn
+          (castam::elaborate-pattern
+           state (castam::empty-kernel-context) pattern int-type)
+          (is nil))
+      (castam::castam-elaboration-error (condition)
+        (is (eq :unsupported-choice-pattern
+                (castam::diagnostic-code
+                 (castam::castam-elaboration-error-diagnostic condition))))))))
+
+(test elaborate-pattern-let-bindings
+  (elab-ok "main: Int = let x = 1 in x")
+  (elab-ok "main: Int = let _ = 1 in 2")
+  (elab-ok "main: Int = let @{ y } = { x = 5, y = 6 } in y")
+  (elab-ok "main: Int = let whole @ { x, y } = { x = 1, y = 2 } in x")
+  (elab-ok "main: Int = let z@ = { a = 1, b = 2 } in z.a")
+  (elab-ok "main: Int = let z@ = { a = 1, b = 2 } in b")
+  (elab-ok "main: Int = let @ = { a = 1, b = 2 } in b")
+  (elab-ok "main: Int = let @{ a @ x } = { x = 7 } in a")
+  (elab-ok "main: Int = let @{ inner = @{ x = a } } =
+  { inner = { x = 5 } } in a")
+  (is (eq :not-a-record
+          (elab-code "main: Int = let @ = 1 in 1")))
+  (is (eq :not-a-record
+          (elab-code "main: Int = let @{ x } = 1 in x")))
+  (is (eq :missing-field
+          (elab-code "main: Int = let @{ z } = { x = 1 } in z")))
+  (is (eq :duplicate-binding
+          (elab-code "main: Int = let z@ = { z = 1 } in z")))
+  (is (eq :unknown-name
+          (elab-code "main: Int = let @{ a @ x } = { x = 7 } in x"))))
+
+(test elaborate-let-else-semantics
+  (elab-ok "main: Int = let x = 1 else 2 in x")
+  (is (eq :unknown-name
+          (elab-code "main: Int = let y = 1 else y in y")))
+  (is (eq :branch-type-mismatch
+          (elab-code "value = let x = 1 else \"bad\" in x")))
+  (is (eq :type-mismatch
+          (elab-code "main: Int = let x = 1 else \"bad\" in x")))
+  (elab-ok "outer: Int = 5
+main: Int = let outer = 1 else outer in outer"))
+
+(test elaborate-top-level-pattern-bindings
+  (let ((program
+          (elab-ok "@{ x, y } = { x = 1, y = 2 }
+main: () -> Int = () => y")))
+    (is (= 4 (length (castam::checked-program-definitions program))))
+    (let ((hidden (find-if
+                   (lambda (definition)
+                     (search "$pattern"
+                             (castam::core-definition-id definition)))
+                   (castam::checked-program-definitions program)))
+          (x-definition (elab-definition program "main:x"))
+          (y-definition (elab-definition program "main:y")))
+      (is (not (null hidden)))
+      (is (castam::core-projection-p
+           (castam::core-definition-body x-definition)))
+      (is (castam::core-projection-p
+           (castam::core-definition-body y-definition)))
+      (is (string= "x"
+                   (castam::core-projection-key
+                    (castam::core-definition-body x-definition))))
+      (is (string= "y"
+                   (castam::core-projection-key
+                    (castam::core-definition-body y-definition))))))
+  (let ((program (elab-ok "@ = { x = 1, y = 2 }
+main: () -> Int = () => x")))
+    (is (elab-definition program "main:x"))
+    (is (elab-definition program "main:y")))
+  (let ((program (elab-ok "z@ = { a = 1, b = 2 }
+main: () -> Int = () => z.a")))
+    (is (elab-definition program "main:z"))
+    (is (elab-definition program "main:a"))
+    (is (elab-definition program "main:b")))
+  (let* ((program
+           (elab-ok "depType = { A: Type, x: A }
+@{ A, x } = ({ A = Int, x = 42 } as depType)
+main: () -> Int = () => x"))
+         (x-definition (elab-definition program "main:x"))
+         (signature (castam::core-definition-signature x-definition)))
+    (is (castam::core-global-p signature))
+    (is (string= "std:Int" (castam::core-global-id signature))))
+  (is (eq :duplicate-definition
+          (elab-code "x: Int = 1
+@{ x, y } = { x = 1, y = 2 }")))
+  (is (eq :duplicate-definition
+          (elab-code "x: Int = 1
+@ = { x = 2, y = 3 }")))
+  (is (eq :duplicate-binding
+          (elab-code "@{ x, y = x } = { x = 1, y = 2 }")))
+  (let ((program
+          (elab-ok "@{ inner = @{ x = a } } = { inner = { x = 5 } }
+main: () -> Int = () => a")))
+    (is (elab-definition program "main:a"))
+    (is (null (elab-definition program "main:inner"))))
+  (let ((program
+          (elab-ok "whole @ { x, y } = { x = 1, y = 2 }
+main: () -> Int = () => whole.x")))
+    (is (elab-definition program "main:whole"))
+    (is (elab-definition program "main:x"))))
+
+(test elaborate-lambda-pattern-parameters
+  (let ((program (elab-ok "f = (@{ x, y }: { x: Int, y: Int }) => x")))
+    (is (elab-definition program "main:f")))
+  (elab-ok "f: ({ x: Int }) -> { x: Int } = (whole @ { x }) => whole")
+  (elab-ok "f: ({ x: Int }) -> Int = (@{ x }: { x: Int }) => x")
+  (is (eq :duplicate-binding
+          (elab-code "f: ({ x: Int, y: Int }) -> Int =
+  (@{ x, y = x }) => x")))
+  (is (eq :not-a-record
+          (elab-code "f: Int -> Int = (@{ x }) => x")))
+  (is (eq :unsupported-choice-pattern
+          (elab-code "f: Int -> Int = (@Some(x)) => x"))))
+
+(defun core-global-count (term id)
+  (core-form-count
+   term
+   (lambda (node)
+     (and (castam::core-global-p node)
+          (string= id (castam::core-global-id node))))))
+
+(test elaborate-pattern-subject-single-evaluation-core
+  (let* ((program
+           (elab-ok "rec = { x = 1, y = 2 }
+use: () -> Int = () => let @{ x, y } = rec in y"))
+         (body
+           (castam::core-lam-group-body
+            (castam::core-definition-body
+             (elab-definition program "main:use"))))
+         (subject-let body)
+         (x-let (castam::core-let-body subject-let))
+         (y-let (castam::core-let-body x-let)))
+    (is (castam::core-let-p subject-let))
+    (is (string= "$pattern-subject"
+                 (castam::core-binder-name
+                  (castam::core-let-binder subject-let))))
+    (is (castam::core-projection-p
+         (castam::core-let-value x-let)))
+    (is (string= "x"
+                 (castam::core-projection-key
+                  (castam::core-let-value x-let))))
+    (is (castam::core-projection-p
+         (castam::core-let-value y-let)))
+    (is (string= "y"
+                 (castam::core-projection-key
+                  (castam::core-let-value y-let))))
+    (is (= 1 (core-global-count body "main:rec"))))
+  (let* ((program
+           (elab-ok "rec = { a = 1 }
+use: () -> Int = () => let z@ = rec in z.a"))
+         (body
+           (castam::core-lam-group-body
+            (castam::core-definition-body
+             (elab-definition program "main:use")))))
+    (is (= 1 (core-global-count body "main:rec"))))
+  (let* ((program
+           (elab-ok "rec = { a = 1 }
+use: () -> Int = () => let @ = rec in a"))
+         (body
+           (castam::core-lam-group-body
+            (castam::core-definition-body
+             (elab-definition program "main:use")))))
+    (is (= 1 (core-global-count body "main:rec")))))
+
+(test elaborate-pattern-exhaustiveness-diagnostics
+  (let ((node (parse-expression-raw "x"))
+        (refutable-plan
+          (castam::make-pattern-plan
+           :bindings nil
+           :irrefutable-p nil
+           :refutable-p t)))
+    (handler-case
+        (progn
+          (castam::check-pattern-exhaustiveness refutable-plan nil node)
+          (is nil))
+      (castam::castam-elaboration-error (condition)
+        (is (eq :non-exhaustive-pattern
+                (castam::diagnostic-code
+                 (castam::castam-elaboration-error-diagnostic condition))))))
+    (handler-case
+        (progn
+          (castam::check-pattern-exhaustiveness refutable-plan node node)
+          (is nil))
+      (castam::castam-elaboration-error (condition)
+        (is (eq :unsupported-choice-pattern
+                (castam::diagnostic-code
+                 (castam::castam-elaboration-error-diagnostic condition))))))))

@@ -73,6 +73,61 @@ main: () -> pairType = () => { answer = 42, label = \"ok\" }")))
                 "main: () -> Int = () => let @ = { x = 40, y = x } in y")))
     (is (= 40 (castam::rt-integer-value value))))
   (let ((value (castam:run-source
+                "main: () -> Int = () => { x = 40, y = x }.y")))
+    (is (= 40 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
+                "pair = { x = 40, y = x }
+main: () -> Int = () => pair.y")))
+    (is (= 40 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
+                "main: () -> Int = () =>
+  let @{ x, y } = { x = 20, y = 22 } in y")))
+    (is (= 22 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
+                "main: () -> Int = () =>
+  let z@ = { a = 1, b = 2 } in z.b")))
+    (is (= 2 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
+                "main: () -> Int = () =>
+  let z@ = { a = 1, b = 2 } in a")))
+    (is (= 1 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
+                "main: () -> Int = () =>
+  let z@ = { a = 1, b = 2 } in b")))
+    (is (= 2 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
+                "main: () -> Int = () =>
+  let @{ a @ x } = { x = 7 } in a")))
+    (is (= 7 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
+                "pick: ({ x: Int, y: Int }) -> Int = (@{ x, y }) => y
+main: () -> Int = () => pick({ x = 19, y = 23 })")))
+    (is (= 23 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
+                "pick: Int -> Int = _ => 41
+main: () -> Int = () => pick(0)")))
+    (is (= 41 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
+                "identity: ({ x: Int }) -> { x: Int } =
+  (whole @ { x }) => whole
+main: () -> Int = () => identity({ x = 5 }).x")))
+    (is (= 5 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
+                "main: () -> Int = () => let x = 7 else 99 in x")))
+    (is (= 7 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
+                "outer: Int = 5
+main: () -> Int = () => let outer = 1 else outer in outer")))
+    (is (= 1 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
+                "@{ x, y } = { x = 10, y = 32 }
+main: () -> Int = () => y")))
+    (is (= 32 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
+                "@{ x, y } = { x = 10, y = 32 }
+main: () -> Int = () => x")))
+    (is (= 10 (castam::rt-integer-value value))))
+  (let ((value (castam:run-source
                 "pick: Bool -> String = flag =>
   if flag then \"yes\" else \"no\"
 main: () -> String = () => pick(False)")))

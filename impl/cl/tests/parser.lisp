@@ -252,6 +252,96 @@
   (is (castam::surface-named-pattern-p
        (first-implicit-pattern (expr "<whole @ Some(x)>(_) => whole")))))
 
+(test lambda-pattern-parameters
+  (let* ((node (expr "(@{ a @ x, b = @{ y = z }, w }) => a"))
+         (pattern (first-lambda-pattern node))
+         (entries (castam::surface-record-pattern-entries pattern)))
+    (is (castam::surface-lambda-p node))
+    (is (castam::surface-record-pattern-p pattern))
+    (is (= 3 (length entries)))
+    (is (string= "x" (castam::surface-record-pattern-entry-key (first entries))))
+    (is (string= "a"
+                 (castam::surface-variable-pattern-name
+                  (castam::surface-record-pattern-entry-pattern (first entries)))))
+    (is (string= "b" (castam::surface-record-pattern-entry-key (second entries))))
+    (let* ((nested (castam::surface-record-pattern-entry-pattern (second entries)))
+           (nested-entries (castam::surface-record-pattern-entries nested)))
+      (is (castam::surface-record-pattern-p nested))
+      (is (string= "y" (castam::surface-record-pattern-entry-key
+                        (first nested-entries))))
+      (is (string= "z"
+                   (castam::surface-variable-pattern-name
+                    (castam::surface-record-pattern-entry-pattern
+                     (first nested-entries))))))
+    (is (string= "w" (castam::surface-record-pattern-entry-key (third entries))))
+    (is (string= "w"
+                 (castam::surface-variable-pattern-name
+                  (castam::surface-record-pattern-entry-pattern (third entries))))))
+  (let ((pattern (first-lambda-pattern (expr "(whole @ { x, y }) => whole"))))
+    (is (castam::surface-named-pattern-p pattern))
+    (is (string= "whole" (castam::surface-named-pattern-name pattern)))
+    (is (castam::surface-record-pattern-p
+         (castam::surface-named-pattern-pattern pattern))))
+  (is (castam::surface-wildcard-pattern-p
+       (first-lambda-pattern (expr "(_) => 1"))))
+  (let* ((parameter (first (castam::surface-lambda-parameters
+                            (expr "(@{ x, y }: Rec) => x"))))
+         (pattern (parameter-pattern parameter)))
+    (is (castam::surface-record-pattern-p pattern))
+    (is (string= "Rec"
+                 (castam::surface-variable-name
+                  (castam::surface-pattern-parameter-annotation parameter)))))
+  (let ((pattern (first-lambda-pattern (expr "(@Some(x)) => x"))))
+    (is (castam::surface-constructor-pattern-p pattern)))
+  (let* ((node (expr "(@{ a @ x, b @ y }) => { x = a, y = b }"))
+         (entries (castam::surface-record-pattern-entries
+                   (first-lambda-pattern node))))
+    (is (= 2 (length entries)))
+    (is (string= "x" (castam::surface-record-pattern-entry-key (first entries))))
+    (is (string= "a"
+                 (castam::surface-variable-pattern-name
+                  (castam::surface-record-pattern-entry-pattern (first entries)))))
+    (is (string= "y" (castam::surface-record-pattern-entry-key (second entries))))
+    (is (string= "b"
+                 (castam::surface-variable-pattern-name
+                  (castam::surface-record-pattern-entry-pattern (second entries)))))))
+
+(test grouping-and-pattern-lambda-disambiguation
+  (let ((grouped (expr "(x)")))
+    (is (castam::surface-variable-p grouped))
+    (is (string= "x" (castam::surface-variable-name grouped))))
+  (let ((grouped (expr "(x + y)")))
+    (is (castam::surface-infix-p grouped))
+    (is (string= "+" (infix-operator grouped))))
+  (let ((node (expr "(x) => x + 1")))
+    (is (castam::surface-lambda-p node))
+    (is (= 1 (length (castam::surface-lambda-parameters node))))
+    (is (castam::surface-variable-pattern-p (first-lambda-pattern node))))
+  (let ((node (expr "(x: Int) -> Int => x + 1")))
+    (is (castam::surface-lambda-p node))
+    (is (castam::surface-variable-p
+         (castam::surface-lambda-result-annotation node))))
+  (let ((node (expr "(x: Int) -> Int")))
+    (is (castam::surface-function-type-p node))
+    (is (string= "x"
+                 (castam::surface-parameter-name
+                  (first (castam::surface-function-type-parameters node))))))
+  (dolist (source '("(@Some(x)) -> Int"
+                    "<A>(@Some(x)) -> Int"
+                    "(@{ x }) -> Int"
+                    "(_) -> Int"
+                    "(whole @ { x }) -> Int"))
+    (signals castam::parser-error
+      (parse-expression-raw source))))
+
+(test where-rejects-patterns
+  (dolist (source '("a where @ = { x = 1 }"
+                    "a where @Some(n) = value"
+                    "a where @{ x } = value"
+                    "a where { @Some(n) = value }"))
+    (signals castam::parser-error
+      (parse-expression-raw source))))
+
 (test branches
   (let* ((node (expr "(@False) => True <| (@True) => False"))
          (branches (castam::surface-branches-branches node)))
@@ -471,4 +561,4 @@ y = 2")))))
       (is (= 8 (castam::token-column (castam::parser-error-token condition))))))
   (let ((node (expr "a < b + c")))
     (is (string= "<" (infix-operator node))))
-  (is (not (castam::parenthesized-p (expr "(1 + 2)")))))
+  (is (castam::surface-infix-p (expr "(1 + 2)"))))

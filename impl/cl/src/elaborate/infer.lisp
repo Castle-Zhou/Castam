@@ -4,7 +4,8 @@
   module-name
   (global-env nil)
   (names nil)
-  (definitions nil))
+  (definitions nil)
+  (pattern-counter 0))
 
 (declaim (ftype (function (t t t) (values t t)) elaborate-infer)
          (ftype (function (t t t t) t) elaborate-check))
@@ -42,15 +43,119 @@
                     "implicit parameters are not supported in stage 2"
                     node)))
 
-(defun elaborate-parameter-pattern-name (parameter)
-  (let ((pattern (surface-pattern-parameter-pattern parameter)))
-    (cond
-      ((surface-variable-pattern-p pattern)
-       (surface-variable-pattern-name pattern))
-      (t
-       (elaborate-fail :unsupported-pattern
-                       "only simple variable patterns are supported in stage 2"
-                       parameter)))))
+(defparameter *pattern-subject-temp-name* "$pattern-subject")
+
+(defun pattern-binding-core-shift (binding shift)
+  (core-shift (pattern-binding-core binding) shift 0))
+
+(defun pattern-binding-core-with-subject-global (binding global-id span)
+  (core-subst-many
+   (pattern-binding-core binding)
+   (list (make-core-global :id global-id :span span))))
+
+(defun pattern-binding-relevance (binding)
+  (if (sem-universe-p (pattern-binding-type binding))
+      :erased
+      :runtime))
+
+(defun pattern-binding-binder (binding depth)
+  (make-core-binder
+   :name (pattern-binding-name binding)
+   :type (readback-value (pattern-binding-type binding) depth)
+   :multiplicity :default
+   :visibility :explicit
+   :relevance (pattern-binding-relevance binding)
+   :span (pattern-binding-span binding)))
+
+(defun extend-context-with-pattern-plan (context plan)
+  (let ((current context))
+    (dolist (binding (pattern-plan-bindings plan) current)
+      (setf current
+            (kernel-context-extend
+             current
+             (pattern-binding-name binding)
+             (pattern-binding-type binding)
+             :relevance (pattern-binding-relevance binding)
+             :span (pattern-binding-span binding))))))
+
+(defun extend-context-with-subject-and-pattern (context subject-type plan span)
+  (let ((current
+          (kernel-context-extend
+           context
+           *pattern-subject-temp-name*
+           subject-type
+           :relevance (if (sem-universe-p subject-type)
+                          :erased
+                          :runtime)
+           :span span)))
+    (extend-context-with-pattern-plan current plan)))
+
+(defun wrap-let-pattern-bindings (inner plan base-depth)
+  (let ((specs (loop for binding in (pattern-plan-bindings plan)
+                     for index from 0
+                     collect (list binding index)))
+        (body inner))
+    (dolist (spec (reverse specs) body)
+      (let* ((binding (first spec))
+             (index (second spec))
+             (binder (pattern-binding-binder binding (+ base-depth 1 index)))
+             (value (pattern-binding-core-shift binding index)))
+        (setf body
+              (make-core-let
+               :binder binder
+               :value value
+               :body body
+               :span (pattern-binding-span binding)))))))
+
+(defun make-pattern-subject-let (rhs-core rhs-type inner base-depth span)
+  (let ((binder
+          (make-core-binder
+           :name *pattern-subject-temp-name*
+           :type (readback-value rhs-type base-depth)
+           :multiplicity :default
+           :visibility :explicit
+           :relevance (if (sem-universe-p rhs-type)
+                          :erased
+                          :runtime)
+           :span span)))
+    (make-core-let
+     :binder binder
+     :value rhs-core
+     :body inner
+     :span span)))
+
+(defun check-pattern-exhaustiveness (plan else-branch node)
+  (when (pattern-plan-refutable-p plan)
+    (if else-branch
+        (elaborate-fail
+         :unsupported-choice-pattern
+         "refutable pattern matching requires stage 3 choice support"
+         node
+         :details (list :stage 3))
+        (elaborate-fail
+         :non-exhaustive-pattern
+         "refutable pattern binding requires an else branch"
+         node)))
+  plan)
+
+(defun ensure-lambda-pattern-irrefutable (plan parameter)
+  (when (pattern-plan-refutable-p plan)
+    (elaborate-fail
+     :unsupported-choice-pattern
+     "refutable lambda parameter patterns require stage 3 choice support"
+     parameter
+     :details (list :stage 3)))
+  plan)
+
+(defun check-new-pattern-binding-names (plan seen node)
+  (let ((current seen))
+    (dolist (binding (pattern-plan-bindings plan) current)
+      (let ((name (pattern-binding-name binding)))
+        (when (member name current :test #'string=)
+          (elaborate-fail :duplicate-binding
+                          (format nil "duplicate parameter binding ~S" name)
+                          node))
+        (push name current)))))
 
 (defun elaborate-parse-literal-value (node)
   (let ((kind (surface-literal-kind node))
@@ -76,6 +181,7 @@
                        node)))))
 
 (defun elaborate-binder-annotation (state context annotation node)
+  (declare (ignore node))
   (let ((type-node annotation)
         (explicit-erase nil))
     (when (surface-multiplicity-p type-node)
@@ -245,89 +351,178 @@
              (elaboration-state-global-env state)
              context core))))
 
-(defun validate-record-value-bindings (node)
-  (let ((bindings
-          (let ((keys (surface-combination-keys node))
-                (seen nil)
-                (result nil))
-            (dolist (key keys)
-              (unless (surface-binding-p key)
-                (elaborate-fail :unsupported-syntax
-                                "record value entries must be bindings"
-                                key))
-              (when (surface-binding-recursive-p key)
-                (elaborate-fail :unsupported-recursive-definition
-                                "recursive bindings are not supported in stage 2"
-                                key))
-              (when (surface-binding-annotation key)
-                (elaborate-fail :unsupported-field-annotation
-                                "annotated record fields are not supported in stage 2"
-                                key))
-              (let ((name (surface-binding-name key)))
-                (when (member name seen :test #'equal)
-                  (elaborate-fail :duplicate-field
-                                  (format nil "duplicate record field ~S" name)
-                                  key))
-                (push name seen)
-                (push key result)))
-            (nreverse result))))
-    (let ((prior nil))
-      (dolist (binding bindings)
-        (dolist (name prior)
-          (when (surface-free-variable-p
-                 (surface-binding-value binding) name)
-            (elaborate-fail :unsupported-field-reference
-                            "record field reference sugar is not supported in stage 2"
-                            (surface-binding-value binding)
-                            :details (list :field name))))
-        (push (surface-binding-name binding) prior)))
-    bindings))
+(defun record-value-bindings (node)
+  (let ((seen nil)
+        (result nil))
+    (dolist (key (surface-combination-keys node))
+      (unless (surface-binding-p key)
+        (elaborate-fail :unsupported-syntax
+                        "record value entries must be bindings"
+                        key))
+      (when (surface-binding-recursive-p key)
+        (elaborate-fail :unsupported-recursive-definition
+                        "recursive bindings are not supported in stage 2"
+                        key))
+      (when (surface-binding-annotation key)
+        (elaborate-fail :unsupported-field-annotation
+                        "annotated record fields are not supported in stage 2"
+                        key))
+      (let ((name (surface-binding-name key)))
+        (when (member name seen :test #'equal)
+          (elaborate-fail :duplicate-field
+                          (format nil "duplicate record field ~S" name)
+                          key))
+        (push name seen)
+        (push key result)))
+    (nreverse result)))
+
+(defun wrap-record-value-lets (specs inner)
+  (let ((body inner))
+    (dolist (spec (reverse specs) body)
+      (let ((binding (first spec))
+            (binder (second spec))
+            (value (third spec)))
+        (setf body
+              (make-core-let
+               :binder binder
+               :value value
+               :body body
+               :span (surface-span binding)))))))
 
 (defun elaborate-record-value-infer (state context node)
-  (let* ((bindings (validate-record-value-bindings node))
+  (let* ((bindings (record-value-bindings node))
          (global-env (elaboration-state-global-env state))
          (depth (kernel-context-depth context))
-         (fields nil)
-         (entries nil)
-         (index 0))
+         (cur context)
+         (specs nil))
     (dolist (binding bindings)
       (multiple-value-bind (core-value value-type)
-          (elaborate-infer state context (surface-binding-value binding))
-        (let* ((type-term (readback-value value-type depth))
-               (shifted-type (if (zerop index)
-                                 type-term
-                                 (core-shift type-term index 0))))
-          (push (make-core-field
-                 :name (surface-binding-name binding)
-                 :type shifted-type
-                 :span (surface-span binding))
-                fields)
-          (push (make-core-record-entry
-                 :name (surface-binding-name binding)
-                 :value core-value
-                 :span (surface-span binding))
-                entries))
-        (incf index)))
-    (let* ((core (make-core-record-value
-                  :entries (nreverse entries)
-                  :span (surface-span node)))
+          (elaborate-infer state cur (surface-binding-value binding))
+        (let* ((name (surface-binding-name binding))
+               (type-term (readback-value
+                           value-type (kernel-context-depth cur)))
+               (relevance (if (sem-universe-p value-type)
+                              :erased
+                              :runtime))
+               (binder (make-core-binder
+                        :name name
+                        :type type-term
+                        :multiplicity :default
+                        :visibility :explicit
+                        :relevance relevance
+                        :span (surface-span binding))))
+          (push (list binding binder core-value) specs)
+          (setf cur
+                (kernel-context-extend
+                 cur name value-type
+                 :relevance relevance
+                 :span (surface-span binding))))))
+    (let* ((specs (nreverse specs))
+           (count (length specs))
+           (entries
+             (loop for spec in specs
+                   for index from 0
+                   for binding = (first spec)
+                   collect (make-core-record-entry
+                            :name (surface-binding-name binding)
+                            :value (make-core-var
+                                    :index (- count 1 index)
+                                    :span (surface-span binding))
+                            :span (surface-span binding))))
+           (record-core
+             (make-core-record-value
+              :entries entries
+              :span (surface-span node)))
+           (core (wrap-record-value-lets specs record-core))
+           (fields
+             (loop for spec in specs
+                   for binding = (first spec)
+                   for binder = (second spec)
+                   collect (make-core-field
+                            :name (surface-binding-name binding)
+                            :type (core-binder-type binder)
+                            :span (surface-span binding))))
            (record-type-term
              (make-core-record-type
-              :fields (nreverse fields)
+              :fields fields
               :span (surface-span node))))
-      (infer-core-term global-env context record-type-term)
       (values core
               (eval-core record-type-term
                          (kernel-env-for-depth depth)
                          global-env)))))
 
+(defun elaborate-record-value-check-sequential
+    (state context node expected-type bindings expected-fields)
+  (let* ((global-env (elaboration-state-global-env state))
+         (outer-depth (kernel-context-depth context))
+         (cur context)
+         (prior-values nil)
+         (specs nil))
+    (loop for binding in bindings
+          for field in expected-fields
+          for index from 0
+          do (let* ((domain
+                      (instantiate-record-field-type
+                       expected-type index prior-values))
+                    (current-depth (kernel-context-depth cur))
+                    (type-term (readback-value domain current-depth))
+                    (relevance
+                      (if (or (eq (core-field-relevance field) :erased)
+                              (sem-universe-p domain))
+                          :erased
+                          :runtime))
+                    (core-value
+                      (elaborate-check
+                       state cur
+                       (surface-binding-value binding)
+                       domain))
+                    (name (surface-binding-name binding))
+                    (binder (make-core-binder
+                             :name name
+                             :type type-term
+                             :multiplicity (core-field-multiplicity field)
+                             :visibility :explicit
+                             :relevance relevance
+                             :span (surface-span binding)))
+                    (prior-value
+                      (eval-core
+                       core-value
+                       (semantic-env-extend
+                        (kernel-env-for-depth outer-depth)
+                        prior-values)
+                       global-env)))
+               (push (list binding binder core-value) specs)
+               (setf prior-values
+                     (append prior-values (list prior-value))
+                     cur
+                     (kernel-context-extend
+                      cur name domain
+                      :multiplicity (core-field-multiplicity field)
+                      :relevance relevance
+                      :span (surface-span binding)))))
+    (let* ((specs (nreverse specs))
+           (count (length specs))
+           (entries
+             (loop for spec in specs
+                   for index from 0
+                   for binding = (first spec)
+                   collect (make-core-record-entry
+                            :name (surface-binding-name binding)
+                            :value (make-core-var
+                                    :index (- count 1 index)
+                                    :span (surface-span binding))
+                            :span (surface-span binding))))
+           (record-core
+             (make-core-record-value
+              :entries entries
+              :span (surface-span node))))
+      (wrap-record-value-lets specs record-core))))
+
 (defun elaborate-record-value-check (state context node expected-type)
-  (let* ((bindings (validate-record-value-bindings node))
-         (global-env (elaboration-state-global-env state))
+  (let* ((bindings (record-value-bindings node))
          (expected-fields
            (core-record-type-fields
-            (sem-record-type-term expected-type)))
-         (depth (kernel-context-depth context)))
+            (sem-record-type-term expected-type))))
     (unless (= (length bindings) (length expected-fields))
       (elaborate-fail :record-field-mismatch
                       "record value field count does not match record type"
@@ -343,32 +538,8 @@
                                        (core-field-name field))
                                node
                                :expected expected-type)))
-    (let ((prior-values nil)
-          (entries nil))
-      (loop for binding in bindings
-            for index from 0
-            do (let* ((field-type
-                        (instantiate-record-field-type
-                         expected-type index prior-values))
-                      (core-value
-                        (elaborate-check
-                         state context
-                         (surface-binding-value binding)
-                         field-type)))
-                 (push (make-core-record-entry
-                        :name (surface-binding-name binding)
-                        :value core-value
-                        :span (surface-span binding))
-                       entries)
-                 (setf prior-values
-                       (append prior-values
-                               (list (eval-core
-                                      core-value
-                                      (kernel-env-for-depth depth)
-                                      global-env))))))
-      (make-core-record-value
-       :entries (nreverse entries)
-       :span (surface-span node)))))
+    (elaborate-record-value-check-sequential
+     state context node expected-type bindings expected-fields)))
 
 (defun elaborate-application-infer (state context node)
   (let* ((global-env (elaboration-state-global-env state))
@@ -555,62 +726,131 @@
      :else else-core
      :span (surface-span node))))
 
+(defun lambda-pattern-complex-p (pattern)
+  (not (or (surface-variable-pattern-p pattern)
+           (surface-wildcard-pattern-p pattern))))
+
+(defun lambda-parameter-binder-name (pattern index)
+  (if (surface-variable-pattern-p pattern)
+      (surface-variable-pattern-name pattern)
+      (format nil "$pattern-param~D" index)))
+
+(defun extend-context-with-lambda-leading-lets (context leading-specs)
+  (let ((current context))
+    (dolist (spec leading-specs current)
+      (let ((binding (first spec)))
+        (setf current
+              (kernel-context-extend
+               current
+               (pattern-binding-name binding)
+               (pattern-binding-type binding)
+               :relevance (pattern-binding-relevance binding)
+               :span (pattern-binding-span binding)))))))
+
+(defun wrap-lambda-leading-lets (inner leading-specs outer-depth param-count)
+  (let ((body inner))
+    (dolist (spec (reverse leading-specs) body)
+      (let* ((binding (first spec))
+             (param-index (second spec))
+             (offset (third spec))
+             (depth (+ outer-depth param-count offset))
+             (shift (+ (- param-count 1 param-index) offset))
+             (binder (pattern-binding-binder binding depth))
+             (value (pattern-binding-core-shift binding shift)))
+        (setf body
+              (make-core-let
+               :binder binder
+               :value value
+               :body body
+               :span (pattern-binding-span binding)))))))
+
 (defun elaborate-lambda-infer (state context node)
   (elaborate-check-implicit
    node
    (surface-lambda-implicit-parameters node)
    (surface-lambda-implicit-constraints node))
   (let* ((outer-depth (kernel-context-depth context))
+         (parameters (surface-lambda-parameters node))
+         (param-count (length parameters))
          (cur context)
          (binders nil)
+         (leading-specs nil)
+         (leading-count 0)
          (seen nil))
-    (dolist (parameter (surface-lambda-parameters node))
-      (let ((annotation (surface-pattern-parameter-annotation parameter))
-            (name (elaborate-parameter-pattern-name parameter)))
-        (when (and name (member name seen :test #'string=))
-          (elaborate-fail :duplicate-binding
-                          (format nil "duplicate parameter name ~S" name)
-                          parameter))
-        (when name (push name seen))
-        (unless annotation
-          (elaborate-fail :cannot-infer-lambda
-                          "unannotated lambda parameters require an expected function type"
-                          node))
-        (multiple-value-bind (type-core type-semantic erased)
-            (elaborate-binder-annotation
-             state cur annotation parameter)
-          (let ((relevance (if erased :erased :runtime)))
-            (push (make-core-binder
-                   :name name
-                   :type type-core
-                   :multiplicity :default
-                   :visibility :explicit
-                   :relevance relevance
-                   :span (surface-pattern-parameter-span parameter))
-                  binders)
-            (setf cur
-                  (kernel-context-extend
-                   cur name type-semantic
-                   :relevance relevance
-                   :span (surface-pattern-parameter-span parameter)))))))
+    (loop for parameter in parameters
+          for index from 0
+          do
+             (let ((annotation
+                     (surface-pattern-parameter-annotation parameter)))
+               (unless annotation
+                 (elaborate-fail
+                  :cannot-infer-lambda
+                  "unannotated lambda parameters require an expected function type"
+                  node))
+               (multiple-value-bind (type-core type-semantic erased)
+                   (elaborate-binder-annotation
+                    state cur annotation parameter)
+                 (let* ((pattern
+                          (surface-pattern-parameter-pattern parameter))
+                        (plan
+                          (elaborate-pattern state cur pattern type-semantic))
+                        (complex-p (lambda-pattern-complex-p pattern))
+                        (binder-name
+                          (lambda-parameter-binder-name pattern index))
+                        (relevance (if erased :erased :runtime)))
+                   (setf seen
+                         (check-new-pattern-binding-names
+                          (ensure-lambda-pattern-irrefutable
+                           plan parameter)
+                          seen parameter))
+                   (when complex-p
+                     (dolist (binding (pattern-plan-bindings plan))
+                       (setf leading-specs
+                             (nconc leading-specs
+                                    (list (list binding index leading-count))))
+                       (incf leading-count)))
+                   (push (make-core-binder
+                          :name binder-name
+                          :type type-core
+                          :multiplicity :default
+                          :visibility :explicit
+                          :relevance relevance
+                          :span (surface-pattern-parameter-span parameter))
+                         binders)
+                   (setf cur
+                         (kernel-context-extend
+                          cur binder-name type-semantic
+                          :relevance relevance
+                          :span (surface-pattern-parameter-span parameter)))))))
     (setf binders (nreverse binders))
-    (let* ((result-annotation (surface-lambda-result-annotation node))
+    (let* ((global-env (elaboration-state-global-env state))
+           (body-context
+             (extend-context-with-lambda-leading-lets cur leading-specs))
+           (result-annotation (surface-lambda-result-annotation node))
            (body-surface (surface-lambda-body node)))
       (multiple-value-bind (body-core result-core)
           (if result-annotation
               (multiple-value-bind (result-type-core result-semantic)
                   (elaborate-surface-type state cur result-annotation)
-                (let ((core
-                        (elaborate-check
-                         state cur body-surface result-semantic)))
-                  (values core result-type-core)))
-              (multiple-value-bind (core body-type)
-                  (elaborate-infer state cur body-surface)
-                (values core
+                (let* ((raw-body
+                         (elaborate-check
+                          state body-context body-surface result-semantic))
+                       (wrapped-body
+                         (wrap-lambda-leading-lets
+                          raw-body leading-specs outer-depth param-count)))
+                  (values wrapped-body result-type-core)))
+              (let* ((raw-body
+                       (elaborate-infer
+                        state body-context body-surface))
+                     (wrapped-body
+                       (wrap-lambda-leading-lets
+                        raw-body leading-specs outer-depth param-count))
+                     (body-type
+                       (infer-core-term global-env cur wrapped-body)))
+                (values wrapped-body
                         (readback-value
                          body-type (kernel-context-depth cur)))))
-        (let* ((global-env (elaboration-state-global-env state))
-               (pi-term (make-core-pi-group
+        (let* ((pi-term (make-core-pi-group
                          :binders binders
                          :result result-core
                          :total-p nil
@@ -637,9 +877,12 @@
                     node
                     :expected expected-type))
   (let* ((global-env (elaboration-state-global-env state))
+         (outer-depth (kernel-context-depth context))
          (expected-binders
            (core-pi-group-binders (sem-pi-group-term expected-type)))
-         (parameters (surface-lambda-parameters node)))
+         (parameters (surface-lambda-parameters node))
+         (param-count (length parameters)))
+    (declare (ignore global-env))
     (unless (= (length expected-binders) (length parameters))
       (elaborate-fail :arity-mismatch
                       (format nil "lambda has ~D parameter~:P, expected ~D"
@@ -651,81 +894,99 @@
     (let ((cur context)
           (prior-values nil)
           (binders nil)
+          (leading-specs nil)
+          (leading-count 0)
           (seen nil))
       (loop for parameter in parameters
             for expected-binder in expected-binders
+            for index from 0
             do
-               (let ((name (elaborate-parameter-pattern-name parameter))
-                     (annotation
-                       (surface-pattern-parameter-annotation parameter))
-                     (current-depth (kernel-context-depth cur)))
-                 (when (and name (member name seen :test #'string=))
-                   (elaborate-fail :duplicate-binding
-                                   (format nil "duplicate parameter name ~S" name)
-                                   parameter))
-                 (when name (push name seen))
-                 (let* ((domain
-                          (instantiate-pi-domain
-                           expected-type prior-values))
-                        (domain-core
-                          (readback-value domain current-depth))
-                        (annotation-core domain-core)
-                        (annotation-erased nil))
-                   (when annotation
-                     (multiple-value-bind
-                           (type-core type-semantic erased)
-                         (elaborate-binder-annotation
-                          state cur annotation parameter)
-                       (multiple-value-bind (ok reason)
-                           (convert-type type-semantic domain)
-                         (unless ok
-                           (elaborate-fail
-                            :binder-type-mismatch
-                            "lambda parameter annotation does not match expected domain"
-                            parameter
-                            :expected domain
-                            :actual type-semantic
-                            :details (list :reason reason))))
-                       (setf annotation-core type-core
-                             annotation-erased erased)))
-                   (let ((relevance
-                           (if (or annotation-erased
-                                   (sem-universe-p domain)
-                                   (eq (core-binder-relevance expected-binder)
-                                       :erased))
-                               :erased
-                               :runtime)))
-                     (push (make-core-binder
-                            :name name
-                            :type annotation-core
-                            :multiplicity
-                            (core-binder-multiplicity expected-binder)
-                            :visibility
-                            (core-binder-visibility expected-binder)
-                            :relevance relevance
-                            :span (surface-pattern-parameter-span parameter))
-                           binders)
-                     (setf cur
-                           (kernel-context-extend
-                            cur name domain
-                            :multiplicity
-                            (core-binder-multiplicity expected-binder)
-                            :visibility
-                            (core-binder-visibility expected-binder)
-                            :relevance relevance
-                            :span (surface-pattern-parameter-span parameter)))
-                     (setf prior-values
-                           (append prior-values
-                                   (list (make-sem-neutral-var
-                                          current-depth))))))))
+               (let* ((current-depth (kernel-context-depth cur))
+                      (domain (instantiate-pi-domain
+                               expected-type prior-values))
+                      (domain-core (readback-value domain current-depth))
+                      (annotation
+                        (surface-pattern-parameter-annotation parameter))
+                      (annotation-core domain-core)
+                      (annotation-erased nil))
+                 (when annotation
+                   (multiple-value-bind
+                         (type-core type-semantic erased)
+                       (elaborate-binder-annotation
+                        state cur annotation parameter)
+                     (multiple-value-bind (ok reason)
+                         (convert-type type-semantic domain)
+                       (unless ok
+                         (elaborate-fail
+                          :binder-type-mismatch
+                          "lambda parameter annotation does not match expected domain"
+                          parameter
+                          :expected domain
+                          :actual type-semantic
+                          :details (list :reason reason))))
+                     (setf annotation-core type-core
+                           annotation-erased erased)))
+                 (let* ((pattern
+                          (surface-pattern-parameter-pattern parameter))
+                        (plan
+                          (elaborate-pattern state cur pattern domain))
+                        (complex-p (lambda-pattern-complex-p pattern))
+                        (binder-name
+                          (lambda-parameter-binder-name pattern index))
+                        (relevance
+                          (if (or annotation-erased
+                                  (sem-universe-p domain)
+                                  (eq (core-binder-relevance expected-binder)
+                                      :erased))
+                              :erased
+                              :runtime)))
+                   (setf seen
+                         (check-new-pattern-binding-names
+                          (ensure-lambda-pattern-irrefutable
+                           plan parameter)
+                          seen parameter))
+                   (when complex-p
+                     (dolist (binding (pattern-plan-bindings plan))
+                       (setf leading-specs
+                             (nconc leading-specs
+                                    (list (list binding index leading-count))))
+                       (incf leading-count)))
+                   (push (make-core-binder
+                          :name binder-name
+                          :type annotation-core
+                          :multiplicity
+                          (core-binder-multiplicity expected-binder)
+                          :visibility
+                          (core-binder-visibility expected-binder)
+                          :relevance relevance
+                          :span (surface-pattern-parameter-span parameter))
+                         binders)
+                   (setf cur
+                         (kernel-context-extend
+                          cur binder-name domain
+                          :multiplicity
+                          (core-binder-multiplicity expected-binder)
+                          :visibility
+                          (core-binder-visibility expected-binder)
+                          :relevance relevance
+                          :span (surface-pattern-parameter-span parameter)))
+                   (setf prior-values
+                         (append prior-values
+                                 (list (make-sem-neutral-var
+                                        current-depth)))))))
       (let* ((result-type
                (instantiate-pi-result expected-type prior-values))
-             (body-core
+             (body-context
+               (extend-context-with-lambda-leading-lets cur leading-specs))
+             (raw-body
                (elaborate-check
-                state cur (surface-lambda-body node) result-type)))
+                state body-context (surface-lambda-body node) result-type))
+             (wrapped-body
+               (wrap-lambda-leading-lets
+                raw-body leading-specs outer-depth param-count)))
         (make-core-lam-group
          :binders (nreverse binders)
-         :body body-core
+         :body wrapped-body
          :span (surface-span node))))))
 
 (defun elaborate-as-infer (state context node)
@@ -749,131 +1010,68 @@
       (kernel-check-compatible type-semantic expected-type core)
       core)))
 
-(defun validate-let-bindings (node)
-  (let ((target (surface-let-combination-value node)))
-    (unless target
-      (elaborate-fail :unsupported-pattern
-                      "pattern let bindings are not supported in stage 2"
-                      node))
-    (unless (surface-combination-p target)
-      (elaborate-fail :unsupported-syntax
-                      "let bindings must use a combination"
-                      target))
-    (let ((seen nil)
-          (bindings nil))
-      (dolist (key (surface-combination-keys target))
-        (unless (surface-binding-p key)
-          (elaborate-fail :unsupported-syntax
-                          "let entries must be bindings"
-                          key))
-        (when (surface-binding-recursive-p key)
-          (elaborate-fail :unsupported-recursive-definition
-                          "recursive bindings are not supported in stage 2"
-                          key))
-        (let ((name (surface-binding-name key)))
-          (when (member name seen :test #'equal)
-            (elaborate-fail :duplicate-binding
-                            (format nil "duplicate let binding ~S" name)
-                            key))
-          (push name seen)
-          (push key bindings)))
-      (nreverse bindings))))
-
-(defun elaborate-let-binding-parts (state context binding)
-  (let ((annotation (surface-binding-annotation binding))
-        (value-surface (surface-binding-value binding)))
-    (if annotation
-        (multiple-value-bind (type-core type-semantic erased)
-            (elaborate-binder-annotation state context annotation binding)
-          (let ((core-value
-                  (elaborate-check state context value-surface type-semantic)))
-            (values core-value type-core type-semantic
-                    (if erased :erased :runtime))))
-        (multiple-value-bind (core-value value-type)
-            (elaborate-infer state context value-surface)
-          (let ((type-core
-                  (readback-value value-type
-                                  (kernel-context-depth context))))
-            (values core-value type-core value-type
-                    (if (sem-universe-p value-type)
-                        :erased
-                        :runtime)))))))
-
-(defun elaborate-let-infer (state context bindings body node)
-  (if (null bindings)
-      (elaborate-infer state context body)
-      (let* ((binding (first bindings))
-             (name (surface-binding-name binding))
-             (outer-depth (kernel-context-depth context))
-             (global-env (elaboration-state-global-env state)))
-        (multiple-value-bind (core-value binder-type-core binder-type relevance)
-            (elaborate-let-binding-parts state context binding)
-          (let* ((binder (make-core-binder
-                          :name name
-                          :type binder-type-core
-                          :multiplicity :default
-                          :visibility :explicit
-                          :relevance relevance
-                          :span (surface-span binding)))
-                 (value-semantic
-                   (eval-core core-value
-                              (kernel-env-for-depth outer-depth)
-                              global-env))
-                 (inner-context
-                   (kernel-context-extend
-                    context name binder-type
-                    :relevance relevance
-                    :span (surface-span binding))))
-            (multiple-value-bind (core-body body-type)
-                (elaborate-let-infer
-                 state inner-context (rest bindings) body node)
-              (values
-               (make-core-let
-                :binder binder
-                :value core-value
-                :body core-body
-                :span (surface-span binding))
-               (kernel-subst-semantic
-                body-type outer-depth value-semantic))))))))
-
-(defun elaborate-let-check (state context bindings body expected-type node)
-  (if (null bindings)
-      (elaborate-check state context body expected-type)
-      (let* ((binding (first bindings))
-             (name (surface-binding-name binding)))
-        (multiple-value-bind (core-value binder-type-core binder-type relevance)
-            (elaborate-let-binding-parts state context binding)
-          (let* ((binder (make-core-binder
-                          :name name
-                          :type binder-type-core
-                          :multiplicity :default
-                          :visibility :explicit
-                          :relevance relevance
-                          :span (surface-span binding)))
-                 (inner-context
-                   (kernel-context-extend
-                    context name binder-type
-                    :relevance relevance
-                    :span (surface-span binding)))
-                 (core-body
-                   (elaborate-let-check
-                    state inner-context (rest bindings) body
-                    expected-type node)))
-            (make-core-let
-             :binder binder
-             :value core-value
-             :body core-body
-             :span (surface-span binding)))))))
-
 (defun elaborate-let-infer-node (state context node)
-  (let ((bindings (validate-let-bindings node)))
-    (elaborate-let-infer
-     state context bindings (surface-let-body node) node)))
+  (let* ((global-env (elaboration-state-global-env state))
+         (base-depth (kernel-context-depth context))
+         (pattern (surface-let-pattern node))
+         (else-surface (surface-let-else-branch node))
+         (body-surface (surface-let-body node)))
+    (multiple-value-bind (core-value value-type)
+        (elaborate-infer state context (surface-let-value node))
+      (let* ((plan (elaborate-pattern state context pattern value-type)))
+        (check-pattern-exhaustiveness plan else-surface node)
+        (let* ((body-context
+                 (extend-context-with-subject-and-pattern
+                  context value-type plan (surface-span node)))
+               (body-core
+                 (elaborate-infer state body-context body-surface))
+               (wrapped
+                 (wrap-let-pattern-bindings body-core plan base-depth))
+               (full-core
+                 (make-pattern-subject-let
+                  core-value value-type wrapped base-depth
+                  (surface-span node)))
+               (result-type
+                 (infer-core-term global-env context full-core)))
+          (when else-surface
+            (multiple-value-bind (else-core else-type)
+                (elaborate-infer state context else-surface)
+              (declare (ignore else-core))
+              (multiple-value-bind (ok reason)
+                  (convert-type result-type else-type)
+                (unless ok
+                  (elaborate-fail
+                   :branch-type-mismatch
+                   "let fallback branch has a different type"
+                   else-surface
+                   :expected result-type
+                   :actual else-type
+                   :details (list :reason reason))))))
+          (values full-core result-type))))))
 
 (defun elaborate-let-check-node (state context node expected-type)
-  (let ((bindings (validate-let-bindings node)))
-    (elaborate-let-check
-     state context bindings (surface-let-body node) expected-type node)))
+  (let* ((base-depth (kernel-context-depth context))
+         (pattern (surface-let-pattern node))
+         (else-surface (surface-let-else-branch node))
+         (body-surface (surface-let-body node)))
+    (multiple-value-bind (core-value value-type)
+        (elaborate-infer state context (surface-let-value node))
+      (let* ((plan (elaborate-pattern state context pattern value-type)))
+        (check-pattern-exhaustiveness plan else-surface node)
+        (let* ((body-context
+                 (extend-context-with-subject-and-pattern
+                  context value-type plan (surface-span node)))
+               (body-core
+                 (elaborate-check state body-context body-surface expected-type))
+               (wrapped
+                 (wrap-let-pattern-bindings body-core plan base-depth))
+               (full-core
+                 (make-pattern-subject-let
+                  core-value value-type wrapped base-depth
+                  (surface-span node))))
+          (when else-surface
+            (elaborate-check state context else-surface expected-type))
+          full-core)))))
 
 (defun elaborate-infer (state context surface)
   (let ((context (ensure-kernel-context context))
@@ -1016,6 +1214,87 @@
          (kernel-check-compatible actual expected-type core)
          core)))))
 
+(defun elaborate-toplevel-pattern-binding (state item pending)
+  (let* ((pattern (surface-pattern-binding-pattern item))
+         (value-surface (surface-pattern-binding-value item)))
+    (multiple-value-bind (rhs-core rhs-type)
+        (elaborate-infer state (empty-kernel-context) value-surface)
+      (let ((plan
+              (elaborate-pattern state (empty-kernel-context)
+                                 pattern rhs-type)))
+        (when (pattern-plan-refutable-p plan)
+          (elaborate-fail
+           :non-exhaustive-pattern
+           "top-level pattern binding must be irrefutable"
+           item))
+        (dolist (binding (pattern-plan-bindings plan))
+          (let ((name (pattern-binding-name binding)))
+            (when (or (reserved-surface-name-p name)
+                      (lookup-surface-global
+                       (elaboration-state-names state) name)
+                      (assoc name pending :test #'string=))
+              (elaborate-fail
+               :duplicate-definition
+               (format nil "duplicate or reserved top-level name ~S" name)
+               item))))
+        (let* ((global-env (elaboration-state-global-env state))
+               (counter (incf (elaboration-state-pattern-counter state)))
+               (hidden-id
+                 (format nil "~A:$pattern~D"
+                         (elaboration-state-module-name state)
+                         counter))
+               (hidden-definition
+                 (make-core-definition
+                  :id hidden-id
+                  :kind (if (surface-lambda-p value-surface)
+                            :function
+                            :alias)
+                  :signature (readback-value rhs-type 0)
+                  :body rhs-core
+                  :total-p t
+                  :pure-p t
+                  :span (surface-span item)))
+               (new-global-env global-env)
+               (new-definitions (elaboration-state-definitions state))
+               (new-names (elaboration-state-names state)))
+          (check-core-definition global-env hidden-definition)
+          (setf new-global-env
+                (register-core-definition global-env hidden-definition)
+                new-definitions
+                (cons hidden-definition new-definitions))
+          (dolist (binding (pattern-plan-bindings plan))
+            (let* ((name (pattern-binding-name binding))
+                   (id (format nil "~A:~A"
+                               (elaboration-state-module-name state)
+                               name))
+                   (span (or (pattern-binding-span binding)
+                             (surface-span item)))
+                   (body-core
+                     (pattern-binding-core-with-subject-global
+                      binding hidden-id span))
+                   (inferred-type
+                     (infer-core-term new-global-env
+                                      (empty-kernel-context)
+                                      body-core))
+                   (definition
+                     (make-core-definition
+                      :id id
+                      :kind :alias
+                      :signature (readback-value inferred-type 0)
+                      :body body-core
+                      :total-p t
+                      :pure-p t
+                      :span span)))
+              (check-core-definition new-global-env definition)
+              (setf new-global-env
+                    (register-core-definition new-global-env definition)
+                    new-definitions (cons definition new-definitions)
+                    new-names (cons (cons name id) new-names))))
+          (setf (elaboration-state-global-env state) new-global-env
+                (elaboration-state-definitions state) new-definitions
+                (elaboration-state-names state) new-names)
+          (values pending nil))))))
+
 (defun elaborate-toplevel-item (state item pending)
   (cond
     ((surface-signature-p item)
@@ -1129,8 +1408,7 @@
      (elaborate-fail :unsupported-module
                      "exportImpl is not supported in stage 2" item))
     ((surface-pattern-binding-p item)
-     (elaborate-fail :unsupported-pattern
-                     "pattern bindings are not supported in stage 2" item))
+     (elaborate-toplevel-pattern-binding state item pending))
     ((surface-instance-binding-p item)
      (elaborate-fail :unsupported-instance
                      "interface instances are not supported in stage 2" item))
