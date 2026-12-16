@@ -1,0 +1,455 @@
+(in-package #:castam)
+
+(define-condition erasure-error (error)
+  ((code :initarg :code :reader erasure-error-code)
+   (message :initarg :message :reader erasure-error-message)
+   (span :initarg :span :initform nil :reader erasure-error-span)
+   (term :initarg :term :initform nil :reader erasure-error-term))
+  (:report (lambda (condition stream)
+             (format stream "Erasure error (~A): ~A"
+                     (erasure-error-code condition)
+                     (erasure-error-message condition)))))
+
+(defun erasure-error (code message &key span term)
+  (error 'erasure-error
+         :code code
+         :message message
+         :span span
+         :term term))
+
+(defstruct erased-var
+  index
+  span)
+
+(defstruct erased-global
+  id
+  span)
+
+(defstruct erased-literal
+  kind
+  value
+  span)
+
+(defstruct erased-lam
+  params
+  body
+  span)
+
+(defstruct erased-app
+  function
+  arguments
+  span)
+
+(defstruct erased-record-value
+  entries
+  span)
+
+(defstruct erased-projection
+  object
+  slot
+  key
+  span)
+
+(defstruct erased-if
+  condition
+  then
+  else
+  span)
+
+(defstruct erased-let
+  binder
+  value
+  body
+  span)
+
+(defstruct erased-definition
+  id
+  body)
+
+(defstruct erased-program
+  definitions)
+
+(defstruct erase-context
+  (kernel-context (empty-kernel-context))
+  (erased-flags nil))
+
+(defun erase-context-depth (context)
+  (kernel-context-depth (erase-context-kernel-context context)))
+
+(defun erase-context-env (context)
+  (kernel-env-for-depth (erase-context-depth context)))
+
+(declaim (ftype (function (t t t t) t) erase-check)
+         (ftype (function (t t t) t) erase-infer))
+
+(defun erase-kernel-extend (context binder domain erased-p)
+  (let* ((kernel-context (erase-context-kernel-context context))
+         (new-kernel-context
+           (kernel-context-extend
+            kernel-context
+            (core-binder-name binder)
+            domain
+            :multiplicity (core-binder-multiplicity binder)
+            :visibility (core-binder-visibility binder)
+            :relevance (if erased-p
+                           :erased
+                           (core-binder-relevance binder))
+            :span (core-binder-span binder))))
+    (make-erase-context
+     :kernel-context new-kernel-context
+     :erased-flags (cons erased-p
+                         (erase-context-erased-flags context)))))
+
+(defun core-binder-erased-p (binder &optional domain)
+  (or (eq (core-binder-relevance binder) :erased)
+      (and (core-binder-type binder)
+           (core-universe-p (core-binder-type binder)))
+      (and domain (sem-universe-p domain))))
+
+(defun core-field-erased-p (field &optional domain)
+  (or (eq (core-field-relevance field) :erased)
+      (and (core-field-type field)
+           (core-universe-p (core-field-type field)))
+      (and domain (sem-universe-p domain))))
+
+(defun erase-variable-index (context index term)
+  (let ((flags (erase-context-erased-flags context)))
+    (unless (and (integerp index)
+                 (>= index 0)
+                 (< index (length flags)))
+      (erasure-error :invalid-variable
+                     "erased variable index is out of range"
+                     :span (core-var-span term)
+                     :term term))
+    (when (nth index flags)
+      (erasure-error :erased-variable-reference
+                     "runtime term references an erased binder"
+                     :span (core-var-span term)
+                     :term term))
+    (let ((runtime-index 0))
+      (loop for flag in (subseq flags 0 index)
+            do (unless flag (incf runtime-index)))
+      runtime-index)))
+
+(defun erase-lambda-check (context term expected-type global-env)
+  (let* ((lambda-binders (core-lam-group-binders term))
+         (expected-binders
+           (core-pi-group-binders (sem-pi-group-term expected-type)))
+         (cur context)
+         (prior-values nil)
+         (runtime-params nil))
+    (unless (= (length lambda-binders) (length expected-binders))
+      (erasure-error :internal-invariant
+                     "lambda arity mismatch during erasure"
+                     :span (core-lam-group-span term)
+                     :term term))
+    (loop for binder in lambda-binders
+          do
+             (let* ((old-depth (erase-context-depth cur))
+                    (domain (instantiate-pi-domain
+                             expected-type prior-values))
+                    (erased-p (core-binder-erased-p binder domain)))
+               (unless erased-p
+                 (push (core-binder-name binder) runtime-params))
+               (setf cur (erase-kernel-extend cur binder domain erased-p))
+               (setf prior-values
+                     (append prior-values
+                             (list (make-sem-neutral-var old-depth))))))
+    (let* ((result-type
+             (instantiate-pi-result expected-type prior-values))
+           (erased-body
+             (erase-check cur (core-lam-group-body term)
+                          result-type global-env)))
+      (make-erased-lam
+       :params (nreverse runtime-params)
+       :body erased-body
+       :span (core-lam-group-span term)))))
+
+(defun erase-record-value-check (context term expected-type global-env)
+  (let* ((fields
+           (core-record-type-fields
+            (sem-record-type-term expected-type)))
+         (entries (core-record-value-entries term))
+         (env (erase-context-env context)))
+    (unless (= (length fields) (length entries))
+      (erasure-error :internal-invariant
+                     "record value field count mismatch during erasure"
+                     :span (core-record-value-span term)
+                     :term term))
+    (let ((prior-values nil)
+          (erased-entries nil))
+      (loop for field in fields
+            for entry in entries
+            for index from 0
+            do
+               (let* ((field-type
+                        (instantiate-record-field-type
+                         expected-type index prior-values))
+                      (entry-term (core-record-entry-value entry))
+                      (erased-p (core-field-erased-p field field-type)))
+                 (setf prior-values
+                       (append prior-values
+                               (list (eval-core entry-term env global-env))))
+                 (unless erased-p
+                   (push (erase-check context entry-term
+                                      field-type global-env)
+                         erased-entries))))
+      (make-erased-record-value
+       :entries (nreverse erased-entries)
+       :span (core-record-value-span term)))))
+
+(defun erase-projection-infer (context term global-env)
+  (let* ((kernel-context (erase-context-kernel-context context))
+         (object-term (core-projection-object term))
+         (key (core-projection-key term))
+         (object-type
+           (infer-core-term global-env kernel-context object-term)))
+    (unless (sem-record-type-p object-type)
+      (erasure-error :internal-invariant
+                     "projection object does not have a record type"
+                     :span (core-projection-span term)
+                     :term term))
+    (let* ((fields
+             (core-record-type-fields
+              (sem-record-type-term object-type)))
+           (index (position key fields
+                            :key #'core-field-name
+                            :test #'equal)))
+      (unless index
+        (erasure-error :internal-invariant
+                       "projection field is missing from record type"
+                       :span (core-projection-span term)
+                       :term term))
+      (when (core-field-erased-p (nth index fields))
+        (erasure-error :erased-field-projection
+                       (format nil "runtime projection of erased field ~S" key)
+                       :span (core-projection-span term)
+                       :term term))
+      (let ((slot
+              (loop for field in (subseq fields 0 index)
+                    count (not (core-field-erased-p field)))))
+        (make-erased-projection
+         :object (erase-check context object-term
+                              object-type global-env)
+         :slot slot
+         :key key
+         :span (core-projection-span term))))))
+
+(defun erase-app-infer (context term global-env)
+  (let* ((kernel-context (erase-context-kernel-context context))
+         (function-term (core-app-group-function term))
+         (function-type
+           (infer-core-term global-env kernel-context function-term))
+         (env (erase-context-env context)))
+    (unless (sem-pi-group-p function-type)
+      (erasure-error :internal-invariant
+                     "application function does not have a PiGroup type"
+                     :span (core-app-group-span term)
+                     :term term))
+    (let* ((binders
+             (core-pi-group-binders (sem-pi-group-term function-type)))
+           (arguments (core-app-group-arguments term)))
+      (unless (= (length binders) (length arguments))
+        (erasure-error :internal-invariant
+                       "application arity mismatch during erasure"
+                       :span (core-app-group-span term)
+                       :term term))
+      (let ((erased-function
+              (erase-check context function-term
+                           function-type global-env))
+            (prior-values nil)
+            (erased-arguments nil))
+        (loop for binder in binders
+              for argument in arguments
+              do
+                 (let* ((domain
+                          (instantiate-pi-domain
+                           function-type prior-values))
+                        (erased-p (core-binder-erased-p binder domain)))
+                   (unless erased-p
+                     (push (erase-check context argument
+                                        domain global-env)
+                           erased-arguments))
+                   (setf prior-values
+                         (append prior-values
+                                 (list (eval-core argument
+                                                  env global-env))))))
+        (make-erased-app
+         :function erased-function
+         :arguments (nreverse erased-arguments)
+         :span (core-app-group-span term))))))
+
+(defun erase-let-parts (context term global-env)
+  (let* ((binder (core-let-binder term))
+         (binder-type-term (core-binder-type binder))
+         (domain (kernel-evaluate-type
+                  global-env
+                  (erase-context-kernel-context context)
+                  binder-type-term)))
+    (values binder domain (core-binder-erased-p binder domain))))
+
+(defun erase-let-infer (context term global-env)
+  (multiple-value-bind (binder domain erased-p)
+      (erase-let-parts context term global-env)
+    (let ((inner-context
+            (erase-kernel-extend context binder domain erased-p)))
+      (if erased-p
+          (erase-infer inner-context
+                       (core-let-body term)
+                       global-env)
+          (let ((erased-value
+                  (erase-check context (core-let-value term)
+                               domain global-env))
+                (erased-body
+                  (erase-infer inner-context
+                               (core-let-body term)
+                               global-env)))
+            (make-erased-let
+             :binder (core-binder-name binder)
+             :value erased-value
+             :body erased-body
+             :span (core-let-span term)))))))
+
+(defun erase-let-check (context term expected-type global-env)
+  (multiple-value-bind (binder domain erased-p)
+      (erase-let-parts context term global-env)
+    (let ((inner-context
+            (erase-kernel-extend context binder domain erased-p)))
+      (if erased-p
+          (erase-check inner-context
+                       (core-let-body term)
+                       expected-type global-env)
+          (let ((erased-value
+                  (erase-check context (core-let-value term)
+                               domain global-env))
+                (erased-body
+                  (erase-check inner-context
+                               (core-let-body term)
+                               expected-type global-env)))
+            (make-erased-let
+             :binder (core-binder-name binder)
+             :value erased-value
+             :body erased-body
+             :span (core-let-span term)))))))
+
+(defun erase-if-infer (context term global-env)
+  (let* ((kernel-context (erase-context-kernel-context context))
+         (type (infer-core-term global-env kernel-context term)))
+    (make-erased-if
+     :condition (erase-infer context (core-if-condition term) global-env)
+     :then (erase-check context (core-if-then term) type global-env)
+     :else (erase-check context (core-if-else term) type global-env)
+     :span (core-if-span term))))
+
+(defun erase-if-check (context term expected-type global-env)
+  (make-erased-if
+   :condition (erase-infer context (core-if-condition term) global-env)
+   :then (erase-check context (core-if-then term)
+                      expected-type global-env)
+   :else (erase-check context (core-if-else term)
+                      expected-type global-env)
+   :span (core-if-span term)))
+
+(defun erase-infer (context term global-env)
+  (etypecase term
+    (core-var
+     (make-erased-var
+      :index (erase-variable-index
+              context (core-var-index term) term)
+      :span (core-var-span term)))
+    (core-global
+     (make-erased-global
+      :id (core-global-id term)
+      :span (core-global-span term)))
+    (core-literal
+     (make-erased-literal
+      :kind (core-literal-kind term)
+      :value (core-literal-value term)
+      :span (core-literal-span term)))
+    (core-if
+     (erase-if-infer context term global-env))
+    (core-lam-group
+     (let* ((kernel-context (erase-context-kernel-context context))
+            (type (infer-core-term global-env kernel-context term)))
+       (erase-lambda-check context term type global-env)))
+    (core-app-group
+     (erase-app-infer context term global-env))
+    (core-record-value
+     (let* ((kernel-context (erase-context-kernel-context context))
+            (type (infer-core-term global-env kernel-context term)))
+       (erase-record-value-check context term type global-env)))
+    (core-projection
+     (erase-projection-infer context term global-env))
+    (core-let
+     (erase-let-infer context term global-env))
+    (core-universe
+     (erasure-error :type-term-in-runtime
+                    "universe term reached runtime erasure"
+                    :span (core-universe-span term)
+                    :term term))
+    (core-pi-group
+     (erasure-error :type-term-in-runtime
+                    "PiGroup term reached runtime erasure"
+                    :span (core-pi-group-span term)
+                    :term term))
+    (core-record-type
+     (erasure-error :type-term-in-runtime
+                    "record type term reached runtime erasure"
+                    :span (core-record-type-span term)
+                    :term term))))
+
+(defun erase-check (context term expected-type global-env)
+  (cond
+    ((core-lam-group-p term)
+     (erase-lambda-check context term expected-type global-env))
+    ((core-record-value-p term)
+     (if (sem-record-type-p expected-type)
+         (erase-record-value-check
+          context term expected-type global-env)
+         (erase-infer context term global-env)))
+    ((core-if-p term)
+     (erase-if-check context term expected-type global-env))
+    ((core-let-p term)
+     (erase-let-check context term expected-type global-env))
+    (t
+     (erase-infer context term global-env))))
+
+(defun type-level-signature-p (type)
+  (let ((compare-context (make-compare-context))
+        (current type))
+    (loop
+      (cond
+        ((sem-universe-p current)
+         (return t))
+        ((sem-pi-group-p current)
+         (let* ((binders
+                  (core-pi-group-binders
+                   (sem-pi-group-term current)))
+                (fresh-values
+                  (loop repeat (length binders)
+                        collect (compare-fresh-variable
+                                 compare-context))))
+           (setf current
+                 (instantiate-pi-result current fresh-values))))
+        (t
+         (return nil))))))
+
+(defun erase-program (checked-program)
+  (let* ((global-env (checked-program-global-env checked-program))
+         (erased-definitions nil))
+    (dolist (definition (checked-program-definitions checked-program))
+      (let* ((signature (core-definition-signature definition))
+             (declared-type (eval-core signature nil global-env)))
+        (unless (type-level-signature-p declared-type)
+          (let* ((context (make-erase-context))
+                 (erased-body
+                   (erase-check context
+                                (core-definition-body definition)
+                                declared-type
+                                global-env)))
+            (push (make-erased-definition
+                   :id (core-definition-id definition)
+                   :body erased-body)
+                  erased-definitions)))))
+    (make-erased-program
+     :definitions (nreverse erased-definitions))))

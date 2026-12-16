@@ -23,6 +23,13 @@
                   :serial t
                   :components ((:file "resolve")
                                (:file "infer")))
+                 (:module "runtime"
+                  :serial t
+                  :components ((:file "value")
+                               (:file "erase")
+                               (:file "oracle")
+                               (:file "eval")))
+                 (:file "driver")
                  (:file "main")))))
 
 (asdf:defsystem #:castam/tests
@@ -36,7 +43,9 @@
                  (:file "core-value")
                  (:file "core-conversion")
                  (:file "core-kernel")
-                 (:file "elaborate"))))
+                 (:file "elaborate")
+                 (:file "runtime")
+                 (:file "end-to-end"))))
   :perform (asdf:test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :castam-tests :run-tests)))

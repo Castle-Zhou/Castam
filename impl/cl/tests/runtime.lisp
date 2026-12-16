@@ -1,0 +1,502 @@
+(in-package #:castam-tests)
+
+(defun erased-definition-of (program id)
+  (find id
+        (castam::erased-program-definitions program)
+        :key #'castam::erased-definition-id
+        :test #'string=))
+
+(defun erased-body (program id)
+  (let ((definition (erased-definition-of program id)))
+    (unless definition
+      (error "missing erased definition ~S" id))
+    (castam::erased-definition-body definition)))
+
+(defun erased-error-code (thunk)
+  (handler-case
+      (progn (funcall thunk) nil)
+    (castam::erasure-error (condition)
+      (castam::erasure-error-code condition))))
+
+(test erase-program-drops-type-level-definitions
+  (let* ((checked (elab-ok "pairType = { answer: Int, label: String }
+main: () -> Int = () => 7"))
+         (erased (castam::erase-program checked)))
+    (is (castam::erased-program-p erased))
+    (is (null (erased-definition-of erased "main:pairType")))
+    (is (not (null (erased-definition-of erased "main:main"))))))
+
+(test erase-parameters-and-argument-order
+  (let* ((checked
+           (elab-ok "f: (n: erase Int, x: Int) -> Int =
+  (n: erase Int, x: Int) => x
+use: Int = f(3, 4)"))
+         (erased (castam::erase-program checked))
+         (f-body (erased-body erased "main:f"))
+         (use-body (erased-body erased "main:use"))
+         (binders (castam::erased-lam-params f-body))
+         (arguments (castam::erased-app-arguments use-body)))
+    (is (castam::erased-lam-p f-body))
+    (is (= 1 (length binders)))
+    (is (equal "x" (first binders)))
+    (is (castam::erased-var-p
+         (castam::erased-lam-body f-body)))
+    (is (= 0 (castam::erased-var-index
+              (castam::erased-lam-body f-body))))
+    (is (castam::erased-app-p use-body))
+    (is (= 1 (length arguments)))
+    (is (castam::erased-literal-p (first arguments)))
+    (is (= 4 (castam::erased-literal-value (first arguments))))))
+
+(test erase-normal-unused-parameters-stay
+  (let* ((checked
+           (elab-ok "ignore: (x: Int) -> Int = (x: Int) => 7
+use: Int = ignore(9)"))
+         (erased (castam::erase-program checked))
+         (ignore-body (erased-body erased "main:ignore"))
+         (use-body (erased-body erased "main:use")))
+    (is (= 1 (length (castam::erased-lam-params ignore-body))))
+    (is (equal "x" (first (castam::erased-lam-params ignore-body))))
+    (is (= 1 (length (castam::erased-app-arguments use-body))))
+    (is (= 9 (castam::erased-literal-value
+              (first (castam::erased-app-arguments use-body)))))))
+
+(test erase-type-parameters
+  (let* ((checked
+           (elab-ok "idDep: (A: Type, x: A) -> A = (A, x) => x
+use: Int = idDep(Int, 42)"))
+         (erased (castam::erase-program checked))
+         (id-body (erased-body erased "main:idDep"))
+         (use-body (erased-body erased "main:use")))
+    (is (= 1 (length (castam::erased-lam-params id-body))))
+    (is (equal "x" (first (castam::erased-lam-params id-body))))
+    (is (castam::erased-var-p (castam::erased-lam-body id-body)))
+    (is (= 0 (castam::erased-var-index
+              (castam::erased-lam-body id-body))))
+    (is (= 1 (length (castam::erased-app-arguments use-body))))
+    (is (= 42 (castam::erased-literal-value
+              (first (castam::erased-app-arguments use-body)))))))
+
+(test erase-record-slots-and-projections
+  (let* ((checked
+           (elab-ok "recType = { hidden: erase Int, keep: String, tag: Bool }
+makeRec: () -> recType = () =>
+  { hidden = 1, keep = \"ok\", tag = True }
+keepOf: recType -> String = r => r.keep
+tagOf: recType -> Bool = r => r.tag
+u: Unit = {}"))
+         (erased (castam::erase-program checked))
+         (make-body (erased-body erased "main:makeRec"))
+         (keep-body (castam::erased-lam-body
+                     (erased-body erased "main:keepOf")))
+         (tag-body (castam::erased-lam-body
+                    (erased-body erased "main:tagOf")))
+         (u-body (erased-body erased "main:u"))
+         (lam (castam::erased-lam-body make-body))
+         (entries (castam::erased-record-value-entries lam)))
+    (is (= 2 (length entries)))
+    (is (equal "ok" (castam::erased-literal-value (first entries))))
+    (is (eq t (castam::erased-literal-value (second entries))))
+    (is (castam::erased-projection-p keep-body))
+    (is (= 0 (castam::erased-projection-slot keep-body)))
+    (is (equal "keep" (castam::erased-projection-key keep-body)))
+    (is (= 1 (castam::erased-projection-slot tag-body)))
+    (is (equal "tag" (castam::erased-projection-key tag-body)))
+    (is (castam::erased-record-value-p u-body))
+    (is (null (castam::erased-record-value-entries u-body)))))
+
+(test erase-dependent-record-field-type-parameter
+  (let* ((checked
+           (elab-ok "dep: { A: Type, x: A } = { A = Int, x = 42 }"))
+         (erased (castam::erase-program checked))
+         (body (erased-body erased "main:dep"))
+         (entries (castam::erased-record-value-entries body)))
+    (is (castam::erased-record-value-p body))
+    (is (= 1 (length entries)))
+    (is (= 42 (castam::erased-literal-value (first entries))))))
+
+(test erase-preserves-if-and-literals
+  (let* ((checked
+           (elab-ok "choose: Bool -> Int = b => if b then 1 else 2"))
+         (erased (castam::erase-program checked))
+         (body (erased-body erased "main:choose"))
+         (conditional (castam::erased-lam-body body)))
+    (is (castam::erased-if-p conditional))
+    (is (= 1 (castam::erased-literal-value
+              (castam::erased-if-then conditional))))
+    (is (= 2 (castam::erased-literal-value
+              (castam::erased-if-else conditional))))))
+
+(test erase-rejects-projection-of-erased-field
+  (let* ((checked
+           (elab-ok "recType = { hidden: erase Int, keep: Int }
+bad: recType -> Int = r => r.hidden"))
+         (code
+           (handler-case
+               (progn
+                 (castam::erase-program checked)
+                 nil)
+             (castam::erasure-error (condition)
+               (castam::erasure-error-code condition)))))
+    (is (eq :erased-field-projection code))))
+
+(test runtime-values-are-explicit-data
+  (let* ((int (castam::make-rt-integer :value 42))
+         (float (castam::make-rt-float :value 1.5))
+         (string (castam::make-rt-string :value "yes"))
+         (boolean (castam::make-rt-boolean :value t))
+         (record (castam::make-rt-record :slots (list int string)))
+         (body (castam::make-erased-literal :kind :integer :value 1))
+         (closure (castam::make-rt-closure
+                   :params (list "x")
+                   :body body
+                   :env (list int))))
+    (is (castam::rt-integer-p int))
+    (is (castam::rt-float-p float))
+    (is (castam::rt-string-p string))
+    (is (castam::rt-boolean-p boolean))
+    (is (castam::rt-record-p record))
+    (is (= 2 (length (castam::rt-record-slots record))))
+    (is (castam::rt-closure-p closure))
+    (is (not (functionp closure)))
+    (is (equal '("x") (castam::rt-closure-params closure)))
+    (is (eq body (castam::rt-closure-body closure)))
+    (is (= 1 (length (castam::rt-closure-env closure))))))
+
+(defun rt-program (&rest definitions)
+  (castam::make-erased-program :definitions definitions))
+
+(defun rt-def (id body)
+  (castam::make-erased-definition :id id :body body))
+
+(defun rt-lit (kind value)
+  (castam::make-erased-literal :kind kind :value value))
+
+(defun rt-var (index)
+  (castam::make-erased-var :index index))
+
+(defun rt-global (id)
+  (castam::make-erased-global :id id))
+
+(defun rt-lam (params body)
+  (castam::make-erased-lam :params params :body body))
+
+(defun rt-app (function arguments)
+  (castam::make-erased-app :function function :arguments arguments))
+
+(defun rt-record (entries)
+  (castam::make-erased-record-value :entries entries))
+
+(defun rt-projection (object slot &optional key)
+  (castam::make-erased-projection
+   :object object :slot slot :key (or key "f")))
+
+(defun rt-if (condition then else)
+  (castam::make-erased-if :condition condition :then then :else else))
+
+(defun runtime-error-code* (thunk)
+  (handler-case
+      (progn (funcall thunk) nil)
+    (castam::runtime-error (condition)
+      (castam::runtime-error-code condition))))
+
+(test runtime-oracle-formats-primitive-values-and-conditions
+  (is (equal "42"
+             (castam::oracle-format-value
+              (castam::make-rt-integer :value 42))))
+  (is (equal "1.5"
+             (castam::oracle-format-value
+              (castam::make-rt-float :value 1.5))))
+  (is (equal "\"yes\""
+             (castam::oracle-format-value
+              (castam::make-rt-string :value "yes"))))
+  (is (equal "True"
+             (castam::oracle-format-value
+              (castam::make-rt-boolean :value t))))
+  (is (equal "False"
+             (castam::oracle-format-value
+              (castam::make-rt-boolean :value nil))))
+  (is (equal "{}"
+             (castam::oracle-format-value
+              (castam::make-rt-record :slots nil))))
+  (is (equal "{1, \"x\"}"
+             (castam::oracle-format-value
+              (castam::make-rt-record
+               :slots (list (castam::make-rt-integer :value 1)
+                            (castam::make-rt-string :value "x"))))))
+  (is (eq t (castam::oracle-condition-boolean
+             (castam::make-rt-boolean :value t))))
+  (is (eq nil (castam::oracle-condition-boolean
+               (castam::make-rt-boolean :value nil))))
+  (is (eq :not-a-boolean
+          (runtime-error-code*
+           (lambda ()
+             (castam::oracle-condition-boolean
+              (castam::make-rt-integer :value 1))))))
+  (is (castam::oracle-primitive-equal
+       (castam::make-rt-string :value "a")
+       (castam::make-rt-string :value "a")))
+  (is (not (castam::oracle-primitive-equal
+            (castam::make-rt-integer :value 1)
+            (castam::make-rt-integer :value 2)))))
+
+(test runtime-evaluates-closures-and-lexical-scope
+  (let* ((program
+           (rt-program
+            (rt-def
+             "m:maker"
+             (rt-lam (list "x")
+                     (rt-lam (list "y")
+                             (rt-var 1))))))
+         (value
+           (castam::eval-erased-term
+            (rt-app (rt-app (rt-global "m:maker")
+                            (list (rt-lit :integer 10)))
+                    (list (rt-lit :integer 20)))
+            program)))
+    (is (castam::rt-integer-p value))
+    (is (= 10 (castam::rt-integer-value value))))
+  (let* ((program
+           (rt-program
+            (rt-def
+             "m:shadow"
+             (rt-lam (list "x")
+                     (rt-lam (list "x")
+                             (rt-var 0))))))
+         (value
+           (castam::eval-erased-term
+            (rt-app (rt-app (rt-global "m:shadow")
+                            (list (rt-lit :integer 10)))
+                    (list (rt-lit :integer 20)))
+            program)))
+    (is (= 20 (castam::rt-integer-value value))))
+  (let* ((program
+           (rt-program
+            (rt-def "m:make"
+                    (rt-lam (list "x")
+                            (rt-lam (list "y")
+                                    (rt-var 1))))))
+         (closure
+           (castam::eval-erased-term
+            (rt-app (rt-global "m:make")
+                    (list (rt-lit :integer 9)))
+            program)))
+    (is (castam::rt-closure-p closure))
+    (is (not (functionp closure)))
+    (is (equal '("y") (castam::rt-closure-params closure)))
+    (is (castam::erased-var-p (castam::rt-closure-body closure)))
+    (is (= 1 (length (castam::rt-closure-env closure))))
+    (is (= 9 (castam::rt-integer-value
+              (first (castam::rt-closure-env closure)))))))
+
+
+(defun rt-error-code (term &optional program)
+  (handler-case
+      (progn
+        (castam::eval-erased-term term (or program (rt-program)))
+        nil)
+    (castam::runtime-error (condition)
+      (castam::runtime-error-code condition))))
+
+(test runtime-strict-argument-and-record-order
+  (let* ((bad-missing (rt-projection (rt-record nil) 0 "x"))
+         (bad-call (rt-app (rt-lit :integer 1) nil))
+         (ignoring (rt-lam (list "a") (rt-lit :integer 7)))
+         (pair-fn (rt-lam (list "a" "b") (rt-lit :integer 7)))
+         (program (rt-program)))
+    (is (eq :missing-field
+            (rt-error-code
+             (rt-app ignoring (list bad-missing))
+             program)))
+    (is (eq :not-a-function
+            (rt-error-code
+             (rt-app pair-fn (list bad-call bad-missing))
+             program)))
+    (is (eq :missing-field
+            (rt-error-code
+             (rt-app pair-fn (list bad-missing bad-call))
+             program)))
+    (is (eq :not-a-function
+            (rt-error-code
+             (rt-record (list bad-call bad-missing))
+             program)))
+    (is (eq :missing-field
+            (rt-error-code
+             (rt-record (list bad-missing bad-call))
+             program)))))
+
+(test runtime-if-only-evaluates-selected-branch-and-short-circuits
+  (let ((bad (rt-projection (rt-record nil) 0 "x"))
+        (program (rt-program)))
+    (is (= 42
+           (castam::rt-integer-value
+            (castam::eval-erased-term
+             (rt-if (rt-lit :boolean t)
+                    (rt-lit :integer 42)
+                    bad)
+             program))))
+    (is (= 7
+           (castam::rt-integer-value
+            (castam::eval-erased-term
+             (rt-if (rt-lit :boolean nil)
+                    bad
+                    (rt-lit :integer 7))
+             program))))
+    (is (eq nil
+            (castam::rt-boolean-value
+             (castam::eval-erased-term
+              (rt-if (rt-lit :boolean nil)
+                     bad
+                     (rt-lit :boolean nil))
+              program))))
+    (is (eq t
+            (castam::rt-boolean-value
+             (castam::eval-erased-term
+              (rt-if (rt-lit :boolean t)
+                     (rt-lit :boolean t)
+                     bad)
+              program))))
+    (is (eq :not-a-boolean
+            (rt-error-code
+             (rt-if (rt-lit :integer 1)
+                    (rt-lit :integer 1)
+                    (rt-lit :integer 2))
+             program)))))
+
+(test runtime-let-projection-and-structured-errors
+  (let ((program (rt-program))
+        (bad (rt-projection (rt-record nil) 0 "x")))
+    (is (= 5
+           (castam::rt-integer-value
+            (castam::eval-erased-term
+             (castam::make-erased-let
+              :binder "x"
+              :value (rt-lit :integer 5)
+              :body (rt-var 0))
+             program))))
+    (is (eq :missing-field
+            (rt-error-code
+             (castam::make-erased-let
+              :binder "x"
+              :value bad
+              :body (rt-lit :integer 1))
+             program)))
+    (is (eq :not-a-record
+            (rt-error-code
+             (rt-projection (rt-lit :integer 1) 0)
+             program)))
+    (is (eq :missing-field
+            (rt-error-code
+             (rt-projection (rt-record (list (rt-lit :integer 1))) 3)
+             program)))
+    (is (eq :not-a-function
+            (rt-error-code
+             (rt-app (rt-lit :integer 1) nil)
+             program)))
+    (is (eq :arity-mismatch
+            (rt-error-code
+             (rt-app (rt-lam (list "x") (rt-var 0)) nil)
+             program)))
+    (is (eq :arity-mismatch
+            (rt-error-code
+             (rt-app (rt-lam (list "x") (rt-var 0))
+                     (list (rt-lit :integer 1)
+                           (rt-lit :integer 2)))
+             program)))
+    (is (eq :unknown-global
+            (rt-error-code
+             (rt-global "missing")
+             program)))))
+
+(test runtime-tail-calls-reuse-continuation
+  (let* ((count 12000)
+         (definitions nil))
+    (loop for index from (1- count) downto 0
+          do (push
+              (rt-def (format nil "t:~D" index)
+                      (rt-lam
+                       (list)
+                       (if (= index (1- count))
+                           (rt-lit :integer 99)
+                           (rt-app
+                            (rt-global (format nil "t:~D" (1+ index)))
+                            nil))))
+              definitions))
+    (let ((value
+            (castam::eval-erased-term
+             (rt-app (rt-global "t:0") nil)
+             (castam::make-erased-program :definitions definitions))))
+      (is (= 99 (castam::rt-integer-value value))))))
+
+(test runtime-evaluates-erased-surface-program
+  (let* ((checked
+           (elab-ok "pairType = { answer: Int, label: String }
+makePair: (Int, String) -> pairType =
+  (answer, label) => { answer = answer, label = label }
+answerOf: pairType -> Int = p => p.answer
+pick: Bool -> String = flag =>
+  if flag then makePair(42, \"yes\").label else \"no\"
+main: () -> String = () => pick(True)"))
+         (erased (castam::erase-program checked))
+         (program
+           (castam::make-erased-program
+            :definitions
+            (list
+             (castam::make-erased-definition
+              :id "main:makePair"
+              :body (erased-body erased "main:makePair"))
+             (castam::make-erased-definition
+              :id "main:answerOf"
+              :body (erased-body erased "main:answerOf"))
+             (castam::make-erased-definition
+              :id "main:pick"
+              :body (erased-body erased "main:pick"))
+             (castam::make-erased-definition
+              :id "main:main"
+              :body (erased-body erased "main:main")))))
+         (value
+           (castam::eval-erased-term
+            (rt-app (rt-global "main:main") nil)
+            program)))
+    (is (castam::rt-string-p value))
+    (is (equal "yes" (castam::rt-string-value value)))))
+
+
+(defun erased-only-term-p (term)
+  (cond
+    ((castam::erased-var-p term) t)
+    ((castam::erased-global-p term) t)
+    ((castam::erased-literal-p term) t)
+    ((castam::erased-lam-p term)
+     (erased-only-term-p (castam::erased-lam-body term)))
+    ((castam::erased-app-p term)
+     (and (erased-only-term-p (castam::erased-app-function term))
+          (every #'erased-only-term-p
+                 (castam::erased-app-arguments term))))
+    ((castam::erased-record-value-p term)
+     (every #'erased-only-term-p
+            (castam::erased-record-value-entries term)))
+    ((castam::erased-projection-p term)
+     (erased-only-term-p (castam::erased-projection-object term)))
+    ((castam::erased-if-p term)
+     (and (erased-only-term-p (castam::erased-if-condition term))
+          (erased-only-term-p (castam::erased-if-then term))
+          (erased-only-term-p (castam::erased-if-else term))))
+    ((castam::erased-let-p term)
+     (and (erased-only-term-p (castam::erased-let-value term))
+          (erased-only-term-p (castam::erased-let-body term))))
+    (t nil)))
+
+(test erase-output-contains-only-erased-terms
+  (let* ((checked
+           (elab-ok "pairType = { answer: Int, label: String }
+makePair: (Int, String) -> pairType =
+  (answer, label) => { answer = answer, label = label }
+answerOf: pairType -> Int = p => p.answer
+pick: Bool -> String = flag =>
+  if flag then makePair(42, \"yes\").label else \"no\"
+main: () -> String = () => pick(True)"))
+         (erased (castam::erase-program checked)))
+    (dolist (definition (castam::erased-program-definitions erased))
+      (is (erased-only-term-p
+           (castam::erased-definition-body definition))))))

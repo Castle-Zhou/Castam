@@ -13,4 +13,20 @@
            #:lexer-error-line
            #:lexer-error-column
            #:parse-expression-raw
-           #:parse-program-raw))
+           #:parse-program-raw
+           #:check-source
+           #:run-source
+           #:diagnostic
+           #:diagnostic-p
+           #:diagnostic-phase
+           #:diagnostic-code
+           #:diagnostic-message
+           #:diagnostic-span
+           #:diagnostic-expected
+           #:diagnostic-actual
+           #:diagnostic-term
+           #:diagnostic-details
+           #:checked-program
+           #:checked-program-p
+           #:checked-program-definitions
+           #:checked-program-global-env))
