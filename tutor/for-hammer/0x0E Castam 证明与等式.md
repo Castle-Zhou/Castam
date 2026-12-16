@@ -4,7 +4,7 @@
 
 类型不只是数据的分类，也可以表示命题。
 
-一个类型有值，就表示对应的命题成立；没有值，就表示命题不成立。比如，`Void` 没有值，所以它表示假；`Unit` 有一个值 `{}`，所以它表示真。
+一个类型有值，就表示对应的命题成立。没有值，就表示命题不成立。比如，`Void` 没有值，所以它表示假。`Unit` 有一个值 `{}`，所以它表示真。
 
 用于构造证明的计算必须 total，证明所依赖的函数也必须 total。一个不停调用自身的函数即使声称返回 `Void`，也没有真正给出值。把它留在普通运行时计算中不会产生问题，但不能把它当成证明。
 
@@ -240,8 +240,8 @@ Dec = (A: Type) => choice { Yes(A), No((A) -> Void) }
 
 `Dec(A)` 的值只有两种：
 
-- `Yes(proof)`：`A` 成立，`proof` 是 `A` 的证明。
-- `No(contra)`：`A` 不成立，`contra` 能把 `A` 变成 `Void`。
+- `Yes(proof)`。`A` 成立，`proof` 是 `A` 的证明。
+- `No(contra)`。`A` 不成立，`contra` 能把 `A` 变成 `Void`。
 
 等式也可以判定：
 
@@ -311,7 +311,7 @@ decEqNat <- (@Z, Z) => Yes(Refl)
                )
 ```
 
-`Z` / `Z` 直接 `Yes(Refl)`。`Z` / `S(k)` 和 `S(k)` / `Z` 用 `noZS` / `noSZ`。`S(k)` / `S(j)` 先递归判定 `k` 和 `j`：`Yes(p)` 时用 `cong(S, p)` 得到 `Equal(S(k), S(j))` 的证明；`No(c)` 时用 `noSS(c)` 得到反证。
+`Z` / `Z` 直接 `Yes(Refl)`。`Z` / `S(k)` 和 `S(k)` / `Z` 用 `noZS` / `noSZ`。`S(k)` / `S(j)` 先递归判定 `k` 和 `j`。`Yes(p)` 时用 `cong(S, p)` 得到 `Equal(S(k), S(j))` 的证明。`No(c)` 时用 `noSS(c)` 得到反证。
 
 ## refinement
 
@@ -327,12 +327,12 @@ one = { value = 1, proof = Refl }
 
 `One(1)` 归一化为 `Equal(1, 1)`，`Refl` 就是 `proof`。`proof` 标 `erase`，运行时不存在。
 
-refinement 不需要单独语法：`{ value: A, proof: P(value) }` 就是依赖组合，`proof` 用 `erase`。
+refinement 不需要单独语法。`{ value: A, proof: P(value) }` 就是依赖组合，`proof` 用 `erase`。
 
 ## 证明擦除
 
 等式的证明运行时不存在。`Refl`、`cong`、`sym`、`trans`、`rewrite` 的证明参数都标 `erase`，`Equal` 的类型索引也在运行时擦除。
 
-所以证明不会给运行时增加开销。`plusComm` 在编译期检查，运行时没有 `plusComm` 这个值；它只影响类型检查。
+所以证明不会给运行时增加开销。`plusComm` 在编译期检查，运行时没有 `plusComm` 这个值。它只影响类型检查。
 
 公开证明函数可以把 `total` 写成稳定的接口承诺。结构归纳证明通常能自动确认 total，不需要机械地给每个引理加标注。

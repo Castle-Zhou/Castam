@@ -18,7 +18,7 @@ vec: Vect(3, Int) = [1, 2, 3]
 lst: List(Int) = [1, 2, 3]
 ```
 
-可以发现，`[ ... ]` 语法在 Castam 中既可以用来创建数组，也可以用来创建向量和列表，具体类型由上下文决定。`Array(3, Int)` 和 `Vect(3, Int)` 的字面量必须正好三个元素；长度不对会报错。
+可以发现，`[ ... ]` 语法在 Castam 中既可以用来创建数组，也可以用来创建向量和列表，具体类型由上下文决定。`Array(3, Int)` 和 `Vect(3, Int)` 的字面量必须正好三个元素。长度不对会报错。
 
 `Array` 字面量会先构造 `Vect`，再走 `Array.fromVect`。
 
@@ -57,7 +57,7 @@ Array.concat: <A: Type, n: Nat, m: Nat>(
 
 `Array.slice` 的 `start` 用 `Fin(n)` 保证起点在界内，`len` 可能越界，所以返回 `Maybe`。`Array.concat` 的长度是 `plus(n, m)`。
 
-`Array.fromVect` 把 `Vect` 变成数组，`Array.toVect` 把数组变为 `Vect`；`Array.at` 用 `Fin(n)` 读取元素。
+`Array.fromVect` 把 `Vect` 变成数组，`Array.toVect` 把数组变为 `Vect`。`Array.at` 用 `Fin(n)` 读取元素。
 
 ```ctm
 arr: Array(3, Int) = [1, 2, 3]

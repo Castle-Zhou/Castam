@@ -1,6 +1,6 @@
 # 0xFE Castam 标准库 API
 
-> 提示：Castam 的核心部分自动导入，绑定名是 `std`。想限定访问就写 `std.mapList`、`std.Bool`。集合和容器在可选模块里，按需 `import("std/...")`。各章的例子里为了短，可能直接写 `length`、`head`、`append`、`tail`；标准库以本附录的接口名为准。
+> 提示：Castam 的核心部分自动导入，绑定名是 `std`。想限定访问就写 `std.mapList`、`std.Bool`。集合和容器在可选模块里，按需 `import("std/...")`。各章的例子里为了短，可能直接写 `length`、`head`、`append`、`tail`。标准库以本附录的接口名为准。
 
 普通函数签名也可能导出编译器推断出的 total 属性。本附录在需要强调公开契约时显式写出 `total`，不把它当成每个非递归函数都必须重复的标注。
 
@@ -19,7 +19,7 @@ Type // 即 TypeUniverse(0)
 TypeUniverse: (i: Nat) -> TypeUniverse(S(i))
 ```
 
-`A: TypeUniverse(i)` 且 `i ≤ j` 时，也有 `A: TypeUniverse(j)`；低层类型可以直接用于更高层。
+`A: TypeUniverse(i)` 且 `i ≤ j` 时，也有 `A: TypeUniverse(j)`。低层类型可以直接用于更高层。
 
 ## 等式与证明
 
@@ -101,7 +101,7 @@ measureRec: <i: Nat, j: Nat, A: TypeUniverse(i), B: total ((A) -> TypeUniverse(j
 ) -> total ((x: A) -> B(x))
 ```
 
-`wfRec` 是一般良基递归器。`measureRec` 是由它派生的自然数度量形式。这里显式写出了宇宙参数；教程中的签名省略这些参数。`Acc` 和 `WellFounded` 的宇宙由索引类型与关系的层级共同决定。
+`wfRec` 是一般良基递归器。`measureRec` 是由它派生的自然数度量形式。这里显式写出了宇宙参数。教程中的签名省略这些参数。`Acc` 和 `WellFounded` 的宇宙由索引类型与关系的层级共同决定。
 
 `Acc`、`AccIntro` 和 `wfRec` 属于核心。`Rel`、`WellFounded`、`Less`、`MeasureLess` 是库定义，`wfNatLess`、`wfPred` 和 `wfMeasure` 是库定理。
 
@@ -250,9 +250,9 @@ tailList: <A: Type>(List(A)) -> Maybe(List(A))
 appendList: <A: Type>(List(A), List(A)) -> List(A)
 ```
 
-`Head` 的 `head` 对 `Vect` 返回 `Maybe(A)`；非空 `Vect` 的精确 `head` 是 `Vect(S(n), A) -> A`，不用 `Head`。`Vect` 的 `tailVect` / `appendVect` 依赖长度，不套 `Tail` / `Append`。
+`Head` 的 `head` 对 `Vect` 返回 `Maybe(A)`。非空 `Vect` 的精确 `head` 是 `Vect(S(n), A) -> A`，不用 `Head`。`Vect` 的 `tailVect` / `appendVect` 依赖长度，不套 `Tail` / `Append`。
 
-`Set`、`Map`、`Sequence`、`Queue`、`Deque`、`Stack`、`Heap`、`HashSet`、`HashMap` 都有 `Sized` 实例。`Sequence`、`Queue`、`Deque`、`Stack` 也有 `Head` / `Tail` / `Append`；`Heap` 有 `Head` / `Tail`，没有 `Append`；`Set`、`Map`、`HashSet`、`HashMap` 没有 `Head` / `Tail` / `Append`。
+`Set`、`Map`、`Sequence`、`Queue`、`Deque`、`Stack`、`Heap`、`HashSet`、`HashMap` 都有 `Sized` 实例。`Sequence`、`Queue`、`Deque`、`Stack` 也有 `Head` / `Tail` / `Append`。`Heap` 有 `Head` / `Tail`，没有 `Append`。`Set`、`Map`、`HashSet`、`HashMap` 没有 `Head` / `Tail` / `Append`。
 
 ## Functor、Applicative 与 Monad
 
@@ -284,7 +284,7 @@ Monad(Maybe) = impl { flatMap = flatMapMaybe }
 Monad((A: Type) => Result(A, E)) = impl <E: Type> { flatMap = flatMapResult }
 ```
 
-`List`、`Maybe`、`Result`、`Vect(n)` 都有 `Applicative` 实例；`Vect` 在标准库里没有 `Monad`，但用户可以用对角线自己实现一个。具体函数：
+`List`、`Maybe`、`Result`、`Vect(n)` 都有 `Applicative` 实例。`Vect` 在标准库里没有 `Monad`，但用户可以用对角线自己实现一个。具体函数：
 
 ```ctm
 mapVect: <A: Type, B: Type, n: erase Nat>((A) -> B, Vect(n, A)) -> Vect(n, B)
@@ -379,7 +379,7 @@ Array.concat: <A: Type, n: Nat, m: Nat>(
 ) -> Array(plus(n, m), A)
 ```
 
-Array 专属 API 都在 `Array` 命名空间；`length` 见 `Sized`。
+Array 专属 API 都在 `Array` 命名空间。`length` 见 `Sized`。
 
 ```ctm
 SizedArray = (A: Type) => { n: Nat, arr: Array(n, A) }
@@ -395,17 +395,17 @@ getSizedArray: <A: Type>(sa: SizedArray(A), i: Fin(sa.n)) -> A
 M = import("std/map")
 ```
 
-`import` 返回模块导出的组合：`M.Map` 是类型，`M.insert` 是函数。也可以只接需要的名字：
+`import` 返回模块导出的组合。`M.Map` 是类型，`M.insert` 是函数。也可以只接需要的名字：
 
 ```ctm
 @{ Map, insert } = import("std/map")
 ```
 
-容器自己的实现也在模块里。要用 `Sized(Set(A))` 这类实例，写 `importImpl "std/set"`；实现挂在独特类型上，所以先引入模块，再 `importImpl`。
+容器自己的实现也在模块里。要用 `Sized(Set(A))` 这类实例，写 `importImpl "std/set"`。实现挂在独特类型上，所以先引入模块，再 `importImpl`。
 
 ### Set
 
-模块：`std/set`
+模块 `std/set`
 
 ```ctm
 Set: (A: Type) -> Type
@@ -421,11 +421,11 @@ toList: <A: Type | Ord(A)>(Set(A)) -> List(A)
 fromList: <A: Type | Ord(A)>(List(A)) -> Set(A)
 ```
 
-`Sized(Set(A))` 提供 `length`；`isEmpty` 可以用 `length == 0`。
+`Sized(Set(A))` 提供 `length`。`isEmpty` 可以用 `length == 0`。
 
 ### Map
 
-模块：`std/map`
+模块 `std/map`
 
 ```ctm
 Map: (K: Type, V: Type) -> Type
@@ -444,7 +444,7 @@ fromList: <K: Type, V: Type | Ord(K)>(List(Pair(K, V))) -> Map(K, V)
 
 ### Sequence
 
-模块：`std/sequence`
+模块 `std/sequence`
 
 ```ctm
 Sequence: (A: Type) -> Type
@@ -460,11 +460,11 @@ toList: <A: Type>(Sequence(A)) -> List(A)
 fromList: <A: Type>(List(A)) -> Sequence(A)
 ```
 
-`Sequence` 有 `Head` / `Tail` / `Append` / `Sized` / `Zip` 实例；内部用 FingerTree。
+`Sequence` 有 `Head` / `Tail` / `Append` / `Sized` / `Zip` 实例。内部用 FingerTree。
 
 ### Queue
 
-模块：`std/queue`
+模块 `std/queue`
 
 ```ctm
 Queue: (A: Type) -> Type
@@ -475,11 +475,11 @@ toList: <A: Type>(Queue(A)) -> List(A)
 fromList: <A: Type>(List(A)) -> Queue(A)
 ```
 
-`head` / `tail` 走 `Head` / `Tail`（队首）；`length` 走 `Sized`。
+`head` / `tail` 走 `Head` / `Tail`（队首）。`length` 走 `Sized`。
 
 ### Deque
 
-模块：`std/deque`
+模块 `std/deque`
 
 ```ctm
 Deque: (A: Type) -> Type
@@ -493,11 +493,11 @@ toList: <A: Type>(Deque(A)) -> List(A)
 fromList: <A: Type>(List(A)) -> Deque(A)
 ```
 
-`head` / `tail` 看前端；`length` 走 `Sized`。
+`head` / `tail` 看前端。`length` 走 `Sized`。
 
 ### Stack
 
-模块：`std/stack`
+模块 `std/stack`
 
 ```ctm
 Stack: (A: Type) -> Type
@@ -509,11 +509,11 @@ toList: <A: Type>(Stack(A)) -> List(A)
 fromList: <A: Type>(List(A)) -> Stack(A)
 ```
 
-`head` / `tail` 走 `Head` / `Tail`；`length` 走 `Sized`。
+`head` / `tail` 走 `Head` / `Tail`。`length` 走 `Sized`。
 
 ### Heap
 
-模块：`std/heap`
+模块 `std/heap`
 
 ```ctm
 Heap: (A: Type) -> Type
@@ -530,7 +530,7 @@ fromList: <A: Type | Ord(A)>(List(A)) -> Heap(A)
 
 ### HashSet
 
-模块：`std/hash-set`
+模块 `std/hash-set`
 
 ```ctm
 HashSet: (A: Type) -> Type
@@ -548,7 +548,7 @@ fromList: <A: Type | Hash(A)>(List(A)) -> HashSet(A)
 
 ### HashMap
 
-模块：`std/hash-map`
+模块 `std/hash-map`
 
 ```ctm
 HashMap: (K: Type, V: Type) -> Type
@@ -566,7 +566,7 @@ fromList: <K: Type, V: Type | Hash(K)>(List(Pair(K, V))) -> HashMap(K, V)
 
 ### Zipper
 
-模块：`std/zipper`
+模块 `std/zipper`
 
 ```ctm
 ListZipper: (A: Type) -> Type
@@ -588,7 +588,7 @@ TreeZipper: (A: Type) -> Type
 
 `TreeZipper` 提供 `down` / `up` / `left` / `right` / `update` / `focus` / `toTree`。
 
-`FingerTree` 是 `Sequence` / `Heap` 的内部实现，暂不作为公开 API；需要自定义 measure 时再单独提供 `std/finger-tree`。
+`FingerTree` 是 `Sequence` / `Heap` 的内部实现，暂不作为公开 API。需要自定义 measure 时再单独提供 `std/finger-tree`。
 
 ## 字符与字符串
 
@@ -612,7 +612,7 @@ String.toLower: (String) -> String
 String.contains: (String, String) -> Bool
 ```
 
-`length` 见 `Sized(String)`。String 的函数都在 `String` 命名空间下。常用操作不必每次都写 `String.`：`@ = String` 把名字全部拿进来，`@{ trim, toLower } = String` 只拿两个。不需要额外的模块。
+`length` 见 `Sized(String)`。String 的函数都在 `String` 命名空间下。常用操作不必每次都写 `String.`。`@ = String` 把名字全部拿进来，`@{ trim, toLower } = String` 只拿两个。不需要额外的模块。
 
 ```ctm
 Char.isDigit: (Char) -> Bool
@@ -622,7 +622,7 @@ Char.toUpper: (Char) -> Char
 Char.toLower: (Char) -> Char
 ```
 
-Char 的函数也在 `Char` 命名空间下；`@ = Char` 的用法和 `String` 一样。
+Char 的函数也在 `Char` 命名空间下。`@ = Char` 的用法和 `String` 一样。
 
 ## Nat
 
@@ -667,11 +667,11 @@ print: String -> affine IO -> affine IO
 readLine: affine IO -> { line: String, next: affine IO }
 randomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO }
 
-exit: affine OSWorld(Running) -> affine OSWorld(Done)
-exitFailure: Int -> affine OSWorld(Running) -> affine OSWorld(Done)
+exit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done)
+exitFailure: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Done)
 ```
 
-`os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数。`print`、`readLine`、`randomInt` 挂在 `IO` 上；`exit` 正常退出（退出码 0），`exitFailure(code)` 以非零失败码退出。
+`os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数。`print`、`readLine`、`randomInt` 挂在 `IO` 上。`exit` 正常退出，退出码为 0。`exitFailure(code)` 以非零失败码退出。`exit` 和 `exitFailure` 同时消费 `IO` 与 `OSWorld` 令牌。
 
 ## 并发
 
@@ -683,29 +683,29 @@ Receiver: (A: Type) -> Type
 
 spawn: <S: Type, M: Type>(
   affine IO,
-  S,
-  (S, M, affine IO) -> (S, affine IO)
+  linear S,
+  linear ((linear S, linear M, affine IO) -> (linear S, affine IO))
 ) -> { io: affine IO, actor: Actor(M), join: linear Join(S) }
 
-actorSend: <M: Type>(Actor(M), M, affine IO)
-  -> { result: choice { Sent, Closed(M) }, io: affine IO }
+actorSend: <M: Type>(Actor(M), linear M, affine IO)
+  -> { result: choice { Sent, Closed(linear M) }, io: affine IO }
 
 actorStop: <M: Type>(Actor(M), affine IO) -> affine IO
 
 actorJoin: <S: Type>(linear Join(S), affine IO)
-  -> { state: S, io: affine IO }
+  -> { state: linear S, io: affine IO }
 
-channel: <A: Type>(Nat, affine IO)
+channel: <A: Type | Unrestricted(A)>(Nat, affine IO)
   -> { tx: affine Sender(A), rx: affine Receiver(A), io: affine IO }
 
-channelSend: <A: Type>(affine Sender(A), A)
-  -> choice { Sent(affine Sender(A)), Closed }
+channelSend: <A: Type | Unrestricted(A)>(affine IO, affine Sender(A), A)
+  -> { result: choice { Sent(affine Sender(A)), Closed }, io: affine IO }
 
-channelRecv: <A: Type>(affine Receiver(A))
-  -> choice { Msg(A, affine Receiver(A)), Closed }
+channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A))
+  -> { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO }
 ```
 
-这是并发计算和并发 IO 的神谕。`spawn` 分叉父 `IO`，给子 actor 独立 `affine IO`；actor 的最终状态和其中的 `World`/线性资源通过线性 `Join` 归还。`Sender(A)`/`Receiver(A)` 是仿射端点，通道负载要求无限制值。
+这是并发计算和并发 IO 的神谕。`spawn` 分叉父 `IO`，给子 actor 独立 `affine IO`。actor 的最终状态和其中的 `World` 或线性资源通过线性 `Join` 归还。`Sender(A)` 和 `Receiver(A)` 是仿射端点，通道收发同时消费并返回 `IO`。通道负载要求满足 `Unrestricted(A)`。
 
 ## 运算符
 

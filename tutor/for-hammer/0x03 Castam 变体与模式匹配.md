@@ -2,7 +2,7 @@
 
 ## 变体类型
 
-在组合类型中，所有的键都会被使用。但有些值只需要是几种情况中的一种：一个整数要么有值，要么没有；一个形状要么是圆，要么是矩形。变体类型就是用来表示这种“多选一”的。
+在组合类型中，所有的键都会被使用。但有些值只需要是几种情况中的一种，一个整数要么有值，要么没有。一个形状要么是圆，要么是矩形。变体类型就是用来表示这种“多选一”的。
 
 变体类型用 `choice` 定义，并在 `{ ... }` 中给出所有可能的构造：
 
@@ -13,7 +13,7 @@ Shape = choice { Circle(Float), Rectangle(Float, Float) }
 
 这里的构造子分别是 `Some`、`None`、`Circle` 和 `Rectangle`。它们以类似于函数调用的语法来定义和构造值。
 
-`choice` 的类型层级取各构造子负载所在宇宙的较高层。如果负载类型分别在 `TypeUniverse(i)` 和 `TypeUniverse(j)`，整个变体位于 `TypeUniverse(max(i, j))`。取 `max` 是变体类型的形成规则，不要求先把各负载类型提升到同一层；累积则允许低层类型通过更高层宇宙的检查。
+`choice` 的类型层级取各构造子负载所在宇宙的较高层。如果负载类型分别在 `TypeUniverse(i)` 和 `TypeUniverse(j)`，整个变体位于 `TypeUniverse(max(i, j))`。取 `max` 是变体类型的形成规则，不要求先把各负载类型提升到同一层。累积则允许低层类型通过更高层宇宙的检查。
 
 变体类型的值只能是其中一个构造。例如：
 
@@ -37,7 +37,7 @@ Tagged = choice { Tag({ name: String, value: Int }) }
 Bool = newtype choice { newtype True, newtype False }
 ```
 
-> 提示：构造子前的 `newtype` 决定它是否全局唯一；类型前的 `newtype` 只决定类型身份。
+> 提示：构造子前的 `newtype` 决定它是否全局唯一。类型前的 `newtype` 只决定类型身份。
 
 ## 模式匹配
 

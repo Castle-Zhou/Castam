@@ -4,19 +4,19 @@
 
 | 术语                    | 含义                                                 | 备注                                   |
 | ----------------------- | ---------------------------------------------------- | -------------------------------------- |
-| 组合                    | 有序键值对 `{ l = v, ... }`                          | 结构类型；键顺序重要                   |
+| 组合                    | 有序键值对 `{ l = v, ... }`                          | 结构类型。键顺序重要                   |
 | 键                      | 组合的成员名                                         | 组合是键值对                           |
 | 变体                    | `choice { l(A), ... }`                               | 多选一                                 |
 | 构造子                  | `Some`、`None`、`Cons` 等                            | `choice` 的标签                        |
-| `newtype`               | 给组合或 `choice` 名义身份；构造子前让构造子全局唯一 | 运行时无额外包装                       |
+| `newtype`               | 给组合或 `choice` 名义身份。构造子前让构造子全局唯一 | 运行时无额外包装                       |
 | `mutual`                | 互递归定义块，返回组合                               | `c = mutual { ... }`                   |
 | `total`                 | 函数对所有输入都正常产生结果的保证                   | 普通函数类型不作此承诺                 |
 | `refinement`            | 类型 + 谓词，用依赖组合表达                          | `{ value: A, proof: P(value) }`        |
-| 类型命名空间            | `类型名.名字`；`@ = 类型名` 可整体打开               | 只挂在独特类型上                       |
+| 类型命名空间            | `类型名.名字`。`@ = 类型名` 可整体打开               | 只挂在独特类型上                       |
 | 依赖组合                | `{ n: Nat, xs: Vect(n, A) }`                         | Sigma / existential                    |
 | 索引族                  | 用值索引的类型，如 `Vect(n, A)`、`Fin(n)`            | 索引运行时擦除                         |
-| 类型层                  | 编译期：类型、索引、证明、类型级计算                 | 不进入运行时                           |
-| 值层                    | 运行期：值、函数调用、`World(M)(s)` 令牌             | 进入运行时，除非 `erase`               |
+| 类型层                  | 编译期，类型、索引、证明、类型级计算                 | 不进入运行时                           |
+| 值层                    | 运行期，值、函数调用、`World(M)(s)` 令牌             | 进入运行时，除非 `erase`               |
 | 多重性                  | 值在运行时能用多少次                                 | 默认、`affine`、`linear`、`erase`      |
 | `affine`                | 最多一次，可丢弃                                     | `World(M)(s)` 令牌                     |
 | `linear`                | 恰好一次，不可丢弃                                   | 文件、锁等资源                         |
@@ -24,7 +24,7 @@
 | 擦除                    | 类型 / 索引 / 证明 / `erase` 值不进入运行时          | 见 0x0F                                |
 | 神谕类型                | 运行时提供实现或编译器内置的类型                     | `Int`、`Float`、`Equal`、`World(M)(s)` |
 | `World(M)(s)` 令牌      | `affine World(M)(s)`                                 | 独占状态令牌，状态索引运行时擦除       |
-| `IO`                    | `affine IO` 环境/并发能力令牌                        | 不可复制；`os.start` 发放根能力        |
+| `IO`                    | `affine IO` 环境/并发能力令牌                        | 不可复制。`os.start` 发放根能力        |
 | 类型参数                | `List(A)` 的 `A`                                     | 类型层                                 |
 | 值参数                  | `inc(x)` 的 `x`                                      | 值层                                   |
 | 类型级参数              | `Vect(n, A)` 的 `n`                                  | 类型层，可以是 `Nat`                   |
@@ -36,7 +36,7 @@
 | `sym`                   | 交换等式两边                                         | symmetry，对称                         |
 | `trans`                 | 连接两条等式                                         | transitivity，传递                     |
 | `rewrite`               | 用等式改写目标                                       | `rewrite(proof, expr)`                 |
-| `Dec`                   | 可判定：`Yes(proof)` / `No(contra)`                  | 不是 `Bool`                            |
+| `Dec`                   | 可判定。`Yes(proof)` / `No(contra)`                  | 不是 `Bool`                            |
 | `impossible`            | 不可能分支的标记                                     | 编译器检查分支不可达                   |
 | `Rel`                   | 类型上的递归关系                                     | `total ((A, A) -> Type)`               |
 | `Acc`                   | 沿某个关系不会无限递归的证据                         | `Acc(R, x)`                            |
@@ -70,12 +70,12 @@
 | `import` / `importImpl`       | 导入值和实现                                          | `import("src/color")`                                 |
 | `if` / `then` / `else`        | 条件表达式                                            | `if b then x else y`                                  |
 | `let` / `in`                  | 局部绑定                                              | `let { x = 1 } in x`                                  |
-| `where`                       | 局部绑定；`where 类型名` 解构类型命名空间             | `x where { ... }`；`x where PIN`                      |
+| `where`                       | 局部绑定。`where 类型名` 解构类型命名空间             | `x where { ... }`。`x where PIN`                      |
 | `as`                          | 类型标注 / 转换                                       | `x as Int`                                            |
 | `erase` / `affine` / `linear` | 多重性                                                | `affine World(M)(s)`                                  |
 | `impossible`                  | 不可能分支                                            | `(@Refl) => impossible`                               |
-| `TypeUniverse`                | 宇宙层级构造器；`TypeUniverse(i): TypeUniverse(S(i))` | `Type = TypeUniverse(0)`                              |
-| `Type`                        | 第 0 层宇宙；`TypeUniverse(0)` 的简写                 | `Int: Type`                                           |
+| `TypeUniverse`                | 宇宙层级构造器。`TypeUniverse(i): TypeUniverse(S(i))` | `Type = TypeUniverse(0)`                              |
+| `Type`                        | 第 0 层宇宙。`TypeUniverse(0)` 的简写                 | `Int: Type`                                           |
 | 累积（cumulativity）          | 低层类型可直接用于更高层                              | `A: TypeUniverse(i)`，`i ≤ j` 时 `A: TypeUniverse(j)` |
 | `_`                           | 通配符 / section 参数                                 | `(@Cons(_, cdr))`                                     |
 

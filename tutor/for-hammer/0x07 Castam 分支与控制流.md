@@ -29,7 +29,7 @@ not: Bool -> Bool =
   b => if b then False else True
 ```
 
-当 `if` 与 `then` 间的条件表达式为 `True` 时，整个 `if` 表达式的值为 `then` 分支的值；当表达式为 `False` 时，整个 `if` 表达式的值为 `else` 分支的值。
+当 `if` 与 `then` 间的条件表达式为 `True` 时，整个 `if` 表达式的值为 `then` 分支的值。当表达式为 `False` 时，整个 `if` 表达式的值为 `else` 分支的值。
 
 `if` 表达式可以嵌套使用，从而实现多分支的条件判断：
 

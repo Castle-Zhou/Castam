@@ -45,7 +45,7 @@ exportImpl {
 export { Color, describe }
 ```
 
-`export` 用于导出类型、值等顶层定义，使其在模块外可见。`exportImpl` 用于导出类型对接口的实现，使其在模块外可见。二者必须放在模块的最后，即它们的后面不能再有其他顶层定义；它们之间的顺序不限。
+`export` 用于导出类型、值等顶层定义，使其在模块外可见。`exportImpl` 用于导出类型对接口的实现，使其在模块外可见。二者必须放在模块的最后，即它们的后面不能再有其他顶层定义。它们之间的顺序不限。
 
 导出函数时，它的 `total` 属性随函数类型一起导出，不需要单独的导出项。这与 `affine` 等多重性的属性类似。调用方可以直接使用这个终止保证。
 
@@ -146,7 +146,7 @@ export {
 
 注意 `exportImpl` 跟字符串时表示导出整个模块的实现，此时该模块的实现必须先被导入。
 
-实例不会自动穿过模块。假设 `palette` 导入了 `color` 的值和实例，`main` 只导入了 `palette`。`main` 不会自动拿到 `Eq(Color)`；`palette` 要写 `exportImpl "color"`，或者显式列出 `Eq(Color)`，`main` 才能用。
+实例不会自动穿过模块。假设 `palette` 导入了 `color` 的值和实例，`main` 只导入了 `palette`。`main` 不会自动拿到 `Eq(Color)`。`palette` 要写 `exportImpl "color"`，或者显式列出 `Eq(Color)`，`main` 才能用。
 
 两个模块给同一个类型各写一份 `Eq(Color)` 并导出时不会报错。但如果某个模块同时 `importImpl` 它们就会产生冲突，编译器会报错。
 
@@ -175,7 +175,7 @@ applyTotal = <A, B>(f, x) => f(x)
 
 `applyTotal` 自身没有递归，传入的 `f` 又是 total，所以编译器也能确认它 total。
 
-显式标注还能让破坏 total 的修改更早暴露。写了 `total` 时，实现失去终止保证会直接在这个定义处报错。没有标注时，编译器保留能够推断出的属性；推断失败只表示函数退为普通函数，下游在需要 total 的位置才会看到错误。
+显式标注还能让破坏 total 的修改更早暴露。写了 `total` 时，实现失去终止保证会直接在这个定义处报错。没有标注时，编译器保留能够推断出的属性。推断失败只表示函数退为普通函数，下游在需要 total 的位置才会看到错误。
 
 ## 标准库
 
@@ -190,13 +190,13 @@ M = import("std/map")
 importImpl "std/map"
 ```
 
-`import("std/map")` 返回模块导出的组合：`M.Map` 是类型，`M.insert` 是函数。也可以只接需要的名字：
+`import("std/map")` 返回模块导出的组合。`M.Map` 是类型，`M.insert` 是函数。也可以只接需要的名字：
 
 ```ctm
 @{ Map, insert } = import("std/map")
 ```
 
-`importImpl` 把模块的实现加进当前模块的实例表。和普通模块一样，实现不会自动跟着 `import` 走；实现挂在独特类型上时，要先引入模块，再 `importImpl`。
+`importImpl` 把模块的实现加进当前模块的实例表。和普通模块一样，实现不会自动跟着 `import` 走。实现挂在独特类型上时，要先引入模块，再 `importImpl`。
 
 `std/` 前缀只留给标准库。用户模块路径不能以 `std/` 开头，项目 `root`、`lib` 里的 `std/...` 不参与解析，写了就报错。标准库的 `std/...` 只从内置 std 根找。
 
@@ -215,9 +215,9 @@ export {
 }
 ```
 
-其中，`name` 定义了项目的名称；`root` 定义了项目的根目录，这是 `import` 和 `importImpl` 模块时的基准路径；`lib` 定义了库文件所在的目录列表；`main` 定义了主文件；`entry` 定义了程序的入口函数。
+其中，`name` 定义了项目的名称。`root` 定义了项目的根目录，这是 `import` 和 `importImpl` 模块时的基准路径。`lib` 定义了库文件所在的目录列表。`main` 定义了主文件。`entry` 定义了程序的入口函数。
 
-所有键都可以省略。`name` 默认是清单所在的目录名；`root` 默认是清单所在的目录；`lib` 默认是空列表；`main` 和 `entry` 没有默认值。`main` 省略时，`castam run` 必须显式给入口文件；`entry` 省略时，入口文件的 `export` 值本身就是入口函数。
+所有键都可以省略。`name` 默认是清单所在的目录名。`root` 默认是清单所在的目录。`lib` 默认是空列表。`main` 和 `entry` 没有默认值。`main` 省略时，`castam run` 必须显式给入口文件。`entry` 省略时，入口文件的 `export` 值本身就是入口函数。
 
 清单也是程序，会以脚本的形式运行。它自己的 `import` 和 `importImpl` 只按清单所在目录和全局 `lib` 解析，不能用它自己还没求值出的 `root` 和 `lib`。清单里的神谕调用会真的执行，构建结果可能依赖运行环境。清单的 `export` 和 `exportImpl` 不会进入项目的模块系统，其它模块无法 `import` 及 `importImpl` 清单导出的内容。
 
@@ -237,7 +237,7 @@ main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
   let { io1 = io0 |> os.print("Hello, Castam!") } in
-  w1 |> os.exit
+  w1 |> os.exit(io1)
 
 export { main }
 ```
@@ -255,7 +255,7 @@ export {
 
 入口函数的类型统一是 `affine OSWorld(Ready) -> affine OSWorld(Done)`。运行时把 `affine OSWorld(Ready)` 令牌交给它，执行返回的 `affine OSWorld(Done)` 链。
 
-`World(M)(s)` 和 `IO` 是原语；`os` 提供 `OSState`、`OSWorld`、`start`、`print`、`readLine`、`randomInt`、`exit`、`exitFailure`。`Ready` / `Running` / `Done` 是 `OSState` 的三个状态。
+`World(M)(s)` 和 `IO` 是原语。`os` 提供 `OSState`、`OSWorld`、`start`、`print`、`readLine`、`randomInt`、`exit`、`exitFailure`。`Ready` / `Running` / `Done` 是 `OSState` 的三个状态。
 
 `os.start` 是唯一发放根 `IO` 的地方：
 
@@ -264,13 +264,13 @@ start: affine OSWorld(Ready)
   -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
 ```
 
-`os.print`、`os.readLine`、`os.randomInt` 挂在 `IO` 上，例如 `print: String -> affine IO -> affine IO`。`os.exit` 以退出码 0 结束，`os.exitFailure(code)` 以非零失败码结束。
+`os.print`、`os.readLine`、`os.randomInt` 挂在 `IO` 上，例如 `print: String -> affine IO -> affine IO`。`os.exit` 以退出码 0 结束，`os.exitFailure(code)` 以非零失败码结束。两者同时消费 `IO` 与 `OSWorld` 令牌，退出后不能再执行需要 `IO` 的操作。
 
 业务状态机（如 `ATMWorl`）是独立的令牌族，不能直接接 `OSWorld`。入口只负责 OS 层。要把业务状态机接到入口，需要运行时提供显式的桥接操作，或者把业务状态机作为独立程序入口。
 
 `entry` 写的名字在入口文件的 `export` 组合里找不到，或者类型不是 `affine OSWorld(Ready) -> affine OSWorld(Done)`，都会在编译时报错。
 
-`main` 省略时，`castam run` 必须显式给入口文件；`entry` 仍然按上面的规则生效。命令行显式给了文件时，以命令行为准，`main` 被覆盖，`entry` 仍然生效。
+`main` 省略时，`castam run` 必须显式给入口文件。`entry` 仍然按上面的规则生效。命令行显式给了文件时，以命令行为准，`main` 被覆盖，`entry` 仍然生效。
 
 ## 包管理
 
@@ -288,7 +288,7 @@ total 属性的变化需要特别注意：
 | 普通函数 → total | 向后兼容的能力增强                |
 | total 属性不变   | 不影响这部分接口                  |
 
-显式标注的增删本身不一定改变接口。如果删去标注后编译器仍能推断 total，导出属性就不变；如果推断失败，调用方看到的就是 total 到普通函数的变化。
+显式标注的增删本身不一定改变接口。如果删去标注后编译器仍能推断 total，导出属性就不变。如果推断失败，调用方看到的就是 total 到普通函数的变化。
 
 `castam` 在发布和升级检查中报告这些差异。按语义化版本发布时，丢失 total 通常属于破坏性变化，增加 total 则是兼容的能力增强。这样，普通运行时测试没有覆盖到的接口变化也能被发现。
 
