@@ -21,6 +21,12 @@ TypeUniverse: (i: Nat) -> TypeUniverse(S(i))
 
 `A: TypeUniverse(i)` 且 `i ≤ j` 时，也有 `A: TypeUniverse(j)`。低层类型可以直接用于更高层。
 
+`Int` 是任意精度整数，没有溢出。`Add`、`Mul`、`Neg` 在 `Int` 上是 total。可能失败的操作（例如除法除零、`Int.parse`）必须通过 `Maybe`、`Result` 或 `choice` 返回失败，或者明确声明为运行时错误。固定宽度整数类型不在 V1 中引入。以后需要时新增独立的 `Int64` / `UInt64` 类型，不改变 `Int` 的语义。
+
+`Float` 采用 IEEE-754 binary64。`NaN` 的比较与相等、`+0.0` 与 `-0.0` 的行为按 IEEE-754 规则定义。如果为 `Float` 提供 `Ord` 实现，需要单独定义其全序语义。
+
+`Char` 表示 Unicode 标量值，`String` 表示不可变字符串。长度、下标、切片、规范化和格式化等宿主相关细节由版本化神谕语义表定义。
+
 ## 等式与证明
 
 ```ctm
@@ -354,7 +360,7 @@ getSizedVect: <A: Type>(sv: SizedVect(A), i: Fin(sv.n)) -> A
 ```ctm
 Fin: Nat -> Type
 Fin <- (@Z) => Void
-     <| (@S(k)) => choice { FZ, FS(Fin(k)) }
+    <| (@S(k)) => choice { FZ, FS(Fin(k)) }
 
 integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
 ```
@@ -671,7 +677,7 @@ exit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done)
 exitFailure: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Done)
 ```
 
-`os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数。`print`、`readLine`、`randomInt` 挂在 `IO` 上。`exit` 正常退出，退出码为 0。`exitFailure(code)` 以非零失败码退出。`exit` 和 `exitFailure` 同时消费 `IO` 与 `OSWorld` 令牌。
+`os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数。`print`、`readLine`、`randomInt` 挂在 `IO` 上。`exit` 正常退出，退出码为 0。`exitFailure(code)` 以非零失败码退出。`exit` 和 `exitFailure` 同时消费 `affine IO` 与 `OSWorld` 令牌。
 
 ## 并发
 
@@ -705,7 +711,7 @@ channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A))
   -> { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO }
 ```
 
-这是并发计算和并发 IO 的神谕。`spawn` 分叉父 `IO`，给子 actor 独立 `affine IO`。actor 的最终状态和其中的 `World` 或线性资源通过线性 `Join` 归还。`Sender(A)` 和 `Receiver(A)` 是仿射端点，通道收发同时消费并返回 `IO`。通道负载要求满足 `Unrestricted(A)`。
+这是并发计算和并发 IO 的神谕。`spawn` 分叉父 `affine IO`，给子 actor 独立 `affine IO`。actor 的最终状态和其中的 `World` 或线性资源通过线性 `Join` 归还。`Sender(A)` 和 `Receiver(A)` 是仿射端点，通道收发同时消费并返回 `affine IO`。通道负载要求满足 `Unrestricted(A)`。mailbox 容量由运行时配置决定，不写在 `spawn` 签名里。队列满时 `actorSend` 阻塞。通道容量为 0 时会合，大于 0 时有界缓冲，满时发送阻塞。任一端点关闭后，`channelSend` 和 `channelRecv` 返回 `Closed`。V1 不承诺调度公平性、跨 actor 全局顺序、无死锁或消息必然送达。
 
 ## 运算符
 

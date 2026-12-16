@@ -66,7 +66,7 @@ OSWorld = World(OSState)
 initial: affine OSWorld(Ready)
 ```
 
-`OSWorld` 只负责进程生命周期和退出码。控制台、随机数这类共享服务使用另一类环境能力令牌 `affine IO`。`IO` 没有状态索引，不可复制，通过消费和返回传递使用权限。
+`OSWorld` 只负责进程生命周期和退出码。控制台、随机数这类共享服务使用另一类环境能力令牌 `affine IO`。`IO` 没有状态索引，不可复制，通过消费和返回传递使用权限。在值签名中，环境能力令牌统一写 `affine IO`。裸 `IO` 只表示类型名。
 
 核心内置的环境权限只有 `IO`。`World`、`Sender`、`Receiver`、`Join` 和线性资源令牌属于资源权限或生命周期义务，不要求额外的 `IO`。持有 `IO` 也不能直接操作已有的 `World` 资源。
 
@@ -77,7 +77,7 @@ os.start: affine OSWorld(Ready)
   -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
 ```
 
-它消费 `Ready` 令牌，返回运行中的 OS 令牌、根 `affine IO` 以及进程启动时确定的参数 `List(String)`。不存在通用的 `World -> IO` 转换。
+它消费 `Ready` 令牌，返回运行中的 OS 令牌、根 `affine IO` 以及进程启动时确定的参数 `List(String)`。不存在通用的 `World -> affine IO` 转换。
 
 进程退出由 `OSWorld` 令牌负责：
 
@@ -86,7 +86,7 @@ os.exit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done)
 os.exitFailure: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Done)
 ```
 
-`os.exit` 表示正常退出，退出码为 0。`os.exitFailure(code)` 表示失败退出，`code` 是非零失败退出码。两者同时消费 `IO` 和 `OSWorld(Running)`，退出后没有 `IO` 令牌可用，不能再执行需要 `IO` 的操作。正常退出写 `w |> os.exit(io)`，失败退出写 `w |> os.exitFailure(code, io)`。
+`os.exit` 表示正常退出，退出码为 0。`os.exitFailure(code)` 表示失败退出，`code` 是非零失败退出码。两者同时消费 `affine IO` 和 `OSWorld(Running)`，退出后没有 `affine IO` 令牌可用，不能再执行需要 `IO` 的操作。正常退出写 `w |> os.exit(io)`，失败退出写 `w |> os.exitFailure(code, io)`。
 
 控制台和随机数属于挂在 `IO` 上的共享服务：
 
@@ -311,13 +311,13 @@ channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A))
   -> { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO }
 ```
 
-`Actor(M)` 是可复制的发送句柄，`M` 是消息类型。`spawn(io, state0, handler)` 消费父 `IO`、初始状态和 handler，返回新的父 `IO`、句柄 `Actor(M)` 和线性结束句柄 `Join(S)`。运行时给子 actor 的 handler 提供自己的 `affine IO`。handler 逐条处理消息，消费并返回新的状态和 `IO`。actor 的状态 `S` 对外不可见，可以包含 `affine World(M)(s)`、线性文件、`Sender` 等资源。初始状态整体移动进入 actor，泛型签名不分析内部字段。`actorJoin` 返回最终状态 `S`，线性 `Join(S)` 保证它必须恰好被使用一次。
+`Actor(M)` 是可复制的发送句柄，`M` 是消息类型。`spawn(io, state0, handler)` 消费父 `affine IO`、初始状态和 handler，返回新的父 `affine IO`、句柄 `Actor(M)` 和线性结束句柄 `Join(S)`。运行时给子 actor 的 handler 提供自己的 `affine IO`。handler 逐条处理消息，消费并返回新的状态和 `affine IO`。actor 的状态 `S` 对外不可见，可以包含 `affine World(M)(s)`、线性文件、`Sender` 等资源。初始状态整体移动进入 actor，泛型签名不分析内部字段。`actorJoin` 返回最终状态 `S`，线性 `Join(S)` 保证它必须恰好被使用一次。
 
-每条消息 `M` 以线性方式交给 handler。发送成功就移动给 handler，发送失败用 `Closed(linear M)` 原样返还，不静默丢失资源。每个 actor 的 `mailbox` 按入队顺序处理，跨 actor 没有全局顺序，mailbox 有界。`actorStop` 在队列中排入停止请求，此前入队的消息处理完后退出。停止后的 `actorSend` 返回 `Closed(linear M)`。`actorJoin` 在还没有停止请求时先请求停止，等待退出并返回最终状态。
+每条消息 `M` 以线性方式交给 handler。发送成功就移动给 handler，发送失败用 `Closed(linear M)` 原样返还，不静默丢失资源。每个 actor 的 `mailbox` 按入队顺序处理，跨 actor 没有全局顺序。mailbox 容量由运行时配置决定，不写在 `spawn` 签名里。队列满时 `actorSend` 阻塞，直到出现空位或 actor 停止。`actorStop` 设置停止状态，此前入队的消息处理完后退出。停止后的 `actorSend` 立即返回 `Closed(linear M)`。`actorJoin` 在还没有停止请求时先请求停止，等待退出并返回最终状态。
 
-`channel(capacity, io)` 返回有向的仿射端点 `Sender(A)` 和 `Receiver(A)`。容量 `Nat` 提供有界缓冲和背压，`0` 表示会合。丢弃发送端即关闭，`channelRecv` 返回 `Closed`。通道收发同时消费并返回 `IO`，避免 `OSWorld` 进入 `Done` 后还保留可用端点继续操作。
+`channel(capacity, io)` 返回有向的仿射端点 `Sender(A)` 和 `Receiver(A)`。容量 `Nat` 提供有界缓冲和背压。`0` 表示会合，发送阻塞直到有接收方就绪。容量大于 0 时缓冲满则发送阻塞。通道内消息按发送顺序传递。任一端点被丢弃后，通道关闭。`channelRecv` 和 `channelSend` 都返回 `Closed`。`channelSend` 的 `Closed` 分支不带负载，缓冲中未消费的消息可以丢弃。通道收发同时消费并返回 `affine IO`，避免 `OSWorld` 进入 `Done` 后还保留可用端点继续操作。
 
-`A` 带 `Unrestricted(A)` 约束，表示 `A` 的每个运行时值都可以自由复制和丢弃。这个约束由编译器判断并在运行时擦除。通道关闭时缓冲区里未消费的消息可能被丢弃，只有无限制值才能作为负载。需要移动线性资源时走 actor 状态或 actor 消息。多个生产者通过共享可复制的 `Actor(M)` 句柄实现，多个消费者通过 actor 分发。
+`A` 带 `Unrestricted(A)` 约束，表示 `A` 的每个运行时值都可以自由复制和丢弃。这个约束由编译器判断并在运行时擦除。`Int`、`List(Int)` 和纯组合满足该约束。`World`、`IO`、`Sender`、`Receiver`、`Join` 不满足。函数类型按外层多重性判断，无限制函数类型满足，`affine`、`linear` 和 `erase` 函数类型不满足。用户不能为 `Unrestricted(A)` 编写 `impl`。通道关闭时缓冲区里未消费的消息可能被丢弃，只有无限制值才能作为负载。需要移动线性资源时走 actor 状态或 actor 消息。多个生产者通过共享可复制的 `Actor(M)` 句柄实现，多个消费者通过 actor 分发。
 
 一个求和的 actor：
 
@@ -335,6 +335,13 @@ main = (w0) =>
 ```
 
 `World` 状态机不能分叉。`Door` 的 `Closed` 和 `Open` 只能由一个所有者管理。要把状态机交给子 actor，就把它放进 actor 初始状态 `S` 或消息里移动过去，父 actor 之后不能再使用它，退出时通过 `Join` 取回。
+
+### 并发语义约定
+
+- 调度、阻塞和唤醒由运行时负责。V1 不承诺调度公平性、跨 actor 全局消息顺序、无死锁或消息在有限时间内送达。
+- 阻塞中的 `actorSend`、`channelSend`、`channelRecv`、`actorJoin` 可能无限等待。只有对端关闭、停止流程或进程终止能解除等待。
+- 未处理的运行时错误终止整个进程。可恢复失败必须通过 `Result` 或 `choice` 携带状态返回。
+- 取消、超时和 `select` 不属于 V1，后续作为新增神谕原语加入，不改变现有令牌的所有权规则。
 
 ## 神谕分类
 

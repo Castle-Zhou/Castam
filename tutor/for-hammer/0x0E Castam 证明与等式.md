@@ -20,7 +20,7 @@ Equal: <A: Type>(A, A) -> Type
 
 `A` 是隐式的，平时写 `Equal(x, y)`，类型可以直接从 `x` 和 `y` 推断。推断不出时写 `Equal<Int>(x, y)`。
 
-`Equal` 是神谕类型，不能用 `choice` 定义。`Equal(x, y)` 只在 `x` 和 `y` 归一化相等时有证明，普通 `choice` 表达不了这种带索引的构造子。
+`Equal` 是神谕类型，不能用 `choice` 定义。`Equal(x, y)` 的形成不要求 `x` 和 `y` 定义性相等。只有构造 `Refl` 时，才要求两边定义性相等。普通 `choice` 表达不了这种带索引的构造子。
 
 等式的证明只有一个构造子：
 
@@ -28,7 +28,7 @@ Equal: <A: Type>(A, A) -> Type
 Refl: <A: Type, x: A>(erase Equal(x, x))
 ```
 
-`Refl` 不带参数，`A` 和 `x` 由期望类型推断。`Refl` 表示 `x` 与 `x` 相等的证明，显然这是恒成立的。`erase` 表示这个证明只在类型检查时存在，运行时不占空间。
+`Refl` 不带参数，`A` 和 `x` 由期望类型推断。`Refl` 表示 `x` 与 `x` 相等的证明。`erase` 表示这个证明只在类型检查时存在，运行时不占空间。
 
 ```ctm
 oneEqOne: erase Equal(1, 1)
@@ -302,16 +302,35 @@ noSS = <k, j>(c, p) => c(sInjective(p))
 ```ctm
 decEqNat: (n: Nat, m: Nat) -> Dec(Equal(n, m))
 decEqNat <- (@Z, Z) => Yes(Refl)
-          <| (@Z, S(k)) => No(noZS(k))
-          <| (@S(k), Z) => No(noSZ(k))
-          <| (@S(k), S(j)) =>
-               decEqNat(k, j) |> (
-                 (@Yes(p)) => Yes(cong(S, p))
-                 <| (@No(c)) => No(noSS(c))
-               )
+         <| (@Z, S(k)) => No(noZS(k))
+         <| (@S(k), Z) => No(noSZ(k))
+         <| (@S(k), S(j)) =>
+              decEqNat(k, j) |> (
+                (@Yes(p)) => Yes(cong(S, p))
+                <| (@No(c)) => No(noSS(c))
+              )
 ```
 
 `Z` / `Z` 直接 `Yes(Refl)`。`Z` / `S(k)` 和 `S(k)` / `Z` 用 `noZS` / `noSZ`。`S(k)` / `S(j)` 先递归判定 `k` 和 `j`。`Yes(p)` 时用 `cong(S, p)` 得到 `Equal(S(k), S(j))` 的证明。`No(c)` 时用 `noSS(c)` 得到反证。
+
+## 等式理论约定
+
+Castam 的等式是 intensional 的。
+
+- 不引入 K 公理，不引入 UIP，不引入一般证明无关性。
+- `Equal(x, y)` 的形成不要求 `x ≡ y`。只有构造 `Refl` 时才要求两边定义性相等。
+- `Equal(x, y)` 的不同证明不自动定义性相等。`Eq(A)` 接口中的 `eq` 是普通函数，不影响定义性等式。
+
+匹配 `Equal(x, y)` 上的 `@Refl` 时，只使用可逆的索引细化。
+
+- 两边已经定义性相等时直接成功。
+- 一边是可以被分支替换的局部变量时，用另一边替换它。
+- 两边是同一构造子时，递归细化负载。
+- 两边是不同构造子时，分支不可能。
+- 不得从 `f(x) = f(y)` 推出 `x = y`，也不得把任意两个不同中性表达式强行视为相等。
+- 无法确定时，要求进一步拆分或显式标注。
+
+`sInjective` 走“同一构造子递归细化负载”的规则，`noZS` 和 `noSZ` 走构造子冲突规则。`impossible` 只在存在机械可确认的不可达证据时允许，包括 `Equal(Z, S(k))` 上匹配 `Refl`、`Fin(Z)` 归约为 `Void`、索引要求同一值同时是不同构造子，以及细化使参数成为空 `choice`。
 
 ## refinement
 

@@ -264,7 +264,7 @@ start: affine OSWorld(Ready)
   -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
 ```
 
-`os.print`、`os.readLine`、`os.randomInt` 挂在 `IO` 上，例如 `print: String -> affine IO -> affine IO`。`os.exit` 以退出码 0 结束，`os.exitFailure(code)` 以非零失败码结束。两者同时消费 `IO` 与 `OSWorld` 令牌，退出后不能再执行需要 `IO` 的操作。
+`os.print`、`os.readLine`、`os.randomInt` 挂在 `IO` 上，例如 `print: String -> affine IO -> affine IO`。`os.exit` 以退出码 0 结束，`os.exitFailure(code)` 以非零失败码结束。两者同时消费 `affine IO` 与 `OSWorld` 令牌，退出后不能再执行需要 `IO` 的操作。
 
 业务状态机（如 `ATMWorl`）是独立的令牌族，不能直接接 `OSWorld`。入口只负责 OS 层。要把业务状态机接到入口，需要运行时提供显式的桥接操作，或者把业务状态机作为独立程序入口。
 
