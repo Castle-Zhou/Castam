@@ -43,6 +43,17 @@
   term
   span)
 
+(defstruct sem-literal
+  kind
+  value
+  span)
+
+(defstruct sem-blocked-if
+  condition
+  then
+  else
+  span)
+
 (defstruct sem-neutral-head
   kind
   value)

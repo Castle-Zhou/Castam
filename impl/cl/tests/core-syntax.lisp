@@ -178,7 +178,7 @@
                   '(:app-group (:global "std:f") ((:var 0))))
             (cons (castam::make-core-record-type :fields (list field))
                   '(:record-type
-                    ((:field "n" (:global "std:Nat")))))
+                    ((:field "n" (:global "std:Nat") :default :runtime))))
             (cons (castam::make-core-record-value :entries (list entry))
                   '(:record-value
                     ((:entry "n" (:global "std:Z")))))
@@ -212,3 +212,53 @@
           (castam::make-core-lam-group
            :binders (list binder)
            :body (core-test-var 0)))))))
+
+(test core-field-metadata-defaults-and-overrides
+  (let ((plain (castam::make-core-field
+                :name "x" :type (core-test-global "std:Nat")))
+        (stealth (castam::make-core-field
+                  :name "proof"
+                  :type (core-test-global "std:Equal")
+                  :multiplicity :affine
+                  :relevance :erased)))
+    (is (eq :default (castam::core-field-multiplicity plain)))
+    (is (eq :runtime (castam::core-field-relevance plain)))
+    (is (eq :affine (castam::core-field-multiplicity stealth)))
+    (is (eq :erased (castam::core-field-relevance stealth)))
+    (is (equal '(:field "proof" (:global "std:Equal") :affine :erased)
+               (castam::core-field->s-expression stealth)))))
+
+(test core-printer-covers-literals-and-if
+  (let ((cases
+          (list
+           (cons (castam::make-core-literal :kind :integer :value 42)
+                 '(:literal :integer 42))
+           (cons (castam::make-core-literal :kind :float :value 1.5)
+                 '(:literal :float 1.5))
+           (cons (castam::make-core-literal :kind :string :value "yes")
+                 '(:literal :string "yes"))
+           (cons (castam::make-core-literal :kind :boolean :value t)
+                 '(:literal :boolean t))
+           (cons (castam::make-core-if
+                  :condition (core-test-var 0)
+                  :then (castam::make-core-literal :kind :integer :value 1)
+                  :else (castam::make-core-literal :kind :integer :value 2))
+                 '(:if (:var 0) (:literal :integer 1)
+                       (:literal :integer 2))))))
+    (dolist (test-case cases)
+      (is (equal (cdr test-case)
+                 (castam::core-term->s-expression (car test-case)))))))
+
+(test core-shift-walks-literal-and-if
+  (let* ((term (castam::make-core-if
+                :condition (core-test-var 0)
+                :then (castam::make-core-literal :kind :integer :value 1)
+                :else (core-test-var 1)))
+         (shifted (castam::core-shift term 2 0)))
+    (is (castam::core-if-p shifted))
+    (is (= 2 (castam::core-var-index
+              (castam::core-if-condition shifted))))
+    (is (= 3 (castam::core-var-index
+              (castam::core-if-else shifted))))
+    (is (= 1 (castam::core-literal-value
+              (castam::core-if-then shifted))))))

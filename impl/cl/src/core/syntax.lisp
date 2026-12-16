@@ -23,6 +23,8 @@
 (defstruct core-field
   name
   type
+  (multiplicity :default)
+  (relevance :runtime)
   span)
 
 (defstruct core-pi-group
@@ -63,6 +65,17 @@
   binder
   value
   body
+  span)
+
+(defstruct core-literal
+  kind
+  value
+  span)
+
+(defstruct core-if
+  condition
+  then
+  else
   span)
 
 (define-condition core-syntax-error (error)
@@ -156,7 +169,15 @@
         :binder binder
         :value (core-walk (core-let-value term) on-var depth)
         :body (core-walk (core-let-body term) on-var (1+ depth))
-        :span (core-let-span term))))))
+        :span (core-let-span term))))
+    (core-literal
+     term)
+    (core-if
+     (make-core-if
+      :condition (core-walk (core-if-condition term) on-var depth)
+      :then (core-walk (core-if-then term) on-var depth)
+      :else (core-walk (core-if-else term) on-var depth)
+      :span (core-if-span term)))))
 
 (defun core-shift (term delta cutoff)
   (core-walk

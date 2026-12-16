@@ -11,7 +11,9 @@
 (defun core-field->s-expression (field)
   `(:field
     ,(core-field-name field)
-    ,(core-term->s-expression (core-field-type field))))
+    ,(core-term->s-expression (core-field-type field))
+    ,(core-field-multiplicity field)
+    ,(core-field-relevance field)))
 
 (defun core-term->s-expression (term)
   (etypecase term
@@ -57,4 +59,11 @@
      `(:let
        ,(core-binder->s-expression (core-let-binder term))
        ,(core-term->s-expression (core-let-value term))
-       ,(core-term->s-expression (core-let-body term))))))
+       ,(core-term->s-expression (core-let-body term))))
+    (core-literal
+     `(:literal ,(core-literal-kind term) ,(core-literal-value term)))
+    (core-if
+     `(:if
+       ,(core-term->s-expression (core-if-condition term))
+       ,(core-term->s-expression (core-if-then term))
+       ,(core-term->s-expression (core-if-else term))))))

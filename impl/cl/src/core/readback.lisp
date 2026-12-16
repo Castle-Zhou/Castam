@@ -185,6 +185,17 @@
       :span (sem-record-value-span value)))
     ((sem-neutral-p value)
      (readback-neutral value depth))
+    ((sem-literal-p value)
+     (make-core-literal
+      :kind (sem-literal-kind value)
+      :value (sem-literal-value value)
+      :span (sem-literal-span value)))
+    ((sem-blocked-if-p value)
+     (make-core-if
+      :condition (readback-value (sem-blocked-if-condition value) depth)
+      :then (readback-value (sem-blocked-if-then value) depth)
+      :else (readback-value (sem-blocked-if-else value) depth)
+      :span (sem-blocked-if-span value)))
     ((or (sem-level-zero-p value)
          (sem-level-succ-p value)
          (sem-level-max-p value)

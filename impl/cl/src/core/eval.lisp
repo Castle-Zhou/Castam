@@ -28,6 +28,14 @@
       :head (sem-neutral-head function)
       :spine (append (sem-neutral-spine function)
                      (list (make-sem-neutral-app :arguments arguments)))))
+    ((sem-blocked-if-p function)
+     (make-sem-blocked-if
+      :condition (sem-blocked-if-condition function)
+      :then (apply-semantic-function
+             (sem-blocked-if-then function) arguments)
+      :else (apply-semantic-function
+             (sem-blocked-if-else function) arguments)
+      :span (sem-blocked-if-span function)))
     (t
      (error 'core-eval-error
             :kind :not-a-function
@@ -50,6 +58,14 @@
       :head (sem-neutral-head record)
       :spine (append (sem-neutral-spine record)
                      (list (make-sem-neutral-projection :key key)))))
+    ((sem-blocked-if-p record)
+     (make-sem-blocked-if
+      :condition (sem-blocked-if-condition record)
+      :then (project-semantic-record
+             (sem-blocked-if-then record) key)
+      :else (project-semantic-record
+             (sem-blocked-if-else record) key)
+      :span (sem-blocked-if-span record)))
     (t
      (error 'core-eval-error
             :kind :not-a-record
@@ -118,4 +134,21 @@
      (let ((value (eval-core (core-let-value term) env global-env)))
        (eval-core (core-let-body term)
                   (semantic-env-extend env (list value))
-                  global-env)))))
+                  global-env)))
+    (core-literal
+     (make-sem-literal
+      :kind (core-literal-kind term)
+      :value (core-literal-value term)
+      :span (core-literal-span term)))
+    (core-if
+     (let ((condition (eval-core (core-if-condition term) env global-env)))
+       (if (and (sem-literal-p condition)
+                (eq (sem-literal-kind condition) :boolean))
+           (if (sem-literal-value condition)
+               (eval-core (core-if-then term) env global-env)
+               (eval-core (core-if-else term) env global-env))
+           (make-sem-blocked-if
+            :condition condition
+            :then (eval-core (core-if-then term) env global-env)
+            :else (eval-core (core-if-else term) env global-env)
+            :span (core-if-span term)))))))

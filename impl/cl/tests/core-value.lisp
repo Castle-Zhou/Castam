@@ -1735,3 +1735,208 @@
         (castam::convert-neutral pi-type record-type)
       (is (not ok))
       (is (keywordp reason)))))
+
+(defun cv-literal (kind value &key span)
+  (castam::make-core-literal :kind kind :value value :span span))
+
+(defun cv-if (condition then else &key span)
+  (castam::make-core-if
+   :condition condition :then then :else else :span span))
+
+(test core-eval-literal-semantics
+  (let ((value (castam::eval-core (cv-literal :integer 42) nil nil)))
+    (is (castam::sem-literal-p value))
+    (is (eq :integer (castam::sem-literal-kind value)))
+    (is (= 42 (castam::sem-literal-value value))))
+  (let ((value (castam::eval-core (cv-literal :boolean t) nil nil)))
+    (is (castam::sem-literal-p value))
+    (is (eq :boolean (castam::sem-literal-kind value)))
+    (is (eq t (castam::sem-literal-value value))))
+  (let ((value (castam::eval-core (cv-literal :string "yes") nil nil)))
+    (is (equal "yes" (castam::sem-literal-value value))))
+  (let ((value (castam::eval-core (cv-literal :float 1.5) nil nil)))
+    (is (= 1.5 (castam::sem-literal-value value)))))
+
+(test core-eval-if-selects-boolean-branch-lazily
+  (let* ((bad-branch (cv-projection (cv-record-value nil) "missing"))
+         (true-term (cv-if (cv-literal :boolean t)
+                           (cv-literal :integer 7)
+                           bad-branch))
+         (false-term (cv-if (cv-literal :boolean nil)
+                            bad-branch
+                            (cv-literal :integer 8)))
+         (true-value (castam::eval-core true-term nil nil))
+         (false-value (castam::eval-core false-term nil nil)))
+    (is (castam::sem-literal-p true-value))
+    (is (= 7 (castam::sem-literal-value true-value)))
+    (is (castam::sem-literal-p false-value))
+    (is (= 8 (castam::sem-literal-value false-value)))))
+
+(test core-eval-if-with-blocked-condition-builds-neutral
+  (let* ((condition (cv-global-term "user:c"))
+         (term (cv-if condition
+                      (cv-literal :integer 1)
+                      (cv-literal :integer 2)))
+         (value (castam::eval-core term nil nil)))
+    (is (castam::sem-blocked-if-p value))
+    (is (castam::sem-neutral-p (castam::sem-blocked-if-condition value)))
+    (is (castam::sem-literal-p (castam::sem-blocked-if-then value)))
+    (is (castam::sem-literal-p (castam::sem-blocked-if-else value)))
+    (let ((back (castam::readback-value value 0)))
+      (is (castam::core-if-p back))
+      (is (equal '(:global "user:c")
+                 (castam::core-term->s-expression
+                  (castam::core-if-condition back))))
+      (is (equal '(:literal :integer 1)
+                 (castam::core-term->s-expression
+                  (castam::core-if-then back)))))))
+
+(test core-readback-literal-values
+  (let ((term (cv-literal :string "hello")))
+    (let ((back (castam::readback-value
+                 (castam::eval-core term nil nil) 0)))
+      (is (castam::core-literal-p back))
+      (is (eq :string (castam::core-literal-kind back)))
+      (is (equal "hello" (castam::core-literal-value back))))))
+
+(test core-blocked-if-app-and-projection-distribute
+  (let* ((blocked (castam::make-sem-blocked-if
+                   :condition (castam::make-sem-neutral-global "user:c")
+                   :then (castam::eval-core
+                          (cv-lam
+                           (list (cv-binder "x" (cv-global-term "std:Nat")))
+                           (cv-var 0))
+                          nil nil)
+                   :else (castam::eval-core
+                          (cv-lam
+                           (list (cv-binder "x" (cv-global-term "std:Nat")))
+                           (cv-literal :integer 2))
+                          nil nil)))
+         (applied (castam::apply-semantic-function
+                   blocked
+                   (list (castam::eval-core
+                          (cv-literal :integer 3) nil nil)))))
+    (is (castam::sem-blocked-if-p applied))
+    (let ((then-value (castam::sem-blocked-if-then applied))
+          (else-value (castam::sem-blocked-if-else applied)))
+      (is (castam::sem-literal-p then-value))
+      (is (= 3 (castam::sem-literal-value then-value)))
+      (is (castam::sem-literal-p else-value))
+      (is (= 2 (castam::sem-literal-value else-value)))))
+  (let* ((record (castam::eval-core
+                  (cv-record-value
+                   (list (cv-entry "n" (cv-literal :integer 9))))
+                  nil nil))
+         (blocked (castam::make-sem-blocked-if
+                   :condition (castam::make-sem-neutral-global "user:c")
+                   :then record
+                   :else record))
+         (projected (castam::project-semantic-record blocked "n")))
+    (is (castam::sem-blocked-if-p projected))
+    (is (= 9 (castam::sem-literal-value
+              (castam::sem-blocked-if-then projected))))))
+
+(test core-conversion-literals-and-blocked-if
+  (multiple-value-bind (ok reason)
+      (castam::convert-canonical
+       (castam::eval-core (cv-literal :integer 1) nil nil)
+       (castam::eval-core (cv-literal :integer 1) nil nil))
+    (is (not (null ok)))
+    (is (eq :equal reason)))
+  (multiple-value-bind (ok reason)
+      (castam::convert-canonical
+       (castam::eval-core (cv-literal :integer 1) nil nil)
+       (castam::eval-core (cv-literal :integer 2) nil nil))
+    (is (not ok))
+    (is (keywordp reason)))
+  (multiple-value-bind (ok reason)
+      (castam::convert-canonical
+       (castam::eval-core (cv-literal :boolean t) nil nil)
+       (castam::eval-core (cv-literal :boolean nil) nil nil))
+    (is (not ok))
+    (is (keywordp reason)))
+  (let* ((condition (cv-global-term "user:c"))
+         (a (castam::eval-core
+             (cv-if condition
+                    (cv-literal :integer 1)
+                    (cv-literal :integer 2))
+             nil nil))
+         (b (castam::eval-core
+             (cv-if condition
+                    (cv-literal :integer 1)
+                    (cv-literal :integer 2))
+             nil nil))
+         (d (castam::eval-core
+             (cv-if condition
+                    (cv-literal :integer 1)
+                    (cv-literal :integer 3))
+             nil nil)))
+    (multiple-value-bind (ok reason)
+        (castam::convert-canonical a b)
+      (is (not (null ok)))
+      (is (eq :equal reason)))
+    (multiple-value-bind (ok reason)
+        (castam::convert-canonical a d)
+      (is (not ok))
+      (is (keywordp reason)))))
+
+(test core-conversion-eta-under-blocked-if
+  (let* ((int (cv-global-term "std:Int"))
+         (pi-term (cv-pi (list (cv-binder "x" int)) int))
+         (pi-value (castam::eval-core pi-term nil nil))
+         (lam-id (cv-lam (list (cv-binder "x" int)) (cv-var 0)))
+         (condition (cv-global-term "user:c"))
+         (left (castam::eval-core
+                (cv-if condition lam-id lam-id) nil nil))
+         (right (castam::eval-core
+                 (cv-if condition lam-id lam-id) nil nil)))
+    (multiple-value-bind (ok reason)
+        (castam::convert-value pi-value left right)
+      (is (not (null ok)))
+      (is (eq :equal reason)))
+    (let* ((other-body (cv-lam (list (cv-binder "x" int))
+                               (cv-literal :integer 1)))
+           (other (castam::eval-core
+                   (cv-if condition other-body other-body) nil nil)))
+      (multiple-value-bind (ok reason)
+          (castam::convert-value pi-value left other)
+        (is (not ok))
+        (is (keywordp reason)))))
+  (let* ((int (cv-global-term "std:Int"))
+         (pi-term (cv-pi (list (cv-binder "x" int)) int))
+         (pi-value (castam::eval-core pi-term nil nil))
+         (condition (cv-global-term "user:c"))
+         (value (castam::eval-core
+                 (cv-if condition
+                        (cv-lam (list (cv-binder "x" int)) (cv-var 0))
+                        (cv-lam (list (cv-binder "x" int))
+                                (cv-literal :integer 1)))
+                 nil nil))
+         (ready (castam::readback-at pi-value value 0)))
+    (is (castam::core-lam-group-p ready))
+    (is (castam::core-if-p
+         (castam::core-lam-group-body ready)))))
+
+(test core-level-strong-neutral-covers-blocked-if
+  (let* ((condition (cv-global-term "user:c"))
+         (a (castam::eval-core
+             (cv-if condition
+                    (cv-literal :boolean t)
+                    (cv-literal :boolean nil))
+             nil nil))
+         (b (castam::eval-core
+             (cv-if condition
+                    (cv-literal :boolean t)
+                    (cv-literal :boolean nil))
+             nil nil))
+         (c (castam::eval-core
+             (cv-if condition
+                    (cv-literal :boolean t)
+                    (cv-literal :boolean t))
+             nil nil)))
+    (is (castam::level-equal-p
+         (castam::make-sem-level-neutral a)
+         (castam::make-sem-level-neutral b)))
+    (is (not (castam::level-equal-p
+              (castam::make-sem-level-neutral a)
+              (castam::make-sem-level-neutral c))))))
