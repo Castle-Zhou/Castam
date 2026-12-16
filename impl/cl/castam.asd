@@ -17,7 +17,8 @@
                                (:file "level")
                                (:file "eval")
                                (:file "readback")
-                               (:file "conversion")))
+                               (:file "conversion")
+                               (:file "kernel")))
                  (:file "main")))))
 
 (asdf:defsystem #:castam/tests
@@ -29,7 +30,8 @@
                  (:file "parser")
                  (:file "core-syntax")
                  (:file "core-value")
-                 (:file "core-conversion"))))
+                 (:file "core-conversion")
+                 (:file "core-kernel"))))
   :perform (asdf:test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :castam-tests :run-tests)))

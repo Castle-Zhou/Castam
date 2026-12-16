@@ -1,0 +1,710 @@
+(in-package #:castam-tests)
+
+(defun kt-env ()
+  (castam::standard-core-environment))
+
+(defun kt-ctx ()
+  (castam::empty-kernel-context))
+
+(defun kt-global (id)
+  (castam::make-core-global :id id))
+
+(defun kt-var (index)
+  (castam::make-core-var :index index))
+
+(defun kt-literal (kind value &key span)
+  (castam::make-core-literal :kind kind :value value :span span))
+
+(defun kt-app (function arguments &key span)
+  (castam::make-core-app-group
+   :function function :arguments arguments :span span))
+
+(defun kt-binder (name type &key
+                             (multiplicity :default)
+                             (visibility :explicit)
+                             (relevance :runtime)
+                             span)
+  (castam::make-core-binder
+   :name name :type type
+   :multiplicity multiplicity
+   :visibility visibility
+   :relevance relevance
+   :span span))
+
+(defun kt-pi (binders result &key total-p span)
+  (castam::make-core-pi-group
+   :binders binders :result result
+   :total-p total-p :span span))
+
+(defun kt-lam (binders body &key span)
+  (castam::make-core-lam-group
+   :binders binders :body body :span span))
+
+(defun kt-record-type (fields &key span)
+  (castam::make-core-record-type :fields fields :span span))
+
+(defun kt-field (name type &key
+                            (multiplicity :default)
+                            (relevance :runtime)
+                            span)
+  (castam::make-core-field
+   :name name :type type
+   :multiplicity multiplicity
+   :relevance relevance
+   :span span))
+
+(defun kt-record-value (entries &key span)
+  (castam::make-core-record-value :entries entries :span span))
+
+(defun kt-entry (name value &key span)
+  (castam::make-core-record-entry
+   :name name :value value :span span))
+
+(defun kt-projection (object key &key span)
+  (castam::make-core-projection
+   :object object :key key :span span))
+
+(defun kt-let (binder value body &key span)
+  (castam::make-core-let
+   :binder binder :value value :body body :span span))
+
+(defun kt-universe (level &key span)
+  (castam::make-core-universe :level level :span span))
+
+(defun kt-type-value (env ctx term)
+  (castam::kernel-evaluate-type env ctx term))
+
+(defun kt-error (thunk)
+  (handler-case
+      (progn (funcall thunk) nil)
+    (castam::core-type-error (condition)
+      condition)))
+
+(defun kt-error-code (thunk)
+  (let ((condition (kt-error thunk)))
+    (and condition (castam::core-type-error-code condition))))
+
+(defun kt-level-wise (env term)
+  (castam::sem-universe-level
+   (castam::infer-core-term env (kt-ctx) term)))
+
+(test kernel-standard-types-and-literals
+  (let* ((env (kt-env))
+         (ctx (kt-ctx)))
+    (let ((type (castam::infer-core-term env ctx (kt-global "std:Int"))))
+      (is (castam::sem-universe-p type))
+      (is (castam::level-equal-p
+           (castam::sem-universe-level type)
+           (castam::make-sem-level-zero))))
+    (dolist (pair '(("std:Float" :float 1.5)
+                    ("std:Int" :integer 7)
+                    ("std:String" :string "s")
+                    ("std:Bool" :boolean t)))
+      (let* ((name (first pair))
+             (kind (second pair))
+             (value (third pair))
+             (literal (kt-literal kind value))
+             (type (castam::infer-core-term env ctx literal))
+             (expected (castam::make-sem-neutral-global name)))
+        (multiple-value-bind (ok reason)
+            (castam::convert-type type expected)
+          (is (not (null ok)))
+          (is (eq :equal reason)))))
+    (let* ((expected (kt-type-value env ctx (kt-global "std:Int")))
+           (term (kt-literal :integer 3)))
+      (is (eq term
+              (castam::check-core-term env ctx term expected))))
+    (let ((condition
+            (kt-error
+             (lambda ()
+               (castam::check-core-term
+                env ctx (kt-literal :integer 3)
+                (kt-type-value env ctx (kt-global "std:String")))))))
+      (is (not (null condition)))
+      (is (eq :type-mismatch
+              (castam::core-type-error-code condition)))
+      (is (castam::core-type-error-expected condition))
+      (is (castam::core-type-error-actual condition)))
+    (let ((unit-type (kt-type-value env ctx (kt-global "std:Unit")))
+          (unit-value (kt-record-value nil)))
+      (is (eq unit-value
+              (castam::check-core-term env ctx unit-value unit-type))))
+    (let ((true-global (kt-global "std:True")))
+      (is (castam::sem-literal-p
+           (castam::eval-core true-global nil env)))
+      (is (eq t
+              (castam::sem-literal-value
+               (castam::eval-core true-global nil env))))
+      (multiple-value-bind (ok reason)
+          (castam::convert-type
+           (castam::infer-core-term env ctx true-global)
+           (castam::make-sem-neutral-global "std:Bool"))
+        (is (not (null ok)))
+        (is (eq :equal reason))))))
+
+(test kernel-universe-levels
+  (let* ((env (kt-env))
+         (ctx (kt-ctx))
+         (zero (kt-global "std:Z"))
+         (universe-zero-term (kt-universe zero))
+         (inferred (castam::infer-core-term env ctx universe-zero-term))
+         (succ-zero (castam::make-sem-level-succ
+                     (castam::make-sem-level-zero))))
+    (is (castam::sem-universe-p inferred))
+    (is (castam::level-equal-p
+         (castam::sem-universe-level inferred)
+         succ-zero))
+    (let ((expected (castam::make-sem-universe :level succ-zero)))
+      (is (eq universe-zero-term
+              (castam::check-core-term
+               env ctx universe-zero-term expected))))
+    (let ((wrong (castam::make-sem-universe
+                  :level (castam::make-sem-level-zero))))
+      (is (eq :type-mismatch
+              (kt-error-code
+               (lambda ()
+                 (castam::check-core-term
+                  env ctx universe-zero-term wrong)))))))
+  (let* ((env (kt-env))
+         (ctx (kt-ctx))
+         (int-term (kt-global "std:Int"))
+         (universe-zero (castam::make-sem-universe
+                         :level (castam::make-sem-level-zero)))
+         (universe-one (castam::make-sem-universe
+                        :level (castam::make-sem-level-succ
+                                (castam::make-sem-level-zero)))))
+    (is (eq int-term
+            (castam::check-core-term
+             env ctx int-term universe-zero)))
+    (is (eq int-term
+            (castam::check-core-term
+             env ctx int-term universe-one))))
+  (let* ((env (kt-env))
+         (ctx (kt-ctx)))
+    (is (eq :invalid-universe-level
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term
+                env ctx
+                (kt-universe (kt-literal :boolean t)))))))))
+
+(test kernel-pi-lambda-application
+  (let* ((env (kt-env))
+         (ctx (kt-ctx))
+         (int (kt-global "std:Int"))
+         (string (kt-global "std:String"))
+         (pi-term (kt-pi (list (kt-binder "x" int)
+                               (kt-binder "y" string))
+                         int)))
+    (let ((inferred (castam::infer-core-term env ctx pi-term)))
+      (is (castam::sem-universe-p inferred))
+      (is (eq :yes
+              (castam::level-leq
+               (castam::sem-universe-level inferred)
+               (castam::make-sem-level-zero)))))
+    (let* ((lam-term
+             (kt-lam (list (kt-binder "x" int)
+                           (kt-binder "y" string))
+                     (kt-var 0)))
+           (lam-type (castam::infer-core-term env ctx lam-term)))
+      (is (castam::sem-pi-group-p lam-type))
+      (let ((result-type (castam::instantiate-pi-result
+                          lam-type
+                          (list (kt-literal :integer 1)
+                                (kt-literal :string "s")))))
+        (is (castam::sem-neutral-p result-type))
+        (is (equal "std:String"
+                   (castam::sem-neutral-head-value
+                    (castam::sem-neutral-head result-type))))))
+    (let* ((lam-term
+             (kt-lam (list (kt-binder "x" int)
+                           (kt-binder "y" string))
+                     (kt-var 1)))
+           (app-term
+             (kt-app lam-term
+                     (list (kt-literal :integer 1)
+                           (kt-literal :string "s")))))
+      (is (castam::sem-neutral-p
+           (castam::infer-core-term env ctx app-term)))
+      (is (eq app-term
+              (castam::check-core-term
+               env ctx app-term
+               (kt-type-value env ctx int)))))
+    (is (eq :arity-mismatch
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term
+                env ctx
+                (kt-app
+                 (kt-lam (list (kt-binder "x" int)
+                               (kt-binder "y" string))
+                         (kt-var 0))
+                 (list (kt-literal :integer 1))))))))
+    (is (eq :arity-mismatch
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term
+                env ctx
+                (kt-app
+                 (kt-lam nil (kt-literal :integer 1))
+                 (list (kt-literal :integer 1))))))))
+    (is (eq :not-a-function
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term
+                env ctx
+                (kt-app (kt-literal :integer 1) nil))))))
+    (is (eq :unbound-variable
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term env ctx (kt-var 0))))))
+    (is (eq :unknown-global
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term
+                env ctx (kt-global "m:missing"))))))
+    (let ((condition
+            (kt-error
+             (lambda ()
+               (castam::infer-core-term
+                env ctx
+                (kt-app
+                 (kt-lam (list (kt-binder "x" int))
+                         (kt-var 0))
+                 (list (kt-literal :string "no"))))))))
+      (is (not (null condition)))
+      (is (eq :type-mismatch
+              (castam::core-type-error-code condition))))))
+
+(test kernel-lambda-check-and-binder-compatibility
+  (let* ((env (kt-env))
+         (ctx (kt-ctx))
+         (int (kt-global "std:Int"))
+         (pi-value (kt-type-value
+                    env ctx
+                    (kt-pi (list (kt-binder "x" int)) int))))
+    (let ((lam (kt-lam (list (kt-binder "x" int)) (kt-var 0))))
+      (is (eq lam
+              (castam::check-core-term env ctx lam pi-value))))
+    (is (eq :binder-type-mismatch
+            (kt-error-code
+             (lambda ()
+               (castam::check-core-term
+                env ctx
+                (kt-lam (list (kt-binder "x" int)) (kt-var 0))
+                (kt-type-value
+                 env ctx
+                 (kt-pi (list (kt-binder "x" (kt-global "std:String")))
+                        int)))))))
+    (is (eq :binder-mismatch
+            (kt-error-code
+             (lambda ()
+               (castam::check-core-term
+                env ctx
+                (kt-lam (list (kt-binder "x" int :relevance :erased))
+                        (kt-var 0))
+                pi-value)))))
+    (is (eq :arity-mismatch
+            (kt-error-code
+             (lambda ()
+               (castam::check-core-term
+                env ctx
+                (kt-lam (list (kt-binder "x" int)
+                              (kt-binder "y" int))
+                        (kt-var 0))
+                pi-value)))))))
+
+(test kernel-dependent-pi-instantiation
+  (let* ((env (kt-env))
+         (ctx (kt-ctx))
+         (type-term (kt-universe (kt-global "std:Z")))
+         (pi-term
+           (kt-pi
+            (list (kt-binder "A" type-term :relevance :erased)
+                  (kt-binder "x" (kt-var 0)))
+            (kt-var 1)))
+         (pi-type (kt-type-value env ctx pi-term)))
+    (is (castam::sem-pi-group-p pi-type))
+    (let* ((lam-term
+             (kt-lam
+              (list (kt-binder "A" type-term :relevance :erased)
+                    (kt-binder "x" (kt-var 0)))
+              (kt-var 0)))
+           (app-term
+             (kt-app lam-term
+                     (list (kt-global "std:Int")
+                           (kt-literal :integer 42))))
+           (result-type (castam::infer-core-term env ctx app-term)))
+      (is (castam::sem-neutral-p result-type))
+      (is (equal "std:Int"
+                 (castam::sem-neutral-head-value
+                  (castam::sem-neutral-head result-type)))))
+    (is (eq :type-mismatch
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term
+                env ctx
+                (kt-app
+                 (kt-lam
+                  (list (kt-binder "A" type-term :relevance :erased)
+                        (kt-binder "x" (kt-var 0)))
+                  (kt-var 0))
+                 (list (kt-global "std:Int")
+                       (kt-literal :string "no"))))))))
+    (is (eq :type-mismatch
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term
+                env ctx
+                (kt-app
+                 (kt-lam
+                  (list (kt-binder "A" type-term :relevance :erased)
+                        (kt-binder "x" (kt-var 0)))
+                  (kt-var 0))
+                 (list (kt-literal :integer 42)
+                       (kt-literal :integer 1))))))))))
+
+(test kernel-record-type-values-and-projections
+  (let* ((env (kt-env))
+         (ctx (kt-ctx))
+         (int (kt-global "std:Int"))
+         (bool (kt-global "std:Bool"))
+         (record-term (kt-record-type
+                       (list (kt-field "n" int)
+                             (kt-field "flag" bool))))
+         (swapped-term (kt-record-type
+                        (list (kt-field "flag" bool)
+                              (kt-field "n" int))))
+         (record-type (kt-type-value env ctx record-term)))
+    (let ((inferred (castam::infer-core-term env ctx record-term)))
+      (is (castam::sem-universe-p inferred))
+      (is (eq :yes
+              (castam::level-leq
+               (castam::sem-universe-level inferred)
+               (castam::make-sem-level-zero)))))
+    (multiple-value-bind (ok reason)
+        (castam::convert-type
+         record-type
+         (kt-type-value env ctx swapped-term))
+      (is (not ok))
+      (is (keywordp reason)))
+    (let ((value (kt-record-value
+                  (list (kt-entry "n" (kt-literal :integer 3))
+                        (kt-entry "flag" (kt-literal :boolean t))))))
+      (is (eq value
+              (castam::check-core-term env ctx value record-type))))
+    (dolist (value (list
+                    (kt-record-value
+                     (list (kt-entry "flag" (kt-literal :boolean t))
+                           (kt-entry "n" (kt-literal :integer 3))))
+                    (kt-record-value
+                     (list (kt-entry "n" (kt-literal :integer 3))))
+                    (kt-record-value
+                     (list (kt-entry "n" (kt-literal :integer 3))
+                           (kt-entry "flag" (kt-literal :boolean t))
+                           (kt-entry "extra" (kt-literal :integer 4))))))
+      (is (eq :record-field-mismatch
+              (kt-error-code
+               (lambda ()
+                 (castam::check-core-term env ctx value record-type))))))
+    (is (eq :type-mismatch
+            (kt-error-code
+             (lambda ()
+               (castam::check-core-term
+                env ctx
+                (kt-record-value
+                 (list (kt-entry "n" (kt-literal :string "bad"))
+                       (kt-entry "flag" (kt-literal :boolean t))))
+                record-type)))))
+    (is (eq :duplicate-field
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term
+                env ctx
+                (kt-record-type
+                 (list (kt-field "n" int)
+                       (kt-field "n" int))))))))
+    (let* ((ctx-with-record
+             (castam::kernel-context-extend
+              ctx "r" record-type))
+           (proj-flag (kt-projection (kt-var 0) "flag"))
+           (flag-type (castam::infer-core-term
+                       env ctx-with-record proj-flag)))
+      (multiple-value-bind (ok reason)
+          (castam::convert-type
+           flag-type
+           (castam::make-sem-neutral-global "std:Bool"))
+        (is (not (null ok)))
+        (is (eq :equal reason))))
+    (let* ((ctx-with-record
+             (castam::kernel-context-extend ctx "r" record-type)))
+      (is (eq :missing-field
+              (kt-error-code
+               (lambda ()
+                 (castam::infer-core-term
+                  env ctx-with-record
+                  (kt-projection (kt-var 0) "missing"))))))
+      (let* ((int-type (kt-type-value env ctx int))
+             (ctx-int (castam::kernel-context-extend ctx "x" int-type)))
+        (is (eq :not-a-record
+                (kt-error-code
+                 (lambda ()
+                   (castam::infer-core-term
+                    env ctx-int
+                    (kt-projection (kt-var 0) "n"))))))))
+    (let* ((dependent-record
+             (kt-record-type
+              (list (kt-field "A" (kt-universe (kt-global "std:Z"))
+                              :relevance :erased)
+                    (kt-field "x" (kt-var 0)))))
+           (dependent-type (kt-type-value env ctx dependent-record)))
+      (is (castam::sem-record-type-p dependent-type))
+      (let* ((ctx-dep
+               (castam::kernel-context-extend
+                ctx "r" dependent-type))
+             (proj (kt-projection (kt-var 0) "x"))
+             (proj-type (castam::infer-core-term env ctx-dep proj)))
+        (is (castam::sem-neutral-p proj-type))
+        (let ((spine (castam::sem-neutral-spine proj-type)))
+          (is (= 1 (length spine)))
+          (is (castam::sem-neutral-projection-p (first spine)))
+          (is (equal "A"
+                     (castam::sem-neutral-projection-key
+                      (first spine))))))
+      (let ((value
+              (kt-record-value
+               (list (kt-entry "A" (kt-global "std:Int"))
+                     (kt-entry "x" (kt-literal :integer 5))))))
+        (is (eq value
+                (castam::check-core-term
+                 env ctx value dependent-type)))))))
+
+(test kernel-if-and-let
+  (let* ((env (kt-env))
+         (ctx (kt-ctx))
+         (int (kt-global "std:Int"))
+         (if-term
+           (castam::make-core-if
+            :condition (kt-literal :boolean t)
+            :then (kt-literal :integer 1)
+            :else (kt-literal :integer 2))))
+    (let ((type (castam::infer-core-term env ctx if-term)))
+      (is (castam::sem-neutral-p type))
+      (is (equal "std:Int"
+                 (castam::sem-neutral-head-value
+                  (castam::sem-neutral-head type)))))
+    (is (eq if-term
+            (castam::check-core-term
+             env ctx if-term
+             (kt-type-value env ctx int))))
+    (is (eq :type-mismatch
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term
+                env ctx
+                (castam::make-core-if
+                 :condition (kt-literal :integer 1)
+                 :then (kt-literal :integer 1)
+                 :else (kt-literal :integer 2)))))))
+    (is (eq :branch-type-mismatch
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term
+                env ctx
+                (castam::make-core-if
+                 :condition (kt-literal :boolean t)
+                 :then (kt-literal :integer 1)
+                 :else (kt-literal :string "no")))))))
+    (is (eq :type-mismatch
+            (kt-error-code
+             (lambda ()
+               (castam::check-core-term
+                env ctx
+                (castam::make-core-if
+                 :condition (kt-literal :boolean t)
+                 :then (kt-literal :integer 1)
+                 :else (kt-literal :integer 2))
+                (kt-type-value env ctx (kt-global "std:String"))))))))
+  (let* ((env (kt-env))
+         (ctx (kt-ctx))
+         (int-type (kt-type-value env ctx (kt-global "std:Int")))
+         (let-term
+           (kt-let (kt-binder "x" (kt-global "std:Int"))
+                   (kt-literal :integer 42)
+                   (kt-var 0))))
+    (let ((type (castam::infer-core-term env ctx let-term)))
+      (multiple-value-bind (ok reason)
+          (castam::convert-type type
+                                (castam::make-sem-neutral-global "std:Int"))
+        (is (not (null ok)))
+        (is (eq :equal reason))))
+    (is (eq let-term
+            (castam::check-core-term env ctx let-term int-type)))
+    (is (eq :type-mismatch
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term
+                env ctx
+                (kt-let (kt-binder "x" (kt-global "std:Int"))
+                        (kt-literal :string "no")
+                        (kt-var 0)))))))
+    (is (eq :unbound-variable
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term
+                env ctx
+                (kt-let (kt-binder "x" (kt-global "std:Int"))
+                        (kt-literal :integer 1)
+                        (kt-var 1))))))))
+  (let* ((env (kt-env))
+         (ctx (kt-ctx))
+         (type-term (kt-universe (kt-global "std:Z")))
+         (let-term
+           (kt-let
+            (kt-binder "A" type-term :relevance :erased)
+            (kt-global "std:Int")
+            (kt-lam (list (kt-binder "x" (kt-var 0)))
+                    (kt-var 0))))
+         (inferred (castam::infer-core-term env ctx let-term))
+         (domain (castam::instantiate-pi-domain inferred nil)))
+    (is (castam::sem-pi-group-p inferred))
+    (is (castam::sem-neutral-p domain))
+    (is (equal "std:Int"
+               (castam::sem-neutral-head-value
+                (castam::sem-neutral-head domain))))))
+
+(test kernel-definitions-and-program
+  (let* ((env (kt-env))
+         (int-term (kt-global "std:Int"))
+         (literal (kt-literal :integer 42))
+         (span (castam::make-span
+                :start-line 1 :start-column 1
+                :end-line 1 :end-column 3))
+         (definition
+           (castam::make-core-definition
+            :id "m:answer"
+            :kind :alias
+            :signature int-term
+            :body literal
+            :total-p t
+            :pure-p t
+            :span span)))
+    (is (eq definition
+            (castam::check-core-definition env definition)))
+    (let ((condition
+            (kt-error
+             (lambda ()
+               (castam::check-core-definition
+                env
+                (castam::make-core-definition
+                 :id "m:bad"
+                 :kind :alias
+                 :signature int-term
+                 :body (kt-literal :string "no")
+                 :total-p t
+                 :pure-p t))))))
+      (is (not (null condition)))
+      (is (eq :type-mismatch (castam::core-type-error-code condition))))
+    (is (eq :not-a-type
+            (kt-error-code
+             (lambda ()
+               (castam::check-core-definition
+                env
+                (castam::make-core-definition
+                 :id "m:badSig"
+                 :kind :alias
+                 :signature (kt-literal :integer 1)
+                 :body (kt-literal :integer 1)
+                 :total-p t
+                 :pure-p t))))))
+    (is (eq :missing-body
+            (kt-error-code
+             (lambda ()
+               (castam::check-core-definition
+                env
+                (castam::make-core-definition
+                 :id "m:empty"
+                 :kind :alias
+                 :signature int-term
+                 :body nil
+                 :total-p t
+                 :pure-p t))))))
+    (is (eq :unsupported-definition-kind
+            (kt-error-code
+             (lambda ()
+               (castam::check-core-definition
+                env
+                (castam::make-core-definition
+                 :id "m:rec"
+                 :kind :recursive-function
+                 :signature int-term
+                 :body literal
+                 :total-p t
+                 :pure-p t))))))
+    (is (eq :unknown-global
+            (kt-error-code
+             (lambda ()
+               (castam::check-core-definition
+                env
+                (castam::make-core-definition
+                 :id "m:self"
+                 :kind :alias
+                 :signature int-term
+                 :body (kt-global "m:self")
+                 :total-p t
+                 :pure-p t))))))
+    (let* ((first (castam::make-core-definition
+                   :id "m:x"
+                   :kind :alias
+                   :signature int-term
+                   :body literal
+                   :total-p t
+                   :pure-p t))
+           (second (castam::make-core-definition
+                    :id "m:y"
+                    :kind :alias
+                    :signature int-term
+                    :body (kt-global "m:x")
+                    :total-p t
+                    :pure-p t))
+           (program (castam::check-core-program env (list first second))))
+      (is (castam::checked-program-p program))
+      (is (= 2 (length (castam::checked-program-definitions program))))
+      (is (castam::lookup-core-definition
+           (castam::checked-program-global-env program) "m:y"))
+      (is (= 42
+             (castam::sem-literal-value
+              (castam::eval-core
+               (kt-global "m:y") nil
+               (castam::checked-program-global-env program))))))
+    (is (eq :duplicate-definition
+            (kt-error-code
+             (lambda ()
+               (castam::check-core-program
+                env
+                (list
+                 (castam::make-core-definition
+                  :id "m:dup" :kind :alias
+                  :signature int-term :body literal
+                  :total-p t :pure-p t)
+                 (castam::make-core-definition
+                  :id "m:dup" :kind :alias
+                  :signature int-term :body literal
+                  :total-p t :pure-p t)))))))))
+
+(test kernel-error-metadata-preserves-span-and-term
+  (let* ((env (kt-env))
+         (ctx (kt-ctx))
+         (span (castam::make-span
+                :start-line 3 :start-column 2
+                :end-line 3 :end-column 5))
+         (term (kt-app (kt-literal :integer 1) nil :span span))
+         (condition
+           (kt-error
+            (lambda ()
+              (castam::infer-core-term env ctx term)))))
+    (is (not (null condition)))
+    (is (eq :not-a-function
+            (castam::core-type-error-code condition)))
+    (is (eq span (castam::core-type-error-span condition)))
+    (is (eq term (castam::core-type-error-term condition)))))
