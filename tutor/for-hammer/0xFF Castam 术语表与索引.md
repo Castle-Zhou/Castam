@@ -69,8 +69,8 @@
 | `export` / `exportImpl`       | 导出值和实现                                          | `export { Color }`                                    |
 | `import` / `importImpl`       | 导入值和实现                                          | `import("src/color")`                                 |
 | `if` / `then` / `else`        | 条件表达式                                            | `if b then x else y`                                  |
-| `let` / `in`                  | 局部绑定                                              | `let { x = 1 } in x`                                  |
-| `where`                       | 局部绑定。`where 类型名` 解构类型命名空间             | `x where { ... }`。`x where PIN`                      |
+| `let` / `in`                  | 模式绑定，可失败模式需要 `else`                       | `let @ = { x = 1 } in x`                              |
+| `where`                       | 局部绑定组合或打开命名空间                            | `x where { ... }`。`x where PIN`                      |
 | `as`                          | 类型标注 / 转换                                       | `x as Int`                                            |
 | `erase` / `affine` / `linear` | 多重性                                                | `affine World(M)(s)`                                  |
 | `impossible`                  | 不可能分支                                            | `(@Refl) => impossible`                               |

@@ -103,46 +103,61 @@ addComb: ({ x: Int, y: Int }) -> Int =
   (point @ { x, y }) => point.x + point.y
 ```
 
-`@` 还能用于重命名键：
+`@` 还能用于重命名键，组合字段也可以递归嵌套模式：
 
 ```ctm
 swap: ({ x: Int, y: Int }) -> { x: Int, y: Int } =
   (@{ a @ x, b @ y }) => { x = b, y = a }
+
+firstOf: ({ value: Maybe(Int), next: Int }) -> Int =
+  (@{ value = @Some(x), next }) => x
+  <| (@{ value = @None, next }) => next
 ```
+
+组合字段写 `key = pattern` 时，字段值按 `pattern` 匹配。不写 `= pattern` 时，`key` 简写为同名变量绑定。`name @ key` 是重命名的简写。
 
 ### 模式绑定
 
-模式匹配的表达式可以在绑定时直接匹配值，从而提取其中的部分内容。例如：
+模式匹配的表达式可以在绑定时直接匹配值，从而提取其中的部分内容。模式总能匹配时（例如完整的组合模式、变量模式、通配模式、穷尽的构造子模式），可以直接写 `let <pattern> = <expr> in <body>`：
 
 ```ctm
 @{ x, y } = { x = 1, y = 2 }
-@Some(n) = Some(42)
-
-x // 1
-y // 2
-n // 42
-```
-
-模式绑定可能会失败，此时会出现模式匹配错误：
-
-```ctm
-@Some(n) = None // 模式匹配错误，None 不是 Some 的构造子
-```
-
-对组合还可以不写模式以默认绑定：
-
-```ctm
 @ = { x = 1, y = 2 } // x = 1, y = 2
 z@ = { a = 1, b = 2 } // z = { a = 1, b = 2 }, a = 1, b = 2
-```
 
-`let ... in` 也可以使用模式绑定来解构值。例如：
-
-```ctm
 let @{ a @ x, b @ y } = { x = 3, y = 4 } in
   a + b // 7
-
-let @Some(n) = Some(10) in n // 10
 ```
 
-`let { x = 1, y = 2 } in ...` 是组合绑定的糖，不写 `@`。`where` 不支持模式匹配，只能解构组合或独特类型的命名空间。
+模式可能失败时，必须写 `else` 分支。`else` 属于 `let` 绑定，在匹配失败时执行：
+
+```ctm
+let @Some(n) = Some(42) else 0 in n // 42
+let @Some(n) = None else 0 in n // 0
+```
+
+规则如下：
+
+- 模式总能匹配时可以省略 `else`。
+- 模式可能失败时必须带 `else`，否则编译器报错，不再把失败留到运行时。
+- `else` 分支的结果类型和 `in` 后主体的结果类型相同。
+- `else` 分支能看见前面的 `let` 绑定，但看不见当前模式绑定的变量。
+- 成功路径和失败路径上的线性、仿射令牌都必须各自恰好使用一次。
+- 顶层的模式绑定要求模式穷尽，例如 `@ = { x = 1, y = 2 }`。`@Some(n) = None` 这种可失败模式必须改用带 `else` 的 `let` 或穷尽模式。
+
+穷尽检查复用 `total` 函数的覆盖检查，递归检查组合字段、`choice` 构造子和嵌套模式。缺少分支时报告编译错误。
+
+`let` 只支持模式绑定，不再提供 `let { ... } in ...` 组合绑定糖。需要顺序局部绑定时构造组合再用开放模式打开：
+
+```ctm
+let @ = { x = 1, y = 2 } in x + y // 3
+let @ = bob in inc(age) // 26
+```
+
+`let rec in body` 这种隐式打开组合的写法也不支持，必须写 `let @ = rec in body`。需要只取部分键时写明确的模式：
+
+```ctm
+let @{ x, y } = point in x + y
+```
+
+`where` 不支持模式匹配，不能写 `where @Some(n) = a`，也不能写 `where @ = { ... }`。`where` 支持 `where rec` 和 `where Array` 这样的整体打开，或者直接写 `where { ... }` 绑定组合字段。

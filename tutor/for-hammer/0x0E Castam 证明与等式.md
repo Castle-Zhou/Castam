@@ -221,7 +221,7 @@ rewrite(plusComm(k, m),
 
 ```ctm
 plusComm <- (@S(k), m) =>
-  let {
+  let @ = {
     ih = plusComm(k, m),
     step = plusS(m, k)
   } in

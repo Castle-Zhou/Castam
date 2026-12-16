@@ -80,27 +80,20 @@ bob.age  // 25
 
 ## 组合的局部绑定
 
-要访问组合的键，不一定要使用投影。`let ... in` 和 `where` 可以用来对组合进行局部绑定。例如：
+要访问组合的键，不一定要使用投影。`where` 可以把组合的键局部绑定到当前表达式。例如：
 
 ```ctm
-let { x = 1, y = 2 } in x + y // 3
-x + y where { x = 1, y = 2 }  // 3
-
-let bob in inc(age) // 26
-inc(age) where bob  // 26
+x + y where { x = 1, y = 2 } // 3
+inc(age) where bob // 26
 ```
 
-`let` 与 `in` 之间的组合和 `where` 后的组合会被局部绑定到对应的键名。在上面的例子中，`age` 就是 `bob.age` 的局部绑定。
+`where` 后的组合会被整体打开，键绑定到同名局部变量。在上面的例子中，`age` 就是 `bob.age` 的局部绑定。
 
 局部绑定还会遮蔽外部同名的键：
 
 ```ctm
 x = 1
-
-let { x = x + 1 } in x // 2
-
-let { x = x + 1 } in
-let { x = x + 1 } in x // 3
+x + 0 where { x = x + 1 } // 2
 ```
 
 > 提示：`=` 右边如果出现了左边的键名，会被视为外部的同名键，而不是它自己。
@@ -201,4 +194,4 @@ c: Coords = { x = 1, y = 2 }
 isValid("1234" as PIN) where PIN
 ```
 
-`where PIN` 和 `where { ... }` 一样，都是整体解构，作用域限于这个表达式。只想拿几个名字，可以用 `let @{ isValid } = PIN in ...` 来组合绑定。
+`where PIN` 和 `where { ... }` 一样，都是整体解构，作用域限于这个表达式。

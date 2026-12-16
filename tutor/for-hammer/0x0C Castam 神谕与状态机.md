@@ -100,15 +100,15 @@ os.randomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO }
 
 `start`、`print`、`readLine`、`randomInt`、`exit`、`exitFailure` 来自 `os` 模块。例子里省略了 `os.`，完整程序里写 `os.start`、`os.print`、`os.readLine`、`os.exit` 等。
 
-可以用依赖组合 `let { ... } in` 和模式绑定 `let @{ ... } = ... in` 来解构返回值、串联令牌。
+可以用模式绑定 `let @{ ... } = ... in` 和开放绑定 `let @ = { ... } in` 中写入依赖组合来解构返回值、串联令牌。
 
-Hello World：
+至此，我们终于可以写出一个 Hello World 了：
 
 ```ctm
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
-  let { io1 = io0 |> os.print("Hello World") } in
+  let @ = { io1 = io0 |> os.print("Hello World") } in
   w1 |> os.exit(io1)
 ```
 
@@ -219,7 +219,7 @@ ejectCard: (s: ATMState, HasCard(s)) -> affine ATMWorl(s) -> affine ATMWorl(Read
 ```ctm
 atm: affine ATMWorl(Ready) -> affine ATMWorl(Ready)
 atm = (d0) =>
-  let { d1 = insertCard(d0) } in
+  let @ = { d1 = insertCard(d0) } in
   let @{ pin, d2 @ next } = getPIN(d1) in
   d2 |> checkPIN(pin) |> (
     (@Correct(d3)) =>
@@ -238,7 +238,7 @@ atm = (d0) =>
 ```ctm
 bad: affine DoorWorld(Closed) -> affine DoorWorld(Closed)
 bad = (d0) =>
-  let { d1 = ringBell(d0) } in
+  let @ = { d1 = ringBell(d0) } in
   d0 |> open // 错误，重复使用令牌。d0 已经被用在 ringBell 中。
 ```
 
@@ -246,7 +246,7 @@ bad = (d0) =>
 
 纯值不受这个限制。`Int`、普通组合、`choice` 的纯分支都可以随便用。
 
-函数应用 `f(a)` 里，`f` 和 `a` 不能同时使用同一个令牌。`let { x = e1, y = e2 } in body` 也一样，`e1`、`e2`、`body` 各自用的令牌必须互不相交。绑定出来的 `x` / `y` 如果含令牌，也按仿射处理。模式条目 `@{ ... } = e` 同理，`e` 只求值一次，拆出来的键各自受约束。
+函数应用 `f(a)` 里，`f` 和 `a` 不能同时使用同一个令牌。`let @ = { x = e1, y = e2 } in body` 也一样，`e1`、`e2`、`body` 各自用的令牌必须互不相交。绑定出来的 `x` / `y` 如果含令牌，也按仿射处理。模式绑定 `let @{ ... } = e in body` 同理，`e` 只求值一次，拆出来的键各自受约束。
 
 `<|` 分支里，一个令牌最多进一个分支，每个分支各拿一个。含令牌的组合不能整体复制。纯键投影不受限，带令牌的键投影消耗该键。含令牌的 `choice` 也按仿射处理，case 消去消耗一次。
 
@@ -328,11 +328,9 @@ sumHandler = (sum, n, io) => (sum + n, io)
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
-  let {
-    @{ io1 @ io, actor, join } = spawn(io0, 0, sumHandler),
-    @{ state, io2 @ io } = actorJoin(join, io1),
-    io3 = io2 |> os.print(show(state))
-  } in
+  let @{ io1 @ io, actor, join } = spawn(io0, 0, sumHandler) in
+  let @{ state, io2 @ io } = actorJoin(join, io1) in
+  let @ = { io3 = io2 |> os.print(show(state)) } in
   w1 |> os.exit(io3)
 ```
 
