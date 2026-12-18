@@ -6,7 +6,9 @@
        (equal (core-binder-visibility left)
               (core-binder-visibility right))
        (equal (core-binder-relevance left)
-              (core-binder-relevance right))))
+              (core-binder-relevance right))
+       (equal (core-binder-role left)
+              (core-binder-role right))))
 
 (defun %binder-lists-compatible-p (left-binders right-binders)
   (and (= (length left-binders) (length right-binders))
@@ -27,7 +29,9 @@
   (or (sem-universe-p value)
       (sem-pi-group-p value)
       (sem-record-type-p value)
-      (sem-choice-type-p value)))
+      (sem-choice-type-p value)
+      (sem-newtype-type-p value)
+      (sem-meta-p value)))
 
 (defun %safe-apply (function arguments)
   (handler-case
@@ -97,7 +101,26 @@
         (values nil (or reason :blocked-if-branch)))))
   (values t :equal))
 
+(defun %convert-meta (left right context)
+  (unless (eq (sem-meta-cell left) (sem-meta-cell right))
+    (return-from %convert-meta (values nil :meta-mismatch)))
+  (let ((left-args (sem-meta-arguments left))
+        (right-args (sem-meta-arguments right)))
+    (unless (= (length left-args) (length right-args))
+      (return-from %convert-meta (values nil :meta-argument-mismatch)))
+    (loop for left-arg in left-args
+          for right-arg in right-args
+          do (multiple-value-bind (ok reason)
+                 (%convert-canonical left-arg right-arg context)
+               (unless ok
+                 (return-from %convert-meta
+                   (values nil (or reason :meta-argument-mismatch))))))
+    (values t :equal)))
+
 (defun %convert-value (type left right context)
+  (setf type (force-semantic-value type)
+        left (force-semantic-value left)
+        right (force-semantic-value right))
   (cond
     ((sem-pi-group-p type)
      (let ((reason (%check-pi-value type left)))
@@ -179,6 +202,9 @@
         (%convert-blocked-case left right context))
        (t
         (values nil :head-mismatch))))
+    ((sem-newtype-type-p type)
+     (%convert-value (sem-newtype-type-underlying type)
+                     left right context))
     ((sem-record-type-p type)
      (let ((fields (%record-type-fields type))
            (prior-values nil))
@@ -215,13 +241,33 @@
      (%convert-canonical left right context))))
 
 (defun %convert-type (left right context)
+  (setf left (force-semantic-value left)
+        right (force-semantic-value right))
   (cond
+    ((and (sem-meta-p left) (sem-meta-p right))
+     (%convert-meta left right context))
+    ((or (sem-meta-p left) (sem-meta-p right))
+     (values nil :meta-mismatch))
     ((and (sem-universe-p left) (sem-universe-p right))
-     (if (level-equal-p (sem-universe-level left)
-                        (sem-universe-level right)
-                        context)
+     (if (and (eq (level-leq (sem-universe-level left)
+                             (sem-universe-level right))
+                  :yes)
+              (eq (level-leq (sem-universe-level right)
+                             (sem-universe-level left))
+                  :yes))
          (values t :equal)
          (values nil :universe-level)))
+    ((or (sem-newtype-type-p left) (sem-newtype-type-p right))
+     (unless (and (sem-newtype-type-p left)
+                  (sem-newtype-type-p right))
+       (return-from %convert-type (values nil :nominal-mismatch)))
+     (let ((left-id (sem-newtype-type-nominal-id left))
+           (right-id (sem-newtype-type-nominal-id right)))
+       (unless (and left-id right-id (equal left-id right-id))
+         (return-from %convert-type (values nil :nominal-mismatch)))
+       (%convert-type (sem-newtype-type-underlying left)
+                      (sem-newtype-type-underlying right)
+                      context)))
     ((and (sem-pi-group-p left) (sem-pi-group-p right))
      (unless (equal (%pi-group-total-p left)
                     (%pi-group-total-p right))
@@ -379,7 +425,13 @@
     (values t :equal)))
 
 (defun %convert-canonical (left right context)
+  (setf left (force-semantic-value left)
+        right (force-semantic-value right))
   (cond
+    ((and (sem-meta-p left) (sem-meta-p right))
+     (%convert-meta left right context))
+    ((or (sem-meta-p left) (sem-meta-p right))
+     (values nil :meta-mismatch))
     ((and (sem-blocked-if-p left) (sem-blocked-if-p right))
      (%convert-blocked-if left right context))
     ((sem-blocked-if-p left)
@@ -574,6 +626,13 @@
           (setf (core-pi-group-total-p term-copy) total-p)
           (setf (sem-pi-group-term copy) term-copy)
           copy))))
+
+(defun semantic-same-representation-p (left right)
+  (let ((left (unwrap-semantic-newtype (force-semantic-value left)))
+        (right (unwrap-semantic-newtype (force-semantic-value right))))
+    (multiple-value-bind (ok reason)
+        (convert-type left right)
+      (values ok reason))))
 
 (defun type-compatible (actual expected)
   (multiple-value-bind (equal reason)

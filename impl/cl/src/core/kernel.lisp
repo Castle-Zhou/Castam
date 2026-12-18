@@ -32,6 +32,8 @@
   visibility
   relevance
   definition
+  dictionary-interface-id
+  dictionary-arguments
   span)
 
 (defstruct kernel-context
@@ -40,7 +42,8 @@
 
 (defstruct checked-program
   definitions
-  global-env)
+  global-env
+  runtime-definitions)
 
 (defun empty-kernel-context ()
   (make-kernel-context))
@@ -56,6 +59,8 @@
                                 (visibility :explicit)
                                 (relevance :runtime)
                                 definition
+                                dictionary-interface-id
+                                dictionary-arguments
                                 span)
   (let ((context (ensure-kernel-context context)))
     (make-kernel-context
@@ -67,6 +72,8 @@
             :visibility visibility
             :relevance relevance
             :definition definition
+            :dictionary-interface-id dictionary-interface-id
+            :dictionary-arguments dictionary-arguments
             :span span)
            (kernel-context-bindings context))
      :depth (1+ (kernel-context-depth context)))))
@@ -110,6 +117,9 @@
     (core-case-alternative (core-case-alternative-span term))
     (core-rec-group (core-rec-group-span term))
     (core-rec-entry (core-rec-entry-span term))
+    (core-meta (core-meta-span term))
+    (core-newtype (core-newtype-span term))
+    (core-coerce (core-coerce-span term))
     (t nil)))
 
 (defparameter *kernel-default-float-format* 'double-float)
@@ -161,7 +171,27 @@
                          :owner bool
                          :name "False"
                          :unique-id "std:False"
-                         :arguments nil)))
+                         :arguments nil))
+           (int (global "std:Int"))
+           (float (global "std:Float"))
+           (string (global "std:String"))
+           (unary (lambda (domain result)
+                    (make-core-pi-group
+                     :binders (list (make-core-binder
+                                     :name "x"
+                                     :type domain))
+                     :result result
+                     :total-p nil)))
+           (binary (lambda (left right result)
+                     (make-core-pi-group
+                      :binders (list (make-core-binder
+                                      :name "x"
+                                      :type left)
+                                     (make-core-binder
+                                      :name "y"
+                                      :type right))
+                      :result result
+                      :total-p nil))))
       (list
        (cons "std:Nat" (definition "std:Nat" :oracle type-zero nil))
        (cons "std:Int" (definition "std:Int" :oracle type-zero nil))
@@ -173,7 +203,43 @@
        (cons "std:S" (definition "std:S" :oracle s-type nil))
        (cons "std:max" (definition "std:max" :oracle max-type nil))
        (cons "std:True" (definition "std:True" :alias bool true-value))
-       (cons "std:False" (definition "std:False" :alias bool false-value))))))
+       (cons "std:False" (definition "std:False" :alias bool false-value))
+       (cons "std:eqInt" (definition "std:eqInt" :oracle
+                                     (funcall binary int int bool) nil))
+       (cons "std:ltInt" (definition "std:ltInt" :oracle
+                                     (funcall binary int int bool) nil))
+       (cons "std:addInt" (definition "std:addInt" :oracle
+                                      (funcall binary int int int) nil))
+       (cons "std:mulInt" (definition "std:mulInt" :oracle
+                                      (funcall binary int int int) nil))
+       (cons "std:negInt" (definition "std:negInt" :oracle
+                                      (funcall unary int int) nil))
+       (cons "std:divInt" (definition "std:divInt" :oracle
+                                      (funcall binary int int int) nil))
+       (cons "std:eqFloat" (definition "std:eqFloat" :oracle
+                                       (funcall binary float float bool) nil))
+       (cons "std:ltFloat" (definition "std:ltFloat" :oracle
+                                       (funcall binary float float bool) nil))
+       (cons "std:addFloat" (definition "std:addFloat" :oracle
+                                        (funcall binary float float float) nil))
+       (cons "std:mulFloat" (definition "std:mulFloat" :oracle
+                                        (funcall binary float float float) nil))
+       (cons "std:negFloat" (definition "std:negFloat" :oracle
+                                        (funcall unary float float) nil))
+       (cons "std:divFloat" (definition "std:divFloat" :oracle
+                                        (funcall binary float float float) nil))
+       (cons "std:floatFromInt"
+             (definition "std:floatFromInt" :oracle
+                         (funcall unary int float) nil))
+       (cons "std:eqString" (definition "std:eqString" :oracle
+                                        (funcall binary string string bool) nil))
+       (cons "std:ltString" (definition "std:ltString" :oracle
+                                        (funcall binary string string bool) nil))
+       (cons "std:concatString"
+             (definition "std:concatString" :oracle
+                         (funcall binary string string string) nil))
+       (cons "std:eqBool" (definition "std:eqBool" :oracle
+                                      (funcall binary bool bool bool) nil))))))
 
 (defun kernel-primitive-type (global-env id)
   (eval-core (make-core-global :id id) nil global-env))
@@ -436,7 +502,9 @@
 
 (defun kernel-infer-projection (global-env context term)
   (let* ((object-term (core-projection-object term))
-         (object-type (infer-core-term global-env context object-term))
+         (object-type
+           (unwrap-semantic-newtype
+            (infer-core-term global-env context object-term)))
          (key (core-projection-key term)))
     (unless (sem-record-type-p object-type)
       (kernel-error :not-a-record
@@ -466,6 +534,30 @@
                                       object-value
                                       (core-field-name field))))))
         (instantiate-record-field-type object-type index prior-values)))))
+
+(defun kernel-infer-newtype (global-env context term)
+  (let* ((underlying-term (core-newtype-underlying term))
+         (underlying-type (infer-core-term global-env context underlying-term)))
+    (kernel-require-universe underlying-type underlying-term)
+    underlying-type))
+
+(defun kernel-infer-coerce (global-env context term)
+  (let* ((inner-term (core-coerce-term term))
+         (source-type (infer-core-term global-env context inner-term))
+         (target-term (core-coerce-type term))
+         (target-type
+           (kernel-evaluate-type global-env context target-term)))
+    (multiple-value-bind (ok reason)
+        (semantic-same-representation-p source-type target-type)
+      (unless ok
+        (kernel-error :invalid-coercion
+                      "expression representation cannot be converted with as"
+                      :span (core-coerce-span term)
+                      :term term
+                      :expected target-type
+                      :actual source-type
+                      :reason reason)))
+    target-type))
 
 (defun kernel-infer-let (global-env context term)
   (let* ((binder (core-let-binder term))
@@ -803,6 +895,23 @@
                         :reason reason)))
       then-type)))
 
+(defun kernel-infer-meta (global-env context term)
+  (let ((cell (core-meta-cell term)))
+    (unless cell
+      (kernel-error :invalid-meta
+                    "metavariable term has no cell"
+                    :span (core-meta-span term)
+                    :term term))
+    (let ((type-value (meta-cell-type-semantic cell)))
+      (if type-value
+          (force-semantic-value type-value)
+          (kernel-evaluate-type
+           global-env context
+           (core-shift (meta-cell-type-core cell)
+                       (- (kernel-context-depth context)
+                          (meta-cell-depth cell))
+                       0))))))
+
 (defun infer-core-term (global-env context term)
   (let ((context (ensure-kernel-context context)))
     (etypecase term
@@ -874,7 +983,13 @@
       (core-case
        (kernel-infer-case global-env context term))
       (core-rec-group
-       (kernel-infer-rec-group global-env context term)))))
+       (kernel-infer-rec-group global-env context term))
+      (core-meta
+       (kernel-infer-meta global-env context term))
+      (core-newtype
+       (kernel-infer-newtype global-env context term))
+      (core-coerce
+       (kernel-infer-coerce global-env context term)))))
 
 (defun kernel-binder-metadata-equal-p (left right)
   (and (equal (core-binder-multiplicity left)
@@ -882,7 +997,9 @@
        (equal (core-binder-visibility left)
               (core-binder-visibility right))
        (equal (core-binder-relevance left)
-              (core-binder-relevance right))))
+              (core-binder-relevance right))
+       (equal (core-binder-role left)
+              (core-binder-role right))))
 
 (defun kernel-check-lam-group (global-env context term expected-type)
   (let* ((pi-term (sem-pi-group-term expected-type))
@@ -1125,6 +1242,15 @@
              (kernel-subst-environment
               (sem-choice-type-env value) target replacement))
        copy))
+    ((sem-newtype-type-p value)
+     (let ((copy (copy-sem-newtype-type value)))
+       (setf (sem-newtype-type-env copy)
+             (kernel-subst-environment
+              (sem-newtype-type-env value) target replacement)
+             (sem-newtype-type-underlying copy)
+             (kernel-subst-semantic
+              (sem-newtype-type-underlying value) target replacement))
+       copy))
     ((sem-constructor-p value)
      (make-sem-constructor
       :owner (kernel-subst-semantic
@@ -1153,6 +1279,14 @@
       :span (sem-blocked-case-span value)))
     ((sem-cell-p value)
      (force-semantic-value value))
+    ((sem-meta-p value)
+     (make-sem-meta
+      :cell (sem-meta-cell value)
+      :arguments (mapcar (lambda (argument)
+                           (kernel-subst-semantic argument target replacement))
+                         (sem-meta-arguments value))
+      :term (sem-meta-term value)
+      :span (sem-meta-span value)))
     ((sem-lam-group-p value)
      (let ((copy (copy-sem-lam-group value)))
        (setf (sem-lam-group-env copy)
@@ -1277,7 +1411,12 @@
                 (or (contains (core-rec-entry-type node))
                     (contains (core-rec-entry-body node))))
                (core-rec-group
-                (some #'contains (core-rec-group-entries node))))))
+                (some #'contains (core-rec-group-entries node)))
+               (core-meta nil)
+               (core-newtype (contains (core-newtype-underlying node)))
+               (core-coerce
+                (or (contains (core-coerce-term node))
+                    (contains (core-coerce-type node)))))))
     (contains term)))
 
 (defun core-strictly-positive-p (term target-id)
@@ -1286,6 +1425,7 @@
     (core-var t)
     (core-universe t)
     (core-literal t)
+    (core-meta t)
     (core-pi-group
      (and (every (lambda (binder)
                    (not (core-term-contains-global-p
@@ -1308,12 +1448,40 @@
               (core-strictly-positive-p payload target-id))
             (core-constructor-spec-payload-types term)))
     (core-lam-group
-     (core-strictly-positive-p (core-lam-group-body term) target-id))
+     (and (every (lambda (binder)
+                   (not (core-term-contains-global-p
+                         (core-binder-type binder) target-id)))
+                 (core-lam-group-binders term))
+          (core-strictly-positive-p
+           (core-lam-group-body term) target-id)))
+    (core-app-group
+     (let ((function (core-app-group-function term)))
+       (if (and (core-global-p function)
+                (string= target-id (core-global-id function)))
+           (every (lambda (argument)
+                    (not (core-term-contains-global-p argument target-id)))
+                  (core-app-group-arguments term))
+           (not (core-term-contains-global-p term target-id)))))
     (core-let
      (and (core-strictly-positive-p (core-let-value term) target-id)
           (core-strictly-positive-p (core-let-body term) target-id)))
+    (core-newtype
+     (core-strictly-positive-p (core-newtype-underlying term) target-id))
+    (core-coerce
+     (and (core-strictly-positive-p (core-coerce-term term) target-id)
+          (core-strictly-positive-p (core-coerce-type term) target-id)))
     (t
      (not (core-term-contains-global-p term target-id)))))
+
+(defun core-term-has-meta-p (term)
+  (let* ((found nil)
+        (*core-meta-transform*
+          (lambda (meta depth)
+            (declare (ignore depth))
+            (setf found t)
+            meta)))
+    (core-walk term (lambda (var depth) (declare (ignore depth)) var) 0)
+    found))
 
 (defun check-core-definition (global-env definition)
   (let* ((id (core-definition-id definition))
@@ -1335,6 +1503,13 @@
       (unless signature
         (kernel-error :invalid-signature
                       "definition has no signature"
+                      :span span
+                      :id id))
+      (when (or (core-term-has-meta-p signature)
+                (let ((body (core-definition-body definition)))
+                  (and body (core-term-has-meta-p body))))
+        (kernel-error :unsolved-metavariable
+                      "definition contains an unsolved metavariable"
                       :span span
                       :id id))
       (let* ((recursive-p
@@ -1365,42 +1540,66 @@
                           :id id))
           (let ((declared-type (eval-core signature nil check-env)))
             (check-core-term check-env context body declared-type)
-            (when (member kind '(:inductive :nominal))
-              (unless (core-choice-p body)
-                (kernel-error :invalid-choice-definition
-                              "inductive or nominal definition must contain a choice"
-                              :span span
-                              :id id))
-              (unless (core-strictly-positive-p body id)
-                (kernel-error :non-positive-recursive-type
-                              (format nil
-                                      "recursive type ~S contains a non-positive occurrence"
-                                      id)
-                              :span span
-                              :id id)))))))
+            (labels ((choice-expression-p (term)
+                       (cond
+                         ((core-choice-p term) t)
+                         ((core-lam-group-p term)
+                          (choice-expression-p
+                           (core-lam-group-body term)))
+                         (t nil)))
+                     (newtype-expression-p (term)
+                       (cond
+                         ((core-newtype-p term) t)
+                         ((core-lam-group-p term)
+                          (newtype-expression-p
+                           (core-lam-group-body term)))
+                         (t nil))))
+              (when (member kind '(:inductive :nominal))
+                (unless (or (choice-expression-p body)
+                            (newtype-expression-p body))
+                  (kernel-error :invalid-choice-definition
+                                "inductive or nominal definition must contain a choice or newtype"
+                                :span span
+                                :id id))
+                (when (and (choice-expression-p body)
+                           (not (core-strictly-positive-p body id)))
+                  (kernel-error :non-positive-recursive-type
+                                (format nil
+                                        "recursive type ~S contains a non-positive occurrence"
+                                        id)
+                                :span span
+                                :id id))))))))
     definition))
 
-(defun check-core-program (global-env definitions)
+(defun check-core-program (global-env definitions &key (prelude-definitions nil))
   (let ((env global-env)
-        (checked nil))
-    (dolist (definition definitions)
-      (let ((id (core-definition-id definition)))
-        (when (lookup-core-definition env id)
-          (kernel-error :duplicate-definition
-                        (format nil "duplicate definition ~S" id)
-                        :span (core-definition-span definition)
-                        :id id))
-        (let ((checked-definition
-                (check-core-definition env definition)))
-          (handler-case
-              (setf env
-                    (register-core-definition env checked-definition))
-            (core-definition-error (condition)
-              (kernel-error :duplicate-definition
-                            (core-definition-error-message condition)
-                            :span (core-definition-span definition)
-                            :id id)))
-          (push checked-definition checked))))
-    (make-checked-program
-     :definitions (nreverse checked)
-     :global-env env)))
+        (checked nil)
+        (checked-prelude nil))
+    (labels ((check-one (definition)
+               (let ((id (core-definition-id definition)))
+                 (when (lookup-core-definition env id)
+                   (kernel-error :duplicate-definition
+                                 (format nil "duplicate definition ~S" id)
+                                 :span (core-definition-span definition)
+                                 :id id))
+                 (let ((checked-definition
+                         (check-core-definition env definition)))
+                   (handler-case
+                       (setf env
+                             (register-core-definition env checked-definition))
+                     (core-definition-error (condition)
+                       (kernel-error :duplicate-definition
+                                     (core-definition-error-message condition)
+                                     :span (core-definition-span definition)
+                                     :id id)))
+                   checked-definition))))
+      (dolist (definition prelude-definitions)
+        (push (check-one definition) checked-prelude))
+      (dolist (definition definitions)
+        (push (check-one definition) checked)))
+    (let ((checked-user (nreverse checked))
+          (checked-prelude (nreverse checked-prelude)))
+      (make-checked-program
+       :definitions checked-user
+       :global-env env
+       :runtime-definitions (append checked-prelude checked-user)))))

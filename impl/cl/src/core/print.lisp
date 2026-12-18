@@ -113,4 +113,13 @@
     (core-rec-group
      `(:rec-group
        ,(mapcar #'core-term->s-expression
-                (core-rec-group-entries term))))))
+                (core-rec-group-entries term))))
+    (core-newtype
+     `(:newtype ,(core-newtype-nominal-id term)
+       ,(core-term->s-expression (core-newtype-underlying term))))
+    (core-coerce
+     `(:coerce
+       ,(core-term->s-expression (core-coerce-term term))
+       ,(core-term->s-expression (core-coerce-type term))))
+    (core-meta
+     `(:meta ,(meta-cell-id (core-meta-cell term))))))

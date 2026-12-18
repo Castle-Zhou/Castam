@@ -32,7 +32,23 @@
   global-env
   nominal-id
   source-global-id
+  source-args
   span)
+
+(defstruct sem-newtype-type
+  term
+  env
+  global-env
+  nominal-id
+  underlying
+  source-global-id
+  source-args
+  span)
+
+(defun unwrap-semantic-newtype (value)
+  (loop while (sem-newtype-type-p value)
+        do (setf value (sem-newtype-type-underlying value)))
+  value)
 
 (defstruct sem-constructor
   owner
@@ -126,3 +142,22 @@
 
 (defun semantic-env-for-neutrals (levels)
   (mapcar #'make-sem-neutral-var levels))
+
+(defstruct meta-cell
+  id
+  depth
+  type-core
+  type-semantic
+  (status :unsolved)
+  solution-core
+  solution-value
+  context
+  global-env
+  span
+  reason)
+
+(defstruct sem-meta
+  cell
+  arguments
+  term
+  span)

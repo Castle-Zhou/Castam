@@ -18,6 +18,8 @@
   (multiplicity :default)
   (visibility :explicit)
   (relevance :runtime)
+  (role nil)
+  role-data
   span)
 
 (defstruct core-field
@@ -119,6 +121,22 @@
 (defstruct core-rec-group
   entries
   span)
+
+(defstruct core-meta
+  cell
+  span)
+
+(defstruct core-newtype
+  nominal-id
+  underlying
+  span)
+
+(defstruct core-coerce
+  term
+  type
+  span)
+
+(defvar *core-meta-transform* nil)
 
 (define-condition core-syntax-error (error)
   ((message :initarg :message :reader core-syntax-error-message))
@@ -286,7 +304,21 @@
                                       on-var inner-depth)
                      :span (core-rec-entry-span entry)))
                   entries)
-        :span (core-rec-group-span term))))))
+        :span (core-rec-group-span term))))
+    (core-newtype
+     (make-core-newtype
+      :nominal-id (core-newtype-nominal-id term)
+      :underlying (core-walk (core-newtype-underlying term) on-var depth)
+      :span (core-newtype-span term)))
+    (core-coerce
+     (make-core-coerce
+      :term (core-walk (core-coerce-term term) on-var depth)
+      :type (core-walk (core-coerce-type term) on-var depth)
+      :span (core-coerce-span term)))
+    (core-meta
+     (if *core-meta-transform*
+         (funcall *core-meta-transform* term depth)
+         term))))
 
 (defun core-shift (term delta cutoff)
   (core-walk

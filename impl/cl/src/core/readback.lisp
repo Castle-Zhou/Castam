@@ -134,11 +134,24 @@
      :fields (nreverse out-fields)
      :span (core-record-type-span term))))
 
+(defun readback-type-source (source-id source-args depth span)
+  (let ((global (make-core-global :id source-id :span span)))
+    (if source-args
+        (make-core-app-group
+         :function global
+         :arguments (mapcar (lambda (argument)
+                              (readback-value argument depth))
+                            source-args)
+         :span span)
+        global)))
+
 (defun readback-choice (choice depth)
   (if (sem-choice-type-source-global-id choice)
-      (make-core-global
-       :id (sem-choice-type-source-global-id choice)
-       :span (sem-choice-type-span choice))
+      (readback-type-source
+       (sem-choice-type-source-global-id choice)
+       (sem-choice-type-source-args choice)
+       depth
+       (sem-choice-type-span choice))
       (let* ((term (sem-choice-type-term choice))
              (env (sem-choice-type-env choice))
              (global-env (sem-choice-type-global-env choice)))
@@ -159,6 +172,18 @@
           (core-choice-constructors term))
          :nominal-id (sem-choice-type-nominal-id choice)
          :span (sem-choice-type-span choice)))))
+
+(defun readback-newtype (newtype depth)
+  (if (sem-newtype-type-source-global-id newtype)
+      (readback-type-source
+       (sem-newtype-type-source-global-id newtype)
+       (sem-newtype-type-source-args newtype)
+       depth
+       (sem-newtype-type-span newtype))
+      (make-core-newtype
+       :nominal-id (sem-newtype-type-nominal-id newtype)
+       :underlying (readback-value (sem-newtype-type-underlying newtype) depth)
+       :span (sem-newtype-type-span newtype))))
 
 (defun readback-blocked-case (blocked-case depth)
   (let* ((term (sem-blocked-case-term blocked-case))
@@ -245,7 +270,22 @@
        :body body-term
        :span (sem-lam-group-span lam)))))
 
+(defun readback-meta-term (meta-value depth)
+  (let* ((base (make-core-meta
+                :cell (sem-meta-cell meta-value)
+                :span (sem-meta-span meta-value)))
+         (arguments (sem-meta-arguments meta-value)))
+    (if (null arguments)
+        base
+        (make-core-app-group
+         :function base
+         :arguments (mapcar (lambda (argument)
+                              (readback-value argument depth))
+                            arguments)
+         :span (sem-meta-span meta-value)))))
+
 (defun readback-value (value depth)
+  (setf value (force-semantic-value value))
   (cond
     ((sem-universe-p value)
      (make-core-universe
@@ -257,6 +297,8 @@
      (readback-record-type value depth))
     ((sem-choice-type-p value)
      (readback-choice value depth))
+    ((sem-newtype-type-p value)
+     (readback-newtype value depth))
     ((sem-constructor-p value)
      (make-core-constructor
       :owner (readback-value (sem-constructor-owner value) depth)
@@ -283,6 +325,8 @@
                    :span (sem-record-entry-span entry)))
                 (sem-record-value-entries value))
       :span (sem-record-value-span value)))
+    ((sem-meta-p value)
+     (readback-meta-term value depth))
     ((sem-neutral-p value)
      (readback-neutral value depth))
     ((sem-literal-p value)

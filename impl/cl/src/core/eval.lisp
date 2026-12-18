@@ -9,28 +9,43 @@
        (core-definition-total-p definition)))
 
 (defun force-semantic-value (value)
-  (if (sem-cell-p value)
-      (case (sem-cell-state value)
-        (:ready (sem-cell-value value))
-        (:evaluating
-         (error 'core-eval-error
-                :kind :recursive-value-cycle
-                :message (format nil
-                                 "recursive value ~S was forced before initialization completed"
-                                 (sem-cell-name value))))
-        (:uninitialized
-         (setf (sem-cell-state value) :evaluating)
-         (let ((result (eval-core (sem-cell-body value)
-                                  (sem-cell-env value)
-                                  (sem-cell-global-env value))))
-           (setf (sem-cell-value value) result
-                 (sem-cell-state value) :ready)
-           result))
-        (otherwise
-         (error 'core-eval-error
-                :kind :invalid-cell-state
-                :message "semantic cell has an invalid state")))
-      value))
+  (loop
+    (cond
+      ((sem-meta-p value)
+       (let ((cell (sem-meta-cell value)))
+         (if (eq (meta-cell-status cell) :solved)
+             (let* ((solution (force-semantic-value
+                               (meta-cell-solution-value cell)))
+                    (arguments (sem-meta-arguments value)))
+               (setf value
+                     (if arguments
+                         (apply-semantic-function
+                          solution
+                          (mapcar #'force-semantic-value arguments))
+                         solution)))
+             (return value))))
+      ((sem-cell-p value)
+       (case (sem-cell-state value)
+         (:ready (setf value (sem-cell-value value)))
+         (:evaluating
+          (error 'core-eval-error
+                 :kind :recursive-value-cycle
+                 :message (format nil
+                                  "recursive value ~S was forced before initialization completed"
+                                  (sem-cell-name value))))
+         (:uninitialized
+          (setf (sem-cell-state value) :evaluating)
+          (let ((result (eval-core (sem-cell-body value)
+                                   (sem-cell-env value)
+                                   (sem-cell-global-env value))))
+            (setf (sem-cell-value value) result
+                  (sem-cell-state value) :ready)
+            (setf value result)))
+         (otherwise
+          (error 'core-eval-error
+                 :kind :invalid-cell-state
+                 :message "semantic cell has an invalid state"))))
+      (t (return value)))))
 
 (defun apply-semantic-function (function arguments)
   (let ((function (force-semantic-value function)))
@@ -61,6 +76,12 @@
       :else (apply-semantic-function
              (sem-blocked-if-else function) arguments)
       :span (sem-blocked-if-span function)))
+    ((sem-meta-p function)
+     (make-sem-meta
+      :cell (sem-meta-cell function)
+      :arguments (append (sem-meta-arguments function) arguments)
+      :term (sem-meta-term function)
+      :span (sem-meta-span function)))
     (t
      (error 'core-eval-error
             :kind :not-a-function
@@ -126,6 +147,20 @@
                   (sem-choice-type-nominal-id choice)
                   (core-global-id term))
             choice))
+         ((and (member kind '(:inductive :nominal))
+               (or (core-lam-group-p body)
+                   (core-newtype-p body)))
+          (let ((value (eval-core body nil global-env)))
+            (cond
+              ((and (sem-choice-type-p value)
+                    (null (sem-choice-type-nominal-id value)))
+               (setf (sem-choice-type-nominal-id value)
+                     (core-global-id term)))
+              ((and (sem-newtype-type-p value)
+                    (null (sem-newtype-type-nominal-id value)))
+               (setf (sem-newtype-type-nominal-id value)
+                     (core-global-id term))))
+            value))
          (t
           (make-sem-neutral-global (core-global-id term))))))
     (core-universe
@@ -153,13 +188,30 @@
       :global-env global-env
       :span (core-lam-group-span term)))
     (core-app-group
-     (let ((function (eval-core (core-app-group-function term)
-                                env
-                                global-env))
-           (arguments (mapcar (lambda (argument)
-                                (eval-core argument env global-env))
-                              (core-app-group-arguments term))))
-       (apply-semantic-function function arguments)))
+     (let* ((function-term (core-app-group-function term))
+            (function (eval-core function-term env global-env))
+            (arguments (mapcar (lambda (argument)
+                                 (eval-core argument env global-env))
+                               (core-app-group-arguments term)))
+            (result (apply-semantic-function function arguments)))
+       (when (and (core-global-p function-term)
+                  (or (sem-choice-type-p result)
+                      (sem-newtype-type-p result)))
+         (let* ((id (core-global-id function-term))
+                (definition (lookup-core-definition global-env id))
+                (body (and definition (core-definition-body definition))))
+           (when (and definition
+                      (member (core-definition-kind definition)
+                              '(:function :inductive :nominal))
+                      body
+                      (or (core-lam-group-p body)
+                          (core-newtype-p body)))
+             (if (sem-choice-type-p result)
+                 (setf (sem-choice-type-source-global-id result) id
+                       (sem-choice-type-source-args result) arguments)
+                 (setf (sem-newtype-type-source-global-id result) id
+                       (sem-newtype-type-source-args result) arguments)))))
+       result))
     (core-record-value
      (make-sem-record-value
       :entries (mapcar
@@ -221,7 +273,21 @@
       :global-env global-env
       :nominal-id (core-choice-nominal-id term)
       :source-global-id nil
+      :source-args nil
       :span (core-choice-span term)))
+    (core-newtype
+     (make-sem-newtype-type
+      :term term
+      :env env
+      :global-env global-env
+      :nominal-id (core-newtype-nominal-id term)
+      :underlying (force-semantic-value
+                   (eval-core (core-newtype-underlying term) env global-env))
+      :source-global-id nil
+      :source-args nil
+      :span (core-newtype-span term)))
+    (core-coerce
+     (eval-core (core-coerce-term term) env global-env))
     (core-constructor
      (make-sem-constructor
       :owner (force-semantic-value
@@ -266,6 +332,12 @@
             :env env
             :global-env global-env
             :span (core-case-span term)))))
+    (core-meta
+     (make-sem-meta
+      :cell (core-meta-cell term)
+      :arguments nil
+      :term term
+      :span (core-meta-span term)))
     (core-rec-group
      (let* ((entries (core-rec-group-entries term))
             (cells (mapcar
