@@ -64,8 +64,8 @@
     ((rt-constructor-p value)
      (let ((unique-id (rt-constructor-unique-id value)))
        (cond
-         ((equal unique-id "std:True") t)
-         ((equal unique-id "std:False") nil)
+         ((equal unique-id *true-constructor-unique-id*) t)
+         ((equal unique-id *false-constructor-unique-id*) nil)
          (t (signal-runtime-error
              :not-a-boolean
              "conditional expression requires a standard Boolean value"
@@ -101,7 +101,9 @@
     (rt-string
      (oracle-format-string (rt-string-value value)))
     (rt-boolean
-     (if (rt-boolean-value value) "True" "False"))
+     (if (rt-boolean-value value)
+         *true-constructor-name*
+         *false-constructor-name*))
     (rt-record
      (format nil "{~{~A~^, ~}}"
              (mapcar #'oracle-format-value (rt-record-slots value))))
@@ -110,8 +112,10 @@
            (name (rt-constructor-name value))
            (slots (rt-constructor-slots value)))
        (cond
-         ((equal unique-id "std:True") "True")
-         ((equal unique-id "std:False") "False")
+         ((equal unique-id *true-constructor-unique-id*)
+          *true-constructor-name*)
+         ((equal unique-id *false-constructor-unique-id*)
+          *false-constructor-name*)
          ((null slots) name)
          (t (format nil "~A(~{~A~^, ~})"
                     name
@@ -181,8 +185,12 @@
        (rt-boolean-value value))
       ((rt-constructor-p value)
        (cond
-         ((equal (rt-constructor-unique-id value) "std:True") t)
-         ((equal (rt-constructor-unique-id value) "std:False") nil)
+         ((equal (rt-constructor-unique-id value)
+                 *true-constructor-unique-id*)
+          t)
+         ((equal (rt-constructor-unique-id value)
+                 *false-constructor-unique-id*)
+          nil)
          (t
           (signal-runtime-error
            :invalid-argument
@@ -199,14 +207,14 @@
 (defun oracle-rt-boolean (value)
   (if value
       (make-rt-constructor
-       :tag "std:True"
-       :name "True"
-       :unique-id "std:True"
+       :tag *true-constructor-unique-id*
+       :name *true-constructor-name*
+       :unique-id *true-constructor-unique-id*
        :slots nil)
       (make-rt-constructor
-       :tag "std:False"
-       :name "False"
-       :unique-id "std:False"
+       :tag *false-constructor-unique-id*
+       :name *false-constructor-name*
+       :unique-id *false-constructor-unique-id*
        :slots nil)))
 
 (defun apply-oracle-primitive (primitive arguments term)

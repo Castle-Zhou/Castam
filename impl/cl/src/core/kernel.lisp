@@ -143,7 +143,7 @@
             :pure-p t)))
     (let* ((type-zero (make-core-universe :level (global "std:Z")))
            (nat (global "std:Nat"))
-           (bool (global "std:Bool"))
+           (bool (global *bool-type-id*))
            (s-type (make-core-pi-group
                     :binders (list (make-core-binder
                                     :name "n" :type nat))
@@ -158,25 +158,25 @@
                       :total-p nil))
            (empty-record (make-core-record-type :fields nil))
            (true-spec (make-core-constructor-spec
-                       :name "True"
+                       :name *true-constructor-name*
                        :payload-types nil
-                       :unique-id "std:True"))
+                       :unique-id *true-constructor-unique-id*))
            (false-spec (make-core-constructor-spec
-                        :name "False"
+                        :name *false-constructor-name*
                         :payload-types nil
-                        :unique-id "std:False"))
+                        :unique-id *false-constructor-unique-id*))
            (bool-choice (make-core-choice
                          :constructors (list true-spec false-spec)
-                         :nominal-id "std:Bool"))
+                         :nominal-id *bool-type-id*))
            (true-value (make-core-constructor
                         :owner bool
-                        :name "True"
-                        :unique-id "std:True"
+                        :name *true-constructor-name*
+                        :unique-id *true-constructor-unique-id*
                         :arguments nil))
            (false-value (make-core-constructor
                          :owner bool
-                         :name "False"
-                         :unique-id "std:False"
+                         :name *false-constructor-name*
+                         :unique-id *false-constructor-unique-id*
                          :arguments nil))
            (nat-choice (make-core-choice
                         :constructors
@@ -218,13 +218,15 @@
        (cons "std:Int" (definition "std:Int" :oracle type-zero nil))
        (cons "std:Float" (definition "std:Float" :oracle type-zero nil))
        (cons "std:String" (definition "std:String" :oracle type-zero nil))
-       (cons "std:Bool" (definition "std:Bool" :nominal type-zero bool-choice))
+       (cons *bool-type-id* (definition *bool-type-id* :nominal type-zero bool-choice))
        (cons "std:Unit" (definition "std:Unit" :alias type-zero empty-record))
        (cons "std:Z" (definition "std:Z" :oracle nat nil))
        (cons "std:S" (definition "std:S" :oracle s-type nil))
        (cons "std:max" (definition "std:max" :oracle max-type nil))
-       (cons "std:True" (definition "std:True" :alias bool true-value))
-       (cons "std:False" (definition "std:False" :alias bool false-value))
+       (cons *true-constructor-unique-id*
+             (definition *true-constructor-unique-id* :alias bool true-value))
+       (cons *false-constructor-unique-id*
+             (definition *false-constructor-unique-id* :alias bool false-value))
        (cons "std:eqInt" (definition "std:eqInt" :oracle
                                      (funcall binary int int bool) nil))
        (cons "std:ltInt" (definition "std:ltInt" :oracle
@@ -369,7 +371,7 @@
                        "boolean literal must hold T or NIL"
                        :span (core-literal-span term)
                        :term term))
-       "std:Bool")
+       *bool-type-id*)
       (otherwise
        (kernel-error :invalid-literal
                      (format nil "unknown literal kind ~S" kind)
@@ -1136,20 +1138,14 @@
 (defun kernel-check-acc-case-alternative
     (global-env context scrutinee acc-type result-type result-term
      motive-value alternative)
-  (let ((name (core-case-alternative-constructor-name alternative))
-        (unique-id
+  (let ((unique-id
           (core-case-alternative-constructor-unique-id alternative))
         (binders (core-case-alternative-binders alternative)))
-    (unless (string= name "AccIntro")
+    (unless (equal unique-id *acc-intro-constructor-unique-id*)
       (kernel-error :unknown-constructor
                     (format nil
-                            "Acc case alternative names unknown constructor ~S"
-                            name)
-                    :span (core-case-alternative-span alternative)
-                    :term alternative))
-    (unless (or (null unique-id) (equal unique-id "std:AccIntro"))
-      (kernel-error :unknown-constructor
-                    "AccIntro alternative has invalid identity"
+                            "Acc case alternative has unknown constructor identity ~S"
+                            unique-id)
                     :span (core-case-alternative-span alternative)
                     :term alternative))
     (unless (= 1 (length binders))
@@ -1225,20 +1221,14 @@
 (defun kernel-check-equality-case-alternative
     (global-env context equality-type result-type result-term motive-value
      alternative)
-  (let ((name (core-case-alternative-constructor-name alternative))
-        (unique-id
+  (let ((unique-id
           (core-case-alternative-constructor-unique-id alternative))
         (binders (core-case-alternative-binders alternative)))
-    (unless (string= name "Refl")
+    (unless (equal unique-id *refl-constructor-unique-id*)
       (kernel-error :unknown-constructor
                     (format nil
-                            "equality case alternative names unknown constructor ~S"
-                            name)
-                    :span (core-case-alternative-span alternative)
-                    :term alternative))
-    (unless (or (null unique-id) (equal unique-id "std:Refl"))
-      (kernel-error :unknown-constructor
-                    "equality case Refl alternative has invalid identity"
+                            "equality case alternative has unknown constructor identity ~S"
+                            unique-id)
                     :span (core-case-alternative-span alternative)
                     :term alternative))
     (unless (null binders)
@@ -1419,7 +1409,9 @@
           (let ((name (core-case-alternative-constructor-name alternative))
                 (unique-id
                   (core-case-alternative-constructor-unique-id alternative)))
-            (let ((key (cons name unique-id)))
+            (let ((key (if unique-id
+                           (cons :unique-id unique-id)
+                           (cons :name name))))
               (when (member key seen :test #'equal)
                 (kernel-error :duplicate-case-alternative
                               (format nil
@@ -2156,7 +2148,7 @@
         (then-term (core-if-then term))
         (else-term (core-if-else term)))
     (check-core-term global-env context condition-term
-                     (kernel-primitive-type global-env "std:Bool"))
+                     (kernel-primitive-type global-env *bool-type-id*))
     (let ((then-type (infer-core-term global-env context then-term))
           (else-type (infer-core-term global-env context else-term)))
       (multiple-value-bind (ok reason)
@@ -2397,7 +2389,7 @@
 (defun kernel-check-if (global-env context term expected-type)
   (check-core-term global-env context
                    (core-if-condition term)
-                   (kernel-primitive-type global-env "std:Bool"))
+                   (kernel-primitive-type global-env *bool-type-id*))
   (check-core-term global-env context
                    (core-if-then term)
                    expected-type)

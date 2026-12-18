@@ -25,13 +25,14 @@
   (kernel-primitive-type (elaboration-state-global-env state) name))
 
 (defun elaborate-bool-type (state)
-  (elaborate-primitive-type state "std:Bool"))
+  (elaborate-primitive-type state *bool-type-id*))
 
 (defun elaborate-bool-literal (value span)
   (make-core-constructor
-   :owner (make-core-global :id "std:Bool" :span span)
-   :name (if value "True" "False")
-   :unique-id (if value "std:True" "std:False")
+   :owner (make-core-global :id *bool-type-id* :span span)
+   :name (if value *true-constructor-name* *false-constructor-name*)
+   :unique-id (if value *true-constructor-unique-id*
+                   *false-constructor-unique-id*)
    :arguments nil
    :span span))
 
@@ -3904,8 +3905,10 @@
             (string= (surface-infix-operator surface) "|>"))
        (elaborate-pipe-check state context surface expected-type))
       ((and (surface-variable-p surface)
-            (string= (surface-variable-name surface) "Refl")
-            (surface-special-name-free-p state context "Refl"))
+            (string= (surface-variable-name surface)
+                     *refl-constructor-name*)
+            (surface-special-name-free-p
+             state context *refl-constructor-name*))
        (elaborate-refl-check state context surface expected-type))
       ((and (surface-application-p surface)
             (surface-variable-p (surface-application-function surface))
@@ -3925,8 +3928,9 @@
             (surface-variable-p (surface-application-function surface))
             (string= (surface-variable-name
                       (surface-application-function surface))
-                     "AccIntro")
-            (surface-special-name-free-p state context "AccIntro"))
+                     *acc-intro-constructor-name*)
+            (surface-special-name-free-p
+             state context *acc-intro-constructor-name*))
        (let ((arguments (surface-application-arguments surface)))
          (unless (= (length arguments) 1)
            (elaborate-fail :arity-mismatch

@@ -80,13 +80,13 @@
       (error () nil))))
 
 (defparameter *builtin-type-names*
-  '(("Int" . "std:Int")
-    ("Float" . "std:Float")
-    ("String" . "std:String")
-    ("Bool" . "std:Bool")
-    ("Nat" . "std:Nat")
-    ("Void" . "std:Void")
-    ("Unit" . "std:Unit")))
+  (list (cons "Int" "std:Int")
+        (cons "Float" "std:Float")
+        (cons "String" "std:String")
+        (cons "Bool" *bool-type-id*)
+        (cons "Nat" "std:Nat")
+        (cons "Void" "std:Void")
+        (cons "Unit" "std:Unit")))
 
 (defparameter *builtin-value-names* nil)
 
@@ -110,8 +110,10 @@
     ("eqBool" . "std:eqBool")))
 
 (defparameter *reserved-surface-names*
-  '("Int" "Float" "String" "Bool" "Nat" "Void" "Unit" "Type" "True" "False"
-    "Z" "S" "Equal" "Refl" "rewrite" "Acc" "AccIntro" "wfRec"))
+  (list "Int" "Float" "String" "Bool" "Nat" "Void" "Unit" "Type"
+        *true-constructor-name* *false-constructor-name*
+        "Z" "S" "Equal" *refl-constructor-name* "rewrite"
+        "Acc" *acc-intro-constructor-name* "wfRec"))
 
 (defstruct unique-constructor-entry
   name
@@ -120,9 +122,13 @@
 
 (defun initial-unique-constructors ()
   (list (make-unique-constructor-entry
-         :name "True" :choice-id "std:Bool" :unique-id "std:True")
+         :name *true-constructor-name*
+         :choice-id *bool-type-id*
+         :unique-id *true-constructor-unique-id*)
         (make-unique-constructor-entry
-         :name "False" :choice-id "std:Bool" :unique-id "std:False")
+         :name *false-constructor-name*
+         :choice-id *bool-type-id*
+         :unique-id *false-constructor-unique-id*)
         (make-unique-constructor-entry
          :name "Z" :choice-id "std:Nat" :unique-id "std:Nat:ctor:Z")
         (make-unique-constructor-entry

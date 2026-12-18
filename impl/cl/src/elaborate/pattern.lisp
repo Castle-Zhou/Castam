@@ -886,7 +886,7 @@
                  result))
           ((surface-constructor-pattern-p pattern)
            (unless (string= (surface-constructor-pattern-name pattern)
-                            "AccIntro")
+                            *acc-intro-constructor-name*)
              (elaborate-fail
               :unknown-constructor
               "Acc type only has constructor AccIntro"
@@ -946,7 +946,7 @@
                 (push (rest row) specialized))
                ((and (surface-constructor-pattern-p pattern)
                      (string= (surface-constructor-pattern-name pattern)
-                              "Refl")
+                              *refl-constructor-name*)
                      (null (surface-constructor-pattern-arguments
                             pattern)))
                 (push (rest row) specialized))
@@ -1208,7 +1208,7 @@
                   (let ((pattern (branch-pattern-info-pattern info)))
                     (unless (and (string=
                                   (surface-constructor-pattern-name pattern)
-                                  "Refl")
+                                  *refl-constructor-name*)
                                  (null
                                   (surface-constructor-pattern-arguments
                                    pattern)))
@@ -1281,8 +1281,9 @@
                           nil
                           (list
                            (make-core-case-alternative
-                            :constructor-name "Refl"
-                            :constructor-unique-id nil
+                            :constructor-name *refl-constructor-name*
+                            :constructor-unique-id
+                            *refl-constructor-unique-id*
                             :binders nil
                             :body (compile-branch-matrix
                                    state refined-context
@@ -1598,7 +1599,7 @@
                   (arguments
                     (surface-constructor-pattern-arguments
                      constructor-pattern)))
-             (unless (string= name "AccIntro")
+             (unless (string= name *acc-intro-constructor-name*)
                (elaborate-fail
                 :unknown-constructor
                 (format nil "Acc type has no constructor ~S" name)
@@ -1637,8 +1638,9 @@
                  nil
                  (list
                   (make-core-case-alternative
-                   :constructor-name "AccIntro"
-                   :constructor-unique-id nil
+                   :constructor-name *acc-intro-constructor-name*
+                   :constructor-unique-id
+                   *acc-intro-constructor-unique-id*
                    :binders (list binder)
                    :body (compile-branch-matrix
                           state refined-context

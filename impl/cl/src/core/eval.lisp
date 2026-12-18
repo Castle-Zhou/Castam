@@ -293,9 +293,11 @@
               (eval-core (core-if-else term) env global-env)))
          ((sem-constructor-p condition)
           (cond
-            ((equal (sem-constructor-unique-id condition) "std:True")
+            ((equal (sem-constructor-unique-id condition)
+                    *true-constructor-unique-id*)
              (eval-core (core-if-then term) env global-env))
-            ((equal (sem-constructor-unique-id condition) "std:False")
+            ((equal (sem-constructor-unique-id condition)
+                    *false-constructor-unique-id*)
              (eval-core (core-if-else term) env global-env))
             (t
              (make-sem-blocked-if
@@ -355,9 +357,9 @@
                  (find-if
                   (lambda (candidate)
                     (and (not (core-case-alternative-impossible-p candidate))
-                         (string= "AccIntro"
-                                  (core-case-alternative-constructor-name
-                                   candidate))))
+                         (equal (core-case-alternative-constructor-unique-id
+                                 candidate)
+                                *acc-intro-constructor-unique-id*)))
                   (core-case-alternatives term))))
            (if alternative
                (let ((binders

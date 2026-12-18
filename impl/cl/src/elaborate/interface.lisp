@@ -1641,8 +1641,8 @@
          (if (and (eq (sem-neutral-head-kind head) :global)
                   (null spine))
              (member (sem-neutral-head-value head)
-                     '("std:Int" "std:Float" "std:String" "std:Bool"
-                       "std:Nat" "std:Unit")
+                     (list "std:Int" "std:Float" "std:String" *bool-type-id*
+                           "std:Nat" "std:Unit")
                      :test #'string=)
              nil)))
       ((sem-record-type-p value)

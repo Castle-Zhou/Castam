@@ -1,5 +1,15 @@
 (in-package #:castam)
 
+(defparameter *bool-type-id* "std:Bool")
+(defparameter *true-constructor-name* "True")
+(defparameter *false-constructor-name* "False")
+(defparameter *true-constructor-unique-id* "std:True")
+(defparameter *false-constructor-unique-id* "std:False")
+(defparameter *refl-constructor-name* "Refl")
+(defparameter *refl-constructor-unique-id* "std:Refl")
+(defparameter *acc-intro-constructor-name* "AccIntro")
+(defparameter *acc-intro-constructor-unique-id* "std:AccIntro")
+
 (define-condition core-eval-error (error)
   ((kind :initarg :kind :reader core-eval-error-kind)
    (message :initarg :message :reader core-eval-error-message)
