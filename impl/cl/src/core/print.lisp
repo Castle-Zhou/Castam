@@ -66,4 +66,51 @@
      `(:if
        ,(core-term->s-expression (core-if-condition term))
        ,(core-term->s-expression (core-if-then term))
-       ,(core-term->s-expression (core-if-else term))))))
+       ,(core-term->s-expression (core-if-else term))))
+    (core-constructor-spec
+     `(:constructor-spec
+       ,(core-constructor-spec-name term)
+       ,(core-constructor-spec-unique-id term)
+       ,(mapcar #'core-term->s-expression
+                (core-constructor-spec-payload-types term))))
+    (core-choice
+     `(:choice
+       ,(core-choice-nominal-id term)
+       ,(mapcar (lambda (constructor)
+                  `(:spec
+                    ,(core-constructor-spec-name constructor)
+                    ,(core-constructor-spec-unique-id constructor)
+                    ,(mapcar #'core-term->s-expression
+                             (core-constructor-spec-payload-types constructor))))
+                (core-choice-constructors term))))
+    (core-constructor
+     `(:constructor
+       ,(core-term->s-expression (core-constructor-owner term))
+       ,(core-constructor-name term)
+       ,(core-constructor-unique-id term)
+       ,(mapcar #'core-term->s-expression
+                (core-constructor-arguments term))))
+    (core-case-alternative
+     `(:alternative
+       ,(core-case-alternative-constructor-name term)
+       ,(core-case-alternative-constructor-unique-id term)
+       ,(mapcar #'core-binder->s-expression
+                (core-case-alternative-binders term))
+       ,(core-term->s-expression
+         (core-case-alternative-body term))))
+    (core-case
+     `(:case
+       ,(core-term->s-expression (core-case-scrutinee term))
+       ,(core-term->s-expression (core-case-scrutinee-type term))
+       ,(core-term->s-expression (core-case-result-type term))
+       ,(mapcar #'core-term->s-expression
+                (core-case-alternatives term))))
+    (core-rec-entry
+     `(:rec-entry
+       ,(core-rec-entry-name term)
+       ,(core-term->s-expression (core-rec-entry-type term))
+       ,(core-term->s-expression (core-rec-entry-body term))))
+    (core-rec-group
+     `(:rec-group
+       ,(mapcar #'core-term->s-expression
+                (core-rec-group-entries term))))))

@@ -78,6 +78,48 @@
   else
   span)
 
+(defstruct core-constructor-spec
+  name
+  payload-types
+  unique-id
+  span)
+
+(defstruct core-choice
+  constructors
+  nominal-id
+  span)
+
+(defstruct core-constructor
+  owner
+  name
+  unique-id
+  arguments
+  span)
+
+(defstruct core-case-alternative
+  constructor-name
+  constructor-unique-id
+  binders
+  body
+  span)
+
+(defstruct core-case
+  scrutinee
+  scrutinee-type
+  result-type
+  alternatives
+  span)
+
+(defstruct core-rec-entry
+  name
+  type
+  body
+  span)
+
+(defstruct core-rec-group
+  entries
+  span)
+
 (define-condition core-syntax-error (error)
   ((message :initarg :message :reader core-syntax-error-message))
   (:report (lambda (condition stream)
@@ -177,7 +219,74 @@
       :condition (core-walk (core-if-condition term) on-var depth)
       :then (core-walk (core-if-then term) on-var depth)
       :else (core-walk (core-if-else term) on-var depth)
-      :span (core-if-span term)))))
+      :span (core-if-span term)))
+    (core-constructor-spec
+     (make-core-constructor-spec
+      :name (core-constructor-spec-name term)
+      :payload-types (mapcar (lambda (payload)
+                               (core-walk payload on-var depth))
+                             (core-constructor-spec-payload-types term))
+      :unique-id (core-constructor-spec-unique-id term)
+      :span (core-constructor-spec-span term)))
+    (core-choice
+     (make-core-choice
+      :constructors (mapcar (lambda (constructor)
+                              (core-walk constructor on-var depth))
+                            (core-choice-constructors term))
+      :nominal-id (core-choice-nominal-id term)
+      :span (core-choice-span term)))
+    (core-constructor
+     (make-core-constructor
+      :owner (core-walk (core-constructor-owner term) on-var depth)
+      :name (core-constructor-name term)
+      :unique-id (core-constructor-unique-id term)
+      :arguments (mapcar (lambda (argument)
+                           (core-walk argument on-var depth))
+                         (core-constructor-arguments term))
+      :span (core-constructor-span term)))
+    (core-case-alternative
+     (multiple-value-bind (binders inner-depth)
+         (core-walk-binders (core-case-alternative-binders term)
+                            on-var depth)
+       (make-core-case-alternative
+        :constructor-name (core-case-alternative-constructor-name term)
+        :constructor-unique-id (core-case-alternative-constructor-unique-id term)
+        :binders binders
+        :body (core-walk (core-case-alternative-body term)
+                         on-var inner-depth)
+        :span (core-case-alternative-span term))))
+    (core-case
+     (make-core-case
+      :scrutinee (core-walk (core-case-scrutinee term) on-var depth)
+      :scrutinee-type (core-walk (core-case-scrutinee-type term)
+                                 on-var depth)
+      :result-type (core-walk (core-case-result-type term)
+                              on-var depth)
+      :alternatives (mapcar (lambda (alternative)
+                              (core-walk alternative on-var depth))
+                            (core-case-alternatives term))
+      :span (core-case-span term)))
+    (core-rec-entry
+     (make-core-rec-entry
+      :name (core-rec-entry-name term)
+      :type (core-walk (core-rec-entry-type term) on-var depth)
+      :body (core-walk (core-rec-entry-body term) on-var depth)
+      :span (core-rec-entry-span term)))
+    (core-rec-group
+     (let* ((entries (core-rec-group-entries term))
+            (inner-depth (+ depth (length entries))))
+       (make-core-rec-group
+        :entries (mapcar
+                  (lambda (entry)
+                    (make-core-rec-entry
+                     :name (core-rec-entry-name entry)
+                     :type (core-walk (core-rec-entry-type entry)
+                                      on-var inner-depth)
+                     :body (core-walk (core-rec-entry-body entry)
+                                      on-var inner-depth)
+                     :span (core-rec-entry-span entry)))
+                  entries)
+        :span (core-rec-group-span term))))))
 
 (defun core-shift (term delta cutoff)
   (core-walk

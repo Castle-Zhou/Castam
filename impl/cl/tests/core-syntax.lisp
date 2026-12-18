@@ -262,3 +262,91 @@
               (castam::core-if-else shifted))))
     (is (= 1 (castam::core-literal-value
               (castam::core-if-then shifted))))))
+
+(test core-choice-and-constructor-print-and-shift
+  (let* ((nat (core-test-global "std:Nat"))
+         (spec (castam::make-core-constructor-spec
+                :name "S"
+                :payload-types (list (core-test-var 0))
+                :unique-id nil))
+         (choice (castam::make-core-choice
+                  :constructors (list spec)
+                  :nominal-id nil))
+         (constructor (castam::make-core-constructor
+                       :owner choice
+                       :name "S"
+                       :unique-id nil
+                       :arguments (list (core-test-var 0)))))
+    (is (equal '(:constructor-spec "S" nil ((:var 0)))
+               (castam::core-term->s-expression spec)))
+    (is (equal '(:choice nil
+                         ((:spec "S" nil ((:var 0)))))
+               (castam::core-term->s-expression choice)))
+    (is (equal '(:constructor
+                 (:choice nil ((:spec "S" nil ((:var 0)))))
+                 "S" nil ((:var 0)))
+               (castam::core-term->s-expression constructor)))
+    (let ((shifted (castam::core-shift constructor 1 0)))
+      (is (string= "S" (castam::core-constructor-name shifted)))
+      (is (= 1 (castam::core-var-index
+                (first (castam::core-constructor-arguments shifted))))))))
+
+(test core-case-print-and-shift
+  (let* ((binder (core-test-binder "x" (core-test-global "std:Nat")))
+         (alternative (castam::make-core-case-alternative
+                       :constructor-name "S"
+                       :constructor-unique-id nil
+                       :binders (list binder)
+                       :body (castam::make-core-app-group
+                              :function (core-test-global "std:f")
+                              :arguments (list (core-test-var 0)
+                                               (core-test-var 1)))))
+         (case-term (castam::make-core-case
+                     :scrutinee (core-test-var 2)
+                     :scrutinee-type (core-test-global "std:Nat")
+                     :result-type (core-test-global "std:Nat")
+                     :alternatives (list alternative)))
+         (shifted (castam::core-shift case-term 1 0))
+         (shifted-alt (first (castam::core-case-alternatives shifted)))
+         (arguments (castam::core-app-group-arguments
+                     (castam::core-case-alternative-body shifted-alt))))
+    (is (equal '(:alternative
+                 "S" nil
+                 ((:binder "x" (:global "std:Nat") :default :explicit :runtime))
+                 (:app-group (:global "std:f") ((:var 0) (:var 1))))
+               (castam::core-term->s-expression alternative)))
+    (is (equal '(:case
+                 (:var 2)
+                 (:global "std:Nat")
+                 (:global "std:Nat")
+                 ((:alternative
+                   "S" nil
+                   ((:binder "x" (:global "std:Nat") :default :explicit :runtime))
+                   (:app-group (:global "std:f") ((:var 0) (:var 1))))))
+               (castam::core-term->s-expression case-term)))
+    (is (= 3 (castam::core-var-index
+              (castam::core-case-scrutinee shifted))))
+    (is (= 0 (castam::core-var-index (first arguments))))
+    (is (= 2 (castam::core-var-index (second arguments))))))
+
+(test core-rec-group-print-and-shift
+  (let* ((entry (castam::make-core-rec-entry
+                 :name "even"
+                 :type (core-test-global "std:Nat")
+                 :body (castam::make-core-app-group
+                        :function (core-test-global "std:f")
+                        :arguments (list (core-test-var 0)
+                                         (core-test-var 1)))))
+         (group (castam::make-core-rec-group :entries (list entry)))
+         (shifted (castam::core-shift group 2 0))
+         (arguments (castam::core-app-group-arguments
+                     (castam::core-rec-entry-body
+                      (first (castam::core-rec-group-entries shifted))))))
+    (is (equal '(:rec-group
+                 ((:rec-entry
+                   "even"
+                   (:global "std:Nat")
+                   (:app-group (:global "std:f") ((:var 0) (:var 1))))))
+               (castam::core-term->s-expression group)))
+    (is (= 0 (castam::core-var-index (first arguments))))
+    (is (= 3 (castam::core-var-index (second arguments))))))
