@@ -24,7 +24,10 @@
                   :components ((:file "resolve")
                                (:file "meta")
                                (:file "pattern")
-                               (:file "infer")))
+                               (:file "prelude")
+                               (:file "infer")
+                               (:file "interface")
+                               (:file "literal")))
                  (:module "runtime"
                   :serial t
                   :components ((:file "value")
