@@ -86,12 +86,48 @@
     ("Bool" . "std:Bool")
     ("Unit" . "std:Unit")))
 
-(defparameter *builtin-value-names*
-  '(("True" . t)
-    ("False" . nil)))
+(defparameter *builtin-value-names* nil)
 
 (defparameter *reserved-surface-names*
   '("Int" "Float" "String" "Bool" "Unit" "Type" "True" "False"))
+
+(defstruct unique-constructor-entry
+  name
+  choice-id
+  unique-id)
+
+(defun initial-unique-constructors ()
+  (list (make-unique-constructor-entry
+         :name "True" :choice-id "std:Bool" :unique-id "std:True")
+        (make-unique-constructor-entry
+         :name "False" :choice-id "std:Bool" :unique-id "std:False")))
+
+(defstruct elaboration-state
+  module-name
+  (global-env nil)
+  (names nil)
+  (definitions nil)
+  (pattern-counter 0)
+  (choice-counter 0)
+  (unique-constructors (initial-unique-constructors)))
+
+(defun lookup-unique-constructor (state name)
+  (find name (elaboration-state-unique-constructors state)
+        :key #'unique-constructor-entry-name
+        :test #'string=))
+
+(defun register-unique-constructor (state name choice-id unique-id)
+  (when (lookup-unique-constructor state name)
+    (elaborate-fail :duplicate-constructor
+                    (format nil
+                            "duplicate global unique constructor ~S"
+                            name)
+                    nil
+                    :details (list :name name)))
+  (push (make-unique-constructor-entry
+         :name name :choice-id choice-id :unique-id unique-id)
+        (elaboration-state-unique-constructors state))
+  (lookup-unique-constructor state name))
 
 (defun reserved-surface-name-p (name)
   (member name *reserved-surface-names* :test #'string=))

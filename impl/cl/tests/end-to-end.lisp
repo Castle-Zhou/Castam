@@ -1,5 +1,13 @@
 (in-package #:castam-tests)
 
+(defun end-to-end-boolean-value (value)
+  (unless (castam::rt-constructor-p value)
+    (error "expected constructor value, got ~S" value))
+  (cond
+    ((equal "std:True" (castam::rt-constructor-unique-id value)) t)
+    ((equal "std:False" (castam::rt-constructor-unique-id value)) nil)
+    (t (error "not a standard Bool constructor: ~S" value))))
+
 (defun end-to-end-diagnostic (result)
   (unless (castam::diagnostic-p result)
     (error "expected diagnostic, got ~S" result))
@@ -59,7 +67,7 @@ main: () -> String = () => pick(True)")
     (is (equal "Castam" (castam::rt-string-value string))))
   (let ((boolean (castam:run-source
                   "main: () -> Bool = () => False")))
-    (is (eq nil (castam::rt-boolean-value boolean))))
+    (is (eq nil (end-to-end-boolean-value boolean))))
   (let ((unit (castam:run-source "main: () -> Unit = () => {}")))
     (is (castam::rt-record-p unit))
     (is (null (castam::rt-record-slots unit))))
@@ -134,13 +142,13 @@ main: () -> String = () => pick(False)")))
     (is (equal "no" (castam::rt-string-value value))))
   (let ((value (castam:run-source
                 "main: () -> Bool = () => False && True")))
-    (is (eq nil (castam::rt-boolean-value value))))
+    (is (eq nil (end-to-end-boolean-value value))))
   (let ((value (castam:run-source
                 "main: () -> Bool = () => True || False")))
-    (is (eq t (castam::rt-boolean-value value))))
+    (is (eq t (end-to-end-boolean-value value))))
   (let ((value (castam:run-source
                 "main: () -> Bool = () => !False")))
-    (is (eq t (castam::rt-boolean-value value)))))
+    (is (eq t (end-to-end-boolean-value value)))))
 
 (test end-to-end-nested-records-and-projections
   (let* ((source "point = { x: Int, y: Int }
@@ -212,3 +220,107 @@ main: () -> Int = () => idDep(Int, 42)")
         (find-symbol name :castam)
       (declare (ignore symbol))
       (is (eq :external status)))))
+
+(defun end-to-end-error-code (result)
+  (castam::diagnostic-code (end-to-end-diagnostic result)))
+
+(test end-to-end-stage3-choice-recursion-and-patterns
+  (let* ((source "Nat <- choice { Z, S(Nat) }
+plus: (Nat, Nat) -> Nat
+plus <- (@Z, b) => b
+     <| (@S(a), b) => S(plus(a, b))
+main: () -> Nat = () => plus(S(Z), S(S(Z)))")
+         (value (castam:run-source source)))
+    (is (castam::rt-constructor-p value))
+    (is (equal "S(S(S(Z)))" (castam::oracle-format-value value))))
+  (let* ((source "Nat <- choice { Z, S(Nat) }
+IntList <- choice { Nil, Cons(Int, IntList) }
+lengthList: IntList -> Nat
+lengthList <- (@Nil) => Z
+           <| (@Cons(_, cdr)) => S(lengthList(cdr))
+main: () -> Nat = () => lengthList(Cons(1, Cons(2, Nil)))")
+         (value (castam:run-source source)))
+    (is (equal "S(S(Z))" (castam::oracle-format-value value))))
+  (let* ((source "Maybe = choice { Some(Int), None }
+Pair = { a: Maybe, b: Maybe }
+main: () -> Int = () =>
+  let @{ a = @Some(x), b = @None } =
+    ({ a = Some(5), b = None } as Pair) else 0 in x")
+         (value (castam:run-source source)))
+    (is (= 5 (castam::rt-integer-value value))))
+  (let* ((source "Maybe = choice { Some(Int), None }
+main: () -> Int = () =>
+  let @Some(n) = (None as Maybe) else 12 in n")
+         (value (castam:run-source source)))
+    (is (= 12 (castam::rt-integer-value value))))
+  (let* ((source "Maybe = choice { Some(Int), None }
+f: Maybe -> Int = (@Some(x)) => x
+main: () -> Int = () => f(None)"))
+    (is (eq :pattern-match-failure
+            (end-to-end-error-code (castam:run-source source)))))
+  (let ((missing-let (castam:run-source
+                      "Maybe = choice { Some(Int), None }
+main: () -> Int = () => let @Some(x) = (None as Maybe) in x"))
+        (missing-top (castam:run-source
+                      "Maybe = choice { Some(Int), None }
+@Some(x) = (None as Maybe)")))
+    (is (eq :non-exhaustive-pattern
+            (end-to-end-error-code missing-let)))
+    (is (eq :non-exhaustive-pattern
+            (end-to-end-error-code missing-top))))
+  (let ((reordered (castam:run-source
+                    "A = choice { X, Y(Int) }
+B = choice { Y(Int), X }
+g: A -> Int = (@X) => 0 <| (@Y(n)) => n
+main: () -> Int = () => g((Y(8) as B))"))
+        (mixed (castam:run-source
+                "A = newtype choice { One }
+B = newtype choice { Two }
+main: () -> A = () => (Two as B)"))
+        (duplicate (castam:run-source
+                    "A = newtype choice { newtype C }
+B = newtype choice { newtype C }"))
+        (non-positive (castam:run-source
+                       "Bad <- choice { Mk(Bad -> Int) }")))
+    (is (= 8 (castam::rt-integer-value reordered)))
+    (is (eq :type-mismatch (end-to-end-error-code mixed)))
+    (is (eq :duplicate-constructor
+            (end-to-end-error-code duplicate)))
+    (is (eq :non-positive-recursive-type
+            (end-to-end-error-code non-positive))))
+  (let ((cycle (castam:run-source
+                "x: Int
+x <- x
+main: () -> Int = () => x"))
+        (single (castam:run-source
+                 "Wrap = choice { W(Int) }
+main: () -> Int = () => let @W(x) = (W(4) as Wrap) in x")))
+    (is (eq :recursive-value-cycle
+            (end-to-end-error-code cycle)))
+    (is (= 4 (castam::rt-integer-value single)))))
+
+(test end-to-end-stage3-mutual-and-bool-constructors
+  (let* ((source "Nat <- choice { Z, S(Nat) }
+c = mutual {
+  even: Nat -> Bool
+  even <- (@Z) => True
+       <| (@S(k)) => odd(k)
+
+  odd: Nat -> Bool
+  odd <- (@Z) => False
+      <| (@S(k)) => even(k)
+}
+main: () -> Bool = () => c.even(S(S(S(S(Z)))))")
+         (value (castam:run-source source)))
+    (is (castam::rt-constructor-p value))
+    (is (equal "std:True" (castam::rt-constructor-unique-id value))))
+  (let* ((source "not: Bool -> Bool =
+  (@True) => False
+  <| (@False) => True
+main: () -> Bool = () => not(False)")
+         (value (castam:run-source source)))
+    (is (equal "std:True" (castam::rt-constructor-unique-id value))))
+  (let ((source "main: () -> Bool = () => !(True && False) || False"))
+    (is (equal "std:True"
+               (castam::rt-constructor-unique-id
+                (castam:run-source source))))))

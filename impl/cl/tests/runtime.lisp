@@ -103,8 +103,11 @@ u: Unit = {}"))
            (entries (castam::erased-record-value-entries record)))
       (is (castam::erased-let-p tag-let))
       (is (equal "tag" (castam::erased-let-binder tag-let)))
-      (is (eq t (castam::erased-literal-value
-                 (castam::erased-let-value tag-let))))
+      (let ((tag-value (castam::erased-let-value tag-let)))
+        (is (castam::erased-constructor-p tag-value))
+        (is (equal "True" (castam::erased-constructor-name tag-value)))
+        (is (equal "std:True"
+                   (castam::erased-constructor-unique-id tag-value))))
       (is (castam::erased-record-value-p record))
       (is (= 2 (length entries)))
       (is (= 1 (castam::erased-var-index (first entries))))
@@ -501,6 +504,19 @@ main: () -> String = () => pick(True)"))
     ((castam::erased-let-p term)
      (and (erased-only-term-p (castam::erased-let-value term))
           (erased-only-term-p (castam::erased-let-body term))))
+    ((castam::erased-constructor-p term)
+     (every #'erased-only-term-p
+            (castam::erased-constructor-arguments term)))
+    ((castam::erased-case-p term)
+     (and (erased-only-term-p (castam::erased-case-scrutinee term))
+          (every (lambda (alternative)
+                   (erased-only-term-p
+                    (castam::erased-case-alternative-body alternative)))
+                 (castam::erased-case-alternatives term))))
+    ((castam::erased-rec-group-p term)
+     (every (lambda (entry)
+              (erased-only-term-p (castam::erased-rec-entry-body entry)))
+            (castam::erased-rec-group-entries term)))
     (t nil)))
 
 (test erase-output-contains-only-erased-terms
@@ -516,3 +532,41 @@ main: () -> String = () => pick(True)"))
     (dolist (definition (castam::erased-program-definitions erased))
       (is (erased-only-term-p
            (castam::erased-definition-body definition))))))
+
+(test erase-constructor-tags-are-stable-and-single-constructor-tagless
+  (let* ((checked
+           (elab-ok "A = choice { X, Y(Int) }
+B = choice { Y(Int), X }
+a: A = Y(3)
+b: B = Y(4)
+x: A = X
+Wrap = choice { W(Int) }
+w: Wrap = W(5)
+Unique = newtype choice { newtype U(Int) }
+u: Unique = U(6)"))
+         (erased (castam::erase-program checked))
+         (a-body (erased-body erased "main:a"))
+         (b-body (erased-body erased "main:b"))
+         (x-body (erased-body erased "main:x"))
+         (w-body (erased-body erased "main:w"))
+         (u-body (erased-body erased "main:u")))
+    (is (castam::erased-constructor-p a-body))
+    (is (castam::erased-constructor-p b-body))
+    (is (equal (castam::erased-constructor-tag a-body)
+               (castam::erased-constructor-tag b-body)))
+    (is (integerp (castam::erased-constructor-tag a-body)))
+    (is (not (equal (castam::erased-constructor-tag a-body)
+                    (castam::erased-constructor-tag x-body))))
+    (is (null (castam::erased-constructor-tag w-body)))
+    (is (stringp (castam::erased-constructor-tag u-body)))))
+
+(test runtime-constructor-format-and-boolean-condition
+  (let ((constructor (castam::make-rt-constructor
+                      :tag 0 :name "Some"
+                      :slots (list (castam::make-rt-integer :value 42)))))
+    (is (equal "Some(42)" (castam::oracle-format-value constructor))))
+  (let ((true-value (castam::make-rt-constructor
+                     :tag "std:True" :name "True"
+                     :unique-id "std:True" :slots nil)))
+    (is (eq t (castam::oracle-condition-boolean true-value)))
+    (is (equal "True" (castam::oracle-format-value true-value)))))

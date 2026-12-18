@@ -247,16 +247,12 @@ x: Int = 2")))
 y: Int = 1"))))
 
 (test elaborate-unsupported-surface-forms
-  (is (eq :unsupported-choice
-          (elab-code "x = choice { A }")))
   (is (eq :unsupported-newtype
           (elab-code "x = newtype Int")))
   (is (eq :unsupported-interface
           (elab-code "x = interface (A: Type) => {}")))
   (is (eq :unsupported-impl
           (elab-code "x = impl {}")))
-  (is (eq :unsupported-mutual
-          (elab-code "x = mutual {}")))
   (is (eq :unsupported-section
           (elab-code "x = `_`")))
   (is (eq :unsupported-implicit-parameter
@@ -269,17 +265,17 @@ y: Int = 1"))))
           (elab-code "x = import(\"m\")")))
   (is (eq :unsupported-module
           (elab-code "export 1")))
-  (is (eq :unsupported-recursive-definition
+  (is (eq :missing-annotation
           (elab-code "x <- 1")))
   (is (eq :unsupported-total
           (elab-code "f: total (Int -> Int)")))
-  (is (eq :unsupported-choice-pattern
+  (is (eq :not-a-choice
           (elab-code "f: Int -> Int = (@Some(x)) => x")))
-  (is (eq :unsupported-choice-pattern
+  (is (eq :not-a-choice
           (elab-code "main: Int = let @Some(n) = 1 else 0 in n")))
-  (is (eq :unsupported-choice-pattern
+  (is (eq :not-a-choice
           (elab-code "main: Int = let @Some(n) = 1 in n")))
-  (is (eq :unsupported-choice-pattern
+  (is (eq :not-a-choice
           (elab-code "@Some(x) = 1")))
   (is (not (null (elab-definition
                   (elab-ok "f: Int -> Int = _ => 1")
@@ -599,7 +595,7 @@ main: () -> Int = () => whole.x")))
   (@{ x, y = x }) => x")))
   (is (eq :not-a-record
           (elab-code "f: Int -> Int = (@{ x }) => x")))
-  (is (eq :unsupported-choice-pattern
+  (is (eq :not-a-choice
           (elab-code "f: Int -> Int = (@Some(x)) => x"))))
 
 (defun core-global-count (term id)
@@ -675,3 +671,148 @@ use: () -> Int = () => let @ = rec in a"))
         (is (eq :unsupported-choice-pattern
                 (castam::diagnostic-code
                  (castam::castam-elaboration-error-diagnostic condition))))))))
+
+(test elaborate-choice-newtype-and-constructors
+  (let* ((program
+           (elab-ok "Color = choice { Red, Green, Blue }
+current: Color = Red"))
+         (color-def (elab-definition program "main:Color"))
+         (body (castam::core-definition-body color-def)))
+    (is (castam::core-choice-p body))
+    (is (= 3 (length (castam::core-choice-constructors body))))
+    (is (null (castam::core-choice-nominal-id body))))
+  (let* ((program
+           (elab-ok "Color = newtype choice { newtype Red, Green }
+red: Color = Red"))
+         (color-def (elab-definition program "main:Color"))
+         (body (castam::core-definition-body color-def)))
+    (is (eq :nominal (castam::core-definition-kind color-def)))
+    (is (string= "main:Color" (castam::core-choice-nominal-id body)))
+    (is (string= "main:Color:ctor:Red"
+                 (castam::core-constructor-spec-unique-id
+                  (first (castam::core-choice-constructors body))))))
+  (let ((program
+          (elab-ok "Box = newtype choice { newtype Wrap(Int) }
+make = Wrap(41)")))
+    (is (not (null (elab-definition program "main:make")))))
+  (is (eq :unknown-name (elab-code "x = Some(1)")))
+  (is (eq :duplicate-constructor
+          (elab-code "C = choice { A, A }")))
+  (is (eq :duplicate-constructor
+          (elab-code "A = newtype choice { newtype C }
+B = newtype choice { newtype C }")))
+  (is (eq :constructor-arity
+          (elab-code "M = choice { Some(Int), None }
+x: M = Some(1, 2)")))
+  (is (eq :unknown-name
+          (elab-code "M = choice { Some(Int), None }
+x: M = Other(1)")))
+  (is (eq :unknown-name
+          (elab-code "x: Int = Some(1)"))))
+
+(test elaborate-recursive-and-mutual-definitions
+  (let* ((program
+           (elab-ok "Nat <- choice { Z, S(Nat) }
+plus: (Nat, Nat) -> Nat
+plus <- (@Z, b) => b
+     <| (@S(a), b) => S(plus(a, b))"))
+         (nat-def (elab-definition program "main:Nat"))
+         (plus-def (elab-definition program "main:plus")))
+    (is (eq :inductive (castam::core-definition-kind nat-def)))
+    (is (string= "main:Nat"
+                 (castam::core-choice-nominal-id
+                  (castam::core-definition-body nat-def))))
+    (is (eq :recursive-function
+            (castam::core-definition-kind plus-def)))
+    (is (not (castam::core-definition-total-p plus-def))))
+  (is (eq :missing-annotation (elab-code "x <- 1")))
+  (let* ((program
+           (elab-ok "Nat <- choice { Z, S(Nat) }
+c = mutual {
+  even: Nat -> Bool
+  even <- (@Z) => True
+       <| (@S(k)) => odd(k)
+
+  odd: Nat -> Bool
+  odd <- (@Z) => False
+      <| (@S(k)) => even(k)
+}"))
+         (definition (elab-definition program "main:c"))
+         (body (castam::core-definition-body definition)))
+    (is (castam::core-rec-group-p body))
+    (is (= 2 (length (castam::core-rec-group-entries body)))))
+  (is (eq :missing-annotation
+          (elab-code "c = mutual { f <- x => x }")))
+  (is (eq :duplicate-definition
+          (elab-code "c = mutual {
+  f: Int -> Int
+  f <- x => x
+  f: Int -> Int
+  f <- x => x
+}"))))
+
+(test elaborate-constructor-patterns-and-branches
+  (let* ((program
+           (elab-ok "Maybe = choice { Some(Int), None }
+f: Maybe -> Int =
+  (@Some(x)) => x
+  <| (@None) => 0"))
+         (definition (elab-definition program "main:f"))
+         (body (castam::core-definition-body definition))
+         (match (castam::core-lam-group-body body)))
+    (is (castam::core-lam-group-p body))
+    (is (castam::core-case-p match))
+    (is (= 2 (length (castam::core-case-alternatives match)))))
+  (let* ((program
+           (elab-ok "Maybe = choice { Some(Int), None }
+main: () -> Int = () =>
+  let @Some(n) = (Some(7) as Maybe) else 0 in n"))
+         (definition (elab-definition program "main:main"))
+         (body (castam::core-lam-group-body
+                (castam::core-definition-body definition)))
+         (subject-let body))
+    (is (castam::core-let-p subject-let))
+    (is (castam::core-case-p (castam::core-let-body subject-let))))
+  (let* ((program
+           (elab-ok "Wrap = choice { W(Int) }
+@W(x) = (W(4) as Wrap)
+main: () -> Int = () => x")))
+    (is (not (null (elab-definition program "main:x")))))
+  (is (eq :non-exhaustive-pattern
+          (elab-code "Maybe = choice { Some(Int), None }
+main: () -> Int = () => let @Some(n) = (Some(1) as Maybe) in n")))
+  (is (eq :non-exhaustive-pattern
+          (elab-code "Maybe = choice { Some(Int), None }
+@Some(x) = (Some(1) as Maybe)")))
+  (elab-ok "Maybe = choice { Some(Int), None }
+f: Maybe -> Int = (@Some(x)) => x"))
+
+(test elaborate-constructor-pattern-subject-single-evaluation
+  (let* ((program
+           (elab-ok "Maybe = choice { Some(Int), None }
+rec: Maybe = Some(3)
+use: () -> Int = () => let @Some(x) = rec else 0 in x"))
+         (definition (elab-definition program "main:use"))
+         (body (castam::core-lam-group-body
+                (castam::core-definition-body definition))))
+    (is (= 1 (core-global-count body "main:rec")))
+    (is (castam::core-let-p body))
+    (is (castam::core-case-p (castam::core-let-body body)))))
+
+(test elaborate-branch-first-match-and-fallback-core
+  (let* ((program
+           (elab-ok "Maybe = choice { Some(Int), None }
+f: Maybe -> Int =
+  (@Some(x)) => x
+  <| (@None) => 0"))
+         (definition (elab-definition program "main:f"))
+         (body (castam::core-lam-group-body
+                (castam::core-definition-body definition)))
+         (alternatives (castam::core-case-alternatives body)))
+    (is (= 2 (length alternatives)))
+    (is (string= "Some"
+                 (castam::core-case-alternative-constructor-name
+                  (first alternatives))))
+    (is (string= "None"
+                 (castam::core-case-alternative-constructor-name
+                  (second alternatives))))))
