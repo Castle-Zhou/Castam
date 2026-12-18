@@ -190,16 +190,30 @@
     (core-if
      (let ((condition (force-semantic-value
                        (eval-core (core-if-condition term) env global-env))))
-       (if (and (sem-literal-p condition)
-                (eq (sem-literal-kind condition) :boolean))
-           (if (sem-literal-value condition)
-               (eval-core (core-if-then term) env global-env)
-               (eval-core (core-if-else term) env global-env))
-           (make-sem-blocked-if
-            :condition condition
-            :then (eval-core (core-if-then term) env global-env)
-            :else (eval-core (core-if-else term) env global-env)
-            :span (core-if-span term)))))
+       (cond
+         ((and (sem-literal-p condition)
+               (eq (sem-literal-kind condition) :boolean))
+          (if (sem-literal-value condition)
+              (eval-core (core-if-then term) env global-env)
+              (eval-core (core-if-else term) env global-env)))
+         ((sem-constructor-p condition)
+          (cond
+            ((equal (sem-constructor-unique-id condition) "std:True")
+             (eval-core (core-if-then term) env global-env))
+            ((equal (sem-constructor-unique-id condition) "std:False")
+             (eval-core (core-if-else term) env global-env))
+            (t
+             (make-sem-blocked-if
+              :condition condition
+              :then (eval-core (core-if-then term) env global-env)
+              :else (eval-core (core-if-else term) env global-env)
+              :span (core-if-span term)))))
+         (t
+          (make-sem-blocked-if
+           :condition condition
+           :then (eval-core (core-if-then term) env global-env)
+           :else (eval-core (core-if-else term) env global-env)
+           :span (core-if-span term))))))
     (core-choice
      (make-sem-choice-type
       :term term

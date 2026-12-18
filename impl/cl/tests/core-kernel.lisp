@@ -105,7 +105,10 @@
              (value (third pair))
              (literal (kt-literal kind value))
              (type (castam::infer-core-term env ctx literal))
-             (expected (castam::make-sem-neutral-global name)))
+             (expected
+               (if (string= name "std:Bool")
+                   (kt-type-value env ctx (kt-global "std:Bool"))
+                   (castam::make-sem-neutral-global name))))
         (multiple-value-bind (ok reason)
             (castam::convert-type type expected)
           (is (not (null ok)))
@@ -129,16 +132,16 @@
           (unit-value (kt-record-value nil)))
       (is (eq unit-value
               (castam::check-core-term env ctx unit-value unit-type))))
-    (let ((true-global (kt-global "std:True")))
-      (is (castam::sem-literal-p
-           (castam::eval-core true-global nil env)))
-      (is (eq t
-              (castam::sem-literal-value
-               (castam::eval-core true-global nil env))))
+    (let ((true-global (kt-global "std:True"))
+          (bool-type (kt-type-value env ctx (kt-global "std:Bool"))))
+      (let ((value (castam::eval-core true-global nil env)))
+        (is (castam::sem-constructor-p value))
+        (is (string= "True" (castam::sem-constructor-name value)))
+        (is (string= "std:True" (castam::sem-constructor-unique-id value))))
       (multiple-value-bind (ok reason)
           (castam::convert-type
            (castam::infer-core-term env ctx true-global)
-           (castam::make-sem-neutral-global "std:Bool"))
+           bool-type)
         (is (not (null ok)))
         (is (eq :equal reason))))))
 
@@ -433,7 +436,7 @@
       (multiple-value-bind (ok reason)
           (castam::convert-type
            flag-type
-           (castam::make-sem-neutral-global "std:Bool"))
+           (kt-type-value env ctx bool))
         (is (not (null ok)))
         (is (eq :equal reason))))
     (let* ((ctx-with-record
@@ -884,3 +887,59 @@
             (castam::core-type-error-code condition)))
     (is (eq span (castam::core-type-error-span condition)))
     (is (eq term (castam::core-type-error-term condition)))))
+
+(test kernel-case-rejects-duplicate-and-unknown-alternatives
+  (let* ((env (kt-env))
+         (ctx (kt-ctx))
+         (int-term (kt-global "std:Int"))
+         (type-term (kt-universe (kt-global "std:Z")))
+         (choice-term
+           (castam::make-core-choice
+            :constructors
+            (list (castam::make-core-constructor-spec
+                   :name "A" :payload-types nil)
+                  (castam::make-core-constructor-spec
+                   :name "B" :payload-types nil))))
+         (choice-def
+           (castam::make-core-definition
+            :id "m:c" :kind :alias
+            :signature type-term :body choice-term
+            :total-p t :pure-p t))
+         (env (castam::register-core-definition
+               env
+               (castam::check-core-definition env choice-def)))
+         (make-case
+           (lambda (constructor-name)
+             (castam::make-core-case
+              :scrutinee (kt-var 0)
+              :scrutinee-type (kt-global "m:c")
+              :result-type int-term
+              :alternatives
+              (list (castam::make-core-case-alternative
+                     :constructor-name constructor-name
+                     :binders nil
+                     :body (kt-literal :integer 1))))))
+         (case-context
+           (castam::kernel-context-extend
+            ctx "x" (kt-type-value env ctx (kt-global "m:c")))))
+    (is (eq :unknown-constructor
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term env case-context
+                                        (funcall make-case "Missing"))))))
+    (let ((duplicate
+            (castam::make-core-case
+             :scrutinee (kt-var 0)
+             :scrutinee-type (kt-global "m:c")
+             :result-type int-term
+             :alternatives
+             (list (castam::make-core-case-alternative
+                    :constructor-name "A" :binders nil
+                    :body (kt-literal :integer 1))
+                   (castam::make-core-case-alternative
+                    :constructor-name "A" :binders nil
+                    :body (kt-literal :integer 2))))))
+      (is (eq :duplicate-case-alternative
+              (kt-error-code
+               (lambda ()
+                 (castam::infer-core-term env case-context duplicate))))))))

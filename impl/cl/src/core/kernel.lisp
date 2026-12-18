@@ -141,14 +141,33 @@
                       :result nat
                       :total-p nil))
            (empty-record (make-core-record-type :fields nil))
-           (true-value (make-core-literal :kind :boolean :value t))
-           (false-value (make-core-literal :kind :boolean :value nil)))
+           (true-spec (make-core-constructor-spec
+                       :name "True"
+                       :payload-types nil
+                       :unique-id "std:True"))
+           (false-spec (make-core-constructor-spec
+                        :name "False"
+                        :payload-types nil
+                        :unique-id "std:False"))
+           (bool-choice (make-core-choice
+                         :constructors (list true-spec false-spec)
+                         :nominal-id "std:Bool"))
+           (true-value (make-core-constructor
+                        :owner bool
+                        :name "True"
+                        :unique-id "std:True"
+                        :arguments nil))
+           (false-value (make-core-constructor
+                         :owner bool
+                         :name "False"
+                         :unique-id "std:False"
+                         :arguments nil)))
       (list
        (cons "std:Nat" (definition "std:Nat" :oracle type-zero nil))
        (cons "std:Int" (definition "std:Int" :oracle type-zero nil))
        (cons "std:Float" (definition "std:Float" :oracle type-zero nil))
        (cons "std:String" (definition "std:String" :oracle type-zero nil))
-       (cons "std:Bool" (definition "std:Bool" :oracle type-zero nil))
+       (cons "std:Bool" (definition "std:Bool" :nominal type-zero bool-choice))
        (cons "std:Unit" (definition "std:Unit" :alias type-zero empty-record))
        (cons "std:Z" (definition "std:Z" :oracle nat nil))
        (cons "std:S" (definition "std:S" :oracle s-type nil))
