@@ -19,3 +19,18 @@
   params
   body
   env)
+
+(defstruct rt-constructor
+  tag
+  name
+  unique-id
+  slots)
+
+(defstruct rt-cell
+  name
+  (state :uninitialized)
+  body
+  env
+  program
+  value
+  span)

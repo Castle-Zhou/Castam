@@ -62,6 +62,35 @@
   body
   span)
 
+(defstruct erased-constructor
+  tag
+  name
+  unique-id
+  arguments
+  span)
+
+(defstruct erased-case-alternative
+  tag
+  constructor-name
+  constructor-unique-id
+  binders
+  body
+  span)
+
+(defstruct erased-case
+  scrutinee
+  alternatives
+  span)
+
+(defstruct erased-rec-entry
+  name
+  body
+  span)
+
+(defstruct erased-rec-group
+  entries
+  span)
+
 (defstruct erased-definition
   id
   body)
@@ -350,6 +379,145 @@
                       expected-type global-env)
    :span (core-if-span term)))
 
+(defun erase-choice-constructor-tag (choice spec)
+  (let ((unique-id (core-constructor-spec-unique-id spec)))
+    (cond
+      (unique-id unique-id)
+      ((= 1 (length (sem-choice-constructor-specs choice))) nil)
+      (t
+       (position (core-constructor-spec-name spec)
+                 (sort (mapcar #'core-constructor-spec-name
+                               (sem-choice-constructor-specs choice))
+                       #'string<)
+                 :test #'string=)))))
+
+(defun erase-constructor-infer (context term global-env)
+  (let* ((kernel-context (erase-context-kernel-context context))
+         (type (infer-core-term global-env kernel-context term))
+         (choice (kernel-resolve-choice-value global-env type)))
+    (unless choice
+      (erasure-error :internal-invariant
+                     "constructor type is not a choice"
+                     :span (core-constructor-span term)
+                     :term term))
+    (let* ((name (core-constructor-name term))
+           (unique-id (core-constructor-unique-id term))
+           (spec (find-choice-constructor-spec-by-key
+                  choice name unique-id)))
+      (unless spec
+        (erasure-error :internal-invariant
+                       "constructor is missing from choice"
+                       :span (core-constructor-span term)
+                       :term term))
+      (let* ((payload-types (eval-choice-payload-types choice spec))
+             (arguments (core-constructor-arguments term))
+             (erased-arguments nil))
+        (loop for argument in arguments
+              for payload-type in payload-types
+              do (unless (sem-universe-p payload-type)
+                   (push (erase-check context argument
+                                      payload-type global-env)
+                         erased-arguments)))
+        (make-erased-constructor
+         :tag (erase-choice-constructor-tag choice spec)
+         :name name
+         :unique-id unique-id
+         :arguments (nreverse erased-arguments)
+         :span (core-constructor-span term))))))
+
+(defun erase-case-infer (context term global-env)
+  (let* ((kernel-context (erase-context-kernel-context context))
+         (result-type (infer-core-term global-env kernel-context term))
+         (scrutinee-term (core-case-scrutinee term))
+         (scrutinee-type (infer-core-term global-env kernel-context
+                                          scrutinee-term))
+         (choice (kernel-resolve-choice-value global-env scrutinee-type)))
+    (unless choice
+      (erasure-error :internal-invariant
+                     "case scrutinee is not a choice"
+                     :span (core-case-span term)
+                     :term term))
+    (let ((scrutinee (erase-check context scrutinee-term
+                                  scrutinee-type global-env))
+          (alternatives nil))
+      (dolist (alternative (core-case-alternatives term))
+        (let* ((name (core-case-alternative-constructor-name alternative))
+               (unique-id
+                 (core-case-alternative-constructor-unique-id alternative))
+               (spec (find-choice-constructor-spec-by-key
+                      choice name unique-id)))
+          (unless spec
+            (erasure-error :internal-invariant
+                           "case alternative constructor is missing"
+                           :span (core-case-alternative-span alternative)
+                           :term alternative))
+          (let* ((payload-types (eval-choice-payload-types choice spec))
+                 (binders (core-case-alternative-binders alternative))
+                 (cur-context context)
+                 (runtime-binders nil))
+            (loop for binder in binders
+                  for payload-type in payload-types
+                  do (let ((erased-p
+                             (or (core-binder-erased-p binder payload-type)
+                                 (sem-universe-p payload-type))))
+                       (unless erased-p
+                         (push (core-binder-name binder) runtime-binders))
+                       (setf cur-context
+                             (erase-kernel-extend
+                              cur-context binder payload-type erased-p))))
+            (push
+             (make-erased-case-alternative
+              :tag (erase-choice-constructor-tag choice spec)
+              :constructor-name name
+              :constructor-unique-id unique-id
+              :binders (nreverse runtime-binders)
+              :body (erase-check cur-context
+                                 (core-case-alternative-body alternative)
+                                 result-type
+                                 global-env)
+              :span (core-case-alternative-span alternative))
+             alternatives))))
+      (make-erased-case
+       :scrutinee scrutinee
+       :alternatives (nreverse alternatives)
+       :span (core-case-span term)))))
+
+(defun erase-rec-group-infer (context term global-env)
+  (let* ((kernel-context (erase-context-kernel-context context))
+         (entries (core-rec-group-entries term))
+         (cur-context context)
+         (erased-entries nil))
+    (dolist (entry entries)
+      (let* ((type-value
+               (kernel-evaluate-type global-env kernel-context
+                                     (core-rec-entry-type entry)))
+             (binder
+               (make-core-binder
+                :name (core-rec-entry-name entry)
+                :type (readback-value type-value
+                                      (erase-context-depth cur-context))
+                :relevance :runtime
+                :span (core-rec-entry-span entry))))
+        (setf cur-context
+              (erase-kernel-extend cur-context binder type-value nil))
+        (push (list entry type-value) erased-entries)))
+    (let ((result-entries nil))
+      (dolist (pair (reverse erased-entries))
+        (let* ((entry (first pair))
+               (type-value (second pair))
+               (body (erase-check cur-context
+                                  (core-rec-entry-body entry)
+                                  type-value
+                                  global-env)))
+          (push (make-erased-rec-entry
+                 :name (core-rec-entry-name entry)
+                 :body body
+                 :span (core-rec-entry-span entry))
+                result-entries)))
+      (make-erased-rec-group
+       :entries (nreverse result-entries)
+       :span (core-rec-group-span term)))))
+
 (defun erase-infer (context term global-env)
   (etypecase term
     (core-var
@@ -382,6 +550,17 @@
      (erase-projection-infer context term global-env))
     (core-let
      (erase-let-infer context term global-env))
+    (core-constructor
+     (erase-constructor-infer context term global-env))
+    (core-case
+     (erase-case-infer context term global-env))
+    (core-rec-group
+     (erase-rec-group-infer context term global-env))
+    (core-choice
+     (erasure-error :type-term-in-runtime
+                    "choice type term reached runtime erasure"
+                    :span (core-choice-span term)
+                    :term term))
     (core-universe
      (erasure-error :type-term-in-runtime
                     "universe term reached runtime erasure"
@@ -411,6 +590,8 @@
      (erase-if-check context term expected-type global-env))
     ((core-let-p term)
      (erase-let-check context term expected-type global-env))
+    ((core-case-p term)
+     (erase-case-infer context term global-env))
     (t
      (erase-infer context term global-env))))
 

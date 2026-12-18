@@ -58,13 +58,26 @@
                              :term literal)))))
 
 (defun oracle-condition-boolean (value &key span term)
-  (if (rt-boolean-p value)
-      (rt-boolean-value value)
-      (signal-runtime-error :not-a-boolean
-                            "conditional expression requires a Boolean value"
-                            :span span
-                            :term term
-                            :value value)))
+  (cond
+    ((rt-boolean-p value)
+     (rt-boolean-value value))
+    ((rt-constructor-p value)
+     (let ((unique-id (rt-constructor-unique-id value)))
+       (cond
+         ((equal unique-id "std:True") t)
+         ((equal unique-id "std:False") nil)
+         (t (signal-runtime-error
+             :not-a-boolean
+             "conditional expression requires a standard Boolean value"
+             :span span
+             :term term
+             :value value)))))
+    (t
+     (signal-runtime-error :not-a-boolean
+                           "conditional expression requires a Boolean value"
+                           :span span
+                           :term term
+                           :value value))))
 
 (defun oracle-format-string (string)
   (with-output-to-string (stream)
@@ -92,6 +105,17 @@
     (rt-record
      (format nil "{~{~A~^, ~}}"
              (mapcar #'oracle-format-value (rt-record-slots value))))
+    (rt-constructor
+     (let ((unique-id (rt-constructor-unique-id value))
+           (name (rt-constructor-name value))
+           (slots (rt-constructor-slots value)))
+       (cond
+         ((equal unique-id "std:True") "True")
+         ((equal unique-id "std:False") "False")
+         ((null slots) name)
+         (t (format nil "~A(~{~A~^, ~})"
+                    name
+                    (mapcar #'oracle-format-value slots))))))
     (rt-closure
      "#<function>")
     (t
