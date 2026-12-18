@@ -26,7 +26,8 @@
 (defun %type-value-p (value)
   (or (sem-universe-p value)
       (sem-pi-group-p value)
-      (sem-record-type-p value)))
+      (sem-record-type-p value)
+      (sem-choice-type-p value)))
 
 (defun %safe-apply (function arguments)
   (handler-case
@@ -125,6 +126,59 @@
                          left-applied
                          right-applied
                          context))))
+    ((sem-choice-type-p type)
+     (cond
+       ((and (sem-constructor-p left) (sem-constructor-p right))
+        (unless (and (string= (sem-constructor-name left)
+                              (sem-constructor-name right))
+                     (equal (sem-constructor-unique-id left)
+                            (sem-constructor-unique-id right)))
+          (return-from %convert-value
+            (values nil :constructor-mismatch)))
+        (unless (and (sem-constructor-owner left)
+                     (sem-constructor-owner right))
+          (return-from %convert-value
+            (values nil :head-mismatch)))
+        (multiple-value-bind (owner-ok owner-reason)
+            (%convert-type (sem-constructor-owner left) type context)
+          (unless owner-ok
+            (return-from %convert-value
+              (values nil (or owner-reason :constructor-owner-mismatch)))))
+        (multiple-value-bind (owner-ok owner-reason)
+            (%convert-type (sem-constructor-owner right) type context)
+          (unless owner-ok
+            (return-from %convert-value
+              (values nil (or owner-reason :constructor-owner-mismatch)))))
+        (let* ((spec (find-choice-constructor-spec-by-key
+                      type
+                      (sem-constructor-name left)
+                      (sem-constructor-unique-id left)))
+               (left-args (sem-constructor-arguments left))
+               (right-args (sem-constructor-arguments right))
+               (payload-types (when spec
+                                (eval-choice-payload-types type spec))))
+          (unless spec
+            (return-from %convert-value
+              (values nil :constructor-mismatch)))
+          (unless (= (length left-args) (length right-args)
+                     (length payload-types))
+            (return-from %convert-value
+              (values nil :constructor-arity)))
+          (loop for left-arg in left-args
+                for right-arg in right-args
+                for payload-type in payload-types
+                do (multiple-value-bind (ok reason)
+                       (%convert-value payload-type left-arg right-arg context)
+                     (unless ok
+                       (return-from %convert-value
+                         (values nil (or reason :constructor-payload))))))
+          (values t :equal)))
+       ((and (sem-neutral-p left) (sem-neutral-p right))
+        (%convert-neutral left right context))
+       ((and (sem-blocked-case-p left) (sem-blocked-case-p right))
+        (%convert-blocked-case left right context))
+       (t
+        (values nil :head-mismatch))))
     ((sem-record-type-p type)
      (let ((fields (%record-type-fields type))
            (prior-values nil))
@@ -196,6 +250,43 @@
        (let ((left-result (instantiate-pi-result left prior-values))
              (right-result (instantiate-pi-result right prior-values)))
          (%convert-type left-result right-result context))))
+    ((and (sem-choice-type-p left) (sem-choice-type-p right))
+     (let ((left-id (sem-choice-type-nominal-id left))
+           (right-id (sem-choice-type-nominal-id right)))
+       (when (or left-id right-id)
+         (unless (and left-id right-id (equal left-id right-id))
+           (return-from %convert-type
+             (values nil :nominal-mismatch)))
+         (return-from %convert-type (values t :equal))))
+     (let ((left-specs (sem-choice-constructor-specs left))
+           (right-specs (sem-choice-constructor-specs right)))
+       (unless (= (length left-specs) (length right-specs))
+         (return-from %convert-type
+           (values nil :constructor-mismatch)))
+       (dolist (left-spec left-specs)
+         (let ((right-spec
+                 (find-choice-constructor-spec-by-key
+                  right
+                  (core-constructor-spec-name left-spec)
+                  (core-constructor-spec-unique-id left-spec))))
+           (unless right-spec
+             (return-from %convert-type
+               (values nil :constructor-mismatch)))
+           (let ((left-payloads
+                   (eval-choice-payload-types left left-spec))
+                 (right-payloads
+                   (eval-choice-payload-types right right-spec)))
+             (unless (= (length left-payloads) (length right-payloads))
+               (return-from %convert-type
+                 (values nil :constructor-arity)))
+             (loop for left-payload in left-payloads
+                   for right-payload in right-payloads
+                   do (multiple-value-bind (ok reason)
+                          (%convert-type left-payload right-payload context)
+                        (unless ok
+                          (return-from %convert-type
+                            (values nil reason))))))))
+       (values t :equal)))
     ((and (sem-record-type-p left) (sem-record-type-p right))
      (let ((left-fields (%record-type-fields left))
            (right-fields (%record-type-fields right)))
@@ -232,6 +323,61 @@
     (t
      (values nil :type-head-mismatch))))
 
+(defun %convert-blocked-case (left right context)
+  (let ((left-scrutinee (sem-blocked-case-scrutinee left))
+        (right-scrutinee (sem-blocked-case-scrutinee right))
+        (left-term (sem-blocked-case-term left))
+        (right-term (sem-blocked-case-term right)))
+    (multiple-value-bind (ok reason)
+        (%convert-canonical left-scrutinee right-scrutinee context)
+      (unless ok
+        (return-from %convert-blocked-case
+          (values nil (or reason :blocked-case-scrutinee)))))
+    (let ((left-alts (core-case-alternatives left-term))
+          (right-alts (core-case-alternatives right-term)))
+      (unless (= (length left-alts) (length right-alts))
+        (return-from %convert-blocked-case
+          (values nil :case-alternative-mismatch)))
+      (loop for left-alt in left-alts
+            for right-alt in right-alts
+            do (unless (and
+                        (string= (core-case-alternative-constructor-name left-alt)
+                                 (core-case-alternative-constructor-name right-alt))
+                        (equal (core-case-alternative-constructor-unique-id left-alt)
+                               (core-case-alternative-constructor-unique-id right-alt)))
+                 (return-from %convert-blocked-case
+                   (values nil :case-alternative-mismatch)))
+               (let* ((binder-count
+                        (length (core-case-alternative-binders left-alt)))
+                      (right-binder-count
+                        (length (core-case-alternative-binders right-alt))))
+                 (unless (= binder-count right-binder-count)
+                   (return-from %convert-blocked-case
+                     (values nil :case-alternative-mismatch)))
+                 (let* ((fresh-variables
+                          (loop repeat binder-count
+                                collect (compare-fresh-variable context)))
+                        (left-body
+                          (eval-core
+                           (core-case-alternative-body left-alt)
+                           (semantic-env-extend
+                            (sem-blocked-case-env left)
+                            fresh-variables)
+                           (sem-blocked-case-global-env left)))
+                        (right-body
+                          (eval-core
+                           (core-case-alternative-body right-alt)
+                           (semantic-env-extend
+                            (sem-blocked-case-env right)
+                            fresh-variables)
+                           (sem-blocked-case-global-env right))))
+                   (multiple-value-bind (ok reason)
+                       (%convert-canonical left-body right-body context)
+                     (unless ok
+                       (return-from %convert-blocked-case
+                         (values nil (or reason :blocked-case-branch)))))))))
+    (values t :equal)))
+
 (defun %convert-canonical (left right context)
   (cond
     ((and (sem-blocked-if-p left) (sem-blocked-if-p right))
@@ -250,6 +396,35 @@
      (values t :equal))
     ((sem-blocked-if-p right)
      (%convert-canonical right left context))
+    ((and (sem-blocked-case-p left) (sem-blocked-case-p right))
+     (%convert-blocked-case left right context))
+    ((and (sem-constructor-p left) (sem-constructor-p right))
+     (let ((left-owner (sem-constructor-owner left))
+           (right-owner (sem-constructor-owner right)))
+       (unless (and (string= (sem-constructor-name left)
+                             (sem-constructor-name right))
+                    (equal (sem-constructor-unique-id left)
+                           (sem-constructor-unique-id right)))
+         (return-from %convert-canonical
+           (values nil :constructor-mismatch)))
+       (multiple-value-bind (owner-ok owner-reason)
+           (%convert-type left-owner right-owner context)
+         (unless owner-ok
+           (return-from %convert-canonical
+             (values nil (or owner-reason :constructor-owner-mismatch)))))
+       (let ((left-args (sem-constructor-arguments left))
+             (right-args (sem-constructor-arguments right)))
+         (unless (= (length left-args) (length right-args))
+           (return-from %convert-canonical
+             (values nil :constructor-arity)))
+         (loop for left-arg in left-args
+               for right-arg in right-args
+               do (multiple-value-bind (ok reason)
+                      (%convert-canonical left-arg right-arg context)
+                    (unless ok
+                      (return-from %convert-canonical
+                        (values nil (or reason :constructor-payload))))))
+         (values t :equal))))
     ((and (sem-literal-p left) (sem-literal-p right))
      (if (%literal-values-equal-p left right)
          (values t :equal)

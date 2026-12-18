@@ -8,8 +8,33 @@
        (core-definition-pure-p definition)
        (core-definition-total-p definition)))
 
+(defun force-semantic-value (value)
+  (if (sem-cell-p value)
+      (case (sem-cell-state value)
+        (:ready (sem-cell-value value))
+        (:evaluating
+         (error 'core-eval-error
+                :kind :recursive-value-cycle
+                :message (format nil
+                                 "recursive value ~S was forced before initialization completed"
+                                 (sem-cell-name value))))
+        (:uninitialized
+         (setf (sem-cell-state value) :evaluating)
+         (let ((result (eval-core (sem-cell-body value)
+                                  (sem-cell-env value)
+                                  (sem-cell-global-env value))))
+           (setf (sem-cell-value value) result
+                 (sem-cell-state value) :ready)
+           result))
+        (otherwise
+         (error 'core-eval-error
+                :kind :invalid-cell-state
+                :message "semantic cell has an invalid state")))
+      value))
+
 (defun apply-semantic-function (function arguments)
-  (cond
+  (let ((function (force-semantic-value function)))
+    (cond
     ((sem-lam-group-p function)
      (let ((binders (sem-lam-group-binders function)))
        (unless (= (length binders) (length arguments))
@@ -39,9 +64,10 @@
     (t
      (error 'core-eval-error
             :kind :not-a-function
-            :message "attempted to apply a non-function semantic value"))))
+            :message "attempted to apply a non-function semantic value")))))
 
 (defun project-semantic-record (record key)
+  (setf record (force-semantic-value record))
   (cond
     ((sem-record-value-p record)
      (let ((entry (find key
@@ -71,16 +97,37 @@
             :kind :not-a-record
             :message "attempted to project a non-record semantic value"))))
 
+(defun semantic-constructor-matches-case-alt-p (constructor alternative)
+  (and (string= (sem-constructor-name constructor)
+                (core-case-alternative-constructor-name alternative))
+       (let ((left (sem-constructor-unique-id constructor))
+             (right (core-case-alternative-constructor-unique-id alternative)))
+         (or (and (null left) (null right))
+             (equal left right)))))
+
 (defun eval-core (term env global-env)
   (etypecase term
     (core-var
-     (semantic-env-lookup env (core-var-index term)))
+     (force-semantic-value
+      (semantic-env-lookup env (core-var-index term))))
     (core-global
-     (let ((definition
-             (lookup-core-definition global-env (core-global-id term))))
-       (if (unfold-definition-p definition)
-           (eval-core (core-definition-body definition) nil global-env)
-           (make-sem-neutral-global (core-global-id term)))))
+     (let* ((definition
+              (lookup-core-definition global-env (core-global-id term)))
+            (kind (and definition (core-definition-kind definition)))
+            (body (and definition (core-definition-body definition))))
+       (cond
+         ((unfold-definition-p definition)
+          (eval-core body nil global-env))
+         ((and (member kind '(:inductive :nominal))
+               (core-choice-p body))
+          (let ((choice (eval-core body nil global-env)))
+            (setf (sem-choice-type-source-global-id choice)
+                  (core-global-id term)
+                  (sem-choice-type-nominal-id choice)
+                  (core-global-id term))
+            choice))
+         (t
+          (make-sem-neutral-global (core-global-id term))))))
     (core-universe
      (make-sem-universe
       :level (eval-level (core-universe-level term) env global-env)
@@ -141,7 +188,8 @@
       :value (core-literal-value term)
       :span (core-literal-span term)))
     (core-if
-     (let ((condition (eval-core (core-if-condition term) env global-env)))
+     (let ((condition (force-semantic-value
+                       (eval-core (core-if-condition term) env global-env))))
        (if (and (sem-literal-p condition)
                 (eq (sem-literal-kind condition) :boolean))
            (if (sem-literal-value condition)
@@ -151,4 +199,111 @@
             :condition condition
             :then (eval-core (core-if-then term) env global-env)
             :else (eval-core (core-if-else term) env global-env)
-            :span (core-if-span term)))))))
+            :span (core-if-span term)))))
+    (core-choice
+     (make-sem-choice-type
+      :term term
+      :env env
+      :global-env global-env
+      :nominal-id (core-choice-nominal-id term)
+      :source-global-id nil
+      :span (core-choice-span term)))
+    (core-constructor
+     (make-sem-constructor
+      :owner (force-semantic-value
+              (eval-core (core-constructor-owner term) env global-env))
+      :owner-term (core-constructor-owner term)
+      :name (core-constructor-name term)
+      :unique-id (core-constructor-unique-id term)
+      :arguments (mapcar (lambda (argument)
+                           (force-semantic-value
+                            (eval-core argument env global-env)))
+                         (core-constructor-arguments term))
+      :term term
+      :span (core-constructor-span term)))
+    (core-case
+     (let ((scrutinee (force-semantic-value
+                       (eval-core (core-case-scrutinee term)
+                                  env
+                                  global-env))))
+       (if (sem-constructor-p scrutinee)
+           (let ((alternative
+                   (find-if
+                    (lambda (candidate)
+                      (semantic-constructor-matches-case-alt-p
+                       scrutinee candidate))
+                    (core-case-alternatives term))))
+             (if alternative
+                 (let ((arguments (sem-constructor-arguments scrutinee))
+                       (binders (core-case-alternative-binders alternative)))
+                   (unless (= (length arguments) (length binders))
+                     (error 'core-eval-error
+                            :kind :pattern-arity-mismatch
+                            :message "constructor payload does not match case alternative"))
+                   (eval-core (core-case-alternative-body alternative)
+                              (semantic-env-extend env arguments)
+                              global-env))
+                 (error 'core-eval-error
+                        :kind :pattern-match-failure
+                        :message "case scrutinee did not match any alternative")))
+           (make-sem-blocked-case
+            :term term
+            :scrutinee scrutinee
+            :env env
+            :global-env global-env
+            :span (core-case-span term)))))
+    (core-rec-group
+     (let* ((entries (core-rec-group-entries term))
+            (cells (mapcar
+                    (lambda (entry)
+                      (make-sem-cell
+                       :name (core-rec-entry-name entry)
+                       :state :uninitialized
+                       :body (core-rec-entry-body entry)
+                       :span (core-rec-entry-span entry)))
+                    entries))
+            (group-env (semantic-env-extend env cells)))
+       (loop for cell in cells
+             for entry in entries
+             do (setf (sem-cell-env cell) group-env
+                      (sem-cell-global-env cell) global-env))
+       (let ((values (mapcar #'force-semantic-value cells)))
+         (make-sem-record-value
+          :entries (loop for entry in entries
+                         for value in values
+                         collect (make-sem-record-entry
+                                  :name (core-rec-entry-name entry)
+                                  :value value
+                                  :span (core-rec-entry-span entry)))
+          :term nil
+          :span (core-rec-group-span term)))))))
+
+(defun sem-choice-constructor-specs (choice)
+  (core-choice-constructors (sem-choice-type-term choice)))
+
+(defun find-choice-constructor-spec (choice name &key unique-id)
+  (find-if (lambda (spec)
+             (and (string= (core-constructor-spec-name spec) name)
+                  (or (and (null unique-id)
+                           (null (core-constructor-spec-unique-id spec)))
+                      (equal unique-id
+                             (core-constructor-spec-unique-id spec)))))
+           (sem-choice-constructor-specs choice)))
+
+(defun find-choice-constructor-spec-by-key (choice name unique-id)
+  (find-if (lambda (spec)
+             (and (string= (core-constructor-spec-name spec) name)
+                  (equal unique-id
+                         (core-constructor-spec-unique-id spec))))
+           (sem-choice-constructor-specs choice)))
+
+(defun eval-choice-payload-types (choice spec)
+  (mapcar (lambda (payload-type)
+            (force-semantic-value
+             (eval-core payload-type
+                        (sem-choice-type-env choice)
+                        (sem-choice-type-global-env choice))))
+          (core-constructor-spec-payload-types spec)))
+
+(defun eval-choice-payload-type (choice spec index)
+  (nth index (eval-choice-payload-types choice spec)))

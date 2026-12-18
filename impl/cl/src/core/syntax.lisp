@@ -281,7 +281,7 @@
                     (make-core-rec-entry
                      :name (core-rec-entry-name entry)
                      :type (core-walk (core-rec-entry-type entry)
-                                      on-var inner-depth)
+                                      on-var depth)
                      :body (core-walk (core-rec-entry-body entry)
                                       on-var inner-depth)
                      :span (core-rec-entry-span entry)))

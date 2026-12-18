@@ -104,6 +104,12 @@
     (core-record-value (core-record-value-span term))
     (core-projection (core-projection-span term))
     (core-let (core-let-span term))
+    (core-choice (core-choice-span term))
+    (core-constructor (core-constructor-span term))
+    (core-case (core-case-span term))
+    (core-case-alternative (core-case-alternative-span term))
+    (core-rec-group (core-rec-group-span term))
+    (core-rec-entry (core-rec-entry-span term))
     (t nil)))
 
 (defparameter *kernel-default-float-format* 'double-float)
@@ -474,6 +480,290 @@
                          (core-let-body term))))
         (kernel-subst-semantic body-type outer-depth value-semantic)))))
 
+(defun kernel-resolve-choice-value (global-env value)
+  (cond
+    ((sem-choice-type-p value)
+     value)
+    ((sem-neutral-p value)
+     (let ((head (sem-neutral-head value)))
+       (when (and (eq (sem-neutral-head-kind head) :global)
+                  (null (sem-neutral-spine value)))
+         (let* ((id (sem-neutral-head-value head))
+                (definition (lookup-core-definition global-env id)))
+           (when (and definition
+                      (member (core-definition-kind definition)
+                              '(:inductive :nominal))
+                      (core-choice-p (core-definition-body definition)))
+             (let ((choice (eval-core (core-definition-body definition)
+                                      nil
+                                      global-env)))
+               (setf (sem-choice-type-source-global-id choice) id
+                     (sem-choice-type-nominal-id choice) id)
+               choice))))))
+    (t nil)))
+
+(defun kernel-infer-choice (global-env context term)
+  (let ((levels nil)
+        (seen nil))
+    (dolist (spec (core-choice-constructors term))
+      (let ((name (core-constructor-spec-name spec)))
+        (when (member name seen :test #'string=)
+          (kernel-error :duplicate-constructor
+                        (format nil "duplicate constructor name ~S" name)
+                        :span (core-constructor-spec-span spec)
+                        :term spec))
+        (push name seen)
+        (dolist (payload-type
+                 (core-constructor-spec-payload-types spec))
+          (let ((universe-type
+                  (infer-core-term global-env context payload-type)))
+            (kernel-require-universe universe-type payload-type)
+            (push (sem-universe-level universe-type) levels)))))
+    (make-sem-universe
+     :level (kernel-level-max-list (nreverse levels))
+     :term term
+     :span (core-choice-span term))))
+
+(defun kernel-infer-constructor (global-env context term)
+  (let* ((owner-term (core-constructor-owner term))
+         (owner-value
+           (kernel-resolve-choice-value
+            global-env
+            (kernel-evaluate-type global-env context owner-term))))
+    (unless owner-value
+      (kernel-error :not-a-choice
+                    "constructor owner does not have a choice type"
+                    :span (core-constructor-span term)
+                    :term term
+                    :actual (kernel-evaluate-type global-env context owner-term)))
+    (let* ((name (core-constructor-name term))
+           (unique-id (core-constructor-unique-id term))
+           (spec (find-choice-constructor-spec-by-key
+                  owner-value name unique-id)))
+      (unless spec
+        (kernel-error :unknown-constructor
+                      (format nil "choice has no constructor ~S" name)
+                      :span (core-constructor-span term)
+                      :term term))
+      (let ((payload-types
+              (eval-choice-payload-types owner-value spec))
+            (arguments (core-constructor-arguments term)))
+        (unless (= (length payload-types) (length arguments))
+          (kernel-error :constructor-arity
+                        (format nil
+                                "constructor ~S expects ~D payload~:P, got ~D"
+                                name
+                                (length payload-types)
+                                (length arguments))
+                        :span (core-constructor-span term)
+                        :term term
+                        :expected (length payload-types)
+                        :actual (length arguments)))
+        (loop for argument in arguments
+              for payload-type in payload-types
+              do (check-core-term global-env context argument payload-type))
+        owner-value))))
+
+(defun kernel-check-case-binders (global-env context binders payload-types alternative)
+  (unless (= (length payload-types) (length binders))
+    (kernel-error :case-alternative-arity
+                  (format nil
+                          "case alternative ~S binds ~D value~:P, constructor has ~D"
+                          (core-case-alternative-constructor-name alternative)
+                          (length binders)
+                          (length payload-types))
+                  :span (core-case-alternative-span alternative)
+                  :term alternative
+                  :expected (length payload-types)
+                  :actual (length binders)))
+  (loop for binder in binders
+        for payload-type in payload-types
+        do (unless (core-binder-type binder)
+             (kernel-error :missing-binder-type
+                           "case payload binder has no type"
+                           :span (core-binder-span binder)
+                           :term binder))
+           (let ((binder-universe
+                   (infer-core-term global-env
+                                    context
+                                    (core-binder-type binder))))
+             (kernel-require-universe binder-universe
+                                      (core-binder-type binder)))
+           (let ((binder-domain
+                   (kernel-evaluate-type global-env
+                                         context
+                                         (core-binder-type binder))))
+             (multiple-value-bind (ok reason)
+                 (convert-type binder-domain payload-type)
+               (unless ok
+                 (kernel-error :binder-type-mismatch
+                               "case payload binder type does not match constructor payload"
+                               :span (core-binder-span binder)
+                               :term (core-binder-type binder)
+                               :expected payload-type
+                               :actual binder-domain
+                               :reason reason))))))
+
+(defun kernel-check-case-alternative (global-env context choice-type
+                                      result-type alternative)
+  (let* ((name (core-case-alternative-constructor-name alternative))
+         (unique-id
+           (core-case-alternative-constructor-unique-id alternative))
+         (spec (find-choice-constructor-spec-by-key
+                choice-type name unique-id)))
+    (unless spec
+      (kernel-error :unknown-constructor
+                    (format nil
+                            "case alternative names unknown constructor ~S"
+                            name)
+                    :span (core-case-alternative-span alternative)
+                    :term alternative))
+    (let ((payload-types (eval-choice-payload-types choice-type spec))
+          (binders (core-case-alternative-binders alternative)))
+      (kernel-check-case-binders global-env context
+                                 binders payload-types alternative)
+      (let ((body-context context))
+        (loop for binder in binders
+              for payload-type in payload-types
+              do (setf body-context
+                       (kernel-context-extend
+                        body-context
+                        (core-binder-name binder)
+                        payload-type
+                        :multiplicity (core-binder-multiplicity binder)
+                        :visibility (core-binder-visibility binder)
+                        :relevance (core-binder-relevance binder)
+                        :span (core-binder-span binder))))
+        (check-core-term global-env
+                         body-context
+                         (core-case-alternative-body alternative)
+                         result-type)))))
+
+(defun kernel-infer-case (global-env context term)
+  (let* ((scrutinee-term (core-case-scrutinee term))
+         (scrutinee-type
+           (infer-core-term global-env context scrutinee-term))
+         (choice-type
+           (kernel-resolve-choice-value global-env scrutinee-type)))
+    (unless choice-type
+      (kernel-error :not-a-choice
+                    "case scrutinee does not have a choice type"
+                    :span (core-case-span term)
+                    :term term
+                    :actual scrutinee-type))
+    (let ((declared-term (core-case-scrutinee-type term)))
+      (unless declared-term
+        (kernel-error :missing-scrutinee-type
+                      "case has no scrutinee type"
+                      :span (core-case-span term)
+                      :term term))
+      (let ((declared-universe
+              (infer-core-term global-env context declared-term)))
+        (kernel-require-universe declared-universe declared-term))
+      (let ((declared-value
+              (kernel-evaluate-type global-env context declared-term)))
+        (multiple-value-bind (ok reason)
+            (convert-type declared-value choice-type)
+          (unless ok
+            (kernel-error :scrutinee-type-mismatch
+                          "case scrutinee type does not match declared type"
+                          :span (core-case-span term)
+                          :term term
+                          :expected choice-type
+                          :actual declared-value
+                          :reason reason)))))
+    (let ((result-term (core-case-result-type term)))
+      (unless result-term
+        (kernel-error :missing-result-type
+                      "case has no result type"
+                      :span (core-case-span term)
+                      :term term))
+      (let ((result-universe
+              (infer-core-term global-env context result-term)))
+        (kernel-require-universe result-universe result-term))
+      (let ((result-type
+              (kernel-evaluate-type global-env context result-term))
+            (seen nil))
+        (dolist (alternative (core-case-alternatives term))
+          (let ((name (core-case-alternative-constructor-name alternative))
+                (unique-id
+                  (core-case-alternative-constructor-unique-id alternative)))
+            (let ((key (cons name unique-id)))
+              (when (member key seen :test #'equal)
+                (kernel-error :duplicate-case-alternative
+                              (format nil
+                                      "duplicate case alternative for constructor ~S"
+                                      name)
+                              :span (core-case-alternative-span alternative)
+                              :term alternative))
+              (push key seen))
+            (kernel-check-case-alternative global-env context
+                                           choice-type result-type
+                                           alternative)))
+        result-type))))
+
+(defun kernel-infer-rec-group (global-env context term)
+  (let ((entries (core-rec-group-entries term))
+        (seen nil))
+    (dolist (entry entries)
+      (let ((name (core-rec-entry-name entry)))
+        (when (member name seen :test #'string=)
+          (kernel-error :duplicate-definition
+                        (format nil "duplicate recursive group member ~S" name)
+                        :span (core-rec-entry-span entry)
+                        :term entry))
+        (push name seen)))
+    (let ((type-values nil))
+      (dolist (entry entries)
+        (let ((type-term (core-rec-entry-type entry)))
+          (unless type-term
+            (kernel-error :missing-binder-type
+                          "recursive group member has no type"
+                          :span (core-rec-entry-span entry)
+                          :term entry))
+          (let ((universe-type
+                  (infer-core-term global-env context type-term)))
+            (kernel-require-universe universe-type type-term))
+          (push (kernel-evaluate-type global-env context type-term)
+                type-values)))
+      (setf type-values (nreverse type-values))
+      (let ((body-context context))
+        (loop for entry in entries
+              for type-value in type-values
+              do (setf body-context
+                       (kernel-context-extend
+                        body-context
+                        (core-rec-entry-name entry)
+                        type-value
+                        :span (core-rec-entry-span entry))))
+        (loop for entry in entries
+              for type-value in type-values
+              do (check-core-term global-env
+                                  body-context
+                                  (core-rec-entry-body entry)
+                                  type-value)))
+      (let* ((depth (kernel-context-depth context))
+             (fields
+               (loop for entry in entries
+                     for type-value in type-values
+                     for index from 0
+                     collect (make-core-field
+                              :name (core-rec-entry-name entry)
+                              :type (core-shift
+                                     (readback-value type-value depth)
+                                     index
+                                     0)
+                              :span (core-rec-entry-span entry))))
+             (record-type-term
+               (make-core-record-type
+                :fields fields
+                :span (core-rec-group-span term))))
+        (make-sem-record-type
+         :term record-type-term
+         :env (kernel-env-for-context context)
+         :global-env global-env
+         :span (core-rec-group-span term))))))
+
 (defun kernel-infer-if (global-env context term)
   (let ((condition-term (core-if-condition term))
         (then-term (core-if-then term))
@@ -557,7 +847,15 @@
       (core-let
        (kernel-infer-let global-env context term))
       (core-if
-       (kernel-infer-if global-env context term)))))
+       (kernel-infer-if global-env context term))
+      (core-choice
+       (kernel-infer-choice global-env context term))
+      (core-constructor
+       (kernel-infer-constructor global-env context term))
+      (core-case
+       (kernel-infer-case global-env context term))
+      (core-rec-group
+       (kernel-infer-rec-group global-env context term)))))
 
 (defun kernel-binder-metadata-equal-p (left right)
   (and (equal (core-binder-multiplicity left)
@@ -802,6 +1100,40 @@
              (kernel-subst-environment
               (sem-record-type-env value) target replacement))
        copy))
+    ((sem-choice-type-p value)
+     (let ((copy (copy-sem-choice-type value)))
+       (setf (sem-choice-type-env copy)
+             (kernel-subst-environment
+              (sem-choice-type-env value) target replacement))
+       copy))
+    ((sem-constructor-p value)
+     (make-sem-constructor
+      :owner (kernel-subst-semantic
+              (sem-constructor-owner value) target replacement)
+      :owner-term (sem-constructor-owner-term value)
+      :name (sem-constructor-name value)
+      :unique-id (sem-constructor-unique-id value)
+      :arguments (mapcar (lambda (argument)
+                           (kernel-subst-semantic
+                            argument target replacement))
+                         (sem-constructor-arguments value))
+      :term (sem-constructor-term value)
+      :span (sem-constructor-span value)))
+    ((sem-blocked-case-p value)
+     (make-sem-blocked-case
+      :term (sem-blocked-case-term value)
+      :scrutinee (kernel-subst-semantic
+                  (sem-blocked-case-scrutinee value)
+                  target
+                  replacement)
+      :env (kernel-subst-environment
+            (sem-blocked-case-env value)
+            target
+            replacement)
+      :global-env (sem-blocked-case-global-env value)
+      :span (sem-blocked-case-span value)))
+    ((sem-cell-p value)
+     (force-semantic-value value))
     ((sem-lam-group-p value)
      (let ((copy (copy-sem-lam-group value)))
        (setf (sem-lam-group-env copy)
@@ -867,6 +1199,103 @@
      (kernel-subst-level value target replacement))
     (t value)))
 
+(defun core-term-contains-global-p (term id)
+  (labels ((contains (node)
+             (etypecase node
+               (core-var nil)
+               (core-global (string= id (core-global-id node)))
+               (core-universe (contains (core-universe-level node)))
+               (core-pi-group
+                (or (some (lambda (binder)
+                            (contains (core-binder-type binder)))
+                          (core-pi-group-binders node))
+                    (contains (core-pi-group-result node))))
+               (core-lam-group
+                (or (some (lambda (binder)
+                            (contains (core-binder-type binder)))
+                          (core-lam-group-binders node))
+                    (contains (core-lam-group-body node))))
+               (core-app-group
+                (or (contains (core-app-group-function node))
+                    (some #'contains (core-app-group-arguments node))))
+               (core-record-type
+                (some (lambda (field)
+                        (contains (core-field-type field)))
+                      (core-record-type-fields node)))
+               (core-record-value
+                (some (lambda (entry)
+                        (contains (core-record-entry-value entry)))
+                      (core-record-value-entries node)))
+               (core-projection (contains (core-projection-object node)))
+               (core-let
+                (or (contains (core-binder-type (core-let-binder node)))
+                    (contains (core-let-value node))
+                    (contains (core-let-body node))))
+               (core-literal nil)
+               (core-if
+                (or (contains (core-if-condition node))
+                    (contains (core-if-then node))
+                    (contains (core-if-else node))))
+               (core-constructor-spec
+                (some #'contains
+                      (core-constructor-spec-payload-types node)))
+               (core-choice
+                (some #'contains (core-choice-constructors node)))
+               (core-constructor
+                (or (contains (core-constructor-owner node))
+                    (some #'contains (core-constructor-arguments node))))
+               (core-case-alternative
+                (or (some (lambda (binder)
+                            (contains (core-binder-type binder)))
+                          (core-case-alternative-binders node))
+                    (contains (core-case-alternative-body node))))
+               (core-case
+                (or (contains (core-case-scrutinee node))
+                    (contains (core-case-scrutinee-type node))
+                    (contains (core-case-result-type node))
+                    (some #'contains (core-case-alternatives node))))
+               (core-rec-entry
+                (or (contains (core-rec-entry-type node))
+                    (contains (core-rec-entry-body node))))
+               (core-rec-group
+                (some #'contains (core-rec-group-entries node))))))
+    (contains term)))
+
+(defun core-strictly-positive-p (term target-id)
+  (etypecase term
+    (core-global t)
+    (core-var t)
+    (core-universe t)
+    (core-literal t)
+    (core-pi-group
+     (and (every (lambda (binder)
+                   (not (core-term-contains-global-p
+                         (core-binder-type binder) target-id)))
+                 (core-pi-group-binders term))
+          (core-strictly-positive-p
+           (core-pi-group-result term) target-id)))
+    (core-record-type
+     (every (lambda (field)
+              (core-strictly-positive-p (core-field-type field) target-id))
+            (core-record-type-fields term)))
+    (core-choice
+     (every (lambda (spec)
+              (every (lambda (payload)
+                       (core-strictly-positive-p payload target-id))
+                     (core-constructor-spec-payload-types spec)))
+            (core-choice-constructors term)))
+    (core-constructor-spec
+     (every (lambda (payload)
+              (core-strictly-positive-p payload target-id))
+            (core-constructor-spec-payload-types term)))
+    (core-lam-group
+     (core-strictly-positive-p (core-lam-group-body term) target-id))
+    (core-let
+     (and (core-strictly-positive-p (core-let-value term) target-id)
+          (core-strictly-positive-p (core-let-body term) target-id)))
+    (t
+     (not (core-term-contains-global-p term target-id)))))
+
 (defun check-core-definition (global-env definition)
   (let* ((id (core-definition-id definition))
          (kind (core-definition-kind definition))
@@ -876,7 +1305,8 @@
                     "definition id must be a non-empty string"
                     :span span
                     :id id))
-    (unless (member kind '(:alias :function))
+    (unless (member kind '(:alias :function :recursive-function
+                           :inductive :nominal))
       (kernel-error :unsupported-definition-kind
                     (format nil "unsupported definition kind ~S" kind)
                     :span span
@@ -888,17 +1318,47 @@
                       "definition has no signature"
                       :span span
                       :id id))
-      (let ((signature-type
-              (infer-core-term global-env context signature)))
-        (kernel-require-universe signature-type signature))
-      (let ((body (core-definition-body definition)))
-        (unless body
-          (kernel-error :missing-body
-                        "definition has no body"
-                        :span span
-                        :id id))
-        (let ((declared-type (eval-core signature nil global-env)))
-          (check-core-term global-env context body declared-type))))
+      (let* ((recursive-p
+               (member kind '(:recursive-function :inductive :nominal)))
+             (placeholder
+               (when (and recursive-p
+                          (null (lookup-core-definition global-env id)))
+                 (make-core-definition
+                  :id id
+                  :kind kind
+                  :signature signature
+                  :body nil
+                  :total-p nil
+                  :pure-p t
+                  :span span)))
+             (check-env
+               (if placeholder
+                   (acons id placeholder global-env)
+                   global-env)))
+        (let ((signature-type
+                (infer-core-term check-env context signature)))
+          (kernel-require-universe signature-type signature))
+        (let ((body (core-definition-body definition)))
+          (unless body
+            (kernel-error :missing-body
+                          "definition has no body"
+                          :span span
+                          :id id))
+          (let ((declared-type (eval-core signature nil check-env)))
+            (check-core-term check-env context body declared-type)
+            (when (member kind '(:inductive :nominal))
+              (unless (core-choice-p body)
+                (kernel-error :invalid-choice-definition
+                              "inductive or nominal definition must contain a choice"
+                              :span span
+                              :id id))
+              (unless (core-strictly-positive-p body id)
+                (kernel-error :non-positive-recursive-type
+                              (format nil
+                                      "recursive type ~S contains a non-positive occurrence"
+                                      id)
+                              :span span
+                              :id id)))))))
     definition))
 
 (defun check-core-program (global-env definitions)

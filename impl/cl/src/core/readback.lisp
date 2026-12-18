@@ -134,6 +134,91 @@
      :fields (nreverse out-fields)
      :span (core-record-type-span term))))
 
+(defun readback-choice (choice depth)
+  (if (sem-choice-type-source-global-id choice)
+      (make-core-global
+       :id (sem-choice-type-source-global-id choice)
+       :span (sem-choice-type-span choice))
+      (let* ((term (sem-choice-type-term choice))
+             (env (sem-choice-type-env choice))
+             (global-env (sem-choice-type-global-env choice)))
+        (make-core-choice
+         :constructors
+         (mapcar
+          (lambda (spec)
+            (make-core-constructor-spec
+             :name (core-constructor-spec-name spec)
+             :unique-id (core-constructor-spec-unique-id spec)
+             :payload-types
+             (mapcar (lambda (payload-type)
+                       (readback-value
+                        (eval-core payload-type env global-env)
+                        depth))
+                     (core-constructor-spec-payload-types spec))
+             :span (core-constructor-spec-span spec)))
+          (core-choice-constructors term))
+         :nominal-id (sem-choice-type-nominal-id choice)
+         :span (sem-choice-type-span choice)))))
+
+(defun readback-blocked-case (blocked-case depth)
+  (let* ((term (sem-blocked-case-term blocked-case))
+         (base-env (sem-blocked-case-env blocked-case))
+         (global-env (sem-blocked-case-global-env blocked-case))
+         (scrutinee (sem-blocked-case-scrutinee blocked-case))
+         (alternatives
+           (loop for alternative in (core-case-alternatives term)
+                 collect
+                 (let* ((binders
+                          (core-case-alternative-binders alternative))
+                        (fresh-variables
+                          (loop for index from 0 below (length binders)
+                                collect (make-sem-neutral-var
+                                         (+ depth index))))
+                        (body-env
+                          (semantic-env-extend base-env fresh-variables))
+                        (normalized-binders
+                          (loop for binder in binders
+                                for index from 0
+                                collect
+                                (let* ((type-value
+                                         (eval-core (core-binder-type binder)
+                                                    base-env
+                                                    global-env))
+                                       (type-term
+                                         (core-shift
+                                          (readback-value type-value depth)
+                                          index
+                                          0))
+                                       (copy (copy-core-binder binder)))
+                                  (setf (core-binder-type copy) type-term)
+                                  copy)))
+                        (body-term
+                          (readback-value
+                           (eval-core (core-case-alternative-body alternative)
+                                      body-env
+                                      global-env)
+                           (+ depth (length binders)))))
+                   (make-core-case-alternative
+                    :constructor-name
+                    (core-case-alternative-constructor-name alternative)
+                    :constructor-unique-id
+                    (core-case-alternative-constructor-unique-id alternative)
+                    :binders normalized-binders
+                    :body body-term
+                    :span (core-case-alternative-span alternative))))))
+    (make-core-case
+     :scrutinee (readback-value scrutinee depth)
+     :scrutinee-type
+     (readback-value
+      (eval-core (core-case-scrutinee-type term) base-env global-env)
+      depth)
+     :result-type
+     (readback-value
+      (eval-core (core-case-result-type term) base-env global-env)
+      depth)
+     :alternatives alternatives
+     :span (core-case-span term))))
+
 (defun readback-lam-group (lam depth)
   (let* ((original-binders (sem-lam-group-binders lam))
          (closure-env (sem-lam-group-env lam))
@@ -170,6 +255,21 @@
      (readback-pi-group value depth))
     ((sem-record-type-p value)
      (readback-record-type value depth))
+    ((sem-choice-type-p value)
+     (readback-choice value depth))
+    ((sem-constructor-p value)
+     (make-core-constructor
+      :owner (readback-value (sem-constructor-owner value) depth)
+      :name (sem-constructor-name value)
+      :unique-id (sem-constructor-unique-id value)
+      :arguments (mapcar (lambda (argument)
+                           (readback-value argument depth))
+                         (sem-constructor-arguments value))
+      :span (sem-constructor-span value)))
+    ((sem-blocked-case-p value)
+     (readback-blocked-case value depth))
+    ((sem-cell-p value)
+     (readback-value (force-semantic-value value) depth))
     ((sem-lam-group-p value)
      (readback-lam-group value depth))
     ((sem-record-value-p value)

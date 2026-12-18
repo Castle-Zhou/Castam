@@ -26,6 +26,39 @@
   global-env
   span)
 
+(defstruct sem-choice-type
+  term
+  env
+  global-env
+  nominal-id
+  source-global-id
+  span)
+
+(defstruct sem-constructor
+  owner
+  owner-term
+  name
+  unique-id
+  arguments
+  term
+  span)
+
+(defstruct sem-blocked-case
+  term
+  scrutinee
+  env
+  global-env
+  span)
+
+(defstruct sem-cell
+  name
+  (state :uninitialized)
+  body
+  env
+  global-env
+  value
+  span)
+
 (defstruct sem-lam-group
   binders
   body

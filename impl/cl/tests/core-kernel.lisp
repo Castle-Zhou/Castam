@@ -635,8 +635,8 @@
                (castam::check-core-definition
                 env
                 (castam::make-core-definition
-                 :id "m:rec"
-                 :kind :recursive-function
+                 :id "m:oracle"
+                 :kind :oracle
                  :signature int-term
                  :body literal
                  :total-p t
@@ -691,6 +691,182 @@
                   :id "m:dup" :kind :alias
                   :signature int-term :body literal
                   :total-p t :pure-p t)))))))))
+
+(test kernel-choice-constructor-case-and-iota
+  (let* ((env (kt-env))
+         (ctx (kt-ctx))
+         (int-term (kt-global "std:Int"))
+         (type-term (kt-universe (kt-global "std:Z")))
+         (some-spec
+           (castam::make-core-constructor-spec
+            :name "Some" :payload-types (list int-term)))
+         (none-spec
+           (castam::make-core-constructor-spec
+            :name "None" :payload-types nil))
+         (choice-term
+           (castam::make-core-choice
+            :constructors (list some-spec none-spec)
+            :nominal-id nil))
+         (choice-definition
+           (castam::make-core-definition
+            :id "m:maybe" :kind :alias
+            :signature type-term :body choice-term
+            :total-p t :pure-p t))
+         (env (castam::register-core-definition
+               env
+               (castam::check-core-definition env choice-definition)))
+         (some-value
+           (castam::make-core-constructor
+            :owner (kt-global "m:maybe")
+            :name "Some"
+            :arguments (list (kt-literal :integer 42))))
+         (case-term
+           (castam::make-core-case
+            :scrutinee some-value
+            :scrutinee-type (kt-global "m:maybe")
+            :result-type int-term
+            :alternatives
+            (list
+             (castam::make-core-case-alternative
+              :constructor-name "Some"
+              :binders (list (kt-binder "x" int-term))
+              :body (kt-var 0))
+             (castam::make-core-case-alternative
+              :constructor-name "None"
+              :binders nil
+              :body (kt-literal :integer 0))))))
+    (is (castam::sem-choice-type-p
+         (castam::infer-core-term env ctx some-value)))
+    (is (castam::sem-neutral-p
+         (castam::infer-core-term env ctx case-term)))
+    (let ((result (castam::eval-core case-term nil env)))
+      (is (castam::sem-literal-p result))
+      (is (= 42 (castam::sem-literal-value result))))
+    (let* ((scrutinee-neutral (castam::make-sem-neutral-var 0))
+           (blocked-term
+             (castam::make-core-case
+              :scrutinee (kt-var 0)
+              :scrutinee-type (kt-global "m:maybe")
+              :result-type int-term
+              :alternatives (castam::core-case-alternatives case-term)))
+           (blocked
+             (castam::eval-core blocked-term (list scrutinee-neutral) env)))
+      (is (castam::sem-blocked-case-p blocked))
+      (is (castam::core-case-p
+           (castam::readback-value blocked 1))))))
+
+(test kernel-choice-structural-and-nominal-identity
+  (let* ((int-term (kt-global "std:Int"))
+         (some-spec
+           (castam::make-core-constructor-spec
+            :name "Some" :payload-types (list int-term)))
+         (none-spec
+           (castam::make-core-constructor-spec
+            :name "None" :payload-types nil))
+         (left (castam::eval-core
+                (castam::make-core-choice
+                 :constructors (list some-spec none-spec))
+                nil nil))
+         (right (castam::eval-core
+                 (castam::make-core-choice
+                  :constructors (list none-spec some-spec))
+                 nil nil))
+         (nominal-a (castam::eval-core
+                     (castam::make-core-choice
+                      :constructors (list some-spec)
+                      :nominal-id "m:A")
+                     nil nil))
+         (nominal-b (castam::eval-core
+                     (castam::make-core-choice
+                      :constructors (list some-spec)
+                      :nominal-id "m:B")
+                     nil nil)))
+    (is (castam::convert-type left right))
+    (multiple-value-bind (ok reason)
+        (castam::convert-type nominal-a nominal-b)
+      (is (not ok))
+      (is (eq :nominal-mismatch reason)))))
+
+(test kernel-recursive-types-and-positivity
+  (let* ((env (kt-env))
+         (type-term (kt-universe (kt-global "std:Z")))
+         (nat-choice
+           (castam::make-core-choice
+            :constructors
+            (list
+             (castam::make-core-constructor-spec
+              :name "Z" :payload-types nil)
+             (castam::make-core-constructor-spec
+              :name "S"
+              :payload-types (list (kt-global "m:nat"))))
+            :nominal-id "m:nat"))
+         (nat-definition
+           (castam::make-core-definition
+            :id "m:nat" :kind :inductive
+            :signature type-term :body nat-choice
+            :total-p t :pure-p t)))
+    (is (eq nat-definition
+            (castam::check-core-definition env nat-definition)))
+    (let* ((bad-choice
+             (castam::make-core-choice
+              :constructors
+              (list
+               (castam::make-core-constructor-spec
+                :name "Mk"
+                :payload-types
+                (list
+                 (kt-pi (list (kt-binder "x" (kt-global "m:bad")))
+                        (kt-global "std:Int")))))
+              :nominal-id "m:bad"))
+           (bad-definition
+             (castam::make-core-definition
+              :id "m:bad" :kind :inductive
+              :signature type-term :body bad-choice
+              :total-p t :pure-p t)))
+      (is (eq :non-positive-recursive-type
+              (kt-error-code
+               (lambda ()
+                 (castam::check-core-definition env bad-definition))))))))
+
+(test kernel-recursive-function-and-rec-group
+  (let* ((env (kt-env))
+         (int-term (kt-global "std:Int"))
+         (pi-term (kt-pi (list (kt-binder "x" int-term)) int-term))
+         (rec-definition
+           (castam::make-core-definition
+            :id "m:loop" :kind :recursive-function
+            :signature pi-term
+            :body (kt-lam
+                   (list (kt-binder "x" int-term))
+                   (kt-app (kt-global "m:loop") (list (kt-var 0))))
+            :total-p nil :pure-p t))
+         (group
+           (castam::make-core-rec-group
+            :entries
+            (list
+             (castam::make-core-rec-entry
+              :name "id" :type pi-term
+              :body (kt-lam (list (kt-binder "x" int-term))
+                            (kt-var 0)))
+             (castam::make-core-rec-entry
+              :name "call" :type pi-term
+              :body (kt-lam (list (kt-binder "y" int-term))
+                            (kt-app (kt-var 2) (list (kt-var 0)))))))))
+    (is (eq rec-definition
+            (castam::check-core-definition env rec-definition)))
+    (let ((record-type (castam::infer-core-term env (kt-ctx) group)))
+      (is (castam::sem-record-type-p record-type))
+      (is (= 2 (length (castam::core-record-type-fields
+                        (castam::sem-record-type-term record-type)))))
+      (let* ((value (castam::eval-core group nil env))
+             (call-closure (castam::sem-record-entry-value
+                            (second (castam::sem-record-value-entries value))))
+             (applied (castam::apply-semantic-function
+                       call-closure
+                       (list (castam::eval-core (kt-literal :integer 7)
+                                                nil env)))))
+        (is (castam::sem-literal-p applied))
+        (is (= 7 (castam::sem-literal-value applied)))))))
 
 (test kernel-error-metadata-preserves-span-and-term
   (let* ((env (kt-env))
