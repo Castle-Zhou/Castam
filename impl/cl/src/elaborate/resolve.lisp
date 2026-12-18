@@ -88,6 +88,25 @@
 
 (defparameter *builtin-value-names* nil)
 
+(defparameter *builtin-oracle-names*
+  '(("eqInt" . "std:eqInt")
+    ("ltInt" . "std:ltInt")
+    ("addInt" . "std:addInt")
+    ("mulInt" . "std:mulInt")
+    ("negInt" . "std:negInt")
+    ("divInt" . "std:divInt")
+    ("eqFloat" . "std:eqFloat")
+    ("ltFloat" . "std:ltFloat")
+    ("addFloat" . "std:addFloat")
+    ("mulFloat" . "std:mulFloat")
+    ("negFloat" . "std:negFloat")
+    ("divFloat" . "std:divFloat")
+    ("floatFromInt" . "std:floatFromInt")
+    ("eqString" . "std:eqString")
+    ("ltString" . "std:ltString")
+    ("concatString" . "std:concatString")
+    ("eqBool" . "std:eqBool")))
+
 (defparameter *reserved-surface-names*
   '("Int" "Float" "String" "Bool" "Unit" "Type" "True" "False"))
 
@@ -109,6 +128,14 @@
   (definitions nil)
   (pattern-counter 0)
   (choice-counter 0)
+  (meta-counter 0)
+  (metavariables nil)
+  (constraints nil)
+  (constraint-counter 0)
+  (meta-level-counter 1000000)
+  (interfaces nil)
+  (instances nil)
+  (instance-counter 0)
   (unique-constructors (initial-unique-constructors)))
 
 (defun lookup-unique-constructor (state name)

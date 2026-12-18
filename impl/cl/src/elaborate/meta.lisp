@@ -1,0 +1,696 @@
+(in-package #:castam)
+
+(defstruct elab-constraint
+  kind
+  payload
+  span
+  origin)
+
+(defvar *solving-meta-stack* nil)
+
+(defun meta-cell-solved-p (cell)
+  (eq (meta-cell-status cell) :solved))
+
+(defun fresh-elab-meta (state type-semantic context span &optional reason)
+  (let* ((id (incf (elaboration-state-meta-counter state)))
+         (depth (kernel-context-depth context))
+         (type-core (readback-value type-semantic depth))
+         (cell (make-meta-cell
+                :id id
+                :depth depth
+                :type-core type-core
+                :type-semantic type-semantic
+                :status :unsolved
+                :context context
+                :global-env (elaboration-state-global-env state)
+                :span span
+                :reason reason)))
+    (push cell (elaboration-state-metavariables state))
+    (make-core-meta :cell cell :span span)))
+
+(defun meta-semantic-value (cell &optional span)
+  (make-sem-meta :cell cell :arguments nil
+                 :term (make-core-meta :cell cell :span span)
+                 :span span))
+
+(defun core-term-contains-meta-cell-p (term cell)
+  (let* ((found nil)
+        (*core-meta-transform*
+          (lambda (meta depth)
+            (declare (ignore depth))
+            (when (eq (core-meta-cell meta) cell)
+              (setf found t))
+            meta)))
+    (core-walk term (lambda (var depth) (declare (ignore depth)) var) 0)
+    found))
+
+(defun semantic-contains-meta-cell-p (value cell)
+  (let ((visited (make-hash-table :test #'eq)))
+    (labels ((visit (value)
+               (setf value (force-semantic-value value))
+               (cond
+                 ((or (null value) (numberp value) (stringp value)
+                      (symbolp value) (keywordp value))
+                  nil)
+                 ((sem-meta-p value)
+                  (let ((other (sem-meta-cell value)))
+                    (or (eq other cell)
+                        (when (gethash other visited)
+                          nil)
+                        (progn
+                          (setf (gethash other visited) t)
+                          (when (and (meta-cell-solved-p other)
+                                     (visit (meta-cell-solution-value other)))
+                            t)
+                          (some #'visit (sem-meta-arguments value))))))
+                 ((sem-pi-group-p value)
+                  (or (some (lambda (binder)
+                              (visit (core-binder-type binder)))
+                            (core-pi-group-binders
+                             (sem-pi-group-term value)))
+                      (some #'visit (sem-pi-group-env value))))
+                 ((sem-record-type-p value)
+                  (or (some (lambda (field)
+                              (visit (core-field-type field)))
+                            (core-record-type-fields
+                             (sem-record-type-term value)))
+                      (some #'visit (sem-record-type-env value))))
+                 ((sem-choice-type-p value)
+                  (or (some #'visit (sem-choice-type-env value))
+                      (some #'visit (sem-choice-type-source-args value))
+                      (when (null (sem-choice-type-source-global-id value))
+                        (some (lambda (constructor)
+                                (some (lambda (payload)
+                                        (visit (eval-core
+                                                payload
+                                                (sem-choice-type-env value)
+                                                (sem-choice-type-global-env value))))
+                                      (core-constructor-spec-payload-types
+                                       constructor)))
+                              (sem-choice-constructor-specs value)))))
+                 ((sem-newtype-type-p value)
+                  (or (visit (sem-newtype-type-underlying value))
+                      (some #'visit (sem-newtype-type-env value))
+                      (some #'visit (sem-newtype-type-source-args value))))
+                 ((sem-lam-group-p value)
+                  (or (some #'visit (sem-lam-group-env value))
+                      (some (lambda (binder)
+                              (visit (core-binder-type binder)))
+                            (sem-lam-group-binders value))))
+                 ((sem-constructor-p value)
+                  (or (visit (sem-constructor-owner value))
+                      (some #'visit (sem-constructor-arguments value))))
+                 ((sem-record-value-p value)
+                  (some (lambda (entry)
+                          (visit (sem-record-entry-value entry)))
+                        (sem-record-value-entries value)))
+                 ((sem-neutral-p value)
+                  (some (lambda (frame)
+                          (and (sem-neutral-app-p frame)
+                               (some #'visit
+                                     (sem-neutral-app-arguments frame))))
+                        (sem-neutral-spine value)))
+                 ((sem-blocked-case-p value)
+                  (or (visit (sem-blocked-case-scrutinee value))
+                      (some #'visit (sem-blocked-case-env value))
+                      (core-term-contains-meta-cell-p
+                       (sem-blocked-case-term value) cell)))
+                 ((sem-literal-p value) nil)
+                 ((sem-blocked-if-p value)
+                  (or (visit (sem-blocked-if-condition value))
+                      (visit (sem-blocked-if-then value))
+                      (visit (sem-blocked-if-else value))))
+                 (t nil))))
+      (visit value))))
+
+(defun semantic-contains-out-of-scope-level-p (value limit)
+  (let ((visited (make-hash-table :test #'eq)))
+    (labels ((visit (value)
+               (setf value (force-semantic-value value))
+               (cond
+                 ((or (null value) (numberp value) (stringp value)
+                      (symbolp value) (keywordp value))
+                  nil)
+                 ((sem-meta-p value)
+                  (let ((other (sem-meta-cell value)))
+                    (or (when (meta-cell-solved-p other)
+                          (visit (meta-cell-solution-value other)))
+                        (some #'visit (sem-meta-arguments value)))))
+                 ((sem-neutral-p value)
+                  (let* ((head (sem-neutral-head value))
+                         (kind (sem-neutral-head-kind head))
+                         (head-value (sem-neutral-head-value head)))
+                    (or (and (eq kind :var)
+                             (integerp head-value)
+                             (>= head-value limit))
+                        (some (lambda (frame)
+                                (and (sem-neutral-app-p frame)
+                                     (some #'visit
+                                           (sem-neutral-app-arguments frame))))
+                              (sem-neutral-spine value)))))
+                 ((sem-pi-group-p value)
+                  (or (some #'visit (sem-pi-group-env value))
+                      (some (lambda (binder)
+                              (visit (core-binder-type binder)))
+                            (core-pi-group-binders
+                             (sem-pi-group-term value)))))
+                 ((sem-record-type-p value)
+                  (or (some #'visit (sem-record-type-env value))
+                      (some (lambda (field)
+                              (visit (core-field-type field)))
+                            (core-record-type-fields
+                             (sem-record-type-term value)))))
+                 ((sem-choice-type-p value)
+                  (or (some #'visit (sem-choice-type-env value))
+                      (some #'visit (sem-choice-type-source-args value))
+                      (when (null (sem-choice-type-source-global-id value))
+                        (some (lambda (constructor)
+                                (some (lambda (payload)
+                                        (visit (eval-core
+                                                payload
+                                                (sem-choice-type-env value)
+                                                (sem-choice-type-global-env value))))
+                                      (core-constructor-spec-payload-types
+                                       constructor)))
+                              (sem-choice-constructor-specs value)))))
+                 ((sem-newtype-type-p value)
+                  (or (visit (sem-newtype-type-underlying value))
+                      (some #'visit (sem-newtype-type-env value))
+                      (some #'visit (sem-newtype-type-source-args value))))
+                 ((sem-lam-group-p value)
+                  (or (some #'visit (sem-lam-group-env value))
+                      (some (lambda (binder)
+                              (visit (core-binder-type binder)))
+                            (sem-lam-group-binders value))))
+                 ((sem-constructor-p value)
+                  (or (visit (sem-constructor-owner value))
+                      (some #'visit (sem-constructor-arguments value))))
+                 ((sem-record-value-p value)
+                  (some (lambda (entry)
+                          (visit (sem-record-entry-value entry)))
+                        (sem-record-value-entries value)))
+                 ((sem-blocked-case-p value)
+                  (or (visit (sem-blocked-case-scrutinee value))
+                      (some #'visit (sem-blocked-case-env value))))
+                 ((sem-literal-p value) nil)
+                 ((sem-blocked-if-p value)
+                  (or (visit (sem-blocked-if-condition value))
+                      (visit (sem-blocked-if-then value))
+                      (visit (sem-blocked-if-else value))))
+                 (t nil))))
+      (visit value))))
+
+(declaim (ftype (function (t t t t t t) (values t t)) unify-elab-types)
+         (ftype (function (t t t t t t) (values t t)) unify-elab-values))
+
+(defun solve-meta-cell (state cell value context depth span)
+  (when (meta-cell-solved-p cell)
+    (return-from solve-meta-cell
+      (unify-elab-values state
+                         (meta-cell-solution-value cell) value
+                         context depth span)))
+  (when (member cell *solving-meta-stack* :test #'eq)
+    (return-from solve-meta-cell (values nil :meta-cycle)))
+  (when (semantic-contains-meta-cell-p value cell)
+    (return-from solve-meta-cell (values nil :occurs-check)))
+  (when (semantic-contains-out-of-scope-level-p value (meta-cell-depth cell))
+    (return-from solve-meta-cell (values nil :meta-scope-violation)))
+  (let* ((meta-depth (meta-cell-depth cell))
+         (cell-context (meta-cell-context cell))
+         (cell-global-env (meta-cell-global-env cell))
+         (value-core (readback-value value meta-depth))
+         (candidate-type
+           (infer-core-term cell-global-env cell-context value-core)))
+    (let ((*solving-meta-stack* (cons cell *solving-meta-stack*)))
+      (multiple-value-bind (ok reason)
+          (unify-elab-types state
+                            candidate-type
+                            (meta-cell-type-semantic cell)
+                            cell-context meta-depth span)
+        (unless ok
+          (return-from solve-meta-cell
+            (values nil (or reason :meta-type-mismatch))))))
+    (setf (meta-cell-status cell) :solved
+          (meta-cell-solution-value cell) value
+          (meta-cell-solution-core cell) value-core)
+    (values t :solved)))
+
+(defun try-solve-meta-pattern (state cell arguments value context depth span)
+  (let ((type-sem (force-semantic-value (meta-cell-type-semantic cell)))
+        (meta-depth (meta-cell-depth cell)))
+    (unless (sem-pi-group-p type-sem)
+      (return-from try-solve-meta-pattern
+        (values nil :higher-order-unification)))
+    (let* ((binders (core-pi-group-binders (sem-pi-group-term type-sem)))
+           (arity (length binders)))
+      (unless (= arity (length arguments))
+        (return-from try-solve-meta-pattern
+          (values nil :higher-order-unification)))
+      (let ((levels nil))
+        (dolist (argument arguments)
+          (let ((argument (force-semantic-value argument)))
+            (unless (and (sem-neutral-p argument)
+                         (null (sem-neutral-spine argument))
+                         (eq (sem-neutral-head-kind
+                              (sem-neutral-head argument))
+                             :var)
+                         (integerp (sem-neutral-head-value
+                                    (sem-neutral-head argument)))
+                         (< (sem-neutral-head-value
+                             (sem-neutral-head argument))
+                            meta-depth)
+                         (not (member (sem-neutral-head-value
+                                       (sem-neutral-head argument))
+                                      levels :test #'=)))
+              (return-from try-solve-meta-pattern
+                (values nil :higher-order-unification)))
+            (push (sem-neutral-head-value (sem-neutral-head argument))
+                  levels)))
+        (setf levels (nreverse levels))
+        (when (semantic-contains-meta-cell-p value cell)
+          (return-from try-solve-meta-pattern
+            (values nil :occurs-check)))
+        (when (semantic-contains-out-of-scope-level-p value meta-depth)
+          (return-from try-solve-meta-pattern
+            (values nil :meta-scope-violation)))
+        (let* ((level-map
+                 (loop for level in levels
+                       for index from 0
+                       collect (cons level index)))
+               (bindings (make-hash-table :test #'eql))
+               (fresh-values
+                 (loop for index from 0 below arity
+                       collect (make-sem-neutral-var (+ meta-depth index))))
+               (template (readback-pi-group type-sem meta-depth))
+               (binder-list (core-pi-group-binders template))
+               (body-value nil)
+               (body-core nil)
+               (solution-core nil)
+               (solution-value nil))
+          (loop for index from 0 below arity
+                do (setf (gethash index bindings)
+                         (nth index fresh-values)))
+          (setf body-value
+                (substitute-semantic-pattern value level-map bindings)
+                body-core (readback-value body-value (+ meta-depth arity))
+                solution-core
+                (make-core-lam-group
+                 :binders binder-list
+                 :body body-core
+                 :span span)
+                solution-value
+                (eval-core solution-core
+                           (kernel-env-for-depth meta-depth)
+                           (meta-cell-global-env cell)))
+          (let ((solution-type
+                  (infer-core-term
+                   (meta-cell-global-env cell)
+                   (meta-cell-context cell)
+                   solution-core)))
+            (multiple-value-bind (ok reason)
+                (unify-elab-types state solution-type type-sem
+                                  context depth span)
+              (unless ok
+                (return-from try-solve-meta-pattern
+                  (values nil (or reason :meta-type-mismatch))))))
+          (setf (meta-cell-status cell) :solved
+                (meta-cell-solution-core cell) solution-core
+                (meta-cell-solution-value cell) solution-value)
+          (values t :solved))))))
+
+(defun unify-meta-values (state left right context depth span)
+  (let* ((left-cell (sem-meta-cell left))
+         (right-cell (sem-meta-cell right))
+         (left-args (sem-meta-arguments left))
+         (right-args (sem-meta-arguments right)))
+    (when (and (eq left-cell right-cell)
+               (= (length left-args) (length right-args)))
+      (loop for left-arg in left-args
+            for right-arg in right-args
+            do (multiple-value-bind (ok reason)
+                   (unify-elab-values state left-arg right-arg
+                                      context depth span)
+                 (unless ok
+                   (return-from unify-meta-values
+                     (values nil (or reason :meta-argument-mismatch))))))
+      (return-from unify-meta-values (values t :equal)))
+    (cond
+      ((and (null left-args) (not (meta-cell-solved-p left-cell)))
+       (if (and (null right-args) (not (meta-cell-solved-p right-cell)))
+           (let ((a (solve-meta-cell state left-cell right context depth span)))
+             (if a
+                 (values t :solved)
+                 (values nil :meta-mismatch)))
+           (solve-meta-cell state left-cell right context depth span)))
+      ((and (null right-args) (not (meta-cell-solved-p right-cell)))
+       (solve-meta-cell state right-cell left context depth span))
+      ((not (null left-args))
+       (try-solve-meta-pattern state left-cell left-args right
+                               context depth span))
+      ((not (null right-args))
+       (try-solve-meta-pattern state right-cell right-args left
+                               context depth span))
+      (t (values nil :higher-order-unification)))))
+
+(defun unify-elab-values (state raw-left raw-right context depth span)
+  (let ((left (force-semantic-value raw-left))
+        (right (force-semantic-value raw-right)))
+    (cond
+      ((eq left right) (values t :equal))
+      ((and (sem-meta-p left) (sem-meta-p right))
+       (unify-meta-values state left right context depth span))
+      ((sem-meta-p left)
+       (if (null (sem-meta-arguments left))
+           (solve-meta-cell state (sem-meta-cell left) right context depth span)
+           (try-solve-meta-pattern state (sem-meta-cell left)
+                                   (sem-meta-arguments left) right
+                                   context depth span)))
+      ((sem-meta-p right)
+       (if (null (sem-meta-arguments right))
+           (solve-meta-cell state (sem-meta-cell right) left context depth span)
+           (try-solve-meta-pattern state (sem-meta-cell right)
+                                   (sem-meta-arguments right) left
+                                   context depth span)))
+      ((and (sem-universe-p left) (sem-universe-p right))
+       (if (and (eq (level-leq (sem-universe-level left)
+                               (sem-universe-level right))
+                    :yes)
+                (eq (level-leq (sem-universe-level right)
+                               (sem-universe-level left))
+                    :yes))
+           (values t :equal)
+           (values nil :universe-level)))
+      ((and (sem-pi-group-p left) (sem-pi-group-p right))
+       (let* ((left-term (sem-pi-group-term left))
+              (right-term (sem-pi-group-term right))
+              (left-binders (core-pi-group-binders left-term))
+              (right-binders (core-pi-group-binders right-term)))
+         (unless (= (length left-binders) (length right-binders))
+           (return-from unify-elab-values
+             (values nil :binder-mismatch)))
+         (unless (and (equal (core-pi-group-total-p left-term)
+                             (core-pi-group-total-p right-term))
+                      (every (lambda (a b)
+                               (and (equal (core-binder-multiplicity a)
+                                           (core-binder-multiplicity b))
+                                    (equal (core-binder-visibility a)
+                                           (core-binder-visibility b))
+                                    (equal (core-binder-relevance a)
+                                           (core-binder-relevance b))))
+                             left-binders right-binders))
+           (return-from unify-elab-values
+             (values nil :binder-mismatch)))
+         (let ((prior-values nil))
+           (loop for left-binder in left-binders
+                 for right-binder in right-binders
+                 for index from 0
+                 do (let ((left-domain
+                            (instantiate-pi-domain left prior-values))
+                          (right-domain
+                            (instantiate-pi-domain right prior-values)))
+                      (multiple-value-bind (ok reason)
+                          (unify-elab-types state left-domain right-domain
+                                            context depth span)
+                        (unless ok
+                          (return-from unify-elab-values
+                            (values nil (or reason :pi-domain-mismatch)))))
+                      (setf prior-values
+                            (append prior-values
+                                    (list (make-sem-neutral-var
+                                           (+ (incf (elaboration-state-meta-level-counter
+                                                     state))
+                                              10000000)))))))
+           (multiple-value-bind (left-result right-result)
+               (values (instantiate-pi-result left prior-values)
+                       (instantiate-pi-result right prior-values))
+             (unify-elab-types state left-result right-result
+                               context depth span)))))
+      ((and (sem-record-type-p left) (sem-record-type-p right))
+       (let ((left-fields (core-record-type-fields
+                           (sem-record-type-term left)))
+             (right-fields (core-record-type-fields
+                            (sem-record-type-term right))))
+         (unless (= (length left-fields) (length right-fields))
+           (return-from unify-elab-values (values nil :field-mismatch)))
+         (let ((prior-values nil))
+           (loop for left-field in left-fields
+                 for right-field in right-fields
+                 for index from 0
+                 do (unless (equal (core-field-name left-field)
+                                   (core-field-name right-field))
+                      (return-from unify-elab-values
+                        (values nil :field-mismatch)))
+                    (let ((left-type
+                            (instantiate-record-field-type left index prior-values))
+                          (right-type
+                            (instantiate-record-field-type right index prior-values)))
+                      (multiple-value-bind (ok reason)
+                          (unify-elab-types state left-type right-type
+                                            context depth span)
+                        (unless ok
+                          (return-from unify-elab-values
+                            (values nil (or reason :field-type-mismatch)))))
+                      (setf prior-values
+                            (append prior-values
+                                    (list (make-sem-neutral-var
+                                           (+ (incf (elaboration-state-meta-level-counter
+                                                     state))
+                                              10000000)))))))
+           (values t :equal))))
+      ((and (sem-choice-type-p left) (sem-choice-type-p right))
+       (let ((left-id (sem-choice-type-nominal-id left))
+             (right-id (sem-choice-type-nominal-id right)))
+         (when (or left-id right-id)
+           (unless (and left-id right-id (equal left-id right-id))
+             (return-from unify-elab-values (values nil :nominal-mismatch)))
+           (return-from unify-elab-values (values t :equal))))
+       (let ((left-specs (sem-choice-constructor-specs left))
+             (right-specs (sem-choice-constructor-specs right)))
+         (unless (= (length left-specs) (length right-specs))
+           (return-from unify-elab-values (values nil :constructor-mismatch)))
+         (dolist (left-spec left-specs)
+           (let ((right-spec
+                   (find-choice-constructor-spec-by-key
+                    right
+                    (core-constructor-spec-name left-spec)
+                    (core-constructor-spec-unique-id left-spec))))
+             (unless right-spec
+               (return-from unify-elab-values
+                 (values nil :constructor-mismatch)))
+             (let ((left-payloads
+                     (eval-choice-payload-types left left-spec))
+                   (right-payloads
+                     (eval-choice-payload-types right right-spec)))
+               (unless (= (length left-payloads) (length right-payloads))
+                 (return-from unify-elab-values
+                   (values nil :constructor-arity)))
+               (loop for l in left-payloads
+                     for r in right-payloads
+                     do (multiple-value-bind (ok reason)
+                            (unify-elab-types state l r context depth span)
+                          (unless ok
+                            (return-from unify-elab-values
+                              (values nil (or reason :constructor-payload)))))))))
+         (values t :equal)))
+      ((or (sem-newtype-type-p left) (sem-newtype-type-p right))
+       (unless (and (sem-newtype-type-p left)
+                    (sem-newtype-type-p right))
+         (return-from unify-elab-values (values nil :nominal-mismatch)))
+       (let ((left-id (sem-newtype-type-nominal-id left))
+             (right-id (sem-newtype-type-nominal-id right)))
+         (unless (and left-id right-id (equal left-id right-id))
+           (return-from unify-elab-values (values nil :nominal-mismatch)))
+         (unify-elab-types state
+                           (sem-newtype-type-underlying left)
+                           (sem-newtype-type-underlying right)
+                           context depth span)))
+      ((and (sem-constructor-p left) (sem-constructor-p right))
+       (unless (and (string= (sem-constructor-name left)
+                             (sem-constructor-name right))
+                    (equal (sem-constructor-unique-id left)
+                           (sem-constructor-unique-id right))
+                    (= (length (sem-constructor-arguments left))
+                       (length (sem-constructor-arguments right))))
+         (return-from unify-elab-values
+           (values nil :constructor-mismatch)))
+       (loop for l in (sem-constructor-arguments left)
+             for r in (sem-constructor-arguments right)
+             do (multiple-value-bind (ok reason)
+                    (unify-elab-values state l r context depth span)
+                  (unless ok
+                    (return-from unify-elab-values
+                      (values nil (or reason :constructor-payload))))))
+       (values t :equal))
+      ((and (sem-literal-p left) (sem-literal-p right))
+       (if (%literal-values-equal-p left right)
+           (values t :equal)
+           (values nil :literal-mismatch)))
+      ((and (sem-neutral-p left) (sem-neutral-p right))
+       (unless (and (eq (sem-neutral-head-kind (sem-neutral-head left))
+                        (sem-neutral-head-kind (sem-neutral-head right)))
+                    (equal (sem-neutral-head-value (sem-neutral-head left))
+                           (sem-neutral-head-value (sem-neutral-head right))))
+         (return-from unify-elab-values (values nil :head-mismatch)))
+       (let ((left-spine (sem-neutral-spine left))
+             (right-spine (sem-neutral-spine right)))
+         (unless (= (length left-spine) (length right-spine))
+           (return-from unify-elab-values (values nil :spine-mismatch)))
+         (loop for lf in left-spine
+               for rf in right-spine
+               do (cond
+                    ((and (sem-neutral-app-p lf) (sem-neutral-app-p rf))
+                     (unless (= (length (sem-neutral-app-arguments lf))
+                                (length (sem-neutral-app-arguments rf)))
+                       (return-from unify-elab-values
+                         (values nil :spine-mismatch)))
+                     (loop for la in (sem-neutral-app-arguments lf)
+                           for ra in (sem-neutral-app-arguments rf)
+                           do (multiple-value-bind (ok reason)
+                                  (unify-elab-values state la ra
+                                                     context depth span)
+                                (unless ok
+                                  (return-from unify-elab-values
+                                    (values nil (or reason :spine-mismatch)))))))
+                    ((and (sem-neutral-projection-p lf)
+                          (sem-neutral-projection-p rf))
+                     (unless (equal (sem-neutral-projection-key lf)
+                                    (sem-neutral-projection-key rf))
+                       (return-from unify-elab-values
+                         (values nil :spine-mismatch))))
+                    (t (return-from unify-elab-values
+                         (values nil :spine-mismatch)))))
+         (values t :equal)))
+      ((and (sem-record-value-p left) (sem-record-value-p right))
+       (let ((le (sem-record-value-entries left))
+             (re (sem-record-value-entries right)))
+         (unless (= (length le) (length re))
+           (return-from unify-elab-values (values nil :field-mismatch)))
+         (loop for l in le for r in re
+               do (unless (equal (sem-record-entry-name l)
+                                 (sem-record-entry-name r))
+                    (return-from unify-elab-values
+                      (values nil :field-mismatch)))
+                  (multiple-value-bind (ok reason)
+                      (unify-elab-values state
+                                         (sem-record-entry-value l)
+                                         (sem-record-entry-value r)
+                                         context depth span)
+                    (unless ok
+                      (return-from unify-elab-values (values nil reason)))))
+         (values t :equal)))
+      (t
+       (multiple-value-bind (ok reason)
+           (convert-canonical left right)
+         (values ok (or reason :unify-failed)))))))
+
+(defun unify-elab-types (state left right context depth span)
+  (unify-elab-values state left right context depth span))
+
+(defun add-elab-constraint (state kind payload &key span origin)
+  (let ((constraint
+          (make-elab-constraint
+           :kind kind
+           :payload payload
+           :span span
+           :origin origin)))
+    (setf (elaboration-state-constraints state)
+          (append (elaboration-state-constraints state)
+                  (list constraint)))
+    constraint))
+
+(defun try-solve-elab-constraint (state constraint)
+  (solve-elab-constraint state constraint))
+
+(defun solve-pending-constraints (state)
+  (loop
+    (let ((progress nil)
+          (remaining nil))
+      (dolist (constraint (elaboration-state-constraints state))
+        (case (try-solve-elab-constraint state constraint)
+          ((:solved :drop)
+           (setf progress t))
+          (:defer
+           (push constraint remaining))
+          (otherwise
+           (push constraint remaining))))
+      (setf (elaboration-state-constraints state) (nreverse remaining))
+      (cond
+        ((null remaining)
+         (return t))
+        ((not progress)
+         (if (some (lambda (constraint)
+                     (default-pending-constraint state constraint))
+                   remaining)
+             nil
+             (let ((constraint (first remaining)))
+               (elaborate-fail
+                :unresolved-constraint
+                (format nil "could not solve ~A constraint"
+                        (elab-constraint-kind constraint))
+                nil
+                :span (elab-constraint-span constraint)
+                :details (list :constraint constraint)))))))))
+
+(defun zonk-core-term (term state)
+  (let ((*core-meta-transform*
+          (lambda (meta depth)
+            (let* ((cell (core-meta-cell meta))
+                   (solution (meta-cell-solution-core cell)))
+              (unless (and (meta-cell-solved-p cell) solution)
+                (elaborate-fail
+                 :unsolved-metavariable
+                 (format nil "unsolved metavariable ?~D"
+                         (meta-cell-id cell))
+                 nil
+                 :span (or (core-meta-span meta) (meta-cell-span cell))
+                 :details (list :meta-id (meta-cell-id cell)
+                                :reason (meta-cell-reason cell))))
+              (let ((shift (- depth (meta-cell-depth cell))))
+                (when (minusp shift)
+                  (elaborate-fail
+                   :meta-scope-error
+                   "metavariable solution appears in a context shallower than its creation"
+                   nil
+                   :span (core-meta-span meta)
+                   :details (list :meta-id (meta-cell-id cell))))
+                (zonk-core-term
+                 (if (zerop shift)
+                     solution
+                     (core-shift solution shift 0))
+                 state))))))
+    (core-walk term (lambda (var depth) (declare (ignore depth)) var) 0)))
+
+(defun zonk-core-definition (state definition)
+  (let* ((signature (core-definition-signature definition))
+         (body (core-definition-body definition)))
+    (make-core-definition
+     :id (core-definition-id definition)
+     :kind (core-definition-kind definition)
+     :signature (when signature (zonk-core-term signature state))
+     :body (when body (zonk-core-term body state))
+     :total-p (core-definition-total-p definition)
+     :pure-p (core-definition-pure-p definition)
+     :span (core-definition-span definition))))
+
+(defun ensure-elaborate-type-compatible
+    (state actual expected context depth span node &key code)
+  (multiple-value-bind (ok reason)
+      (unify-elab-types state actual expected context depth span)
+    (unless ok
+      (elaborate-fail
+       (or code :type-mismatch)
+       (format nil "type mismatch (~A)" reason)
+       node
+       :span span
+       :expected expected
+       :actual actual
+       :details (list :reason reason))))
+  t)
+
+(defun finalize-core-definition (state definition &optional global-env)
+  (solve-pending-constraints state)
+  (let ((zonked (zonk-core-definition state definition)))
+    (check-core-definition
+     (or global-env (elaboration-state-global-env state))
+     zonked)
+    zonked))

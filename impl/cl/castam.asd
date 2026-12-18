@@ -22,6 +22,7 @@
                  (:module "elaborate"
                   :serial t
                   :components ((:file "resolve")
+                               (:file "meta")
                                (:file "pattern")
                                (:file "infer")))
                  (:module "runtime"
