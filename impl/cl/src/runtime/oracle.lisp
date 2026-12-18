@@ -118,10 +118,185 @@
                     (mapcar #'oracle-format-value slots))))))
     (rt-closure
      "#<function>")
+    (rt-primitive
+     "#<primitive>")
     (t
      (signal-runtime-error :invalid-runtime-value
                            "cannot format unknown runtime value"
                            :value value))))
+
+(defparameter *oracle-primitive-arities*
+  '(("std:eqInt" . 2)
+    ("std:ltInt" . 2)
+    ("std:addInt" . 2)
+    ("std:mulInt" . 2)
+    ("std:negInt" . 1)
+    ("std:divInt" . 2)
+    ("std:eqFloat" . 2)
+    ("std:ltFloat" . 2)
+    ("std:addFloat" . 2)
+    ("std:mulFloat" . 2)
+    ("std:negFloat" . 1)
+    ("std:divFloat" . 2)
+    ("std:floatFromInt" . 1)
+    ("std:eqString" . 2)
+    ("std:ltString" . 2)
+    ("std:concatString" . 2)
+    ("std:eqBool" . 2)))
+
+(defun lookup-oracle-primitive (id)
+  (let ((entry (assoc id *oracle-primitive-arities* :test #'string=)))
+    (when entry
+      (make-rt-primitive :name id :arity (cdr entry)))))
+
+(defun oracle-require-kind (value predicate code term)
+  (unless (funcall predicate value)
+    (signal-runtime-error code
+                          "oracle primitive received an argument of the wrong type"
+                          :term term
+                          :value value))
+  value)
+
+(defun oracle-int-argument (arguments index term)
+  (rt-integer-value
+   (oracle-require-kind (nth index arguments) #'rt-integer-p
+                        :invalid-argument term)))
+
+(defun oracle-float-argument (arguments index term)
+  (rt-float-value
+   (oracle-require-kind (nth index arguments) #'rt-float-p
+                        :invalid-argument term)))
+
+(defun oracle-string-argument (arguments index term)
+  (rt-string-value
+   (oracle-require-kind (nth index arguments) #'rt-string-p
+                        :invalid-argument term)))
+
+(defun oracle-bool-argument (arguments index term)
+  (let ((value (nth index arguments)))
+    (cond
+      ((rt-boolean-p value)
+       (rt-boolean-value value))
+      ((rt-constructor-p value)
+       (cond
+         ((equal (rt-constructor-unique-id value) "std:True") t)
+         ((equal (rt-constructor-unique-id value) "std:False") nil)
+         (t
+          (signal-runtime-error
+           :invalid-argument
+           "oracle primitive received a non-Boolean constructor"
+           :term term
+           :value value))))
+      (t
+       (signal-runtime-error
+        :invalid-argument
+        "oracle primitive received an argument of the wrong type"
+        :term term
+        :value value)))))
+
+(defun oracle-rt-boolean (value)
+  (if value
+      (make-rt-constructor
+       :tag "std:True"
+       :name "True"
+       :unique-id "std:True"
+       :slots nil)
+      (make-rt-constructor
+       :tag "std:False"
+       :name "False"
+       :unique-id "std:False"
+       :slots nil)))
+
+(defun apply-oracle-primitive (primitive arguments term)
+  (let ((name (rt-primitive-name primitive))
+        (arity (rt-primitive-arity primitive)))
+    (unless (= arity (length arguments))
+      (signal-runtime-error
+       :arity-mismatch
+       (format nil "oracle primitive ~A expects ~D argument~:P, got ~D"
+               name arity (length arguments))
+       :term term))
+    (cond
+      ((string= name "std:eqInt")
+       (oracle-rt-boolean
+        (= (oracle-int-argument arguments 0 term)
+           (oracle-int-argument arguments 1 term))))
+      ((string= name "std:ltInt")
+       (oracle-rt-boolean
+        (< (oracle-int-argument arguments 0 term)
+           (oracle-int-argument arguments 1 term))))
+      ((string= name "std:addInt")
+       (make-rt-integer
+        :value (+ (oracle-int-argument arguments 0 term)
+                  (oracle-int-argument arguments 1 term))))
+      ((string= name "std:mulInt")
+       (make-rt-integer
+        :value (* (oracle-int-argument arguments 0 term)
+                  (oracle-int-argument arguments 1 term))))
+      ((string= name "std:negInt")
+       (make-rt-integer
+        :value (- (oracle-int-argument arguments 0 term))))
+      ((string= name "std:divInt")
+       (let ((left (oracle-int-argument arguments 0 term))
+             (right (oracle-int-argument arguments 1 term)))
+         (when (zerop right)
+           (signal-runtime-error :division-by-zero
+                                 "integer division by zero"
+                                 :term term))
+         (make-rt-integer :value (truncate left right))))
+      ((string= name "std:eqFloat")
+       (oracle-rt-boolean
+        (= (oracle-float-argument arguments 0 term)
+           (oracle-float-argument arguments 1 term))))
+      ((string= name "std:ltFloat")
+       (oracle-rt-boolean
+        (< (oracle-float-argument arguments 0 term)
+           (oracle-float-argument arguments 1 term))))
+      ((string= name "std:addFloat")
+       (make-rt-float
+        :value (+ (oracle-float-argument arguments 0 term)
+                  (oracle-float-argument arguments 1 term))))
+      ((string= name "std:mulFloat")
+       (make-rt-float
+        :value (* (oracle-float-argument arguments 0 term)
+                  (oracle-float-argument arguments 1 term))))
+      ((string= name "std:negFloat")
+       (make-rt-float
+        :value (- (oracle-float-argument arguments 0 term))))
+      ((string= name "std:divFloat")
+       (let ((left (oracle-float-argument arguments 0 term))
+             (right (oracle-float-argument arguments 1 term)))
+         (when (zerop right)
+           (signal-runtime-error :division-by-zero
+                                 "float division by zero"
+                                 :term term))
+         (make-rt-float :value (/ left right))))
+      ((string= name "std:floatFromInt")
+       (make-rt-float
+        :value (coerce (oracle-int-argument arguments 0 term)
+                       'double-float)))
+      ((string= name "std:eqString")
+       (oracle-rt-boolean
+        (string= (oracle-string-argument arguments 0 term)
+                 (oracle-string-argument arguments 1 term))))
+      ((string= name "std:ltString")
+       (oracle-rt-boolean
+        (string< (oracle-string-argument arguments 0 term)
+                 (oracle-string-argument arguments 1 term))))
+      ((string= name "std:concatString")
+       (make-rt-string
+        :value (concatenate
+                'string
+                (oracle-string-argument arguments 0 term)
+                (oracle-string-argument arguments 1 term))))
+      ((string= name "std:eqBool")
+       (oracle-rt-boolean
+        (eq (oracle-bool-argument arguments 0 term)
+            (oracle-bool-argument arguments 1 term))))
+      (t
+       (signal-runtime-error :unknown-global
+                             (format nil "unknown oracle primitive ~S" name)
+                             :term term)))))
 
 (defun oracle-primitive-equal (left right)
   (cond

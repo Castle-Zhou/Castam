@@ -232,15 +232,16 @@
          (object-term (core-projection-object term))
          (key (core-projection-key term))
          (object-type
-           (infer-core-term global-env kernel-context object-term)))
-    (unless (sem-record-type-p object-type)
+           (infer-core-term global-env kernel-context object-term))
+         (unwrapped-type (unwrap-semantic-newtype object-type)))
+    (unless (sem-record-type-p unwrapped-type)
       (erasure-error :internal-invariant
                      "projection object does not have a record type"
                      :span (core-projection-span term)
                      :term term))
     (let* ((fields
              (core-record-type-fields
-              (sem-record-type-term object-type)))
+              (sem-record-type-term unwrapped-type)))
            (index (position key fields
                             :key #'core-field-name
                             :test #'equal)))
@@ -556,6 +557,19 @@
      (erase-case-infer context term global-env))
     (core-rec-group
      (erase-rec-group-infer context term global-env))
+    (core-coerce
+     (let ((inner (core-coerce-term term)))
+       (erase-check
+        context inner
+        (infer-core-term global-env
+                         (erase-context-kernel-context context)
+                         inner)
+        global-env)))
+    (core-newtype
+     (erasure-error :type-term-in-runtime
+                    "newtype type term reached runtime erasure"
+                    :span (core-newtype-span term)
+                    :term term))
     (core-choice
      (erasure-error :type-term-in-runtime
                     "choice type term reached runtime erasure"
@@ -592,6 +606,14 @@
      (erase-let-check context term expected-type global-env))
     ((core-case-p term)
      (erase-case-infer context term global-env))
+    ((core-coerce-p term)
+     (let ((inner (core-coerce-term term)))
+       (erase-check
+        context inner
+        (infer-core-term global-env
+                         (erase-context-kernel-context context)
+                         inner)
+        global-env)))
     (t
      (erase-infer context term global-env))))
 
@@ -618,7 +640,8 @@
 (defun erase-program (checked-program)
   (let* ((global-env (checked-program-global-env checked-program))
          (erased-definitions nil))
-    (dolist (definition (checked-program-definitions checked-program))
+    (dolist (definition (or (checked-program-runtime-definitions checked-program)
+                            (checked-program-definitions checked-program)))
       (let* ((signature (core-definition-signature definition))
              (declared-type (eval-core signature nil global-env)))
         (unless (type-level-signature-p declared-type)

@@ -112,7 +112,10 @@
             :term term))
          (values (rt-closure-body function)
                  (append (reverse arguments)
-                         (rt-closure-env function)))))
+                         (rt-closure-env function))
+                 nil nil)))
+      ((rt-primitive-p function)
+       (values nil nil t (apply-oracle-primitive function arguments term)))
       (t
        (signal-runtime-error :not-a-function
                              "attempted to call a non-function value"
@@ -152,25 +155,30 @@
                 (erased-global
                  (let ((id (erased-global-id control)))
                    (let ((definition (gethash id globals)))
-                     (unless definition
-                       (signal-runtime-error
-                        :unknown-global
-                        (format nil "unknown runtime global ~S" id)
-                        :span (erased-global-span control)
-                        :term control))
-                     (let ((cell (or (gethash id cells)
-                                     (let ((new-cell
-                                             (make-rt-cell
-                                              :name id
-                                              :state :uninitialized
-                                              :body (erased-definition-body
-                                                     definition)
-                                              :program program
-                                              :span (erased-global-span
-                                                     control))))
-                                       (setf (gethash id cells) new-cell)
-                                       new-cell))))
-                       (produce (runtime-force-cell cell))))))
+                     (cond
+                       (definition
+                        (let ((cell (or (gethash id cells)
+                                        (let ((new-cell
+                                                (make-rt-cell
+                                                 :name id
+                                                 :state :uninitialized
+                                                 :body (erased-definition-body
+                                                        definition)
+                                                 :program program
+                                                 :span (erased-global-span
+                                                        control))))
+                                          (setf (gethash id cells) new-cell)
+                                          new-cell))))
+                          (produce (runtime-force-cell cell))))
+                       (t
+                        (let ((primitive (lookup-oracle-primitive id)))
+                          (if primitive
+                              (produce primitive)
+                              (signal-runtime-error
+                               :unknown-global
+                               (format nil "unknown runtime global ~S" id)
+                               :span (erased-global-span control)
+                               :term control))))))))
                 (erased-literal
                  (produce (oracle-literal-value control)))
                 (erased-lam
@@ -277,11 +285,14 @@
                              (frame-env
                                (continuation-app-function-env frame)))
                          (if (null arguments)
-                             (multiple-value-bind (next-term next-env)
+                             (multiple-value-bind
+                                   (next-term next-env produced-p produced)
                                  (runtime-apply-step
                                   value nil
                                   (continuation-app-function-span frame))
-                               (enter next-term next-env))
+                               (if produced-p
+                                   (produce produced)
+                                   (enter next-term next-env)))
                              (progn
                                (push (make-continuation-app-argument
                                       :function value
@@ -313,12 +324,15 @@
                                              frame))
                                      continuation)
                                (enter (first remaining) frame-env))
-                             (multiple-value-bind (next-term next-env)
+                             (multiple-value-bind
+                                   (next-term next-env produced-p produced)
                                  (runtime-apply-step
                                   (continuation-app-argument-function frame)
                                   evaluated
                                   (continuation-app-argument-span frame))
-                               (enter next-term next-env)))))
+                               (if produced-p
+                                   (produce produced)
+                                   (enter next-term next-env))))))
                       (continuation-record
                        (let ((frame-env (continuation-record-env frame))
                              (evaluated

@@ -34,3 +34,7 @@
   program
   value
   span)
+
+(defstruct rt-primitive
+  name
+  arity)
