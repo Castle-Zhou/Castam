@@ -31,7 +31,80 @@
       (sem-record-type-p value)
       (sem-choice-type-p value)
       (sem-newtype-type-p value)
+      (sem-equal-type-p value)
+      (sem-acc-type-p value)
       (sem-meta-p value)))
+
+(defun %convert-blocked-rewrite (left right context)
+  (multiple-value-bind (ok reason)
+      (%convert-canonical (sem-blocked-rewrite-motive left)
+                          (sem-blocked-rewrite-motive right)
+                          context)
+    (unless ok
+      (return-from %convert-blocked-rewrite
+        (values nil (or reason :rewrite-motive)))))
+  (multiple-value-bind (ok reason)
+      (%convert-canonical (sem-blocked-rewrite-proof left)
+                          (sem-blocked-rewrite-proof right)
+                          context)
+    (unless ok
+      (return-from %convert-blocked-rewrite
+        (values nil (or reason :rewrite-proof)))))
+  (multiple-value-bind (ok reason)
+      (%convert-canonical (sem-blocked-rewrite-value left)
+                          (sem-blocked-rewrite-value right)
+                          context)
+    (unless ok
+      (return-from %convert-blocked-rewrite
+        (values nil (or reason :rewrite-value)))))
+  (values t :equal))
+
+(defun %convert-acc-type (left right context)
+  (multiple-value-bind (ok reason)
+      (%convert-type (sem-acc-type-type left)
+                     (sem-acc-type-type right)
+                     context)
+    (unless ok
+      (return-from %convert-acc-type
+        (values nil (or reason :acc-type-mismatch)))))
+  (multiple-value-bind (ok reason)
+      (%convert-canonical (sem-acc-type-relation left)
+                          (sem-acc-type-relation right)
+                          context)
+    (unless ok
+      (return-from %convert-acc-type
+        (values nil (or reason :acc-relation-mismatch)))))
+  (%convert-value (sem-acc-type-type left)
+                  (sem-acc-type-index left)
+                  (sem-acc-type-index right)
+                  context))
+
+(defun %convert-equal-type (left right context)
+  (multiple-value-bind (ok reason)
+      (%convert-type (sem-equal-type-type left)
+                     (sem-equal-type-type right)
+                     context)
+    (unless ok
+      (return-from %convert-equal-type
+        (values nil (or reason :equal-type-mismatch)))))
+  (let ((domain (sem-equal-type-type left)))
+    (multiple-value-bind (ok reason)
+        (%convert-value domain
+                        (sem-equal-type-left left)
+                        (sem-equal-type-left right)
+                        context)
+      (unless ok
+        (return-from %convert-equal-type
+          (values nil (or reason :equal-left-mismatch)))))
+    (multiple-value-bind (ok reason)
+        (%convert-value domain
+                        (sem-equal-type-right left)
+                        (sem-equal-type-right right)
+                        context)
+      (unless ok
+        (return-from %convert-equal-type
+          (values nil (or reason :equal-right-mismatch)))))
+    (values t :equal)))
 
 (defun %safe-apply (function arguments)
   (handler-case
@@ -51,7 +124,8 @@
 (defun %check-pi-value (pi-type value)
   (cond
     ((or (sem-neutral-p value)
-         (sem-blocked-if-p value))
+         (sem-blocked-if-p value)
+         (sem-wf-rec-closure-p value))
      nil)
     ((sem-lam-group-p value)
      (if (%binder-lists-compatible-p
@@ -202,6 +276,51 @@
         (%convert-blocked-case left right context))
        (t
         (values nil :head-mismatch))))
+    ((sem-acc-type-p type)
+     (cond
+       ((and (sem-acc-intro-p left) (sem-acc-intro-p right))
+        (multiple-value-bind (type-ok type-reason)
+            (%convert-type (sem-acc-intro-type left)
+                           (sem-acc-intro-type right)
+                           context)
+          (unless type-ok
+            (return-from %convert-value
+              (values nil (or type-reason :acc-intro-type)))))
+        (multiple-value-bind (rel-ok rel-reason)
+            (%convert-canonical (sem-acc-intro-relation left)
+                                (sem-acc-intro-relation right)
+                                context)
+          (unless rel-ok
+            (return-from %convert-value
+              (values nil (or rel-reason :acc-intro-relation)))))
+        (multiple-value-bind (idx-ok idx-reason)
+            (%convert-value (sem-acc-type-type type)
+                            (sem-acc-intro-index left)
+                            (sem-acc-intro-index right)
+                            context)
+          (unless idx-ok
+            (return-from %convert-value
+              (values nil (or idx-reason :acc-intro-index)))))
+        (%convert-canonical (sem-acc-intro-below left)
+                            (sem-acc-intro-below right)
+                            context))
+       ((and (sem-neutral-p left) (sem-neutral-p right))
+        (%convert-neutral left right context))
+       (t (%convert-canonical left right context))))
+    ((sem-equal-type-p type)
+     (cond
+       ((and (sem-refl-p left) (sem-refl-p right))
+        (%convert-value (sem-equal-type-type type)
+                        (sem-refl-value left)
+                        (sem-refl-value right)
+                        context))
+       ((and (sem-blocked-rewrite-p left)
+             (sem-blocked-rewrite-p right))
+        (%convert-blocked-rewrite left right context))
+       ((and (sem-neutral-p left) (sem-neutral-p right))
+        (%convert-neutral left right context))
+       (t
+        (%convert-canonical left right context))))
     ((sem-newtype-type-p type)
      (%convert-value (sem-newtype-type-underlying type)
                      left right context))
@@ -257,6 +376,14 @@
                   :yes))
          (values t :equal)
          (values nil :universe-level)))
+    ((and (sem-equal-type-p left) (sem-equal-type-p right))
+     (%convert-equal-type left right context))
+    ((or (sem-equal-type-p left) (sem-equal-type-p right))
+     (values nil :head-mismatch))
+    ((and (sem-acc-type-p left) (sem-acc-type-p right))
+     (%convert-acc-type left right context))
+    ((or (sem-acc-type-p left) (sem-acc-type-p right))
+     (values nil :head-mismatch))
     ((or (sem-newtype-type-p left) (sem-newtype-type-p right))
      (unless (and (sem-newtype-type-p left)
                   (sem-newtype-type-p right))
@@ -366,6 +493,10 @@
          (values t :equal))))
     ((and (sem-neutral-p left) (sem-neutral-p right))
      (%convert-neutral left right context))
+    ((and (sem-blocked-case-p left) (sem-blocked-case-p right))
+     (%convert-blocked-case left right context))
+    ((and (sem-blocked-if-p left) (sem-blocked-if-p right))
+     (%convert-blocked-if left right context))
     (t
      (values nil :type-head-mismatch))))
 
@@ -485,6 +616,86 @@
      (values nil :head-mismatch))
     ((and (sem-neutral-p left) (sem-neutral-p right))
      (%convert-neutral left right context))
+    ((and (sem-equal-type-p left) (sem-equal-type-p right))
+     (%convert-equal-type left right context))
+    ((or (sem-equal-type-p left) (sem-equal-type-p right))
+     (values nil :head-mismatch))
+    ((and (sem-acc-intro-p left) (sem-acc-intro-p right))
+     (multiple-value-bind (type-ok type-reason)
+         (%convert-type (sem-acc-intro-type left)
+                        (sem-acc-intro-type right)
+                        context)
+       (unless type-ok
+         (return-from %convert-canonical
+           (values nil (or type-reason :acc-intro-type)))))
+     (multiple-value-bind (rel-ok rel-reason)
+         (%convert-canonical (sem-acc-intro-relation left)
+                             (sem-acc-intro-relation right)
+                             context)
+       (unless rel-ok
+         (return-from %convert-canonical
+           (values nil (or rel-reason :acc-intro-relation)))))
+     (multiple-value-bind (idx-ok idx-reason)
+         (%convert-value (sem-acc-intro-type left)
+                         (sem-acc-intro-index left)
+                         (sem-acc-intro-index right)
+                         context)
+       (unless idx-ok
+         (return-from %convert-canonical
+           (values nil (or idx-reason :acc-intro-index)))))
+     (%convert-canonical (sem-acc-intro-below left)
+                         (sem-acc-intro-below right)
+                         context))
+    ((and (sem-blocked-wf-rec-p left) (sem-blocked-wf-rec-p right))
+     (multiple-value-bind (ok reason)
+         (%convert-canonical (sem-blocked-wf-rec-evidence left)
+                             (sem-blocked-wf-rec-evidence right)
+                             context)
+       (unless ok
+         (return-from %convert-canonical
+           (values nil (or reason :wf-rec-evidence)))))
+     (multiple-value-bind (ok reason)
+         (%convert-canonical (sem-blocked-wf-rec-step left)
+                             (sem-blocked-wf-rec-step right)
+                             context)
+       (unless ok
+         (return-from %convert-canonical
+           (values nil (or reason :wf-rec-step)))))
+     (%convert-canonical (sem-blocked-wf-rec-index left)
+                         (sem-blocked-wf-rec-index right)
+                         context))
+    ((and (sem-wf-rec-closure-p left) (sem-wf-rec-closure-p right))
+     (multiple-value-bind (ok reason)
+         (%convert-canonical (sem-wf-rec-closure-below left)
+                             (sem-wf-rec-closure-below right)
+                             context)
+       (unless ok
+         (return-from %convert-canonical
+           (values nil (or reason :wf-rec-closure-below)))))
+     (%convert-canonical (sem-wf-rec-closure-step left)
+                         (sem-wf-rec-closure-step right)
+                         context))
+    ((and (sem-acc-type-p left) (sem-acc-type-p right))
+     (%convert-acc-type left right context))
+    ((or (sem-acc-type-p left) (sem-acc-type-p right))
+     (values nil :head-mismatch))
+    ((and (sem-refl-p left) (sem-refl-p right))
+     (multiple-value-bind (ok reason)
+         (%convert-type (sem-refl-type left)
+                        (sem-refl-type right)
+                        context)
+       (unless ok
+         (return-from %convert-canonical
+           (values nil (or reason :refl-type-mismatch)))))
+     (%convert-value (sem-refl-type left)
+                     (sem-refl-value left)
+                     (sem-refl-value right)
+                     context))
+    ((or (sem-refl-p left) (sem-refl-p right))
+     (values nil :head-mismatch))
+    ((and (sem-blocked-rewrite-p left)
+          (sem-blocked-rewrite-p right))
+     (%convert-blocked-rewrite left right context))
     ((and (sem-lam-group-p left) (sem-lam-group-p right))
      (unless (%binder-lists-compatible-p
               (sem-lam-group-binders left)

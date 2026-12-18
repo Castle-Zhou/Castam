@@ -118,6 +118,8 @@
                     (mapcar #'oracle-format-value slots))))))
     (rt-closure
      "#<function>")
+    (rt-wf-rec
+     "#<function>")
     (rt-primitive
      "#<primitive>")
     (t

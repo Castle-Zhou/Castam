@@ -3,6 +3,15 @@
 (defparameter *prelude-source*
   "List <- (A: Type) => choice { Nil, Cons(A, List(A)) }
 
+cong: <A: Type, B: Type, x: A, y: A>(f: (A) -> B, p: erase Equal(x, y)) -> Equal(f(x), f(y))
+cong = <A: Type, B: Type, x: A, y: A>(f, @Refl) => Refl
+
+sym: <A: Type, x: A, y: A>(p: erase Equal(x, y)) -> Equal(y, x)
+sym = <A: Type, x: A, y: A>(@Refl) => Refl
+
+trans: <A: Type, x: A, y: A, z: A>(p: erase Equal(x, y), q: erase Equal(y, z)) -> Equal(x, z)
+trans = <A: Type, x: A, y: A, z: A>(@Refl, q) => q
+
 Eq = interface (A: Type) => { eq: (A, A) -> Bool }
 Ord = interface (A: Type | Eq(A)) => { less: (A, A) -> Bool }
 Add = interface (A: Type) => { add: (A, A) -> A }

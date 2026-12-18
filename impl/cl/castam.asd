@@ -27,7 +27,8 @@
                                (:file "prelude")
                                (:file "infer")
                                (:file "interface")
-                               (:file "literal")))
+                               (:file "literal")
+                               (:file "totality")))
                  (:module "runtime"
                   :serial t
                   :components ((:file "value")

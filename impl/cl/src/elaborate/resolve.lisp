@@ -84,6 +84,8 @@
     ("Float" . "std:Float")
     ("String" . "std:String")
     ("Bool" . "std:Bool")
+    ("Nat" . "std:Nat")
+    ("Void" . "std:Void")
     ("Unit" . "std:Unit")))
 
 (defparameter *builtin-value-names* nil)
@@ -108,7 +110,8 @@
     ("eqBool" . "std:eqBool")))
 
 (defparameter *reserved-surface-names*
-  '("Int" "Float" "String" "Bool" "Unit" "Type" "True" "False"))
+  '("Int" "Float" "String" "Bool" "Nat" "Void" "Unit" "Type" "True" "False"
+    "Z" "S" "Equal" "Refl" "rewrite" "Acc" "AccIntro" "wfRec"))
 
 (defstruct unique-constructor-entry
   name
@@ -119,7 +122,11 @@
   (list (make-unique-constructor-entry
          :name "True" :choice-id "std:Bool" :unique-id "std:True")
         (make-unique-constructor-entry
-         :name "False" :choice-id "std:Bool" :unique-id "std:False")))
+         :name "False" :choice-id "std:Bool" :unique-id "std:False")
+        (make-unique-constructor-entry
+         :name "Z" :choice-id "std:Nat" :unique-id "std:Nat:ctor:Z")
+        (make-unique-constructor-entry
+         :name "S" :choice-id "std:Nat" :unique-id "std:Nat:ctor:S")))
 
 (defstruct elaboration-state
   module-name

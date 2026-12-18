@@ -1,0 +1,592 @@
+(in-package #:castam)
+
+(defstruct total-frame
+  relations
+  call-target
+  acc-below-p)
+
+(defstruct total-node
+  key
+  arity
+  binders
+  inner
+  coverage-ok
+  initial-outer-frames)
+
+(defvar *total-nodes* nil)
+(defvar *total-edges* nil)
+(defvar *total-global-env* nil)
+(defvar *total-current-node* nil)
+(defvar *total-external-failure* nil)
+(defvar *total-current-definition-id* nil)
+
+(defun total-relation-better-p (candidate current)
+  (cond
+    ((eq candidate :less) (not (eq current :less)))
+    ((eq candidate :leq) (eq current :unknown))
+    (t nil)))
+
+(defun total-relations-merge (left right)
+  (let ((result nil))
+    (dolist (entry left)
+      (let ((existing (assoc (car entry) result)))
+        (if existing
+            (when (total-relation-better-p (cdr entry) (cdr existing))
+              (setf (cdr existing) (cdr entry)))
+            (push (cons (car entry) (cdr entry)) result))))
+    (dolist (entry right result)
+      (let ((existing (assoc (car entry) result)))
+        (if existing
+            (when (total-relation-better-p (cdr entry) (cdr existing))
+              (setf (cdr existing) (cdr entry)))
+            (push (cons (car entry) (cdr entry)) result))))))
+
+(defun total-flatten-application (term)
+  (if (core-app-group-p term)
+      (multiple-value-bind (head arguments)
+          (total-flatten-application (core-app-group-function term))
+        (values head (append arguments (core-app-group-arguments term))))
+      (values term nil)))
+
+(defun total-term-relations (term stack)
+  (cond
+    ((core-var-p term)
+     (let* ((index (core-var-index term))
+            (frame (nth index stack)))
+       (when frame
+         (total-frame-relations frame))))
+    ((core-coerce-p term)
+     (total-term-relations (core-coerce-term term) stack))
+    ((core-app-group-p term)
+     (multiple-value-bind (head arguments)
+         (total-flatten-application term)
+       (declare (ignore arguments))
+       (let ((frame (and (core-var-p head)
+                         (nth (core-var-index head) stack))))
+         (when (and frame (total-frame-acc-below-p frame))
+           (total-frame-relations frame)))))
+    (t nil)))
+
+(defun total-constructor-spec-key (spec)
+  (format nil "~A~A"
+          (or (core-constructor-spec-name spec) "")
+          (or (core-constructor-spec-unique-id spec) "")))
+
+(defun total-call-target (term stack)
+  (cond
+    ((core-coerce-p term)
+     (total-call-target (core-coerce-term term) stack))
+    ((core-global-p term)
+     (values (core-global-id term) :global))
+    ((core-var-p term)
+     (let ((frame (nth (core-var-index term) stack)))
+       (when (and frame (total-frame-call-target frame))
+         (values (total-frame-call-target frame) :internal))))
+    ((core-app-group-p term)
+     (total-call-target (core-app-group-function term) stack))
+    (t (values nil nil))))
+
+(defun total-term-acc-below-p (term stack)
+  (cond
+    ((core-var-p term)
+     (let ((frame (nth (core-var-index term) stack)))
+       (and frame (total-frame-acc-below-p frame))))
+    ((core-coerce-p term)
+     (total-term-acc-below-p (core-coerce-term term) stack))
+    (t nil)))
+
+(defun total-check-external-global (id)
+  (let ((definition (lookup-core-definition *total-global-env* id)))
+    (unless definition
+      (setf *total-external-failure* t))
+    (when (and definition
+               (or (not (core-definition-total-p definition))
+                   (not (core-definition-pure-p definition))))
+      (setf *total-external-failure* t))))
+
+(defun total-make-matrix (node args stack)
+  (let* ((target (gethash node *total-nodes*))
+         (arity (if target (total-node-arity target) (length args)))
+         (caller-arity (total-node-arity *total-current-node*))
+         (rows nil))
+    (dotimes (index arity)
+      (let* ((argument (nth index args))
+             (relations (when argument
+                          (total-term-relations argument stack)))
+             (row
+               (loop for param below caller-arity
+                     collect (let ((entry (assoc param relations)))
+                               (if entry (cdr entry) :unknown)))))
+        (push row rows)))
+    (nreverse rows)))
+
+(defun total-record-call (target-key args stack)
+  (let ((callee (gethash target-key *total-nodes*)))
+    (if (not callee)
+        (total-check-external-global target-key)
+        (let ((matrix (total-make-matrix target-key args stack)))
+          (push (list (total-node-key *total-current-node*)
+                      target-key
+                      matrix)
+                *total-edges*)))))
+
+(defun total-walk-binder-list (binders stack)
+  (let ((current stack))
+    (dolist (binder binders)
+      (total-walk-term (core-binder-type binder) current)
+      (push (make-total-frame :relations nil :call-target nil) current))
+    current))
+
+(defun total-walk-pi-group (term stack)
+  (let ((current stack))
+    (dolist (binder (core-pi-group-binders term))
+      (total-walk-term (core-binder-type binder) current)
+      (push (make-total-frame :relations nil :call-target nil) current))
+    (total-walk-term (core-pi-group-result term) current)))
+
+(defun total-walk-let (term stack)
+  (let* ((value (core-let-value term))
+         (relations (total-term-relations value stack))
+         (acc-below-p (total-term-acc-below-p value stack))
+         (target (multiple-value-bind (key kind)
+                     (total-call-target value stack)
+                   (declare (ignore kind))
+                   key)))
+    (total-walk-term value stack)
+    (let ((frame (make-total-frame :relations relations
+                                   :call-target target
+                                   :acc-below-p acc-below-p)))
+      (total-walk-term (core-let-body term) (cons frame stack)))))
+
+(defun total-walk-case (term stack)
+  (total-walk-term (core-case-scrutinee term) stack)
+  (total-walk-term (core-case-scrutinee-type term) stack)
+  (total-walk-term (core-case-result-type term) stack)
+  (when (core-case-motive term)
+    (total-walk-term (core-case-motive term) stack))
+  (let* ((relations (total-term-relations (core-case-scrutinee term) stack))
+         (strict-relations
+           (mapcar (lambda (entry)
+                     (cons (car entry) :less))
+                   relations))
+         (acc-scrutinee-p
+           (core-acc-p (core-case-scrutinee-type term))))
+    (dolist (alternative (core-case-alternatives term))
+      (unless (core-case-alternative-impossible-p alternative)
+        (let ((current stack))
+          (dolist (binder (core-case-alternative-binders alternative))
+            (total-walk-term (core-binder-type binder) current)
+            (push (make-total-frame
+                   :relations strict-relations
+                   :call-target nil
+                   :acc-below-p acc-scrutinee-p)
+                  current))
+          (when (core-case-alternative-body alternative)
+            (total-walk-term
+             (core-case-alternative-body alternative) current)))))))
+
+(defun total-walk-choice (term stack)
+  (dolist (spec (core-choice-constructors term))
+    (dolist (payload (core-constructor-spec-payload-types spec))
+      (total-walk-term payload stack))))
+
+(defun total-walk-record-type (term stack)
+  (let ((current stack))
+    (dolist (field (core-record-type-fields term))
+      (total-walk-term (core-field-type field) current)
+      (push (make-total-frame :relations nil :call-target nil) current))))
+
+(defun total-walk-rec-group (term stack)
+  (let* ((entries (core-rec-group-entries term))
+         (group-frames
+           (loop for entry in entries
+                 for key = (format nil "~A#~A"
+                                   (or *total-current-definition-id* "group")
+                                   (core-rec-entry-name entry))
+                 collect (make-total-frame
+                          :relations nil
+                          :call-target key)))
+         (outer (append (reverse group-frames) stack)))
+    (dolist (entry entries)
+      (total-walk-term (core-rec-entry-type entry) stack)
+      (let* ((value (total-flatten-lambda (core-rec-entry-body entry)))
+             (binders (first value))
+             (inner (rest value))
+             (param-frames
+               (total-parameter-frames binders)))
+        (total-walk-term inner (append param-frames outer))))))
+
+(defun total-walk-term (term stack)
+  (etypecase term
+    (core-var nil)
+    (core-global
+     (let ((id (core-global-id term)))
+       (if (gethash id *total-nodes*)
+           (when (or (null *total-current-node*)
+                     (string= id (total-node-key *total-current-node*)))
+             (setf *total-external-failure* t))
+           (total-check-external-global id))))
+    (core-universe
+     (total-walk-term (core-universe-level term) stack))
+    (core-literal nil)
+    (core-meta nil)
+    (core-pi-group
+     (total-walk-pi-group term stack))
+    (core-lam-group
+     (let ((current (total-walk-binder-list
+                     (core-lam-group-binders term) stack)))
+       (total-walk-term (core-lam-group-body term) current)))
+    (core-app-group
+     (multiple-value-bind (function arguments)
+         (total-flatten-application term)
+       (multiple-value-bind (target kind)
+           (total-call-target function stack)
+         (declare (ignore kind))
+         (if target
+             (progn
+               (dolist (argument arguments)
+                 (total-walk-term argument stack))
+               (total-record-call target arguments stack))
+             (progn
+               (total-walk-term function stack)
+               (dolist (argument arguments)
+                 (total-walk-term argument stack)))))))
+    (core-record-type
+     (total-walk-record-type term stack))
+    (core-record-value
+     (dolist (entry (core-record-value-entries term))
+       (total-walk-term (core-record-entry-value entry) stack)))
+    (core-projection
+     (total-walk-term (core-projection-object term) stack))
+    (core-let
+     (total-walk-let term stack))
+    (core-if
+     (total-walk-term (core-if-condition term) stack)
+     (total-walk-term (core-if-then term) stack)
+     (total-walk-term (core-if-else term) stack))
+    (core-choice
+     (total-walk-choice term stack))
+    (core-constructor-spec
+     (dolist (payload (core-constructor-spec-payload-types term))
+       (total-walk-term payload stack)))
+    (core-constructor
+     (total-walk-term (core-constructor-owner term) stack)
+     (dolist (argument (core-constructor-arguments term))
+       (total-walk-term argument stack)))
+    (core-case-alternative
+     (when (core-case-alternative-body term)
+       (total-walk-term (core-case-alternative-body term) stack)))
+    (core-case
+     (total-walk-case term stack))
+    (core-rec-entry
+     (total-walk-term (core-rec-entry-type term) stack)
+     (total-walk-term (core-rec-entry-body term) stack))
+    (core-rec-group
+     (total-walk-rec-group term stack))
+    (core-newtype
+     (total-walk-term (core-newtype-underlying term) stack))
+    (core-coerce
+     (total-walk-term (core-coerce-term term) stack)
+     (total-walk-term (core-coerce-type term) stack))
+    (core-equal
+     (total-walk-term (core-equal-type term) stack)
+     (total-walk-term (core-equal-left term) stack)
+     (total-walk-term (core-equal-right term) stack))
+    (core-refl
+     (total-walk-term (core-refl-type term) stack)
+     (total-walk-term (core-refl-value term) stack))
+    (core-rewrite
+     (total-walk-term (core-rewrite-motive term) stack)
+     (total-walk-term (core-rewrite-proof term) stack)
+     (total-walk-term (core-rewrite-value term) stack))
+    (core-acc
+     (total-walk-term (core-acc-type term) stack)
+     (total-walk-term (core-acc-relation term) stack)
+     (total-walk-term (core-acc-index term) stack))
+    (core-acc-intro
+     (total-walk-term (core-acc-intro-type term) stack)
+     (total-walk-term (core-acc-intro-relation term) stack)
+     (total-walk-term (core-acc-intro-index term) stack)
+     (total-walk-term (core-acc-intro-below term) stack))
+    (core-wf-rec
+     (total-walk-term (core-wf-rec-evidence term) stack)
+     (total-walk-term (core-wf-rec-step term) stack)
+     (total-walk-term (core-wf-rec-index term) stack))))
+
+(defun total-flatten-lambda (term)
+  (let ((binders nil)
+        (current term))
+    (loop while (core-lam-group-p current)
+          do (setf binders
+                   (append binders (core-lam-group-binders current))
+                   current (core-lam-group-body current)))
+    (cons binders current)))
+
+(defun total-parameter-frames (binders)
+  (let ((indexed
+          (loop for binder in binders
+                for position from 0
+                collect (cons binder position))))
+    (mapcar (lambda (entry)
+              (make-total-frame
+               :relations (list (cons (cdr entry) :leq))
+               :call-target nil))
+            (reverse indexed))))
+
+(defun total-rel-compose (later earlier)
+  (cond
+    ((or (eq later :unknown) (eq earlier :unknown)) :unknown)
+    ((or (eq later :less) (eq earlier :less)) :less)
+    (t :leq)))
+
+(defun total-matrix-compose (later earlier)
+  (let* ((mid-arity (length earlier))
+         (source-arity (if (and earlier (first earlier))
+                           (length (first earlier))
+                           0)))
+    (loop for later-row in later
+          collect
+          (loop for source-index from 0 below source-arity
+                collect
+                (let ((best :unknown))
+                  (loop for mid-index from 0 below mid-arity
+                        do (let ((result
+                                   (total-rel-compose
+                                    (nth mid-index later-row)
+                                    (nth source-index
+                                         (nth mid-index earlier)))))
+                             (when (total-relation-better-p result best)
+                               (setf best result))))
+                  best)))))
+
+(defun total-matrix-strict-p (matrix)
+  (some (lambda (row)
+          (some (lambda (relation)
+                  (eq relation :less))
+                row))
+        matrix))
+
+(defun total-matrix-size (matrix)
+  (reduce #'+ (mapcar #'length matrix) :initial-value 0))
+
+(defun total-size-change-ok-p (edges scc-keys)
+  (let ((matrices nil)
+        (too-many nil))
+    (dolist (edge edges)
+      (when (and (member (first edge) scc-keys :test #'string=)
+                 (member (second edge) scc-keys :test #'string=))
+        (pushnew edge matrices :test #'equal)))
+    (block closure
+      (loop
+        for changed = nil
+        for iteration from 0 below 100
+        do (progn
+             (when (> (length matrices) 800)
+               (setf too-many t)
+               (return-from closure nil))
+             (let ((snapshot (copy-list matrices)))
+               (dolist (first snapshot)
+                 (dolist (second snapshot)
+                   (when (string= (second first) (first second))
+                     (let ((composed
+                             (list (first first)
+                                   (second second)
+                                   (total-matrix-compose
+                                    (third second)
+                                    (third first)))))
+                       (unless (member composed matrices :test #'equal)
+                         (push composed matrices)
+                         (setf changed t)))))))
+             (unless changed
+               (return))))
+      (when too-many
+        (return-from total-size-change-ok-p nil)))
+    (dolist (matrix matrices t)
+      (when (and (string= (first matrix) (second matrix))
+                 (equal (third matrix)
+                        (total-matrix-compose (third matrix)
+                                              (third matrix)))
+                 (not (total-matrix-strict-p (third matrix))))
+        (return-from total-size-change-ok-p nil)))))
+
+(defun total-stdlib-debug-edges ()
+  (declare (ignore))
+  nil)
+
+(defun total-scc-groups (nodes edges)
+  (let ((keys (mapcar #'total-node-key nodes))
+        (result nil)
+        (remaining nil))
+    (labels ((reachable-p (from to)
+               (if (string= from to)
+                   t
+                   (let ((visited (list from))
+                         (queue (list from)))
+                     (loop while queue
+                           for current = (pop queue)
+                           do (dolist (edge edges)
+                                (when (string= (first edge) current)
+                                  (let ((next (second edge)))
+                                    (unless (member next visited :test #'string=)
+                                      (setf visited (cons next visited))
+                                      (setf queue (append queue (list next))))))))
+                     (member to visited :test #'string=)))))
+      (setf remaining (copy-list keys))
+      (loop while remaining
+            for key = (first remaining)
+            do (let ((group
+                       (remove-if-not
+                        (lambda (other)
+                          (and (reachable-p key other)
+                               (reachable-p other key)))
+                        remaining)))
+                 (push group result)
+                 (setf remaining
+                       (remove-if (lambda (x)
+                                    (member x group :test #'string=))
+                                  remaining)))))
+    result))
+
+(defun total-node-self-loop-p (node-key edges)
+  (some (lambda (edge)
+          (and (string= (first edge) node-key)
+               (string= (second edge) node-key)))
+        edges))
+
+(defun total-edges-valid-p (nodes edges)
+  (let ((groups (total-scc-groups nodes edges)))
+    (dolist (group groups t)
+      (if (and (= 1 (length group))
+               (not (total-node-self-loop-p (first group) edges)))
+          t
+          (unless (total-size-change-ok-p edges group)
+            (return-from total-edges-valid-p nil))))))
+
+(defun total-group-node-keys (entries definition-id)
+  (loop for entry in entries
+        collect (format nil "~A#~A"
+                        (or definition-id "group")
+                        (core-rec-entry-name entry))))
+
+(defun total-build-nodes (definition)
+  (let* ((id (core-definition-id definition))
+         (body (core-definition-body definition))
+         (coverage (core-definition-coverage-complete-p definition)))
+    (if (core-rec-group-p body)
+        (let* ((entries (core-rec-group-entries body))
+               (keys (total-group-node-keys entries id))
+               (group-frames
+                 (loop for entry in entries
+                       for key in keys
+                       collect (make-total-frame
+                                :relations nil
+                                :call-target key)))
+               (outer-frames (reverse group-frames)))
+          (loop for entry in entries
+                for key in keys
+                for flattened = (total-flatten-lambda
+                                 (core-rec-entry-body entry))
+                collect
+                (make-total-node
+                 :key key
+                 :arity (length (first flattened))
+                 :binders (first flattened)
+                 :inner (rest flattened)
+                 :coverage-ok coverage
+                 :initial-outer-frames outer-frames)))
+        (let ((flattened (total-flatten-lambda body)))
+          (list
+           (make-total-node
+            :key id
+            :arity (length (first flattened))
+            :binders (first flattened)
+            :inner (rest flattened)
+            :coverage-ok coverage
+            :initial-outer-frames nil))))))
+
+(defun analyze-definition-total (definition global-env)
+  (let* ((nodes (total-build-nodes definition))
+         (table (make-hash-table :test #'equal)))
+    (dolist (node nodes)
+      (setf (gethash (total-node-key node) table) node))
+    (let ((*total-nodes* table)
+          (*total-edges* nil)
+          (*total-global-env* global-env)
+          (*total-external-failure* nil)
+          (*total-current-definition-id* (core-definition-id definition)))
+      (dolist (node nodes)
+        (when (total-node-coverage-ok node)
+          (let* ((*total-current-node* node)
+                 (param-frames (total-parameter-frames
+                                (total-node-binders node)))
+                 (stack (append param-frames
+                                (total-node-initial-outer-frames node))))
+            (total-walk-term (total-node-inner node) stack))))
+      (and (not *total-external-failure*)
+           (every #'total-node-coverage-ok nodes)
+           (total-edges-valid-p nodes *total-edges*)))))
+
+(defun core-type-requires-total-p (type)
+  (cond
+    ((core-pi-group-p type)
+     (or (core-pi-group-total-p type)
+         (core-type-requires-total-p (core-pi-group-result type))))
+    ((core-lam-group-p type)
+     (core-type-requires-total-p (core-lam-group-body type)))
+    (t nil)))
+
+(defun total-type-level-signature-p (definition global-env)
+  (let ((value
+          (handler-case
+              (eval-core (core-definition-signature definition)
+                         nil global-env)
+            (core-eval-error () nil))))
+    (loop repeat 64
+          do (setf value (force-semantic-value value))
+             (cond
+               ((null value) (return nil))
+               ((sem-universe-p value) (return t))
+               ((sem-pi-group-p value)
+                (let* ((term (sem-pi-group-term value))
+                       (binders (core-pi-group-binders term)))
+                  (setf value
+                        (instantiate-pi-result
+                         value
+                         (loop for index from 0 below (length binders)
+                               collect (make-sem-neutral-var
+                                        (+ 10000000 index)))))))
+               (t (return nil))))))
+
+(defun finalize-definition-totality (state definition global-env)
+  (let ((explicit-total
+          (core-type-requires-total-p
+           (core-definition-signature definition)))
+        (type-level
+          (total-type-level-signature-p definition global-env))
+        (kind (core-definition-kind definition))
+        (id (core-definition-id definition))
+        (span (core-definition-span definition)))
+    (cond
+      ((member kind '(:inductive :nominal :oracle))
+       definition)
+      (t
+       (let ((total-p
+               (and (core-definition-pure-p definition)
+                    (analyze-definition-total definition global-env))))
+         (when (and (or explicit-total type-level) (not total-p))
+           (elaborate-fail
+            :not-total
+            (if type-level
+                (format nil
+                        "type-level definition ~S could not be proved total"
+                        id)
+                (format nil "could not prove definition ~S is total" id))
+            nil
+            :span span
+            :details (list :definition id
+                           :coverage
+                           (core-definition-coverage-complete-p definition)
+                           :type-level type-level)))
+         (setf (core-definition-total-p definition)
+               (if total-p t nil))
+         definition)))))

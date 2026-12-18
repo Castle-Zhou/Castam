@@ -38,3 +38,7 @@
 (defstruct rt-primitive
   name
   arity)
+
+(defstruct rt-wf-rec
+  step
+  span)

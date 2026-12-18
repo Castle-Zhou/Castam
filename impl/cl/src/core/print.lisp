@@ -96,13 +96,18 @@
        ,(core-case-alternative-constructor-unique-id term)
        ,(mapcar #'core-binder->s-expression
                 (core-case-alternative-binders term))
+       ,@(when (core-case-alternative-impossible-p term)
+           '(:impossible))
        ,(core-term->s-expression
-         (core-case-alternative-body term))))
+         (or (core-case-alternative-body term)
+             (make-core-literal :kind :boolean :value nil)))))
     (core-case
      `(:case
        ,(core-term->s-expression (core-case-scrutinee term))
        ,(core-term->s-expression (core-case-scrutinee-type term))
        ,(core-term->s-expression (core-case-result-type term))
+       ,@(when (core-case-motive term)
+           (list (core-term->s-expression (core-case-motive term))))
        ,(mapcar #'core-term->s-expression
                 (core-case-alternatives term))))
     (core-rec-entry
@@ -122,4 +127,34 @@
        ,(core-term->s-expression (core-coerce-term term))
        ,(core-term->s-expression (core-coerce-type term))))
     (core-meta
-     `(:meta ,(meta-cell-id (core-meta-cell term))))))
+     `(:meta ,(meta-cell-id (core-meta-cell term))))
+    (core-equal
+     `(:equal
+       ,(core-term->s-expression (core-equal-type term))
+       ,(core-term->s-expression (core-equal-left term))
+       ,(core-term->s-expression (core-equal-right term))))
+    (core-refl
+     `(:refl
+       ,(core-term->s-expression (core-refl-type term))
+       ,(core-term->s-expression (core-refl-value term))))
+    (core-rewrite
+     `(:rewrite
+       ,(core-term->s-expression (core-rewrite-motive term))
+       ,(core-term->s-expression (core-rewrite-proof term))
+       ,(core-term->s-expression (core-rewrite-value term))))
+    (core-acc
+     `(:acc
+       ,(core-term->s-expression (core-acc-type term))
+       ,(core-term->s-expression (core-acc-relation term))
+       ,(core-term->s-expression (core-acc-index term))))
+    (core-acc-intro
+     `(:acc-intro
+       ,(core-term->s-expression (core-acc-intro-type term))
+       ,(core-term->s-expression (core-acc-intro-relation term))
+       ,(core-term->s-expression (core-acc-intro-index term))
+       ,(core-term->s-expression (core-acc-intro-below term))))
+    (core-wf-rec
+     `(:wf-rec
+       ,(core-term->s-expression (core-wf-rec-evidence term))
+       ,(core-term->s-expression (core-wf-rec-step term))
+       ,(core-term->s-expression (core-wf-rec-index term))))))

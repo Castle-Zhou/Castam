@@ -2,6 +2,7 @@
 
 (defvar *current-definition-id* nil)
 (defvar *current-choice-nominal-id* nil)
+(defvar *definition-coverage-complete-p* t)
 
 (declaim (ftype (function (t t t) (values t t)) elaborate-infer)
          (ftype (function (t t t t) t) elaborate-check))
@@ -225,6 +226,48 @@
                           (format nil "unknown unique constructor ~S" name)
                           node
                           :details (list :name name)))
+        (when (and (null arguments) (plusp (length payload-types)))
+          (let* ((depth (kernel-context-depth context))
+                 (payload-count (length payload-types))
+                 (binders
+                   (loop for index from 0 below payload-count
+                         for payload-type in payload-types
+                         collect (make-core-binder
+                                  :name (format nil "$constructor-arg~D" index)
+                                  :type (readback-value payload-type
+                                                        (+ depth index))
+                                  :multiplicity :default
+                                  :visibility :explicit
+                                  :relevance (if (sem-universe-p payload-type)
+                                                 :erased
+                                                 :runtime)
+                                  :span span)))
+                 (constructor-core
+                   (make-core-constructor
+                    :owner owner
+                    :name name
+                    :unique-id (unique-constructor-entry-unique-id entry)
+                    :arguments
+                    (loop for index from 0 below payload-count
+                          collect (make-core-var
+                                   :index (- payload-count 1 index)
+                                   :span span))
+                    :span span))
+                 (lambda-core
+                   (make-core-lam-group
+                    :binders binders
+                    :body constructor-core
+                    :span span))
+                 (pi-term
+                   (make-core-pi-group
+                    :binders binders
+                    :result (readback-value owner-type
+                                            (+ depth payload-count))
+                    :total-p nil
+                    :span span)))
+            (return-from elaborate-unique-constructor-term
+              (values lambda-core
+                      (kernel-evaluate-type global-env context pi-term)))))
         (unless (= (length payload-types) (length arguments))
           (elaborate-fail :constructor-arity
                           (format nil
@@ -462,24 +505,29 @@
                        "unsupported literal kind"
                        node)))))
 
-(defun elaborate-binder-annotation (state context annotation node)
-  (declare (ignore node))
+(defun elaborate-surface-type-annotation (state context annotation)
   (let ((type-node annotation)
         (explicit-erase nil))
-    (when (surface-multiplicity-p type-node)
-      (let ((kind (surface-multiplicity-kind type-node)))
-        (if (string= kind "erase")
-            (progn
-              (setf explicit-erase t)
-              (setf type-node (surface-multiplicity-type type-node)))
-            (elaborate-fail :unsupported-multiplicity
-                            (format nil "multiplicity ~S is not supported in stage 2"
-                                    kind)
-                            type-node))))
+    (loop while (surface-multiplicity-p type-node)
+          do (let ((kind (surface-multiplicity-kind type-node)))
+               (if (string= kind "erase")
+                   (progn
+                     (setf explicit-erase t
+                           type-node (surface-multiplicity-type type-node)))
+                   (elaborate-fail :unsupported-multiplicity
+                                   (format nil "multiplicity ~S is not supported"
+                                           kind)
+                                   type-node))))
     (multiple-value-bind (type-core type-semantic)
         (elaborate-surface-type state context type-node)
-      (values type-core type-semantic
-              (or explicit-erase (sem-universe-p type-semantic))))))
+      (values type-core type-semantic explicit-erase))))
+
+(defun elaborate-binder-annotation (state context annotation node)
+  (declare (ignore node))
+  (multiple-value-bind (type-core type-semantic explicit-erase)
+      (elaborate-surface-type-annotation state context annotation)
+    (values type-core type-semantic
+            (or explicit-erase (sem-universe-p type-semantic)))))
 
 (defun pi-group-implicit-p (type)
   (and (sem-pi-group-p type)
@@ -569,14 +617,15 @@
                    cur name type-semantic
                    :relevance relevance
                    :span (surface-parameter-span parameter)))))))
-    (multiple-value-bind (result-core result-semantic)
-        (elaborate-surface-type
+    (multiple-value-bind (result-core result-semantic result-erased)
+        (elaborate-surface-type-annotation
          state cur (surface-function-type-result node))
       (declare (ignore result-semantic))
       (make-core-pi-group
        :binders (nreverse binders)
        :result result-core
        :total-p nil
+       :result-relevance (if result-erased :erased :runtime)
        :span (surface-function-type-span node)))))
 
 (defun elaborate-function-type-core (state context node)
@@ -653,6 +702,62 @@
              (elaboration-state-global-env state)
              context
              core))))
+
+(defun elaborate-surface-total (state context surface)
+  (multiple-value-bind (core semantic)
+      (elaborate-surface-type state context (surface-total-type surface))
+    (declare (ignore semantic))
+    (unless (core-pi-group-p core)
+      (elaborate-fail :not-a-total-type
+                      "total annotation requires a function type"
+                      surface
+                      :term core))
+    (let ((copy (copy-core-pi-group core)))
+      (setf (core-pi-group-total-p copy) t)
+      (values copy
+              (infer-core-term
+               (elaboration-state-global-env state)
+               context
+               copy)))))
+
+(defun core-type-result-erased-p (type-core)
+  (cond
+    ((core-pi-group-p type-core)
+     (or (eq (core-pi-group-result-relevance type-core) :erased)
+         (core-type-result-erased-p (core-pi-group-result type-core))))
+    (t nil)))
+
+(defun semantic-erased-result-p (value depth)
+  (let ((value (force-semantic-value value)))
+    (cond
+      ((sem-pi-group-p value)
+       (let* ((term (sem-pi-group-term value))
+              (binders (core-pi-group-binders term)))
+         (cond
+           ((eq (core-pi-group-result-relevance term) :erased) t)
+           ((> depth 64) nil)
+           (t
+            (let ((fresh
+                    (loop for index from 0 below (length binders)
+                          collect (make-sem-neutral-var (+ depth index)))))
+              (semantic-erased-result-p
+               (instantiate-pi-result value fresh)
+               (+ depth (length binders))))))))
+      ((or (sem-equal-type-p value) (sem-acc-type-p value)) t)
+      ((semantic-empty-type-p value) t)
+      (t nil))))
+
+(defun definition-result-erased-p
+    (signature-core signature-erased-p declared-type global-env)
+  (or signature-erased-p
+      (core-type-result-erased-p signature-core)
+      (let ((signature-type
+              (or declared-type
+                  (handler-case
+                      (eval-core signature-core nil global-env)
+                    (core-eval-error () nil)))))
+        (and signature-type
+             (semantic-erased-result-p signature-type 0)))))
 
 (defun elaborate-variable-infer (state context node)
   (let* ((name (surface-variable-name node))
@@ -762,7 +867,6 @@
 (defun elaborate-record-value-infer (state context node)
   (let* ((bindings (record-value-bindings node))
          (global-env (elaboration-state-global-env state))
-         (depth (kernel-context-depth context))
          (cur context)
          (specs nil))
     (dolist (binding bindings)
@@ -818,13 +922,12 @@
               :span (surface-span node))))
       (values core
               (eval-core record-type-term
-                         (kernel-env-for-depth depth)
+                         (kernel-env-for-context context)
                          global-env)))))
 
 (defun elaborate-record-value-check-sequential
     (state context node expected-type bindings expected-fields)
   (let* ((global-env (elaboration-state-global-env state))
-         (outer-depth (kernel-context-depth context))
          (cur context)
          (prior-values nil)
          (specs nil))
@@ -858,7 +961,7 @@
                       (safe-evaluate-core-in-env
                        core-value
                        (semantic-env-extend
-                        (kernel-env-for-depth outer-depth)
+                        (kernel-env-for-context context)
                         prior-values)
                        global-env)))
                (push (list binding binder core-value) specs)
@@ -919,8 +1022,8 @@
     (core-eval-error ()
       (make-sem-neutral-var (- (incf *elaboration-fallback-level*))))))
 
-(defun safe-elaborate-evaluate-core (core depth global-env)
-  (safe-evaluate-core-in-env core (kernel-env-for-depth depth) global-env))
+(defun safe-elaborate-evaluate-core (core context global-env)
+  (safe-evaluate-core-in-env core (kernel-env-for-context context) global-env))
 
 (defun elaborate-implicit-binder-meta
     (state context cur-type binder prior-values span)
@@ -983,7 +1086,7 @@
                     (setf prior-values
                           (append prior-values
                                   (list (safe-elaborate-evaluate-core
-                                         core-argument depth global-env))))))
+                                         core-argument context global-env))))))
                 (multiple-value-bind (meta-core meta-value)
                     (elaborate-implicit-binder-meta
                      state context function-type binder prior-values
@@ -1007,7 +1110,1125 @@
           :span (surface-span node))
          (instantiate-pi-result function-type prior-values))))))
 
-(defun elaborate-application-infer (state context node)
+(defun surface-special-name-free-p (state context name)
+  (and (null (nth-value 1 (elaborate-context-lookup context name)))
+       (null (lookup-surface-global
+              (elaboration-state-names state) name))
+       (null (lookup-unique-constructor state name))))
+
+(defun strip-binder-names-from-sexpr (sexpr)
+  (cond
+    ((atom sexpr) sexpr)
+    ((and (consp sexpr) (eq (first sexpr) :binder))
+     (list :binder nil
+           (strip-binder-names-from-sexpr (third sexpr))
+           (fourth sexpr)
+           (fifth sexpr)
+           (sixth sexpr)))
+    ((and (consp sexpr) (eq (first sexpr) :rec-entry))
+     (list :rec-entry
+           (second sexpr)
+           (strip-binder-names-from-sexpr (third sexpr))
+           (strip-binder-names-from-sexpr (fourth sexpr))))
+    (t (mapcar #'strip-binder-names-from-sexpr sexpr))))
+
+(defun core-term-same-shape-p (left right)
+  (equal (strip-binder-names-from-sexpr
+          (core-term->s-expression left))
+         (strip-binder-names-from-sexpr
+          (core-term->s-expression right))))
+
+(defun core-abstract-subterm (term target-core depth)
+  (labels
+      ((rec (node current-depth)
+         (if (core-term-same-shape-p
+              node (core-shift target-core current-depth 0))
+             (values (make-core-var :index current-depth
+                                    :span (core-term-span node))
+                     t)
+             (etypecase node
+               (core-var
+                (let ((index (core-var-index node)))
+                  (values
+                   (make-core-var
+                    :index (if (>= index current-depth)
+                               (1+ index)
+                               index)
+                    :span (core-var-span node))
+                   nil)))
+               (core-global node)
+               (core-literal node)
+               (core-meta node)
+               (core-universe
+                (multiple-value-bind (level replaced)
+                    (rec (core-universe-level node) current-depth)
+                  (values
+                   (make-core-universe :level level
+                                       :span (core-universe-span node))
+                   replaced)))
+               (core-pi-group
+                (multiple-value-bind (binders final-depth replaced)
+                    (rec-binders (core-pi-group-binders node)
+                                 current-depth)
+                  (multiple-value-bind (result result-replaced)
+                      (rec (core-pi-group-result node) final-depth)
+                    (values
+                     (make-core-pi-group
+                      :binders binders
+                      :result result
+                      :total-p (core-pi-group-total-p node)
+                      :result-relevance
+                      (core-pi-group-result-relevance node)
+                      :span (core-pi-group-span node))
+                     (or replaced result-replaced)))))
+               (core-lam-group
+                (multiple-value-bind (binders final-depth replaced)
+                    (rec-binders (core-lam-group-binders node)
+                                 current-depth)
+                  (multiple-value-bind (body body-replaced)
+                      (rec (core-lam-group-body node) final-depth)
+                    (values
+                     (make-core-lam-group
+                      :binders binders
+                      :body body
+                      :span (core-lam-group-span node))
+                     (or replaced body-replaced)))))
+               (core-app-group
+                (multiple-value-bind (function f-replaced)
+                    (rec (core-app-group-function node) current-depth)
+                  (multiple-value-bind (arguments a-replaced)
+                      (rec-list (core-app-group-arguments node)
+                                current-depth)
+                    (values
+                     (make-core-app-group
+                      :function function
+                      :arguments arguments
+                      :span (core-app-group-span node))
+                     (or f-replaced a-replaced)))))
+               (core-record-type
+                (multiple-value-bind (fields final-depth replaced)
+                    (rec-fields (core-record-type-fields node)
+                                current-depth)
+                  (declare (ignore final-depth))
+                  (values
+                   (make-core-record-type
+                    :fields fields
+                    :span (core-record-type-span node))
+                   replaced)))
+               (core-record-value
+                (multiple-value-bind (entries replaced)
+                    (rec-entries (core-record-value-entries node)
+                                 current-depth)
+                  (values
+                   (make-core-record-value
+                    :entries entries
+                    :span (core-record-value-span node))
+                   replaced)))
+               (core-projection
+                (multiple-value-bind (object replaced)
+                    (rec (core-projection-object node) current-depth)
+                  (values
+                   (make-core-projection
+                    :object object
+                    :key (core-projection-key node)
+                    :span (core-projection-span node))
+                   replaced)))
+               (core-let
+                (multiple-value-bind (binder binders-replaced)
+                    (rec-binder (core-let-binder node) current-depth)
+                  (multiple-value-bind (value value-replaced)
+                      (rec (core-let-value node) current-depth)
+                    (multiple-value-bind (body body-replaced)
+                        (rec (core-let-body node) (1+ current-depth))
+                      (values
+                       (make-core-let
+                        :binder binder
+                        :value value
+                        :body body
+                        :span (core-let-span node))
+                       (or binders-replaced value-replaced
+                           body-replaced))))))
+               (core-if
+                (multiple-value-bind (condition c-replaced)
+                    (rec (core-if-condition node) current-depth)
+                  (multiple-value-bind (then t-replaced)
+                      (rec (core-if-then node) current-depth)
+                    (multiple-value-bind (else e-replaced)
+                        (rec (core-if-else node) current-depth)
+                      (values
+                       (make-core-if
+                        :condition condition
+                        :then then
+                        :else else
+                        :span (core-if-span node))
+                       (or c-replaced t-replaced e-replaced))))))
+               (core-constructor-spec
+                (multiple-value-bind (payloads replaced)
+                    (rec-list (core-constructor-spec-payload-types node)
+                              current-depth)
+                  (values
+                   (make-core-constructor-spec
+                    :name (core-constructor-spec-name node)
+                    :payload-types payloads
+                    :unique-id (core-constructor-spec-unique-id node)
+                    :span (core-constructor-spec-span node))
+                   replaced)))
+               (core-choice
+                (multiple-value-bind (constructors replaced)
+                    (rec-list (core-choice-constructors node)
+                              current-depth)
+                  (values
+                   (make-core-choice
+                    :constructors constructors
+                    :nominal-id (core-choice-nominal-id node)
+                    :span (core-choice-span node))
+                   replaced)))
+               (core-constructor
+                (multiple-value-bind (owner o-replaced)
+                    (rec (core-constructor-owner node) current-depth)
+                  (multiple-value-bind (arguments a-replaced)
+                      (rec-list (core-constructor-arguments node)
+                                current-depth)
+                    (values
+                     (make-core-constructor
+                      :owner owner
+                      :name (core-constructor-name node)
+                      :unique-id (core-constructor-unique-id node)
+                      :arguments arguments
+                      :span (core-constructor-span node))
+                     (or o-replaced a-replaced)))))
+               (core-case-alternative
+                (multiple-value-bind (binders final-depth replaced)
+                    (rec-binders (core-case-alternative-binders node)
+                                 current-depth)
+                  (multiple-value-bind (body body-replaced)
+                      (rec (core-case-alternative-body node)
+                           final-depth)
+                    (values
+                     (make-core-case-alternative
+                      :constructor-name
+                      (core-case-alternative-constructor-name node)
+                      :constructor-unique-id
+                      (core-case-alternative-constructor-unique-id node)
+                      :binders binders
+                      :refinements
+                      (core-case-alternative-refinements node)
+                      :impossible-p
+                      (core-case-alternative-impossible-p node)
+                      :body body
+                      :span (core-case-alternative-span node))
+                     (or replaced body-replaced)))))
+               (core-case
+                (multiple-value-bind (scrutinee s-replaced)
+                    (rec (core-case-scrutinee node) current-depth)
+                  (multiple-value-bind (scrutinee-type st-replaced)
+                      (rec (core-case-scrutinee-type node) current-depth)
+                    (multiple-value-bind (result-type rt-replaced)
+                        (rec (core-case-result-type node) current-depth)
+                      (multiple-value-bind (motive m-replaced)
+                          (if (core-case-motive node)
+                              (rec (core-case-motive node) current-depth)
+                              (values nil nil))
+                        (multiple-value-bind (alternatives al-replaced)
+                            (rec-list (core-case-alternatives node)
+                                      current-depth)
+                          (values
+                           (make-core-case
+                            :scrutinee scrutinee
+                            :scrutinee-type scrutinee-type
+                            :result-type result-type
+                            :motive motive
+                            :alternatives alternatives
+                            :span (core-case-span node))
+                           (or s-replaced st-replaced rt-replaced
+                               m-replaced al-replaced))))))))
+               (core-rec-entry
+                (multiple-value-bind (type type-replaced)
+                    (rec (core-rec-entry-type node) current-depth)
+                  (multiple-value-bind (body body-replaced)
+                      (rec (core-rec-entry-body node) current-depth)
+                    (values
+                     (make-core-rec-entry
+                      :name (core-rec-entry-name node)
+                      :type type
+                      :body body
+                      :span (core-rec-entry-span node))
+                     (or type-replaced body-replaced)))))
+               (core-rec-group
+                (let ((entries (core-rec-group-entries node)))
+                  (multiple-value-bind (types types-replaced)
+                      (rec-list (mapcar #'core-rec-entry-type entries)
+                                current-depth)
+                    (multiple-value-bind (bodies bodies-replaced)
+                        (rec-list (mapcar #'core-rec-entry-body entries)
+                                  (+ current-depth (length entries)))
+                      (values
+                       (make-core-rec-group
+                        :entries
+                        (loop for entry in entries
+                              for type in types
+                              for body in bodies
+                              collect
+                              (make-core-rec-entry
+                               :name (core-rec-entry-name entry)
+                               :type type
+                               :body body
+                               :span (core-rec-entry-span entry)))
+                        :span (core-rec-group-span node))
+                       (or types-replaced bodies-replaced))))))
+               (core-newtype
+                (multiple-value-bind (underlying replaced)
+                    (rec (core-newtype-underlying node) current-depth)
+                  (values
+                   (make-core-newtype
+                    :nominal-id (core-newtype-nominal-id node)
+                    :underlying underlying
+                    :span (core-newtype-span node))
+                   replaced)))
+               (core-coerce
+                (multiple-value-bind (inner replaced)
+                    (rec (core-coerce-term node) current-depth)
+                  (multiple-value-bind (type type-replaced)
+                      (rec (core-coerce-type node) current-depth)
+                    (values
+                     (make-core-coerce
+                      :term inner
+                      :type type
+                      :span (core-coerce-span node))
+                     (or replaced type-replaced)))))
+               (core-equal
+                (multiple-value-bind (type t-replaced)
+                    (rec (core-equal-type node) current-depth)
+                  (multiple-value-bind (left l-replaced)
+                      (rec (core-equal-left node) current-depth)
+                    (multiple-value-bind (right r-replaced)
+                        (rec (core-equal-right node) current-depth)
+                      (values
+                       (make-core-equal
+                        :type type :left left :right right
+                        :span (core-equal-span node))
+                       (or t-replaced l-replaced r-replaced))))))
+               (core-refl
+                (multiple-value-bind (type t-replaced)
+                    (rec (core-refl-type node) current-depth)
+                  (multiple-value-bind (value v-replaced)
+                      (rec (core-refl-value node) current-depth)
+                    (values
+                     (make-core-refl
+                      :type type :value value
+                      :span (core-refl-span node))
+                     (or t-replaced v-replaced)))))
+               (core-rewrite
+                (multiple-value-bind (motive m-replaced)
+                    (rec (core-rewrite-motive node) current-depth)
+                  (multiple-value-bind (proof p-replaced)
+                      (rec (core-rewrite-proof node) current-depth)
+                    (multiple-value-bind (value v-replaced)
+                        (rec (core-rewrite-value node) current-depth)
+                      (values
+                       (make-core-rewrite
+                        :motive motive :proof proof :value value
+                        :span (core-rewrite-span node))
+                       (or m-replaced p-replaced v-replaced))))))
+               (core-acc
+                (multiple-value-bind (type t-replaced)
+                    (rec (core-acc-type node) current-depth)
+                  (multiple-value-bind (relation r-replaced)
+                      (rec (core-acc-relation node) current-depth)
+                    (multiple-value-bind (index i-replaced)
+                        (rec (core-acc-index node) current-depth)
+                      (values
+                       (make-core-acc
+                        :type type :relation relation :index index
+                        :span (core-acc-span node))
+                       (or t-replaced r-replaced i-replaced))))))
+               (core-acc-intro
+                (multiple-value-bind (type t-replaced)
+                    (rec (core-acc-intro-type node) current-depth)
+                  (multiple-value-bind (relation r-replaced)
+                      (rec (core-acc-intro-relation node) current-depth)
+                    (multiple-value-bind (index i-replaced)
+                        (rec (core-acc-intro-index node) current-depth)
+                      (multiple-value-bind (below b-replaced)
+                          (rec (core-acc-intro-below node) current-depth)
+                        (values
+                         (make-core-acc-intro
+                          :type type :relation relation
+                          :index index :below below
+                          :span (core-acc-intro-span node))
+                         (or t-replaced r-replaced i-replaced
+                             b-replaced)))))))
+               (core-wf-rec
+                (multiple-value-bind (evidence e-replaced)
+                    (rec (core-wf-rec-evidence node) current-depth)
+                  (multiple-value-bind (step s-replaced)
+                      (rec (core-wf-rec-step node) current-depth)
+                    (multiple-value-bind (index i-replaced)
+                        (rec (core-wf-rec-index node) current-depth)
+                      (values
+                       (make-core-wf-rec
+                        :evidence evidence :step step :index index
+                        :span (core-wf-rec-span node))
+                       (or e-replaced s-replaced i-replaced)))))))))
+       (rec-binder (binder current-depth)
+         (multiple-value-bind (type replaced)
+             (rec (core-binder-type binder) current-depth)
+           (let ((copy (copy-core-binder binder)))
+             (setf (core-binder-type copy) type)
+             (values copy replaced))))
+       (rec-binders (binders current-depth)
+         (let ((current current-depth)
+               (result nil)
+               (replaced nil))
+           (dolist (binder binders)
+             (multiple-value-bind (copy binder-replaced)
+                 (rec-binder binder current)
+               (push copy result)
+               (setf replaced (or replaced binder-replaced))
+               (incf current)))
+           (values (nreverse result) current replaced)))
+       (rec-field (field current-depth)
+         (multiple-value-bind (type replaced)
+             (rec (core-field-type field) current-depth)
+           (let ((copy (copy-core-field field)))
+             (setf (core-field-type copy) type)
+             (values copy replaced))))
+       (rec-fields (fields current-depth)
+         (let ((current current-depth)
+               (result nil)
+               (replaced nil))
+           (dolist (field fields)
+             (multiple-value-bind (copy field-replaced)
+                 (rec-field field current)
+               (push copy result)
+               (setf replaced (or replaced field-replaced))
+               (incf current)))
+           (values (nreverse result) current replaced)))
+       (rec-entry (entry current-depth)
+         (multiple-value-bind (value replaced)
+             (rec (core-record-entry-value entry) current-depth)
+           (values
+            (make-core-record-entry
+             :name (core-record-entry-name entry)
+             :value value
+             :span (core-record-entry-span entry))
+            replaced)))
+       (rec-entries (entries current-depth)
+         (let ((result nil) (replaced nil))
+           (dolist (entry entries)
+             (multiple-value-bind (copy entry-replaced)
+                 (rec-entry entry current-depth)
+               (push copy result)
+               (setf replaced (or replaced entry-replaced))))
+           (values (nreverse result) replaced)))
+       (rec-list (items current-depth)
+         (let ((result nil) (replaced nil))
+           (dolist (item items)
+             (multiple-value-bind (copy item-replaced)
+                 (rec item current-depth)
+               (push copy result)
+               (setf replaced (or replaced item-replaced))))
+           (values (nreverse result) replaced))))
+    (rec term depth)))
+
+(defun abstract-rewrite-motive
+    (state context expected-core target-core domain depth span)
+  (declare (ignore state context))
+  (multiple-value-bind (body replaced-p)
+      (core-abstract-subterm expected-core target-core 0)
+    (when replaced-p
+      (let ((binder
+              (make-core-binder
+               :name "$rewrite"
+               :type (readback-value domain depth)
+               :multiplicity :default
+               :visibility :explicit
+               :relevance :runtime
+               :span span)))
+        (values
+         (make-core-lam-group
+          :binders (list binder)
+          :body body
+          :span span)
+         t)))))
+
+(defun make-constant-motive-lambda
+    (expected-core domain depth span)
+  (let ((binder
+          (make-core-binder
+           :name "$rewrite"
+           :type (readback-value domain depth)
+           :multiplicity :default
+           :visibility :explicit
+           :relevance :runtime
+           :span span)))
+    (make-core-lam-group
+     :binders (list binder)
+     :body (core-shift expected-core 1 0)
+     :span span)))
+
+(defun make-core-sym-proof (proof-core proof-type depth span)
+  (let* ((domain (sem-equal-type-type proof-type))
+         (left (sem-equal-type-left proof-type))
+         (right (sem-equal-type-right proof-type))
+         (domain-core (readback-value domain depth))
+         (left-core (readback-value left depth))
+         (right-core (readback-value right depth))
+         (implicit-application
+           (make-core-app-group
+            :function (make-core-global :id "std:sym" :span span)
+            :arguments (list domain-core left-core right-core)
+            :span span)))
+    (make-core-app-group
+     :function implicit-application
+     :arguments (list proof-core)
+     :span span)))
+
+(defun split-rewrite-application (surface)
+  (when (and (surface-application-p surface)
+             (surface-variable-p (surface-application-function surface)))
+    (let ((name (surface-variable-name
+                 (surface-application-function surface))))
+      (when (string= name "rewrite")
+        (let ((arguments (surface-application-arguments surface)))
+          (when (= (length arguments) 2)
+            (values (first arguments) (second arguments) t)))))))
+
+(defun elaborate-equal-application-infer
+    (state context node type-surface left-surface right-surface span)
+  (let* ((global-env (elaboration-state-global-env state))
+         (depth (kernel-context-depth context)))
+    (multiple-value-bind (type-core type-semantic)
+        (if type-surface
+            (elaborate-surface-type state context type-surface)
+            (values nil nil))
+      (if type-semantic
+          (let ((left-core (elaborate-check state context
+                                            left-surface type-semantic))
+                (right-core (elaborate-check state context
+                                             right-surface type-semantic)))
+            (let* ((type-term (or type-core
+                                  (readback-value type-semantic depth)))
+                   (core (make-core-equal
+                          :type type-term
+                          :left left-core
+                          :right right-core
+                          :span span))
+                   (inferred (infer-core-term global-env context core)))
+              (values core inferred)))
+          (multiple-value-bind (left-core left-type)
+              (elaborate-infer state context left-surface)
+            (let* ((type-term (readback-value left-type depth))
+                   (right-core (elaborate-check state context
+                                                right-surface left-type))
+                   (core (make-core-equal
+                          :type type-term
+                          :left left-core
+                          :right right-core
+                          :span span))
+                   (inferred (infer-core-term global-env context core)))
+              (values core inferred)))))))
+
+(defun elaborate-refl-check (state context node expected-type)
+  (let ((forced (force-semantic-value expected-type)))
+    (unless (sem-equal-type-p forced)
+      (elaborate-fail
+       :type-mismatch
+       "Refl requires an equality expected type"
+       node
+       :expected expected-type))
+    (let* ((domain (sem-equal-type-type forced))
+           (left (sem-equal-type-left forced))
+           (right (sem-equal-type-right forced))
+           (depth (kernel-context-depth context)))
+      (declare (ignore domain))
+      (multiple-value-bind (ok reason)
+          (unify-elab-values state left right context depth
+                             (surface-span node))
+        (unless ok
+          (elaborate-fail
+           :type-mismatch
+           "Refl requires definitionally equal endpoints"
+           node
+           :expected expected-type
+           :details (list :reason reason))))
+      (make-core-refl
+       :type (readback-value (sem-equal-type-type forced) depth)
+       :value (readback-value left depth)
+       :span (surface-span node)))))
+
+(defun elaborate-rewrite-check (state context node proof-surface value-surface
+                                expected-type span)
+  (let* ((global-env (elaboration-state-global-env state))
+         (depth (kernel-context-depth context)))
+    (multiple-value-bind (proof-core proof-type)
+        (elaborate-infer state context proof-surface)
+      (let ((forced-proof (force-semantic-value proof-type)))
+        (unless (sem-equal-type-p forced-proof)
+          (elaborate-fail
+           :not-an-equality
+           "rewrite proof does not have an equality type"
+           proof-surface
+           :actual forced-proof))
+        (let* ((domain (sem-equal-type-type forced-proof))
+               (left (sem-equal-type-left forced-proof))
+               (right (sem-equal-type-right forced-proof))
+               (expected-core (readback-value expected-type depth))
+               (left-core (readback-value left depth))
+               (right-core (readback-value right depth)))
+          (flet ((candidate-works-p (motive-core result-role result-value
+                                                  argument-value)
+                   (let* ((motive-value
+                            (eval-core motive-core
+                                       (kernel-env-for-context context)
+                                       global-env))
+                          (motive-result
+                            (apply-semantic-function
+                             motive-value (list result-value)))
+                          (argument-type
+                            (apply-semantic-function
+                             motive-value (list argument-value))))
+                     (multiple-value-bind (expected-ok expected-reason)
+                         (convert-type motive-result expected-type)
+                       (declare (ignore expected-reason))
+                       (when expected-ok
+                         (multiple-value-bind (arg-ok arg-reason)
+                             (convert-type argument-type
+                                           (if (eq result-role :forward)
+                                               argument-type
+                                               argument-type))
+                           (declare (ignore arg-ok arg-reason)))
+                         (values t motive-core argument-type))))))
+            (multiple-value-bind (motive replaced)
+                (abstract-rewrite-motive
+                 state context expected-core right-core domain depth span)
+              (declare (ignore replaced))
+              (when motive
+                (let* ((motive-value
+                         (eval-core motive
+                                    (kernel-env-for-context context)
+                                    global-env))
+                       (motive-y
+                         (apply-semantic-function motive-value (list right)))
+                       (motive-x
+                         (apply-semantic-function motive-value (list left))))
+                  (multiple-value-bind (ok reason)
+                      (convert-type motive-y expected-type)
+                    (declare (ignore reason))
+                    (when ok
+                      (let ((value-core
+                              (elaborate-check state context value-surface
+                                               motive-x)))
+                        (return-from elaborate-rewrite-check
+                          (make-core-rewrite
+                           :motive motive
+                           :proof proof-core
+                           :value value-core
+                           :span span))))))))
+            (multiple-value-bind (motive replaced)
+                (abstract-rewrite-motive
+                 state context expected-core left-core domain depth span)
+              (declare (ignore replaced))
+              (when motive
+                (let* ((motive-value
+                         (eval-core motive
+                                    (kernel-env-for-context context)
+                                    global-env))
+                       (motive-x
+                         (apply-semantic-function motive-value (list left)))
+                       (motive-y
+                         (apply-semantic-function motive-value (list right))))
+                  (multiple-value-bind (ok reason)
+                      (convert-type motive-x expected-type)
+                    (declare (ignore reason))
+                    (when ok
+                      (let* ((sym-proof
+                               (make-core-sym-proof
+                                proof-core forced-proof depth span))
+                             (value-core
+                               (elaborate-check state context value-surface
+                                                motive-y)))
+                        (return-from elaborate-rewrite-check
+                          (make-core-rewrite
+                           :motive motive
+                           :proof sym-proof
+                           :value value-core
+                           :span span))))))))
+            (let* ((motive
+                     (make-constant-motive-lambda
+                      expected-core domain depth span))
+                   (value-core
+                     (elaborate-check state context value-surface
+                                      expected-type)))
+              (return-from elaborate-rewrite-check
+                (make-core-rewrite
+                 :motive motive
+                 :proof proof-core
+                 :value value-core
+                 :span span)))
+            (elaborate-fail
+             :cannot-infer-rewrite-motive
+             "could not infer a rewrite motive from the expected type"
+             node
+             :expected expected-type)))))))
+
+(defun elaborate-rewrite-infer (state context proof-surface value-surface span)
+  (let* ((global-env (elaboration-state-global-env state))
+         (depth (kernel-context-depth context)))
+    (multiple-value-bind (proof-core proof-type)
+        (elaborate-infer state context proof-surface)
+      (let ((forced-proof (force-semantic-value proof-type)))
+        (unless (sem-equal-type-p forced-proof)
+          (elaborate-fail
+           :not-an-equality
+           "rewrite proof does not have an equality type"
+           proof-surface
+           :actual forced-proof))
+        (let* ((domain (sem-equal-type-type forced-proof))
+               (left (sem-equal-type-left forced-proof))
+               (right (sem-equal-type-right forced-proof))
+               (left-core (readback-value left depth)))
+          (multiple-value-bind (value-core value-type)
+              (elaborate-infer state context value-surface)
+            (let* ((value-type-core (readback-value value-type depth))
+                   (motive
+                     (multiple-value-bind (motive replaced)
+                         (abstract-rewrite-motive
+                          state context value-type-core left-core
+                          domain depth span)
+                       (if (and motive replaced)
+                           motive
+                           (make-constant-motive-lambda
+                            value-type-core domain depth span))))
+                   (motive-value
+                     (eval-core motive
+                                (kernel-env-for-context context)
+                                global-env))
+                   (left-type (apply-semantic-function
+                               motive-value (list left))))
+              (multiple-value-bind (ok reason)
+                  (convert-type left-type value-type)
+                (declare (ignore reason))
+                (when ok
+                  (return-from elaborate-rewrite-infer
+                    (values
+                     (make-core-rewrite
+                      :motive motive
+                      :proof proof-core
+                      :value value-core
+                      :span span)
+                     (apply-semantic-function
+                      motive-value (list right))))))))
+          (elaborate-fail
+           :cannot-infer-rewrite-motive
+           "could not infer a rewrite motive" nil
+           :span span))))))
+
+(defun elaborate-acc-type-core
+    (state context node type-surface relation-surface index-surface span)
+  (let* ((global-env (elaboration-state-global-env state))
+         (depth (kernel-context-depth context)))
+    (multiple-value-bind (relation-core relation-type)
+        (elaborate-infer state context relation-surface)
+      (let ((forced-relation-type (force-semantic-value relation-type)))
+        (unless (sem-pi-group-p forced-relation-type)
+          (elaborate-fail
+           :invalid-acc-relation
+           "Acc relation must have a function type"
+           relation-surface
+           :actual forced-relation-type))
+        (let* ((binders (core-pi-group-binders
+                          (sem-pi-group-term forced-relation-type))))
+          (unless (>= (length binders) 1)
+            (elaborate-fail
+             :invalid-acc-relation
+             "Acc relation must take arguments"
+             relation-surface))
+          (let ((inferred-domain
+                  (instantiate-pi-domain forced-relation-type nil)))
+            (multiple-value-bind (type-core domain)
+                (if type-surface
+                    (elaborate-surface-type state context type-surface)
+                    (values (readback-value inferred-domain depth)
+                            inferred-domain))
+              (let ((index-core
+                      (elaborate-check state context
+                                       index-surface domain)))
+                (let ((core (make-core-acc
+                             :type type-core
+                             :relation relation-core
+                             :index index-core
+                             :span span)))
+                  (values core
+                          (infer-core-term global-env context core)))))))))))
+
+(defun make-acc-below-type
+    (state context domain relation index depth span)
+  (declare (ignore state))
+  (let* ((binder-y
+           (make-core-binder
+            :name "$acc-y"
+            :type (readback-value domain depth)
+            :multiplicity :default
+            :visibility :explicit
+            :relevance :runtime
+            :span span))
+         (y-value (make-sem-neutral-var depth))
+         (relation-result
+           (handler-case
+               (apply-semantic-function relation (list y-value index))
+             (core-eval-error (condition)
+               (elaborate-fail :invalid-acc-relation
+                               (core-eval-error-message condition)
+                               nil :span span))))
+         (binder-proof
+           (make-core-binder
+            :name "$acc-proof"
+            :type (readback-value relation-result (1+ depth))
+            :multiplicity :default
+            :visibility :explicit
+            :relevance :erased
+            :span span))
+         (result-type
+           (make-sem-acc-type
+            :type domain
+            :relation relation
+            :index y-value
+            :term nil
+            :span span)))
+    (make-core-pi-group
+     :binders (list binder-y binder-proof)
+     :result (readback-value result-type (+ depth 2))
+     :total-p t
+     :span span)))
+
+(defun elaborate-acc-intro-check
+    (state context node below-surface expected-type span)
+  (let* ((global-env (elaboration-state-global-env state))
+         (forced (force-semantic-value expected-type))
+         (depth (kernel-context-depth context)))
+    (unless (sem-acc-type-p forced)
+      (elaborate-fail
+       :type-mismatch
+       "AccIntro requires an Acc expected type"
+       node
+       :expected expected-type))
+    (let* ((domain (sem-acc-type-type forced))
+           (relation (sem-acc-type-relation forced))
+           (index (sem-acc-type-index forced))
+           (below-type-core
+             (make-acc-below-type
+              state context domain relation index depth span))
+           (below-type
+             (kernel-evaluate-type global-env context below-type-core))
+           (below-core
+             (elaborate-check state context below-surface below-type))
+           (core (make-core-acc-intro
+                  :type (readback-value domain depth)
+                  :relation (readback-value relation depth)
+                  :index (readback-value index depth)
+                  :below below-core
+                  :span span)))
+      (values core (infer-core-term global-env context core)))))
+
+(defun elaborate-wf-rec-check
+    (state context node wf-surface step-surface expected-type span)
+  (let* ((global-env (elaboration-state-global-env state))
+         (depth (kernel-context-depth context))
+         (forced-expected (force-semantic-value expected-type)))
+    (unless (sem-pi-group-p forced-expected)
+      (elaborate-fail
+       :type-mismatch
+       "wfRec result must be a function type"
+       node
+       :expected expected-type))
+    (let ((expected-binders
+            (core-pi-group-binders
+             (sem-pi-group-term forced-expected))))
+      (unless (= 1 (length expected-binders))
+        (elaborate-fail
+         :type-mismatch
+         "wfRec result function must take one index argument"
+         node
+         :expected expected-type)))
+    (multiple-value-bind (wf-core wf-type)
+        (elaborate-infer state context wf-surface)
+      (let ((forced-wf (force-semantic-value wf-type)))
+        (unless (sem-pi-group-p forced-wf)
+          (elaborate-fail
+           :invalid-wf-rec
+           "wfRec well-founded argument must be a function"
+           wf-surface
+           :actual forced-wf))
+        (let* ((domain (instantiate-pi-domain forced-wf nil))
+               (x-probe (make-sem-neutral-var depth))
+               (result-acc
+                 (force-semantic-value
+                  (instantiate-pi-result forced-wf (list x-probe)))))
+          (unless (sem-acc-type-p result-acc)
+            (elaborate-fail
+             :invalid-wf-rec
+             "wfRec well-founded argument must return accessibility evidence"
+             wf-surface
+             :actual result-acc))
+          (let* ((relation (sem-acc-type-relation result-acc))
+                 (expected-domain
+                   (instantiate-pi-domain forced-expected nil)))
+            (multiple-value-bind (ok reason)
+                (convert-type domain expected-domain)
+              (unless ok
+                (elaborate-fail
+                 :type-mismatch
+                 "wfRec expected result domain does not match indexed type"
+                 node
+                 :expected expected-domain
+                 :actual domain
+                 :details (list :reason reason))))
+            (let* ((x-neutral (make-sem-neutral-var depth))
+                   (y-neutral (make-sem-neutral-var (1+ depth)))
+                   (relation-yx
+                     (handler-case
+                         (apply-semantic-function
+                          relation (list y-neutral x-neutral))
+                       (core-eval-error (condition)
+                         (elaborate-fail
+                          :invalid-wf-rec
+                          (core-eval-error-message condition)
+                          nil :span span))))
+                   (rec-type-term
+                     (make-core-pi-group
+                      :binders
+                      (list
+                       (make-core-binder
+                        :name "$wf-y"
+                        :type (readback-value domain (1+ depth))
+                        :multiplicity :default
+                        :visibility :explicit
+                        :relevance :runtime
+                        :span span)
+                       (make-core-binder
+                        :name "$wf-proof"
+                        :type (readback-value relation-yx (+ depth 2))
+                        :multiplicity :default
+                        :visibility :explicit
+                        :relevance :erased
+                        :span span))
+                      :result
+                      (readback-value
+                       (instantiate-pi-result forced-expected
+                                              (list y-neutral))
+                       (+ depth 3))
+                      :total-p nil
+                      :span span))
+                   (step-type-term
+                     (make-core-pi-group
+                      :binders
+                      (list
+                       (make-core-binder
+                        :name "$wf-x"
+                        :type (readback-value expected-domain depth)
+                        :multiplicity :default
+                        :visibility :explicit
+                        :relevance :runtime
+                        :span span)
+                       (make-core-binder
+                        :name "$wf-rec"
+                        :type rec-type-term
+                        :multiplicity :default
+                        :visibility :explicit
+                        :relevance :runtime
+                        :span span))
+                      :result
+                      (readback-value
+                       (instantiate-pi-result forced-expected
+                                              (list x-neutral))
+                       (+ depth 2))
+                      :total-p t
+                      :span span))
+                   (step-type
+                     (kernel-evaluate-type global-env context
+                                           step-type-term))
+                   (step-core
+                     (elaborate-check state context step-surface
+                                      step-type))
+                   (binder-x
+                     (make-core-binder
+                      :name "$wf-index"
+                      :type (readback-value expected-domain depth)
+                      :multiplicity :default
+                      :visibility :explicit
+                      :relevance :runtime
+                      :span span))
+                   (index-var (make-core-var :index 0 :span span))
+                   (body
+                     (make-core-wf-rec
+                      :evidence
+                      (make-core-app-group
+                       :function (core-shift wf-core 1 0)
+                       :arguments (list index-var)
+                       :span span)
+                      :step (core-shift step-core 1 0)
+                      :index index-var
+                      :span span)))
+              (make-core-lam-group
+               :binders (list binder-x)
+               :body body
+               :span span))))))))
+
+(defun elaborate-wf-rec-infer
+    (state context wf-surface step-surface span)
+  (let* ((global-env (elaboration-state-global-env state))
+         (depth (kernel-context-depth context)))
+    (multiple-value-bind (wf-core wf-type)
+        (elaborate-infer state context wf-surface)
+      (let ((forced-wf-type (force-semantic-value wf-type)))
+        (unless (sem-pi-group-p forced-wf-type)
+          (elaborate-fail
+           :invalid-wf-rec
+           "wfRec well-founded argument must be a function"
+           wf-surface
+           :actual forced-wf-type))
+        (let* ((domain (instantiate-pi-domain forced-wf-type nil))
+               (x-neutral (make-sem-neutral-var depth))
+               (result-acc
+                 (force-semantic-value
+                  (instantiate-pi-result forced-wf-type
+                                         (list x-neutral)))))
+          (unless (sem-acc-type-p result-acc)
+            (elaborate-fail
+             :invalid-wf-rec
+             "wfRec well-founded argument must return accessibility evidence"
+             wf-surface
+             :actual result-acc))
+          (multiple-value-bind (step-core step-type)
+              (elaborate-infer state context step-surface)
+            (declare (ignore step-type))
+            (let* ((domain-core (readback-value domain depth))
+                   (binder
+                     (make-core-binder
+                      :name "$wf-index"
+                      :type domain-core
+                      :multiplicity :default
+                      :visibility :explicit
+                      :relevance (if (sem-universe-p domain)
+                                     :erased
+                                     :runtime)
+                      :span span))
+                   (index-var (make-core-var :index 0 :span span))
+                   (shifted-wf (core-shift wf-core 1 0))
+                   (shifted-step (core-shift step-core 1 0))
+                   (body
+                     (make-core-wf-rec
+                      :evidence
+                      (make-core-app-group
+                       :function shifted-wf
+                       :arguments (list index-var)
+                       :span span)
+                      :step shifted-step
+                      :index index-var
+                      :span span))
+                   (lambda-core
+                     (make-core-lam-group
+                      :binders (list binder)
+                      :body body
+                      :span span)))
+              (let* ((type-value
+                       (infer-core-term global-env context lambda-core))
+                     (pi-term
+                       (copy-core-pi-group
+                        (sem-pi-group-term type-value))))
+                (unless (sem-pi-group-p type-value)
+                  (elaborate-fail
+                   :invalid-wf-rec
+                   "wfRec did not produce a function type"
+                   nil :span span))
+                (setf (core-pi-group-total-p pi-term) t)
+                (let ((total-type
+                        (make-sem-pi-group
+                         :term pi-term
+                         :env (sem-pi-group-env type-value)
+                         :global-env (sem-pi-group-global-env type-value)
+                         :span (sem-pi-group-span type-value))))
+                  (values lambda-core total-type))))))))))
+
+(defun elaborate-application-infer (state context node &optional expected-type)
+  (let* ((function-surface (surface-application-function node))
+         (arguments (surface-application-arguments node)))
+    (when (surface-variable-p function-surface)
+      (let ((name (surface-variable-name function-surface)))
+        (when (surface-special-name-free-p state context name)
+          (cond
+            ((string= name "Acc")
+             (unless (= (length arguments) 2)
+               (elaborate-fail :arity-mismatch
+                               "Acc expects a relation and an index"
+                               node))
+             (return-from elaborate-application-infer
+               (elaborate-acc-type-core
+                state context node nil
+                (first arguments) (second arguments)
+                (surface-span node))))
+            ((string= name "wfRec")
+             (unless (= (length arguments) 2)
+               (elaborate-fail :arity-mismatch
+                               "wfRec expects a well-founded proof and a step"
+                               node))
+             (return-from elaborate-application-infer
+               (elaborate-wf-rec-infer
+                state context
+                (first arguments) (second arguments)
+                (surface-span node))))
+            ((string= name "Equal")
+             (unless (= (length arguments) 2)
+               (elaborate-fail :arity-mismatch
+                               "Equal expects two endpoints"
+                               node))
+             (return-from elaborate-application-infer
+               (elaborate-equal-application-infer
+                state context node nil
+                (first arguments) (second arguments)
+                (surface-span node))))
+            ((string= name "rewrite")
+             (unless (= (length arguments) 2)
+               (elaborate-fail :arity-mismatch
+                               "rewrite expects a proof and a value"
+                               node))
+             (return-from elaborate-application-infer
+               (elaborate-rewrite-infer
+                state context
+                (first arguments) (second arguments)
+                (surface-span node)))))))
+    (when (and (surface-implicit-application-p function-surface)
+               (surface-variable-p
+                (surface-implicit-application-function function-surface)))
+      (let ((name (surface-variable-name
+                   (surface-implicit-application-function function-surface))))
+        (when (and (or (string= name "Equal") (string= name "Acc"))
+                   (surface-special-name-free-p state context name))
+          (let ((implicit-arguments
+                  (surface-implicit-application-arguments
+                   function-surface)))
+            (unless (= (length implicit-arguments) 1)
+              (elaborate-fail :arity-mismatch
+                              (format nil "~A expects one implicit type argument"
+                                      name)
+                              node))
+            (unless (= (length arguments) 2)
+              (elaborate-fail :arity-mismatch
+                              (format nil "~A expects two arguments" name)
+                              node))
+            (return-from elaborate-application-infer
+              (if (string= name "Equal")
+                  (elaborate-equal-application-infer
+                   state context node
+                   (first implicit-arguments)
+                   (first arguments) (second arguments)
+                   (surface-span node))
+                  (elaborate-acc-type-core
+                   state context node
+                   (first implicit-arguments)
+                   (first arguments) (second arguments)
+                   (surface-span node))))))))))
   (let* ((global-env (elaboration-state-global-env state))
          (depth (kernel-context-depth context))
          (function-surface (surface-application-function node))
@@ -1055,6 +2276,29 @@
                           node
                           :actual function-type
                           :term core-function))
+        (when expected-type
+          (let* ((binders
+                   (core-pi-group-binders (sem-pi-group-term function-type)))
+                 (depth (kernel-context-depth context))
+                 (placeholders
+                   (loop for index from 0 below (length binders)
+                         collect (make-sem-neutral-var (+ depth index))))
+                 (placeholder-result
+                   (instantiate-pi-result function-type placeholders)))
+            (call-with-elaboration-state-snapshot
+             state
+             (lambda ()
+               (multiple-value-bind (ok reason)
+                   (unify-elab-types state placeholder-result
+                                     expected-type context depth
+                                     (surface-span node))
+                 (declare (ignore reason))
+                 (unless ok
+                   (elaborate-fail
+                    :application-expected-mismatch
+                    "application result does not match expected type"
+                    node))
+                 t)))))
         (let* ((binders
                  (core-pi-group-binders (sem-pi-group-term function-type)))
                (expected-count (length binders)))
@@ -1076,7 +2320,7 @@
                 (setf prior-values
                       (append prior-values
                               (list (safe-elaborate-evaluate-core
-                                     core-argument depth global-env))))))
+                                     core-argument context global-env))))))
             (values
              (make-core-app-group
               :function core-function
@@ -1117,7 +2361,7 @@
                           :actual object-type))
         (let ((object-value
                 (safe-elaborate-evaluate-core
-                 core-object depth global-env))
+                 core-object context global-env))
               (prior-values nil))
           (loop for field in (subseq fields 0 index)
                 do (setf prior-values
@@ -1172,12 +2416,80 @@
                        (format nil "operator ~S is not supported" operator)
                        node)))))
 
+(defun surface-pipe-match-branches (right)
+  (cond
+    ((surface-branches-p right)
+     (surface-branches-branches right))
+    ((surface-lambda-p right)
+     (list right))
+    (t nil)))
+
+(defun elaborate-pipe-check (state context node expected-type)
+  (let* ((left (surface-infix-left node))
+         (right (surface-infix-right node))
+         (span (surface-span node))
+         (global-env (elaboration-state-global-env state))
+         (depth (kernel-context-depth context))
+         (match-branches (surface-pipe-match-branches right)))
+    (multiple-value-bind (left-core left-type)
+        (elaborate-infer state context left)
+      (if match-branches
+          (progn
+            (dolist (branch match-branches)
+              (unless (= 1 (length (surface-lambda-parameters branch)))
+                (elaborate-fail
+                 :arity-mismatch
+                 "pipe match branches must take one pattern"
+                 branch)))
+            (let* ((rows (branch-pattern-matrix-rows match-branches 1))
+                   (subject-value
+                     (kernel-evaluate-type global-env context left-core)))
+              (unless (branch-patterns-covered-p
+                       state (list left-type) (list subject-value)
+                       rows depth)
+                (setf *definition-coverage-complete-p* nil))
+              (compile-branch-decision-tree
+               state context
+               (list (list nil left-core left-type subject-value))
+               expected-type match-branches span)))
+          (let* ((binder
+                   (make-core-binder
+                    :name "$pipe-argument"
+                    :type (readback-value left-type depth)
+                    :multiplicity :default
+                    :visibility :explicit
+                    :relevance (if (sem-universe-p left-type)
+                                   :erased
+                                   :runtime)
+                    :span span))
+                 (pi-core
+                   (make-core-pi-group
+                    :binders (list binder)
+                    :result (readback-value expected-type (1+ depth))
+                    :total-p nil
+                    :span span))
+                 (pi-type
+                   (kernel-evaluate-type global-env context pi-core))
+                 (function-core
+                   (elaborate-check state context right pi-type)))
+            (make-core-app-group
+             :function function-core
+             :arguments (list left-core)
+             :span span))))))
+
 (defun elaborate-infix-infer (state context node)
   (let* ((operator (surface-infix-operator node))
          (span (surface-span node))
          (left (surface-infix-left node))
          (right (surface-infix-right node)))
     (cond
+      ((string= operator "|>")
+       (elaborate-infer
+        state context
+        (make-surface-application
+         :function right
+         :arguments (list left)
+         :span span)))
       ((string= operator "&&")
        (let* ((bool-type (elaborate-bool-type state))
               (left-core (elaborate-check state context left bool-type))
@@ -1655,6 +2967,13 @@
          (parameters (surface-lambda-parameters node))
          (param-count (length parameters)))
     (declare (ignore global-env))
+    (when (and (null parameters)
+               (plusp (length expected-binders))
+               (or (surface-lambda-p (surface-lambda-body node))
+                   (surface-branches-p (surface-lambda-body node))))
+      (return-from elaborate-explicit-lambda-check
+        (elaborate-check state context (surface-lambda-body node)
+                         expected-type)))
     (unless (= (length expected-binders) (length parameters))
       (elaborate-fail :arity-mismatch
                       (format nil "lambda has ~D parameter~:P, expected ~D"
@@ -1880,9 +3199,10 @@
                (subject-core (make-core-var :index 0 :span span))
                (subject-value (make-sem-neutral-var base-depth))
                (success-fn
-                 (lambda (leaf-context bindings)
+                 (lambda (leaf-context bindings refinements refined-result-type)
+                   (declare (ignore refinements refined-result-type))
                    (let* ((body-context
-                            (extend-match-context leaf-context bindings))
+                            (extend-match-context state leaf-context bindings))
                           (raw-body
                             (elaborate-infer state
                                              body-context
@@ -1944,19 +3264,21 @@
                (subject-core (make-core-var :index 0 :span span))
                (subject-value (make-sem-neutral-var base-depth))
                (success-fn
-                 (lambda (leaf-context bindings)
-                   (let* ((body-context
-                            (extend-match-context leaf-context bindings))
+                 (lambda (leaf-context bindings refinements refined-result-type)
+                   (declare (ignore refinements))
+                   (let* ((body-type (or refined-result-type expected-type))
+                          (body-context
+                            (extend-match-context state leaf-context bindings))
                           (raw-body
                             (elaborate-check state
                                              body-context
                                              body-surface
-                                             expected-type))
+                                             body-type))
                           (wrapped-body
                             (wrap-match-bindings
                              raw-body bindings
                              (kernel-context-depth leaf-context))))
-                     (values wrapped-body expected-type)))))
+                     (values wrapped-body body-type)))))
           (multiple-value-bind (match-core match-type)
               (compile-pattern-items
                state subject-context
@@ -2168,7 +3490,6 @@
              (param-domains (nreverse param-domains))
              (param-depth (kernel-context-depth cur))
              (result-type (instantiate-pi-result expected-type prior-values))
-             (result-type-term (readback-value result-type param-depth))
              (param-items
                (loop for index from 0 below param-count
                      collect (list nil
@@ -2176,50 +3497,21 @@
                                     :index (- param-count 1 index)
                                     :span span)
                                    (nth index param-domains)
-                                   (nth index prior-values))))
-             (fallback-core nil)
-             (fallback-type nil))
-        (dolist (branch (reverse branches))
-          (let* ((parameters (normalized-branch-parameters branch param-count))
-                 (patterns
-                   (mapcar (lambda (parameter)
-                             (surface-pattern-parameter-pattern parameter))
-                           parameters))
-                 (items
-                   (loop for pattern in patterns
-                         for template in param-items
-                         collect (list pattern
-                                       (second template)
-                                       (third template)
-                                       (fourth template))))
-                 (success-fn
-                   (lambda (leaf-context bindings)
-                     (let* ((body-context
-                              (extend-match-context leaf-context bindings))
-                            (raw-body
-                              (elaborate-check state
-                                               body-context
-                                               (surface-lambda-body branch)
-                                               result-type))
-                            (wrapped-body
-                              (wrap-match-bindings
-                               raw-body bindings
-                               (kernel-context-depth leaf-context))))
-                       (values wrapped-body result-type)))))
-            (multiple-value-bind (branch-core branch-type)
-                (compile-pattern-items
-                 state cur items nil
-                 fallback-core fallback-type param-depth
-                 result-type result-type-term
-                 success-fn)
-              (declare (ignore branch-type))
-              (setf fallback-core branch-core
-                    fallback-type result-type))))
-        (let ((lambda-core
-                (make-core-lam-group
-                 :binders binders
-                 :body fallback-core
-                 :span span)))
+                                   (nth index prior-values)))))
+        (let ((coverage-matrix
+                (branch-pattern-matrix-rows branches param-count)))
+          (unless (branch-patterns-covered-p
+                   state param-domains prior-values coverage-matrix
+                   (kernel-context-depth cur))
+            (setf *definition-coverage-complete-p* nil)))
+        (let* ((body-core
+                 (compile-branch-decision-tree
+                  state cur param-items result-type branches span))
+               (lambda-core
+                 (make-core-lam-group
+                  :binders binders
+                  :body body-core
+                  :span span)))
           (values lambda-core expected-type))))))
 
 (defun elaborate-branch-list-infer (state context branches span)
@@ -2546,13 +3838,22 @@
                        "exported instances are not supported in stage 2"
                        surface))
       ((surface-total-p surface)
-       (elaborate-fail :unsupported-total
-                       "explicit total annotations are not supported in stage 2"
-                       surface))
+       (elaborate-surface-total state context surface))
       ((surface-multiplicity-p surface)
-       (elaborate-fail :unsupported-multiplicity
-                       "multiplicity annotations are not supported here in stage 2"
-                       surface))
+       (let ((kind (surface-multiplicity-kind surface)))
+         (unless (string= kind "erase")
+           (elaborate-fail :unsupported-multiplicity
+                           (format nil "multiplicity ~S is not supported here"
+                                   kind)
+                           surface))
+         (multiple-value-bind (core semantic)
+             (elaborate-surface-type
+              state context (surface-multiplicity-type surface))
+           (values core
+                   (infer-core-term
+                    (elaboration-state-global-env state)
+                    context
+                    core)))))
       ((surface-where-p surface)
        (elaborate-fail :unsupported-where
                        "where expressions are not supported in stage 2" surface))
@@ -2599,6 +3900,61 @@
 (defun elaborate-check (state context surface expected-type)
   (let ((context (ensure-kernel-context context)))
     (cond
+      ((and (surface-infix-p surface)
+            (string= (surface-infix-operator surface) "|>"))
+       (elaborate-pipe-check state context surface expected-type))
+      ((and (surface-variable-p surface)
+            (string= (surface-variable-name surface) "Refl")
+            (surface-special-name-free-p state context "Refl"))
+       (elaborate-refl-check state context surface expected-type))
+      ((and (surface-application-p surface)
+            (surface-variable-p (surface-application-function surface))
+            (string= (surface-variable-name
+                      (surface-application-function surface))
+                     "wfRec")
+            (surface-special-name-free-p state context "wfRec"))
+       (let ((arguments (surface-application-arguments surface)))
+         (unless (= (length arguments) 2)
+           (elaborate-fail :arity-mismatch
+                           "wfRec expects a well-founded proof and a step"
+                           surface))
+         (elaborate-wf-rec-check
+          state context surface (first arguments) (second arguments)
+          expected-type (surface-span surface))))
+      ((and (surface-application-p surface)
+            (surface-variable-p (surface-application-function surface))
+            (string= (surface-variable-name
+                      (surface-application-function surface))
+                     "AccIntro")
+            (surface-special-name-free-p state context "AccIntro"))
+       (let ((arguments (surface-application-arguments surface)))
+         (unless (= (length arguments) 1)
+           (elaborate-fail :arity-mismatch
+                           "AccIntro expects a below function"
+                           surface))
+         (elaborate-acc-intro-check
+          state context surface (first arguments)
+          expected-type (surface-span surface))))
+      ((and (surface-application-p surface)
+            (surface-special-name-free-p state context "rewrite")
+            (split-rewrite-application surface))
+       (multiple-value-bind (proof-surface value-surface ok)
+           (split-rewrite-application surface)
+         (declare (ignore ok))
+         (elaborate-rewrite-check
+          state context surface proof-surface value-surface
+          expected-type (surface-span surface))))
+      ((and (surface-prefix-p surface)
+            (string= (surface-prefix-operator surface) "-")
+            (surface-literal-p (surface-prefix-operand surface))
+            (eq (surface-literal-kind (surface-prefix-operand surface))
+                :integer)
+            (let ((expected (force-semantic-value expected-type)))
+              (or (nat-choice-type-p expected)
+                  (fin-choice-type-p expected))))
+       (elaborate-fail :negative-nat-literal
+                       "negative integer literal cannot have type Nat or Fin"
+                       surface))
       ((surface-lambda-p surface)
        (elaborate-lambda-check state context surface expected-type))
       ((surface-if-p surface)
@@ -2630,8 +3986,17 @@
             state context surface expected-type)
          (if matched
              core
-             (elaborate-default-check
-              state context surface expected-type))))
+             (if (surface-application-p surface)
+                 (multiple-value-bind (core actual)
+                     (elaborate-application-infer
+                      state context surface expected-type)
+                   (ensure-elaborate-type-compatible
+                    state actual expected-type context
+                    (kernel-context-depth context)
+                    (surface-span surface) surface)
+                   core)
+                 (elaborate-default-check
+                  state context surface expected-type)))))
       (t
        (elaborate-default-check state context surface expected-type)))))
 
@@ -2698,8 +4063,10 @@
                                   :id hidden-id
                                   :span (surface-span item)))
                    (success-fn
-                     (lambda (leaf-context bindings)
-                       (declare (ignore leaf-context))
+                     (lambda (leaf-context bindings refinements
+                              refined-result-type)
+                       (declare (ignore leaf-context refinements
+                                        refined-result-type))
                        (let ((binding
                                (find name bindings
                                      :key #'pattern-binding-name
@@ -2844,7 +4211,8 @@
           (values pending nil))))))
 
 (defun elaborate-toplevel-item (state item pending)
-  (cond
+  (let ((*definition-coverage-complete-p* t))
+    (cond
     ((surface-signature-p item)
      (let ((name (surface-signature-name item)))
        (when (or (reserved-surface-name-p name)
@@ -2854,12 +4222,14 @@
          (elaborate-fail :duplicate-definition
                          (format nil "duplicate or reserved top-level name ~S" name)
                          item))
-       (let ((core-signature
-               (elaborate-surface-type
-                state (empty-kernel-context)
-                (surface-signature-annotation item))))
+       (multiple-value-bind (core-signature semantic erased-p)
+           (elaborate-surface-type-annotation
+            state (empty-kernel-context)
+            (surface-signature-annotation item))
+         (declare (ignore semantic))
          (values (cons (cons name
                              (list :signature core-signature
+                                   :erased erased-p
                                    :span (surface-signature-span item)))
                        pending)
                  nil))))
@@ -2894,6 +4264,7 @@
        (let* ((pending-entry (assoc name pending :test #'string=))
               (has-signature nil)
               (signature-core nil)
+              (signature-erased-p nil)
               (declared-type nil))
          (cond
            (pending-entry
@@ -2904,15 +4275,17 @@
                item))
             (setf has-signature t
                   signature-core (getf (cdr pending-entry) :signature)
+                  signature-erased-p (getf (cdr pending-entry) :erased)
                   pending (remove name pending
                                   :key #'car :test #'string=)))
            (annotation
             (let ((*current-definition-id* id))
-              (multiple-value-bind (core semantic)
-                  (elaborate-surface-type
+              (multiple-value-bind (core semantic erased-p)
+                  (elaborate-surface-type-annotation
                    state (empty-kernel-context) annotation)
                 (setf has-signature t
                       signature-core core
+                      signature-erased-p erased-p
                       declared-type semantic)))))
          (cond
            ((and recursive-p (surface-choice-definition-p value))
@@ -3022,10 +4395,19 @@
                          :signature signature-core
                          :body body-core
                          :total-p nil :pure-p t
+                         :result-erased-p
+                         (definition-result-erased-p
+                          signature-core signature-erased-p
+                          declared-type old-env)
+                         :coverage-complete-p
+                         *definition-coverage-complete-p*
                          :span (surface-span item))))
-                  (let ((checked-definition
-                          (finalize-core-definition
-                           state definition old-env)))
+                  (let* ((checked
+                           (finalize-core-definition
+                            state definition old-env))
+                         (checked-definition
+                           (finalize-definition-totality
+                            state checked old-env)))
                     (setf (elaboration-state-global-env state)
                           (register-core-definition
                            old-env checked-definition)
@@ -3072,10 +4454,19 @@
                       :body body-core
                       :total-p t
                       :pure-p t
+                      :result-erased-p
+                      (definition-result-erased-p
+                       signature-core signature-erased-p
+                       declared-type global-env)
+                      :coverage-complete-p
+                      *definition-coverage-complete-p*
                       :span (surface-span item))))
-              (let ((checked-definition
-                      (finalize-core-definition
-                       state definition global-env)))
+              (let* ((checked
+                       (finalize-core-definition
+                        state definition global-env))
+                     (checked-definition
+                       (finalize-definition-totality
+                        state checked global-env)))
                 (setf (elaboration-state-global-env state)
                       (register-core-definition
                        global-env checked-definition)
@@ -3108,7 +4499,7 @@
                      "type namespaces are not supported in stage 2" item))
     (t
      (elaborate-fail :unsupported-syntax
-                     "unsupported top-level item in stage 2" item))))
+                     "unsupported top-level item in stage 2" item)))))
 
 (defun elaborate-program-internal (surface-program module-name)
   (unless (surface-program-p surface-program)

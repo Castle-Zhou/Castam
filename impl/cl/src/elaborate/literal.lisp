@@ -3,54 +3,149 @@
 (defun integer-literal-core (value span)
   (make-core-literal :kind :integer :value value :span span))
 
+(defun nat-choice-type-p (type)
+  (let ((type (force-semantic-value type)))
+    (and (sem-choice-type-p type)
+         (or (equal "std:Nat" (sem-choice-type-nominal-id type))
+             (equal "std:Nat" (sem-choice-type-source-global-id type))))))
+
+(defun fin-choice-type-p (type)
+  (let ((type (force-semantic-value type)))
+    (and (sem-choice-type-p type)
+         (let ((specs (sem-choice-constructor-specs type)))
+           (or (find "FZ" specs
+                     :key #'core-constructor-spec-name
+                     :test #'string=)
+               (find "FS" specs
+                     :key #'core-constructor-spec-name
+                     :test #'string=))))))
+
+(defun build-nat-literal-core (value type-value depth span node)
+  (when (minusp value)
+    (elaborate-fail :negative-nat-literal
+                    "negative integer literal cannot have type Nat"
+                    node))
+  (let ((owner (readback-value type-value depth)))
+    (labels ((build (n)
+               (if (zerop n)
+                   (make-core-constructor
+                    :owner owner
+                    :name "Z"
+                    :unique-id "std:Nat:ctor:Z"
+                    :arguments nil
+                    :span span)
+                   (make-core-constructor
+                    :owner owner
+                    :name "S"
+                    :unique-id "std:Nat:ctor:S"
+                    :arguments (list (build (1- n)))
+                    :span span))))
+      (build value))))
+
+(defun build-fin-literal-core (value type-value depth span node)
+  (when (minusp value)
+    (elaborate-fail :negative-nat-literal
+                    "negative integer literal cannot have type Fin"
+                    node))
+  (labels ((build (remaining current-type)
+             (let* ((choice (force-semantic-value current-type))
+                    (specs (when (sem-choice-type-p choice)
+                             (sem-choice-constructor-specs choice))))
+               (unless (sem-choice-type-p choice)
+                 (elaborate-fail :fin-literal-out-of-bounds
+                                 "integer literal is outside Fin bounds"
+                                 node))
+               (let ((owner (readback-value choice depth)))
+                 (if (zerop remaining)
+                     (let ((spec (find "FZ" specs
+                                       :key #'core-constructor-spec-name
+                                       :test #'string=)))
+                       (unless spec
+                         (elaborate-fail :fin-literal-out-of-bounds
+                                         "integer literal is outside Fin bounds"
+                                         node))
+                       (make-core-constructor
+                        :owner owner
+                        :name "FZ"
+                        :unique-id (core-constructor-spec-unique-id spec)
+                        :arguments nil
+                        :span span))
+                     (let ((spec (find "FS" specs
+                                       :key #'core-constructor-spec-name
+                                       :test #'string=)))
+                       (unless spec
+                         (elaborate-fail :fin-literal-out-of-bounds
+                                         "integer literal is outside Fin bounds"
+                                         node))
+                       (let ((payloads (eval-choice-payload-types choice spec)))
+                         (unless (= 1 (length payloads))
+                           (elaborate-fail :fin-literal-out-of-bounds
+                                           "Fin successor payload is malformed"
+                                           node))
+                         (make-core-constructor
+                          :owner owner
+                          :name "FS"
+                          :unique-id (core-constructor-spec-unique-id spec)
+                          :arguments (list (build (1- remaining)
+                                                  (first payloads)))
+                          :span span))))))))
+    (build value type-value)))
+
 (defun elaborate-integer-literal-check (state context node expected-type)
   (let* ((value (parse-integer (surface-literal-lexeme node)))
          (span (surface-span node))
          (int-type (elaborate-primitive-type state "std:Int"))
-         (expected (force-semantic-value expected-type)))
-    (multiple-value-bind (same reason)
-        (convert-canonical expected int-type)
-      (declare (ignore reason))
-      (if same
-          (integer-literal-core value span)
-          (multiple-value-bind (dict-core status)
-              (resolve-constraint-goal
-               state "std:Num" (list expected)
-               context (kernel-context-depth context))
-            (cond
-              ((null status)
-               (make-core-app-group
-                :function
-                (make-core-projection
-                 :object dict-core
-                 :key "fromInt"
-                 :span span)
-                :arguments (list (integer-literal-core value span))
-                :span span))
-              ((eq status :defer)
-               (let* ((meta-core
-                        (fresh-elab-meta
-                         state expected-type context span :numeric-literal))
-                      (cell (core-meta-cell meta-core)))
-                 (add-elab-constraint
-                  state :numeric-literal
-                  (list :type-value expected-type
-                        :value value
-                        :meta-cell cell
-                        :context context
-                        :depth (kernel-context-depth context)
-                        :span span)
-                  :span span
-                  :origin :numeric-literal)
-                 meta-core))
-              (t
-               (elaborate-fail
-                :type-mismatch
-                "integer literal cannot be checked against this non-numeric type"
-                node
-                :expected expected-type
-                :actual int-type
-                :details (list :reason status)))))))))
+         (expected (force-semantic-value expected-type))
+         (depth (kernel-context-depth context)))
+    (cond
+      ((nat-choice-type-p expected)
+       (build-nat-literal-core value expected depth span node))
+      ((fin-choice-type-p expected)
+       (build-fin-literal-core value expected depth span node))
+      (t
+       (multiple-value-bind (same reason)
+           (convert-canonical expected int-type)
+         (declare (ignore reason))
+         (if same
+             (integer-literal-core value span)
+             (multiple-value-bind (dict-core status)
+                 (resolve-constraint-goal
+                  state "std:Num" (list expected)
+                  context depth)
+               (cond
+                 ((null status)
+                  (make-core-app-group
+                   :function
+                   (make-core-projection
+                    :object dict-core
+                    :key "fromInt"
+                    :span span)
+                   :arguments (list (integer-literal-core value span))
+                   :span span))
+                 ((eq status :defer)
+                  (let* ((meta-core
+                           (fresh-elab-meta
+                            state expected-type context span :numeric-literal))
+                         (cell (core-meta-cell meta-core)))
+                    (add-elab-constraint
+                     state :numeric-literal
+                     (list :type-value expected-type
+                           :value value
+                           :meta-cell cell
+                           :context context
+                           :depth depth
+                           :span span)
+                     :span span
+                     :origin :numeric-literal)
+                    meta-core))
+                 (t
+                  (elaborate-fail
+                   :type-mismatch
+                   "integer literal cannot be checked against this non-numeric type"
+                   node
+                   :expected expected-type
+                   :actual int-type
+                   :details (list :reason status)))))))))))
 
 (defun list-global-id (state)
   (or (lookup-surface-global (elaboration-state-names state) "List")
@@ -80,51 +175,97 @@
              :arguments (list element tail)
              :span span)))))
 
-(defun elaborate-sequence-check (state context node expected-type)
-  (let* ((span (surface-span node))
-         (forced-expected (force-semantic-value expected-type))
-         (choice (list-choice-type-p state forced-expected))
-         (elements (surface-sequence-elements node)))
-    (unless choice
-      (if (and (sem-meta-p forced-expected) elements)
-          (multiple-value-bind (core type)
-              (elaborate-sequence-infer state context node)
-            (multiple-value-bind (ok reason)
-                (unify-elab-types state type forced-expected
-                                  context (kernel-context-depth context) span)
-              (unless ok
-                (elaborate-fail
-                 :type-mismatch
-                 "sequence literal cannot match the expected type"
-                 node
-                 :expected expected-type
-                 :actual type
-                 :details (list :reason reason)))
-              (return-from elaborate-sequence-check core)))
-          (elaborate-fail :type-mismatch
-                          "sequence literal requires a List expected type"
-                          node
-                          :expected expected-type)))
-    (let* ((specs (sem-choice-constructor-specs choice))
-           (cons-spec (find "Cons" specs
+(defun sequence-choice-type-p (type)
+  (let ((forced (force-semantic-value type)))
+    (and (sem-choice-type-p forced)
+         (let ((specs (sem-choice-constructor-specs forced)))
+           (or (find "Nil" specs
+                     :key #'core-constructor-spec-name
+                     :test #'string=)
+               (find "Cons" specs
+                     :key #'core-constructor-spec-name
+                     :test #'string=))))))
+
+(defun elaborate-sequence-check-into
+    (state context elements expected-type depth span node)
+  (let* ((forced (force-semantic-value expected-type))
+         (specs (when (sem-choice-type-p forced)
+                  (sem-choice-constructor-specs forced))))
+    (unless (sem-choice-type-p forced)
+      (elaborate-fail :type-mismatch
+                      "sequence literal requires a List or Vect expected type"
+                      node
+                      :expected expected-type))
+    (let* ((cons-spec (find "Cons" specs
                             :key #'core-constructor-spec-name
                             :test #'string=))
            (nil-spec (find "Nil" specs
                            :key #'core-constructor-spec-name
-                           :test #'string=)))
-      (unless (and cons-spec nil-spec)
-        (elaborate-fail :type-mismatch
-                        "expected choice is not the List type"
-                        node
-                        :expected expected-type))
-      (let* ((payloads (eval-choice-payload-types choice cons-spec))
-             (element-type (first payloads))
-             (owner-term (readback-value choice (kernel-context-depth context)))
-             (core-elements
-               (mapcar (lambda (element)
-                         (elaborate-check state context element element-type))
-                       elements)))
-        (build-list-constructor-core owner-term core-elements span)))))
+                           :test #'string=))
+           (owner-term (readback-value forced depth)))
+      (if (null elements)
+          (progn
+            (unless nil-spec
+              (elaborate-fail :type-mismatch
+                              "sequence literal length does not match expected type"
+                              node
+                              :expected expected-type))
+            (make-core-constructor
+             :owner owner-term
+             :name "Nil"
+             :unique-id (core-constructor-spec-unique-id nil-spec)
+             :arguments nil
+             :span span))
+          (progn
+            (unless cons-spec
+              (elaborate-fail :type-mismatch
+                              "sequence literal length does not match expected type"
+                              node
+                              :expected expected-type))
+            (let ((payloads (eval-choice-payload-types forced cons-spec)))
+              (unless (= 2 (length payloads))
+                (elaborate-fail :type-mismatch
+                                "sequence choice constructor Cons has invalid payload"
+                                node
+                                :expected expected-type))
+              (let* ((element-type (first payloads))
+                     (tail-type (second payloads))
+                     (element-core
+                       (elaborate-check state context
+                                        (first elements) element-type))
+                     (tail-core
+                       (elaborate-sequence-check-into
+                        state context (rest elements) tail-type
+                        depth span node)))
+                (make-core-constructor
+                 :owner owner-term
+                 :name "Cons"
+                 :unique-id (core-constructor-spec-unique-id cons-spec)
+                 :arguments (list element-core tail-core)
+                 :span span))))))))
+
+(defun elaborate-sequence-check (state context node expected-type)
+  (let* ((span (surface-span node))
+         (forced-expected (force-semantic-value expected-type))
+         (elements (surface-sequence-elements node)))
+    (when (and (sem-meta-p forced-expected) elements)
+      (multiple-value-bind (core type)
+          (elaborate-sequence-infer state context node)
+        (multiple-value-bind (ok reason)
+            (unify-elab-types state type forced-expected
+                              context (kernel-context-depth context) span)
+          (unless ok
+            (elaborate-fail
+             :type-mismatch
+             "sequence literal cannot match the expected type"
+             node
+             :expected expected-type
+             :actual type
+             :details (list :reason reason)))
+          (return-from elaborate-sequence-check core))))
+    (elaborate-sequence-check-into
+     state context elements forced-expected
+     (kernel-context-depth context) span node)))
 
 (defun elaborate-sequence-infer (state context node)
   (let* ((span (surface-span node))

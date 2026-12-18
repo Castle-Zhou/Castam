@@ -33,6 +33,7 @@
   binders
   result
   total-p
+  (result-relevance :runtime)
   span)
 
 (defstruct core-lam-group
@@ -102,6 +103,8 @@
   constructor-name
   constructor-unique-id
   binders
+  (refinements nil)
+  (impossible-p nil)
   body
   span)
 
@@ -109,6 +112,7 @@
   scrutinee
   scrutinee-type
   result-type
+  motive
   alternatives
   span)
 
@@ -124,6 +128,42 @@
 
 (defstruct core-meta
   cell
+  span)
+
+(defstruct core-equal
+  type
+  left
+  right
+  span)
+
+(defstruct core-refl
+  type
+  value
+  span)
+
+(defstruct core-rewrite
+  motive
+  proof
+  value
+  span)
+
+(defstruct core-acc
+  type
+  relation
+  index
+  span)
+
+(defstruct core-acc-intro
+  type
+  relation
+  index
+  below
+  span)
+
+(defstruct core-wf-rec
+  evidence
+  step
+  index
   span)
 
 (defstruct core-newtype
@@ -182,6 +222,7 @@
         :binders binders
         :result (core-walk (core-pi-group-result term) on-var inner-depth)
         :total-p (core-pi-group-total-p term)
+        :result-relevance (core-pi-group-result-relevance term)
         :span (core-pi-group-span term))))
     (core-lam-group
      (multiple-value-bind (binders inner-depth)
@@ -270,6 +311,8 @@
         :constructor-name (core-case-alternative-constructor-name term)
         :constructor-unique-id (core-case-alternative-constructor-unique-id term)
         :binders binders
+        :refinements (core-case-alternative-refinements term)
+        :impossible-p (core-case-alternative-impossible-p term)
         :body (core-walk (core-case-alternative-body term)
                          on-var inner-depth)
         :span (core-case-alternative-span term))))
@@ -280,6 +323,8 @@
                                  on-var depth)
       :result-type (core-walk (core-case-result-type term)
                               on-var depth)
+      :motive (when (core-case-motive term)
+                (core-walk (core-case-motive term) on-var depth))
       :alternatives (mapcar (lambda (alternative)
                               (core-walk alternative on-var depth))
                             (core-case-alternatives term))
@@ -318,7 +363,43 @@
     (core-meta
      (if *core-meta-transform*
          (funcall *core-meta-transform* term depth)
-         term))))
+         term))
+    (core-equal
+     (make-core-equal
+      :type (core-walk (core-equal-type term) on-var depth)
+      :left (core-walk (core-equal-left term) on-var depth)
+      :right (core-walk (core-equal-right term) on-var depth)
+      :span (core-equal-span term)))
+    (core-refl
+     (make-core-refl
+      :type (core-walk (core-refl-type term) on-var depth)
+      :value (core-walk (core-refl-value term) on-var depth)
+      :span (core-refl-span term)))
+    (core-rewrite
+     (make-core-rewrite
+      :motive (core-walk (core-rewrite-motive term) on-var depth)
+      :proof (core-walk (core-rewrite-proof term) on-var depth)
+      :value (core-walk (core-rewrite-value term) on-var depth)
+      :span (core-rewrite-span term)))
+    (core-acc
+     (make-core-acc
+      :type (core-walk (core-acc-type term) on-var depth)
+      :relation (core-walk (core-acc-relation term) on-var depth)
+      :index (core-walk (core-acc-index term) on-var depth)
+      :span (core-acc-span term)))
+    (core-acc-intro
+     (make-core-acc-intro
+      :type (core-walk (core-acc-intro-type term) on-var depth)
+      :relation (core-walk (core-acc-intro-relation term) on-var depth)
+      :index (core-walk (core-acc-intro-index term) on-var depth)
+      :below (core-walk (core-acc-intro-below term) on-var depth)
+      :span (core-acc-intro-span term)))
+    (core-wf-rec
+     (make-core-wf-rec
+      :evidence (core-walk (core-wf-rec-evidence term) on-var depth)
+      :step (core-walk (core-wf-rec-step term) on-var depth)
+      :index (core-walk (core-wf-rec-index term) on-var depth)
+      :span (core-wf-rec-span term)))))
 
 (defun core-shift (term delta cutoff)
   (core-walk

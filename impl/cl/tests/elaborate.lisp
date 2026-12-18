@@ -264,8 +264,10 @@ y: Int = 1"))))
           (elab-code "export 1")))
   (is (eq :missing-annotation
           (elab-code "x <- 1")))
-  (is (eq :unsupported-total
+  (is (eq :missing-definition
           (elab-code "f: total (Int -> Int)")))
+  (is (eq :not-a-total-type
+          (elab-code "f: total Int = 1")))
   (is (eq :not-a-choice
           (elab-code "f: Int -> Int = (@Some(x)) => x")))
   (is (eq :not-a-choice
@@ -283,7 +285,7 @@ y: Int = 1"))))
           (elab-code "x: Int = ?")))
   (is (eq :unsupported-impossible
           (elab-code "x: Int = impossible")))
-  (is (eq :unsupported-operator
+  (is (eq :unknown-name
           (elab-code "x: Int = 1 |> f")))
   (is (eq :unsupported-multiplicity
           (elab-code "f: (x: linear Int) -> Int = x => 1")))
@@ -705,23 +707,16 @@ x: M = Other(1)")))
 
 (test elaborate-recursive-and-mutual-definitions
   (let* ((program
-           (elab-ok "Nat <- choice { Z, S(Nat) }
-plus: (Nat, Nat) -> Nat
+           (elab-ok "plus: (Nat, Nat) -> Nat
 plus <- (@Z, b) => b
      <| (@S(a), b) => S(plus(a, b))"))
-         (nat-def (elab-definition program "main:Nat"))
          (plus-def (elab-definition program "main:plus")))
-    (is (eq :inductive (castam::core-definition-kind nat-def)))
-    (is (string= "main:Nat"
-                 (castam::core-choice-nominal-id
-                  (castam::core-definition-body nat-def))))
     (is (eq :recursive-function
             (castam::core-definition-kind plus-def)))
-    (is (not (castam::core-definition-total-p plus-def))))
+    (is (castam::core-definition-total-p plus-def)))
   (is (eq :missing-annotation (elab-code "x <- 1")))
   (let* ((program
-           (elab-ok "Nat <- choice { Z, S(Nat) }
-c = mutual {
+           (elab-ok "c = mutual {
   even: Nat -> Bool
   even <- (@Z) => True
        <| (@S(k)) => odd(k)

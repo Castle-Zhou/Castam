@@ -225,16 +225,14 @@ main: () -> Int = () => idDep(Int, 42)")
   (castam::diagnostic-code (end-to-end-diagnostic result)))
 
 (test end-to-end-stage3-choice-recursion-and-patterns
-  (let* ((source "Nat <- choice { Z, S(Nat) }
-plus: (Nat, Nat) -> Nat
+  (let* ((source "plus: (Nat, Nat) -> Nat
 plus <- (@Z, b) => b
      <| (@S(a), b) => S(plus(a, b))
 main: () -> Nat = () => plus(S(Z), S(S(Z)))")
          (value (castam:run-source source)))
     (is (castam::rt-constructor-p value))
     (is (equal "S(S(S(Z)))" (castam::oracle-format-value value))))
-  (let* ((source "Nat <- choice { Z, S(Nat) }
-IntList <- choice { Nil, Cons(Int, IntList) }
+  (let* ((source "IntList <- choice { Nil, Cons(Int, IntList) }
 lengthList: IntList -> Nat
 lengthList <- (@Nil) => Z
            <| (@Cons(_, cdr)) => S(lengthList(cdr))
@@ -300,8 +298,7 @@ main: () -> Int = () => let @W(x) = (W(4) as Wrap) in x")))
     (is (= 4 (castam::rt-integer-value single)))))
 
 (test end-to-end-stage3-mutual-and-bool-constructors
-  (let* ((source "Nat <- choice { Z, S(Nat) }
-c = mutual {
+  (let* ((source "c = mutual {
   even: Nat -> Bool
   even <- (@Z) => True
        <| (@S(k)) => odd(k)

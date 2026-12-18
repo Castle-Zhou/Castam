@@ -214,16 +214,25 @@
    :relevance (match-binding-relevance binding)
    :span (pattern-binding-span binding)))
 
-(defun extend-match-context (context bindings)
-  (let ((current (ensure-kernel-context context)))
+(defun extend-match-context (state context bindings)
+  (let ((current (ensure-kernel-context context))
+        (index 0)
+        (global-env (elaboration-state-global-env state)))
     (dolist (binding bindings current)
-      (setf current
-            (kernel-context-extend
-             current
-             (pattern-binding-name binding)
-             (pattern-binding-type binding)
-             :relevance (match-binding-relevance binding)
-             :span (pattern-binding-span binding))))))
+      (let* ((core (core-shift (pattern-binding-core binding) index 0))
+             (definition
+               (handler-case
+                   (eval-core core (kernel-env-for-context current) global-env)
+                 (core-eval-error () nil))))
+        (setf current
+              (kernel-context-extend
+               current
+               (pattern-binding-name binding)
+               (pattern-binding-type binding)
+               :relevance (match-binding-relevance binding)
+               :definition definition
+               :span (pattern-binding-span binding)))
+        (incf index)))))
 
 (defun wrap-match-bindings (inner bindings leaf-depth)
   (let ((body inner)
@@ -276,6 +285,60 @@
             (third item)
             (fourth item))))
 
+(defun apply-match-refinements (value refinements)
+  (dolist (refinement refinements value)
+    (setf value
+          (kernel-subst-semantic value
+                                 (car refinement)
+                                 (cdr refinement)))))
+
+(defun refine-match-item (item refinements)
+  (if (null refinements)
+      item
+      (list (first item)
+            (second item)
+            (apply-match-refinements (third item) refinements)
+            (fourth item))))
+
+(defun refine-match-items (items refinements)
+  (if (null refinements)
+      items
+      (mapcar (lambda (item)
+                (refine-match-item item refinements))
+              items)))
+
+(defun core-abstract-variable (term variable-index)
+  (core-walk
+   term
+   (lambda (var depth)
+     (let ((index (core-var-index var)))
+       (cond
+         ((= index (+ variable-index depth))
+          (make-core-var :index depth :span (core-var-span var)))
+         ((>= index depth)
+          (make-core-var :index (1+ index) :span (core-var-span var)))
+         (t var))))
+   0))
+
+(defun make-case-motive (subject-core subject-type result-type-term depth span)
+  (let ((binder
+          (make-core-binder
+           :name "$case-scrutinee"
+           :type (readback-value subject-type depth)
+           :multiplicity :default
+           :visibility :explicit
+           :relevance (if (sem-universe-p subject-type)
+                          :erased
+                          :runtime)
+           :span span)))
+    (make-core-lam-group
+     :binders (list binder)
+     :body (if (core-var-p subject-core)
+               (core-abstract-variable
+                result-type-term (core-var-index subject-core))
+               (core-shift result-type-term 1 0))
+     :span span)))
+
 (defun ensure-match-result-compatible (state context matched-type fallback-type node)
   (when fallback-type
     (ensure-elaborate-type-compatible
@@ -293,7 +356,7 @@
     (state context items bindings on-fail-core on-fail-type fail-depth
      result-type-value result-type-term success-fn)
   (if (null items)
-      (funcall success-fn context bindings)
+      (funcall success-fn context bindings nil result-type-value)
       (let* ((depth (kernel-context-depth context))
              (item (first items))
              (rest-items (rest items)))
@@ -302,16 +365,24 @@
          (second item) (third item) (fourth item) (first item)
          bindings on-fail-core on-fail-type fail-depth
          result-type-value result-type-term
-         (lambda (next-context next-bindings)
+         (lambda (next-context next-bindings refinements next-result-type)
            (let* ((new-depth (kernel-context-depth next-context))
-                  (shift (- new-depth depth)))
+                  (shift (- new-depth depth))
+                  (next-result-type (or next-result-type result-type-value))
+                  (shifted-rest
+                    (mapcar (lambda (remaining)
+                              (shift-match-item remaining shift))
+                            rest-items))
+                  (refined-rest
+                    (refine-match-items shifted-rest refinements))
+                  (shifted-result-term
+                    (when result-type-term
+                      (core-shift result-type-term shift 0))))
              (compile-pattern-items
               state next-context
-              (mapcar (lambda (remaining)
-                        (shift-match-item remaining shift))
-                      rest-items)
+              refined-rest
               next-bindings on-fail-core on-fail-type fail-depth
-              result-type-value result-type-term success-fn)))))))
+              next-result-type shifted-result-term success-fn)))))))
 
 (defun compile-constructor-pattern
     (state context subject-core subject-type subject-value pattern bindings
@@ -349,8 +420,9 @@
                           :details (list :expected (length payload-types)
                                          :actual (length arguments))))
         (let* ((depth (kernel-context-depth context))
+               (payload-count (length payload-types))
                (binders
-                 (loop for index from 0 below (length payload-types)
+                 (loop for index from 0 below payload-count
                        for payload-type in payload-types
                        collect (make-core-binder
                                 :name (format nil "$pattern-payload~D" index)
@@ -370,10 +442,42 @@
                           payload-type
                           :relevance (core-binder-relevance binder)
                           :span (core-binder-span binder))))
-          (let* ((shifted-bindings
+          (let* ((payload-neutral-values
+                   (loop for index from 0 below payload-count
+                         collect (make-sem-neutral-var (+ depth index))))
+                 (constructor-value
+                   (make-sem-constructor
+                    :owner choice-type
+                    :owner-term
+                    (handler-case
+                        (readback-value choice-type depth)
+                      (core-eval-error ()
+                        (make-core-global :id "<choice>")))
+                    :name (core-constructor-spec-name spec)
+                    :unique-id (core-constructor-spec-unique-id spec)
+                    :arguments payload-neutral-values
+                    :term nil
+                    :span (surface-span pattern)))
+                 (target-level
+                   (when (core-var-p subject-core)
+                     (- depth 1 (core-var-index subject-core))))
+                 (refinements
+                   (when (and (integerp target-level)
+                              (>= target-level 0))
+                     (list (cons target-level constructor-value))))
+                 (refined-alt-context
+                   (if refinements
+                       (kernel-refine-context
+                        alt-context target-level constructor-value)
+                       alt-context))
+                 (refined-result-type
+                   (when result-type-value
+                     (apply-match-refinements
+                      result-type-value refinements)))
+                 (shifted-bindings
                    (mapcar (lambda (binding)
                              (copy-pattern-binding-shifted
-                              binding (length payload-types)))
+                              binding payload-count))
                            bindings))
                  (items
                    (loop for argument in arguments
@@ -381,18 +485,28 @@
                          for index from 0
                          collect (list argument
                                        (make-core-var
-                                        :index (- (length payload-types) 1 index)
+                                        :index (- payload-count 1 index)
                                         :span (surface-span argument))
-                                       payload-type
+                                       (apply-match-refinements
+                                        payload-type refinements)
                                        (make-sem-neutral-var (+ depth index))))))
             (multiple-value-bind (matched-core matched-type)
                 (compile-pattern-items
-                 state alt-context items shifted-bindings
+                 state refined-alt-context items shifted-bindings
                  on-fail-core on-fail-type fail-depth
-                 result-type-value result-type-term success-fn)
-              (ensure-match-result-compatible
-               state context matched-type on-fail-type pattern)
-              (let* ((final-type (or result-type-value matched-type))
+                 refined-result-type
+                 (when result-type-term
+                   (core-shift result-type-term payload-count 0))
+                 (lambda (leaf-context leaf-bindings inner-refinements
+                          inner-result-type)
+                   (funcall success-fn
+                            leaf-context leaf-bindings
+                            (append refinements inner-refinements)
+                            inner-result-type)))
+              (when (and on-fail-type (null refinements))
+                (ensure-match-result-compatible
+                 state context matched-type on-fail-type pattern))
+              (let* ((final-type (or refined-result-type matched-type))
                      (other-specs (remove spec specs))
                      (other-alternatives
                        (when on-fail-core
@@ -448,12 +562,18 @@
                      (result-term
                        (or result-type-term
                            (readback-value final-type depth)))
+                     (motive
+                       (when result-type-term
+                         (make-case-motive
+                          subject-core subject-type result-type-term
+                          depth (surface-span pattern))))
                      (case-core
                        (make-core-case
                         :scrutinee subject-core
                         :scrutinee-type
                         (readback-value choice-type depth)
                         :result-type result-term
+                        :motive motive
                         :alternatives alternatives
                         :span (surface-span pattern))))
                 (values case-core final-type)))))))))
@@ -472,9 +592,10 @@
                        :type subject-type
                        :core subject-core
                        :span span)))
-         (funcall success-fn context (cons binding bindings)))))
+         (funcall success-fn context (cons binding bindings)
+                  nil result-type-value))))
     ((surface-wildcard-pattern-p pattern)
-     (funcall success-fn context bindings))
+     (funcall success-fn context bindings nil result-type-value))
     ((surface-named-pattern-p pattern)
      (let* ((name (surface-named-pattern-name pattern))
             (span (surface-named-pattern-span pattern)))
@@ -551,7 +672,7 @@
                            :span (or (core-field-span field)
                                      (surface-open-pattern-span pattern)))
                           bindings))))
-       (funcall success-fn context bindings)))
+       (funcall success-fn context bindings nil result-type-value)))
     ((surface-constructor-pattern-p pattern)
      (compile-constructor-pattern
       state context subject-core subject-type subject-value pattern bindings
@@ -561,73 +682,1178 @@
      (elaborate-fail :unsupported-syntax
                      "unsupported pattern form" pattern))))
 
+(defun unwrap-pattern-named (pattern)
+  (if (surface-named-pattern-p pattern)
+      (unwrap-pattern-named (surface-named-pattern-pattern pattern))
+      pattern))
+
+(defun pattern-irrefutable-p (pattern)
+  (cond
+    ((surface-variable-pattern-p pattern) t)
+    ((surface-wildcard-pattern-p pattern) t)
+    ((surface-open-pattern-p pattern) t)
+    ((surface-named-pattern-p pattern)
+     (pattern-irrefutable-p (surface-named-pattern-pattern pattern)))
+    ((surface-record-pattern-p pattern)
+     (every (lambda (entry)
+              (pattern-irrefutable-p
+               (surface-record-pattern-entry-pattern entry)))
+            (surface-record-pattern-entries pattern)))
+    (t nil)))
+
+(defun semantic-neutral-var-level (value)
+  (let ((value (force-semantic-value value)))
+    (when (and (sem-neutral-p value)
+               (null (sem-neutral-spine value))
+               (eq (sem-neutral-head-kind (sem-neutral-head value)) :var))
+      (sem-neutral-head-value (sem-neutral-head value)))))
+
+(defun semantic-empty-type-p (value)
+  (let ((value (unwrap-semantic-newtype
+                (force-semantic-value value))))
+    (and (sem-choice-type-p value)
+         (null (sem-choice-constructor-specs value)))))
+
+(defun coverage-irrefutable-row-p (row)
+  (every #'pattern-irrefutable-p row))
+
+(defun coverage-strip-first-pattern (rows)
+  (mapcar #'rest rows))
+
+(defun coverage-all-first-irrefutable-p (matrix)
+  (every (lambda (row)
+           (pattern-irrefutable-p (unwrap-pattern-named (first row))))
+         matrix))
+
+(defun coverage-specialize-constructor
+    (matrix constructor-name payload-count span)
+  (let ((wildcard (make-surface-wildcard-pattern :span span))
+        (result nil))
+    (dolist (row matrix)
+      (let* ((first-pattern (unwrap-pattern-named (first row)))
+             (rest-patterns (rest row)))
+        (cond
+          ((surface-constructor-pattern-p first-pattern)
+           (when (and (string= constructor-name
+                               (surface-constructor-pattern-name first-pattern))
+                      (= payload-count
+                         (length (surface-constructor-pattern-arguments
+                                  first-pattern))))
+             (push (append
+                    (surface-constructor-pattern-arguments first-pattern)
+                    rest-patterns)
+                   result)))
+          ((pattern-irrefutable-p first-pattern)
+           (push (append (make-list payload-count :initial-element wildcard)
+                         rest-patterns)
+                 result)))))
+    (nreverse result)))
+
+(defun coverage-specialize-record
+    (matrix fields span)
+  (let ((wildcard (make-surface-wildcard-pattern :span span))
+        (result nil))
+    (dolist (row matrix)
+      (let* ((first-pattern (unwrap-pattern-named (first row)))
+             (rest-patterns (rest row)))
+        (cond
+          ((surface-record-pattern-p first-pattern)
+           (let ((entry-patterns
+                   (mapcar
+                    (lambda (field)
+                      (let* ((key (core-field-name field))
+                             (entry
+                               (find key
+                                     (surface-record-pattern-entries
+                                      first-pattern)
+                                     :key #'surface-record-pattern-entry-key
+                                     :test #'equal)))
+                        (if entry
+                            (surface-record-pattern-entry-pattern entry)
+                            wildcard)))
+                    fields)))
+             (push (append entry-patterns rest-patterns) result)))
+          ((pattern-irrefutable-p first-pattern)
+           (push (append (make-list (length fields)
+                                    :initial-element wildcard)
+                         rest-patterns)
+                 result)))))
+    (nreverse result)))
+
+(defun coverage-choice-branch
+    (state matrix first-type rest-types rest-values next-level spec)
+  (let* ((payload-types (eval-choice-payload-types first-type spec))
+         (payload-count (length payload-types))
+         (payloads
+           (loop for index from 0 below payload-count
+                 collect (make-sem-neutral-var (+ next-level index))))
+         (payload-span (or (core-constructor-spec-span spec) nil))
+         (specialized
+           (coverage-specialize-constructor
+            matrix
+            (core-constructor-spec-name spec)
+            payload-count
+            payload-span)))
+    (patterns-covered-p
+     state
+     (append payload-types rest-types)
+     (append payloads rest-values)
+     specialized
+     (+ next-level payload-count))))
+
+(defun coverage-choice-covered-p
+    (state matrix first-type first-value rest-types rest-values next-level)
+  (let* ((specs (sem-choice-constructor-specs first-type))
+         (target-level (semantic-neutral-var-level first-value)))
+    (if (null specs)
+        t
+        (every
+         (lambda (spec)
+           (let* ((payload-types (eval-choice-payload-types first-type spec))
+                  (payload-count (length payload-types))
+                  (payloads
+                    (loop for index from 0 below payload-count
+                          collect (make-sem-neutral-var
+                                   (+ next-level index))))
+                  (constructor-value
+                    (make-sem-constructor
+                     :owner first-type
+                     :owner-term nil
+                     :name (core-constructor-spec-name spec)
+                     :unique-id (core-constructor-spec-unique-id spec)
+                     :arguments payloads
+                     :term nil
+                     :span (core-constructor-spec-span spec)))
+                  (refinements
+                    (when (and (integerp target-level)
+                               (>= target-level 0))
+                      (list (cons target-level constructor-value))))
+                  (refined-rest-types
+                    (mapcar (lambda (type)
+                              (apply-match-refinements type refinements))
+                            rest-types))
+                  (refined-rest-values
+                    (mapcar (lambda (value)
+                              (apply-match-refinements value refinements))
+                            rest-values))
+                  (specialized
+                    (coverage-specialize-constructor
+                     matrix
+                     (core-constructor-spec-name spec)
+                     payload-count
+                     (core-constructor-spec-span spec))))
+             (patterns-covered-p
+              state
+              (append (mapcar (lambda (type)
+                               (apply-match-refinements type refinements))
+                              payload-types)
+                      refined-rest-types)
+              (append payloads refined-rest-values)
+              specialized
+              (+ next-level payload-count))))
+         specs))))
+
+(defun coverage-record-covered-p
+    (state matrix first-type first-value rest-types rest-values next-level span)
+  (let* ((fields (core-record-type-fields
+                  (sem-record-type-term first-type)))
+         (prior-values
+           (record-field-projection-values
+            first-value fields (length fields)))
+         (field-types
+           (loop for field in fields
+                 for index from 0
+                 collect (instantiate-record-field-type
+                          first-type index
+                          (subseq prior-values 0 index))))
+         (specialized (coverage-specialize-record matrix fields span)))
+    (patterns-covered-p
+     state
+     (append field-types rest-types)
+     (append prior-values rest-values)
+     specialized
+     next-level)))
+
+(defun coverage-specialize-acc (matrix)
+  (let ((result nil))
+    (dolist (row matrix)
+      (let ((pattern (unwrap-pattern-named (first row))))
+        (cond
+          ((pattern-irrefutable-p pattern)
+           (push (cons (make-surface-wildcard-pattern
+                        :span (surface-span pattern))
+                       (rest row))
+                 result))
+          ((surface-constructor-pattern-p pattern)
+           (unless (string= (surface-constructor-pattern-name pattern)
+                            "AccIntro")
+             (elaborate-fail
+              :unknown-constructor
+              "Acc type only has constructor AccIntro"
+              pattern))
+           (let ((arguments
+                   (surface-constructor-pattern-arguments pattern)))
+             (unless (= 1 (length arguments))
+               (elaborate-fail
+                :constructor-arity
+                "AccIntro pattern expects one below argument"
+                pattern))
+             (push (cons (first arguments) (rest row)) result))))))
+    (nreverse result)))
+
+(defun coverage-acc-covered-p
+    (state matrix first-type rest-types rest-values next-level span)
+  (let* ((global-env (elaboration-state-global-env state))
+         (domain (sem-acc-type-type first-type))
+         (relation (sem-acc-type-relation first-type))
+         (index (sem-acc-type-index first-type))
+         (below-core (make-acc-below-type
+                      state nil domain relation index next-level span))
+         (below-type (eval-core below-core
+                                (kernel-env-for-depth next-level)
+                                global-env))
+         (below-value (make-sem-neutral-var next-level))
+         (specialized (coverage-specialize-acc matrix)))
+    (patterns-covered-p
+     state
+     (append (list below-type) rest-types)
+     (append (list below-value) rest-values)
+     specialized
+     (1+ next-level))))
+
+(defun apply-semantic-refinements (value refinements)
+  (dolist (substitution refinements value)
+    (setf value (kernel-subst-semantic value
+                                       (car substitution)
+                                       (cdr substitution)))))
+
+(defun coverage-equal-covered-p
+    (state matrix first-type rest-types rest-values next-level)
+  (multiple-value-bind (status substitutions)
+      (kernel-reversible-unify
+       (sem-equal-type-type first-type)
+       (sem-equal-type-left first-type)
+       (sem-equal-type-right first-type))
+    (cond
+      ((eq status :impossible) t)
+      ((eq status :unresolved) nil)
+      (t
+       (let ((specialized nil))
+         (dolist (row matrix)
+           (let ((pattern (unwrap-pattern-named (first row))))
+             (cond
+               ((pattern-irrefutable-p pattern)
+                (push (rest row) specialized))
+               ((and (surface-constructor-pattern-p pattern)
+                     (string= (surface-constructor-pattern-name pattern)
+                              "Refl")
+                     (null (surface-constructor-pattern-arguments
+                            pattern)))
+                (push (rest row) specialized))
+               ((surface-constructor-pattern-p pattern)
+                (elaborate-fail
+                 :unknown-constructor
+                 "equality type only has constructor Refl"
+                 pattern)))))
+         (unless specialized
+           (return-from coverage-equal-covered-p nil))
+         (patterns-covered-p
+          state
+          (mapcar (lambda (type)
+                    (apply-semantic-refinements type substitutions))
+                  rest-types)
+          (mapcar (lambda (value)
+                    (apply-semantic-refinements value substitutions))
+                  rest-values)
+          (nreverse specialized)
+          next-level))))))
+
+(defun patterns-covered-p
+    (state types values matrix next-level)
+  (when (some #'semantic-empty-type-p types)
+    (return-from patterns-covered-p t))
+  (when (null matrix)
+    (return-from patterns-covered-p nil))
+  (when (null types)
+    (return-from patterns-covered-p t))
+  (when (some #'coverage-irrefutable-row-p matrix)
+    (return-from patterns-covered-p t))
+  (let* ((first-type (unwrap-semantic-newtype
+                      (force-semantic-value (first types))))
+         (first-value (first values))
+         (rest-types (rest types))
+         (rest-values (rest values)))
+    (cond
+      ((coverage-all-first-irrefutable-p matrix)
+       (patterns-covered-p
+        state rest-types rest-values
+        (coverage-strip-first-pattern matrix)
+        next-level))
+      ((sem-equal-type-p first-type)
+       (coverage-equal-covered-p
+        state matrix first-type rest-types rest-values next-level))
+      ((sem-choice-type-p first-type)
+       (coverage-choice-covered-p
+        state matrix first-type first-value
+        rest-types rest-values next-level))
+      ((sem-record-type-p first-type)
+       (coverage-record-covered-p
+        state matrix first-type first-value
+        rest-types rest-values next-level nil))
+      ((sem-acc-type-p first-type)
+       (coverage-acc-covered-p
+        state matrix first-type rest-types rest-values next-level nil))
+      (t
+       nil))))
+
+(defun branch-patterns-covered-p
+    (state parameter-types parameter-values pattern-rows next-level)
+  (patterns-covered-p state parameter-types parameter-values
+                      pattern-rows next-level))
+
 (defun pattern-exhaustive-p (state context pattern subject-type)
-  (declare (ignore context))
   (let ((global-env (elaboration-state-global-env state)))
-    (labels ((check (pattern subject-type subject-value)
-               (cond
-                 ((surface-variable-pattern-p pattern) t)
-                 ((surface-wildcard-pattern-p pattern) t)
-                 ((surface-open-pattern-p pattern) t)
-                 ((surface-named-pattern-p pattern)
-                  (check (surface-named-pattern-pattern pattern)
-                         subject-type subject-value))
-                 ((surface-record-pattern-p pattern)
-                  (let ((record-type
-                          (pattern-record-type pattern subject-type)))
-                    (every
-                     (lambda (entry)
-                       (multiple-value-bind (field-type field-value)
-                           (pattern-record-field-info
-                            record-type subject-value
-                            (surface-record-pattern-entry-key entry))
-                         (check
-                          (surface-record-pattern-entry-pattern entry)
-                          field-type field-value)))
-                     (surface-record-pattern-entries pattern))))
-                 ((surface-constructor-pattern-p pattern)
-                  (let* ((choice-type
-                           (kernel-resolve-choice-value
-                            global-env subject-type)))
-                    (unless choice-type
-                      (elaborate-fail :not-a-choice
-                                      "constructor pattern requires a choice type"
-                                      pattern
-                                      :actual subject-type))
-                    (let* ((name (surface-constructor-pattern-name pattern))
-                           (specs (sem-choice-constructor-specs choice-type))
-                           (spec (find-if
-                                  (lambda (candidate)
-                                    (string= (core-constructor-spec-name
-                                              candidate)
-                                             name))
-                                  specs)))
-                      (unless spec
-                        (elaborate-fail :unknown-constructor
-                                        (format nil
-                                                "choice has no constructor ~S"
-                                                name)
-                                        pattern))
-                      (let ((payload-types
-                              (eval-choice-payload-types choice-type spec))
-                            (arguments
-                              (surface-constructor-pattern-arguments pattern)))
-                        (unless (= (length payload-types)
-                                   (length arguments))
-                          (elaborate-fail
-                           :constructor-arity
-                           (format nil
-                                   "constructor ~S expects ~D payload~%got ~D pattern arguments"
-                                   name
-                                   (length payload-types)
-                                   (length arguments))
-                           pattern))
-                        (and (= 1 (length specs))
-                             (every (lambda (argument payload-type)
-                                      (check argument
-                                             payload-type
-                                             (make-sem-neutral-var 0)))
-                                    arguments
-                                    payload-types))))))
-                 (t nil))))
-      (check pattern subject-type (make-sem-neutral-var 0)))))
+    (when (and (pattern-contains-constructor-p pattern)
+               (not (kernel-resolve-choice-value global-env subject-type)))
+      (elaborate-fail :not-a-choice
+                      "constructor pattern requires a choice type"
+                      pattern
+                      :actual subject-type)))
+  (let ((subject-value
+          (make-sem-neutral-var (kernel-context-depth context))))
+    (patterns-covered-p
+     state
+     (list subject-type)
+     (list subject-value)
+     (list (list pattern))
+     (1+ (kernel-context-depth context)))))
+
+;;; Branch-matrix decision tree compiler
+
+(defstruct branch-column
+  core
+  type
+  value)
+
+(defstruct branch-row
+  patterns
+  bindings
+  branch)
+
+(defstruct branch-pattern-info
+  bindings
+  kind
+  pattern)
+
+(defun branch-pattern-decompose (pattern subject-core subject-type)
+  (cond
+    ((surface-variable-pattern-p pattern)
+     (make-branch-pattern-info
+      :bindings
+      (list (make-pattern-binding
+             :name (surface-variable-pattern-name pattern)
+             :type subject-type
+             :core subject-core
+             :span (surface-variable-pattern-span pattern)))
+      :kind :irrefutable
+      :pattern pattern))
+    ((surface-wildcard-pattern-p pattern)
+     (make-branch-pattern-info
+      :bindings nil :kind :irrefutable :pattern pattern))
+    ((surface-open-pattern-p pattern)
+     (make-branch-pattern-info
+      :bindings
+      (let ((name (surface-open-pattern-name pattern)))
+        (when name
+          (list (make-pattern-binding
+                 :name name
+                 :type subject-type
+                 :core subject-core
+                 :span (surface-open-pattern-span pattern)))))
+      :kind :open
+      :pattern pattern))
+    ((surface-named-pattern-p pattern)
+     (let* ((name (surface-named-pattern-name pattern))
+            (span (surface-named-pattern-span pattern))
+            (inner (branch-pattern-decompose
+                    (surface-named-pattern-pattern pattern)
+                    subject-core subject-type)))
+       (make-branch-pattern-info
+        :bindings
+        (cons (make-pattern-binding
+               :name name
+               :type subject-type
+               :core subject-core
+               :span span)
+              (branch-pattern-info-bindings inner))
+        :kind (branch-pattern-info-kind inner)
+        :pattern (branch-pattern-info-pattern inner))))
+    ((surface-record-pattern-p pattern)
+     (make-branch-pattern-info
+      :bindings nil :kind :record :pattern pattern))
+    ((surface-constructor-pattern-p pattern)
+     (make-branch-pattern-info
+      :bindings nil :kind :constructor :pattern pattern))
+    (t
+     (elaborate-fail :unsupported-syntax
+                     "unsupported pattern form" pattern))))
+
+(defun merge-row-bindings (bindings additions pattern)
+  (let ((seen (mapcar #'pattern-binding-name bindings))
+        (result bindings))
+    (dolist (addition additions result)
+      (let ((name (pattern-binding-name addition)))
+        (when (member name seen :test #'string=)
+          (elaborate-fail :duplicate-binding
+                          (format nil "duplicate pattern binding ~S" name)
+                          pattern
+                          :details (list :name name)))
+        (push name seen)
+        (setf result (append result (list addition)))))))
+
+(defun project-record-field-value (value field)
+  (project-semantic-record value (core-field-name field)))
+
+(defun refine-pattern-binding-for-branch
+    (binding shift refinements)
+  (make-pattern-binding
+   :name (pattern-binding-name binding)
+   :type (apply-match-refinements (pattern-binding-type binding)
+                                  refinements)
+   :core (if (zerop shift)
+             (pattern-binding-core binding)
+             (core-shift (pattern-binding-core binding) shift 0))
+   :span (pattern-binding-span binding)))
+
+(defun shift-refine-column (column shift refinements)
+  (make-branch-column
+   :core (if (zerop shift)
+             (branch-column-core column)
+             (core-shift (branch-column-core column) shift 0))
+   :type (apply-match-refinements (branch-column-type column)
+                                  refinements)
+   :value (apply-match-refinements (branch-column-value column)
+                                   refinements)))
+
+(defun branch-constructor-pattern-matches-p (pattern spec)
+  (and (surface-constructor-pattern-p pattern)
+       (string= (surface-constructor-pattern-name pattern)
+                (core-constructor-spec-name spec))))
+
+(defun branch-compile-leaft-row
+    (state context row result-type-value)
+  (when (branch-impossible-body-p (branch-row-branch row))
+    (elaborate-fail :invalid-impossible
+                    "impossible branch is reachable"
+                    (branch-row-branch row)))
+  (let* ((bindings (branch-row-bindings row))
+         (leaf-depth (kernel-context-depth context))
+         (body-context (extend-match-context state context bindings))
+         (raw-body
+           (elaborate-check state body-context
+                            (surface-lambda-body
+                             (branch-row-branch row))
+                            result-type-value))
+         (wrapped-body (wrap-match-bindings raw-body bindings leaf-depth)))
+    wrapped-body))
+
+(defun branch-impossible-body-p (branch)
+  (surface-impossible-p (surface-lambda-body branch)))
+
+(defun apply-context-refinements (context refinements)
+  (let ((current context))
+    (dolist (substitution refinements current)
+      (setf current
+            (kernel-refine-context current
+                                   (car substitution)
+                                   (cdr substitution))))))
+
+(defun refine-value-with-refinements (value refinements)
+  (dolist (substitution refinements value)
+    (setf value
+          (kernel-subst-semantic value
+                                 (car substitution)
+                                 (cdr substitution)))))
+
+(defun refine-column-with-refinements (column refinements)
+  (make-branch-column
+   :core (branch-column-core column)
+   :type (refine-value-with-refinements
+          (branch-column-type column) refinements)
+   :value (refine-value-with-refinements
+           (branch-column-value column) refinements)))
+
+(defun refine-binding-with-refinements (binding refinements)
+  (make-pattern-binding
+   :name (pattern-binding-name binding)
+   :type (refine-value-with-refinements
+          (pattern-binding-type binding) refinements)
+   :core (pattern-binding-core binding)
+   :span (pattern-binding-span binding)))
+
+(defun compile-branch-equal-column
+    (state context column rest-columns rows result-type-value span)
+  (let* ((equality-type (force-semantic-value (branch-column-type column)))
+         (subject-core (branch-column-core column))
+         (subject-type (branch-column-type column))
+         (depth (kernel-context-depth context))
+         (rows-info
+           (mapcar
+            (lambda (row)
+              (let ((info
+                      (branch-pattern-decompose
+                       (first (branch-row-patterns row))
+                       subject-core subject-type)))
+                (when (eq (branch-pattern-info-kind info) :constructor)
+                  (let ((pattern (branch-pattern-info-pattern info)))
+                    (unless (and (string=
+                                  (surface-constructor-pattern-name pattern)
+                                  "Refl")
+                                 (null
+                                  (surface-constructor-pattern-arguments
+                                   pattern)))
+                      (elaborate-fail
+                       :unknown-constructor
+                       (format nil
+                               "equality type only has constructor Refl")
+                       pattern))))
+                (cons row info)))
+            rows)))
+    (multiple-value-bind (status substitutions)
+        (kernel-reversible-unify
+         (sem-equal-type-type equality-type)
+         (sem-equal-type-left equality-type)
+         (sem-equal-type-right equality-type))
+      (let* ((result-term (readback-value result-type-value depth))
+             (motive (make-case-motive
+                      subject-core subject-type result-term depth span))
+             (scrutinee-type-term
+               (readback-value equality-type depth)))
+        (cond
+          ((eq status :impossible)
+           (make-core-case
+            :scrutinee subject-core
+            :scrutinee-type scrutinee-type-term
+            :result-type result-term
+            :motive motive
+            :alternatives nil
+            :span span))
+          ((eq status :unresolved)
+           (elaborate-fail
+            :cannot-refine-equality
+            "Refl pattern requires reversible index refinement"
+            nil
+            :span span))
+          (t
+           (let* ((refined-context
+                    (apply-context-refinements context substitutions))
+                  (refined-rest-columns
+                    (mapcar (lambda (rest-column)
+                              (refine-column-with-refinements
+                               rest-column substitutions))
+                            rest-columns))
+                  (refined-result-type
+                    (refine-value-with-refinements
+                     result-type-value substitutions))
+                  (specialized-rows nil))
+             (dolist (entry rows-info)
+               (let* ((row (car entry))
+                      (info (cdr entry))
+                      (kind (branch-pattern-info-kind info))
+                      (bindings
+                        (mapcar (lambda (binding)
+                                  (refine-binding-with-refinements
+                                   binding substitutions))
+                                (merge-row-bindings
+                                 (branch-row-bindings row)
+                                 (branch-pattern-info-bindings info)
+                                 (first (branch-row-patterns row))))))
+                 (when (or (eq kind :irrefutable)
+                           (eq kind :constructor))
+                   (push (make-branch-row
+                          :patterns (rest (branch-row-patterns row))
+                          :bindings bindings
+                          :branch (branch-row-branch row))
+                         specialized-rows))))
+             (let* ((ordered-rows (nreverse specialized-rows))
+                    (alternatives
+                      (if (null ordered-rows)
+                          nil
+                          (list
+                           (make-core-case-alternative
+                            :constructor-name "Refl"
+                            :constructor-unique-id nil
+                            :binders nil
+                            :body (compile-branch-matrix
+                                   state refined-context
+                                   refined-rest-columns ordered-rows
+                                   refined-result-type span)
+                            :span span)))))
+               (make-core-case
+                :scrutinee subject-core
+                :scrutinee-type scrutinee-type-term
+                :result-type result-term
+                :motive motive
+                :alternatives alternatives
+                :span span)))))))))
+
+(defun compile-branch-choice-column
+    (state context column rest-columns rows infos result-type-value span)
+  (declare (ignore infos))
+  (let* ((global-env (elaboration-state-global-env state))
+         (forced-type (unwrap-semantic-newtype
+                       (force-semantic-value (branch-column-type column))))
+         (choice-type (kernel-resolve-choice-value global-env forced-type)))
+    (unless choice-type
+      (elaborate-fail :not-a-choice
+                      "constructor pattern requires a choice type"
+                      nil
+                      :span span
+                      :actual forced-type))
+    (let* ((specs (sem-choice-constructor-specs choice-type))
+           (depth (kernel-context-depth context))
+           (subject-core (branch-column-core column))
+           (subject-type (branch-column-type column))
+           (target-level
+             (when (core-var-p subject-core)
+               (- depth 1 (core-var-index subject-core))))
+           (alternatives nil))
+      (dolist (row rows)
+        (let* ((pattern (first (branch-row-patterns row)))
+               (info (branch-pattern-decompose
+                      pattern subject-core subject-type))
+               (kind (branch-pattern-info-kind info)))
+          (when (eq kind :constructor)
+            (let* ((constructor-pattern (branch-pattern-info-pattern info))
+                   (name (surface-constructor-pattern-name constructor-pattern))
+                   (spec (find name specs
+                               :key #'core-constructor-spec-name
+                               :test #'string=)))
+              (unless spec
+                (if (and (null specs)
+                         (branch-impossible-body-p (branch-row-branch row)))
+                    nil
+                    (elaborate-fail
+                     :unknown-constructor
+                     (format nil "choice has no constructor ~S" name)
+                     constructor-pattern)))
+              (when spec
+                (let ((payload-types
+                        (eval-choice-payload-types choice-type spec)))
+                  (unless (= (length
+                              (surface-constructor-pattern-arguments
+                               constructor-pattern))
+                             (length payload-types))
+                    (elaborate-fail
+                     :constructor-arity
+                     (format nil
+                             "constructor ~S expects ~D payload~%got ~D pattern arguments"
+                             name (length payload-types)
+                             (length
+                              (surface-constructor-pattern-arguments
+                               constructor-pattern)))
+                     constructor-pattern))))))))
+      (dolist (spec specs)
+        (let* ((payload-types (eval-choice-payload-types choice-type spec))
+               (payload-count (length payload-types))
+               (payload-values
+                 (loop for index from 0 below payload-count
+                       collect (make-sem-neutral-var (+ depth index))))
+               (binders
+                 (loop for index from 0 below payload-count
+                       for payload-type in payload-types
+                       collect (make-core-binder
+                                :name (format nil "$branch-payload~D" index)
+                                :type (readback-value payload-type depth)
+                                :multiplicity :default
+                                :visibility :explicit
+                                :relevance (if (sem-universe-p payload-type)
+                                               :erased
+                                               :runtime)
+                                :span span)))
+               (extended-context context))
+          (loop for binder in binders
+                for payload-type in payload-types
+                do (setf extended-context
+                         (kernel-context-extend
+                          extended-context
+                          (core-binder-name binder)
+                          payload-type
+                          :multiplicity (core-binder-multiplicity binder)
+                          :visibility (core-binder-visibility binder)
+                          :relevance (core-binder-relevance binder)
+                          :span (core-binder-span binder))))
+          (let* ((constructor-value
+                   (make-sem-constructor
+                    :owner choice-type
+                    :owner-term
+                    (handler-case
+                        (readback-value choice-type depth)
+                      (core-eval-error ()
+                        (make-core-global :id "<choice>")))
+                    :name (core-constructor-spec-name spec)
+                    :unique-id (core-constructor-spec-unique-id spec)
+                    :arguments payload-values
+                    :term nil
+                    :span span))
+                 (refinements
+                   (when (and (integerp target-level)
+                              (>= target-level 0))
+                     (list (cons target-level constructor-value))))
+                 (refined-context
+                   (if refinements
+                       (kernel-refine-context
+                        extended-context target-level constructor-value)
+                       extended-context))
+                 (payload-columns
+                   (loop for index from 0 below payload-count
+                         for payload-type in payload-types
+                         for payload-value in payload-values
+                         collect (make-branch-column
+                                  :core (make-core-var
+                                         :index (- payload-count 1 index)
+                                         :span span)
+                                  :type (apply-match-refinements
+                                         payload-type refinements)
+                                  :value payload-value)))
+                 (new-rest-columns
+                   (mapcar (lambda (rest-column)
+                             (shift-refine-column
+                              rest-column payload-count refinements))
+                           rest-columns))
+                 (refined-result-type
+                   (apply-match-refinements result-type-value refinements))
+                 (specialized-rows nil))
+            (dolist (row rows)
+              (let* ((pattern (first (branch-row-patterns row)))
+                     (info (branch-pattern-decompose
+                            pattern subject-core subject-type))
+                     (kind (branch-pattern-info-kind info))
+                     (shifted-info-bindings
+                       (mapcar (lambda (binding)
+                                 (refine-pattern-binding-for-branch
+                                  binding payload-count refinements))
+                               (branch-pattern-info-bindings info)))
+                     (shifted-row-bindings
+                       (mapcar (lambda (binding)
+                                 (refine-pattern-binding-for-branch
+                                  binding payload-count refinements))
+                               (branch-row-bindings row)))
+                     (row-branch (branch-row-branch row)))
+                (cond
+                  ((and (eq kind :constructor)
+                        (branch-constructor-pattern-matches-p
+                         (branch-pattern-info-pattern info) spec))
+                   (let* ((constructor-pattern
+                            (branch-pattern-info-pattern info))
+                          (arguments
+                            (surface-constructor-pattern-arguments
+                             constructor-pattern)))
+                     (when (= (length arguments) payload-count)
+                       (let ((bindings
+                               (merge-row-bindings
+                                shifted-row-bindings
+                                shifted-info-bindings
+                                pattern)))
+                         (push
+                          (make-branch-row
+                           :patterns
+                           (append arguments
+                                   (rest (branch-row-patterns row)))
+                           :bindings bindings
+                           :branch row-branch)
+                          specialized-rows)))))
+                  ((eq kind :irrefutable)
+                   (let ((bindings
+                           (merge-row-bindings
+                            shifted-row-bindings
+                            shifted-info-bindings
+                            pattern)))
+                     (push
+                      (make-branch-row
+                       :patterns
+                       (append
+                        (make-list payload-count
+                                   :initial-element
+                                   (make-surface-wildcard-pattern
+                                    :span span))
+                        (rest (branch-row-patterns row)))
+                       :bindings bindings
+                       :branch row-branch)
+                      specialized-rows))))))
+            (when specialized-rows
+              (let* ((ordered-rows (nreverse specialized-rows))
+                     (new-columns (append payload-columns
+                                          new-rest-columns))
+                     (body-core
+                       (compile-branch-matrix
+                        state refined-context new-columns
+                        ordered-rows refined-result-type span)))
+                (push
+                 (make-core-case-alternative
+                  :constructor-name
+                  (core-constructor-spec-name spec)
+                  :constructor-unique-id
+                  (core-constructor-spec-unique-id spec)
+                  :binders binders
+                  :body body-core
+                  :span span)
+                 alternatives))))))
+      (let* ((result-term (readback-value result-type-value depth))
+             (motive (make-case-motive
+                      subject-core subject-type result-term depth span)))
+        (make-core-case
+         :scrutinee subject-core
+         :scrutinee-type (readback-value choice-type depth)
+         :result-type result-term
+         :motive motive
+         :alternatives (nreverse alternatives)
+         :span span)))))
+
+(defun compile-branch-acc-column
+    (state context column rest-columns rows result-type-value span)
+  (let* ((global-env (elaboration-state-global-env state))
+         (acc-type (force-semantic-value (branch-column-type column)))
+         (domain (sem-acc-type-type acc-type))
+         (relation (sem-acc-type-relation acc-type))
+         (index (sem-acc-type-index acc-type))
+         (subject-core (branch-column-core column))
+         (subject-type (branch-column-type column))
+         (depth (kernel-context-depth context))
+         (target-level
+           (when (core-var-p subject-core)
+             (- depth 1 (core-var-index subject-core))))
+         (below-type-core
+           (make-acc-below-type
+            state context domain relation index depth span))
+         (below-type
+           (kernel-evaluate-type global-env context below-type-core))
+         (binder
+           (make-core-binder
+            :name "$acc-below"
+            :type (readback-value below-type depth)
+            :multiplicity :default
+            :visibility :explicit
+            :relevance :runtime
+            :span span))
+         (below-value (make-sem-neutral-var depth))
+         (extended-context
+           (kernel-context-extend
+            context (core-binder-name binder) below-type
+            :multiplicity :default
+            :visibility :explicit
+            :relevance :runtime
+            :span span))
+         (constructor-value
+           (make-sem-acc-intro
+            :type domain
+            :relation relation
+            :index index
+            :below below-value
+            :term nil
+            :span span))
+         (refinements
+           (when (and (integerp target-level) (>= target-level 0))
+             (list (cons target-level constructor-value))))
+         (refined-context
+           (if refinements
+               (kernel-refine-context
+                extended-context target-level constructor-value)
+               extended-context))
+         (payload-column
+           (make-branch-column
+            :core (make-core-var :index 0 :span span)
+            :type (apply-match-refinements below-type refinements)
+            :value below-value))
+         (refined-rest-columns
+           (mapcar (lambda (rest-column)
+                     (shift-refine-column
+                      rest-column 1 refinements))
+                   rest-columns))
+         (refined-result-type
+           (apply-match-refinements result-type-value refinements))
+         (specialized-rows nil))
+    (dolist (row rows)
+      (let* ((pattern (first (branch-row-patterns row)))
+             (info (branch-pattern-decompose
+                    pattern subject-core subject-type))
+             (kind (branch-pattern-info-kind info))
+             (shifted-info-bindings
+               (mapcar (lambda (binding)
+                         (refine-pattern-binding-for-branch
+                          binding 1 refinements))
+                       (branch-pattern-info-bindings info)))
+             (shifted-row-bindings
+               (mapcar (lambda (binding)
+                         (refine-pattern-binding-for-branch
+                          binding 1 refinements))
+                       (branch-row-bindings row)))
+             (row-branch (branch-row-branch row)))
+        (cond
+          ((eq kind :constructor)
+           (let* ((constructor-pattern
+                    (branch-pattern-info-pattern info))
+                  (name (surface-constructor-pattern-name
+                         constructor-pattern))
+                  (arguments
+                    (surface-constructor-pattern-arguments
+                     constructor-pattern)))
+             (unless (string= name "AccIntro")
+               (elaborate-fail
+                :unknown-constructor
+                (format nil "Acc type has no constructor ~S" name)
+                constructor-pattern))
+             (unless (= 1 (length arguments))
+               (elaborate-fail
+                :constructor-arity
+                "AccIntro pattern expects one below argument"
+                constructor-pattern))
+             (push
+              (make-branch-row
+               :patterns (append arguments
+                                 (rest (branch-row-patterns row)))
+               :bindings (merge-row-bindings
+                          shifted-row-bindings
+                          shifted-info-bindings pattern)
+               :branch row-branch)
+              specialized-rows)))
+          ((eq kind :irrefutable)
+           (push
+            (make-branch-row
+             :patterns
+             (cons (make-surface-wildcard-pattern :span span)
+                   (rest (branch-row-patterns row)))
+             :bindings (merge-row-bindings
+                        shifted-row-bindings
+                        shifted-info-bindings pattern)
+             :branch row-branch)
+            specialized-rows)))))
+    (let* ((result-term (readback-value result-type-value depth))
+           (motive (make-case-motive
+                    subject-core subject-type result-term depth span))
+           (ordered-rows (nreverse specialized-rows))
+           (alternatives
+             (if (null ordered-rows)
+                 nil
+                 (list
+                  (make-core-case-alternative
+                   :constructor-name "AccIntro"
+                   :constructor-unique-id nil
+                   :binders (list binder)
+                   :body (compile-branch-matrix
+                          state refined-context
+                          (cons payload-column refined-rest-columns)
+                          ordered-rows refined-result-type span)
+                   :span span)))))
+      (make-core-case
+       :scrutinee subject-core
+       :scrutinee-type (readback-value acc-type depth)
+       :result-type result-term
+       :motive motive
+       :alternatives alternatives
+       :span span))))
+
+(defun compile-branch-record-column
+    (state context column rest-columns rows result-type-value span)
+  (let* ((forced-type (unwrap-semantic-newtype
+                       (force-semantic-value (branch-column-type column))))
+         (fields (core-record-type-fields
+                  (sem-record-type-term forced-type)))
+         (subject-core (branch-column-core column))
+         (subject-value (branch-column-value column))
+         (prior-values
+           (record-field-projection-values
+            subject-value fields (length fields)))
+         (field-columns
+           (loop for field in fields
+                 for index from 0
+                 collect (let* ((projection-values
+                                  (subseq prior-values 0 index))
+                                (field-type
+                                  (instantiate-record-field-type
+                                   forced-type index projection-values))
+                                (field-value
+                                  (project-record-field-value
+                                   subject-value field)))
+                           (make-branch-column
+                            :core (make-core-projection
+                                   :object subject-core
+                                   :key (core-field-name field)
+                                   :span (or (core-field-span field) span))
+                            :type field-type
+                            :value field-value))))
+         (specialized-rows nil))
+    (dolist (row rows)
+      (let* ((pattern (first (branch-row-patterns row)))
+             (info (branch-pattern-decompose
+                    pattern subject-core
+                    (branch-column-type column)))
+             (kind (branch-pattern-info-kind info))
+             (info-bindings (branch-pattern-info-bindings info))
+             (row-branch (branch-row-branch row)))
+        (cond
+          ((eq kind :record)
+           (let* ((record-pattern (branch-pattern-info-pattern info))
+                  (entry-patterns
+                    (mapcar
+                     (lambda (field)
+                       (let* ((key (core-field-name field))
+                              (entry
+                                (find key
+                                      (surface-record-pattern-entries
+                                       record-pattern)
+                                      :key #'surface-record-pattern-entry-key
+                                      :test #'equal)))
+                         (if entry
+                             (surface-record-pattern-entry-pattern entry)
+                             (make-surface-wildcard-pattern :span span))))
+                     fields)))
+             (push
+              (make-branch-row
+               :patterns (append entry-patterns
+                                 (rest (branch-row-patterns row)))
+               :bindings (merge-row-bindings
+                          (branch-row-bindings row)
+                          info-bindings pattern)
+               :branch row-branch)
+              specialized-rows)))
+          ((eq kind :irrefutable)
+           (push
+            (make-branch-row
+             :patterns (append
+                        (make-list (length fields)
+                                   :initial-element
+                                   (make-surface-wildcard-pattern :span span))
+                        (rest (branch-row-patterns row)))
+             :bindings (merge-row-bindings
+                        (branch-row-bindings row)
+                        info-bindings pattern)
+             :branch row-branch)
+            specialized-rows))
+          ((eq kind :open)
+           (let* ((bindings
+                    (merge-row-bindings
+                     (branch-row-bindings row)
+                     info-bindings pattern)))
+             (dolist (field fields)
+               (let* ((key (core-field-name field))
+                      (index (position field fields)))
+                 (setf bindings
+                       (merge-row-bindings
+                        bindings
+                        (list (make-pattern-binding
+                               :name key
+                               :type (instantiate-record-field-type
+                                      forced-type index
+                                      (subseq prior-values 0 index))
+                               :core (make-core-projection
+                                      :object subject-core
+                                      :key key
+                                      :span (or (core-field-span field)
+                                                span))
+                               :span (or (core-field-span field)
+                                         span)))
+                        pattern))))
+             (push
+              (make-branch-row
+               :patterns (rest (branch-row-patterns row))
+               :bindings bindings
+               :branch row-branch)
+              specialized-rows))))))
+    (compile-branch-matrix
+     state context
+     (append field-columns rest-columns)
+     (nreverse specialized-rows)
+     result-type-value span)))
+
+(defun compile-branch-matrix
+    (state context columns rows result-type-value span)
+  (cond
+    ((null columns)
+     (branch-compile-leaft-row
+      state context (first rows) result-type-value))
+    (t
+     (let* ((column (first columns))
+            (subject-core (branch-column-core column))
+            (subject-type (branch-column-type column))
+            (infos (mapcar
+                    (lambda (row)
+                      (branch-pattern-decompose
+                       (first (branch-row-patterns row))
+                       subject-core subject-type))
+                    rows)))
+       (if (every (lambda (info)
+                    (eq (branch-pattern-info-kind info) :irrefutable))
+                  infos)
+           (let ((new-rows
+                   (loop for row in rows
+                         for info in infos
+                         collect
+                         (make-branch-row
+                          :patterns (rest (branch-row-patterns row))
+                          :bindings
+                          (merge-row-bindings
+                           (branch-row-bindings row)
+                           (branch-pattern-info-bindings info)
+                           (first (branch-row-patterns row)))
+                          :branch (branch-row-branch row)))))
+             (compile-branch-matrix
+              state context (rest columns) new-rows
+              result-type-value span))
+           (let* ((forced-type
+                    (unwrap-semantic-newtype
+                     (force-semantic-value subject-type))))
+             (cond
+               ((sem-equal-type-p forced-type)
+                (compile-branch-equal-column
+                 state context column (rest columns) rows
+                 result-type-value span))
+               ((sem-acc-type-p forced-type)
+                (compile-branch-acc-column
+                 state context column (rest columns) rows
+                 result-type-value span))
+               ((sem-choice-type-p forced-type)
+                (compile-branch-choice-column
+                 state context column (rest columns) rows infos
+                 result-type-value span))
+               ((sem-record-type-p forced-type)
+                (compile-branch-record-column
+                 state context column (rest columns) rows
+                 result-type-value span))
+               (t
+                (elaborate-fail :not-a-choice
+                                "constructor pattern requires a choice type"
+                                nil
+                                :span span
+                                :actual subject-type)))))))))
+
+(defun branch-pattern-matrix-rows (branches param-count)
+  (mapcar
+   (lambda (branch)
+     (mapcar
+      (lambda (parameter)
+        (surface-pattern-parameter-pattern parameter))
+      (normalized-branch-parameters branch param-count)))
+   branches))
+
+(defun compile-branch-decision-tree
+    (state context param-items result-type-value branches span)
+  (let* ((columns
+           (mapcar
+            (lambda (item)
+              (make-branch-column
+               :core (second item)
+               :type (third item)
+               :value (fourth item)))
+            param-items))
+         (rows (mapcar
+                (lambda (branch row-patterns)
+                  (make-branch-row
+                   :patterns row-patterns
+                   :bindings nil
+                   :branch branch))
+                branches
+                (branch-pattern-matrix-rows
+                 branches (length param-items)))))
+    (compile-branch-matrix
+     state context columns rows result-type-value span)))

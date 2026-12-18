@@ -48,6 +48,16 @@
   env
   span)
 
+(defstruct continuation-wf-rec-step
+  index
+  env
+  span)
+
+(defstruct continuation-wf-rec-index
+  step
+  env
+  span)
+
 (defstruct runtime-context
   program
   definitions
@@ -116,6 +126,18 @@
                  nil nil)))
       ((rt-primitive-p function)
        (values nil nil t (apply-oracle-primitive function arguments term)))
+      ((rt-wf-rec-p function)
+       (unless (= 1 (length arguments))
+         (signal-runtime-error :arity-mismatch
+                               "recursive function expects one argument"
+                               :term term))
+       (let ((step (rt-wf-rec-step function)))
+         (runtime-apply-step
+          step
+          (list (first arguments)
+                (make-rt-wf-rec :step step
+                                :span (rt-wf-rec-span function)))
+          term)))
       (t
        (signal-runtime-error :not-a-function
                              "attempted to call a non-function value"
@@ -213,6 +235,13 @@
                         :span (erased-case-span control))
                        continuation)
                  (enter (erased-case-scrutinee control) env))
+                (erased-wf-rec
+                 (push (make-continuation-wf-rec-step
+                        :index (erased-wf-rec-index control)
+                        :env env
+                        :span (erased-wf-rec-span control))
+                       continuation)
+                 (enter (erased-wf-rec-step control) env))
                 (erased-rec-group
                  (let* ((entries (erased-rec-group-entries control))
                         (group-cells
@@ -450,6 +479,27 @@
                       (continuation-let
                        (enter (continuation-let-body frame)
                               (cons value (continuation-let-env frame))))
+                      (continuation-wf-rec-step
+                       (push (make-continuation-wf-rec-index
+                              :step value
+                              :env (continuation-wf-rec-step-env frame)
+                              :span (continuation-wf-rec-step-span frame))
+                             continuation)
+                       (enter (continuation-wf-rec-step-index frame)
+                              (continuation-wf-rec-step-env frame)))
+                      (continuation-wf-rec-index
+                       (multiple-value-bind
+                             (next-term next-env produced-p produced)
+                           (runtime-apply-step
+                            (continuation-wf-rec-index-step frame)
+                            (list value
+                                  (make-rt-wf-rec
+                                   :step (continuation-wf-rec-index-step frame)
+                                   :span (continuation-wf-rec-index-span frame)))
+                            (continuation-wf-rec-index-span frame))
+                         (if produced-p
+                             (produce produced)
+                             (enter next-term next-env))))
                       (t
                        (signal-runtime-error
                         :internal-invariant

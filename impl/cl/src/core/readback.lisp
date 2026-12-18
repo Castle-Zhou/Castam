@@ -108,6 +108,7 @@
        :binders (nreverse out-binders)
        :result result-term
        :total-p (core-pi-group-total-p term)
+       :result-relevance (core-pi-group-result-relevance term)
        :span (core-pi-group-span term)))))
 
 (defun readback-record-type (record-type depth)
@@ -229,6 +230,10 @@
                     :constructor-unique-id
                     (core-case-alternative-constructor-unique-id alternative)
                     :binders normalized-binders
+                    :refinements
+                    (core-case-alternative-refinements alternative)
+                    :impossible-p
+                    (core-case-alternative-impossible-p alternative)
                     :body body-term
                     :span (core-case-alternative-span alternative))))))
     (make-core-case
@@ -241,6 +246,10 @@
      (readback-value
       (eval-core (core-case-result-type term) base-env global-env)
       depth)
+     :motive (when (core-case-motive term)
+               (readback-value
+                (eval-core (core-case-motive term) base-env global-env)
+                depth))
      :alternatives alternatives
      :span (core-case-span term))))
 
@@ -291,6 +300,42 @@
      (make-core-universe
       :level (level->core-at (sem-universe-level value) depth)
       :span (sem-universe-span value)))
+    ((sem-equal-type-p value)
+     (make-core-equal
+      :type (readback-value (sem-equal-type-type value) depth)
+      :left (readback-value (sem-equal-type-left value) depth)
+      :right (readback-value (sem-equal-type-right value) depth)
+      :span (sem-equal-type-span value)))
+    ((sem-refl-p value)
+     (make-core-refl
+      :type (readback-value (sem-refl-type value) depth)
+      :value (readback-value (sem-refl-value value) depth)
+      :span (sem-refl-span value)))
+    ((sem-blocked-rewrite-p value)
+     (make-core-rewrite
+      :motive (readback-value (sem-blocked-rewrite-motive value) depth)
+      :proof (readback-value (sem-blocked-rewrite-proof value) depth)
+      :value (readback-value (sem-blocked-rewrite-value value) depth)
+      :span (sem-blocked-rewrite-span value)))
+    ((sem-acc-type-p value)
+     (make-core-acc
+      :type (readback-value (sem-acc-type-type value) depth)
+      :relation (readback-value (sem-acc-type-relation value) depth)
+      :index (readback-value (sem-acc-type-index value) depth)
+      :span (sem-acc-type-span value)))
+    ((sem-acc-intro-p value)
+     (make-core-acc-intro
+      :type (readback-value (sem-acc-intro-type value) depth)
+      :relation (readback-value (sem-acc-intro-relation value) depth)
+      :index (readback-value (sem-acc-intro-index value) depth)
+      :below (readback-value (sem-acc-intro-below value) depth)
+      :span (sem-acc-intro-span value)))
+    ((sem-blocked-wf-rec-p value)
+     (make-core-wf-rec
+      :evidence (readback-value (sem-blocked-wf-rec-evidence value) depth)
+      :step (readback-value (sem-blocked-wf-rec-step value) depth)
+      :index (readback-value (sem-blocked-wf-rec-index value) depth)
+      :span (sem-blocked-wf-rec-span value)))
     ((sem-pi-group-p value)
      (readback-pi-group value depth))
     ((sem-record-type-p value)

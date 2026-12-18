@@ -67,7 +67,8 @@
      (make-sem-neutral
       :head (sem-neutral-head function)
       :spine (append (sem-neutral-spine function)
-                     (list (make-sem-neutral-app :arguments arguments)))))
+                     (list (make-sem-neutral-app :arguments arguments)))
+      :global-env (sem-neutral-global-env function)))
     ((sem-blocked-if-p function)
      (make-sem-blocked-if
       :condition (sem-blocked-if-condition function)
@@ -82,10 +83,39 @@
       :arguments (append (sem-meta-arguments function) arguments)
       :term (sem-meta-term function)
       :span (sem-meta-span function)))
+    ((sem-wf-rec-closure-p function)
+     (unless (= 2 (length arguments))
+       (error 'core-eval-error
+              :kind :arity-mismatch
+              :message "well-founded recursive function expects two arguments"))
+     (let* ((below (sem-wf-rec-closure-below function))
+            (step (sem-wf-rec-closure-step function))
+            (index (first arguments))
+            (proof (second arguments))
+            (evidence (apply-semantic-function below (list index proof))))
+       (eval-wf-rec-value evidence step index
+                          (sem-wf-rec-closure-span function))))
     (t
      (error 'core-eval-error
             :kind :not-a-function
             :message "attempted to apply a non-function semantic value")))))
+
+(defun eval-wf-rec-value (evidence step index span)
+  (let ((evidence (force-semantic-value evidence))
+        (step (force-semantic-value step))
+        (index (force-semantic-value index)))
+    (if (sem-acc-intro-p evidence)
+        (let* ((below (sem-acc-intro-below evidence))
+               (recursive-function
+                 (make-sem-wf-rec-closure
+                  :below below :step step :span span)))
+          (apply-semantic-function step (list index recursive-function)))
+        (make-sem-blocked-wf-rec
+         :evidence evidence
+         :step step
+         :index index
+         :term nil
+         :span span))))
 
 (defun project-semantic-record (record key)
   (setf record (force-semantic-value record))
@@ -104,7 +134,8 @@
      (make-sem-neutral
       :head (sem-neutral-head record)
       :spine (append (sem-neutral-spine record)
-                     (list (make-sem-neutral-projection :key key)))))
+                     (list (make-sem-neutral-projection :key key)))
+      :global-env (sem-neutral-global-env record)))
     ((sem-blocked-if-p record)
      (make-sem-blocked-if
       :condition (sem-blocked-if-condition record)
@@ -162,7 +193,7 @@
                      (core-global-id term))))
             value))
          (t
-          (make-sem-neutral-global (core-global-id term))))))
+          (make-sem-neutral-global (core-global-id term) global-env)))))
     (core-universe
      (make-sem-universe
       :level (eval-level (core-universe-level term) env global-env)
@@ -195,6 +226,17 @@
                                (core-app-group-arguments term)))
             (result (apply-semantic-function function arguments)))
        (when (and (core-global-p function-term)
+                  (or (sem-blocked-case-p result)
+                      (sem-blocked-if-p result)))
+         (let* ((id (core-global-id function-term))
+                (definition (lookup-core-definition global-env id)))
+           (when (unfold-definition-p definition)
+             (setf result
+                   (make-sem-neutral
+                    :head (make-sem-neutral-head :kind :global :value id)
+                    :spine (list (make-sem-neutral-app :arguments arguments))
+                    :global-env global-env)))))
+       (when (and (core-global-p function-term)
                   (or (sem-choice-type-p result)
                       (sem-newtype-type-p result)))
          (let* ((id (core-global-id function-term))
@@ -202,7 +244,8 @@
                 (body (and definition (core-definition-body definition))))
            (when (and definition
                       (member (core-definition-kind definition)
-                              '(:function :inductive :nominal))
+                              '(:function :recursive-function
+                                :type-family :inductive :nominal))
                       body
                       (or (core-lam-group-p body)
                           (core-newtype-p body)))
@@ -306,7 +349,31 @@
                        (eval-core (core-case-scrutinee term)
                                   env
                                   global-env))))
-       (if (sem-constructor-p scrutinee)
+       (cond
+        ((sem-acc-intro-p scrutinee)
+         (let ((alternative
+                 (find-if
+                  (lambda (candidate)
+                    (and (not (core-case-alternative-impossible-p candidate))
+                         (string= "AccIntro"
+                                  (core-case-alternative-constructor-name
+                                   candidate))))
+                  (core-case-alternatives term))))
+           (if alternative
+               (let ((binders
+                       (core-case-alternative-binders alternative)))
+                 (unless (= 1 (length binders))
+                   (error 'core-eval-error
+                          :kind :pattern-arity-mismatch
+                          :message "AccIntro case alternative expects one binder"))
+                 (eval-core (core-case-alternative-body alternative)
+                            (semantic-env-extend
+                             env (list (sem-acc-intro-below scrutinee)))
+                            global-env))
+               (error 'core-eval-error
+                      :kind :pattern-match-failure
+                      :message "case scrutinee did not match any alternative"))))
+        ((sem-constructor-p scrutinee)
            (let ((alternative
                    (find-if
                     (lambda (candidate)
@@ -325,19 +392,84 @@
                               global-env))
                  (error 'core-eval-error
                         :kind :pattern-match-failure
-                        :message "case scrutinee did not match any alternative")))
-           (make-sem-blocked-case
-            :term term
-            :scrutinee scrutinee
-            :env env
-            :global-env global-env
-            :span (core-case-span term)))))
+                        :message "case scrutinee did not match any alternative"))))
+        (t
+         (make-sem-blocked-case
+          :term term
+          :scrutinee scrutinee
+          :env env
+          :global-env global-env
+          :span (core-case-span term))))))
     (core-meta
      (make-sem-meta
       :cell (core-meta-cell term)
       :arguments nil
       :term term
       :span (core-meta-span term)))
+    (core-equal
+     (make-sem-equal-type
+      :type (force-semantic-value
+             (eval-core (core-equal-type term) env global-env))
+      :left (force-semantic-value
+             (eval-core (core-equal-left term) env global-env))
+      :right (force-semantic-value
+              (eval-core (core-equal-right term) env global-env))
+      :term term
+      :span (core-equal-span term)))
+    (core-refl
+     (make-sem-refl
+      :type (force-semantic-value
+             (eval-core (core-refl-type term) env global-env))
+      :value (force-semantic-value
+              (eval-core (core-refl-value term) env global-env))
+      :term term
+      :span (core-refl-span term)))
+    (core-rewrite
+     (let* ((motive (eval-core (core-rewrite-motive term) env global-env))
+            (proof (force-semantic-value
+                    (eval-core (core-rewrite-proof term) env global-env)))
+            (value (force-semantic-value
+                    (eval-core (core-rewrite-value term) env global-env))))
+       (if (sem-refl-p proof)
+           value
+           (make-sem-blocked-rewrite
+            :motive motive
+            :proof proof
+            :value value
+            :term term
+            :span (core-rewrite-span term)))))
+    (core-acc
+     (make-sem-acc-type
+      :type (force-semantic-value
+             (eval-core (core-acc-type term) env global-env))
+      :relation (force-semantic-value
+                 (eval-core (core-acc-relation term) env global-env))
+      :index (force-semantic-value
+              (eval-core (core-acc-index term) env global-env))
+      :term term
+      :span (core-acc-span term)))
+    (core-acc-intro
+     (make-sem-acc-intro
+      :type (force-semantic-value
+             (eval-core (core-acc-intro-type term) env global-env))
+      :relation (force-semantic-value
+                 (eval-core (core-acc-intro-relation term) env global-env))
+      :index (force-semantic-value
+              (eval-core (core-acc-intro-index term) env global-env))
+      :below (force-semantic-value
+              (eval-core (core-acc-intro-below term) env global-env))
+      :term term
+      :span (core-acc-intro-span term)))
+    (core-wf-rec
+     (let ((evidence (force-semantic-value
+                      (eval-core (core-wf-rec-evidence term)
+                                 env global-env)))
+           (step (force-semantic-value
+                  (eval-core (core-wf-rec-step term) env global-env)))
+           (index (force-semantic-value
+                   (eval-core (core-wf-rec-index term) env global-env))))
+       (eval-wf-rec-value evidence step index
+                          (core-wf-rec-span term))))
     (core-rec-group
      (let* ((entries (core-rec-group-entries term))
             (cells (mapcar

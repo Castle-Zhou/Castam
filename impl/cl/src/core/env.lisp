@@ -7,6 +7,8 @@
   body
   total-p
   pure-p
+  result-erased-p
+  (coverage-complete-p t)
   span)
 
 (define-condition core-definition-error (error)

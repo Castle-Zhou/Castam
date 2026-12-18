@@ -120,6 +120,12 @@
     (core-meta (core-meta-span term))
     (core-newtype (core-newtype-span term))
     (core-coerce (core-coerce-span term))
+    (core-equal (core-equal-span term))
+    (core-refl (core-refl-span term))
+    (core-rewrite (core-rewrite-span term))
+    (core-acc (core-acc-span term))
+    (core-acc-intro (core-acc-intro-span term))
+    (core-wf-rec (core-wf-rec-span term))
     (t nil)))
 
 (defparameter *kernel-default-float-format* 'double-float)
@@ -172,6 +178,20 @@
                          :name "False"
                          :unique-id "std:False"
                          :arguments nil))
+           (nat-choice (make-core-choice
+                        :constructors
+                        (list (make-core-constructor-spec
+                               :name "Z"
+                               :payload-types nil
+                               :unique-id "std:Nat:ctor:Z")
+                              (make-core-constructor-spec
+                               :name "S"
+                               :payload-types (list nat)
+                               :unique-id "std:Nat:ctor:S"))
+                        :nominal-id "std:Nat"))
+           (void-choice (make-core-choice
+                         :constructors nil
+                         :nominal-id "std:Void"))
            (int (global "std:Int"))
            (float (global "std:Float"))
            (string (global "std:String"))
@@ -193,7 +213,8 @@
                       :result result
                       :total-p nil))))
       (list
-       (cons "std:Nat" (definition "std:Nat" :oracle type-zero nil))
+       (cons "std:Nat" (definition "std:Nat" :inductive type-zero nat-choice))
+       (cons "std:Void" (definition "std:Void" :inductive type-zero void-choice))
        (cons "std:Int" (definition "std:Int" :oracle type-zero nil))
        (cons "std:Float" (definition "std:Float" :oracle type-zero nil))
        (cons "std:String" (definition "std:String" :oracle type-zero nil))
@@ -250,6 +271,32 @@
       (reduce #'make-sem-level-max (rest levels)
               :initial-value (first levels))))
 
+(defvar *kernel-type-position-global-env* nil)
+(defvar *kernel-type-position-allowed-id* nil)
+
+(defun kernel-check-type-term-globals (term)
+  (let ((global-env *kernel-type-position-global-env*)
+        (allowed-id *kernel-type-position-allowed-id*))
+    (when global-env
+      (dolist (entry global-env)
+        (let* ((definition (cdr entry))
+               (id (core-definition-id definition)))
+          (when (and (not (equal id allowed-id))
+                     (or (not (core-definition-pure-p definition))
+                         (not (core-definition-total-p definition)))
+                     (core-term-contains-global-p term id))
+            (kernel-error
+             (if (not (core-definition-pure-p definition))
+                 :impure-in-type
+                 :non-total-in-type)
+             (format nil
+                     "definition ~S cannot be used in a type-level computation"
+                     id)
+             :span (core-term-span term)
+             :term term
+             :id id))))))
+  term)
+
 (defun kernel-require-universe (type term)
   (unless (sem-universe-p type)
     (kernel-error :not-a-type
@@ -258,6 +305,7 @@
                   :term term
                   :actual type
                   :reason :not-a-type))
+  (kernel-check-type-term-globals term)
   type)
 
 (defun kernel-check-compatible (actual expected term)
@@ -542,6 +590,7 @@
     underlying-type))
 
 (defun kernel-infer-coerce (global-env context term)
+  (kernel-check-type-term-globals (core-coerce-type term))
   (let* ((inner-term (core-coerce-term term))
          (source-type (infer-core-term global-env context inner-term))
          (target-term (core-coerce-type term))
@@ -636,6 +685,7 @@
      :span (core-choice-span term))))
 
 (defun kernel-infer-constructor (global-env context term)
+  (kernel-check-type-term-globals (core-constructor-owner term))
   (let* ((owner-term (core-constructor-owner term))
          (owner-value
            (kernel-resolve-choice-value
@@ -674,6 +724,278 @@
               for payload-type in payload-types
               do (check-core-term global-env context argument payload-type))
         owner-value))))
+
+(defun kernel-semantic-neutral-var-level (value)
+  (let ((value (force-semantic-value value)))
+    (when (and (sem-neutral-p value)
+               (null (sem-neutral-spine value))
+               (eq (sem-neutral-head-kind (sem-neutral-head value)) :var))
+      (sem-neutral-head-value (sem-neutral-head value)))))
+
+(defun kernel-semantic-contains-level-p (value level)
+  (let ((value (force-semantic-value value)))
+    (cond
+      ((sem-neutral-p value)
+       (let ((head (sem-neutral-head value)))
+         (or (and (eq (sem-neutral-head-kind head) :var)
+                  (eql (sem-neutral-head-value head) level))
+             (some (lambda (frame)
+                     (cond
+                       ((sem-neutral-app-p frame)
+                        (some (lambda (argument)
+                                (kernel-semantic-contains-level-p
+                                 argument level))
+                              (sem-neutral-app-arguments frame)))
+                       (t nil)))
+                   (sem-neutral-spine value)))))
+      ((sem-constructor-p value)
+       (or (kernel-semantic-contains-level-p
+            (sem-constructor-owner value) level)
+           (some (lambda (argument)
+                   (kernel-semantic-contains-level-p argument level))
+                 (sem-constructor-arguments value))))
+      ((sem-record-value-p value)
+       (some (lambda (entry)
+               (kernel-semantic-contains-level-p
+                (sem-record-entry-value entry) level))
+             (sem-record-value-entries value)))
+      ((sem-equal-type-p value)
+       (or (kernel-semantic-contains-level-p
+            (sem-equal-type-type value) level)
+           (kernel-semantic-contains-level-p
+            (sem-equal-type-left value) level)
+           (kernel-semantic-contains-level-p
+            (sem-equal-type-right value) level)))
+      ((sem-refl-p value)
+       (or (kernel-semantic-contains-level-p
+            (sem-refl-type value) level)
+           (kernel-semantic-contains-level-p
+            (sem-refl-value value) level)))
+      ((sem-blocked-rewrite-p value)
+       (or (kernel-semantic-contains-level-p
+            (sem-blocked-rewrite-motive value) level)
+           (kernel-semantic-contains-level-p
+            (sem-blocked-rewrite-proof value) level)
+           (kernel-semantic-contains-level-p
+            (sem-blocked-rewrite-value value) level)))
+      ((sem-blocked-case-p value)
+       (or (kernel-semantic-contains-level-p
+            (sem-blocked-case-scrutinee value) level)
+           (some (lambda (entry)
+                   (kernel-semantic-contains-level-p entry level))
+                 (sem-blocked-case-env value))))
+      ((sem-blocked-if-p value)
+       (or (kernel-semantic-contains-level-p
+            (sem-blocked-if-condition value) level)
+           (kernel-semantic-contains-level-p
+            (sem-blocked-if-then value) level)
+           (kernel-semantic-contains-level-p
+            (sem-blocked-if-else value) level)))
+      ((sem-lam-group-p value)
+       (some (lambda (entry)
+               (kernel-semantic-contains-level-p entry level))
+             (sem-lam-group-env value)))
+      ((sem-pi-group-p value)
+       (some (lambda (entry)
+               (kernel-semantic-contains-level-p entry level))
+             (sem-pi-group-env value)))
+      ((sem-choice-type-p value)
+       (some (lambda (entry)
+               (kernel-semantic-contains-level-p entry level))
+             (sem-choice-type-env value)))
+      ((sem-record-type-p value)
+       (some (lambda (entry)
+               (kernel-semantic-contains-level-p entry level))
+             (sem-record-type-env value)))
+      ((sem-newtype-type-p value)
+       (or (kernel-semantic-contains-level-p
+            (sem-newtype-type-underlying value) level)
+           (some (lambda (entry)
+                   (kernel-semantic-contains-level-p entry level))
+                 (sem-newtype-type-env value))))
+      ((sem-meta-p value)
+       (some (lambda (argument)
+               (kernel-semantic-contains-level-p argument level))
+             (sem-meta-arguments value)))
+      (t nil))))
+
+(defun kernel-unify-results (statuses)
+  (cond
+    ((member :impossible statuses) :impossible)
+    ((member :unresolved statuses) :unresolved)
+    (t :ok)))
+
+(defun kernel-reversible-unify (type left right)
+  (let ((left (force-semantic-value left))
+        (right (force-semantic-value right)))
+    (multiple-value-bind (ok reason)
+        (if type
+            (convert-value type left right)
+            (convert-canonical left right))
+      (declare (ignore reason))
+      (when ok
+        (return-from kernel-reversible-unify (values :ok nil))))
+    (let ((left-level (kernel-semantic-neutral-var-level left))
+          (right-level (kernel-semantic-neutral-var-level right)))
+      (cond
+        ((and left-level
+              (not (kernel-semantic-contains-level-p right left-level)))
+         (values :ok (list (cons left-level right))))
+        ((and right-level
+              (not (kernel-semantic-contains-level-p left right-level)))
+         (values :ok (list (cons right-level left))))
+        ((and left-level right-level)
+         (values :unresolved nil))
+        ((and (sem-constructor-p left) (sem-constructor-p right))
+         (unless (and (string= (sem-constructor-name left)
+                               (sem-constructor-name right))
+                      (let ((left-id (sem-constructor-unique-id left))
+                            (right-id (sem-constructor-unique-id right)))
+                        (or (and (null left-id) (null right-id))
+                            (equal left-id right-id))))
+           (return-from kernel-reversible-unify
+             (values :impossible nil)))
+         (let* ((argument-count (length (sem-constructor-arguments left))))
+           (unless (= argument-count
+                      (length (sem-constructor-arguments right)))
+             (return-from kernel-reversible-unify
+               (values :unresolved nil)))
+           (let ((payload-types nil)
+                 (owner (force-semantic-value (sem-constructor-owner left))))
+             (when (sem-choice-type-p owner)
+               (let ((spec (find-choice-constructor-spec-by-key
+                            owner
+                            (sem-constructor-name left)
+                            (sem-constructor-unique-id left))))
+                 (when spec
+                   (setf payload-types
+                         (eval-choice-payload-types owner spec)))))
+             (let ((statuses nil)
+                   (substitutions nil))
+               (loop for left-arg in (sem-constructor-arguments left)
+                     for right-arg in (sem-constructor-arguments right)
+                     for index from 0
+                     do (multiple-value-bind (status subs)
+                            (kernel-reversible-unify
+                             (nth index payload-types)
+                             left-arg right-arg)
+                          (push status statuses)
+                          (setf substitutions
+                                (append substitutions subs))))
+               (let ((status (kernel-unify-results statuses)))
+                 (values status
+                         (when (eq status :ok) substitutions)))))))
+        ((and (sem-literal-p left) (sem-literal-p right))
+         (if (%literal-values-equal-p left right)
+             (values :ok nil)
+             (values :impossible nil)))
+        ((and (or (sem-constructor-p left) (sem-literal-p left))
+              (or (sem-constructor-p right) (sem-literal-p right)))
+         (values :impossible nil))
+        ((and (sem-refl-p left) (sem-refl-p right))
+         (multiple-value-bind (status subs)
+             (kernel-reversible-unify
+              (sem-refl-type left)
+              (sem-refl-value left)
+              (sem-refl-value right))
+           (values status subs)))
+        ((or (sem-constructor-p left) (sem-constructor-p right)
+             (sem-literal-p left) (sem-literal-p right)
+             (sem-refl-p left) (sem-refl-p right))
+         (values :unresolved nil))
+        (t (values :unresolved nil))))))
+
+(defun kernel-refine-context (context target-level replacement)
+  (let* ((context (ensure-kernel-context context))
+         (depth (kernel-context-depth context))
+         (bindings (kernel-context-bindings context)))
+    (make-kernel-context
+     :depth depth
+     :bindings
+     (loop for binding in bindings
+           for index from 0
+           for level = (- depth 1 index)
+           collect
+           (let ((copy (copy-kernel-binding binding)))
+             (setf (kernel-binding-type copy)
+                   (kernel-subst-semantic
+                    (kernel-binding-type binding)
+                    target-level
+                    replacement))
+             (setf (kernel-binding-definition copy)
+                   (if (= level target-level)
+                       replacement
+                       (let ((definition
+                               (kernel-binding-definition binding)))
+                         (when definition
+                           (kernel-subst-semantic
+                            definition target-level replacement)))))
+             copy)))))
+
+(defun kernel-constructor-matches-spec-p (value spec)
+  (and (sem-constructor-p value)
+       (string= (sem-constructor-name value)
+                (core-constructor-spec-name spec))
+       (let ((left (sem-constructor-unique-id value))
+             (right (core-constructor-spec-unique-id spec)))
+         (or (and (null left) (null right))
+             (equal left right)))))
+
+(defun kernel-case-refine-branch-context
+    (global-env context scrutinee choice-type spec binders payload-types span)
+  (let* ((context (ensure-kernel-context context))
+         (depth (kernel-context-depth context))
+         (scrutinee-value
+           (handler-case
+               (kernel-evaluate-type global-env context scrutinee)
+             (core-eval-error () nil)))
+         (matched-value
+           (and scrutinee-value
+                (kernel-constructor-matches-spec-p scrutinee-value spec)
+                (= (length (sem-constructor-arguments scrutinee-value))
+                   (length binders))))
+         (arguments
+           (if matched-value
+               (sem-constructor-arguments scrutinee-value)
+               (loop for index from 0 below (length binders)
+                     collect (make-sem-neutral-var (+ depth index)))))
+         (extended context))
+    (loop for binder in binders
+          for payload-type in payload-types
+          for argument in arguments
+          do (setf extended
+                   (kernel-context-extend
+                    extended
+                    (core-binder-name binder)
+                    payload-type
+                    :multiplicity (core-binder-multiplicity binder)
+                    :visibility (core-binder-visibility binder)
+                    :relevance (core-binder-relevance binder)
+                    :definition (when matched-value argument)
+                    :span (core-binder-span binder))))
+    (let* ((constructor-value
+             (if matched-value
+                 scrutinee-value
+                 (make-sem-constructor
+                  :owner choice-type
+                  :owner-term
+                  (handler-case
+                      (readback-value choice-type depth)
+                    (core-eval-error ()
+                      (make-core-global :id "<choice>")))
+                  :name (core-constructor-spec-name spec)
+                  :unique-id (core-constructor-spec-unique-id spec)
+                  :arguments arguments
+                  :term nil
+                  :span span)))
+           (target-level
+             (when (core-var-p scrutinee)
+               (- depth 1 (core-var-index scrutinee)))))
+      (values
+       (if (and (integerp target-level) (>= target-level 0))
+           (kernel-refine-context extended target-level constructor-value)
+           extended)
+       constructor-value))))
 
 (defun kernel-check-case-binders (global-env context binders payload-types alternative)
   (unless (= (length payload-types) (length binders))
@@ -715,48 +1037,289 @@
                                :actual binder-domain
                                :reason reason))))))
 
-(defun kernel-check-case-alternative (global-env context choice-type
-                                      result-type alternative)
+(defun kernel-check-case-alternative
+    (global-env context scrutinee choice-type result-type result-term
+     motive-value alternative)
   (let* ((name (core-case-alternative-constructor-name alternative))
          (unique-id
            (core-case-alternative-constructor-unique-id alternative))
          (spec (find-choice-constructor-spec-by-key
                 choice-type name unique-id)))
-    (unless spec
+    (cond
+      ((core-case-alternative-impossible-p alternative)
+       (when spec
+         (kernel-error :invalid-impossible-branch
+                       (format nil
+                               "impossible branch names reachable constructor ~S"
+                               name)
+                       :span (core-case-alternative-span alternative)
+                       :term alternative)))
+      (t
+       (unless spec
+         (kernel-error :unknown-constructor
+                       (format nil
+                               "case alternative names unknown constructor ~S"
+                               name)
+                       :span (core-case-alternative-span alternative)
+                       :term alternative))
+       (let ((payload-types (eval-choice-payload-types choice-type spec))
+             (binders (core-case-alternative-binders alternative)))
+         (kernel-check-case-binders global-env context
+                                    binders payload-types alternative)
+         (multiple-value-bind (branch-context constructor-value)
+             (kernel-case-refine-branch-context
+              global-env context scrutinee choice-type spec binders
+              payload-types (core-case-alternative-span alternative))
+           (let ((branch-type
+                   (if motive-value
+                       (apply-semantic-function motive-value
+                                                (list constructor-value))
+                       (if result-term
+                           (kernel-evaluate-type global-env branch-context
+                                                 result-term)
+                           result-type))))
+             (unless (core-case-alternative-body alternative)
+               (kernel-error :missing-branch-body
+                             "case alternative has no body"
+                             :span (core-case-alternative-span alternative)
+                             :term alternative))
+             (check-core-term global-env
+                              branch-context
+                              (core-case-alternative-body alternative)
+                              branch-type))))))))
+
+(defun kernel-acc-below-type (global-env context acc-type)
+  (let* ((domain (sem-acc-type-type acc-type))
+         (relation (sem-acc-type-relation acc-type))
+         (index (sem-acc-type-index acc-type))
+         (span (sem-acc-type-span acc-type))
+         (depth (kernel-context-depth context))
+         (y-neutral (make-sem-neutral-var depth))
+         (relation-result
+           (handler-case
+               (apply-semantic-function relation (list y-neutral index))
+             (core-eval-error (condition)
+               (kernel-error :invalid-acc-type
+                             (core-eval-error-message condition)
+                             :span span :term acc-type))))
+         (binder-y
+           (make-core-binder
+            :name "$acc-y"
+            :type (readback-value domain depth)
+            :multiplicity :default
+            :visibility :explicit
+            :relevance :runtime
+            :span span))
+         (binder-proof
+           (make-core-binder
+            :name "$acc-proof"
+            :type (readback-value relation-result (1+ depth))
+            :multiplicity :default
+            :visibility :explicit
+            :relevance :erased
+            :span span))
+         (result-type
+           (make-sem-acc-type
+            :type domain
+            :relation relation
+            :index y-neutral
+            :term nil
+            :span span))
+         (pi-term
+           (make-core-pi-group
+            :binders (list binder-y binder-proof)
+            :result (readback-value result-type (+ depth 2))
+            :total-p t
+            :span span)))
+    (kernel-evaluate-type global-env context pi-term)))
+
+(defun kernel-check-acc-case-alternative
+    (global-env context scrutinee acc-type result-type result-term
+     motive-value alternative)
+  (let ((name (core-case-alternative-constructor-name alternative))
+        (unique-id
+          (core-case-alternative-constructor-unique-id alternative))
+        (binders (core-case-alternative-binders alternative)))
+    (unless (string= name "AccIntro")
       (kernel-error :unknown-constructor
                     (format nil
-                            "case alternative names unknown constructor ~S"
+                            "Acc case alternative names unknown constructor ~S"
                             name)
                     :span (core-case-alternative-span alternative)
                     :term alternative))
-    (let ((payload-types (eval-choice-payload-types choice-type spec))
-          (binders (core-case-alternative-binders alternative)))
+    (unless (or (null unique-id) (equal unique-id "std:AccIntro"))
+      (kernel-error :unknown-constructor
+                    "AccIntro alternative has invalid identity"
+                    :span (core-case-alternative-span alternative)
+                    :term alternative))
+    (unless (= 1 (length binders))
+      (kernel-error :case-alternative-arity
+                    "AccIntro branch must bind the below function"
+                    :span (core-case-alternative-span alternative)
+                    :term alternative))
+    (when (core-case-alternative-impossible-p alternative)
+      (kernel-error :invalid-impossible-branch
+                    "AccIntro branch is reachable"
+                    :span (core-case-alternative-span alternative)
+                    :term alternative))
+    (let* ((below-type (kernel-acc-below-type global-env context acc-type))
+           (binder (first binders)))
       (kernel-check-case-binders global-env context
-                                 binders payload-types alternative)
-      (let ((body-context context))
-        (loop for binder in binders
-              for payload-type in payload-types
-              do (setf body-context
-                       (kernel-context-extend
-                        body-context
-                        (core-binder-name binder)
-                        payload-type
-                        :multiplicity (core-binder-multiplicity binder)
-                        :visibility (core-binder-visibility binder)
-                        :relevance (core-binder-relevance binder)
-                        :span (core-binder-span binder))))
-        (check-core-term global-env
-                         body-context
-                         (core-case-alternative-body alternative)
-                         result-type)))))
+                                 binders (list below-type) alternative)
+      (let* ((depth (kernel-context-depth context))
+             (scrutinee-value
+               (handler-case
+                   (kernel-evaluate-type global-env context scrutinee)
+                 (core-eval-error () nil)))
+             (matched (and scrutinee-value
+                           (sem-acc-intro-p scrutinee-value)))
+             (below-value
+               (if matched
+                   (sem-acc-intro-below scrutinee-value)
+                   (make-sem-neutral-var depth)))
+             (constructor-value
+               (if matched
+                   scrutinee-value
+                   (make-sem-acc-intro
+                    :type (sem-acc-type-type acc-type)
+                    :relation (sem-acc-type-relation acc-type)
+                    :index (sem-acc-type-index acc-type)
+                    :below below-value
+                    :term nil
+                    :span (core-case-alternative-span alternative))))
+             (extended-context
+               (kernel-context-extend
+                context
+                (core-binder-name binder)
+                below-type
+                :multiplicity (core-binder-multiplicity binder)
+                :visibility (core-binder-visibility binder)
+                :relevance (core-binder-relevance binder)
+                :definition (when matched below-value)
+                :span (core-binder-span binder)))
+             (target-level
+               (when (core-var-p scrutinee)
+                 (- depth 1 (core-var-index scrutinee))))
+             (branch-context
+               (if (and (integerp target-level) (>= target-level 0))
+                   (kernel-refine-context extended-context
+                                          target-level constructor-value)
+                   extended-context)))
+        (let ((branch-type
+                (if motive-value
+                    (apply-semantic-function motive-value
+                                             (list constructor-value))
+                    (if result-term
+                        (kernel-evaluate-type global-env branch-context
+                                              result-term)
+                        result-type))))
+          (unless (core-case-alternative-body alternative)
+            (kernel-error :missing-branch-body
+                          "case alternative has no body"
+                          :span (core-case-alternative-span alternative)
+                          :term alternative))
+          (check-core-term global-env branch-context
+                           (core-case-alternative-body alternative)
+                           branch-type))))))
+
+(defun kernel-check-equality-case-alternative
+    (global-env context equality-type result-type result-term motive-value
+     alternative)
+  (let ((name (core-case-alternative-constructor-name alternative))
+        (unique-id
+          (core-case-alternative-constructor-unique-id alternative))
+        (binders (core-case-alternative-binders alternative)))
+    (unless (string= name "Refl")
+      (kernel-error :unknown-constructor
+                    (format nil
+                            "equality case alternative names unknown constructor ~S"
+                            name)
+                    :span (core-case-alternative-span alternative)
+                    :term alternative))
+    (unless (or (null unique-id) (equal unique-id "std:Refl"))
+      (kernel-error :unknown-constructor
+                    "equality case Refl alternative has invalid identity"
+                    :span (core-case-alternative-span alternative)
+                    :term alternative))
+    (unless (null binders)
+      (kernel-error :case-alternative-arity
+                    "Refl branch must not bind payload values"
+                    :span (core-case-alternative-span alternative)
+                    :term alternative))
+    (multiple-value-bind (status substitutions)
+        (kernel-reversible-unify
+         (sem-equal-type-type equality-type)
+         (sem-equal-type-left equality-type)
+         (sem-equal-type-right equality-type))
+      (cond
+        ((eq status :impossible)
+         (unless (core-case-alternative-impossible-p alternative)
+           (kernel-error :invalid-refl-refinement
+                         "Refl pattern cannot match contradictory equality indices"
+                         :span (core-case-alternative-span alternative)
+                         :term alternative))
+         t)
+        ((eq status :unresolved)
+         (kernel-error :cannot-refine-equality
+                       "Refl pattern requires reversible index refinement"
+                       :span (core-case-alternative-span alternative)
+                       :term alternative))
+        ((core-case-alternative-impossible-p alternative)
+         (kernel-error :invalid-impossible-branch
+                       "impossible branch is reachable under Refl refinement"
+                       :span (core-case-alternative-span alternative)
+                       :term alternative))
+        (t
+         (unless (core-case-alternative-body alternative)
+           (kernel-error :missing-branch-body
+                         "case alternative has no body"
+                         :span (core-case-alternative-span alternative)
+                         :term alternative))
+         (let ((branch-context context))
+           (dolist (substitution substitutions)
+             (setf branch-context
+                   (kernel-refine-context
+                    branch-context
+                    (car substitution)
+                    (cdr substitution))))
+           (let* ((refl-value
+                    (make-sem-refl
+                     :type (sem-equal-type-type equality-type)
+                     :value (sem-equal-type-left equality-type)
+                     :term nil
+                     :span (core-case-alternative-span alternative)))
+                  (branch-type
+                    (if motive-value
+                        (apply-semantic-function motive-value
+                                                 (list refl-value))
+                        (if result-term
+                            (kernel-evaluate-type global-env branch-context
+                                                  result-term)
+                            result-type))))
+             (dolist (substitution substitutions)
+               (setf branch-type
+                     (kernel-subst-semantic
+                      branch-type
+                      (car substitution)
+                      (cdr substitution))))
+             (check-core-term global-env
+                              branch-context
+                              (core-case-alternative-body alternative)
+                              branch-type))))))))
 
 (defun kernel-infer-case (global-env context term)
   (let* ((scrutinee-term (core-case-scrutinee term))
          (scrutinee-type
            (infer-core-term global-env context scrutinee-term))
+         (forced-scrutinee-type (force-semantic-value scrutinee-type))
+         (equality-type (when (sem-equal-type-p forced-scrutinee-type)
+                          forced-scrutinee-type))
+         (acc-type (when (sem-acc-type-p forced-scrutinee-type)
+                     forced-scrutinee-type))
          (choice-type
-           (kernel-resolve-choice-value global-env scrutinee-type)))
-    (unless choice-type
+           (unless (or equality-type acc-type)
+             (kernel-resolve-choice-value global-env scrutinee-type))))
+    (unless (or choice-type equality-type acc-type)
       (kernel-error :not-a-choice
                     "case scrutinee does not have a choice type"
                     :span (core-case-span term)
@@ -774,13 +1337,14 @@
       (let ((declared-value
               (kernel-evaluate-type global-env context declared-term)))
         (multiple-value-bind (ok reason)
-            (convert-type declared-value choice-type)
+            (convert-type declared-value
+                          (or equality-type acc-type choice-type))
           (unless ok
             (kernel-error :scrutinee-type-mismatch
                           "case scrutinee type does not match declared type"
                           :span (core-case-span term)
                           :term term
-                          :expected choice-type
+                          :expected (or equality-type acc-type choice-type)
                           :actual declared-value
                           :reason reason)))))
     (let ((result-term (core-case-result-type term)))
@@ -792,9 +1356,65 @@
       (let ((result-universe
               (infer-core-term global-env context result-term)))
         (kernel-require-universe result-universe result-term))
-      (let ((result-type
-              (kernel-evaluate-type global-env context result-term))
-            (seen nil))
+      (let* ((result-type
+               (kernel-evaluate-type global-env context result-term))
+             (motive-term (core-case-motive term))
+             (motive-value nil)
+             (depth (kernel-context-depth context))
+             (seen nil))
+        (when motive-term
+          (kernel-check-type-term-globals motive-term)
+          (let ((motive-type
+                  (infer-core-term global-env context motive-term)))
+            (unless (sem-pi-group-p motive-type)
+              (kernel-error :invalid-motive
+                            "case motive must have a function type"
+                            :span (core-case-span term)
+                            :term motive-term
+                            :actual motive-type))
+            (let ((binders
+                    (core-pi-group-binders
+                     (sem-pi-group-term motive-type))))
+              (unless (= 1 (length binders))
+                (kernel-error :invalid-motive
+                              "case motive must take exactly one scrutinee"
+                              :span (core-case-span term)
+                              :term motive-term)))
+            (multiple-value-bind (ok reason)
+                (convert-type (instantiate-pi-domain motive-type nil)
+                              scrutinee-type)
+              (unless ok
+                (kernel-error :motive-domain-mismatch
+                              "case motive domain does not match scrutinee type"
+                              :span (core-case-span term)
+                              :term motive-term
+                              :expected scrutinee-type
+                              :actual (instantiate-pi-domain motive-type nil)
+                              :reason reason)))
+            (let ((fresh (make-sem-neutral-var depth)))
+              (unless (sem-universe-p
+                       (instantiate-pi-result motive-type (list fresh)))
+                (kernel-error :invalid-motive
+                              "case motive result must be a type"
+                              :span (core-case-span term)
+                              :term motive-term)))
+            (setf motive-value
+                  (kernel-evaluate-type global-env context motive-term))
+            (let* ((scrutinee-value
+                     (kernel-evaluate-type global-env context scrutinee-term))
+                   (applied
+                     (apply-semantic-function motive-value
+                                              (list scrutinee-value))))
+              (multiple-value-bind (ok reason)
+                  (convert-type applied result-type)
+                (unless ok
+                  (kernel-error :motive-result-mismatch
+                                "case motive applied to scrutinee does not match result type"
+                                :span (core-case-span term)
+                                :term motive-term
+                                :expected result-type
+                                :actual applied
+                                :reason reason))))))
         (dolist (alternative (core-case-alternatives term))
           (let ((name (core-case-alternative-constructor-name alternative))
                 (unique-id
@@ -808,10 +1428,256 @@
                               :span (core-case-alternative-span alternative)
                               :term alternative))
               (push key seen))
-            (kernel-check-case-alternative global-env context
-                                           choice-type result-type
-                                           alternative)))
+            (cond
+              (equality-type
+               (kernel-check-equality-case-alternative
+                global-env context equality-type result-type result-term
+                motive-value alternative))
+              (acc-type
+               (kernel-check-acc-case-alternative
+                global-env context scrutinee-term acc-type result-type
+                result-term motive-value alternative))
+              (t
+               (kernel-check-case-alternative
+                global-env context scrutinee-term
+                choice-type result-type result-term motive-value
+                alternative)))))
         result-type))))
+
+
+(defun core-term-target-var-occurs-p (term targets depth)
+  (etypecase term
+    (core-var
+     (let ((offset (- (core-var-index term) depth)))
+       (member offset targets :test #'eql)))
+    (core-global nil)
+    (core-universe
+     (core-term-target-var-occurs-p (core-universe-level term) targets depth))
+    (core-literal nil)
+    (core-meta nil)
+    (core-pi-group
+     (let ((current depth))
+       (dolist (binder (core-pi-group-binders term))
+         (when (core-term-target-var-occurs-p
+                (core-binder-type binder) targets current)
+           (return-from core-term-target-var-occurs-p t))
+         (incf current))
+       (core-term-target-var-occurs-p
+        (core-pi-group-result term) targets current)))
+    (core-lam-group
+     (let ((current depth))
+       (dolist (binder (core-lam-group-binders term))
+         (when (core-term-target-var-occurs-p
+                (core-binder-type binder) targets current)
+           (return-from core-term-target-var-occurs-p t))
+         (incf current))
+       (core-term-target-var-occurs-p
+        (core-lam-group-body term) targets current)))
+    (core-app-group
+     (or (core-term-target-var-occurs-p
+          (core-app-group-function term) targets depth)
+         (some (lambda (argument)
+                 (core-term-target-var-occurs-p argument targets depth))
+               (core-app-group-arguments term))))
+    (core-record-type
+     (let ((current depth))
+       (dolist (field (core-record-type-fields term))
+         (when (core-term-target-var-occurs-p
+                (core-field-type field) targets current)
+           (return-from core-term-target-var-occurs-p t))
+         (incf current))
+       nil))
+    (core-record-value
+     (some (lambda (entry)
+             (core-term-target-var-occurs-p
+              (core-record-entry-value entry) targets depth))
+           (core-record-value-entries term)))
+    (core-projection
+     (core-term-target-var-occurs-p
+      (core-projection-object term) targets depth))
+    (core-let
+     (or (core-term-target-var-occurs-p
+          (core-let-value term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-let-body term) targets (1+ depth))))
+    (core-if
+     (or (core-term-target-var-occurs-p
+          (core-if-condition term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-if-then term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-if-else term) targets depth)))
+    (core-choice
+     (some (lambda (spec)
+             (some (lambda (payload)
+                     (core-term-target-var-occurs-p
+                      payload targets depth))
+                   (core-constructor-spec-payload-types spec)))
+           (core-choice-constructors term)))
+    (core-constructor-spec
+     (some (lambda (payload)
+             (core-term-target-var-occurs-p
+              payload targets depth))
+           (core-constructor-spec-payload-types term)))
+    (core-constructor
+     (or (core-term-target-var-occurs-p
+          (core-constructor-owner term) targets depth)
+         (some (lambda (argument)
+                 (core-term-target-var-occurs-p
+                  argument targets depth))
+               (core-constructor-arguments term))))
+    (core-case
+     (or (core-term-target-var-occurs-p
+          (core-case-scrutinee term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-case-scrutinee-type term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-case-result-type term) targets depth)
+         (and (core-case-motive term)
+              (core-term-target-var-occurs-p
+               (core-case-motive term) targets depth))
+         (some (lambda (alternative)
+                 (let ((current depth))
+                   (dolist (binder (core-case-alternative-binders alternative))
+                     (when (core-term-target-var-occurs-p
+                            (core-binder-type binder) targets current)
+                       (return-from core-term-target-var-occurs-p t))
+                     (incf current))
+                   (and (core-case-alternative-body alternative)
+                        (core-term-target-var-occurs-p
+                         (core-case-alternative-body alternative)
+                         targets current))))
+               (core-case-alternatives term))))
+    (core-rec-group
+     (let ((current depth))
+       (some (lambda (entry)
+               (let ((type-hit
+                       (core-term-target-var-occurs-p
+                        (core-rec-entry-type entry) targets depth))
+                     (body-hit
+                       (core-term-target-var-occurs-p
+                        (core-rec-entry-body entry) targets current)))
+                 (incf current)
+                 (or type-hit body-hit)))
+             (core-rec-group-entries term))))
+    (core-newtype
+     (core-term-target-var-occurs-p
+      (core-newtype-underlying term) targets depth))
+    (core-coerce
+     (or (core-term-target-var-occurs-p
+          (core-coerce-term term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-coerce-type term) targets depth)))
+    (core-equal
+     (or (core-term-target-var-occurs-p
+          (core-equal-type term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-equal-left term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-equal-right term) targets depth)))
+    (core-refl
+     (or (core-term-target-var-occurs-p
+          (core-refl-type term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-refl-value term) targets depth)))
+    (core-rewrite
+     (or (core-term-target-var-occurs-p
+          (core-rewrite-motive term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-rewrite-proof term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-rewrite-value term) targets depth)))
+    (core-acc
+     (or (core-term-target-var-occurs-p
+          (core-acc-type term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-acc-relation term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-acc-index term) targets depth)))
+    (core-acc-intro
+     (or (core-term-target-var-occurs-p
+          (core-acc-intro-type term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-acc-intro-relation term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-acc-intro-index term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-acc-intro-below term) targets depth)))
+    (core-wf-rec
+     (or (core-term-target-var-occurs-p
+          (core-wf-rec-evidence term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-wf-rec-step term) targets depth)
+         (core-term-target-var-occurs-p
+          (core-wf-rec-index term) targets depth)))))
+
+(defun core-mutual-positive-p (term targets depth)
+  (etypecase term
+    (core-var t)
+    (core-global t)
+    (core-universe t)
+    (core-literal t)
+    (core-meta t)
+    (core-pi-group
+     (let ((current depth))
+       (dolist (binder (core-pi-group-binders term))
+         (when (core-term-target-var-occurs-p
+                (core-binder-type binder) targets current)
+           (return-from core-mutual-positive-p nil))
+         (incf current))
+       (core-mutual-positive-p
+        (core-pi-group-result term) targets current)))
+    (core-lam-group
+     (let ((current depth))
+       (dolist (binder (core-lam-group-binders term))
+         (when (core-term-target-var-occurs-p
+                (core-binder-type binder) targets current)
+           (return-from core-mutual-positive-p nil))
+         (incf current))
+       (core-mutual-positive-p
+        (core-lam-group-body term) targets current)))
+    (core-app-group
+     (let ((function (core-app-group-function term))
+           (arguments (core-app-group-arguments term)))
+       (if (and (core-var-p function)
+                (member (- (core-var-index function) depth)
+                        targets :test #'eql))
+           (every (lambda (argument)
+                    (not (core-term-target-var-occurs-p
+                          argument targets depth)))
+                  arguments)
+           (not (core-term-target-var-occurs-p term targets depth)))))
+    (core-record-type
+     (let ((current depth))
+       (dolist (field (core-record-type-fields term))
+         (unless (core-mutual-positive-p
+                  (core-field-type field) targets current)
+           (return-from core-mutual-positive-p nil))
+         (incf current))
+       t))
+    (core-choice
+     (every (lambda (spec)
+              (core-mutual-positive-p spec targets depth))
+            (core-choice-constructors term)))
+    (core-constructor-spec
+     (every (lambda (payload)
+              (core-mutual-positive-p payload targets depth))
+            (core-constructor-spec-payload-types term)))
+    (core-let
+     (and (not (core-term-target-var-occurs-p
+                (core-let-value term) targets depth))
+          (core-mutual-positive-p
+           (core-let-body term) targets (1+ depth))))
+    (core-newtype
+     (core-mutual-positive-p
+      (core-newtype-underlying term) targets depth))
+    (core-coerce
+     (and (core-mutual-positive-p
+           (core-coerce-term term) targets depth)
+          (core-mutual-positive-p
+           (core-coerce-type term) targets depth)))
+    (t
+     (not (core-term-target-var-occurs-p term targets depth)))))
 
 (defun kernel-infer-rec-group (global-env context term)
   (let ((entries (core-rec-group-entries term))
@@ -838,6 +1704,28 @@
           (push (kernel-evaluate-type global-env context type-term)
                 type-values)))
       (setf type-values (nreverse type-values))
+      (let* ((entry-count (length entries))
+             (targets
+               (loop for index from 0 below entry-count
+                     collect (- entry-count 1 index))))
+        (loop for entry in entries
+              for type-value in type-values
+              for base in targets
+              do (when (sem-universe-p type-value)
+                   (let ((body (core-rec-entry-body entry)))
+                     (when (and body
+                                (or (core-choice-p
+                                     (core-leading-lambda-body body))
+                                    (core-newtype-p
+                                     (core-leading-lambda-body body)))
+                                (not (core-mutual-positive-p body targets 0)))
+                       (kernel-error
+                        :non-positive-recursive-type
+                        (format nil
+                                "mutual recursive type ~S contains a non-positive occurrence"
+                                (core-rec-entry-name entry))
+                        :span (core-rec-entry-span entry)
+                        :id (core-rec-entry-name entry)))))))
       (let ((body-context context))
         (loop for entry in entries
               for type-value in type-values
@@ -874,6 +1762,394 @@
          :env (kernel-env-for-context context)
          :global-env global-env
          :span (core-rec-group-span term))))))
+
+(defun kernel-infer-equal (global-env context term)
+  (let* ((type-term (core-equal-type term))
+         (type-universe (infer-core-term global-env context type-term)))
+    (kernel-require-universe type-universe type-term)
+    (let ((domain (kernel-evaluate-type global-env context type-term)))
+      (dolist (endpoint (list (core-equal-left term)
+                              (core-equal-right term)))
+        (kernel-check-type-term-globals endpoint)
+        (let ((endpoint-type (infer-core-term global-env context endpoint)))
+          (multiple-value-bind (ok reason)
+              (convert-type endpoint-type domain)
+            (unless ok
+              (kernel-error :type-mismatch
+                            "equality endpoint type does not match equality type"
+                            :span (core-equal-span term)
+                            :term endpoint
+                            :expected domain
+                            :actual endpoint-type
+                            :reason reason)))))
+      (make-sem-universe
+       :level (sem-universe-level type-universe)
+       :term term
+       :span (core-equal-span term)))))
+
+(defun kernel-infer-refl (global-env context term)
+  (let* ((type-term (core-refl-type term))
+         (type-universe (infer-core-term global-env context type-term)))
+    (kernel-require-universe type-universe type-term)
+    (let* ((domain (kernel-evaluate-type global-env context type-term))
+           (value-term (core-refl-value term)))
+      (kernel-check-type-term-globals value-term)
+      (check-core-term global-env context value-term domain)
+      (let ((value (kernel-evaluate-type global-env context value-term)))
+        (make-sem-equal-type
+         :type domain
+         :left value
+         :right value
+         :term term
+         :span (core-refl-span term))))))
+
+(defun kernel-infer-rewrite (global-env context term)
+  (let* ((proof-term (core-rewrite-proof term))
+         (proof-type
+           (force-semantic-value
+            (infer-core-term global-env context proof-term))))
+    (unless (sem-equal-type-p proof-type)
+      (kernel-error :not-an-equality
+                    "rewrite proof does not have an equality type"
+                    :span (core-rewrite-span term)
+                    :term proof-term
+                    :actual proof-type))
+    (let* ((domain (sem-equal-type-type proof-type))
+           (left (sem-equal-type-left proof-type))
+           (right (sem-equal-type-right proof-type))
+           (motive-term (core-rewrite-motive term))
+           (motive-type (progn
+                          (kernel-check-type-term-globals motive-term)
+                          (infer-core-term global-env context motive-term))))
+      (unless (sem-pi-group-p motive-type)
+        (kernel-error :invalid-motive
+                      "rewrite motive must have a function type"
+                      :span (core-rewrite-span term)
+                      :term motive-term
+                      :actual motive-type))
+      (let ((binders (core-pi-group-binders
+                      (sem-pi-group-term motive-type))))
+        (unless (= 1 (length binders))
+          (kernel-error :invalid-motive
+                        "rewrite motive must take one argument"
+                        :span (core-rewrite-span term)
+                        :term motive-term)))
+      (multiple-value-bind (ok reason)
+          (convert-type (instantiate-pi-domain motive-type nil) domain)
+        (unless ok
+          (kernel-error :motive-domain-mismatch
+                        "rewrite motive domain does not match equality type"
+                        :span (core-rewrite-span term)
+                        :term motive-term
+                        :expected domain
+                        :actual (instantiate-pi-domain motive-type nil)
+                        :reason reason)))
+      (let ((fresh (make-sem-neutral-var (kernel-context-depth context))))
+        (unless (sem-universe-p
+                 (instantiate-pi-result motive-type (list fresh)))
+          (kernel-error :invalid-motive
+                        "rewrite motive result must be a type"
+                        :span (core-rewrite-span term)
+                        :term motive-term)))
+      (let* ((motive-value
+               (kernel-evaluate-type global-env context motive-term))
+             (left-type
+               (apply-semantic-function motive-value (list left)))
+             (right-type
+               (apply-semantic-function motive-value (list right)))
+             (value-term (core-rewrite-value term)))
+        (check-core-term global-env context value-term left-type)
+        right-type))))
+
+(defun kernel-validate-acc-relation
+    (global-env context relation-term domain span term)
+  (kernel-check-type-term-globals relation-term)
+  (let ((relation-type (infer-core-term global-env context relation-term)))
+    (unless (sem-pi-group-p relation-type)
+      (kernel-error :invalid-acc-relation
+                    "Acc relation must have a function type"
+                    :span span :term term :actual relation-type))
+    (let ((binders
+            (core-pi-group-binders (sem-pi-group-term relation-type))))
+      (unless (= 2 (length binders))
+        (kernel-error :invalid-acc-relation
+                      "Acc relation must take two arguments"
+                      :span span :term term)))
+    (multiple-value-bind (ok reason)
+        (convert-type (instantiate-pi-domain relation-type nil) domain)
+      (unless ok
+        (kernel-error :invalid-acc-relation
+                      "Acc relation domain does not match indexed type"
+                      :span span :term term
+                      :expected domain
+                      :actual (instantiate-pi-domain relation-type nil)
+                      :reason reason)))
+    (let ((fresh (make-sem-neutral-var (kernel-context-depth context))))
+      (multiple-value-bind (ok reason)
+          (convert-type (instantiate-pi-domain relation-type (list fresh))
+                        domain)
+        (unless ok
+          (kernel-error :invalid-acc-relation
+                        "Acc relation second domain does not match indexed type"
+                        :span span :term term
+                        :expected domain
+                        :actual (instantiate-pi-domain relation-type
+                                                      (list fresh))
+                        :reason reason)))
+      (let ((fresh2 (make-sem-neutral-var
+                     (1+ (kernel-context-depth context)))))
+        (unless (sem-universe-p
+                 (instantiate-pi-result relation-type
+                                        (list fresh fresh2)))
+          (kernel-error :invalid-acc-relation
+                        "Acc relation result must be a type"
+                        :span span :term term))))
+    (kernel-evaluate-type global-env context relation-term)))
+
+(defun kernel-infer-acc (global-env context term)
+  (let* ((type-term (core-acc-type term))
+         (type-universe (infer-core-term global-env context type-term)))
+    (kernel-require-universe type-universe type-term)
+    (let ((domain (kernel-evaluate-type global-env context type-term)))
+      (kernel-validate-acc-relation
+       global-env context (core-acc-relation term) domain
+       (core-acc-span term) term)
+      (kernel-check-type-term-globals (core-acc-index term))
+      (let ((index-type
+              (infer-core-term global-env context (core-acc-index term))))
+        (multiple-value-bind (ok reason)
+            (convert-type index-type domain)
+          (unless ok
+            (kernel-error :type-mismatch
+                          "Acc index does not match indexed type"
+                          :span (core-acc-span term)
+                          :term (core-acc-index term)
+                          :expected domain
+                          :actual index-type
+                          :reason reason))))
+      (make-sem-universe
+       :level (sem-universe-level type-universe)
+       :term term
+       :span (core-acc-span term)))))
+
+(defun kernel-infer-acc-intro (global-env context term)
+  (let* ((type-term (core-acc-intro-type term))
+         (type-universe (infer-core-term global-env context type-term)))
+    (kernel-require-universe type-universe type-term)
+    (let* ((domain (kernel-evaluate-type global-env context type-term))
+           (relation-value
+             (kernel-validate-acc-relation
+              global-env context (core-acc-intro-relation term) domain
+              (core-acc-intro-span term) term))
+           (index-term (core-acc-intro-index term))
+           (index-type (progn
+                         (kernel-check-type-term-globals index-term)
+                         (infer-core-term global-env context index-term))))
+      (multiple-value-bind (ok reason)
+          (convert-type index-type domain)
+        (unless ok
+          (kernel-error :type-mismatch
+                        "AccIntro index does not match indexed type"
+                        :span (core-acc-intro-span term)
+                        :term index-term
+                        :expected domain
+                        :actual index-type
+                        :reason reason)))
+      (let* ((index-value (kernel-evaluate-type global-env context index-term))
+             (below-term (core-acc-intro-below term))
+             (below-type (infer-core-term global-env context below-term))
+             (depth (kernel-context-depth context)))
+        (unless (sem-pi-group-p below-type)
+          (kernel-error :invalid-acc-intro
+                        "AccIntro below argument must be a function"
+                        :span (core-acc-intro-span term)
+                        :term below-term
+                        :actual below-type))
+        (let ((binders (core-pi-group-binders
+                        (sem-pi-group-term below-type))))
+          (unless (= 2 (length binders))
+            (kernel-error :invalid-acc-intro
+                          "AccIntro below function must take index and relation proof"
+                          :span (core-acc-intro-span term)
+                          :term below-term)))
+        (multiple-value-bind (ok reason)
+            (convert-type (instantiate-pi-domain below-type nil) domain)
+          (unless ok
+            (kernel-error :invalid-acc-intro
+                          "AccIntro below domain does not match indexed type"
+                          :span (core-acc-intro-span term)
+                          :term below-term
+                          :expected domain
+                          :actual (instantiate-pi-domain below-type nil)
+                          :reason reason)))
+        (let* ((y-neutral (make-sem-neutral-var depth))
+               (proof-neutral (make-sem-neutral-var (1+ depth)))
+               (binder1-domain
+                 (instantiate-pi-domain below-type (list y-neutral)))
+               (expected-relation
+                 (handler-case
+                     (apply-semantic-function
+                      relation-value (list y-neutral index-value))
+                   (core-eval-error (condition)
+                     (kernel-error :invalid-acc-relation
+                                   (core-eval-error-message condition)
+                                   :span (core-acc-intro-span term)
+                                   :term term)))))
+          (multiple-value-bind (ok reason)
+              (convert-type binder1-domain expected-relation)
+            (unless ok
+              (kernel-error :invalid-acc-intro
+                            "AccIntro relation proof type does not match relation"
+                            :span (core-acc-intro-span term)
+                            :term below-term
+                            :expected expected-relation
+                            :actual binder1-domain
+                            :reason reason)))
+          (let* ((result-type
+                   (instantiate-pi-result
+                    below-type (list y-neutral proof-neutral)))
+                 (expected-result
+                   (make-sem-acc-type
+                    :type domain
+                    :relation relation-value
+                    :index y-neutral
+                    :term nil
+                    :span (core-acc-intro-span term))))
+            (multiple-value-bind (ok reason)
+                (convert-type result-type expected-result)
+              (unless ok
+                (kernel-error :invalid-acc-intro
+                              "AccIntro below result must be Acc at the smaller index"
+                              :span (core-acc-intro-span term)
+                              :term below-term
+                              :expected expected-result
+                              :actual result-type
+                              :reason reason)))
+            (make-sem-acc-type
+             :type domain
+             :relation relation-value
+             :index index-value
+             :term term
+             :span (core-acc-intro-span term))))))))
+
+(defun kernel-infer-wf-rec (global-env context term)
+  (let* ((evidence-term (core-wf-rec-evidence term))
+         (evidence-type
+           (force-semantic-value
+            (infer-core-term global-env context evidence-term))))
+    (unless (sem-acc-type-p evidence-type)
+      (kernel-error :not-an-acc-proof
+                    "wfRec evidence must have an Acc type"
+                    :span (core-wf-rec-span term)
+                    :term evidence-term
+                    :actual evidence-type))
+    (let* ((domain (sem-acc-type-type evidence-type))
+           (relation (sem-acc-type-relation evidence-type))
+           (evidence-index (sem-acc-type-index evidence-type))
+           (index-term (core-wf-rec-index term))
+           (index-type (infer-core-term global-env context index-term)))
+      (multiple-value-bind (ok reason)
+          (convert-type index-type domain)
+        (unless ok
+          (kernel-error :type-mismatch
+                        "wfRec index does not match indexed type"
+                        :span (core-wf-rec-span term)
+                        :term index-term
+                        :expected domain
+                        :actual index-type
+                        :reason reason)))
+      (let ((index-value (kernel-evaluate-type global-env context index-term)))
+        (multiple-value-bind (ok reason)
+            (convert-value domain evidence-index index-value)
+          (unless ok
+            (kernel-error :wf-rec-index-mismatch
+                          "wfRec evidence does not prove accessibility at index"
+                          :span (core-wf-rec-span term)
+                          :term term
+                          :expected evidence-index
+                          :actual index-value
+                          :reason reason)))
+        (let* ((step-term (core-wf-rec-step term))
+               (step-type (infer-core-term global-env context step-term)))
+          (unless (sem-pi-group-p step-type)
+            (kernel-error :invalid-wf-rec-step
+                          "wfRec step must be a function"
+                          :span (core-wf-rec-span term)
+                          :term step-term
+                          :actual step-type))
+          (let ((binders
+                  (core-pi-group-binders (sem-pi-group-term step-type))))
+            (unless (= 2 (length binders))
+              (kernel-error :invalid-wf-rec-step
+                            "wfRec step must take index and recursive function"
+                            :span (core-wf-rec-span term)
+                            :term step-term)))
+          (multiple-value-bind (ok reason)
+              (convert-type (instantiate-pi-domain step-type nil) domain)
+            (unless ok
+              (kernel-error :invalid-wf-rec-step
+                            "wfRec step domain does not match indexed type"
+                            :span (core-wf-rec-span term)
+                            :term step-term
+                            :expected domain
+                            :actual (instantiate-pi-domain step-type nil)
+                            :reason reason)))
+          (let* ((depth (kernel-context-depth context))
+                 (rec-type
+                   (instantiate-pi-domain step-type (list index-value))))
+            (unless (sem-pi-group-p rec-type)
+              (kernel-error :invalid-wf-rec-step
+                            "wfRec recursive argument must be a function type"
+                            :span (core-wf-rec-span term)
+                            :term step-term
+                            :actual rec-type))
+            (let ((rec-binders
+                    (core-pi-group-binders
+                     (sem-pi-group-term rec-type))))
+              (unless (= 2 (length rec-binders))
+                (kernel-error :invalid-wf-rec-step
+                              "wfRec recursive function must take index and proof"
+                              :span (core-wf-rec-span term)
+                              :term step-term)))
+            (multiple-value-bind (ok reason)
+                (convert-type (instantiate-pi-domain rec-type nil) domain)
+              (unless ok
+                (kernel-error :invalid-wf-rec-step
+                              "wfRec recursive function domain mismatch"
+                              :span (core-wf-rec-span term)
+                              :term step-term
+                              :expected domain
+                              :actual (instantiate-pi-domain rec-type nil)
+                              :reason reason)))
+            (let* ((y-neutral (make-sem-neutral-var depth))
+                   (rec-proof-domain
+                     (instantiate-pi-domain rec-type (list y-neutral)))
+                   (expected-proof-domain
+                     (handler-case
+                         (apply-semantic-function
+                          relation (list y-neutral index-value))
+                       (core-eval-error (condition)
+                         (kernel-error :invalid-acc-relation
+                                       (core-eval-error-message condition)
+                                       :span (core-wf-rec-span term)
+                                       :term term)))))
+              (multiple-value-bind (ok reason)
+                  (convert-type rec-proof-domain expected-proof-domain)
+                (unless ok
+                  (kernel-error :invalid-wf-rec-step
+                                "wfRec recursive proof domain does not match relation"
+                                :span (core-wf-rec-span term)
+                                :term step-term
+                                :expected expected-proof-domain
+                                :actual rec-proof-domain
+                                :reason reason)))
+              (instantiate-pi-result
+               step-type
+               (list index-value
+                     (make-sem-wf-rec-closure
+                      :below (make-sem-neutral-var (+ depth 2))
+                      :step (make-sem-neutral-var (+ depth 2))
+                      :span (core-wf-rec-span term)))))))))))
 
 (defun kernel-infer-if (global-env context term)
   (let ((condition-term (core-if-condition term))
@@ -989,7 +2265,19 @@
       (core-newtype
        (kernel-infer-newtype global-env context term))
       (core-coerce
-       (kernel-infer-coerce global-env context term)))))
+       (kernel-infer-coerce global-env context term))
+      (core-equal
+       (kernel-infer-equal global-env context term))
+      (core-refl
+       (kernel-infer-refl global-env context term))
+      (core-rewrite
+       (kernel-infer-rewrite global-env context term))
+      (core-acc
+       (kernel-infer-acc global-env context term))
+      (core-acc-intro
+       (kernel-infer-acc-intro global-env context term))
+      (core-wf-rec
+       (kernel-infer-wf-rec global-env context term)))))
 
 (defun kernel-binder-metadata-equal-p (left right)
   (and (equal (core-binder-multiplicity left)
@@ -1216,6 +2504,38 @@
             (kernel-subst-semantic value target replacement))
           env))
 
+(defun kernel-try-reduce-neutral-application (neutral)
+  (let* ((head (sem-neutral-head neutral))
+         (global-env (sem-neutral-global-env neutral))
+         (spine (sem-neutral-spine neutral)))
+    (when (and global-env
+               (eq (sem-neutral-head-kind head) :global)
+               (every #'sem-neutral-app-p spine))
+      (let* ((id (sem-neutral-head-value head))
+             (definition (lookup-core-definition global-env id))
+             (arguments
+               (loop for frame in spine
+                     append (sem-neutral-app-arguments frame))))
+        (when (unfold-definition-p definition)
+          (handler-case
+              (let ((value (eval-core (make-core-global :id id)
+                                      nil global-env)))
+                (dolist (frame spine)
+                  (setf value
+                        (apply-semantic-function
+                         value
+                         (sem-neutral-app-arguments frame))))
+                (when (sem-choice-type-p value)
+                  (setf (sem-choice-type-source-global-id value) id
+                        (sem-choice-type-source-args value) arguments))
+                (when (sem-newtype-type-p value)
+                  (setf (sem-newtype-type-source-global-id value) id
+                        (sem-newtype-type-source-args value) arguments))
+                (unless (or (sem-blocked-case-p value)
+                            (sem-blocked-if-p value))
+                  value))
+            (core-eval-error () nil)))))))
+
 (defun kernel-subst-semantic (value target replacement)
   (cond
     ((sem-universe-p value)
@@ -1265,18 +2585,44 @@
       :term (sem-constructor-term value)
       :span (sem-constructor-span value)))
     ((sem-blocked-case-p value)
-     (make-sem-blocked-case
-      :term (sem-blocked-case-term value)
-      :scrutinee (kernel-subst-semantic
-                  (sem-blocked-case-scrutinee value)
-                  target
-                  replacement)
-      :env (kernel-subst-environment
-            (sem-blocked-case-env value)
-            target
-            replacement)
-      :global-env (sem-blocked-case-global-env value)
-      :span (sem-blocked-case-span value)))
+     (let* ((new-scrutinee
+              (kernel-subst-semantic
+               (sem-blocked-case-scrutinee value)
+               target
+               replacement))
+            (new-env
+              (kernel-subst-environment
+               (sem-blocked-case-env value)
+               target
+               replacement))
+            (global-env
+              (sem-blocked-case-global-env value)))
+       (if (sem-constructor-p new-scrutinee)
+           (let* ((term (sem-blocked-case-term value))
+                  (alternative
+                    (find-if
+                     (lambda (candidate)
+                       (and (not (core-case-alternative-impossible-p candidate))
+                            (semantic-constructor-matches-case-alt-p
+                             new-scrutinee candidate)))
+                     (core-case-alternatives term))))
+             (if alternative
+                 (eval-core
+                  (core-case-alternative-body alternative)
+                  (semantic-env-extend
+                   new-env
+                   (sem-constructor-arguments new-scrutinee))
+                  global-env)
+                 (error 'core-eval-error
+                        :kind :pattern-match-failure
+                        :message
+                        "case scrutinee did not match any alternative")))
+           (make-sem-blocked-case
+            :term (sem-blocked-case-term value)
+            :scrutinee new-scrutinee
+            :env new-env
+            :global-env global-env
+            :span (sem-blocked-case-span value)))))
     ((sem-cell-p value)
      (force-semantic-value value))
     ((sem-meta-p value)
@@ -1317,6 +2663,81 @@
       :else (kernel-subst-semantic
              (sem-blocked-if-else value) target replacement)
       :span (sem-blocked-if-span value)))
+    ((sem-equal-type-p value)
+     (make-sem-equal-type
+      :type (kernel-subst-semantic
+             (sem-equal-type-type value) target replacement)
+      :left (kernel-subst-semantic
+             (sem-equal-type-left value) target replacement)
+      :right (kernel-subst-semantic
+              (sem-equal-type-right value) target replacement)
+      :term (sem-equal-type-term value)
+      :span (sem-equal-type-span value)))
+    ((sem-refl-p value)
+     (make-sem-refl
+      :type (kernel-subst-semantic
+             (sem-refl-type value) target replacement)
+      :value (kernel-subst-semantic
+              (sem-refl-value value) target replacement)
+      :term (sem-refl-term value)
+      :span (sem-refl-span value)))
+    ((sem-blocked-rewrite-p value)
+     (let* ((motive (kernel-subst-semantic
+                     (sem-blocked-rewrite-motive value)
+                     target replacement))
+            (proof (kernel-subst-semantic
+                    (sem-blocked-rewrite-proof value)
+                    target replacement))
+            (rewrite-value (kernel-subst-semantic
+                            (sem-blocked-rewrite-value value)
+                            target replacement)))
+       (if (sem-refl-p proof)
+           rewrite-value
+           (make-sem-blocked-rewrite
+            :motive motive
+            :proof proof
+            :value rewrite-value
+            :term (sem-blocked-rewrite-term value)
+            :span (sem-blocked-rewrite-span value)))))
+    ((sem-acc-type-p value)
+     (make-sem-acc-type
+      :type (kernel-subst-semantic
+             (sem-acc-type-type value) target replacement)
+      :relation (kernel-subst-semantic
+                 (sem-acc-type-relation value) target replacement)
+      :index (kernel-subst-semantic
+              (sem-acc-type-index value) target replacement)
+      :term (sem-acc-type-term value)
+      :span (sem-acc-type-span value)))
+    ((sem-acc-intro-p value)
+     (make-sem-acc-intro
+      :type (kernel-subst-semantic
+             (sem-acc-intro-type value) target replacement)
+      :relation (kernel-subst-semantic
+                 (sem-acc-intro-relation value) target replacement)
+      :index (kernel-subst-semantic
+              (sem-acc-intro-index value) target replacement)
+      :below (kernel-subst-semantic
+              (sem-acc-intro-below value) target replacement)
+      :term (sem-acc-intro-term value)
+      :span (sem-acc-intro-span value)))
+    ((sem-blocked-wf-rec-p value)
+     (make-sem-blocked-wf-rec
+      :evidence (kernel-subst-semantic
+                 (sem-blocked-wf-rec-evidence value) target replacement)
+      :step (kernel-subst-semantic
+             (sem-blocked-wf-rec-step value) target replacement)
+      :index (kernel-subst-semantic
+              (sem-blocked-wf-rec-index value) target replacement)
+      :term (sem-blocked-wf-rec-term value)
+      :span (sem-blocked-wf-rec-span value)))
+    ((sem-wf-rec-closure-p value)
+     (make-sem-wf-rec-closure
+      :below (kernel-subst-semantic
+              (sem-wf-rec-closure-below value) target replacement)
+      :step (kernel-subst-semantic
+             (sem-wf-rec-closure-step value) target replacement)
+      :span (sem-wf-rec-closure-span value)))
     ((sem-neutral-p value)
      (let ((head (sem-neutral-head value))
            (spine (sem-neutral-spine value)))
@@ -1339,12 +2760,16 @@
                         (project-semantic-record
                          result
                          (sem-neutral-projection-key frame)))))))
-           (make-sem-neutral
-            :head head
-            :spine (mapcar (lambda (frame)
-                             (kernel-copy-neutral-frame
-                              frame target replacement))
-                           spine)))))
+           (let ((neutral
+                   (make-sem-neutral
+                    :head head
+                    :spine (mapcar (lambda (frame)
+                                     (kernel-copy-neutral-frame
+                                      frame target replacement))
+                                   spine)
+                    :global-env (sem-neutral-global-env value))))
+             (or (kernel-try-reduce-neutral-application neutral)
+                 neutral)))))
     ((or (sem-level-zero-p value)
          (sem-level-succ-p value)
          (sem-level-max-p value)
@@ -1416,60 +2841,434 @@
                (core-newtype (contains (core-newtype-underlying node)))
                (core-coerce
                 (or (contains (core-coerce-term node))
-                    (contains (core-coerce-type node)))))))
+                    (contains (core-coerce-type node))))
+               (core-equal
+                (or (contains (core-equal-type node))
+                    (contains (core-equal-left node))
+                    (contains (core-equal-right node))))
+               (core-refl
+                (or (contains (core-refl-type node))
+                    (contains (core-refl-value node))))
+               (core-rewrite
+                (or (contains (core-rewrite-motive node))
+                    (contains (core-rewrite-proof node))
+                    (contains (core-rewrite-value node))))
+               (core-acc
+                (or (contains (core-acc-type node))
+                    (contains (core-acc-relation node))
+                    (contains (core-acc-index node))))
+               (core-acc-intro
+                (or (contains (core-acc-intro-type node))
+                    (contains (core-acc-intro-relation node))
+                    (contains (core-acc-intro-index node))
+                    (contains (core-acc-intro-below node))))
+               (core-wf-rec
+                (or (contains (core-wf-rec-evidence node))
+                    (contains (core-wf-rec-step node))
+                    (contains (core-wf-rec-index node)))))))
     (contains term)))
 
-(defun core-strictly-positive-p (term target-id)
+(defun core-leading-lambda-parameter-count (term)
+  (let ((count 0)
+        (current term))
+    (loop while (core-lam-group-p current)
+          do (incf count (length (core-lam-group-binders current)))
+             (setf current (core-lam-group-body current)))
+    count))
+
+(defun core-leading-lambda-body (term)
+  (let ((current term))
+    (loop while (core-lam-group-p current)
+          do (setf current (core-lam-group-body current)))
+    current))
+
+(defun core-term-contains-parameter-index-p (term param-index depth)
   (etypecase term
+    (core-var (= (core-var-index term) (- depth 1 param-index)))
+    (core-global nil)
+    (core-universe
+     (core-term-contains-parameter-index-p
+      (core-universe-level term) param-index depth))
+    (core-literal nil)
+    (core-meta nil)
+    (core-pi-group
+     (let ((current depth))
+       (dolist (binder (core-pi-group-binders term))
+         (when (core-term-contains-parameter-index-p
+                (core-binder-type binder) param-index current)
+           (return-from core-term-contains-parameter-index-p t))
+         (incf current))
+       (core-term-contains-parameter-index-p
+        (core-pi-group-result term) param-index current)))
+    (core-lam-group
+     (let ((current depth))
+       (dolist (binder (core-lam-group-binders term))
+         (when (core-term-contains-parameter-index-p
+                (core-binder-type binder) param-index current)
+           (return-from core-term-contains-parameter-index-p t))
+         (incf current))
+       (core-term-contains-parameter-index-p
+        (core-lam-group-body term) param-index current)))
+    (core-app-group
+     (or (core-term-contains-parameter-index-p
+          (core-app-group-function term) param-index depth)
+         (some (lambda (argument)
+                 (core-term-contains-parameter-index-p
+                  argument param-index depth))
+               (core-app-group-arguments term))))
+    (core-record-type
+     (let ((current depth))
+       (dolist (field (core-record-type-fields term))
+         (when (core-term-contains-parameter-index-p
+                (core-field-type field) param-index current)
+           (return-from core-term-contains-parameter-index-p t))
+         (incf current))
+       nil))
+    (core-record-value
+     (some (lambda (entry)
+             (core-term-contains-parameter-index-p
+              (core-record-entry-value entry) param-index depth))
+           (core-record-value-entries term)))
+    (core-projection
+     (core-term-contains-parameter-index-p
+      (core-projection-object term) param-index depth))
+    (core-let
+     (or (core-term-contains-parameter-index-p
+          (core-let-value term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-let-body term) param-index (1+ depth))))
+    (core-if
+     (or (core-term-contains-parameter-index-p
+          (core-if-condition term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-if-then term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-if-else term) param-index depth)))
+    (core-choice
+     (some (lambda (spec)
+             (some (lambda (payload)
+                     (core-term-contains-parameter-index-p
+                      payload param-index depth))
+                   (core-constructor-spec-payload-types spec)))
+           (core-choice-constructors term)))
+    (core-constructor-spec
+     (some (lambda (payload)
+             (core-term-contains-parameter-index-p
+              payload param-index depth))
+           (core-constructor-spec-payload-types term)))
+    (core-constructor
+     (or (core-term-contains-parameter-index-p
+          (core-constructor-owner term) param-index depth)
+         (some (lambda (argument)
+                 (core-term-contains-parameter-index-p
+                  argument param-index depth))
+               (core-constructor-arguments term))))
+    (core-case
+     (or (core-term-contains-parameter-index-p
+          (core-case-scrutinee term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-case-scrutinee-type term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-case-result-type term) param-index depth)
+         (and (core-case-motive term)
+              (core-term-contains-parameter-index-p
+               (core-case-motive term) param-index depth))
+         (some (lambda (alternative)
+                 (let ((current depth))
+                   (dolist (binder (core-case-alternative-binders alternative))
+                     (when (core-term-contains-parameter-index-p
+                            (core-binder-type binder) param-index current)
+                       (return-from core-term-contains-parameter-index-p t))
+                     (incf current))
+                   (and (core-case-alternative-body alternative)
+                        (core-term-contains-parameter-index-p
+                         (core-case-alternative-body alternative)
+                         param-index current))))
+               (core-case-alternatives term))))
+    (core-rec-group
+     (let ((current depth))
+       (some (lambda (entry)
+               (let ((type-hit
+                       (core-term-contains-parameter-index-p
+                        (core-rec-entry-type entry) param-index depth))
+                     (body-hit
+                       (core-term-contains-parameter-index-p
+                        (core-rec-entry-body entry) param-index current)))
+                 (incf current)
+                 (or type-hit body-hit)))
+             (core-rec-group-entries term))))
+    (core-newtype
+     (core-term-contains-parameter-index-p
+      (core-newtype-underlying term) param-index depth))
+    (core-coerce
+     (or (core-term-contains-parameter-index-p
+          (core-coerce-term term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-coerce-type term) param-index depth)))
+    (core-equal
+     (or (core-term-contains-parameter-index-p
+          (core-equal-type term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-equal-left term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-equal-right term) param-index depth)))
+    (core-refl
+     (or (core-term-contains-parameter-index-p
+          (core-refl-type term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-refl-value term) param-index depth)))
+    (core-rewrite
+     (or (core-term-contains-parameter-index-p
+          (core-rewrite-motive term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-rewrite-proof term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-rewrite-value term) param-index depth)))
+    (core-acc
+     (or (core-term-contains-parameter-index-p
+          (core-acc-type term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-acc-relation term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-acc-index term) param-index depth)))
+    (core-acc-intro
+     (or (core-term-contains-parameter-index-p
+          (core-acc-intro-type term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-acc-intro-relation term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-acc-intro-index term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-acc-intro-below term) param-index depth)))
+    (core-wf-rec
+     (or (core-term-contains-parameter-index-p
+          (core-wf-rec-evidence term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-wf-rec-step term) param-index depth)
+         (core-term-contains-parameter-index-p
+          (core-wf-rec-index term) param-index depth)))))
+
+(defun core-parameter-positive-p
+    (term param-index depth target-id global-env seen)
+  (etypecase term
+    (core-var t)
     (core-global t)
+    (core-universe t)
+    (core-literal t)
+    (core-meta t)
+    (core-pi-group
+     (let ((current depth))
+       (dolist (binder (core-pi-group-binders term))
+         (when (core-term-contains-parameter-index-p
+                (core-binder-type binder) param-index current)
+           (return-from core-parameter-positive-p nil))
+         (incf current))
+       (core-parameter-positive-p
+        (core-pi-group-result term) param-index current
+        target-id global-env seen)))
+    (core-lam-group
+     (let ((current depth))
+       (dolist (binder (core-lam-group-binders term))
+         (when (core-term-contains-parameter-index-p
+                (core-binder-type binder) param-index current)
+           (return-from core-parameter-positive-p nil))
+         (incf current))
+       (core-parameter-positive-p
+        (core-lam-group-body term) param-index current
+        target-id global-env seen)))
+    (core-app-group
+     (let ((function (core-app-group-function term))
+           (arguments (core-app-group-arguments term)))
+       (if (core-global-p function)
+           (let ((head-id (core-global-id function)))
+             (if (string= head-id target-id)
+                 (every (lambda (argument)
+                          (core-parameter-positive-p
+                           argument param-index depth
+                           target-id global-env seen))
+                        arguments)
+                 (loop for argument in arguments
+                       for index from 0
+                       do (when (core-term-contains-parameter-index-p
+                                  argument param-index depth)
+                            (unless (and
+                                     (core-type-constructor-parameter-positive-p
+                                      global-env head-id index seen)
+                                     (core-parameter-positive-p
+                                      argument param-index depth
+                                      target-id global-env seen))
+                              (return-from core-parameter-positive-p nil)))
+                       finally (return t))))
+           (not (core-term-contains-parameter-index-p
+                 term param-index depth)))))
+    (core-record-type
+     (let ((current depth))
+       (dolist (field (core-record-type-fields term))
+         (unless (core-parameter-positive-p
+                  (core-field-type field) param-index current
+                  target-id global-env seen)
+           (return-from core-parameter-positive-p nil))
+         (incf current))
+       t))
+    (core-choice
+     (every (lambda (spec)
+              (every (lambda (payload)
+                       (core-parameter-positive-p
+                        payload param-index depth
+                        target-id global-env seen))
+                     (core-constructor-spec-payload-types spec)))
+            (core-choice-constructors term)))
+    (core-constructor-spec
+     (every (lambda (payload)
+              (core-parameter-positive-p
+               payload param-index depth target-id global-env seen))
+            (core-constructor-spec-payload-types term)))
+    (core-let
+     (and (not (core-term-contains-parameter-index-p
+                (core-let-value term) param-index depth))
+          (core-parameter-positive-p
+           (core-let-body term) param-index (1+ depth)
+           target-id global-env seen)))
+    (core-newtype
+     (core-parameter-positive-p
+      (core-newtype-underlying term) param-index depth
+      target-id global-env seen))
+    (core-coerce
+     (and (core-parameter-positive-p
+           (core-coerce-term term) param-index depth
+           target-id global-env seen)
+          (core-parameter-positive-p
+           (core-coerce-type term) param-index depth
+           target-id global-env seen)))
+    (t
+     (not (core-term-contains-parameter-index-p
+           term param-index depth)))))
+
+(defun core-type-constructor-parameter-positive-p
+    (global-env id index &optional seen)
+  (let ((key (cons id index)))
+    (when (member key seen :test #'equal)
+      (return-from core-type-constructor-parameter-positive-p nil))
+    (let* ((definition (lookup-core-definition global-env id))
+           (body (and definition (core-definition-body definition))))
+      (unless (and definition
+                   body
+                   (member (core-definition-kind definition)
+                           '(:inductive :nominal)))
+        (return-from core-type-constructor-parameter-positive-p nil))
+      (let* ((param-count (core-leading-lambda-parameter-count body))
+             (inner (core-leading-lambda-body body)))
+        (when (>= index param-count)
+          (return-from core-type-constructor-parameter-positive-p nil))
+        (let ((next-seen (cons key seen)))
+          (cond
+            ((core-choice-p inner)
+             (every (lambda (spec)
+                      (every (lambda (payload)
+                               (core-parameter-positive-p
+                                payload index param-count id global-env
+                                next-seen))
+                             (core-constructor-spec-payload-types spec)))
+                    (core-choice-constructors inner)))
+            ((core-newtype-p inner)
+             (core-parameter-positive-p
+              (core-newtype-underlying inner) index param-count
+              id global-env next-seen))
+            (t nil)))))))
+
+(defun core-strictly-positive-p
+    (term target-id global-env &optional param-count (depth 0))
+  (etypecase term
+    (core-global
+     (if (string= (core-global-id term) target-id)
+         (zerop param-count)
+         t))
     (core-var t)
     (core-universe t)
     (core-literal t)
     (core-meta t)
     (core-pi-group
-     (and (every (lambda (binder)
-                   (not (core-term-contains-global-p
-                         (core-binder-type binder) target-id)))
-                 (core-pi-group-binders term))
-          (core-strictly-positive-p
-           (core-pi-group-result term) target-id)))
+     (let ((current depth))
+       (dolist (binder (core-pi-group-binders term))
+         (when (core-term-contains-global-p
+                (core-binder-type binder) target-id)
+           (return-from core-strictly-positive-p nil))
+         (incf current))
+       (core-strictly-positive-p
+        (core-pi-group-result term) target-id global-env
+        param-count current)))
     (core-record-type
-     (every (lambda (field)
-              (core-strictly-positive-p (core-field-type field) target-id))
-            (core-record-type-fields term)))
+     (let ((current depth))
+       (dolist (field (core-record-type-fields term))
+         (unless (core-strictly-positive-p
+                  (core-field-type field) target-id global-env
+                  param-count current)
+           (return-from core-strictly-positive-p nil))
+         (incf current))
+       t))
     (core-choice
      (every (lambda (spec)
-              (every (lambda (payload)
-                       (core-strictly-positive-p payload target-id))
-                     (core-constructor-spec-payload-types spec)))
+              (core-strictly-positive-p
+               spec target-id global-env param-count depth))
             (core-choice-constructors term)))
     (core-constructor-spec
      (every (lambda (payload)
-              (core-strictly-positive-p payload target-id))
+              (core-strictly-positive-p
+               payload target-id global-env param-count depth))
             (core-constructor-spec-payload-types term)))
     (core-lam-group
-     (and (every (lambda (binder)
-                   (not (core-term-contains-global-p
-                         (core-binder-type binder) target-id)))
-                 (core-lam-group-binders term))
-          (core-strictly-positive-p
-           (core-lam-group-body term) target-id)))
+     (let ((current depth))
+       (dolist (binder (core-lam-group-binders term))
+         (when (core-term-contains-global-p
+                (core-binder-type binder) target-id)
+           (return-from core-strictly-positive-p nil))
+         (incf current))
+       (core-strictly-positive-p
+        (core-lam-group-body term) target-id global-env
+        param-count current)))
     (core-app-group
-     (let ((function (core-app-group-function term)))
-       (if (and (core-global-p function)
-                (string= target-id (core-global-id function)))
-           (every (lambda (argument)
-                    (not (core-term-contains-global-p argument target-id)))
-                  (core-app-group-arguments term))
-           (not (core-term-contains-global-p term target-id)))))
+     (let ((function (core-app-group-function term))
+           (arguments (core-app-group-arguments term)))
+       (cond
+         ((and (core-global-p function)
+               (string= target-id (core-global-id function)))
+          (and (= (length arguments) param-count)
+               (loop for argument in arguments
+                     for index from 0
+                     always (and (not (core-term-contains-global-p
+                                       argument target-id))
+                                 (core-var-p argument)
+                                 (= (core-var-index argument)
+                                    (- depth 1 index))))))
+         ((core-global-p function)
+          (let ((head-id (core-global-id function)))
+            (loop for argument in arguments
+                  for index from 0
+                  do (when (core-term-contains-global-p argument target-id)
+                       (unless (and
+                                (core-type-constructor-parameter-positive-p
+                                 global-env head-id index)
+                                (core-strictly-positive-p
+                                 argument target-id global-env
+                                 param-count depth))
+                         (return-from core-strictly-positive-p nil)))
+                  finally (return t))))
+         (t
+          (not (core-term-contains-global-p term target-id))))))
     (core-let
-     (and (core-strictly-positive-p (core-let-value term) target-id)
-          (core-strictly-positive-p (core-let-body term) target-id)))
+     (and (not (core-term-contains-global-p (core-let-value term) target-id))
+          (core-strictly-positive-p
+           (core-let-body term) target-id global-env
+           param-count (1+ depth))))
     (core-newtype
-     (core-strictly-positive-p (core-newtype-underlying term) target-id))
+     (core-strictly-positive-p
+      (core-newtype-underlying term) target-id global-env
+      param-count depth))
     (core-coerce
-     (and (core-strictly-positive-p (core-coerce-term term) target-id)
-          (core-strictly-positive-p (core-coerce-type term) target-id)))
+     (and (core-strictly-positive-p
+           (core-coerce-term term) target-id global-env param-count depth)
+          (core-strictly-positive-p
+           (core-coerce-type term) target-id global-env param-count depth)))
     (t
      (not (core-term-contains-global-p term target-id)))))
 
@@ -1529,46 +3328,51 @@
                (if placeholder
                    (acons id placeholder global-env)
                    global-env)))
-        (let ((signature-type
-                (infer-core-term check-env context signature)))
-          (kernel-require-universe signature-type signature))
-        (let ((body (core-definition-body definition)))
-          (unless body
-            (kernel-error :missing-body
-                          "definition has no body"
-                          :span span
-                          :id id))
-          (let ((declared-type (eval-core signature nil check-env)))
-            (check-core-term check-env context body declared-type)
-            (labels ((choice-expression-p (term)
-                       (cond
-                         ((core-choice-p term) t)
-                         ((core-lam-group-p term)
-                          (choice-expression-p
-                           (core-lam-group-body term)))
-                         (t nil)))
-                     (newtype-expression-p (term)
-                       (cond
-                         ((core-newtype-p term) t)
-                         ((core-lam-group-p term)
-                          (newtype-expression-p
-                           (core-lam-group-body term)))
-                         (t nil))))
-              (when (member kind '(:inductive :nominal))
-                (unless (or (choice-expression-p body)
-                            (newtype-expression-p body))
-                  (kernel-error :invalid-choice-definition
-                                "inductive or nominal definition must contain a choice or newtype"
-                                :span span
-                                :id id))
-                (when (and (choice-expression-p body)
-                           (not (core-strictly-positive-p body id)))
-                  (kernel-error :non-positive-recursive-type
-                                (format nil
-                                        "recursive type ~S contains a non-positive occurrence"
-                                        id)
-                                :span span
-                                :id id))))))))
+        (let ((*kernel-type-position-global-env* check-env)
+              (*kernel-type-position-allowed-id* id))
+          (let ((signature-type
+                  (infer-core-term check-env context signature)))
+            (kernel-require-universe signature-type signature))
+          (let ((body (core-definition-body definition)))
+            (unless body
+              (kernel-error :missing-body
+                            "definition has no body"
+                            :span span
+                            :id id))
+            (let ((declared-type (eval-core signature nil check-env)))
+              (check-core-term check-env context body declared-type)
+              (labels ((choice-expression-p (term)
+                         (cond
+                           ((core-choice-p term) t)
+                           ((core-lam-group-p term)
+                            (choice-expression-p
+                             (core-lam-group-body term)))
+                           (t nil)))
+                       (newtype-expression-p (term)
+                         (cond
+                           ((core-newtype-p term) t)
+                           ((core-lam-group-p term)
+                            (newtype-expression-p
+                             (core-lam-group-body term)))
+                           (t nil))))
+                (when (member kind '(:inductive :nominal))
+                  (unless (or (choice-expression-p body)
+                              (newtype-expression-p body))
+                    (kernel-error :invalid-choice-definition
+                                  "inductive or nominal definition must contain a choice or newtype"
+                                  :span span
+                                  :id id))
+                  (when (and (or (choice-expression-p body)
+                                 (newtype-expression-p body))
+                             (not (core-strictly-positive-p
+                                   body id check-env
+                                   (core-leading-lambda-parameter-count body) 0)))
+                    (kernel-error :non-positive-recursive-type
+                                  (format nil
+                                          "recursive type ~S contains a non-positive occurrence"
+                                          id)
+                                  :span span
+                                  :id id)))))))))
     definition))
 
 (defun check-core-program (global-env definitions &key (prelude-definitions nil))

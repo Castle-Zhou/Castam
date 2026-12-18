@@ -115,17 +115,19 @@
 
 (defstruct sem-neutral
   head
-  spine)
+  spine
+  global-env)
 
 (defun make-sem-neutral-var (level)
   (make-sem-neutral
    :head (make-sem-neutral-head :kind :var :value level)
    :spine nil))
 
-(defun make-sem-neutral-global (id)
+(defun make-sem-neutral-global (id &optional global-env)
   (make-sem-neutral
    :head (make-sem-neutral-head :kind :global :value id)
-   :spine nil))
+   :spine nil
+   :global-env global-env))
 
 (defun semantic-env-lookup (env index)
   (unless (and (integerp index)
@@ -160,4 +162,51 @@
   cell
   arguments
   term
+  span)
+
+(defstruct sem-equal-type
+  type
+  left
+  right
+  term
+  span)
+
+(defstruct sem-refl
+  type
+  value
+  term
+  span)
+
+(defstruct sem-blocked-rewrite
+  motive
+  proof
+  value
+  term
+  span)
+
+(defstruct sem-acc-type
+  type
+  relation
+  index
+  term
+  span)
+
+(defstruct sem-acc-intro
+  type
+  relation
+  index
+  below
+  term
+  span)
+
+(defstruct sem-blocked-wf-rec
+  evidence
+  step
+  index
+  term
+  span)
+
+(defstruct sem-wf-rec-closure
+  below
+  step
   span)

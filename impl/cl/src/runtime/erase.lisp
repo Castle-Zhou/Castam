@@ -91,6 +91,11 @@
   entries
   span)
 
+(defstruct erased-wf-rec
+  step
+  index
+  span)
+
 (defstruct erased-definition
   id
   body)
@@ -111,7 +116,8 @@
 (declaim (ftype (function (t t t t) t) erase-check)
          (ftype (function (t t t) t) erase-infer))
 
-(defun erase-kernel-extend (context binder domain erased-p)
+(defun erase-kernel-extend (context binder domain erased-p
+                            &key definition)
   (let* ((kernel-context (erase-context-kernel-context context))
          (new-kernel-context
            (kernel-context-extend
@@ -123,6 +129,7 @@
             :relevance (if erased-p
                            :erased
                            (core-binder-relevance binder))
+            :definition definition
             :span (core-binder-span binder))))
     (make-erase-context
      :kernel-context new-kernel-context
@@ -311,18 +318,26 @@
 
 (defun erase-let-parts (context term global-env)
   (let* ((binder (core-let-binder term))
+         (kernel-context (erase-context-kernel-context context))
          (binder-type-term (core-binder-type binder))
          (domain (kernel-evaluate-type
                   global-env
-                  (erase-context-kernel-context context)
-                  binder-type-term)))
-    (values binder domain (core-binder-erased-p binder domain))))
+                  kernel-context
+                  binder-type-term))
+         (value-definition
+           (kernel-evaluate-type
+            global-env
+            kernel-context
+            (core-let-value term))))
+    (values binder domain (core-binder-erased-p binder domain)
+            value-definition)))
 
 (defun erase-let-infer (context term global-env)
-  (multiple-value-bind (binder domain erased-p)
+  (multiple-value-bind (binder domain erased-p value-definition)
       (erase-let-parts context term global-env)
     (let ((inner-context
-            (erase-kernel-extend context binder domain erased-p)))
+            (erase-kernel-extend context binder domain erased-p
+                                 :definition value-definition)))
       (if erased-p
           (erase-infer inner-context
                        (core-let-body term)
@@ -341,10 +356,11 @@
              :span (core-let-span term)))))))
 
 (defun erase-let-check (context term expected-type global-env)
-  (multiple-value-bind (binder domain erased-p)
+  (multiple-value-bind (binder domain erased-p value-definition)
       (erase-let-parts context term global-env)
     (let ((inner-context
-            (erase-kernel-extend context binder domain erased-p)))
+            (erase-kernel-extend context binder domain erased-p
+                                 :definition value-definition)))
       (if erased-p
           (erase-check inner-context
                        (core-let-body term)
@@ -426,6 +442,75 @@
          :arguments (nreverse erased-arguments)
          :span (core-constructor-span term))))))
 
+(defun erase-case-refine-branch-context
+    (context term scrutinee choice spec binders payload-types span global-env)
+  (let* ((kernel-context (erase-context-kernel-context context))
+         (depth (kernel-context-depth kernel-context))
+         (scrutinee-value
+           (handler-case
+               (kernel-evaluate-type global-env kernel-context scrutinee)
+             (core-eval-error () nil)))
+         (matched-value
+           (and scrutinee-value
+                (kernel-constructor-matches-spec-p scrutinee-value spec)
+                (= (length (sem-constructor-arguments scrutinee-value))
+                   (length binders))))
+         (arguments
+           (if matched-value
+               (sem-constructor-arguments scrutinee-value)
+               (loop for index from 0 below (length binders)
+                     collect (make-sem-neutral-var (+ depth index)))))
+         (extended context))
+    (loop for binder in binders
+          for payload-type in payload-types
+          for argument in arguments
+          do (let ((erased-p
+                     (or (core-binder-erased-p binder payload-type)
+                         (sem-universe-p payload-type))))
+               (setf extended
+                     (erase-kernel-extend
+                      extended binder payload-type erased-p
+                      :definition (when matched-value argument)))))
+    (let* ((constructor-value
+             (if matched-value
+                 scrutinee-value
+                 (make-sem-constructor
+                  :owner choice
+                  :owner-term nil
+                  :name (core-constructor-spec-name spec)
+                  :unique-id (core-constructor-spec-unique-id spec)
+                  :arguments arguments
+                  :term nil
+                  :span span)))
+           (target-level
+             (when (core-var-p scrutinee)
+               (- depth 1 (core-var-index scrutinee))))
+           (new-kernel-context
+             (erase-context-kernel-context extended)))
+      (when (and (integerp target-level) (>= target-level 0))
+        (setf new-kernel-context
+              (kernel-refine-context new-kernel-context
+                                     target-level constructor-value))
+        (setf extended
+              (make-erase-context
+               :kernel-context new-kernel-context
+               :erased-flags (erase-context-erased-flags extended))))
+      (let* ((motive-term (core-case-motive term))
+             (branch-result-type
+               (if motive-term
+                   (let ((motive-value
+                           (kernel-evaluate-type global-env kernel-context
+                                                 motive-term)))
+                     (apply-semantic-function motive-value
+                                              (list constructor-value)))
+                   (let ((result-term (core-case-result-type term)))
+                     (if result-term
+                         (kernel-evaluate-type global-env new-kernel-context
+                                               result-term)
+                         (infer-core-term global-env new-kernel-context
+                                          (core-case-result-type term)))))))
+        (values extended constructor-value branch-result-type)))))
+
 (defun erase-case-infer (context term global-env)
   (let* ((kernel-context (erase-context-kernel-context context))
          (result-type (infer-core-term global-env kernel-context term))
@@ -454,30 +539,34 @@
                            :term alternative))
           (let* ((payload-types (eval-choice-payload-types choice spec))
                  (binders (core-case-alternative-binders alternative))
-                 (cur-context context)
                  (runtime-binders nil))
-            (loop for binder in binders
-                  for payload-type in payload-types
-                  do (let ((erased-p
-                             (or (core-binder-erased-p binder payload-type)
-                                 (sem-universe-p payload-type))))
-                       (unless erased-p
-                         (push (core-binder-name binder) runtime-binders))
-                       (setf cur-context
-                             (erase-kernel-extend
-                              cur-context binder payload-type erased-p))))
-            (push
-             (make-erased-case-alternative
-              :tag (erase-choice-constructor-tag choice spec)
-              :constructor-name name
-              :constructor-unique-id unique-id
-              :binders (nreverse runtime-binders)
-              :body (erase-check cur-context
-                                 (core-case-alternative-body alternative)
-                                 result-type
-                                 global-env)
-              :span (core-case-alternative-span alternative))
-             alternatives))))
+            (multiple-value-bind (cur-context constructor-value branch-type)
+                (erase-case-refine-branch-context
+                 context term scrutinee-term choice spec binders
+                 payload-types
+                 (core-case-alternative-span alternative)
+                 global-env)
+              (declare (ignore constructor-value))
+              (loop for binder in binders
+                    for payload-type in payload-types
+                    do (let ((erased-p
+                               (or (core-binder-erased-p binder payload-type)
+                                   (sem-universe-p payload-type))))
+                         (unless erased-p
+                           (push (core-binder-name binder)
+                                 runtime-binders))))
+              (push
+               (make-erased-case-alternative
+                :tag (erase-choice-constructor-tag choice spec)
+                :constructor-name name
+                :constructor-unique-id unique-id
+                :binders (nreverse runtime-binders)
+                :body (erase-check cur-context
+                                   (core-case-alternative-body alternative)
+                                   (or branch-type result-type)
+                                   global-env)
+                :span (core-case-alternative-span alternative))
+               alternatives)))))
       (make-erased-case
        :scrutinee scrutinee
        :alternatives (nreverse alternatives)
@@ -565,6 +654,47 @@
                          (erase-context-kernel-context context)
                          inner)
         global-env)))
+    (core-wf-rec
+     (let* ((kernel-context (erase-context-kernel-context context))
+            (evidence-term (core-wf-rec-evidence term))
+            (evidence-type
+              (force-semantic-value
+               (infer-core-term global-env kernel-context evidence-term)))
+            (step-term (core-wf-rec-step term))
+            (step-type (infer-core-term global-env kernel-context step-term))
+            (index-term (core-wf-rec-index term))
+            (depth (erase-context-depth context)))
+       (make-erased-wf-rec
+        :step (erase-check context step-term step-type global-env)
+        :index (erase-check context index-term
+                            (sem-acc-type-type evidence-type)
+                            global-env)
+        :span (core-wf-rec-span term))))
+    (core-equal
+     (erasure-error :type-term-in-runtime
+                    "equality type term reached runtime erasure"
+                    :span (core-equal-span term)
+                    :term term))
+    (core-refl
+     (erasure-error :proof-term-in-runtime
+                    "Refl proof term reached runtime erasure"
+                    :span (core-refl-span term)
+                    :term term))
+    (core-rewrite
+     (erasure-error :proof-term-in-runtime
+                    "rewrite proof term reached runtime erasure"
+                    :span (core-rewrite-span term)
+                    :term term))
+    (core-acc
+     (erasure-error :type-term-in-runtime
+                    "Acc type term reached runtime erasure"
+                    :span (core-acc-span term)
+                    :term term))
+    (core-acc-intro
+     (erasure-error :proof-term-in-runtime
+                    "AccIntro proof term reached runtime erasure"
+                    :span (core-acc-intro-span term)
+                    :term term))
     (core-newtype
      (erasure-error :type-term-in-runtime
                     "newtype type term reached runtime erasure"
@@ -637,6 +767,23 @@
         (t
          (return nil))))))
 
+(defun core-signature-proof-result-p (term)
+  (cond
+    ((or (core-equal-p term) (core-acc-p term)) t)
+    ((core-pi-group-p term)
+     (core-signature-proof-result-p (core-pi-group-result term)))
+    ((core-lam-group-p term)
+     (core-signature-proof-result-p (core-lam-group-body term)))
+    (t nil)))
+
+(defun erased-result-signature-p (declared-type)
+  (and (sem-pi-group-p declared-type)
+       (or (eq (core-pi-group-result-relevance
+                (sem-pi-group-term declared-type))
+               :erased)
+           (core-signature-proof-result-p
+            (sem-pi-group-term declared-type)))))
+
 (defun erase-program (checked-program)
   (let* ((global-env (checked-program-global-env checked-program))
          (erased-definitions nil))
@@ -644,7 +791,9 @@
                             (checked-program-definitions checked-program)))
       (let* ((signature (core-definition-signature definition))
              (declared-type (eval-core signature nil global-env)))
-        (unless (type-level-signature-p declared-type)
+        (unless (or (type-level-signature-p declared-type)
+                    (core-definition-result-erased-p definition)
+                    (erased-result-signature-p declared-type))
           (let* ((context (make-erase-context))
                  (erased-body
                    (erase-check context

@@ -210,6 +210,8 @@
        :entries (nreverse entries)
        :span (span-between start-token end-token)))))
 
+(defvar *pattern-nested-constructor-p* nil)
+
 (defun parse-constructor-pattern (parser &optional (at-p t))
   "parse a constructor pattern with an optional leading at sign"
   (let* ((start-token (if at-p
@@ -222,7 +224,8 @@
        (format nil "expected a constructor name, got ~S"
                (token-lexeme name-token))))
     (parser-consume parser)
-    (let ((arguments '()))
+    (let ((arguments '())
+          (*pattern-nested-constructor-p* t))
       (when (parser-punctuator-p parser "(")
         (parser-consume parser)
         (when (parser-punctuator-p parser ")")
@@ -294,10 +297,21 @@
       (parser-consume parser)
       (make-surface-wildcard-pattern :span (token-span token)))
      ((eq (token-kind token) :identifier)
-      (parser-consume parser)
-      (make-surface-variable-pattern
-       :name (token-lexeme token)
-       :span (token-span token)))
+      (if (and *pattern-nested-constructor-p*
+               (token-punctuator-p (parser-peek parser 1) "("))
+          (parse-constructor-pattern parser nil)
+          (let ((lexeme (token-lexeme token)))
+            (parser-consume parser)
+            (if (and *pattern-nested-constructor-p*
+                     (plusp (length lexeme))
+                     (upper-case-p (char lexeme 0)))
+                (make-surface-constructor-pattern
+                 :name lexeme
+                 :arguments nil
+                 :span (token-span token))
+                (make-surface-variable-pattern
+                 :name lexeme
+                 :span (token-span token))))))
      (t
       (signal-parser-error
        parser
@@ -418,6 +432,29 @@
             implicit-parameters implicit-constraints))))
     (t nil)))
 
+(defun try-parse-strict-function-type (parser start-token checkpoint)
+  (setf (parser-index parser) checkpoint)
+  (handler-case
+      (let ((parameters (parse-function-type-parameter-list parser)))
+        (if (parser-punctuator-p parser "->")
+            (progn
+              (parser-consume parser)
+              (let ((result
+                      (parse-expression parser +function-type-priority+)))
+                (make-surface-function-type
+                 :implicit-parameters nil
+                 :implicit-constraints nil
+                 :parameters parameters
+                 :result result
+                 :span (span-between start-token
+                                     (parser-peek parser -1)))))
+            (progn
+              (setf (parser-index parser) checkpoint)
+              nil)))
+    (parser-error ()
+      (setf (parser-index parser) checkpoint)
+      nil)))
+
 (defun parse-parenthesized-expression-or-lambda (parser)
   "parse a grouped expression, pattern lambda, or function type"
   (let ((start-token (parser-peek parser))
@@ -433,9 +470,11 @@
                 (progn
                   (setf (parser-index parser) checkpoint)
                   (parse-grouped-expression parser))))
-          (progn
-            (setf (parser-index parser) checkpoint)
-            (parse-grouped-expression parser))))))
+          (or (try-parse-strict-function-type
+               parser start-token checkpoint)
+              (progn
+                (setf (parser-index parser) checkpoint)
+                (parse-grouped-expression parser)))))))
 
 ;;; implicit parameter sequence
 
@@ -515,32 +554,50 @@
       (unless (parser-punctuator-p parser "(")
         (signal-parser-error parser "expected '(' after implicit parameters"))
       (let ((checkpoint (parser-index parser)))
-        (multiple-value-bind (pattern-parameters success)
-            (try-parse-pattern-parameter-list parser :allow-open-p nil)
-          (if success
-              (let ((node
-                      (parse-arrow-form-after-parameters
-                       parser pattern-parameters start-token
-                       parameters constraints)))
-                (unless node
-                  (signal-parser-error
-                   parser
-                   "implicit function heading requires '=>' or '->'"))
-                node)
-              (progn
-                (setf (parser-index parser) checkpoint)
-                (let ((surface-parameters
-                        (parse-function-type-parameter-list parser)))
-                  (parser-expect-punctuator parser "->")
-                  (let ((result
-                          (parse-expression parser +function-type-priority+)))
-                    (make-surface-function-type
-                     :implicit-parameters parameters
-                     :implicit-constraints constraints
-                     :parameters surface-parameters
-                     :result result
-                     :span (span-between start-token
-                                         (parser-peek parser -1))))))))))))
+        (handler-case
+            (multiple-value-bind (pattern-parameters success)
+                (try-parse-pattern-parameter-list parser :allow-open-p nil)
+              (if success
+                  (let ((node
+                          (parse-arrow-form-after-parameters
+                           parser pattern-parameters start-token
+                           parameters constraints)))
+                    (unless node
+                      (signal-parser-error
+                       parser
+                       "implicit function heading requires '=>' or '->'"))
+                    node)
+                  (progn
+                    (setf (parser-index parser) checkpoint)
+                    (let ((surface-parameters
+                            (parse-function-type-parameter-list parser)))
+                      (parser-expect-punctuator parser "->")
+                      (let ((result
+                              (parse-expression parser +function-type-priority+)))
+                        (make-surface-function-type
+                         :implicit-parameters parameters
+                         :implicit-constraints constraints
+                         :parameters surface-parameters
+                         :result result
+                         :span (span-between start-token
+                                             (parser-peek parser -1))))))))
+          (parser-error (condition)
+            (declare (ignore condition))
+            (setf (parser-index parser) checkpoint)
+            (when (parser-punctuator-p parser "(")
+              (let ((body (parse-grouped-expression parser)))
+                (return-from parse-function-heading
+                  (make-surface-lambda
+                   :implicit-parameters parameters
+                   :implicit-constraints constraints
+                   :parameters nil
+                   :result-annotation nil
+                   :body body
+                   :span (span-between start-token
+                                       (parser-peek parser -1))))))
+            (signal-parser-error
+             parser
+             "implicit function heading requires '=>' or '->'")))))))
 
 ;;; function application
 

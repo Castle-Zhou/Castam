@@ -120,10 +120,21 @@
                   (or (visit (sem-blocked-if-condition value))
                       (visit (sem-blocked-if-then value))
                       (visit (sem-blocked-if-else value))))
+                 ((sem-equal-type-p value)
+                  (or (visit (sem-equal-type-type value))
+                      (visit (sem-equal-type-left value))
+                      (visit (sem-equal-type-right value))))
+                 ((sem-refl-p value)
+                  (or (visit (sem-refl-type value))
+                      (visit (sem-refl-value value))))
+                 ((sem-blocked-rewrite-p value)
+                  (or (visit (sem-blocked-rewrite-motive value))
+                      (visit (sem-blocked-rewrite-proof value))
+                      (visit (sem-blocked-rewrite-value value))))
                  (t nil))))
       (visit value))))
 
-(defun semantic-contains-out-of-scope-level-p (value limit)
+(defun semantic-contains-out-of-scope-level-p (value limit &optional allowed-levels)
   (let ((visited (make-hash-table :test #'eq)))
     (labels ((visit (value)
                (setf value (force-semantic-value value))
@@ -142,7 +153,8 @@
                          (head-value (sem-neutral-head-value head)))
                     (or (and (eq kind :var)
                              (integerp head-value)
-                             (>= head-value limit))
+                             (>= head-value limit)
+                             (not (member head-value allowed-levels)))
                         (some (lambda (frame)
                                 (and (sem-neutral-app-p frame)
                                      (some #'visit
@@ -197,6 +209,17 @@
                   (or (visit (sem-blocked-if-condition value))
                       (visit (sem-blocked-if-then value))
                       (visit (sem-blocked-if-else value))))
+                 ((sem-equal-type-p value)
+                  (or (visit (sem-equal-type-type value))
+                      (visit (sem-equal-type-left value))
+                      (visit (sem-equal-type-right value))))
+                 ((sem-refl-p value)
+                  (or (visit (sem-refl-type value))
+                      (visit (sem-refl-value value))))
+                 ((sem-blocked-rewrite-p value)
+                  (or (visit (sem-blocked-rewrite-motive value))
+                      (visit (sem-blocked-rewrite-proof value))
+                      (visit (sem-blocked-rewrite-value value))))
                  (t nil))))
       (visit value))))
 
@@ -256,9 +279,6 @@
                              :var)
                          (integerp (sem-neutral-head-value
                                     (sem-neutral-head argument)))
-                         (< (sem-neutral-head-value
-                             (sem-neutral-head argument))
-                            meta-depth)
                          (not (member (sem-neutral-head-value
                                        (sem-neutral-head argument))
                                       levels :test #'=)))
@@ -270,7 +290,7 @@
         (when (semantic-contains-meta-cell-p value cell)
           (return-from try-solve-meta-pattern
             (values nil :occurs-check)))
-        (when (semantic-contains-out-of-scope-level-p value meta-depth)
+        (when (semantic-contains-out-of-scope-level-p value meta-depth levels)
           (return-from try-solve-meta-pattern
             (values nil :meta-scope-violation)))
         (let* ((level-map
@@ -388,16 +408,22 @@
          (unless (= (length left-binders) (length right-binders))
            (return-from unify-elab-values
              (values nil :binder-mismatch)))
-         (unless (and (equal (core-pi-group-total-p left-term)
-                             (core-pi-group-total-p right-term))
-                      (every (lambda (a b)
+         (let ((left-total (core-pi-group-total-p left-term))
+               (right-total (core-pi-group-total-p right-term)))
+           (unless (or (equal left-total right-total)
+                       (and left-total (not right-total)))
+             (return-from unify-elab-values
+               (values nil (if (and (not left-total) right-total)
+                               :total-direction
+                               :binder-mismatch)))))
+         (unless (every (lambda (a b)
                                (and (equal (core-binder-multiplicity a)
                                            (core-binder-multiplicity b))
                                     (equal (core-binder-visibility a)
                                            (core-binder-visibility b))
                                     (equal (core-binder-relevance a)
                                            (core-binder-relevance b))))
-                             left-binders right-binders))
+                             left-binders right-binders)
            (return-from unify-elab-values
              (values nil :binder-mismatch)))
          (let ((prior-values nil))
@@ -492,6 +518,64 @@
                             (return-from unify-elab-values
                               (values nil (or reason :constructor-payload)))))))))
          (values t :equal)))
+      ((and (sem-equal-type-p left) (sem-equal-type-p right))
+       (multiple-value-bind (ok reason)
+           (unify-elab-types state
+                             (sem-equal-type-type left)
+                             (sem-equal-type-type right)
+                             context depth span)
+         (unless ok
+           (return-from unify-elab-values
+             (values nil (or reason :equal-type-mismatch)))))
+       (multiple-value-bind (ok reason)
+           (unify-elab-values state
+                              (sem-equal-type-left left)
+                              (sem-equal-type-left right)
+                              context depth span)
+         (unless ok
+           (return-from unify-elab-values
+             (values nil (or reason :equal-left-mismatch)))))
+       (unify-elab-values state
+                          (sem-equal-type-right left)
+                          (sem-equal-type-right right)
+                          context depth span))
+      ((or (sem-equal-type-p left) (sem-equal-type-p right))
+       (values nil :head-mismatch))
+      ((and (sem-refl-p left) (sem-refl-p right))
+       (multiple-value-bind (ok reason)
+           (unify-elab-types state
+                             (sem-refl-type left)
+                             (sem-refl-type right)
+                             context depth span)
+         (unless ok
+           (return-from unify-elab-values
+             (values nil (or reason :refl-type-mismatch)))))
+       (unify-elab-values state
+                          (sem-refl-value left)
+                          (sem-refl-value right)
+                          context depth span))
+      ((and (sem-blocked-rewrite-p left)
+            (sem-blocked-rewrite-p right))
+       (multiple-value-bind (ok reason)
+           (unify-elab-values state
+                              (sem-blocked-rewrite-motive left)
+                              (sem-blocked-rewrite-motive right)
+                              context depth span)
+         (unless ok
+           (return-from unify-elab-values
+             (values nil (or reason :rewrite-motive)))))
+       (multiple-value-bind (ok reason)
+           (unify-elab-values state
+                              (sem-blocked-rewrite-proof left)
+                              (sem-blocked-rewrite-proof right)
+                              context depth span)
+         (unless ok
+           (return-from unify-elab-values
+             (values nil (or reason :rewrite-proof)))))
+       (unify-elab-values state
+                          (sem-blocked-rewrite-value left)
+                          (sem-blocked-rewrite-value right)
+                          context depth span))
       ((or (sem-newtype-type-p left) (sem-newtype-type-p right))
        (unless (and (sem-newtype-type-p left)
                     (sem-newtype-type-p right))
@@ -631,7 +715,7 @@
                 :span (elab-constraint-span constraint)
                 :details (list :constraint constraint)))))))))
 
-(defun zonk-core-term (term state)
+(defun zonk-core-term (term state &optional (depth 0))
   (let ((*core-meta-transform*
           (lambda (meta depth)
             (let* ((cell (core-meta-cell meta))
@@ -657,8 +741,8 @@
                  (if (zerop shift)
                      solution
                      (core-shift solution shift 0))
-                 state))))))
-    (core-walk term (lambda (var depth) (declare (ignore depth)) var) 0)))
+                 state depth))))))
+    (core-walk term (lambda (var depth) (declare (ignore depth)) var) depth)))
 
 (defun zonk-core-definition (state definition)
   (let* ((signature (core-definition-signature definition))
@@ -670,6 +754,8 @@
      :body (when body (zonk-core-term body state))
      :total-p (core-definition-total-p definition)
      :pure-p (core-definition-pure-p definition)
+     :result-erased-p (core-definition-result-erased-p definition)
+     :coverage-complete-p (core-definition-coverage-complete-p definition)
      :span (core-definition-span definition))))
 
 (defun ensure-elaborate-type-compatible
