@@ -1,0 +1,409 @@
+(in-package #:castam-tests)
+
+(defun stage4-run (source &key (entry "main"))
+  (let ((value (castam:run-source source :entry entry)))
+    (when (castam::diagnostic-p value)
+      (error "unexpected runtime diagnostic ~A: ~A"
+             (castam::diagnostic-code value)
+             (castam::diagnostic-message value)))
+    value))
+
+(defun stage4-format (source &key (entry "main"))
+  (castam::oracle-format-value (stage4-run source :entry entry)))
+
+(defun stage4-runtime-code (source &key (entry "main"))
+  (let ((value (castam:run-source source :entry entry)))
+    (unless (castam::diagnostic-p value)
+      (error "expected runtime diagnostic for ~S, got ~S" source value))
+    (castam::diagnostic-code value)))
+
+(test stage4-implicit-parameters-and-generic-types
+  (is (equal "5"
+             (stage4-format
+              "id: <A: Type>(A) -> A = <A>(x) => x
+main: () -> Int = () => id(5)")))
+  (is (equal "42"
+             (stage4-format
+              "id: <A: Type>(A) -> A = <A>(x) => x
+main: () -> Int = () => id<Int>(42)")))
+  (is (equal "1"
+             (stage4-format
+              "main: () -> Int = () =>
+  let f = <A: Type>(x: A) => x in f(1)")))
+  (is (equal "Some(3)"
+             (stage4-format
+              "Maybe = (A: Type) => choice { Some(A), None }
+mapMaybe: <A: Type, B: Type>((A) -> B, Maybe(A)) -> Maybe(B)
+mapMaybe =
+  (f, @None) => None
+  <| (f, @Some(x)) => Some(f(x))
+main: () -> Maybe(Int) = () => mapMaybe((x: Int) => x, Some(3))")))
+  (is (equal "Cons(2, Cons(4, Nil))"
+             (stage4-format
+              "mapList: <A: Type, B: Type>((A) -> B, List(A)) -> List(B)
+mapList <- (f, @Nil) => Nil
+         <| (f, @Cons(x, xs)) => Cons(f(x), mapList(f, xs))
+main: () -> List(Int) = () => mapList((x: Int) => x * 2, [1, 2])"))))
+
+(test stage4-metavariables-unification-and-zonk
+  (let* ((program (elab-ok "id: <A: Type>(A) -> A = <A>(x) => x"))
+         (definition (elab-definition program "main:id")))
+    (is (not (castam::core-term-has-meta-p
+              (castam::core-definition-signature definition))))
+    (is (not (castam::core-term-has-meta-p
+              (castam::core-definition-body definition)))))
+  (let* ((program (elab-ok "x = 1 + 2"))
+         (definition (elab-definition program "main:x"))
+         (signature (castam::core-definition-signature definition))
+         (body (castam::core-definition-body definition)))
+    (is (not (castam::core-term-has-meta-p signature)))
+    (is (not (castam::core-term-has-meta-p body)))
+    (is (castam::core-global-p signature))
+    (is (string= "std:Int" (castam::core-global-id signature))))
+  ;; Finite pattern unification solves a meta applied to a bound variable.
+  (let* ((env (castam::standard-core-environment))
+         (state (castam::make-elaboration-state
+                 :module-name "t" :global-env env))
+         (context (castam::kernel-context-extend
+                   (castam::empty-kernel-context)
+                   "A"
+                   (castam::eval-core
+                    (castam::make-core-universe
+                     :level (castam::make-core-global :id "std:Z"))
+                    nil env)
+                   :relevance :erased))
+         (pi-type (castam::make-sem-pi-group
+                   :term (castam::make-core-pi-group
+                          :binders
+                          (list (castam::make-core-binder
+                                 :name "x"
+                                 :type (castam::make-core-universe
+                                        :level (castam::make-core-global
+                                                :id "std:Z"))))
+                          :result (castam::make-core-universe
+                                   :level (castam::make-core-global
+                                           :id "std:Z"))
+                          :total-p nil)
+                   :env nil :global-env env))
+         (meta-core (castam::fresh-elab-meta
+                     state pi-type context nil :pattern))
+         (meta-value (castam::make-sem-meta
+                      :cell (castam::core-meta-cell meta-core)
+                      :arguments (list (castam::make-sem-neutral-var 0))
+                      :term meta-core
+                      :span nil))
+         (argument (castam::make-sem-neutral-var 0)))
+    (multiple-value-bind (ok reason)
+        (castam::unify-elab-values state meta-value argument context 1 nil)
+      (is (not (null ok)))
+      (is (eq :solved reason)))
+    (is (castam::sem-neutral-p
+         (castam::force-semantic-value meta-value)))
+    (is (= 0
+           (castam::sem-neutral-head-value
+            (castam::sem-neutral-head
+             (castam::force-semantic-value meta-value))))))
+  ;; Occurs check and scope check reject invalid solutions.
+  (let* ((env (castam::standard-core-environment))
+         (state (castam::make-elaboration-state
+                 :module-name "t" :global-env env))
+         (type-type (castam::eval-core
+                     (castam::make-core-universe
+                      :level (castam::make-core-global :id "std:Z"))
+                     nil env))
+         (occurs-core (castam::fresh-elab-meta
+                       state type-type (castam::empty-kernel-context)
+                       nil :occurs))
+         (occurs-cell (castam::core-meta-cell occurs-core))
+         (occurs-value (castam::meta-semantic-value occurs-cell nil))
+         (compound (castam::make-sem-neutral
+                    :head (castam::make-sem-neutral-head
+                           :kind :global :value "std:List")
+                    :spine (list (castam::make-sem-neutral-app
+                                  :arguments (list occurs-value))))))
+    (is (equal '(nil :occurs-check)
+               (multiple-value-list
+                (castam::unify-elab-values
+                 state occurs-value compound
+                 (castam::empty-kernel-context) 0 nil))))
+    (is (eq :unsolved
+            (castam::meta-cell-status occurs-cell))))
+  (let* ((env (castam::standard-core-environment))
+         (state (castam::make-elaboration-state
+                 :module-name "t" :global-env env))
+         (type-type (castam::eval-core
+                     (castam::make-core-universe
+                      :level (castam::make-core-global :id "std:Z"))
+                     nil env))
+         (scope-core (castam::fresh-elab-meta
+                      state type-type (castam::empty-kernel-context)
+                      nil :scope))
+         (scope-cell (castam::core-meta-cell scope-core))
+         (scope-value (castam::meta-semantic-value scope-cell nil))
+         (out-of-scope (castam::make-sem-neutral-var 0)))
+    (is (equal '(nil :meta-scope-violation)
+               (multiple-value-list
+                (castam::unify-elab-values
+                 state scope-value out-of-scope
+                 (castam::empty-kernel-context) 0 nil))))
+    (is (eq :unsolved (castam::meta-cell-status scope-cell))))
+  ;; The independent kernel rejects residuals metavariables.
+  (let* ((env (castam::standard-core-environment))
+         (state (castam::make-elaboration-state
+                 :module-name "t" :global-env env))
+         (type-type (castam::eval-core
+                     (castam::make-core-universe
+                      :level (castam::make-core-global :id "std:Z"))
+                     nil env))
+         (meta-core (castam::fresh-elab-meta
+                     state type-type (castam::empty-kernel-context)
+                     nil :residual))
+         (definition
+           (castam::make-core-definition
+            :id "t:bad" :kind :alias
+            :signature (castam::make-core-universe
+                        :level (castam::make-core-global :id "std:Z"))
+            :body meta-core
+            :total-p t :pure-p t)))
+    (handler-case
+        (progn
+          (castam::check-core-definition env definition)
+          (is (= 0 1)))
+      (castam::core-type-error (condition)
+        (is (eq :unsolved-metavariable
+                (castam::core-type-error-code condition)))))))
+
+(test stage4-interfaces-instances-and-dictionaries
+  (is (equal "True"
+             (stage4-format
+              "Maybe = (A: Type) => choice { Some(A), None }
+Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
+  eq = (@None, @None) => True
+    <| (@Some(x), @Some(y)) => eq(x, y)
+    <| _ => False
+}
+same: <A: Type | Eq(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
+main: () -> Bool = () => same(Some(1) as Maybe(Int), Some(1) as Maybe(Int))")))
+  (is (equal "False"
+             (stage4-format
+              "Maybe = (A: Type) => choice { Some(A), None }
+Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
+  eq = (@None, @None) => True
+    <| (@Some(x), @Some(y)) => eq(x, y)
+    <| _ => False
+}
+same: <A: Type | Eq(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
+main: () -> Bool = () => same(Some(1) as Maybe(Int), Some(2) as Maybe(Int))")))
+  (is (equal "True"
+             (stage4-format
+              "usesSuper: <A: Type | Ord(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
+main: () -> Bool = () => usesSuper(1, 1)")))
+  (is (equal "7"
+             (stage4-format
+              "Sized = interface (A: Type) => { size: (A) -> Int }
+Sized(Int) = impl { size = x => x }
+main: () -> Int = () => size(7)")))
+  (is (equal "8"
+             (stage4-format
+              "Sized = interface (A: Type) => { size: (A) -> Int }
+Sized(Int) = impl { size = x => x + 1 }
+main: () -> Int = () => Sized.size(7)")))
+  (is (eq :ambiguous-method
+          (elab-code
+           "OtherEq = interface (A: Type) => { eq: (A, A) -> Bool }
+f: <A: Type | OtherEq(A)>(A) -> Bool = <A>(x) => eq(x, x)")))
+  (is (eq :overlapping-instance
+          (elab-code
+           "Maybe = (A: Type) => choice { Some(A), None }
+Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
+  eq = (@None, @None) => True
+    <| _ => False
+}
+Eq(Maybe(Int)) = impl { eq = (x, y) => True }")))
+  (is (eq :overlapping-instance
+          (elab-code
+           "Maybe = (A: Type) => choice { Some(A), None }
+Eq(Maybe(Int)) = impl { eq = (x, y) => True }
+Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
+  eq = (@None, @None) => True
+    <| _ => False
+}")))
+  (is (eq :missing-method
+          (elab-code "Sized = interface (A: Type) => { size: (A) -> Int }
+Sized(Int) = impl {}")))
+  (is (eq :unknown-method
+          (elab-code "Sized = interface (A: Type) => { size: (A) -> Int }
+Sized(Int) = impl { size = x => x, extra = x => x }")))
+  (is (eq :invalid-instance-head
+          (elab-code
+           "Maybe = (A: Type) => choice { Some(A), None }
+Eq(Maybe(A)) = impl <A: Type, B: Type> { eq = (x, y) => True }")))
+  (is (eq :non-terminating-instance
+          (elab-code
+           "Box = (A: Type) => choice { Wrap(A) }
+Eq(Box(A)) = impl <A: Type | Eq(Box(A))> { eq = (_, _) => True }
+same: <A: Type | Eq(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
+b: Box(Int) = Wrap(1)
+main: () -> Bool = () => same(b, b)"))))
+
+(test stage4-literals-operators-and-prelude
+  (is (equal "3" (stage4-format "main: () -> Int = () => 1 + 2")))
+  (is (equal "7" (stage4-format "main: () -> Int = () => 1 + 2 * 3")))
+  (is (equal "3" (stage4-format "main: () -> Int = () => 5 - 2")))
+  (is (equal "3" (stage4-format "main: () -> Int = () => 7 / 2")))
+  (is (equal "-5" (stage4-format "main: () -> Int = () => -5")))
+  (is (equal "3" (stage4-format "x = 1 + 2
+main: () -> Int = () => x")))
+  (is (= 1.0d0
+         (castam::rt-float-value
+          (stage4-run "main: () -> Float = () => 1"))))
+  (is (= 4.0d0
+         (castam::rt-float-value
+          (stage4-run "main: () -> Float = () => 1.5 + 2.5"))))
+  (is (equal "5.0"
+             (stage4-format
+              "twice: <A: Type | Num(A)>(A) -> A = <A>(x) => x + x
+main: () -> Float = () => twice(2.5)")))
+  (is (equal "\"ab\""
+             (stage4-format "main: () -> String = () => \"a\" + \"b\"")))
+  (is (equal "True" (stage4-format "main: () -> Bool = () => 1 == 1")))
+  (is (equal "True" (stage4-format "main: () -> Bool = () => 1 != 2")))
+  (is (equal "True" (stage4-format "main: () -> Bool = () => 1 < 2")))
+  (is (equal "False" (stage4-format "main: () -> Bool = () => 2 <= 1")))
+  (is (equal "True" (stage4-format "main: () -> Bool = () => 2 > 1")))
+  (is (equal "True" (stage4-format "main: () -> Bool = () => 1 >= 1")))
+  (is (equal "True"
+             (stage4-format "main: () -> Bool = () => True == True")))
+  (is (equal "True"
+             (stage4-format "main: () -> Bool = () => \"a\" < \"b\"")))
+  (is (equal "4"
+             (stage4-format
+              "Point = { x: Int, y: Int }
+Add(Point) = impl { add = (a, b) => { x = a.x + b.x, y = a.y + b.y } }
+main: () -> Int = () => ({ x = 1, y = 2 } + { x = 3, y = 4 }).x")))
+  (is (eq :type-mismatch
+          (elab-code "main: () -> String = 1 + \"a\"")))
+  (is (eq :division-by-zero
+          (stage4-runtime-code
+           "main: () -> Int = () => 1 / 0"))))
+
+(test stage4-sequence-literals-and-list
+  (is (equal "Cons(1, Cons(2, Cons(3, Nil)))"
+             (stage4-format "main: () -> List(Int) = () => [1, 2, 3]")))
+  (is (equal "Nil"
+             (stage4-format "main: () -> List(Int) = () => []")))
+  (is (equal "Cons(1, Cons(2, Nil))"
+             (stage4-format
+              "items = [1, 2]
+main: () -> List(Int) = () => items")))
+  (is (equal "Cons(1.0, Cons(2.0, Nil))"
+             (stage4-format "main: () -> List(Float) = () => [1, 2]")))
+  (is (eq :cannot-infer-empty-sequence
+          (elab-code "x = []")))
+  (is (eq :type-mismatch
+          (elab-code "main: () -> List(Int) = () => [1, \"a\"]")))
+  (is (eq :type-mismatch
+          (elab-code "main: () -> Int = () => [1]")))
+  (is (equal "3"
+             (stage4-format
+              "length: List(Int) -> Int
+length <- (@Nil) => 0
+       <| (@Cons(_, xs)) => 1 + length(xs)
+main: () -> Int = () => length([1, 2, 3])"))))
+
+(test stage4-newtype-as-and-nominal-identity
+  (is (equal "\"abc\""
+             (stage4-format
+              "PIN = newtype String
+main: () -> String = () => (\"abc\" as PIN) as String")))
+  (is (equal "\"abc\""
+             (stage4-format
+              "PIN = newtype String
+v: PIN = \"abc\" as PIN
+main: () -> String = () => v as String")))
+  (is (equal "\"x\""
+             (stage4-format
+              "PIN = newtype String
+PIN2 = newtype PIN
+main: () -> String = () => (\"x\" as PIN2) as String")))
+  (is (equal "4"
+             (stage4-format
+              "Comb1 = newtype { x: Int, y: Int }
+main: () -> Int = () => (({ x = 3, y = 4 } as Comb1).x + 1)")))
+  (is (equal "9"
+             (stage4-format
+              "Comb1 = newtype { x: Int, y: Int }
+f: Comb1 -> Int = (@{ x, y }) => x + y
+main: () -> Int = () => f({ x = 4, y = 5 } as Comb1)")))
+  (is (equal "5"
+             (stage4-format
+              "Comb1 = newtype { x: Int, y: Int }
+Comb2 = newtype Comb1
+main: () -> Int = () => (({ x = 4, y = 5 } as Comb1) as Comb2).y")))
+  (is (eq :type-mismatch
+          (elab-code "PIN = newtype String
+main: () -> PIN = () => 5 as PIN")))
+  (is (eq :type-mismatch
+          (elab-code "PIN = newtype String
+main: () -> PIN = () => \"abc\"")))
+  (is (eq :type-mismatch
+          (elab-code "x: Int = 1
+main: () -> Float = () => x as Float")))
+  (is (eq :type-mismatch
+          (elab-code "A = newtype Int
+B = newtype Int
+f: A -> B = x => x")))
+  (is (eq :type-mismatch
+          (elab-code
+           "A = newtype choice { One }
+B = newtype choice { Two }
+f: B -> A = x => x as A")))
+  (let* ((program (elab-ok "PIN = newtype String
+v: PIN = \"abc\" as PIN"))
+         (erased (castam::erase-program program))
+         (definition
+           (find "main:v"
+                 (castam::erased-program-definitions erased)
+                 :key #'castam::erased-definition-id
+                 :test #'string=)))
+    (is (castam::erased-literal-p
+         (castam::erased-definition-body definition)))
+    (is (equal "abc"
+               (castam::erased-literal-value
+                (castam::erased-definition-body definition))))))
+
+(test stage4-unrestricted-constraint
+  (is (equal "3"
+             (stage4-format
+              "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
+forward: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => useU(x)
+main: () -> Int = () => forward(3)")))
+  (is (equal "3"
+             (stage4-format
+              "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
+main: () -> Int = () => useU(3)")))
+  (is (equal "Cons(1, Cons(2, Nil))"
+             (stage4-format
+              "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
+main: () -> List(Int) = () => useU([1, 2])")))
+  (is (eq :sealed-constraint
+          (elab-code "Unrestricted(Int) = impl {}")))
+  (is (eq :no-instance
+          (elab-code
+           "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
+f: <A: Type>(A) -> A = <A>(x) => useU(x)")))
+  (let* ((program
+           (elab-ok
+            "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x"))
+         (erased (castam::erase-program program))
+         (definition
+           (find "main:useU"
+                 (castam::erased-program-definitions erased)
+                 :key #'castam::erased-definition-id
+                 :test #'string=))
+         (outer (castam::erased-definition-body definition))
+         (inner (castam::erased-lam-body outer)))
+    (is (castam::erased-lam-p outer))
+    (is (null (castam::erased-lam-params outer)))
+    (is (castam::erased-lam-p inner))
+    (is (equal '("x") (castam::erased-lam-params inner)))))

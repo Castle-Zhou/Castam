@@ -49,6 +49,7 @@
                  (:file "core-conversion")
                  (:file "core-kernel")
                  (:file "elaborate")
+                 (:file "stage4")
                  (:file "runtime")
                  (:file "end-to-end"))))
   :perform (asdf:test-op (operation component)
