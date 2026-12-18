@@ -91,9 +91,113 @@
          (or (surface-choice-p inner)
              (surface-newtype-choice-p inner)))))
 
+(defun surface-newtype-choice-expression-p (surface)
+  (cond
+    ((surface-newtype-choice-p surface) t)
+    ((surface-lambda-p surface)
+     (surface-newtype-choice-expression-p
+      (surface-lambda-body surface)))
+    (t nil)))
+
+(defun surface-choice-type-expression-p (surface)
+  (cond
+    ((surface-choice-p surface) t)
+    ((surface-newtype-choice-p surface) t)
+    ((surface-lambda-p surface)
+     (and (null (surface-lambda-implicit-parameters surface))
+          (null (surface-lambda-implicit-constraints surface))
+          (surface-choice-type-expression-p
+           (surface-lambda-body surface))))
+    (t nil)))
+
+(defun surface-nominal-expression-p (surface)
+  (cond
+    ((surface-newtype-p surface) t)
+    ((surface-lambda-p surface)
+     (and (null (surface-lambda-implicit-parameters surface))
+          (null (surface-lambda-implicit-constraints surface))
+          (surface-nominal-expression-p
+           (surface-lambda-body surface))))
+    (t nil)))
+
 (defun surface-choice-definition-p (surface)
-  (or (surface-choice-p surface)
-      (surface-newtype-choice-p surface)))
+  (surface-choice-type-expression-p surface))
+
+(defun core-choice-type-expression-p (term)
+  (cond
+    ((core-choice-p term) t)
+    ((core-lam-group-p term)
+     (core-choice-type-expression-p (core-lam-group-body term)))
+    (t nil)))
+
+(defun set-core-choice-expression-nominal-id (term id)
+  (cond
+    ((core-choice-p term)
+     (setf (core-choice-nominal-id term) id)
+     term)
+    ((core-lam-group-p term)
+     (setf (core-lam-group-body term)
+           (set-core-choice-expression-nominal-id
+            (core-lam-group-body term) id))
+     term)
+    (t term)))
+
+(defun elaborate-recursive-choice-signature (state context surface)
+  (cond
+    ((or (surface-choice-p surface)
+         (surface-newtype-choice-p surface))
+     (make-core-universe
+      :level (make-core-global :id "std:Z")))
+    ((surface-lambda-p surface)
+     (let ((cur context)
+           (binders nil)
+           (seen nil))
+       (dolist (parameter (surface-lambda-parameters surface))
+         (let ((pattern (surface-pattern-parameter-pattern parameter))
+               (annotation (surface-pattern-parameter-annotation parameter)))
+           (unless (surface-variable-pattern-p pattern)
+             (elaborate-fail :unsupported-pattern
+                             "recursive type parameters must be variables"
+                             parameter))
+           (let ((name (surface-variable-pattern-name pattern)))
+             (when (member name seen :test #'string=)
+               (elaborate-fail :duplicate-binding
+                               (format nil "duplicate type parameter ~S" name)
+                               parameter))
+             (push name seen)
+             (unless annotation
+               (elaborate-fail :missing-annotation
+                               "recursive type parameter requires an annotation"
+                               parameter))
+             (multiple-value-bind (type-core type-semantic erased)
+                 (elaborate-binder-annotation
+                  state cur annotation parameter)
+               (let ((relevance (if erased :erased :runtime)))
+                 (push (make-core-binder
+                        :name name
+                        :type type-core
+                        :multiplicity :default
+                        :visibility :explicit
+                        :relevance relevance
+                        :span (surface-pattern-parameter-span parameter))
+                       binders)
+                 (setf cur
+                       (kernel-context-extend
+                        cur name type-semantic
+                        :relevance relevance
+                        :span (surface-pattern-parameter-span parameter))))))))
+       (let ((result
+               (elaborate-recursive-choice-signature
+                state cur (surface-lambda-body surface))))
+         (make-core-pi-group
+          :binders (nreverse binders)
+          :result result
+          :total-p nil
+          :span (surface-span surface)))))
+    (t
+     (elaborate-fail :invalid-choice-definition
+                     "recursive choice definition must return a choice"
+                     surface))))
 
 (defun elaborate-unique-constructor-term (state context name arguments span node)
   (let* ((entry (lookup-unique-constructor state name)))
@@ -377,11 +481,63 @@
       (values type-core type-semantic
               (or explicit-erase (sem-universe-p type-semantic))))))
 
-(defun elaborate-function-type-core (state context node)
-  (elaborate-check-implicit
-   node
-   (surface-function-type-implicit-parameters node)
-   (surface-function-type-implicit-constraints node))
+(defun pi-group-implicit-p (type)
+  (and (sem-pi-group-p type)
+       (let ((binders
+               (core-pi-group-binders (sem-pi-group-term type))))
+         (and binders
+              (every (lambda (binder)
+                       (eq (core-binder-visibility binder) :implicit))
+                     binders)))))
+
+(defun elaborate-surface-implicit-binders
+    (state context implicit-parameters implicit-constraints node)
+  (let ((cur context)
+        (binders nil)
+        (seen nil))
+    (dolist (parameter implicit-parameters)
+      (let* ((pattern (surface-pattern-parameter-pattern parameter))
+             (annotation (surface-pattern-parameter-annotation parameter)))
+        (unless (surface-variable-pattern-p pattern)
+          (elaborate-fail :unsupported-pattern
+                          "implicit parameter patterns are not supported here"
+                          parameter))
+        (let ((name (surface-variable-pattern-name pattern)))
+          (when (member name seen :test #'string=)
+            (elaborate-fail :duplicate-binding
+                            (format nil "duplicate implicit parameter ~S" name)
+                            parameter))
+          (push name seen)
+          (unless annotation
+            (elaborate-fail :missing-annotation
+                            "implicit parameter requires a type annotation"
+                            parameter))
+          (multiple-value-bind (type-core type-semantic erased)
+              (elaborate-binder-annotation state cur annotation parameter)
+            (let ((relevance (if erased :erased :runtime)))
+              (push (make-core-binder
+                     :name name
+                     :type type-core
+                     :multiplicity :default
+                     :visibility :implicit
+                     :relevance relevance
+                     :role nil
+                     :span (surface-pattern-parameter-span parameter))
+                    binders)
+              (setf cur
+                    (kernel-context-extend
+                     cur name type-semantic
+                     :multiplicity :default
+                     :visibility :implicit
+                     :relevance relevance
+                     :span (surface-pattern-parameter-span parameter))))))))
+    (multiple-value-bind (constraint-binders constraint-context)
+        (elaborate-implicit-constraint-binders
+         state cur implicit-constraints node)
+      (values (append (nreverse binders) constraint-binders)
+              constraint-context))))
+
+(defun elaborate-explicit-function-type-core (state context node)
   (let ((cur context)
         (binders nil)
         (seen nil))
@@ -422,6 +578,26 @@
        :result result-core
        :total-p nil
        :span (surface-function-type-span node)))))
+
+(defun elaborate-function-type-core (state context node)
+  (let ((implicit-parameters
+          (surface-function-type-implicit-parameters node))
+        (implicit-constraints
+          (surface-function-type-implicit-constraints node)))
+    (if (and (null implicit-parameters)
+             (null implicit-constraints))
+        (elaborate-explicit-function-type-core state context node)
+        (multiple-value-bind (implicit-binders implicit-context)
+            (elaborate-surface-implicit-binders
+             state context implicit-parameters implicit-constraints node)
+          (let ((explicit-core
+                  (elaborate-explicit-function-type-core
+                   state implicit-context node)))
+            (make-core-pi-group
+             :binders implicit-binders
+             :result explicit-core
+             :total-p nil
+             :span (surface-function-type-span node)))))))
 
 (defun elaborate-combination-type-core (state context node)
   (let ((cur context)
@@ -520,10 +696,20 @@
            (values core
                    (infer-core-term global-env context core))))
         (t
-         (elaborate-fail :unknown-name
-                         (format nil "unknown name ~S" name)
-                         node
-                         :details (list :name name)))))))
+         (let ((oracle-id
+                 (cdr (assoc name *builtin-oracle-names* :test #'string=))))
+           (if oracle-id
+               (let ((core (make-core-global :id oracle-id :span span)))
+                 (values core
+                         (infer-core-term global-env context core)))
+               (multiple-value-bind (method-core method-type found)
+                   (elaborate-method-reference state context name)
+                 (if found
+                     (values method-core method-type)
+                     (elaborate-fail :unknown-name
+                                     (format nil "unknown name ~S" name)
+                                     node
+                                     :details (list :name name)))))))))))
 
 (defun elaborate-literal-infer (state context node)
   (let ((core (make-core-literal
@@ -669,7 +855,7 @@
                              :relevance relevance
                              :span (surface-span binding)))
                     (prior-value
-                      (eval-core
+                      (safe-evaluate-core-in-env
                        core-value
                        (semantic-env-extend
                         (kernel-env-for-depth outer-depth)
@@ -725,6 +911,102 @@
     (elaborate-record-value-check-sequential
      state context node expected-type bindings expected-fields)))
 
+(defvar *elaboration-fallback-level* 0)
+
+(defun safe-evaluate-core-in-env (core env global-env)
+  (handler-case
+      (eval-core core env global-env)
+    (core-eval-error ()
+      (make-sem-neutral-var (- (incf *elaboration-fallback-level*))))))
+
+(defun safe-elaborate-evaluate-core (core depth global-env)
+  (safe-evaluate-core-in-env core (kernel-env-for-depth depth) global-env))
+
+(defun elaborate-implicit-binder-meta
+    (state context cur-type binder prior-values span)
+  (let* ((domain (instantiate-pi-domain cur-type prior-values))
+         (meta-core (fresh-elab-meta
+                     state domain context span :implicit-argument))
+         (cell (core-meta-cell meta-core))
+         (meta-value (meta-semantic-value cell span)))
+    (let ((role (core-binder-role binder)))
+      (when (member role '(:dictionary :proof))
+        (let* ((role-data (core-binder-role-data binder))
+               (interface-id (getf role-data :interface-id))
+               (arg-cores (getf role-data :arg-cores))
+               (env (semantic-env-extend
+                     (sem-pi-group-env cur-type) prior-values))
+               (global-env (sem-pi-group-global-env cur-type))
+               (argument-values
+                 (mapcar (lambda (arg-core)
+                           (eval-core arg-core env global-env))
+                         arg-cores)))
+          (add-elab-constraint
+           state :interface
+           (list :interface-id interface-id
+                 :arguments argument-values
+                 :context context
+                 :depth (kernel-context-depth context)
+                 :meta-cell cell)
+           :span span
+           :origin :implicit-argument))))
+    (values meta-core meta-value)))
+
+(defun elaborate-implicit-application-infer (state context node)
+  (let* ((global-env (elaboration-state-global-env state))
+         (depth (kernel-context-depth context))
+         (surface-arguments
+           (surface-implicit-application-arguments node))
+         (argument-count (length surface-arguments)))
+    (multiple-value-bind (core-function function-type)
+        (elaborate-infer state context
+                         (surface-implicit-application-function node))
+      (unless (pi-group-implicit-p function-type)
+        (elaborate-fail :not-a-function
+                        "implicit application requires an implicit PiGroup"
+                        node
+                        :actual function-type))
+      (let ((binders
+              (core-pi-group-binders (sem-pi-group-term function-type)))
+            (prior-values nil)
+            (core-arguments nil)
+            (arg-index 0))
+        (dolist (binder binders)
+          (let ((domain (instantiate-pi-domain function-type prior-values)))
+            (if (and (null (core-binder-role binder))
+                     (< arg-index argument-count))
+                (let ((argument (nth arg-index surface-arguments)))
+                  (incf arg-index)
+                  (let ((core-argument
+                          (elaborate-check state context argument domain)))
+                    (push core-argument core-arguments)
+                    (setf prior-values
+                          (append prior-values
+                                  (list (safe-elaborate-evaluate-core
+                                         core-argument depth global-env))))))
+                (multiple-value-bind (meta-core meta-value)
+                    (elaborate-implicit-binder-meta
+                     state context function-type binder prior-values
+                     (surface-span node))
+                  (push meta-core core-arguments)
+                  (setf prior-values
+                        (append prior-values (list meta-value)))))))
+        (unless (= arg-index argument-count)
+          (elaborate-fail
+           :arity-mismatch
+           (format nil "too many implicit arguments: expected at most ~D, got ~D"
+                   (count-if (lambda (binder)
+                               (null (core-binder-role binder)))
+                             binders)
+                   argument-count)
+           node))
+        (values
+         (make-core-app-group
+          :function core-function
+          :arguments (nreverse core-arguments)
+          :span (surface-span node))
+         (instantiate-pi-result function-type prior-values))))))
+
 (defun elaborate-application-infer (state context node)
   (let* ((global-env (elaboration-state-global-env state))
          (depth (kernel-context-depth context))
@@ -742,49 +1024,81 @@
               (values core type))))))
     (multiple-value-bind (core-function function-type)
         (elaborate-infer state context function-surface)
-      (unless (sem-pi-group-p function-type)
-        (elaborate-fail :not-a-function
-                        "function position does not have a PiGroup type"
-                        node
-                        :actual function-type
-                        :term core-function))
-      (let* ((binders
-               (core-pi-group-binders (sem-pi-group-term function-type)))
-             (expected-count (length binders)))
-        (unless (= expected-count (length arguments))
-          (elaborate-fail :arity-mismatch
-                          (format nil "expected ~D argument~:P, got ~D"
-                                  expected-count (length arguments))
+      (let ((cur-core core-function)
+            (cur-type function-type))
+        (loop while (pi-group-implicit-p cur-type)
+              do (let ((binders
+                         (core-pi-group-binders
+                          (sem-pi-group-term cur-type)))
+                       (prior-values nil)
+                       (core-arguments nil))
+                   (dolist (binder binders)
+                     (multiple-value-bind (meta-core meta-value)
+                         (elaborate-implicit-binder-meta
+                          state context cur-type binder prior-values
+                          (surface-span node))
+                       (push meta-core core-arguments)
+                       (setf prior-values
+                             (append prior-values (list meta-value)))))
+                   (setf cur-core
+                         (make-core-app-group
+                          :function cur-core
+                          :arguments (nreverse core-arguments)
+                          :span (surface-span node))
+                         cur-type
+                         (instantiate-pi-result cur-type prior-values))))
+        (setf core-function cur-core
+              function-type cur-type)
+        (unless (sem-pi-group-p function-type)
+          (elaborate-fail :not-a-function
+                          "function position does not have a PiGroup type"
                           node
-                          :details (list :expected expected-count
-                                         :actual (length arguments))))
-        (let ((prior-values nil)
-              (core-arguments nil))
-          (dolist (argument arguments)
-            (let* ((domain
-                     (instantiate-pi-domain function-type prior-values))
-                   (core-argument
-                     (elaborate-check state context argument domain)))
-              (push core-argument core-arguments)
-              (setf prior-values
-                    (append prior-values
-                            (list (eval-core
-                                   core-argument
-                                   (kernel-env-for-depth depth)
-                                   global-env))))))
-          (values
-           (make-core-app-group
-            :function core-function
-            :arguments (nreverse core-arguments)
-            :span (surface-span node))
-           (instantiate-pi-result function-type prior-values)))))))
+                          :actual function-type
+                          :term core-function))
+        (let* ((binders
+                 (core-pi-group-binders (sem-pi-group-term function-type)))
+               (expected-count (length binders)))
+          (unless (= expected-count (length arguments))
+            (elaborate-fail :arity-mismatch
+                            (format nil "expected ~D argument~:P, got ~D"
+                                    expected-count (length arguments))
+                            node
+                            :details (list :expected expected-count
+                                           :actual (length arguments))))
+          (let ((prior-values nil)
+                (core-arguments nil))
+            (dolist (argument arguments)
+              (let* ((domain
+                       (instantiate-pi-domain function-type prior-values))
+                     (core-argument
+                       (elaborate-check state context argument domain)))
+                (push core-argument core-arguments)
+                (setf prior-values
+                      (append prior-values
+                              (list (safe-elaborate-evaluate-core
+                                     core-argument depth global-env))))))
+            (values
+             (make-core-app-group
+              :function core-function
+              :arguments (nreverse core-arguments)
+              :span (surface-span node))
+             (instantiate-pi-result function-type prior-values))))))))
 
 (defun elaborate-projection-infer (state context node)
   (let* ((global-env (elaboration-state-global-env state))
          (depth (kernel-context-depth context))
-         (key (surface-projection-key node)))
-    (multiple-value-bind (core-object object-type)
+         (key (surface-projection-key node))
+         (object-surface (surface-projection-object node)))
+    (when (surface-variable-p object-surface)
+      (multiple-value-bind (core type found)
+          (elaborate-method-reference
+           state context key (surface-variable-name object-surface))
+        (when found
+          (return-from elaborate-projection-infer
+            (values core type)))))
+    (multiple-value-bind (core-object raw-object-type)
         (elaborate-infer state context (surface-projection-object node))
+      (let ((object-type (unwrap-semantic-newtype raw-object-type)))
       (unless (sem-record-type-p object-type)
         (elaborate-fail :not-a-record
                         "projection object does not have a record type"
@@ -802,9 +1116,8 @@
                           node
                           :actual object-type))
         (let ((object-value
-                (eval-core core-object
-                           (kernel-env-for-depth depth)
-                           global-env))
+                (safe-elaborate-evaluate-core
+                 core-object depth global-env))
               (prior-values nil))
           (loop for field in (subseq fields 0 index)
                 do (setf prior-values
@@ -818,63 +1131,137 @@
             :key key
             :span (surface-span node))
            (instantiate-record-field-type
-            object-type index prior-values)))))))
+            object-type index prior-values))))))))
+
+(defun surface-method-projection (interface-name method-name span)
+  (make-surface-projection
+   :object (make-surface-variable :name interface-name :span span)
+   :key method-name
+   :span span))
+
+(defun surface-method-application (interface-name method-name arguments span)
+  (make-surface-application
+   :function (surface-method-projection interface-name method-name span)
+   :arguments arguments
+   :span span))
 
 (defun elaborate-prefix-infer (state context node)
-  (let ((operator (surface-prefix-operator node)))
-    (unless (string= operator "!")
-      (elaborate-fail :unsupported-operator
-                      (format nil "operator ~S is not supported in stage 2"
-                              operator)
-                      node))
-    (let* ((bool-type (elaborate-bool-type state))
-           (condition
-             (elaborate-check
-              state context (surface-prefix-operand node) bool-type))
-           (core (make-core-if
-                  :condition condition
-                  :then (elaborate-bool-literal nil (surface-span node))
-                  :else (elaborate-bool-literal t (surface-span node))
-                  :span (surface-span node))))
-      (values core bool-type))))
+  (let ((operator (surface-prefix-operator node))
+        (span (surface-span node)))
+    (cond
+      ((string= operator "!")
+       (let* ((bool-type (elaborate-bool-type state))
+              (condition
+                (elaborate-check
+                 state context (surface-prefix-operand node) bool-type))
+              (core (make-core-if
+                     :condition condition
+                     :then (elaborate-bool-literal nil span)
+                     :else (elaborate-bool-literal t span)
+                     :span span)))
+         (values core bool-type)))
+      ((string= operator "-")
+       (elaborate-infer
+        state context
+        (surface-method-application
+         "Neg" "neg" (list (surface-prefix-operand node)) span)))
+      ((string= operator "+")
+       (elaborate-infer state context (surface-prefix-operand node)))
+      (t
+       (elaborate-fail :unsupported-operator
+                       (format nil "operator ~S is not supported" operator)
+                       node)))))
 
 (defun elaborate-infix-infer (state context node)
-  (let ((operator (surface-infix-operator node)))
+  (let* ((operator (surface-infix-operator node))
+         (span (surface-span node))
+         (left (surface-infix-left node))
+         (right (surface-infix-right node)))
     (cond
       ((string= operator "&&")
        (let* ((bool-type (elaborate-bool-type state))
-              (left
-                (elaborate-check
-                 state context (surface-infix-left node) bool-type))
-              (right
-                (elaborate-check
-                 state context (surface-infix-right node) bool-type)))
+              (left-core (elaborate-check state context left bool-type))
+              (right-core (elaborate-check state context right bool-type)))
          (values
           (make-core-if
-           :condition left
-           :then right
-           :else (elaborate-bool-literal nil (surface-span node))
-           :span (surface-span node))
+           :condition left-core
+           :then right-core
+           :else (elaborate-bool-literal nil span)
+           :span span)
           bool-type)))
       ((string= operator "||")
        (let* ((bool-type (elaborate-bool-type state))
-              (left
-                (elaborate-check
-                 state context (surface-infix-left node) bool-type))
-              (right
-                (elaborate-check
-                 state context (surface-infix-right node) bool-type)))
+              (left-core (elaborate-check state context left bool-type))
+              (right-core (elaborate-check state context right bool-type)))
          (values
           (make-core-if
-           :condition left
-           :then (elaborate-bool-literal t (surface-span node))
-           :else right
-           :span (surface-span node))
+           :condition left-core
+           :then (elaborate-bool-literal t span)
+           :else right-core
+           :span span)
           bool-type)))
+      ((string= operator "+")
+       (elaborate-infer
+        state context
+        (surface-method-application "Add" "add" (list left right) span)))
+      ((string= operator "*")
+       (elaborate-infer
+        state context
+        (surface-method-application "Mul" "mul" (list left right) span)))
+      ((string= operator "/")
+       (elaborate-infer
+        state context
+        (surface-method-application "Div" "div" (list left right) span)))
+      ((string= operator "-")
+       (elaborate-infer
+        state context
+        (surface-method-application
+         "Add" "add"
+         (list left
+               (make-surface-prefix
+                :operator "-"
+                :operand right
+                :span span))
+         span)))
+      ((string= operator "==")
+       (elaborate-infer
+        state context
+        (surface-method-application "Eq" "eq" (list left right) span)))
+      ((string= operator "!=")
+       (elaborate-infer
+        state context
+        (make-surface-prefix
+         :operator "!"
+         :operand (surface-method-application
+                   "Eq" "eq" (list left right) span)
+         :span span)))
+      ((string= operator "<")
+       (elaborate-infer
+        state context
+        (surface-method-application "Ord" "less" (list left right) span)))
+      ((string= operator ">")
+       (elaborate-infer
+        state context
+        (surface-method-application "Ord" "less" (list right left) span)))
+      ((string= operator "<=")
+       (elaborate-infer
+        state context
+        (make-surface-prefix
+         :operator "!"
+         :operand (surface-method-application
+                   "Ord" "less" (list right left) span)
+         :span span)))
+      ((string= operator ">=")
+       (elaborate-infer
+        state context
+        (make-surface-prefix
+         :operator "!"
+         :operand (surface-method-application
+                   "Ord" "less" (list left right) span)
+         :span span)))
       (t
        (elaborate-fail :unsupported-operator
-                       (format nil "operator ~S is not supported in stage 2"
-                               operator)
+                       (format nil "operator ~S is not supported" operator)
                        node)))))
 
 (defun elaborate-if-infer (state context node)
@@ -886,15 +1273,11 @@
         (elaborate-infer state context (surface-if-then-branch node))
       (multiple-value-bind (else-core else-type)
           (elaborate-infer state context (surface-if-else-branch node))
-        (multiple-value-bind (ok reason)
-            (convert-type then-type else-type)
-          (unless ok
-            (elaborate-fail :branch-type-mismatch
-                            "conditional branches have different types"
-                            node
-                            :expected then-type
-                            :actual else-type
-                            :details (list :reason reason))))
+        (ensure-elaborate-type-compatible
+         state then-type else-type context
+         (kernel-context-depth context)
+         (surface-span node) node
+         :code :branch-type-mismatch)
         (values
          (make-core-if
           :condition condition
@@ -958,6 +1341,149 @@
                :body body
                :span (pattern-binding-span binding)))))))
 
+(defun bind-expected-implicit-binders
+    (state context expected-type surface-parameters node)
+  (let* ((expected-binders
+           (core-pi-group-binders (sem-pi-group-term expected-type)))
+         (user-binder-count
+           (count-if (lambda (binder)
+                       (null (core-binder-role binder)))
+                     expected-binders))
+         (surface-count (length surface-parameters)))
+    (when (and surface-parameters
+               (/= surface-count user-binder-count))
+      (elaborate-fail
+       :binder-mismatch
+       (format nil
+               "lambda provides ~D implicit parameter~:P, expected ~D"
+               surface-count user-binder-count)
+       node))
+    (let ((cur context)
+          (prior-values nil)
+          (binders nil)
+          (surface-index 0))
+      (dolist (expected-binder expected-binders)
+        (let* ((current-depth (kernel-context-depth cur))
+               (domain (instantiate-pi-domain expected-type prior-values))
+               (domain-core (readback-value domain current-depth))
+               (role (core-binder-role expected-binder))
+               (surface-parameter
+                 (when (and (null role)
+                            (< surface-index (length surface-parameters)))
+                   (prog1 (nth surface-index surface-parameters)
+                     (incf surface-index))))
+               (binder-name (core-binder-name expected-binder)))
+          (when surface-parameter
+            (let ((pattern
+                    (surface-pattern-parameter-pattern surface-parameter))
+                  (annotation
+                    (surface-pattern-parameter-annotation surface-parameter)))
+              (cond
+                ((surface-variable-pattern-p pattern)
+                 (setf binder-name (surface-variable-pattern-name pattern)))
+                ((surface-wildcard-pattern-p pattern)
+                 (unless binder-name
+                   (setf binder-name
+                         (format nil "$implicit~D" surface-index))))
+                (t
+                 (elaborate-fail
+                  :unsupported-pattern
+                  "implicit lambda patterns must be variable or wildcard"
+                  surface-parameter)))
+              (when annotation
+                (multiple-value-bind (type-core type-semantic erased)
+                    (elaborate-binder-annotation
+                     state cur annotation surface-parameter)
+                  (declare (ignore type-core erased))
+                  (ensure-elaborate-type-compatible
+                   state type-semantic domain cur current-depth
+                   (surface-span surface-parameter) surface-parameter
+                   :code :binder-type-mismatch)))))
+          (unless binder-name
+            (setf binder-name
+                  (format nil "$implicit~D" (length binders))))
+          (let* ((role-data (core-binder-role-data expected-binder))
+                 (interface-id
+                   (when (member role '(:dictionary :proof))
+                     (getf role-data :interface-id)))
+                 (dictionary-arguments
+                   (when interface-id
+                     (let ((arg-cores (getf role-data :arg-cores))
+                           (env (semantic-env-extend
+                                 (sem-pi-group-env expected-type)
+                                 prior-values))
+                           (global-env (sem-pi-group-global-env expected-type)))
+                       (mapcar (lambda (arg-core)
+                                 (eval-core arg-core env global-env))
+                               arg-cores))))
+                 (binder
+                   (make-core-binder
+                    :name binder-name
+                    :type domain-core
+                    :multiplicity
+                    (core-binder-multiplicity expected-binder)
+                    :visibility
+                    (core-binder-visibility expected-binder)
+                    :relevance
+                    (core-binder-relevance expected-binder)
+                    :role role
+                    :role-data role-data
+                    :span (or (core-binder-span expected-binder)
+                              (surface-span node)))))
+            (push binder binders)
+            (setf cur
+                  (kernel-context-extend
+                   cur binder-name domain
+                   :multiplicity (core-binder-multiplicity expected-binder)
+                   :visibility (core-binder-visibility expected-binder)
+                   :relevance (core-binder-relevance expected-binder)
+                   :dictionary-interface-id interface-id
+                   :dictionary-arguments dictionary-arguments
+                   :span (core-binder-span binder)))
+            (setf prior-values
+                  (append prior-values
+                          (list (make-sem-neutral-var current-depth)))))))
+      (when (and surface-parameters (/= surface-index surface-count))
+        (elaborate-fail :binder-mismatch
+                        "too many implicit lambda parameters" node))
+      (values (nreverse binders)
+              cur
+              (instantiate-pi-result expected-type prior-values)))))
+
+(defun elaborate-implicit-lambda-infer (state context node)
+  (multiple-value-bind (implicit-binders implicit-context)
+      (elaborate-surface-implicit-binders
+       state context
+       (surface-lambda-implicit-parameters node)
+       (surface-lambda-implicit-constraints node)
+       node)
+    (let* ((inner-node (copy-surface-lambda node))
+           (outer-depth (kernel-context-depth context))
+           (global-env (elaboration-state-global-env state)))
+      (setf (surface-lambda-implicit-parameters inner-node) nil
+            (surface-lambda-implicit-constraints inner-node) nil)
+      (multiple-value-bind (inner-core inner-type)
+          (elaborate-lambda-infer state implicit-context inner-node)
+        (let* ((inner-type-core
+                 (readback-value inner-type
+                                 (kernel-context-depth implicit-context)))
+               (pi-term
+                 (make-core-pi-group
+                  :binders implicit-binders
+                  :result inner-type-core
+                  :total-p nil
+                  :span (surface-span node)))
+               (pi-semantic
+                 (eval-core pi-term
+                            (kernel-env-for-depth outer-depth)
+                            global-env))
+               (lambda-core
+                 (make-core-lam-group
+                  :binders implicit-binders
+                  :body inner-core
+                  :span (surface-span node))))
+          (values lambda-core pi-semantic))))))
+
 (defun lambda-pattern-parameters-contain-constructor-p (node)
   (some (lambda (parameter)
           (pattern-contains-constructor-p
@@ -965,6 +1491,10 @@
         (surface-lambda-parameters node)))
 
 (defun elaborate-lambda-infer (state context node)
+  (when (or (surface-lambda-implicit-parameters node)
+            (surface-lambda-implicit-constraints node))
+    (return-from elaborate-lambda-infer
+      (elaborate-implicit-lambda-infer state context node)))
   (when (lambda-pattern-parameters-contain-constructor-p node)
     (return-from elaborate-lambda-infer
       (elaborate-branch-list-infer
@@ -1071,17 +1601,48 @@
                       global-env)))))))
 
 (defun elaborate-lambda-check (state context node expected-type)
+  (let ((implicit-parameters (surface-lambda-implicit-parameters node))
+        (implicit-constraints (surface-lambda-implicit-constraints node)))
+    (cond
+      ((or implicit-parameters implicit-constraints
+           (pi-group-implicit-p expected-type))
+       (unless (sem-pi-group-p expected-type)
+         (elaborate-fail :type-mismatch
+                         "lambda requires a PiGroup expected type"
+                         node
+                         :expected expected-type))
+       (unless (pi-group-implicit-p expected-type)
+         (elaborate-fail :binder-mismatch
+                         "lambda has implicit parameters but expected type does not"
+                         node
+                         :expected expected-type))
+       (multiple-value-bind (implicit-binders implicit-context result-type)
+           (bind-expected-implicit-binders
+            state context expected-type implicit-parameters node)
+         (unless (surface-lambda-implicit-parameters node)
+           (setf implicit-parameters nil))
+         (let ((inner-node (copy-surface-lambda node)))
+           (setf (surface-lambda-implicit-parameters inner-node) nil
+                 (surface-lambda-implicit-constraints inner-node) nil)
+           (let ((inner-core
+                   (elaborate-explicit-lambda-check
+                    state implicit-context inner-node result-type)))
+             (make-core-lam-group
+              :binders implicit-binders
+              :body inner-core
+              :span (surface-span node))))))
+      (t
+       (elaborate-explicit-lambda-check
+        state context node expected-type)))))
+
+(defun elaborate-explicit-lambda-check (state context node expected-type)
   (when (lambda-pattern-parameters-contain-constructor-p node)
-    (return-from elaborate-lambda-check
+    (return-from elaborate-explicit-lambda-check
       (multiple-value-bind (core type)
           (elaborate-branch-list-check
            state context (list node) (surface-span node) expected-type)
         (declare (ignore type))
         core)))
-  (elaborate-check-implicit
-   node
-   (surface-lambda-implicit-parameters node)
-   (surface-lambda-implicit-constraints node))
   (unless (sem-pi-group-p expected-type)
     (elaborate-fail :type-mismatch
                     "lambda requires a PiGroup expected type"
@@ -1125,16 +1686,10 @@
                          (type-core type-semantic erased)
                        (elaborate-binder-annotation
                         state cur annotation parameter)
-                     (multiple-value-bind (ok reason)
-                         (convert-type type-semantic domain)
-                       (unless ok
-                         (elaborate-fail
-                          :binder-type-mismatch
-                          "lambda parameter annotation does not match expected domain"
-                          parameter
-                          :expected domain
-                          :actual type-semantic
-                          :details (list :reason reason))))
+                     (ensure-elaborate-type-compatible
+                      state type-semantic domain cur current-depth
+                      (surface-span parameter) parameter
+                      :code :binder-type-mismatch)
                      (setf annotation-core type-core
                            annotation-erased erased)))
                  (let* ((pattern
@@ -1200,25 +1755,97 @@
          :body wrapped-body
          :span (surface-span node))))))
 
+(defun call-with-elaboration-state-snapshot (state thunk)
+  (let ((meta-counter (elaboration-state-meta-counter state))
+        (metavariables (elaboration-state-metavariables state))
+        (constraints (elaboration-state-constraints state))
+        (constraint-counter (elaboration-state-constraint-counter state))
+        (meta-level-counter (elaboration-state-meta-level-counter state))
+        (pattern-counter (elaboration-state-pattern-counter state))
+        (choice-counter (elaboration-state-choice-counter state)))
+    (handler-case
+        (values (funcall thunk) t)
+      (castam-elaboration-error (condition)
+        (declare (ignore condition))
+        (setf (elaboration-state-meta-counter state) meta-counter
+              (elaboration-state-metavariables state) metavariables
+              (elaboration-state-constraints state) constraints
+              (elaboration-state-constraint-counter state) constraint-counter
+              (elaboration-state-meta-level-counter state) meta-level-counter
+              (elaboration-state-pattern-counter state) pattern-counter
+              (elaboration-state-choice-counter state) choice-counter)
+        (values nil nil))
+      (core-type-error (condition)
+        (declare (ignore condition))
+        (setf (elaboration-state-meta-counter state) meta-counter
+              (elaboration-state-metavariables state) metavariables
+              (elaboration-state-constraints state) constraints
+              (elaboration-state-constraint-counter state) constraint-counter
+              (elaboration-state-meta-level-counter state) meta-level-counter
+              (elaboration-state-pattern-counter state) pattern-counter
+              (elaboration-state-choice-counter state) choice-counter)
+        (values nil nil))
+      (core-eval-error (condition)
+        (declare (ignore condition))
+        (setf (elaboration-state-meta-counter state) meta-counter
+              (elaboration-state-metavariables state) metavariables
+              (elaboration-state-constraints state) constraints
+              (elaboration-state-constraint-counter state) constraint-counter
+              (elaboration-state-meta-level-counter state) meta-level-counter
+              (elaboration-state-pattern-counter state) pattern-counter
+              (elaboration-state-choice-counter state) choice-counter)
+        (values nil nil)))))
+
+(defun elaborate-as-core (state context node target-core target-type)
+  (multiple-value-bind (core ok)
+      (call-with-elaboration-state-snapshot
+       state
+       (lambda ()
+         (elaborate-check
+          state context (surface-as-expression node) target-type)))
+    (if ok
+        core
+        (multiple-value-bind (source-core source-type)
+            (elaborate-infer state context (surface-as-expression node))
+          (unless (or (sem-newtype-type-p source-type)
+                      (sem-newtype-type-p target-type))
+            (elaborate-fail
+             :type-mismatch
+             "as can only convert between types with the same newtype representation"
+             node
+             :expected target-type
+             :actual source-type))
+          (multiple-value-bind (same reason)
+              (semantic-same-representation-p source-type target-type)
+            (unless same
+              (elaborate-fail
+               :type-mismatch
+               "as conversion changes the concrete representation"
+               node
+               :expected target-type
+               :actual source-type
+               :details (list :reason reason))))
+          (make-core-coerce
+           :term source-core
+           :type target-core
+           :span (surface-span node))))))
+
 (defun elaborate-as-infer (state context node)
   (multiple-value-bind (type-core type-semantic)
       (elaborate-surface-type state context (surface-as-type node))
-    (declare (ignore type-core))
-    (let ((core (elaborate-check
-                 state context
-                 (surface-as-expression node)
-                 type-semantic)))
+    (let ((core (elaborate-as-core
+                 state context node type-core type-semantic)))
       (values core type-semantic))))
 
 (defun elaborate-as-check (state context node expected-type)
   (multiple-value-bind (type-core type-semantic)
       (elaborate-surface-type state context (surface-as-type node))
-    (declare (ignore type-core))
-    (let ((core (elaborate-check
-                 state context
-                 (surface-as-expression node)
-                 type-semantic)))
-      (kernel-check-compatible type-semantic expected-type core)
+    (let ((core (elaborate-as-core
+                 state context node type-core type-semantic)))
+      (ensure-elaborate-type-compatible
+       state type-semantic expected-type context
+       (kernel-context-depth context)
+       (surface-span node) node)
       core)))
 
 (defun elaborate-let-constructor-infer (state context node)
@@ -1375,16 +2002,11 @@
             (multiple-value-bind (else-core else-type)
                 (elaborate-infer state context else-surface)
               (declare (ignore else-core))
-              (multiple-value-bind (ok reason)
-                  (convert-type result-type else-type)
-                (unless ok
-                  (elaborate-fail
-                   :branch-type-mismatch
-                   "let fallback branch has a different type"
-                   else-surface
-                   :expected result-type
-                   :actual else-type
-                   :details (list :reason reason))))))
+              (ensure-elaborate-type-compatible
+               state result-type else-type context
+               (kernel-context-depth context)
+               (surface-span else-surface) else-surface
+               :code :branch-type-mismatch)))
           (values full-core result-type))))))
 
 (defun elaborate-let-check-node (state context node expected-type)
@@ -1421,7 +2043,61 @@
    (surface-lambda-implicit-parameters branch)
    (surface-lambda-implicit-constraints branch)))
 
+(defun strip-branch-implicit-parameters (branch)
+  (let ((copy (copy-surface-lambda branch)))
+    (setf (surface-lambda-implicit-parameters copy) nil
+          (surface-lambda-implicit-constraints copy) nil)
+    copy))
+
+(defun normalized-branch-parameters (branch expected-count)
+  (let ((parameters (surface-lambda-parameters branch)))
+    (if (and (> expected-count 1)
+             (= 1 (length parameters))
+             (surface-wildcard-pattern-p
+              (surface-pattern-parameter-pattern (first parameters))))
+        (let* ((parameter (first parameters))
+               (span (surface-pattern-parameter-span parameter)))
+          (loop repeat expected-count
+                collect (make-surface-pattern-parameter
+                         :pattern (make-surface-wildcard-pattern :span span)
+                         :annotation (surface-pattern-parameter-annotation parameter)
+                         :span span)))
+        parameters)))
+
 (defun elaborate-branch-list-check (state context branches span expected-type)
+  (when (pi-group-implicit-p expected-type)
+    (let* ((first-implicit
+             (surface-lambda-implicit-parameters (first branches)))
+           (first-constraints
+             (surface-lambda-implicit-constraints (first branches))))
+      (dolist (branch branches)
+        (unless (= (length (surface-lambda-implicit-parameters branch))
+                   (length first-implicit))
+          (elaborate-fail
+           :binder-mismatch
+           "all branches must bind the same implicit parameters"
+           branch))
+        (unless (null (surface-lambda-implicit-constraints branch))
+          (unless (null first-constraints)
+            (elaborate-fail :unsupported-constraint
+                            "implicit constraints are not supported yet"
+                            branch))))
+      (multiple-value-bind (implicit-binders implicit-context result-type)
+          (bind-expected-implicit-binders
+           state context expected-type first-implicit (first branches))
+        (let ((clean-branches
+                (mapcar #'strip-branch-implicit-parameters branches)))
+          (multiple-value-bind (inner-core inner-type)
+              (elaborate-branch-list-check
+               state implicit-context clean-branches span result-type)
+            (declare (ignore inner-type))
+            (return-from elaborate-branch-list-check
+              (values
+               (make-core-lam-group
+                :binders implicit-binders
+                :body inner-core
+                :span span)
+               expected-type)))))))
   (unless (sem-pi-group-p expected-type)
     (elaborate-fail :type-mismatch
                     "branch lambda requires a PiGroup expected type"
@@ -1438,16 +2114,16 @@
          (param-count (length expected-binders)))
     (dolist (branch branches)
       (branch-lambda-implicit-check branch)
-      (unless (= (length (surface-lambda-parameters branch))
-                 param-count)
-        (elaborate-fail
-         :arity-mismatch
-         (format nil "branch lambda has ~D parameter~:P, expected ~D"
-                 (length (surface-lambda-parameters branch))
-                 param-count)
-         branch
-         :details (list :expected param-count
-                        :actual (length (surface-lambda-parameters branch))))))
+      (let ((parameters (normalized-branch-parameters branch param-count)))
+        (unless (= (length parameters) param-count)
+          (elaborate-fail
+           :arity-mismatch
+           (format nil "branch lambda has ~D parameter~:P, expected ~D"
+                   (length parameters)
+                   param-count)
+           branch
+           :details (list :expected param-count
+                          :actual (length parameters))))))
     (let* ((cur context)
            (prior-values nil)
            (binders nil)
@@ -1504,7 +2180,7 @@
              (fallback-core nil)
              (fallback-type nil))
         (dolist (branch (reverse branches))
-          (let* ((parameters (surface-lambda-parameters branch))
+          (let* ((parameters (normalized-branch-parameters branch param-count))
                  (patterns
                    (mapcar (lambda (parameter)
                              (surface-pattern-parameter-pattern parameter))
@@ -1547,6 +2223,54 @@
           (values lambda-core expected-type))))))
 
 (defun elaborate-branch-list-infer (state context branches span)
+  (when (or (some (lambda (branch)
+                    (surface-lambda-implicit-parameters branch))
+                  branches)
+            (some (lambda (branch)
+                    (surface-lambda-implicit-constraints branch))
+                  branches))
+    (let* ((first (first branches))
+           (implicit-parameters
+             (surface-lambda-implicit-parameters first))
+           (implicit-constraints
+             (surface-lambda-implicit-constraints first))
+           (outer-depth (kernel-context-depth context))
+           (global-env (elaboration-state-global-env state)))
+      (dolist (branch branches)
+        (unless (= (length (surface-lambda-implicit-parameters branch))
+                   (length implicit-parameters))
+          (elaborate-fail
+           :binder-mismatch
+           "all branches must bind the same implicit parameters"
+           branch)))
+      (multiple-value-bind (implicit-binders implicit-context)
+          (elaborate-surface-implicit-binders
+           state context implicit-parameters implicit-constraints first)
+        (let ((clean-branches
+                (mapcar #'strip-branch-implicit-parameters branches)))
+          (multiple-value-bind (inner-core inner-type)
+              (elaborate-branch-list-infer
+               state implicit-context clean-branches span)
+            (let* ((inner-type-core
+                     (readback-value inner-type
+                                     (kernel-context-depth implicit-context)))
+                   (pi-term
+                     (make-core-pi-group
+                      :binders implicit-binders
+                      :result inner-type-core
+                      :total-p nil
+                      :span span))
+                   (pi-semantic
+                     (eval-core pi-term
+                                (kernel-env-for-depth outer-depth)
+                                global-env)))
+              (return-from elaborate-branch-list-infer
+                (values
+                 (make-core-lam-group
+                  :binders implicit-binders
+                  :body inner-core
+                  :span span)
+                 pi-semantic))))))))
   (unless branches
     (elaborate-fail :unsupported-pattern
                     "branch list must contain at least one branch"
@@ -1758,9 +2482,7 @@
       ((surface-let-p surface)
        (elaborate-let-infer-node state context surface))
       ((surface-implicit-application-p surface)
-       (elaborate-fail :unsupported-implicit-parameter
-                       "implicit application is not supported in stage 2"
-                       surface))
+       (elaborate-implicit-application-infer state context surface))
       ((surface-choice-p surface)
        (let ((core (elaborate-choice-type
                     state context surface *current-choice-nominal-id*)))
@@ -1781,13 +2503,22 @@
                              state context choice-surface nominal-id)))
                  (values core
                          (infer-core-term global-env context core)))))
-           (elaborate-fail
-            :unsupported-newtype
-            "newtype on non-choice types is supported in stage 4"
-            surface)))
+           (multiple-value-bind (underlying-core underlying-semantic)
+               (elaborate-surface-type state context (surface-newtype-type surface))
+             (declare (ignore underlying-semantic))
+             (let* ((nominal-id
+                      (or *current-choice-nominal-id*
+                          *current-definition-id*
+                          (fresh-choice-id state)))
+                    (core (make-core-newtype
+                           :nominal-id nominal-id
+                           :underlying underlying-core
+                           :span (surface-span surface))))
+               (values core
+                       (infer-core-term global-env context core))))))
       ((surface-interface-p surface)
        (elaborate-fail :unsupported-interface
-                       "interfaces are not supported in stage 2" surface))
+                       "interface must be bound at top level" surface))
       ((surface-impl-p surface)
        (elaborate-fail :unsupported-impl
                        "impl expressions are not supported in stage 2" surface))
@@ -1797,9 +2528,7 @@
        (elaborate-fail :unsupported-section
                        "sections are not supported in stage 2" surface))
       ((surface-sequence-p surface)
-       (elaborate-fail :unsupported-array
-                       "sequence and array literals are not supported in stage 2"
-                       surface))
+       (elaborate-sequence-infer state context surface))
       ((surface-import-p surface)
        (elaborate-fail :unsupported-module
                        "imports are not supported in stage 2" surface))
@@ -1861,7 +2590,10 @@
 (defun elaborate-default-check (state context surface expected-type)
   (multiple-value-bind (core actual)
       (elaborate-infer state context surface)
-    (kernel-check-compatible actual expected-type core)
+    (ensure-elaborate-type-compatible
+     state actual expected-type context
+     (kernel-context-depth context)
+     (surface-span surface) surface)
     core))
 
 (defun elaborate-check (state context surface expected-type)
@@ -1881,6 +2613,12 @@
             state context surface expected-type)))
       ((surface-let-p surface)
        (elaborate-let-check-node state context surface expected-type))
+      ((and (surface-literal-p surface)
+            (eq (surface-literal-kind surface) :integer))
+       (elaborate-integer-literal-check
+        state context surface expected-type))
+      ((surface-sequence-p surface)
+       (elaborate-sequence-check state context surface expected-type))
       ((surface-branches-p surface)
        (elaborate-branch-list-check
         state context (surface-branches-branches surface)
@@ -1947,11 +2685,14 @@
                (new-global-env global-env)
                (new-definitions (elaboration-state-definitions state))
                (new-names (elaboration-state-names state)))
-          (check-core-definition global-env hidden-definition)
-          (setf new-global-env
-                (register-core-definition global-env hidden-definition)
-                new-definitions
-                (cons hidden-definition new-definitions))
+          (let ((checked-hidden
+                  (finalize-core-definition
+                   state hidden-definition global-env)))
+            (setf hidden-definition checked-hidden)
+            (setf new-global-env
+                  (register-core-definition global-env hidden-definition)
+                  new-definitions
+                  (cons hidden-definition new-definitions)))
           (dolist (name names)
             (let* ((subject-core (make-core-global
                                   :id hidden-id
@@ -1995,11 +2736,15 @@
                       :total-p t
                       :pure-p t
                       :span span)))
-              (check-core-definition new-global-env definition)
-              (setf new-global-env
-                    (register-core-definition new-global-env definition)
-                    new-definitions (cons definition new-definitions)
-                    new-names (cons (cons name id) new-names))))
+              (let ((checked-definition
+                      (finalize-core-definition
+                       state definition new-global-env)))
+                (setf new-global-env
+                      (register-core-definition
+                       new-global-env checked-definition)
+                      new-definitions
+                      (cons checked-definition new-definitions)
+                      new-names (cons (cons name id) new-names)))))
           (setf (elaboration-state-global-env state) new-global-env
                 (elaboration-state-definitions state) new-definitions
                 (elaboration-state-names state) new-names)
@@ -2053,11 +2798,14 @@
                (new-global-env global-env)
                (new-definitions (elaboration-state-definitions state))
                (new-names (elaboration-state-names state)))
-          (check-core-definition global-env hidden-definition)
-          (setf new-global-env
-                (register-core-definition global-env hidden-definition)
-                new-definitions
-                (cons hidden-definition new-definitions))
+          (let ((checked-hidden
+                  (finalize-core-definition
+                   state hidden-definition global-env)))
+            (setf hidden-definition checked-hidden)
+            (setf new-global-env
+                  (register-core-definition global-env hidden-definition)
+                  new-definitions
+                  (cons hidden-definition new-definitions)))
           (dolist (binding (pattern-plan-bindings plan))
             (let* ((name (pattern-binding-name binding))
                    (id (format nil "~A:~A"
@@ -2081,11 +2829,15 @@
                       :total-p t
                       :pure-p t
                       :span span)))
-              (check-core-definition new-global-env definition)
-              (setf new-global-env
-                    (register-core-definition new-global-env definition)
-                    new-definitions (cons definition new-definitions)
-                    new-names (cons (cons name id) new-names))))
+              (let ((checked-definition
+                      (finalize-core-definition
+                       state definition new-global-env)))
+                (setf new-global-env
+                      (register-core-definition
+                       new-global-env checked-definition)
+                      new-definitions
+                      (cons checked-definition new-definitions)
+                      new-names (cons (cons name id) new-names)))))
           (setf (elaboration-state-global-env state) new-global-env
                 (elaboration-state-definitions state) new-definitions
                 (elaboration-state-names state) new-names)
@@ -2128,6 +2880,17 @@
          (elaborate-fail :duplicate-definition
                          (format nil "duplicate definition ~S" name)
                          item))
+       (when (surface-interface-p value)
+         (when (or annotation recursive-p
+                   (assoc name pending :test #'string=))
+           (elaborate-fail :duplicate-definition
+                           (format nil "interface ~S cannot have a separate signature" name)
+                           item))
+         (let ((checked
+                 (elaborate-interface-definition
+                  state item name value (surface-span item))))
+           (return-from elaborate-toplevel-item
+             (values pending checked))))
        (let* ((pending-entry (assoc name pending :test #'string=))
               (has-signature nil)
               (signature-core nil)
@@ -2153,13 +2916,13 @@
                       declared-type semantic)))))
          (cond
            ((and recursive-p (surface-choice-definition-p value))
-            (let* ((kind (if (surface-newtype-choice-p value)
+            (let* ((kind (if (surface-newtype-choice-expression-p value)
                              :nominal
                              :inductive))
                    (placeholder-signature
                      (or signature-core
-                         (make-core-universe
-                          :level (make-core-global :id "std:Z"))))
+                         (elaborate-recursive-choice-signature
+                          state (empty-kernel-context) value)))
                    (old-env (elaboration-state-global-env state))
                    (old-names (elaboration-state-names state))
                    (placeholder
@@ -2189,17 +2952,22 @@
                                (elaborate-infer state
                                                 (empty-kernel-context)
                                                 value)
+                             (declare (ignore inferred-type))
                              (setf signature-core
-                                   (readback-value inferred-type 0))
+                                   (readback-value
+                                    (eval-core placeholder-signature
+                                               nil
+                                               (elaboration-state-global-env state))
+                                    0))
                              core))))
                 (setf (elaboration-state-global-env state) old-env
                       (elaboration-state-names state) old-names)
-                (unless (core-choice-p body-core)
+                (unless (core-choice-type-expression-p body-core)
                   (elaborate-fail
                    :invalid-choice-definition
                    "recursive choice definition must produce a choice"
                    item))
-                (setf (core-choice-nominal-id body-core) id)
+                (set-core-choice-expression-nominal-id body-core id)
                 (let ((definition
                         (make-core-definition
                          :id id :kind kind
@@ -2207,15 +2975,18 @@
                          :body body-core
                          :total-p t :pure-p t
                          :span (surface-span item))))
-                  (check-core-definition old-env definition)
-                  (setf (elaboration-state-global-env state)
-                        (register-core-definition old-env definition)
-                        (elaboration-state-names state)
-                        (cons (cons name id) old-names)
-                        (elaboration-state-definitions state)
-                        (cons definition
-                              (elaboration-state-definitions state)))
-                  (values pending definition)))))
+                  (let ((checked-definition
+                          (finalize-core-definition
+                           state definition old-env)))
+                    (setf (elaboration-state-global-env state)
+                          (register-core-definition
+                           old-env checked-definition)
+                          (elaboration-state-names state)
+                          (cons (cons name id) old-names)
+                          (elaboration-state-definitions state)
+                          (cons checked-definition
+                                (elaboration-state-definitions state)))
+                    (values pending checked-definition))))))
            ((and recursive-p (not (surface-choice-definition-p value)))
             (unless has-signature
               (elaborate-fail
@@ -2252,20 +3023,23 @@
                          :body body-core
                          :total-p nil :pure-p t
                          :span (surface-span item))))
-                  (check-core-definition old-env definition)
-                  (setf (elaboration-state-global-env state)
-                        (register-core-definition old-env definition)
-                        (elaboration-state-names state)
-                        (cons (cons name id) old-names)
-                        (elaboration-state-definitions state)
-                        (cons definition
-                              (elaboration-state-definitions state)))
-                  (values pending definition)))))
+                  (let ((checked-definition
+                          (finalize-core-definition
+                           state definition old-env)))
+                    (setf (elaboration-state-global-env state)
+                          (register-core-definition
+                           old-env checked-definition)
+                          (elaboration-state-names state)
+                          (cons (cons name id) old-names)
+                          (elaboration-state-definitions state)
+                          (cons checked-definition
+                                (elaboration-state-definitions state)))
+                    (values pending checked-definition))))))
            (t
             (let* ((*current-definition-id* id)
                    (*current-choice-nominal-id*
                      (when (and (not recursive-p)
-                                (surface-newtype-choice-p value))
+                                (surface-nominal-expression-p value))
                        id))
                    (global-env (elaboration-state-global-env state))
                    (body-core
@@ -2285,7 +3059,7 @@
                            core)))
                    (kind
                      (cond
-                       ((surface-newtype-choice-p value) :nominal)
+                       ((surface-nominal-expression-p value) :nominal)
                        ((or (surface-lambda-p value)
                             (surface-branches-p value))
                         :function)
@@ -2299,16 +3073,19 @@
                       :total-p t
                       :pure-p t
                       :span (surface-span item))))
-              (check-core-definition global-env definition)
-              (setf (elaboration-state-global-env state)
-                    (register-core-definition global-env definition)
-                    (elaboration-state-names state)
-                    (cons (cons name id)
-                          (elaboration-state-names state))
-                    (elaboration-state-definitions state)
-                    (cons definition
-                          (elaboration-state-definitions state)))
-              (values pending definition)))))))
+              (let ((checked-definition
+                      (finalize-core-definition
+                       state definition global-env)))
+                (setf (elaboration-state-global-env state)
+                      (register-core-definition
+                       global-env checked-definition)
+                      (elaboration-state-names state)
+                      (cons (cons name id)
+                            (elaboration-state-names state))
+                      (elaboration-state-definitions state)
+                      (cons checked-definition
+                            (elaboration-state-definitions state)))
+                (values pending checked-definition))))))))
     ((surface-import-p item)
      (elaborate-fail :unsupported-module
                      "imports are not supported in stage 2" item))
@@ -2324,8 +3101,8 @@
     ((surface-pattern-binding-p item)
      (elaborate-toplevel-pattern-binding state item pending))
     ((surface-instance-binding-p item)
-     (elaborate-fail :unsupported-instance
-                     "interface instances are not supported in stage 2" item))
+     (let ((checked (elaborate-toplevel-instance-binding state item)))
+       (values pending checked)))
     ((surface-namespace-p item)
      (elaborate-fail :unsupported-namespace
                      "type namespaces are not supported in stage 2" item))
@@ -2339,24 +3116,39 @@
                     "elaborate-program requires a surface program"
                     nil))
   (let ((state (make-elaboration-state
-                :module-name module-name
+                :module-name "std"
                 :global-env (standard-core-environment)))
         (pending nil))
-    (dolist (item (surface-program-items surface-program))
+    (dolist (item (surface-program-items
+                   (parse-program-raw *prelude-source*)))
       (multiple-value-bind (new-pending definition)
           (elaborate-toplevel-item state item pending)
         (declare (ignore definition))
         (setf pending new-pending)))
     (when pending
-      (let* ((entry (first pending))
-             (span (getf (cdr entry) :span)))
-        (elaborate-fail :missing-definition
-                        (format nil "signature ~S has no definition" (car entry))
-                        nil
-                        :span span)))
-    (check-core-program
-     (standard-core-environment)
-     (nreverse (elaboration-state-definitions state)))))
+      (elaborate-fail :missing-definition
+                      "prelude has an unfinished signature"
+                      nil))
+    (let ((prelude-definitions
+            (nreverse (elaboration-state-definitions state))))
+      (setf (elaboration-state-definitions state) nil
+            (elaboration-state-module-name state) module-name)
+      (dolist (item (surface-program-items surface-program))
+        (multiple-value-bind (new-pending definition)
+            (elaborate-toplevel-item state item pending)
+          (declare (ignore definition))
+          (setf pending new-pending)))
+      (when pending
+        (let* ((entry (first pending))
+               (span (getf (cdr entry) :span)))
+          (elaborate-fail :missing-definition
+                          (format nil "signature ~S has no definition" (car entry))
+                          nil
+                          :span span)))
+      (check-core-program
+       (standard-core-environment)
+       (nreverse (elaboration-state-definitions state))
+       :prelude-definitions prelude-definitions))))
 
 (defun elaborate-program (surface-program &key (module-name "main"))
   (handler-case

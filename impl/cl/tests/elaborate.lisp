@@ -25,7 +25,8 @@
     (let ((rechecked
             (castam::check-core-program
              (castam::standard-core-environment)
-             (castam::checked-program-definitions result))))
+             (or (castam::checked-program-runtime-definitions result)
+                 (castam::checked-program-definitions result)))))
       (is (castam::checked-program-p rechecked))
       result)))
 
@@ -247,20 +248,16 @@ x: Int = 2")))
 y: Int = 1"))))
 
 (test elaborate-unsupported-surface-forms
-  (is (eq :unsupported-newtype
-          (elab-code "x = newtype Int")))
-  (is (eq :unsupported-interface
-          (elab-code "x = interface (A: Type) => {}")))
   (is (eq :unsupported-impl
           (elab-code "x = impl {}")))
   (is (eq :unsupported-section
           (elab-code "x = `_`")))
-  (is (eq :unsupported-implicit-parameter
+  (is (eq :missing-annotation
           (elab-code "f = <A>(x) => x")))
-  (is (eq :unsupported-constraint
+  (is (eq :missing-definition
           (elab-code "f: <A: Type | Eq(A)>(A) -> A")))
-  (is (eq :unsupported-array
-          (elab-code "x = [1, 2]")))
+  (is (eq :cannot-infer-empty-sequence
+          (elab-code "x = []")))
   (is (eq :unsupported-module
           (elab-code "x = import(\"m\")")))
   (is (eq :unsupported-module
@@ -286,10 +283,6 @@ y: Int = 1"))))
           (elab-code "x: Int = ?")))
   (is (eq :unsupported-impossible
           (elab-code "x: Int = impossible")))
-  (is (eq :unsupported-operator
-          (elab-code "x: Int = 1 + 2")))
-  (is (eq :unsupported-operator
-          (elab-code "b: Bool = 1 == 1")))
   (is (eq :unsupported-operator
           (elab-code "x: Int = 1 |> f")))
   (is (eq :unsupported-multiplicity

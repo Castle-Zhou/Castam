@@ -38,12 +38,13 @@
   (cons name seen))
 
 (defun pattern-record-type (pattern subject-type)
-  (unless (sem-record-type-p subject-type)
-    (elaborate-fail :not-a-record
-                    "record pattern requires a record type"
-                    pattern
-                    :actual subject-type))
-  subject-type)
+  (let ((unwrapped (unwrap-semantic-newtype subject-type)))
+    (unless (sem-record-type-p unwrapped)
+      (elaborate-fail :not-a-record
+                      "record pattern requires a record type"
+                      pattern
+                      :actual subject-type))
+    unwrapped))
 
 (defun record-field-projection-values (subject-value fields count)
   (loop for field in (subseq fields 0 count)
@@ -275,17 +276,13 @@
             (third item)
             (fourth item))))
 
-(defun ensure-match-result-compatible (matched-type fallback-type node)
+(defun ensure-match-result-compatible (state context matched-type fallback-type node)
   (when fallback-type
-    (multiple-value-bind (ok reason)
-        (convert-type matched-type fallback-type)
-      (unless ok
-        (elaborate-fail :branch-type-mismatch
-                        "pattern branches have different types"
-                        node
-                        :expected matched-type
-                        :actual fallback-type
-                        :details (list :reason reason))))))
+    (ensure-elaborate-type-compatible
+     state matched-type fallback-type context
+     (kernel-context-depth context)
+     (surface-span node) node
+     :code :branch-type-mismatch)))
 
 (declaim (ftype (function (t t t t t t t t t t t t t) (values t t))
                 compile-pattern-match)
@@ -394,7 +391,7 @@
                  on-fail-core on-fail-type fail-depth
                  result-type-value result-type-term success-fn)
               (ensure-match-result-compatible
-               matched-type on-fail-type pattern)
+               state context matched-type on-fail-type pattern)
               (let* ((final-type (or result-type-value matched-type))
                      (other-specs (remove spec specs))
                      (other-alternatives
