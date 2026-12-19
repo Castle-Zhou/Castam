@@ -70,7 +70,6 @@ Add = interface (A: Type) => { add: (A, A) -> A }
 Mul = interface (A: Type) => { mul: (A, A) -> A }
 Neg = interface (A: Type) => { neg: (A) -> A }
 Div = interface (A: Type) => { div: (A, A) -> A }
-Num = interface (A: Type | Add(A) & Mul(A)) => { fromInt: (Int) -> A }
 
 Eq(Int) = impl { eq = (x, y) => eqInt(x, y) }
 Eq(Float) = impl { eq = (x, y) => eqFloat(x, y) }
@@ -92,8 +91,6 @@ Neg(Float) = impl { neg = (x) => negFloat(x) }
 Div(Int) = impl { div = (x, y) => divInt(x, y) }
 Div(Float) = impl { div = (x, y) => divFloat(x, y) }
 
-Num(Int) = impl { fromInt = (x) => x }
-Num(Float) = impl { fromInt = (x) => floatFromInt(x) }
 
 oracle String.length: (String) -> Nat
 oracle String.charAt: (Nat, String) -> Maybe(Char)

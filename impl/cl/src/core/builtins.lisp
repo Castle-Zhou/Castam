@@ -17,7 +17,8 @@
          :bits 64
          :signed nil
          :unrestricted-p t
-         :runtime-representation :value)))
+         :runtime-representation :value
+         :from-int-op "std:floatFromInt")))
 
 (defparameter *builtin-type-aliases*
   nil)

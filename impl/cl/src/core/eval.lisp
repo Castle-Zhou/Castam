@@ -47,6 +47,16 @@
                  :message "semantic cell has an invalid state"))))
       (t (return value)))))
 
+(defun semantic-primitive-type-id (value)
+  (let ((value (force-semantic-value value)))
+    (loop while (sem-multiplicity-type-p value)
+          do (setf value (force-semantic-value
+                          (sem-multiplicity-type-type value))))
+    (when (and (sem-neutral-p value)
+               (eq (sem-neutral-head-kind (sem-neutral-head value)) :global)
+               (null (sem-neutral-spine value)))
+      (sem-neutral-head-value (sem-neutral-head value)))))
+
 (defun apply-semantic-function (function arguments)
   (let ((function (force-semantic-value function)))
     (cond

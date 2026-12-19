@@ -91,61 +91,87 @@
                           :span span))))))))
     (build value type-value)))
 
-(defun elaborate-integer-literal-check (state context node expected-type)
-  (let* ((value (parse-integer (surface-literal-lexeme node)))
-         (span (surface-span node))
-         (int-type (elaborate-primitive-type state "std:Int"))
-         (expected (force-semantic-value expected-type))
-         (depth (kernel-context-depth context)))
+(defun resolve-integer-literal-core
+    (state context value expected-type depth span node)
+  (let* ((expected (force-semantic-value expected-type))
+         (global-env (elaboration-state-global-env state))
+         (int-type (kernel-primitive-type global-env "std:Int"))
+         (type-id (semantic-primitive-type-id expected))
+         (descriptor (and type-id
+                          (builtin-numeric-type-descriptor-by-id type-id))))
     (cond
       ((nat-choice-type-p expected)
        (build-nat-literal-core value expected depth span node))
       ((fin-choice-type-p expected)
        (build-fin-literal-core value expected depth span node))
+      ((and descriptor (eq (getf descriptor :kind) :integer))
+       (let ((bits (getf descriptor :bits)))
+         (when bits
+           (multiple-value-bind (minimum maximum)
+               (builtin-fixed-integer-range bits (getf descriptor :signed))
+             (unless (<= minimum value maximum)
+               (elaborate-fail
+                :integer-literal-out-of-range
+                (format nil "integer literal ~D is outside the range of ~A"
+                        value type-id)
+                node
+                :expected expected-type
+                :actual int-type
+                :details (list :value value
+                               :minimum minimum
+                               :maximum maximum)))))
+         (integer-literal-core value span)))
+      ((and descriptor (eq (getf descriptor :kind) :float))
+       (let ((op-id (getf descriptor :from-int-op)))
+         (unless op-id
+           (elaborate-fail
+            :type-mismatch
+            "integer literal cannot be converted to this float type"
+            node
+            :expected expected-type
+            :actual int-type))
+         (make-core-app-group
+          :function (make-core-global :id op-id :span span)
+          :arguments (list (integer-literal-core value span))
+          :span span)))
       (t
        (multiple-value-bind (same reason)
            (convert-canonical expected int-type)
-         (declare (ignore reason))
          (if same
              (integer-literal-core value span)
-             (multiple-value-bind (dict-core status)
-                 (resolve-constraint-goal
-                  state "std:Num" (list expected)
-                  context depth)
-               (cond
-                 ((null status)
-                  (make-core-app-group
-                   :function
-                   (make-core-projection
-                    :object dict-core
-                    :key "fromInt"
-                    :span span)
-                   :arguments (list (integer-literal-core value span))
-                   :span span))
-                 ((eq status :defer)
-                  (let* ((meta-core
-                           (fresh-elab-meta
-                            state expected-type context span :numeric-literal))
-                         (cell (core-meta-cell meta-core)))
-                    (add-elab-constraint
-                     state :numeric-literal
-                     (list :type-value expected-type
-                           :value value
-                           :meta-cell cell
-                           :context context
-                           :depth depth
-                           :span span)
-                     :span span
-                     :origin :numeric-literal)
-                    meta-core))
-                 (t
-                  (elaborate-fail
-                   :type-mismatch
-                   "integer literal cannot be checked against this non-numeric type"
-                   node
-                   :expected expected-type
-                   :actual int-type
-                   :details (list :reason status)))))))))))
+             (elaborate-fail
+              :type-mismatch
+              "integer literal cannot be checked against this non-numeric type"
+              node
+              :expected expected-type
+              :actual int-type
+              :details (list :reason reason))))))))
+
+(defun elaborate-integer-literal-check (state context node expected-type)
+  (let* ((value (parse-integer (surface-literal-lexeme node)))
+         (span (surface-span node))
+         (expected (force-semantic-value expected-type))
+         (depth (kernel-context-depth context)))
+    (cond
+      ((semantic-has-unsolved-meta-p expected-type)
+       (let* ((meta-core
+                (fresh-elab-meta
+                 state expected-type context span :integer-literal))
+              (cell (core-meta-cell meta-core)))
+         (add-elab-constraint
+          state :integer-literal
+          (list :type-value expected-type
+                :value value
+                :meta-cell cell
+                :context context
+                :depth depth
+                :span span)
+          :span span
+          :origin :integer-literal)
+         meta-core))
+      (t
+       (resolve-integer-literal-core
+        state context value expected depth span node)))))
 
 (defun list-global-id (state)
   (or (lookup-surface-global (elaboration-state-names state) "List")
@@ -415,7 +441,7 @@
                 :span span
                 :details (list :interface interface-id
                                :status status)))))))))
-    (:numeric-literal
+    (:integer-literal
      (let* ((payload (elab-constraint-payload constraint))
             (type-value (getf payload :type-value))
             (literal-value (getf payload :value))
@@ -434,109 +460,27 @@
                                   (kernel-try-reduce-neutral-application
                                    raw-forced))
                              raw-forced))
-                 (int-type (kernel-primitive-type global-env "std:Int")))
-            (cond
-              ((nat-choice-type-p forced)
-               (let* ((core (build-nat-literal-core
-                             literal-value forced depth span nil))
-                      (value (eval-core core
-                                        (kernel-env-for-depth depth)
-                                        global-env)))
-                 (multiple-value-bind (ok reason)
-                     (solve-meta-cell state cell value context depth span)
-                   (if ok
-                       :solved
-                       (elaborate-fail
-                        :meta-solution-failed
-                        (format nil "integer literal type check failed (~A)"
-                                reason)
-                        nil
-                        :span span
-                        :details (list :reason reason))))))
-              ((fin-choice-type-p forced)
-               (let* ((core (build-fin-literal-core
-                             literal-value forced depth span nil))
-                      (value (eval-core core
-                                        (kernel-env-for-depth depth)
-                                        global-env)))
-                 (multiple-value-bind (ok reason)
-                     (solve-meta-cell state cell value context depth span)
-                   (if ok
-                       :solved
-                       (elaborate-fail
-                        :meta-solution-failed
-                        (format nil "integer literal type check failed (~A)"
-                                reason)
-                        nil
-                        :span span
-                        :details (list :reason reason))))))
-              (t
-               (multiple-value-bind (same reason)
-                   (convert-canonical forced int-type)
-                 (declare (ignore reason))
-                 (if same
-                     (let ((value (make-sem-literal
-                                   :kind :integer
-                                   :value literal-value
-                                   :span span)))
-                       (multiple-value-bind (ok reason)
-                           (solve-meta-cell state cell value context depth span)
-                         (if ok
-                             :solved
-                             (elaborate-fail
-                              :meta-solution-failed
-                              (format nil "integer literal type check failed (~A)"
-                                      reason)
-                              nil
-                              :span span
-                              :details (list :reason reason)))))
-                     (multiple-value-bind (dict-core status)
-                         (resolve-constraint-goal
-                          state "std:Num" (list forced) context depth)
-                       (cond
-                         ((null status)
-                          (let* ((literal (make-core-literal
-                                           :kind :integer
-                                           :value literal-value
-                                           :span span))
-                                 (core
-                                   (make-core-app-group
-                                    :function
-                                    (make-core-projection
-                                     :object dict-core
-                                     :key "fromInt"
-                                     :span span)
-                                    :arguments (list literal)
-                                    :span span))
-                                 (value (eval-core core
-                                                   (kernel-env-for-depth depth)
-                                                   global-env)))
-                            (multiple-value-bind (ok reason)
-                                (solve-meta-cell state cell value
-                                                 context depth span)
-                              (if ok
-                                  :solved
-                                  (elaborate-fail
-                                   :meta-solution-failed
-                                   (format nil "numeric literal solution failed type check (~A)"
-                                           reason)
-                                   nil
-                                   :span span
-                                   :details (list :reason reason))))))
-                         ((eq status :defer) :defer)
-                         (t
-                          (elaborate-fail
-                           :type-mismatch
-                           "integer literal cannot be checked against this type"
-                           nil
-                           :span span
-                           :expected forced
-                           :actual int-type
-                           :details (list :reason status))))))))))))))
+                 (core (resolve-integer-literal-core
+                        state context literal-value forced depth span nil))
+                 (value (eval-core core
+                                   (kernel-env-for-depth depth)
+                                   global-env)))
+            (multiple-value-bind (ok reason)
+                (solve-meta-cell state cell value context depth span
+                                 :value-core core)
+              (if ok
+                  :solved
+                  (elaborate-fail
+                   :meta-solution-failed
+                   (format nil "integer literal type check failed (~A)"
+                           reason)
+                   nil
+                   :span span
+                   :details (list :reason reason)))))))))
     (otherwise :defer)))
 
 (defun default-pending-constraint (state constraint)
-  (when (eq (elab-constraint-kind constraint) :numeric-literal)
+  (when (eq (elab-constraint-kind constraint) :integer-literal)
     (let* ((payload (elab-constraint-payload constraint))
            (type-value (force-semantic-value (getf payload :type-value))))
       (when (and (sem-meta-p type-value)

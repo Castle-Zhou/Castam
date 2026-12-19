@@ -303,7 +303,7 @@ main: () -> Int = () => x")))
           (stage4-run "main: () -> Float = () => 1.5 + 2.5"))))
   (is (equal "5.0"
              (stage4-format
-              "twice: <A: Type | Num(A)>(A) -> A = <A>(x) => x + x
+              "twice: <A: Type | Add(A)>(A) -> A = <A>(x) => x + x
 main: () -> Float = () => twice(2.5)")))
   (is (equal "\"ab\""
              (stage4-format "main: () -> String = () => \"a\" + \"b\"")))
