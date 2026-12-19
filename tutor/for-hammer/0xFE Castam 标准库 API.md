@@ -142,9 +142,11 @@ contains: <A: Type | Eq(A)>(A, List(A)) -> Bool
 all: <A: Type>((A) -> Bool, List(A)) -> Bool
 any: <A: Type>((A) -> Bool, List(A)) -> Bool
 sort: <A: Type | Ord(A)>(List(A)) -> List(A)
+sortBy: <A: Type>((A, A) -> Bool, List(A)) -> List(A)
+sortOn: <A: Type, B: Type | Ord(B)>((A) -> B, List(A)) -> List(A)
 ```
 
-`length` 见 `Sized`，`head` 见 `Head`，`zipWith` 见 `Zip`，`map` 见 `Functor`。
+`sort` 按 `Ord(A)` 排序；`sortBy` 接收比较函数 `before(a, b)`，当它返回 `True` 时 `a` 排在 `b` 前；`sortOn` 按 key 函数的返回值排序。`length` 见 `Sized`，`head` 见 `Head`，`zipWith` 见 `Zip`，`map` 见 `Functor`。
 
 ## 二元对
 

@@ -103,6 +103,23 @@ main: () -> Int = () => (answer where PIN) + PIN.answer - 40")
                             (castam::oracle-format-value result))))
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
 
+(test stdlib-core-sort
+  (is (equal "Cons(1, Cons(2, Cons(3, Cons(3, Cons(5, Cons(7, Cons(9, Nil)))))))"
+             (stdlib-format-source
+              "main: () -> List(Int) = () => sort<Int>([5, 3, 9, 1, 3, 7, 2])")))
+  (is (equal "Cons(\"a\", Cons(\"a\", Cons(\"b\", Cons(\"c\", Nil))))"
+             (stdlib-format-source
+              "main: () -> List(String) = () => sort<String>([\"b\", \"a\", \"c\", \"a\"])")))
+  (is (equal "Cons(9, Cons(7, Cons(5, Cons(3, Cons(3, Cons(2, Cons(1, Nil)))))))"
+             (stdlib-format-source
+              "main: () -> List(Int) = () => sortBy<Int>((x, y) => x > y, [5, 3, 9, 1, 3, 7, 2])")))
+  (is (equal "Cons(2, Cons(1, Nil))"
+             (stdlib-format-source
+              "main: () -> List(Int) = () =>
+  mapList<Pair(Int, Int), Int>((p) => p.first,
+    sortOn<Pair(Int, Int), Int>((p) => p.second,
+      [{ first = 1, second = 3 }, { first = 2, second = 1 }]))"))))
+
 (test stdlib-std-containers
   (is (equal "42"
              (stdlib-format-module
