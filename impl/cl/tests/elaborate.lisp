@@ -706,10 +706,10 @@ x: M = Other(1)")))
 
 (test elaborate-recursive-and-mutual-definitions
   (let* ((program
-           (elab-ok "plus: (Nat, Nat) -> Nat
-plus <- (@Z, b) => b
-     <| (@S(a), b) => S(plus(a, b))"))
-         (plus-def (elab-definition program "main:plus")))
+           (elab-ok "plusLocal: (Nat, Nat) -> Nat
+plusLocal <- (@Z, b) => b
+           <| (@S(a), b) => S(plusLocal(a, b))"))
+         (plus-def (elab-definition program "main:plusLocal")))
     (is (eq :recursive-function
             (castam::core-definition-kind plus-def)))
     (is (castam::core-definition-total-p plus-def)))

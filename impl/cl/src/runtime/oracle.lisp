@@ -195,7 +195,11 @@
     ("std:actorJoin" . 2)
     ("std:channel" . 2)
     ("std:channelSend" . 3)
-    ("std:channelRecv" . 2)))
+    ("std:channelRecv" . 2)
+    ("std:showInt" . 1)
+    ("std:showFloat" . 1)
+    ("std:showBool" . 1)
+    ("std:String.length" . 1)))
 
 (defun lookup-oracle-primitive (id)
   (let ((entry (assoc id *oracle-primitive-arities* :test #'string=)))
@@ -608,6 +612,21 @@
        (oracle-rt-boolean
         (eq (oracle-bool-argument arguments 0 term)
             (oracle-bool-argument arguments 1 term))))
+      ((string= name "std:showInt")
+       (make-rt-string
+        :value (format nil "~D" (oracle-int-argument arguments 0 term))))
+      ((string= name "std:showFloat")
+       (let ((*read-default-float-format* 'double-float))
+         (make-rt-string
+          :value (format nil "~F" (oracle-float-argument arguments 0 term)))))
+      ((string= name "std:showBool")
+       (make-rt-string
+        :value (if (oracle-bool-argument arguments 0 term)
+                   "True"
+                   "False")))
+      ((string= name "std:String.length")
+       (oracle-rt-nat
+        (length (oracle-string-argument arguments 0 term))))
       ((string= name "std:os.print")
        (oracle-require-arguments-count arguments 2 term)
        (let ((string (oracle-string-argument arguments 0 term))

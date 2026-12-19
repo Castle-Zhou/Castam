@@ -147,8 +147,8 @@ f: (x: linear Int) -> linear C = x => let y = x in Two(y, y)"))))
           (stage6-code "f: (x: linear Int) -> linear Int = x => x
 use: (g: linear ((linear Int) -> linear Int)) -> linear Int = g => g(1)")))
   (is (eq :multiplicity-mismatch
-          (stage6-code "take: (f: (Int) -> Int) -> Int = f => f(0)
-bad: (x: linear Int) -> Int = x => take((y: Int) => x)")))
+          (stage6-code "takeFn: (f: (Int) -> Int) -> Int = f => f(0)
+bad: (x: linear Int) -> Int = x => takeFn((y: Int) => x)")))
   (is (eq :multiplicity-mismatch
           (stage6-code "id: (x: linear Int) -> linear Int = x => x
 g: (y: Int) -> Int = y => y

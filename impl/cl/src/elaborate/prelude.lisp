@@ -92,4 +92,182 @@ Div(Float) = impl { div = (x, y) => divFloat(x, y) }
 
 Num(Int) = impl { fromInt = (x) => x }
 Num(Float) = impl { fromInt = (x) => floatFromInt(x) }
+
+oracle String.length: (String) -> Nat
+
+plus: (Nat, Nat) -> Nat
+plus <- (@Z, b) => b
+         <| (@S(a), b) => S(plus(a, b))
+
+Pair = (A: Type, B: Type) => { first: A, second: B }
+Result = (A: Type, E: Type) => choice { Err(E), Ok(A) }
+
+valueOr: <A: Type>(A, Maybe(A)) -> A
+valueOr = <A: Type>(default, m) =>
+  m |> ( (@Some(x)) => x <| (@None) => default )
+
+mapMaybe: <A: Type, B: Type>((A) -> B, Maybe(A)) -> Maybe(B)
+mapMaybe = <A: Type, B: Type>(f, m) =>
+  m |> ( (@Some(x)) => Some(f(x)) <| (@None) => None )
+
+bindMaybe: <A: Type, B: Type>((A) -> Maybe(B), Maybe(A)) -> Maybe(B)
+bindMaybe = <A: Type, B: Type>(f, m) =>
+  m |> ( (@Some(x)) => f(x) <| (@None) => None )
+
+isSome: <A: Type>(Maybe(A)) -> Bool
+isSome = <A: Type>(m) =>
+  m |> ( (@Some(_)) => True <| (@None) => False )
+
+isNone: <A: Type>(Maybe(A)) -> Bool
+isNone = <A: Type>(m) =>
+  m |> ( (@Some(_)) => False <| (@None) => True )
+
+resultOr: <A: Type, E: Type>(A, Result(A, E)) -> A
+resultOr = <A: Type, E: Type>(default, r) =>
+  r |> ( (@Ok(x)) => x <| (@Err(_)) => default )
+
+mapResult: <A: Type, B: Type, E: Type>((A) -> B, Result(A, E)) -> Result(B, E)
+mapResult = <A: Type, B: Type, E: Type>(f, r) =>
+  r |> ( (@Ok(x)) => Ok(f(x)) <| (@Err(e)) => Err(e) )
+
+bindResult: <A: Type, B: Type, E: Type>((A) -> Result(B, E), Result(A, E)) -> Result(B, E)
+bindResult = <A: Type, B: Type, E: Type>(f, r) =>
+  r |> ( (@Ok(x)) => f(x) <| (@Err(e)) => Err(e) )
+
+resultToMaybe: <A: Type, E: Type>(Result(A, E)) -> Maybe(A)
+resultToMaybe = <A: Type, E: Type>(r) =>
+  r |> ( (@Ok(x)) => Some(x) <| (@Err(_)) => None )
+
+maybeToResult: <A: Type, E: Type>(Maybe(A), E) -> Result(A, E)
+maybeToResult = <A: Type, E: Type>(m, e) =>
+  m |> ( (@Some(x)) => Ok(x) <| (@None) => Err(e) )
+
+mapList: <A: Type, B: Type>((A) -> B, List(A)) -> List(B)
+mapList <- <A: Type, B: Type>(
+  (f, @Nil) => Nil
+  <| (f, @Cons(x, xs)) => Cons(f(x), mapList<A, B>(f, xs))
+)
+
+tailList: <A: Type>(List(A)) -> Maybe(List(A))
+tailList <- <A: Type>(
+  (@Nil) => None
+  <| (@Cons(_, xs)) => Some(xs)
+)
+
+headList: <A: Type>(List(A)) -> Maybe(A)
+headList <- <A: Type>(
+  (@Nil) => None
+  <| (@Cons(x, _)) => Some(x)
+)
+
+lengthList: <A: Type>(List(A)) -> Nat
+lengthList <- <A: Type>(
+  (@Nil) => Z
+  <| (@Cons(_, xs)) => S(lengthList<A>(xs))
+)
+
+filter: <A: Type>((A) -> Bool, List(A)) -> List(A)
+filter <- <A: Type>(
+  (f, @Nil) => Nil
+  <| (f, @Cons(x, xs)) => if f(x) then Cons(x, filter<A>(f, xs)) else filter<A>(f, xs)
+)
+
+appendList: <A: Type>(List(A), List(A)) -> List(A)
+appendList <- <A: Type>(
+  (@Nil, ys) => ys
+  <| (@Cons(x, xs), ys) => Cons(x, appendList<A>(xs, ys))
+)
+
+concat: <A: Type>(List(List(A))) -> List(A)
+concat <- <A: Type>(
+  (@Nil) => Nil
+  <| (@Cons(xs, xss)) => appendList<A>(xs, concat<A>(xss))
+)
+
+reverseAcc: <A: Type>(List(A), List(A)) -> List(A)
+reverseAcc <- <A: Type>(
+  (@Nil, acc) => acc
+  <| (@Cons(x, xs), acc) => reverseAcc<A>(xs, Cons(x, acc))
+)
+
+reverse: <A: Type>(List(A)) -> List(A)
+reverse = <A: Type>(xs) => reverseAcc<A>(xs, Nil)
+
+foldl: <A: Type, B: Type>((B, A) -> B, B, List(A)) -> B
+foldl <- <A: Type, B: Type>(
+  (f, acc, @Nil) => acc
+  <| (f, acc, @Cons(x, xs)) => foldl<A, B>(f, f(acc, x), xs)
+)
+
+foldr: <A: Type, B: Type>((A, B) -> B, B, List(A)) -> B
+foldr <- <A: Type, B: Type>(
+  (f, acc, @Nil) => acc
+  <| (f, acc, @Cons(x, xs)) => f(x, foldr<A, B>(f, acc, xs))
+)
+
+take: <A: Type>(Nat, List(A)) -> List(A)
+take <- <A: Type>(
+  (@Z, _) => Nil
+  <| (@S(k), @Nil) => Nil
+  <| (@S(k), @Cons(x, xs)) => Cons(x, take<A>(k, xs))
+)
+
+drop: <A: Type>(Nat, List(A)) -> List(A)
+drop <- <A: Type>(
+  (@Z, xs) => xs
+  <| (@S(k), @Nil) => Nil
+  <| (@S(k), @Cons(_, xs)) => drop<A>(k, xs)
+)
+
+contains: <A: Type | Eq(A)>(A, List(A)) -> Bool
+contains <- <A: Type | Eq(A)>(
+  (x, @Nil) => False
+  <| (x, @Cons(y, ys)) => if eq(x, y) then True else contains<A>(x, ys)
+)
+
+all: <A: Type>((A) -> Bool, List(A)) -> Bool
+all <- <A: Type>(
+  (p, @Nil) => True
+  <| (p, @Cons(x, xs)) => if p(x) then all<A>(p, xs) else False
+)
+
+any: <A: Type>((A) -> Bool, List(A)) -> Bool
+any <- <A: Type>(
+  (p, @Nil) => False
+  <| (p, @Cons(x, xs)) => if p(x) then True else any<A>(p, xs)
+)
+
+insertSorted: <A: Type | Ord(A)>(A, List(A)) -> List(A)
+insertSorted <- <A: Type | Ord(A)>(
+  (x, @Nil) => Cons(x, Nil)
+  <| (x, @Cons(y, ys)) => if less(x, y) then Cons(x, Cons(y, ys)) else Cons(y, insertSorted<A>(x, ys))
+)
+
+sort: <A: Type | Ord(A)>(List(A)) -> List(A)
+sort <- <A: Type | Ord(A)>(
+  (@Nil) => Nil
+  <| (@Cons(x, xs)) => insertSorted(x, sort<A>(xs))
+)
+
+Show = interface (A: Type) => { show: (A) -> String }
+Cast = interface (A: Type, B: Type) => { cast: (A) -> B }
+Hash = interface (A: Type | Eq(A)) => { hash: (A) -> Int }
+Sized = interface (T: Type) => { length: (T) -> Nat }
+Head = interface (T: Type, A: Type) => { head: (T) -> Maybe(A) }
+Tail = interface (T: Type) => { tail: (T) -> Maybe(T) }
+Append = interface (T: Type) => { append: (T, T) -> T }
+
+Show(Int) = impl { show = (x) => showInt(x) }
+Show(Float) = impl { show = (x) => showFloat(x) }
+Show(String) = impl { show = (x) => x }
+Show(Bool) = impl { show = (x) => showBool(x) }
+
+lengthString: (String) -> Nat = s => String.length(s)
+
+Sized(List(A)) = impl <A: Type> { length = (xs) => lengthList<A>(xs) }
+Sized(String) = impl { length = (xs) => lengthString(xs) }
+
+Head(List(A), A) = impl <A: Type> { head = (xs) => headList<A>(xs) }
+Tail(List(A)) = impl <A: Type> { tail = (xs) => tailList<A>(xs) }
+Append(List(A)) = impl <A: Type> { append = (xs, ys) => appendList<A>(xs, ys) }
 ")

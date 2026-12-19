@@ -513,7 +513,13 @@
              (definition "std:concatString" :oracle
                          (funcall binary string string string) nil))
        (cons "std:eqBool" (definition "std:eqBool" :oracle
-                                      (funcall binary bool bool bool) nil))))))
+                                      (funcall binary bool bool bool) nil))
+       (cons "std:showInt" (definition "std:showInt" :oracle
+                                       (funcall unary int string) nil))
+       (cons "std:showFloat" (definition "std:showFloat" :oracle
+                                         (funcall unary float string) nil))
+       (cons "std:showBool" (definition "std:showBool" :oracle
+                                        (funcall unary bool string) nil))))))
 
 (defun kernel-primitive-type (global-env id)
   (eval-core (make-core-global :id id) nil global-env))

@@ -1,11 +1,7 @@
 (in-package #:castam-tests)
 
 (defparameter *stage5-library*
-  "plus: (Nat, Nat) -> Nat
-plus <- (@Z, b) => b
-         <| (@S(a), b) => S(plus(a, b))
-
-plusZRight: (n: Nat) -> Equal(plus(n, Z), n)
+  "plusZRight: (n: Nat) -> Equal(plus(n, Z), n)
 plusZRight <- (@Z) => Refl
                <| (@S(k)) => cong(S, plusZRight(k))
 
@@ -205,7 +201,7 @@ isZeroFin: Fin(3) -> Bool =
   <| (@FS(_)) => False
 main: () -> Bool = () => isZeroFin(0)")))
   (let ((program (stage5-ok "")))
-    (dolist (id '("main:plus" "main:append" "main:index"))
+    (dolist (id '("main:append" "main:index"))
       (is (stage5-total-p program id)))
     (dolist (id '("std:Vect" "std:Fin"))
       (let ((definition
@@ -255,7 +251,7 @@ f <- (@Z) => Z
       (is (not (member "main:plusComm" ids :test #'string=)))
       (is (not (member "main:wfNatLess" ids :test #'string=)))
       (is (not (member "main:halfLess" ids :test #'string=)))
-      (is (member "main:plus" ids :test #'string=))))
+      (is (member "std:plus" ids :test #'string=))))
   (is (eq :type-mismatch
           (stage5-code "
 badRefl: Equal(S(Z), Z) = Refl

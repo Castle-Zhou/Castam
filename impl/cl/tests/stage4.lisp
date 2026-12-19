@@ -33,17 +33,17 @@ main: () -> Int = () => id<Int>(42)")))
   (is (equal "Some(3)"
              (stage4-format
               "Maybe = (A: Type) => choice { Some(A), None }
-mapMaybe: <A: Type, B: Type>((A) -> B, Maybe(A)) -> Maybe(B)
-mapMaybe =
+mapMaybeLocal: <A: Type, B: Type>((A) -> B, Maybe(A)) -> Maybe(B)
+mapMaybeLocal =
   (f, @None) => None
   <| (f, @Some(x)) => Some(f(x))
-main: () -> Maybe(Int) = () => mapMaybe((x: Int) => x, Some(3))")))
+main: () -> Maybe(Int) = () => mapMaybeLocal((x: Int) => x, Some(3))")))
   (is (equal "Cons(2, Cons(4, Nil))"
              (stage4-format
-              "mapList: <A: Type, B: Type>((A) -> B, List(A)) -> List(B)
-mapList <- (f, @Nil) => Nil
-         <| (f, @Cons(x, xs)) => Cons(f(x), mapList(f, xs))
-main: () -> List(Int) = () => mapList((x: Int) => x * 2, [1, 2])"))))
+              "mapListLocal: <A: Type, B: Type>((A) -> B, List(A)) -> List(B)
+mapListLocal <- (f, @Nil) => Nil
+         <| (f, @Cons(x, xs)) => Cons(f(x), mapListLocal(f, xs))
+main: () -> List(Int) = () => mapListLocal((x: Int) => x * 2, [1, 2])"))))
 
 (test stage4-metavariables-unification-and-zonk
   (let* ((program (elab-ok "id: <A: Type>(A) -> A = <A>(x) => x"))
@@ -200,14 +200,14 @@ main: () -> Bool = () => same(Some(1) as Maybe(Int), Some(2) as Maybe(Int))")))
 main: () -> Bool = () => usesSuper(1, 1)")))
   (is (equal "7"
              (stage4-format
-              "Sized = interface (A: Type) => { size: (A) -> Int }
-Sized(Int) = impl { size = x => x }
+              "LocalSized = interface (A: Type) => { size: (A) -> Int }
+LocalSized(Int) = impl { size = x => x }
 main: () -> Int = () => size(7)")))
   (is (equal "8"
              (stage4-format
-              "Sized = interface (A: Type) => { size: (A) -> Int }
-Sized(Int) = impl { size = x => x + 1 }
-main: () -> Int = () => Sized.size(7)")))
+              "LocalSized = interface (A: Type) => { size: (A) -> Int }
+LocalSized(Int) = impl { size = x => x + 1 }
+main: () -> Int = () => LocalSized.size(7)")))
   (is (eq :ambiguous-method
           (elab-code
            "OtherEq = interface (A: Type) => { eq: (A, A) -> Bool }
@@ -229,11 +229,11 @@ Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
     <| _ => False
 }")))
   (is (eq :missing-method
-          (elab-code "Sized = interface (A: Type) => { size: (A) -> Int }
-Sized(Int) = impl {}")))
+          (elab-code "LocalSized = interface (A: Type) => { size: (A) -> Int }
+LocalSized(Int) = impl {}")))
   (is (eq :unknown-method
-          (elab-code "Sized = interface (A: Type) => { size: (A) -> Int }
-Sized(Int) = impl { size = x => x, extra = x => x }")))
+          (elab-code "LocalSized = interface (A: Type) => { size: (A) -> Int }
+LocalSized(Int) = impl { size = x => x, extra = x => x }")))
   (is (eq :invalid-instance-head
           (elab-code
            "Maybe = (A: Type) => choice { Some(A), None }
@@ -306,10 +306,10 @@ main: () -> List(Int) = () => items")))
           (elab-code "main: () -> Int = () => [1]")))
   (is (equal "3"
              (stage4-format
-              "length: List(Int) -> Int
-length <- (@Nil) => 0
-       <| (@Cons(_, xs)) => 1 + length(xs)
-main: () -> Int = () => length([1, 2, 3])"))))
+              "localLength: List(Int) -> Int
+localLength <- (@Nil) => 0
+            <| (@Cons(_, xs)) => 1 + localLength(xs)
+main: () -> Int = () => localLength([1, 2, 3])"))))
 
 (test stage4-newtype-as-and-nominal-identity
   (is (equal "\"abc\""

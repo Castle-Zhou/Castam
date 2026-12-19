@@ -225,25 +225,25 @@ main: () -> Int = () => idDep(Int, 42)")
   (castam::diagnostic-code (end-to-end-diagnostic result)))
 
 (test end-to-end-stage3-choice-recursion-and-patterns
-  (let* ((source "plus: (Nat, Nat) -> Nat
-plus <- (@Z, b) => b
-     <| (@S(a), b) => S(plus(a, b))
-main: () -> Nat = () => plus(S(Z), S(S(Z)))")
+  (let* ((source "plusLocal: (Nat, Nat) -> Nat
+plusLocal <- (@Z, b) => b
+            <| (@S(a), b) => S(plusLocal(a, b))
+main: () -> Nat = () => plusLocal(S(Z), S(S(Z)))")
          (value (castam:run-source source)))
     (is (castam::rt-constructor-p value))
     (is (equal "S(S(S(Z)))" (castam::oracle-format-value value))))
   (let* ((source "IntList <- choice { Nil, Cons(Int, IntList) }
-lengthList: IntList -> Nat
-lengthList <- (@Nil) => Z
-           <| (@Cons(_, cdr)) => S(lengthList(cdr))
-main: () -> Nat = () => lengthList(Cons(1, Cons(2, Nil)))")
+lenIntList: IntList -> Nat
+lenIntList <- (@Nil) => Z
+            <| (@Cons(_, cdr)) => S(lenIntList(cdr))
+main: () -> Nat = () => lenIntList(Cons(1, Cons(2, Nil)))")
          (value (castam:run-source source)))
     (is (equal "S(S(Z))" (castam::oracle-format-value value))))
   (let* ((source "Maybe = choice { Some(Int), None }
-Pair = { a: Maybe, b: Maybe }
+PairRec = { a: Maybe, b: Maybe }
 main: () -> Int = () =>
   let @{ a = @Some(x), b = @None } =
-    ({ a = Some(5), b = None } as Pair) else 0 in x")
+    ({ a = Some(5), b = None } as PairRec) else 0 in x")
          (value (castam:run-source source)))
     (is (= 5 (castam::rt-integer-value value))))
   (let* ((source "Maybe = choice { Some(Int), None }
