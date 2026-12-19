@@ -123,6 +123,10 @@
          :result-type *bool-type-id*)
    (list :id "std:concatString" :name "concatString" :op :concat-string :arity 2
          :arg-types (list "std:String" "std:String")
+         :result-type "std:String")
+   (list :id "std:formatFloatFixed" :name "formatFloatFixed"
+         :op :format-float-fixed :arity 2
+         :arg-types (list "std:Float" "std:Nat")
          :result-type "std:String")))
 
 (defun builtin-numeric-type-descriptors ()

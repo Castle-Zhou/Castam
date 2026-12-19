@@ -739,6 +739,27 @@
           (oracle-int-argument arguments 0 term)
           target))))))
 
+(defun oracle-format-fixed-float (value digits term)
+  (let ((value (coerce value 'double-float)))
+    (cond
+      ((not (= value value)) "NaN")
+      ((> value most-positive-double-float) "Infinity")
+      ((< value most-negative-double-float) "-Infinity")
+      (t
+       (let* ((negative (or (< value 0)
+                            (and (zerop value)
+                                 (minusp (float-sign value)))))
+              (magnitude (abs (rational value)))
+              (scale (expt 10 digits))
+              (scaled (round (* magnitude scale)))
+              (integer-part (truncate scaled scale))
+              (fraction-part (mod scaled scale)))
+         (if (zerop digits)
+             (format nil "~A~D" (if negative "-" "") integer-part)
+             (format nil "~A~D.~v,'0D"
+                     (if negative "-" "")
+                     integer-part digits fraction-part)))))))
+
 (defun builtin-extra-operator-handler (descriptor)
   (case (getf descriptor :op)
     (:eq-bool
@@ -769,6 +790,12 @@
                 'string
                 (oracle-string-argument arguments 0 term)
                 (oracle-string-argument arguments 1 term)))))
+    (:format-float-fixed
+     (lambda (arguments term)
+       (let ((value (oracle-float-argument arguments 0 term))
+             (digits (oracle-nat-value (nth 1 arguments) term)))
+         (make-rt-string
+          :value (oracle-format-fixed-float value digits term)))))
     (otherwise
      (error "unknown builtin operator handler ~S" (getf descriptor :op)))))
 
@@ -784,7 +811,8 @@
                ((member op '(:eq :lt :add :mul :neg :div :show))
                 (builtin-numeric-operator-handler type-descriptor op))
                ((member op '(:eq-bool :show-bool
-                             :eq-string :lt-string :concat-string))
+                             :eq-string :lt-string :concat-string
+                             :format-float-fixed))
                 (builtin-extra-operator-handler descriptor))
                (t
                 (builtin-conversion-handler descriptor)))))
