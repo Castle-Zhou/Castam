@@ -272,6 +272,15 @@ start: affine OSWorld(Ready)
 
 `main` 省略时，`castam run` 必须显式给入口文件。`entry` 仍然按上面的规则生效。命令行显式给了文件时，以命令行为准，`main` 被覆盖，`entry` 仍然生效。
 
+单文件可以直接作为位置参数运行或检查：
+
+```text
+castam run path/to/main.ctm [--entry NAME] [-- ARGS...]
+castam test path/to/main.ctm
+```
+
+单文件不在当前项目清单上下文中时，文件所在目录作为模块搜索根，文件名（去掉 `.ctm`）作为模块名。当前目录有 `project.ctm` 且文件位于该项目内时，沿用清单的 `root`、`lib` 与 `entry`，命令行文件覆盖清单的 `main`。
+
 ## 包管理
 
 `castam` 是统一的命令行工具，编译、运行、测试和包管理都通过它的子命令提供。现有的 `castam run` 用于运行项目，`castam repl` 提供交互式检查和求值入口（支持 `:type`、`:load`、`:reload`、`:run`、`:reset`、`:paste`、`:quit` 等命令），构建、发布、升级和接口差异检查也都从 `castam` 进入。

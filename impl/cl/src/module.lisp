@@ -617,6 +617,156 @@
     (core-syntax-error (condition)
       (core-syntax-error->diagnostic condition))))
 
+(defun entry-file-pathname (path)
+  (let ((pathname (pathname path)))
+    (unless (uiop:absolute-pathname-p pathname)
+      (setf pathname (merge-pathnames pathname (uiop:getcwd))))
+    (unless (probe-file pathname)
+      (module-fail :entry-file-not-found
+                   (format nil "entry file ~S was not found" path)
+                   :details (list :file (namestring pathname))))
+    (when (uiop:directory-exists-p pathname)
+      (module-fail :invalid-entry-file
+                   (format nil "entry file ~S is a directory" path)
+                   :details (list :file (namestring pathname))))
+    (let* ((true (truename pathname))
+           (name (file-namestring true))
+           (length (length name)))
+      (when (or (< length 4)
+                (not (string= ".ctm" name :start2 (- length 4)))
+                (and (>= length 6)
+                     (string= ".d.ctm" name :start2 (- length 6)))
+                (and (>= length 8)
+                     (string= ".ffi.ctm" name :start2 (- length 8))))
+        (module-fail :invalid-entry-file
+                     (format nil
+                             "entry file ~S must be a .ctm module file"
+                             path)
+                     :details (list :file (namestring true))))
+      true)))
+
+(defun entry-file-within-root-p (file root)
+  (let ((root-pathname
+          (uiop:ensure-directory-pathname root)))
+    (when (uiop:directory-exists-p root-pathname)
+      (let ((file-name (namestring (truename file)))
+            (root-name (namestring (truename root-pathname))))
+        (and (>= (length file-name) (length root-name))
+             (string= root-name file-name
+                      :end2 (length root-name)))))))
+
+(defun entry-file-module-name (file root-string)
+  (let* ((file-name (namestring (truename file)))
+         (root-name (namestring
+                     (truename (uiop:ensure-directory-pathname root-string))))
+         (relative (subseq file-name (length root-name))))
+    (subseq relative 0 (- (length relative) 4))))
+
+(defun bare-entry-file-context (file)
+  (let* ((directory (uiop:pathname-directory-pathname file))
+         (name (file-namestring file))
+         (module-name (subseq name 0 (- (length name) 4)))
+         (root (root-directory-string directory)))
+    (list :root root
+          :module module-name
+          :search-roots (append (list root) (global-library-roots))
+          :entry nil)))
+
+(defun resolve-entry-file-context (path)
+  (let* ((file (entry-file-pathname path))
+         (cwd (uiop:getcwd))
+         (manifest-file (merge-pathnames "project.ctm" cwd)))
+    (if (probe-file manifest-file)
+        (let ((config (load-project-config cwd)))
+          (cond
+            ((diagnostic-p config)
+             (values nil config))
+            ((and (project-config-manifest-p config)
+                  (entry-file-within-root-p
+                   file (project-config-root config)))
+             (let ((root (project-config-root config)))
+               (values
+                (list :root root
+                      :module (entry-file-module-name file root)
+                      :search-roots (project-config-search-roots config)
+                      :entry (project-config-entry config))
+                nil)))
+            (t
+             (values (bare-entry-file-context file) nil))))
+        (values (bare-entry-file-context file) nil))))
+
+(defun check-file (path &key search-roots)
+  (handler-case
+      (multiple-value-bind (context diagnostic)
+          (resolve-entry-file-context path)
+        (if diagnostic
+            diagnostic
+            (check-project-internal
+             (getf context :root)
+             (getf context :module)
+             (or search-roots (getf context :search-roots)))))
+    (castam-elaboration-error (condition)
+      (castam-elaboration-error-diagnostic condition))
+    (erasure-error (condition)
+      (erasure-error->diagnostic condition))
+    (runtime-error (condition)
+      (runtime-error->diagnostic condition))
+    (lexer-error (condition)
+      (lexer-error->diagnostic condition))
+    (parser-error (condition)
+      (parser-error->diagnostic condition))
+    (core-type-error (condition)
+      (core-type-error->diagnostic condition))
+    (core-definition-error (condition)
+      (core-definition-error->diagnostic condition))
+    (core-eval-error (condition)
+      (core-eval-error->diagnostic condition))
+    (core-syntax-error (condition)
+      (core-syntax-error->diagnostic condition))))
+
+(defun run-file (path &key (entry nil) search-roots (args nil))
+  (handler-case
+      (multiple-value-bind (context diagnostic)
+          (resolve-entry-file-context path)
+        (if diagnostic
+            diagnostic
+            (let* ((root (getf context :root))
+                   (module-name (getf context :module))
+                   (roots (or search-roots (getf context :search-roots))))
+              (multiple-value-bind (checked interface)
+                  (check-project-internal root module-name roots)
+                (if (diagnostic-p checked)
+                    checked
+                    (let* ((manifest-entry (getf context :entry))
+                           (has-export
+                             (not (null
+                                   (module-interface-export-core interface))))
+                           (effective-entry
+                             (or entry
+                                 manifest-entry
+                                 (unless has-export "main"))))
+                      (run-checked-program
+                       checked module-name effective-entry
+                       :args args)))))))
+    (castam-elaboration-error (condition)
+      (castam-elaboration-error-diagnostic condition))
+    (erasure-error (condition)
+      (erasure-error->diagnostic condition))
+    (runtime-error (condition)
+      (runtime-error->diagnostic condition))
+    (lexer-error (condition)
+      (lexer-error->diagnostic condition))
+    (parser-error (condition)
+      (parser-error->diagnostic condition))
+    (core-type-error (condition)
+      (core-type-error->diagnostic condition))
+    (core-definition-error (condition)
+      (core-definition-error->diagnostic condition))
+    (core-eval-error (condition)
+      (core-eval-error->diagnostic condition))
+    (core-syntax-error (condition)
+      (core-syntax-error->diagnostic condition))))
+
 (defstruct interface-difference
   code
   message

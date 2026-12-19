@@ -35,8 +35,8 @@
 
 (defun cli-usage (stream)
   (write-line "Usage:" stream)
-  (write-line "  castam run [project-root] [--module NAME] [--entry NAME] [-- ARGS...]" stream)
-  (write-line "  castam test [project-root] [--module NAME]" stream)
+  (write-line "  castam run [project-root | file.ctm] [--module NAME] [--entry NAME] [-- ARGS...]" stream)
+  (write-line "  castam test [project-root | file.ctm] [--module NAME]" stream)
   (write-line "  castam repl [project-root] [--module NAME]" stream)
   (write-line "  castam --help" stream)
   (finish-output stream))
@@ -109,6 +109,37 @@
                             (format nil "unexpected argument ~S" argument)))))))
     (values (or root ".") module nil)))
 
+(defun cli-entry-file-p (argument)
+  (let ((length (length argument)))
+    (or (and (>= length 4)
+             (string= ".ctm" argument :start2 (- length 4)))
+        (let ((probe (probe-file argument)))
+          (and probe (not (uiop:directory-exists-p probe)))))))
+
+(defun cli-run-result-code (result output error-output)
+  (cond
+    ((diagnostic-p result)
+     (cli-write-diagnostic result error-output)
+     1)
+    ((rt-handle-p result)
+     (if (eq (rt-handle-state result) :done)
+         (or (rt-handle-exit-code result) 0)
+         1))
+    (t
+     (write-line (oracle-format-value result) output)
+     (finish-output output)
+     0)))
+
+(defun cli-check-result-code (result output error-output)
+  (if (diagnostic-p result)
+      (progn
+        (cli-write-diagnostic result error-output)
+        1)
+      (progn
+        (write-line "ok" output)
+        (finish-output output)
+        0)))
+
 (defun run-cli-command (command arguments &key (output *standard-output*)
                                               (error-output *error-output*))
   (let ((*standard-output* output)
@@ -124,23 +155,22 @@
            (write-line error error-output)
            (finish-output error-output)
            (return-from run-cli-command 2))
-         (let ((result
-                 (run-project root
-                              :module module
-                              :entry entry
-                              :args program-args)))
-           (cond
-             ((diagnostic-p result)
-              (cli-write-diagnostic result error-output)
-              1)
-             ((rt-handle-p result)
-              (if (eq (rt-handle-state result) :done)
-                  (or (rt-handle-exit-code result) 0)
-                  1))
-             (t
-              (write-line (oracle-format-value result) output)
-              (finish-output output)
-              0)))))
+         (if (cli-entry-file-p root)
+             (progn
+               (when module
+                 (write-line "--module cannot be used with an entry file"
+                             error-output)
+                 (finish-output error-output)
+                 (return-from run-cli-command 2))
+               (cli-run-result-code
+                (run-file root :entry entry :args program-args)
+                output error-output))
+             (cli-run-result-code
+              (run-project root
+                           :module module
+                           :entry entry
+                           :args program-args)
+              output error-output))))
       ((string= command "repl")
        (multiple-value-bind (root module error)
            (cli-parse-repl-options arguments)
@@ -177,15 +207,18 @@
                                    error-output)
                        (finish-output error-output)
                        (return-from run-cli-command 2)))))
-         (let ((result (check-project (or root ".") :module module)))
-           (if (diagnostic-p result)
+         (let ((root (or root ".")))
+           (if (cli-entry-file-p root)
                (progn
-                 (cli-write-diagnostic result error-output)
-                 1)
-               (progn
-                 (write-line "ok" output)
-                 (finish-output output)
-                 0)))))
+                 (when module
+                   (write-line "--module cannot be used with an entry file"
+                               error-output)
+                   (finish-output error-output)
+                   (return-from run-cli-command 2))
+                 (cli-check-result-code (check-file root)
+                                        output error-output))
+               (cli-check-result-code (check-project root :module module)
+                                      output error-output)))))
       (t
        (write-line (format nil "unknown command ~S" command) error-output)
        (cli-usage error-output)

@@ -20,6 +20,8 @@
            #:run-source
            #:check-project
            #:run-project
+           #:check-file
+           #:run-file
            #:diagnostic
            #:diagnostic-p
            #:diagnostic-phase
