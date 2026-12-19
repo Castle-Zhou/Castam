@@ -38,6 +38,7 @@
                   :serial t
                   :components ((:file "value")
                                (:file "erase")
+                               (:file "backend")
                                (:file "scheduler")
                                (:file "oracle")
                                (:file "eval")))
@@ -72,6 +73,7 @@
                  (:file "numeric")
                  (:file "conformance")
                  (:file "runtime")
+                 (:file "runtime-interface")
                  (:file "end-to-end"))))
   :perform (asdf:test-op (operation component)
              (declare (ignore operation component))

@@ -9,7 +9,7 @@
 (defun lookup-builtin-primitive-handler (id)
   (gethash id *builtin-primitive-handlers*))
 
-(defun oracle-boolean-constructor (value)
+(defun cl-boolean-constructor (value)
   (make-rt-constructor
    :tag (if value
             *true-constructor-unique-id*
@@ -22,7 +22,7 @@
                   *false-constructor-unique-id*)
    :slots nil))
 
-(defun oracle-literal-value (literal)
+(defun cl-literal-value (literal)
   (let ((kind (erased-literal-kind literal))
         (value (erased-literal-value literal)))
     (case kind
@@ -60,7 +60,7 @@
                              :span (erased-literal-span literal)
                              :term literal)))))
 
-(defun oracle-condition-boolean (value &key span term)
+(defun cl-condition-boolean (value &key span term)
   (if (rt-constructor-p value)
       (let ((unique-id (rt-constructor-unique-id value)))
         (cond
@@ -101,7 +101,7 @@
       (otherwise (write-char character stream)))
     (write-char #\' stream)))
 
-(defun oracle-format-value (value)
+(defun cl-format-value (value)
   (typecase value
     (rt-integer
      (format nil "~D" (rt-integer-value value)))
@@ -114,10 +114,10 @@
      (oracle-format-character (rt-char-value value)))
     (rt-record
      (format nil "{~{~A~^, ~}}"
-             (mapcar #'oracle-format-value (rt-record-slots value))))
+             (mapcar #'cl-format-value (rt-record-slots value))))
     (rt-array
      (format nil "[~{~A~^, ~}]"
-             (mapcar #'oracle-format-value
+             (mapcar #'cl-format-value
                      (coerce (rt-array-elements value) 'list))))
     (rt-seed
      (format nil "#<seed ~D>" (rt-seed-state value)))
@@ -141,7 +141,7 @@
          ((null slots) name)
          (t (format nil "~A(~{~A~^, ~})"
                     name
-                    (mapcar #'oracle-format-value slots))))))
+                    (mapcar #'cl-format-value slots))))))
     (rt-closure
      "#<function>")
     (rt-wf-rec
@@ -217,7 +217,7 @@
     ("std:intMeasure" . 1)
     ("std:intMeasureStep" . 1)))
 
-(defun lookup-oracle-primitive (id)
+(defun cl-resolve-primitive (id)
   (let ((entry (lookup-builtin-primitive-handler id)))
     (cond
       (entry
@@ -686,12 +686,18 @@
              :unique-id nil
              :slots (list (make-rt-string :value string) result))))))
 
-(defun oracle-next-osworld-handle (state &optional exit-code)
+(defun cl-make-io-witness ()
+  (make-rt-io-witness))
+
+(defun cl-make-osworld-handle (state &key exit-code token)
   (make-rt-handle
-   :token (format nil "os-world-~D" (incf *os-world-counter*))
+   :token (or token (format nil "os-world-~D" (incf *os-world-counter*)))
    :representation :os-world
    :state state
    :exit-code exit-code))
+
+(defun oracle-next-osworld-handle (state &optional exit-code)
+  (runtime-make-osworld-handle state :exit-code exit-code))
 
 (defun oracle-os-argument (arguments index term)
   (let ((value (nth index arguments)))
@@ -916,7 +922,7 @@
 
 (initialize-builtin-primitive-handlers)
 
-(defun apply-oracle-primitive (primitive arguments term)
+(defun cl-apply-oracle-primitive (primitive arguments term)
   (let ((name (rt-primitive-name primitive))
         (arity (rt-primitive-arity primitive)))
     (unless (= arity (length arguments))
@@ -927,7 +933,7 @@
        :term term))
     (let ((builtin-entry (lookup-builtin-primitive-handler name)))
       (when builtin-entry
-        (return-from apply-oracle-primitive
+        (return-from cl-apply-oracle-primitive
           (funcall (cdr builtin-entry) arguments term))))
     (cond
       ((string= name "std:String.length")
@@ -1167,7 +1173,7 @@
          (declare (ignore world))
          (make-rt-record
           :slots (list (oracle-next-osworld-handle :running)
-                       (make-rt-io-witness)
+                       (runtime-make-io-witness)
                        (oracle-list-from-strings *program-arguments*)))))
       ((string= name "std:os.exit")
        (oracle-require-arguments-count arguments 2 term)
@@ -1307,7 +1313,7 @@
          (make-rt-record
           :slots (list (make-rt-sender :channel channel)
                        (make-rt-receiver :channel channel)
-                       (make-rt-io-witness)))))
+                       (runtime-make-io-witness)))))
       ((string= name "std:channelSend")
        (oracle-require-arguments-count arguments 3 term)
        (let* ((io (oracle-require-io (nth 0 arguments) term))
@@ -1326,7 +1332,7 @@
                              (format nil "unknown oracle primitive ~S" name)
                              :term term)))))
 
-(defun oracle-primitive-equal (left right)
+(defun cl-values-equal-p (left right)
   (cond
     ((and (rt-integer-p left) (rt-integer-p right))
      (= (rt-integer-value left) (rt-integer-value right)))
@@ -1340,13 +1346,24 @@
      (let ((left-slots (rt-record-slots left))
            (right-slots (rt-record-slots right)))
        (and (= (length left-slots) (length right-slots))
-            (every #'oracle-primitive-equal left-slots right-slots))))
+            (every #'cl-values-equal-p left-slots right-slots))))
+    ((and (rt-constructor-p left) (rt-constructor-p right))
+     (let ((left-slots (rt-constructor-slots left))
+           (right-slots (rt-constructor-slots right)))
+       (and (equal (rt-constructor-tag left)
+                   (rt-constructor-tag right))
+            (equal (rt-constructor-name left)
+                   (rt-constructor-name right))
+            (equal (rt-constructor-unique-id left)
+                   (rt-constructor-unique-id right))
+            (= (length left-slots) (length right-slots))
+            (every #'cl-values-equal-p left-slots right-slots))))
     ((and (rt-array-p left) (rt-array-p right))
      (let ((left-elements (rt-array-elements left))
            (right-elements (rt-array-elements right)))
        (and (= (length left-elements) (length right-elements))
             (loop for index from 0 below (length left-elements)
-                  always (oracle-primitive-equal
+                  always (cl-values-equal-p
                           (aref left-elements index)
                           (aref right-elements index))))))
     ((and (rt-seed-p left) (rt-seed-p right))
@@ -1360,12 +1377,12 @@
 (defvar *ffi-handle-counter* 0)
 (defvar *foreign-effect-adapters* (make-hash-table :test #'equal))
 
-(defun register-foreign-effect-adapter (library symbol function)
+(defun cl-register-foreign-effect-adapter (library symbol function)
   (setf (gethash (list library symbol) *foreign-effect-adapters*)
         function)
   function)
 
-(defun foreign-effect-adapter (library symbol)
+(defun cl-lookup-foreign-effect-adapter (library symbol)
   (gethash (list library symbol) *foreign-effect-adapters*))
 
 (defun foreign-runtime-token-kind (value)
@@ -1674,7 +1691,7 @@
           (foreign-effect-wrap-result
            raw layout result-descriptor arguments expected-token-args term))))))
 
-(defun apply-foreign-oracle (foreign arguments term)
+(defun cl-apply-foreign-oracle (foreign arguments term)
   (let* ((binding (rt-foreign-binding foreign))
          (purity (getf binding :purity)))
     (cond
@@ -1688,3 +1705,21 @@
         (format nil "FFI oracle ~S has unsupported purity ~S"
                 (rt-foreign-id foreign) purity)
         :term term)))))
+
+(setf *cl-runtime-backend*
+      (make-runtime-backend
+       :name :cl
+       :resolve-primitive #'cl-resolve-primitive
+       :invoke-primitive #'cl-apply-oracle-primitive
+       :invoke-foreign #'cl-apply-foreign-oracle
+       :register-foreign-adapter #'cl-register-foreign-effect-adapter
+       :lookup-foreign-adapter #'cl-lookup-foreign-effect-adapter
+       :literal-value #'cl-literal-value
+       :boolean-constructor #'cl-boolean-constructor
+       :condition-boolean #'cl-condition-boolean
+       :format-value #'cl-format-value
+       :values-equal-p #'cl-values-equal-p
+       :release-value #'cl-release-runtime-value
+       :make-io-witness #'cl-make-io-witness
+       :make-osworld-handle #'cl-make-osworld-handle
+       :eval-term #'eval-erased-term-in-scheduler))

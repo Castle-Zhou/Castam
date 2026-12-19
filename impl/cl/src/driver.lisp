@@ -242,10 +242,8 @@
                          (list
                           (make-erased-runtime-value
                            :value
-                           (make-rt-handle
-                            :token "os-world-0"
-                            :representation :os-world
-                            :state :ready)))
+                           (runtime-make-osworld-handle
+                            :ready :token "os-world-0")))
                          nil))
                    (value
                      (let ((*program-arguments* args))

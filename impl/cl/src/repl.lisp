@@ -596,10 +596,8 @@
                      (repl-session-error-output session)
                      ":with-world expression has no runtime representation")
                     (let* ((handle
-                             (make-rt-handle
-                              :token "repl-os-world-0"
-                              :representation :os-world
-                              :state :ready))
+                             (runtime-make-osworld-handle
+                              :ready :token "repl-os-world-0"))
                            (argument
                              (make-erased-runtime-value :value handle))
                            (value

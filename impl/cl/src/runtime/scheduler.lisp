@@ -268,7 +268,7 @@
   (setf (runtime-task-value task) value
         (runtime-task-returning task) t))
 
-(defun release-runtime-value (value)
+(defun cl-release-runtime-value (value)
   (cond
     ((rt-sender-p value)
      (when (fboundp 'runtime-close-channel-sender)
@@ -280,13 +280,13 @@
      nil)
     ((rt-record-p value)
      (dolist (slot (rt-record-slots value))
-       (release-runtime-value slot)))
+       (cl-release-runtime-value slot)))
     ((rt-constructor-p value)
      (dolist (slot (rt-constructor-slots value))
-       (release-runtime-value slot)))
+       (cl-release-runtime-value slot)))
     ((rt-array-p value)
      (loop for element across (rt-array-elements value)
-           do (release-runtime-value element)))
+           do (cl-release-runtime-value element)))
     (t nil)))
 
 (defun complete-runtime-task (task value)
@@ -533,10 +533,10 @@
            :id (incf *actor-counter*)
            :handler handler
            :state initial
-           :io (make-rt-io-witness)
+           :io (runtime-make-io-witness)
            :mailbox-capacity (max 1 *mailbox-capacity*))))
     (make-rt-record
-     :slots (list (make-rt-io-witness)
+     :slots (list (runtime-make-io-witness)
                   (make-rt-actor-handle :actor actor)
                   (make-rt-join-handle :actor actor)))))
 

@@ -141,6 +141,17 @@ A = newtype { q: Int, r: Int }
 
 `actor` 的调度、`mailbox` 的顺序、`channel` 的阻塞由后端决定。类型检查器只看签名。
 
+## 运行时接口层
+
+解释器和编译器通过统一的运行时 backend 接口访问宿主能力，不直接依赖某一种实现语言。当前参考解释器的 backend 由 Common Lisp 实现，接口包含四类契约：
+
+- **值表示**：字面量转换为 `Int`、`Float`、`String`、`Char` 等运行时值；布尔构造与条件判读、值格式化、运行时值相等比较由 backend 负责；
+- **神谕与 FFI**：解析并调用内建 oracle primitive，调用纯 FFI 或带效果令牌的 FFI oracle，并维护效果型 FFI 的宿主适配器；
+- **效果与句柄**：创建 `affine IO` 见证、创建并校验 `OSWorld(M)(s)` 句柄；被丢弃的仿射值通过 release 操作释放其内部句柄和通道端点；
+- **调度与求值**：从擦除后的程序项进入运行时调度器执行，延续严格求值、分支只求值选中项、`erase` 参数不求值以及 continuation 挂起/恢复语义。
+
+backend 接口只服务值层执行。类型检查、内核转换检查和类型级归约不经过它；纯 FFI 的 `purity = "pure"` 也不因为经过 backend 就获得类型级归约能力。
+
 ## 擦除的代价
 
 擦除省空间，但有时要用时间换。
