@@ -1083,62 +1083,24 @@
              (initial-state (nth 1 arguments))
              (handler (nth 2 arguments)))
          (declare (ignore io))
-         (let ((actor
-                 (make-rt-actor-state
-                  :id (incf *actor-counter*)
-                  :handler handler
-                  :state initial-state
-                  :io (make-rt-io-witness))))
-           (make-rt-record
-            :slots (list (make-rt-io-witness)
-                         (make-rt-actor-handle :actor actor)
-                         (make-rt-join-handle :actor actor))))))
+         (runtime-spawn-actor initial-state handler)))
       ((string= name "std:actorSend")
        (oracle-require-arguments-count arguments 3 term)
        (let* ((actor (oracle-require-actor-handle (nth 0 arguments) term))
               (message (nth 1 arguments))
-              (io (oracle-require-io (nth 2 arguments) term))
-              (actor-state (rt-actor-handle-actor actor)))
-         (if (rt-actor-state-stopped actor-state)
-             (make-rt-record
-              :slots
-              (list (oracle-rt-choice-result
-                     "Closed" 0 (list message))
-                    io))
-             (let* ((result
-                      (oracle-invoke-runtime-function
-                       (rt-actor-state-handler actor-state)
-                       (list (rt-actor-state-state actor-state)
-                             message
-                             (rt-actor-state-io actor-state))
-                       term)))
-               (multiple-value-bind (new-state new-io)
-                   (oracle-unpack-handler-result result term)
-                 (setf (rt-actor-state-state actor-state) new-state
-                       (rt-actor-state-io actor-state) new-io)
-                 (make-rt-record
-                  :slots
-                  (list (oracle-rt-choice-result "Sent" 1 nil)
-                        io)))))))
+              (io (oracle-require-io (nth 2 arguments) term)))
+         (runtime-actor-send (runtime-current-scheduler) actor message io)))
       ((string= name "std:actorStop")
        (oracle-require-arguments-count arguments 2 term)
        (let* ((actor (oracle-require-actor-handle (nth 0 arguments) term))
               (io (oracle-require-io (nth 1 arguments) term)))
-         (setf (rt-actor-state-stopped (rt-actor-handle-actor actor)) t)
+         (runtime-actor-stop (runtime-current-scheduler) actor)
          io))
       ((string= name "std:actorJoin")
        (oracle-require-arguments-count arguments 2 term)
        (let* ((join (oracle-require-join-handle (nth 0 arguments) term))
-              (io (oracle-require-io (nth 1 arguments) term))
-              (actor (rt-join-handle-actor join)))
-         (when (rt-join-handle-consumed join)
-           (signal-runtime-error :invalid-join-token
-                                 "Join handle has already been consumed"
-                                 :term term :value join))
-         (setf (rt-join-handle-consumed join) t
-               (rt-actor-state-stopped actor) t)
-         (make-rt-record
-          :slots (list (rt-actor-state-state actor) io))))
+              (io (oracle-require-io (nth 1 arguments) term)))
+         (runtime-actor-join (runtime-current-scheduler) join io term)))
       ((string= name "std:channel")
        (oracle-require-arguments-count arguments 2 term)
        (let* ((capacity (oracle-nat-value (nth 0 arguments) term))
@@ -1153,51 +1115,15 @@
        (oracle-require-arguments-count arguments 3 term)
        (let* ((io (oracle-require-io (nth 0 arguments) term))
               (sender (oracle-require-sender (nth 1 arguments) term))
-              (message (nth 2 arguments))
-              (channel (rt-sender-channel sender)))
-         (if (or (rt-channel-tx-closed channel)
-                 (rt-channel-rx-closed channel))
-             (make-rt-record
-              :slots
-              (list (oracle-rt-choice-result "Closed" 0 nil)
-                    io))
-             (progn
-               (setf (rt-channel-buffer channel)
-                     (append (rt-channel-buffer channel)
-                             (list message)))
-               (make-rt-record
-                :slots
-                (list (oracle-rt-choice-result
-                       "Sent" 1 (list (make-rt-sender :channel channel)))
-                      io))))))
+              (message (nth 2 arguments)))
+         (runtime-channel-send-message
+          (runtime-current-scheduler) sender message io)))
       ((string= name "std:channelRecv")
        (oracle-require-arguments-count arguments 2 term)
        (let* ((io (oracle-require-io (nth 0 arguments) term))
-              (receiver (oracle-require-receiver (nth 1 arguments) term))
-              (channel (rt-receiver-channel receiver)))
-         (cond
-           ((rt-channel-buffer channel)
-            (let* ((message (first (rt-channel-buffer channel)))
-                   (next-receiver (make-rt-receiver :channel channel)))
-              (setf (rt-channel-buffer channel)
-                    (rest (rt-channel-buffer channel)))
-              (make-rt-record
-               :slots
-               (list (oracle-rt-choice-result
-                      "Msg" 1 (list message next-receiver))
-                     io))))
-           ((or (rt-channel-tx-closed channel)
-                (rt-channel-rx-closed channel))
-            (make-rt-record
-             :slots
-             (list (oracle-rt-choice-result "Closed" 0 nil)
-                   io)))
-           (t
-            (setf (rt-channel-rx-closed channel) t)
-            (make-rt-record
-             :slots
-             (list (oracle-rt-choice-result "Closed" 0 nil)
-                   io))))))
+              (receiver (oracle-require-receiver (nth 1 arguments) term)))
+         (runtime-channel-receive-message
+          (runtime-current-scheduler) receiver io)))
       (t
        (signal-runtime-error :unknown-global
                              (format nil "unknown oracle primitive ~S" name)

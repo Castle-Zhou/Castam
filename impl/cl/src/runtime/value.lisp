@@ -26,7 +26,23 @@
   handler
   state
   io
-  (stopped nil))
+  (stopped nil)
+  (stopping nil)
+  (mailbox nil)
+  (mailbox-capacity 1)
+  (busy nil)
+  (waiting-senders nil)
+  (waiting-joiners nil))
+
+(defstruct rt-actor-send-wait
+  task
+  message
+  io)
+
+(defstruct rt-actor-join-wait
+  task
+  join
+  io)
 
 (defstruct rt-actor-handle
   actor)
@@ -39,7 +55,20 @@
   capacity
   (buffer nil)
   (tx-closed nil)
-  (rx-closed nil))
+  (rx-closed nil)
+  (waiting-senders nil)
+  (waiting-receivers nil))
+
+(defstruct rt-channel-send-wait
+  task
+  sender
+  message
+  io)
+
+(defstruct rt-channel-recv-wait
+  task
+  receiver
+  io)
 
 (defstruct rt-sender
   channel)

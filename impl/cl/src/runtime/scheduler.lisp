@@ -308,6 +308,300 @@
       (runtime-actor-drain *scheduler* actor)))
   value)
 
+(defun runtime-current-scheduler ()
+  (or *scheduler*
+      (signal-runtime-error :internal-invariant
+                            "concurrency primitive requires an active scheduler")))
+
+(defun runtime-choice-result (name tag slots)
+  (make-rt-constructor
+   :tag tag :name name :unique-id nil :slots slots))
+
+(defun runtime-channel-closed-p (channel)
+  (or (rt-channel-tx-closed channel)
+      (rt-channel-rx-closed channel)))
+
+(defun runtime-channel-wake-all-waiters (scheduler channel)
+  (let ((senders (rt-channel-waiting-senders channel))
+        (receivers (rt-channel-waiting-receivers channel)))
+    (setf (rt-channel-waiting-senders channel) nil
+          (rt-channel-waiting-receivers channel) nil
+          (rt-channel-buffer channel) nil)
+    (dolist (wait senders)
+      (runtime-wake-task
+       scheduler (rt-channel-send-wait-task wait)
+       (make-rt-record
+        :slots (list (runtime-choice-result "Closed" 0 nil)
+                     (rt-channel-send-wait-io wait)))))
+    (dolist (wait receivers)
+      (runtime-wake-task
+       scheduler (rt-channel-recv-wait-task wait)
+       (make-rt-record
+        :slots (list (runtime-choice-result "Closed" 0 nil)
+                     (rt-channel-recv-wait-io wait)))))))
+
+(defun runtime-channel-close-tx (channel)
+  (unless (runtime-channel-closed-p channel)
+    (setf (rt-channel-tx-closed channel) t)
+    (when *scheduler*
+      (runtime-channel-wake-all-waiters *scheduler* channel)))
+  nil)
+
+(defun runtime-channel-close-rx (channel)
+  (unless (runtime-channel-closed-p channel)
+    (setf (rt-channel-rx-closed channel) t)
+    (when *scheduler*
+      (runtime-channel-wake-all-waiters *scheduler* channel)))
+  nil)
+
+(defun runtime-close-channel-sender (sender)
+  (runtime-channel-close-tx (rt-sender-channel sender)))
+
+(defun runtime-close-channel-receiver (receiver)
+  (runtime-channel-close-rx (rt-receiver-channel receiver)))
+
+(defun runtime-channel-send-message (scheduler sender message io)
+  (let ((channel (rt-sender-channel sender)))
+    (cond
+      ((runtime-channel-closed-p channel)
+       (setf (rt-channel-tx-closed channel) t)
+       (make-rt-record
+        :slots (list (runtime-choice-result "Closed" 0 nil) io)))
+      ((and (null (rt-channel-buffer channel))
+            (rt-channel-waiting-receivers channel))
+       (let* ((wait (pop (rt-channel-waiting-receivers channel)))
+              (new-receiver (make-rt-receiver :channel channel)))
+         (runtime-wake-task
+          scheduler (rt-channel-recv-wait-task wait)
+          (make-rt-record
+           :slots (list (runtime-choice-result
+                         "Msg" 1 (list message new-receiver))
+                        (rt-channel-recv-wait-io wait))))
+         (make-rt-record
+          :slots (list (runtime-choice-result
+                        "Sent" 1 (list (make-rt-sender :channel channel)))
+                       io))))
+      ((and (> (rt-channel-capacity channel) 0)
+            (< (length (rt-channel-buffer channel))
+               (rt-channel-capacity channel)))
+       (setf (rt-channel-buffer channel)
+             (append (rt-channel-buffer channel) (list message)))
+       (make-rt-record
+        :slots (list (runtime-choice-result
+                      "Sent" 1 (list (make-rt-sender :channel channel)))
+                     io)))
+      (t
+       (let ((wait (make-rt-channel-send-wait
+                    :task *current-task*
+                    :sender sender
+                    :message message
+                    :io io)))
+         (setf (rt-channel-waiting-senders channel)
+               (append (rt-channel-waiting-senders channel) (list wait)))
+         (suspend-current-task))))))
+
+(defun runtime-channel-admit-one-sender (scheduler channel)
+  (when (and (rt-channel-waiting-senders channel)
+             (> (rt-channel-capacity channel) 0)
+             (< (length (rt-channel-buffer channel))
+                (rt-channel-capacity channel)))
+    (let* ((wait (pop (rt-channel-waiting-senders channel)))
+           (message (rt-channel-send-wait-message wait)))
+      (setf (rt-channel-buffer channel)
+            (append (rt-channel-buffer channel) (list message)))
+      (runtime-wake-task
+       scheduler (rt-channel-send-wait-task wait)
+       (make-rt-record
+        :slots (list (runtime-choice-result
+                      "Sent" 1 (list (make-rt-sender :channel channel)))
+                     (rt-channel-send-wait-io wait)))))))
+
+(defun runtime-channel-receive-message (scheduler receiver io)
+  (let ((channel (rt-receiver-channel receiver)))
+    (cond
+      ((runtime-channel-closed-p channel)
+       (setf (rt-channel-rx-closed channel) t)
+       (make-rt-record
+        :slots (list (runtime-choice-result "Closed" 0 nil) io)))
+      ((and (rt-channel-buffer channel)
+            (> (rt-channel-capacity channel) 0))
+       (let* ((message (pop (rt-channel-buffer channel)))
+              (new-receiver (make-rt-receiver :channel channel)))
+         (runtime-channel-admit-one-sender scheduler channel)
+         (make-rt-record
+          :slots (list (runtime-choice-result
+                        "Msg" 1 (list message new-receiver))
+                       io))))
+      ((rt-channel-waiting-senders channel)
+       (let* ((wait (pop (rt-channel-waiting-senders channel)))
+              (message (rt-channel-send-wait-message wait))
+              (new-receiver (make-rt-receiver :channel channel)))
+         (runtime-wake-task
+          scheduler (rt-channel-send-wait-task wait)
+          (make-rt-record
+           :slots (list (runtime-choice-result
+                         "Sent" 1 (list (make-rt-sender :channel channel)))
+                        (rt-channel-send-wait-io wait))))
+         (make-rt-record
+          :slots (list (runtime-choice-result
+                        "Msg" 1 (list message new-receiver))
+                       io))))
+      (t
+       (let ((wait (make-rt-channel-recv-wait
+                    :task *current-task*
+                    :receiver receiver
+                    :io io)))
+         (setf (rt-channel-waiting-receivers channel)
+               (append (rt-channel-waiting-receivers channel) (list wait)))
+         (suspend-current-task))))))
+
+(defun runtime-actor-wake-blocked-senders (scheduler actor)
+  (let ((waits (rt-actor-state-waiting-senders actor)))
+    (setf (rt-actor-state-waiting-senders actor) nil)
+    (dolist (wait waits)
+      (runtime-wake-task
+       scheduler (rt-actor-send-wait-task wait)
+       (make-rt-record
+        :slots (list (runtime-choice-result
+                      "Closed" 0 (list (rt-actor-send-wait-message wait)))
+                     (rt-actor-send-wait-io wait)))))))
+
+(defun runtime-actor-finish (scheduler actor)
+  (setf (rt-actor-state-stopped actor) t
+        (rt-actor-state-stopping actor) t
+        (rt-actor-state-busy actor) nil)
+  (runtime-actor-wake-blocked-senders scheduler actor)
+  (let ((joiners (rt-actor-state-waiting-joiners actor)))
+    (setf (rt-actor-state-waiting-joiners actor) nil)
+    (dolist (wait joiners)
+      (let ((join (rt-actor-join-wait-join wait)))
+        (setf (rt-join-handle-consumed join) t)
+        (runtime-wake-task
+         scheduler (rt-actor-join-wait-task wait)
+         (make-rt-record
+          :slots (list (rt-actor-state-state actor)
+                       (rt-actor-join-wait-io wait))))))))
+
+(defun runtime-actor-admit-senders (scheduler actor)
+  (let ((capacity (rt-actor-state-mailbox-capacity actor)))
+    (loop while (and (rt-actor-state-waiting-senders actor)
+                     (not (rt-actor-state-stopping actor))
+                     (not (rt-actor-state-stopped actor))
+                     (< (length (rt-actor-state-mailbox actor)) capacity))
+          do (let* ((wait (pop (rt-actor-state-waiting-senders actor)))
+                    (message (rt-actor-send-wait-message wait)))
+               (setf (rt-actor-state-mailbox actor)
+                     (append (rt-actor-state-mailbox actor)
+                             (list message)))
+               (runtime-wake-task
+                scheduler (rt-actor-send-wait-task wait)
+                (make-rt-record
+                 :slots (list (runtime-choice-result "Sent" 1 nil)
+                              (rt-actor-send-wait-io wait))))))))
+
+(defun runtime-actor-handler-term (actor message)
+  (make-erased-app
+   :function (make-erased-runtime-value
+              :value (rt-actor-state-handler actor))
+   :arguments (list (make-erased-runtime-value
+                     :value (rt-actor-state-state actor))
+                    (make-erased-runtime-value :value message)
+                    (make-erased-runtime-value
+                     :value (rt-actor-state-io actor)))))
+
+(defun runtime-actor-drain (scheduler actor)
+  (unless (or (rt-actor-state-busy actor)
+              (rt-actor-state-stopped actor))
+    (cond
+      ((rt-actor-state-mailbox actor)
+       (let* ((message (pop (rt-actor-state-mailbox actor)))
+              (task (runtime-create-task
+                     scheduler
+                     (runtime-actor-handler-term actor message)
+                     nil
+                     :kind :actor-handler
+                     :actor actor)))
+         (setf (rt-actor-state-busy actor) t)
+         (runtime-enqueue-ready scheduler task)
+         (runtime-actor-admit-senders scheduler actor)))
+      ((rt-actor-state-stopping actor)
+       (runtime-actor-finish scheduler actor)))))
+
+(defun runtime-actor-request-stop (scheduler actor)
+  (unless (rt-actor-state-stopped actor)
+    (setf (rt-actor-state-stopping actor) t)
+    (runtime-actor-wake-blocked-senders scheduler actor)
+    (runtime-actor-drain scheduler actor)))
+
+(defun runtime-spawn-actor (initial handler)
+  (let ((actor
+          (make-rt-actor-state
+           :id (incf *actor-counter*)
+           :handler handler
+           :state initial
+           :io (make-rt-io-witness)
+           :mailbox-capacity (max 1 *mailbox-capacity*))))
+    (make-rt-record
+     :slots (list (make-rt-io-witness)
+                  (make-rt-actor-handle :actor actor)
+                  (make-rt-join-handle :actor actor)))))
+
+(defun runtime-actor-send (scheduler actor message io)
+  (let ((actor-state (rt-actor-handle-actor actor)))
+    (cond
+      ((or (rt-actor-state-stopped actor-state)
+           (rt-actor-state-stopping actor-state))
+       (make-rt-record
+        :slots (list (runtime-choice-result "Closed" 0 (list message))
+                     io)))
+      ((< (length (rt-actor-state-mailbox actor-state))
+          (rt-actor-state-mailbox-capacity actor-state))
+       (setf (rt-actor-state-mailbox actor-state)
+             (append (rt-actor-state-mailbox actor-state) (list message)))
+       (runtime-actor-drain scheduler actor-state)
+       (make-rt-record
+        :slots (list (runtime-choice-result "Sent" 1 nil) io)))
+      (t
+       (let ((wait (make-rt-actor-send-wait
+                    :task *current-task*
+                    :message message
+                    :io io)))
+         (setf (rt-actor-state-waiting-senders actor-state)
+               (append (rt-actor-state-waiting-senders actor-state)
+                       (list wait)))
+         (suspend-current-task))))))
+
+(defun runtime-actor-stop (scheduler actor)
+  (runtime-actor-request-stop scheduler (rt-actor-handle-actor actor))
+  nil)
+
+(defun runtime-actor-join (scheduler join io term)
+  (when (rt-join-handle-consumed join)
+    (signal-runtime-error :invalid-join-token
+                          "Join handle has already been consumed"
+                          :term term :value join))
+  (let ((actor (rt-join-handle-actor join)))
+    (if (rt-actor-state-stopped actor)
+        (progn
+          (setf (rt-join-handle-consumed join) t)
+          (make-rt-record
+           :slots (list (rt-actor-state-state actor) io)))
+        (progn
+          (runtime-actor-request-stop scheduler actor)
+          (if (rt-actor-state-stopped actor)
+              (progn
+                (setf (rt-join-handle-consumed join) t)
+                (make-rt-record
+                 :slots (list (rt-actor-state-state actor) io)))
+              (let ((wait (make-rt-actor-join-wait
+                           :task *current-task*
+                           :join join
+                           :io io)))
+                (setf (rt-actor-state-waiting-joiners actor)
+                      (append (rt-actor-state-waiting-joiners actor)
+                              (list wait)))
+                (suspend-current-task)))))))
+
 (defun execute-runtime-task (task)
   (let ((*current-task* task))
     (setf (runtime-task-status task) :running)
