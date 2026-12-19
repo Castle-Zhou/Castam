@@ -21,6 +21,32 @@
 (defstruct rt-seed
   state)
 
+(defstruct rt-actor-state
+  id
+  handler
+  state
+  io
+  (stopped nil))
+
+(defstruct rt-actor-handle
+  actor)
+
+(defstruct rt-join-handle
+  actor
+  (consumed nil))
+
+(defstruct rt-channel
+  capacity
+  (buffer nil)
+  (tx-closed nil)
+  (rx-closed nil))
+
+(defstruct rt-sender
+  channel)
+
+(defstruct rt-receiver
+  channel)
+
 (defstruct rt-closure
   params
   body

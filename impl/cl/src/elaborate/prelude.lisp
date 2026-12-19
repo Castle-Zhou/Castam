@@ -25,6 +25,34 @@ oracle Seed: Type
 oracle Seed.fromInt: (Int) -> Seed
 oracle Seed.next: (Seed) -> { value: Int, next: Seed }
 
+oracle Actor: (M: Type) -> Type
+oracle Join: (S: Type) -> Type
+oracle Sender: (A: Type) -> Type
+oracle Receiver: (A: Type) -> Type
+
+oracle spawn: <S: Type, M: Type>(
+  affine IO,
+  linear S,
+  linear ((linear S, linear M, affine IO) -> linear { state: linear S, io: affine IO })
+) -> { io: affine IO, actor: Actor(M), join: linear Join(S) }
+
+oracle actorSend: <M: Type>(Actor(M), linear M, affine IO)
+  -> { result: choice { Sent, Closed(linear M) }, io: affine IO }
+
+oracle actorStop: <M: Type>(Actor(M), affine IO) -> affine IO
+
+oracle actorJoin: <S: Type>(linear Join(S), affine IO)
+  -> { state: linear S, io: affine IO }
+
+oracle channel: <A: Type | Unrestricted(A)>(Nat, affine IO)
+  -> { tx: affine Sender(A), rx: affine Receiver(A), io: affine IO }
+
+oracle channelSend: <A: Type | Unrestricted(A)>(affine IO, affine Sender(A), A)
+  -> { result: choice { Sent(affine Sender(A)), Closed }, io: affine IO }
+
+oracle channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A))
+  -> { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO }
+
 cong: <A: Type, B: Type, x: A, y: A>(f: (A) -> B, p: erase Equal(x, y)) -> Equal(f(x), f(y))
 cong = <A: Type, B: Type, x: A, y: A>(f, @Refl) => Refl
 

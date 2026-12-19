@@ -4857,9 +4857,16 @@
     (t nil)))
 
 (defun elaborate-module-declarations
-    (state module-name declarations &key (total-functions-p nil))
+    (state module-name declarations
+     &key (total-functions-p nil)
+          (effectful-names nil)
+          (unrestricted-names nil))
   (dolist (declaration declarations)
-    (let ((name (surface-oracle-name declaration)))
+    (let* ((name (surface-oracle-name declaration))
+           (effectful
+             (not (null (member name effectful-names :test #'string=))))
+           (unrestricted
+             (not (null (member name unrestricted-names :test #'string=)))))
       (when (or (reserved-surface-name-p name)
                 (lookup-surface-global
                  (elaboration-state-names state) name))
@@ -4884,8 +4891,11 @@
                   :kind :oracle
                   :signature adjusted
                   :body nil
-                  :total-p (if (or opaque-p total-functions-p) t nil)
-                  :pure-p t
+                  :total-p (if (and (not effectful)
+                                    (or opaque-p total-functions-p))
+                               t nil)
+                  :pure-p (not effectful)
+                  :unrestricted-p unrestricted
                   :result-erased-p nil
                   :value-multiplicity (stored-multiplicity multiplicity)
                   :span (surface-oracle-span declaration)))
@@ -4930,7 +4940,10 @@
                    (parse-program-raw *prelude-source*)))
       (if (surface-oracle-p item)
           (elaborate-module-declarations
-           state "std" (list item) :total-functions-p t)
+           state "std" (list item)
+           :total-functions-p t
+           :effectful-names *prelude-effect-oracle-names*
+           :unrestricted-names *prelude-unrestricted-oracle-names*)
           (multiple-value-bind (new-pending definition)
               (elaborate-toplevel-item state item pending)
             (declare (ignore definition))

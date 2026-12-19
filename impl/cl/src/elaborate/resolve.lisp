@@ -166,6 +166,13 @@
           :span span
           :details details)))
 
+(defparameter *prelude-effect-oracle-names*
+  '("spawn" "actorSend" "actorStop" "actorJoin"
+    "channel" "channelSend" "channelRecv"))
+
+(defparameter *prelude-unrestricted-oracle-names*
+  '("Actor"))
+
 (defstruct elaboration-state
   module-name
   (global-env nil)

@@ -205,8 +205,12 @@
                                           new-cell))))
                           (produce (runtime-force-cell cell))))
                        (t
-                        (let ((oracle (assoc id (erased-program-oracles program)
-                                             :test #'string=)))
+                        (let ((oracle
+                                (assoc id
+                                       (erased-program-oracles
+                                        (runtime-context-program
+                                         *runtime-context*))
+                                       :test #'string=)))
                           (if oracle
                               (produce (make-rt-foreign
                                         :id id :binding (cdr oracle)))
