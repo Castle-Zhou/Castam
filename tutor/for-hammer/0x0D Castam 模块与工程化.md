@@ -290,6 +290,26 @@ castam test path/to/main.ctm
 
 单文件不在当前项目清单上下文中时，文件所在目录作为模块搜索根，文件名（去掉 `.ctm`）作为模块名。当前目录有 `project.ctm` 且文件位于该项目内时，沿用清单的 `root`、`lib` 与 `entry`，命令行文件覆盖清单的 `main`。
 
+## 格式化
+
+`castam fmt` 用于格式化 `.ctm` 文件：
+
+```text
+castam fmt [--check] <file.ctm | directory>...
+```
+
+默认原地写回文件；`--check` 只检查，不修改文件，遇到未格式化的文件时以非零状态退出。目录参数会递归处理其中的 `.ctm` 与 `.d.ctm` 文件，跳过 `.ffi.ctm` 文件和隐藏目录。
+
+格式化的基本规则：
+
+- 使用 2 空格缩进、LF 换行，去掉行尾空白，文件末尾保留一个换行
+- 顶层声明之间空一行，签名和紧随其后的同名定义相邻
+- `<-` 定义的 `<|` 与 `<-` 同列；`=` 定义的 `<|` 的 `|` 与 `=` 对齐
+- `let ... in`、`if`、记录、列表、`choice`、`interface`、`impl` 等按固定结构换行和缩进
+- 保留行注释、块注释和文档注释
+
+遇到词法或语法错误时，`castam fmt` 报告诊断并保持该文件不变，不做部分格式化。
+
 ## 包管理
 
 `castam` 是统一的命令行工具，编译、运行、测试和包管理都通过它的子命令提供。现有的 `castam run` 用于运行项目，`castam repl` 提供交互式检查和求值入口（支持 `:type`、`:load`、`:reload`、`:run`、`:with-world`、`:reset`、`:paste`、`:quit` 等命令，并按项目搜索根解析 `import`），构建、发布、升级和接口差异检查也都从 `castam` 进入。REPL 行编辑支持左右键在当前行移动光标、上下键切换历史输入或跳转多行输入；多行输入时上下键在输入行之间移动，行内支持 Backspace、Delete、Home 与 End 等基础编辑键。Enter 提交当前输入，源码尚不完整时会自动续行；Shift+Enter 或 Ctrl-J 强制插入换行而不提交，适合提前输入跨行分支（部分终端可能无法区分 Shift+Enter 与 Enter，可使用 Ctrl-J 或在终端设置中把 Shift+Enter 映射为发送 ESC Enter）。

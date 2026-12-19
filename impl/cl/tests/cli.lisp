@@ -70,6 +70,45 @@
     (is (= 0 code))
     (is (search "Usage:" output))))
 
+(test cli-format-command
+  (let* ((root (cli-temp-directory))
+         (main (cli-write-file root "main.ctm"
+                              "main: () -> Int = () =>   1"))
+         (bad (cli-write-file root "bad.ctm" "x = "))
+         (sub (cli-write-file root "sub/lib.ctm" "f = (x) => x+1"))
+         (ffi (cli-write-file root "sub/lib.ffi.ctm"
+                             "target = \"native\"")))
+    (unwind-protect
+         (progn
+           (multiple-value-bind (code output error-output)
+               (cli-run-command (list "fmt" "--check" (namestring main)))
+             (is (= 1 code))
+             (is (search (namestring main) output))
+             (is (equal "" error-output)))
+           (multiple-value-bind (code output error-output)
+               (cli-run-command (list "fmt" (namestring main)))
+             (is (= 0 code))
+             (is (equal "" output))
+             (is (equal "" error-output)))
+           (is (equal (format nil "main: () -> Int = () => 1~%")
+                      (castam::cli-read-file-string main)))
+           (multiple-value-bind (code output error-output)
+               (cli-run-command (list "fmt" "--check" (namestring main)))
+             (is (= 0 code))
+             (is (equal "" output))
+             (is (equal "" error-output)))
+           (multiple-value-bind (code output error-output)
+               (cli-run-command (list "fmt" (namestring root)))
+             (is (= 1 code))
+             (is (equal "" output))
+             (is (search "parse/parse-error" error-output)))
+           (is (equal "x = " (castam::cli-read-file-string bad)))
+           (is (equal (format nil "f = (x) => x + 1~%")
+                      (castam::cli-read-file-string sub)))
+           (is (equal "target = \"native\""
+                      (castam::cli-read-file-string ffi))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
 (test cli-world-entry-output-and-arguments
   (let* ((root (cli-temp-directory)))
     (cli-write-file

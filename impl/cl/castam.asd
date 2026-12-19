@@ -46,6 +46,7 @@
                  (:file "driver")
                  (:file "ffi")
                  (:file "module")
+                 (:file "format")
                  (:file "repl")
                  (:file "main")))))
 
@@ -69,6 +70,7 @@
                  (:file "os")
                  (:file "concurrency")
                  (:file "stdlib")
+                 (:file "format")
                  (:file "cli")
                  (:file "repl")
                  (:file "numeric")

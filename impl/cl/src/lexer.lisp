@@ -14,7 +14,8 @@
   (index 0)
   (line 1)
   (column 1)
-  (doc-comments nil))
+  (doc-comments nil)
+  (comments nil))
 
 (define-condition lexer-error (error)
   ((message
@@ -142,26 +143,48 @@
         ((and (char= ch #\/) ; try find comment
               (let ((next (lexer-peek scanner 1)))
                 (and next (char= next #\/))))
-         (lexer-consume scanner)
-         (lexer-consume scanner)
-         (loop for current = (lexer-peek scanner) ; ignore comment
-               while (and current
-                          (not (char= current #\NewLine))
-                          (not (char= current #\Return)))
-               do (lexer-consume scanner)))
+         (let ((start-index (scanner-index scanner))
+               (start-line (scanner-line scanner))
+               (start-column (scanner-column scanner)))
+           (lexer-consume scanner)
+           (lexer-consume scanner)
+           (loop for current = (lexer-peek scanner) ; ignore comment
+                 while (and current
+                            (not (char= current #\NewLine))
+                            (not (char= current #\Return)))
+                 do (lexer-consume scanner))
+           (push (list :kind :line-comment
+                       :lexeme (subseq (scanner-source scanner)
+                                       start-index (scanner-index scanner))
+                       :start-line start-line
+                       :start-column start-column
+                       :end-line (scanner-line scanner)
+                       :end-column (scanner-column scanner))
+                 (scanner-comments scanner))))
         ((and (char= ch #\/)
               (let ((next (lexer-peek scanner 1)))
                 (and next (char= next #\*))))
-         (multiple-value-bind (doc-p content start-line start-column
-                                end-line end-column)
-             (scan-block-comment scanner)
-           (when doc-p
-             (push (list :content content
+         (let ((start-index (scanner-index scanner))
+               (start-line (scanner-line scanner))
+               (start-column (scanner-column scanner)))
+           (multiple-value-bind (doc-p content comment-start-line
+                                  comment-start-column end-line end-column)
+               (scan-block-comment scanner)
+             (push (list :kind (if doc-p :doc-comment :block-comment)
+                         :lexeme (subseq (scanner-source scanner)
+                                         start-index (scanner-index scanner))
                          :start-line start-line
                          :start-column start-column
                          :end-line end-line
                          :end-column end-column)
-                   (scanner-doc-comments scanner)))))
+                   (scanner-comments scanner))
+             (when doc-p
+               (push (list :content content
+                           :start-line comment-start-line
+                           :start-column comment-start-column
+                           :end-line end-line
+                           :end-column end-column)
+                     (scanner-doc-comments scanner))))))
         (t
          (return))))))
 
@@ -365,3 +388,33 @@
 
 (defun tokenize (source)
   (values (tokenize-with-doc-comments source)))
+
+(defun tokenize-for-format (source)
+  (check-type source string)
+  (let ((scanner (make-scanner
+                  :source source
+                  :length (length source)))
+        (tokens '()))
+    (loop
+      (skip-trivia scanner)
+      (let ((line (scanner-line scanner))
+            (column (scanner-column scanner)))
+        (if (null (lexer-peek scanner))
+            (progn
+              (push (make-token :kind :eof
+                                :lexeme ""
+                                :value nil
+                                :line line
+                                :column column)
+                    tokens)
+              (return))
+            (multiple-value-bind (kind lexeme value)
+                (scan-token scanner)
+              (push (make-token :kind kind
+                                :lexeme lexeme
+                                :value value
+                                :line line
+                                :column column)
+                    tokens)))))
+    (values (coerce (nreverse tokens) 'vector)
+            (nreverse (scanner-comments scanner)))))

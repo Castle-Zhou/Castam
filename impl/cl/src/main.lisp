@@ -8,8 +8,62 @@
   (write-line "  castam run [project-root | file.ctm] [--module NAME] [--entry NAME] [-- ARGS...]" stream)
   (write-line "  castam test [project-root | file.ctm] [--module NAME]" stream)
   (write-line "  castam repl [project-root] [--module NAME]" stream)
+  (write-line "  castam fmt [--check] <file.ctm | directory>..." stream)
   (write-line "  castam --help" stream)
   (finish-output stream))
+
+(defun cli-formatable-file-p (pathname)
+  (let* ((name (file-namestring pathname))
+         (length (length name)))
+    (and (>= length 4)
+         (string= ".ctm" name :start2 (- length 4))
+         (not (and (>= length 8)
+                   (string= ".ffi.ctm" name :start2 (- length 8)))))))
+
+(defun cli-collect-format-files (paths error-output)
+  (let ((files nil)
+        (ok t))
+    (dolist (path paths)
+      (let ((probe (probe-file path)))
+        (cond
+          ((null probe)
+           (write-line (format nil "path not found: ~A" path) error-output)
+           (setf ok nil))
+          ((uiop:directory-exists-p probe)
+           (labels ((walk (directory)
+                      (dolist (entry (uiop:directory-files directory))
+                        (when (cli-formatable-file-p entry)
+                          (push (namestring entry) files)))
+                      (dolist (subdirectory (uiop:subdirectories directory))
+                        (let ((name (file-namestring subdirectory)))
+                          (unless (and (plusp (length name))
+                                       (char= (char name 0) #\.))
+                            (walk subdirectory))))))
+             (walk probe)))
+          ((cli-formatable-file-p probe)
+           (push (namestring probe) files))
+          (t
+           (write-line (format nil "cannot format file: ~A" path) error-output)
+           (setf ok nil)))))
+    (values (sort (remove-duplicates files :test #'string=) #'string<)
+            ok)))
+
+(defun cli-read-file-string (path)
+  (with-open-file (input path
+                         :direction :input
+                         :external-format :utf-8)
+    (let ((output (make-string-output-stream)))
+      (loop for character = (read-char input nil nil)
+            while character
+            do (write-char character output))
+      (get-output-stream-string output))))
+
+(defun cli-write-file-string (path string)
+  (with-open-file (output path
+                          :direction :output
+                          :if-exists :supersede
+                          :external-format :utf-8)
+    (write-string string output)))
 
 (defun cli-parse-run-options (arguments)
   (let ((root nil)
@@ -189,6 +243,52 @@
                                         output error-output))
                (cli-check-result-code (check-project root :module module)
                                       output error-output)))))
+      ((string= command "fmt")
+       (let ((check-p nil)
+             (paths nil)
+             (parse-error nil))
+         (dolist (argument arguments)
+           (cond
+             ((string= argument "--check")
+              (setf check-p t))
+             ((and (plusp (length argument))
+                   (char= (char argument 0) #\-))
+              (setf parse-error (format nil "unknown option ~S" argument)))
+             (t
+              (push argument paths))))
+         (when parse-error
+           (write-line parse-error error-output)
+           (finish-output error-output)
+           (return-from run-cli-command 2))
+         (when (null paths)
+           (write-line "fmt requires at least one path" error-output)
+           (finish-output error-output)
+           (return-from run-cli-command 2))
+         (multiple-value-bind (files ok)
+             (cli-collect-format-files (nreverse paths) error-output)
+           (let ((status (if ok 0 1)))
+             (dolist (file files)
+               (handler-case
+                   (let* ((source (cli-read-file-string file))
+                          (result (format-source source)))
+                     (cond
+                       ((diagnostic-p result)
+                        (write-diagnostic-report result error-output)
+                        (setf status 1))
+                       ((string= source result)
+                        nil)
+                       (check-p
+                        (write-line file output)
+                        (setf status 1))
+                       (t
+                        (cli-write-file-string file result))))
+                 (error (condition)
+                   (write-line (format nil "cannot format ~A: ~A" file condition)
+                               error-output)
+                   (setf status 1))))
+             (finish-output output)
+             (finish-output error-output)
+             status))))
       (t
        (write-line (format nil "unknown command ~S" command) error-output)
        (cli-usage error-output)

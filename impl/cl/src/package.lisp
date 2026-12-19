@@ -16,6 +16,7 @@
            #:lexer-error-column
            #:parse-expression-raw
            #:parse-program-raw
+           #:format-source
            #:check-source
            #:run-source
            #:check-project
