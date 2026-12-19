@@ -374,3 +374,54 @@ main: () -> Maybe(Int) = () => headVect(v)")
                                   (castam::diagnostic-message result))
                             (castam::oracle-format-value result))))
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
+
+(test stage9-vect-operations
+  (is (equal "Cons(2, Cons(4, Cons(6, Nil)))"
+             (let ((root (stage9-temp-directory)))
+               (unwind-protect
+                    (progn
+                      (stage9-write-file
+                       root "main.ctm"
+                       "v: Vect(3, Int) = [1, 2, 3]
+main: () -> Vect(3, Int) = () =>
+  mapVect<Int, Int>( (x) => x * 2, v )")
+                      (let ((result (castam:run-project root :module "main")))
+                        (if (castam::diagnostic-p result)
+                            (list :diagnostic
+                                  (castam::diagnostic-code result)
+                                  (castam::diagnostic-message result))
+                            (castam::oracle-format-value result))))
+                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+  (is (equal "Cons(2, Cons(3, Nil))"
+             (let ((root (stage9-temp-directory)))
+               (unwind-protect
+                    (progn
+                      (stage9-write-file
+                       root "main.ctm"
+                       "v: Vect(3, Int) = [1, 2, 3]
+main: () -> Vect(2, Int) = () =>
+  tailVect<Int, 2>(v)")
+                      (let ((result (castam:run-project root :module "main")))
+                        (if (castam::diagnostic-p result)
+                            (list :diagnostic
+                                  (castam::diagnostic-code result)
+                                  (castam::diagnostic-message result))
+                            (castam::oracle-format-value result))))
+                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+  (is (equal "Cons(11, Cons(22, Nil))"
+             (let ((root (stage9-temp-directory)))
+               (unwind-protect
+                    (progn
+                      (stage9-write-file
+                       root "main.ctm"
+                       "a: Vect(2, Int) = [1, 2]
+b: Vect(2, Int) = [10, 20]
+main: () -> Vect(2, Int) = () =>
+  zipWithVect<Int, Int, Int>( (x, y) => x + y, a, b )")
+                      (let ((result (castam:run-project root :module "main")))
+                        (if (castam::diagnostic-p result)
+                            (list :diagnostic
+                                  (castam::diagnostic-code result)
+                                  (castam::diagnostic-message result))
+                            (castam::oracle-format-value result))))
+                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))

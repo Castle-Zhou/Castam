@@ -108,6 +108,9 @@ oracle lengthVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
 oracle headVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A)
 
 oracle integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
+oracle tailVect: <A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A)
+oracle mapVect: <A: Type, B: Type, n: erase Nat>((A) -> B, Vect(n, A)) -> Vect(n, B)
+oracle zipWithVect: <A: Type, B: Type, C: Type, n: erase Nat>((A, B) -> C, Vect(n, A), Vect(n, B)) -> Vect(n, C)
 
 plus: (Nat, Nat) -> Nat
 plus <- (@Z, b) => b
@@ -272,6 +275,28 @@ sort <- <A: Type | Ord(A)>(
   <| (@Cons(x, xs)) => insertSorted(x, sort<A>(xs))
 )
 
+flatMapList: <A: Type, B: Type>((A) -> List(B), List(A)) -> List(B)
+flatMapList <- <A: Type, B: Type>(
+  (f, @Nil) => Nil
+  <| (f, @Cons(x, xs)) => appendList<B>(f(x), flatMapList<A, B>(f, xs))
+)
+
+flatMapMaybe: <A: Type, B: Type>((A) -> Maybe(B), Maybe(A)) -> Maybe(B)
+flatMapMaybe = <A: Type, B: Type>(f, m) =>
+  m |> ( (@Some(x)) => f(x) <| (@None) => None )
+
+flatMapResult: <A: Type, B: Type, E: Type>((A) -> Result(B, E), Result(A, E)) -> Result(B, E)
+flatMapResult = <A: Type, B: Type, E: Type>(f, r) =>
+  r |> ( (@Ok(x)) => f(x) <| (@Err(e)) => Err(e) )
+
+zipWithList: <A: Type, B: Type, C: Type>((A, B) -> C, List(A), List(B)) -> List(C)
+zipWithList <- <A: Type, B: Type, C: Type>(
+  (f, @Nil, _) => Nil
+  <| (f, _, @Nil) => Nil
+  <| (f, @Cons(x, xs), @Cons(y, ys)) =>
+    Cons(f(x, y), zipWithList<A, B, C>(f, xs, ys))
+)
+
 Show = interface (A: Type) => { show: (A) -> String }
 Cast = interface (A: Type, B: Type) => { cast: (A) -> B }
 Hash = interface (A: Type | Eq(A)) => { hash: (A) -> Int }
@@ -279,6 +304,19 @@ Sized = interface (T: Type) => { length: (T) -> Nat }
 Head = interface (T: Type, A: Type) => { head: (T) -> Maybe(A) }
 Tail = interface (T: Type) => { tail: (T) -> Maybe(T) }
 Append = interface (T: Type) => { append: (T, T) -> T }
+Functor = interface (F: (A: Type) -> Type) => {
+  map: <A: Type, B: Type>((A) -> B, F(A)) -> F(B)
+}
+Applicative = interface (F: (A: Type) -> Type | Functor(F)) => {
+  pure: <A: Type>(A) -> F(A)
+  ap: <A: Type, B: Type>(F((A) -> B), F(A)) -> F(B)
+}
+Monad = interface (M: (A: Type) -> Type | Applicative(M)) => {
+  flatMap: <A: Type, B: Type>((A) -> M(B), M(A)) -> M(B)
+}
+Zip = interface (F: (A: Type) -> Type) => {
+  zipWith: <A: Type, B: Type, C: Type>((A, B) -> C, F(A), F(B)) -> F(C)
+}
 
 Show(Int) = impl { show = (x) => showInt(x) }
 Show(Float) = impl { show = (x) => showFloat(x) }
@@ -298,6 +336,33 @@ lengthString: (String) -> Nat = s => String.length(s)
 
 Sized(List(A)) = impl <A: Type> { length = (xs) => lengthList<A>(xs) }
 Sized(String) = impl { length = (xs) => lengthString(xs) }
+Functor(List) = impl {
+  map = <A: Type, B: Type>(f, xs) => mapList<A, B>(f, xs)
+}
+Functor(Maybe) = impl {
+  map = <A: Type, B: Type>(f, m) => mapMaybe<A, B>(f, m)
+}
+Applicative(List) = impl {
+  pure = <A: Type>(x) => Cons(x, Nil)
+  ap = <A: Type, B: Type>(fs, xs) =>
+    flatMapList<(A) -> B, B>((f) => mapList<A, B>(f, xs), fs)
+}
+Applicative(Maybe) = impl {
+  pure = <A: Type>(x) => Some(x)
+  ap = <A: Type, B: Type>(mf, mx) =>
+    mf |> ( (@Some(f)) => mapMaybe<A, B>(f, mx) <| (@None) => None )
+}
+Monad(List) = impl {
+  flatMap = <A: Type, B: Type>(f, xs) => flatMapList<A, B>(f, xs)
+}
+Monad(Maybe) = impl {
+  flatMap = <A: Type, B: Type>(f, m) => flatMapMaybe<A, B>(f, m)
+}
+Zip(List) = impl {
+  zipWith = <A: Type, B: Type, C: Type>(f, xs, ys) =>
+    zipWithList<A, B, C>(f, xs, ys)
+}
+
 Sized(Vect(n, A)) = impl <n: Nat, A: Type> { length = (xs) => lengthVect<A>(xs) }
 Sized(Array(n, A)) = impl <n: Nat, A: Type> { length = (arr) => lengthArray<A>(arr) }
 
@@ -305,4 +370,9 @@ Head(List(A), A) = impl <A: Type> { head = (xs) => headList<A>(xs) }
 Head(Vect(n, A), A) = impl <n: Nat, A: Type> { head = (xs) => headVect<A>(xs) }
 Tail(List(A)) = impl <A: Type> { tail = (xs) => tailList<A>(xs) }
 Append(List(A)) = impl <A: Type> { append = (xs, ys) => appendList<A>(xs, ys) }
+
+SizedArray = (A: Type) => { n: Nat, arr: Array(n, A) }
+getSizedArray: <A: Type>(sa: SizedArray(A), i: Fin(sa.n)) -> A
+getSizedArray = <A: Type>(sa, i) => Array.at(i, sa.arr)
+SizedVect = (A: Type) => { n: Nat, vec: Vect(n, A) }
 ")
