@@ -162,6 +162,27 @@
                                       :name "b" :type nat))
                       :result nat
                       :total-p nil))
+           (type-universe-binder
+             (make-core-binder
+              :name "i"
+              :type nat
+              :multiplicity :default
+              :visibility :explicit
+              :relevance :erased))
+           (type-universe-type
+             (make-core-pi-group
+              :binders (list type-universe-binder)
+              :result
+              (make-core-universe
+               :level (make-core-app-group
+                       :function (global "std:S")
+                       :arguments (list (make-core-var :index 0))))
+              :total-p t))
+           (type-universe-body
+             (make-core-lam-group
+              :binders (list (copy-core-binder type-universe-binder))
+              :body (make-core-universe
+                     :level (make-core-var :index 0))))
            (world-type
              (make-core-pi-group
               :binders (list (make-core-binder
@@ -496,6 +517,9 @@
        (cons "std:Z" (definition "std:Z" :oracle nat nil))
        (cons "std:S" (definition "std:S" :oracle s-type nil))
        (cons "std:max" (definition "std:max" :oracle max-type nil))
+       (cons "std:TypeUniverse"
+             (definition "std:TypeUniverse" :function
+                         type-universe-type type-universe-body))
        (cons *true-constructor-unique-id*
              (definition *true-constructor-unique-id* :alias bool true-value))
        (cons *false-constructor-unique-id*

@@ -2555,9 +2555,10 @@
              state
              (lambda ()
                (multiple-value-bind (ok reason)
-                   (unify-elab-types state placeholder-result
-                                     expected-type context depth
-                                     (surface-span node))
+                   (unify-elab-types-compatible
+                    state placeholder-result
+                    expected-type context depth
+                    (surface-span node))
                  (declare (ignore reason))
                  (unless ok
                    (elaborate-fail

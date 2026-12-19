@@ -195,6 +195,35 @@
                 env ctx
                 (kt-universe (kt-bool t)))))))))
 
+(test kernel-type-universe-constructor
+  (let* ((env (kt-env))
+         (ctx (kt-ctx))
+         (zero-ctor (castam::make-core-constructor
+                     :owner (kt-global "std:Nat")
+                     :name "Z"
+                     :unique-id "std:Nat:ctor:Z"
+                     :arguments nil))
+         (succ-ctor (castam::make-core-constructor
+                     :owner (kt-global "std:Nat")
+                     :name "S"
+                     :unique-id "std:Nat:ctor:S"
+                     :arguments (list zero-ctor)))
+         (one-term (kt-app (kt-global "std:TypeUniverse")
+                           (list succ-ctor)))
+         (level-one (castam::make-sem-level-succ
+                     (castam::make-sem-level-zero)))
+         (level-two (castam::make-sem-level-succ level-one))
+         (inferred (castam::infer-core-term env ctx one-term))
+         (value (castam::eval-core one-term nil env)))
+    (is (castam::sem-universe-p inferred))
+    (is (castam::level-equal-p
+         (castam::sem-universe-level inferred)
+         level-two))
+    (is (castam::sem-universe-p value))
+    (is (castam::level-equal-p
+         (castam::sem-universe-level value)
+         level-one))))
+
 (test kernel-pi-lambda-application
   (let* ((env (kt-env))
          (ctx (kt-ctx))

@@ -147,7 +147,15 @@
 (defun surface-oracle-annotation-ends-in-universe-p (surface)
   (cond
     ((surface-variable-p surface)
-     (string= (surface-variable-name surface) "Type"))
+     (let ((name (surface-variable-name surface)))
+       (or (string= name "Type")
+           (string= name "TypeUniverse"))))
+    ((and (surface-application-p surface)
+          (surface-variable-p (surface-application-function surface))
+          (string= (surface-variable-name
+                    (surface-application-function surface))
+                   "TypeUniverse"))
+     t)
     ((surface-function-type-p surface)
      (surface-oracle-annotation-ends-in-universe-p
       (surface-function-type-result surface)))

@@ -146,6 +146,19 @@
              (semantic-value->level (second arguments)))))
          (t
           (make-sem-level-neutral value)))))
+    ((sem-constructor-p value)
+     (let ((unique-id (sem-constructor-unique-id value))
+           (arguments (sem-constructor-arguments value)))
+       (cond
+         ((and (equal unique-id "std:Nat:ctor:Z")
+               (null arguments))
+          (make-sem-level-zero))
+         ((and (equal unique-id "std:Nat:ctor:S")
+               (= 1 (length arguments)))
+          (make-sem-level-succ
+           (semantic-value->level (first arguments))))
+         (t
+          (make-sem-level-neutral value)))))
     ((sem-literal-p value)
      (make-sem-level-neutral value))
     (t

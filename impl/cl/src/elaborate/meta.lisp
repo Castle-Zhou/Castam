@@ -248,10 +248,10 @@
              (core-eval-error () (values nil :meta-type-mismatch)))))
     (let ((*solving-meta-stack* (cons cell *solving-meta-stack*)))
       (multiple-value-bind (ok reason)
-          (unify-elab-types state
-                            candidate-type
-                            (meta-cell-type-semantic cell)
-                            cell-context meta-depth span)
+          (unify-elab-types-compatible state
+                                       candidate-type
+                                       (meta-cell-type-semantic cell)
+                                       cell-context meta-depth span)
         (unless ok
           (return-from solve-meta-cell
             (values nil (or reason :meta-type-mismatch))))))
@@ -335,8 +335,9 @@
                            (core-eval-error () nil))))
                   (multiple-value-bind (type-ok type-reason)
                       (if solution-type
-                          (unify-elab-types state solution-type type-sem
-                                            context depth span)
+                          (unify-elab-types-compatible
+                           state solution-type type-sem
+                           context depth span)
                           (values nil :meta-type-mismatch))
                     (declare (ignore type-reason))
                     (when type-ok
@@ -436,8 +437,9 @@
                    (meta-cell-context cell)
                    solution-core)))
             (multiple-value-bind (ok reason)
-                (unify-elab-types state solution-type type-sem
-                                  context depth span)
+                (unify-elab-types-compatible
+                 state solution-type type-sem
+                 context depth span)
               (unless ok
                 (return-from try-solve-meta-pattern
                   (values nil (or reason :meta-type-mismatch))))))
@@ -1015,10 +1017,26 @@
      :runtime-representation (core-definition-runtime-representation definition)
      :span (core-definition-span definition))))
 
+(defun unify-elab-types-compatible
+    (state actual expected context depth span)
+  (multiple-value-bind (ok reason)
+      (unify-elab-types state actual expected context depth span)
+    (if ok
+        (values t reason)
+        (let ((actual-value (elaborate-normalize-value actual))
+              (expected-value (elaborate-normalize-value expected)))
+          (if (and (sem-universe-p actual-value)
+                   (sem-universe-p expected-value)
+                   (eq (level-leq (sem-universe-level actual-value)
+                                  (sem-universe-level expected-value))
+                       :yes))
+              (values t :universe-level)
+              (values nil reason))))))
+
 (defun ensure-elaborate-type-compatible
     (state actual expected context depth span node &key code)
   (multiple-value-bind (ok reason)
-      (unify-elab-types state actual expected context depth span)
+      (unify-elab-types-compatible state actual expected context depth span)
     (unless ok
       (elaborate-fail
        (or code :type-mismatch)

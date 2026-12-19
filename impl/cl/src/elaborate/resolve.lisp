@@ -91,7 +91,8 @@
          (cons "IO" "std:IO")
          (cons "World" "std:World")
          (cons "OSState" "std:OSState")
-         (cons "Maybe" "std:Maybe"))))
+         (cons "Maybe" "std:Maybe")
+         (cons "TypeUniverse" "std:TypeUniverse"))))
 
 (defparameter *builtin-oracle-names*
   (append
@@ -108,7 +109,7 @@
   (append
    (builtin-reserved-numeric-names)
    (list "String" "Char" "Bool" "Nat" "Void" "Unit" "IO" "World"
-         "OSState" "Type"
+         "OSState" "Type" "TypeUniverse"
          *true-constructor-name* *false-constructor-name*
          "Z" "S" "Equal" *refl-constructor-name* "rewrite"
          "Acc" *acc-intro-constructor-name* "wfRec")))

@@ -278,7 +278,8 @@
                           (format nil "duplicate interface parameter ~S" pname)
                           parameter))
         (push pname seen-params)
-        (when (member pname '("Int" "Float" "String" "Bool" "Unit" "Type")
+        (when (member pname '("Int" "Float" "String" "Bool" "Unit" "Type"
+                              "TypeUniverse")
                       :test #'string=)
           (elaborate-fail :duplicate-binding
                           (format nil "interface parameter ~S conflicts with a built-in name"

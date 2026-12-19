@@ -424,3 +424,34 @@ factorialTotal = measureRec(
         n * rec(n - 1, intMeasureStep(n, p))
     )
 )")))))
+
+(test dependent-type-universe-levels
+  (is (eq :ok
+          (dependent-code
+           "idType: (Type) -> TypeUniverse(0) = x => x
+idTypeBack: (TypeUniverse(0)) -> Type = x => x
+u1: TypeUniverse(1) = Int
+u1Type: TypeUniverse(1) = Type")))
+  (is (eq :type-mismatch
+          (dependent-code "bad: TypeUniverse(0) = Type")))
+  (is (eq :type-mismatch
+          (dependent-code "bad: TypeUniverse(1) = TypeUniverse(1)")))
+  (is (eq :ok
+          (dependent-code
+           "highId = <T: TypeUniverse(1)>(x: T) => x
+a: Int = highId<Int>(42)
+b: Type = highId<Type>(Int)
+c = highId(42)")))
+  (is (eq :ok
+          (dependent-code
+           "uId = <i: Nat, A: TypeUniverse(i)>(x: A) => x
+a: Int = uId<0, Int>(5)
+b: Type = uId<1, Type>(Int)")))
+  (is (eq :type-mismatch
+          (dependent-code
+           "f = <T: Type>(x: T) => x
+bad = f(f)")))
+  (is (eq :type-mismatch
+          (dependent-code
+           "highId = <T: TypeUniverse(1)>(x: T) => x
+bad = highId(Type)"))))
