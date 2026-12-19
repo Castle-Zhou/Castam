@@ -146,6 +146,28 @@ u: Unit = {}"))
     (is (= 2 (castam::erased-literal-value
               (castam::erased-if-else conditional))))))
 
+(test erase-marks-unused-affine-bindings-for-release
+  (let* ((checked
+           (elab-ok "f: (x: affine Int) -> Int = x => 1
+g: (x: affine Int) -> affine Int = x => let y = x in 1
+h: (x: affine Int) -> affine Int = x => x"))
+         (erased (castam::erase-program checked))
+         (f-lam (erased-body erased "main:f"))
+         (g-lam (erased-body erased "main:g"))
+         (h-lam (erased-body erased "main:h")))
+    (let ((release (castam::erased-lam-body f-lam)))
+      (is (castam::erased-release-p release))
+      (is (= 0 (castam::erased-release-index release)))
+      (is (castam::erased-literal-p (castam::erased-release-body release))))
+    (let* ((outer (castam::erased-lam-body g-lam))
+           (inner (castam::erased-let-body outer)))
+      (is (castam::erased-let-p outer))
+      (is (not (castam::erased-let-release-p outer)))
+      (is (castam::erased-let-p inner))
+      (is (equal "y" (castam::erased-let-binder inner)))
+      (is (castam::erased-let-release-p inner)))
+    (is (castam::erased-var-p (castam::erased-lam-body h-lam)))))
+
 (test erase-rejects-projection-of-erased-field
   (let* ((env (kt-env))
          (int (kt-global "std:Int"))
@@ -524,6 +546,8 @@ main: () -> String = () => pick(True)"))
     ((castam::erased-let-p term)
      (and (erased-only-term-p (castam::erased-let-value term))
           (erased-only-term-p (castam::erased-let-body term))))
+    ((castam::erased-release-p term)
+     (erased-only-term-p (castam::erased-release-body term)))
     ((castam::erased-constructor-p term)
      (every #'erased-only-term-p
             (castam::erased-constructor-arguments term)))

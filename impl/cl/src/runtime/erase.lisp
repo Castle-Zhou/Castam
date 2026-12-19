@@ -192,13 +192,20 @@
         (and (sem-choice-type-p type)
              (null (sem-choice-constructor-specs type))))))
 
+(defun erase-release-needed-p (binder body target-index)
+  (and (member (core-effective-binder-multiplicity binder)
+               '(:linear :affine) :test #'eq)
+       (not (core-term-target-var-occurs-p
+             body (list target-index) 0))))
+
 (defun erase-lambda-check (context term expected-type global-env)
   (let* ((lambda-binders (core-lam-group-binders term))
          (expected-binders
            (core-pi-group-binders (sem-pi-group-term expected-type)))
          (cur context)
          (prior-values nil)
-         (runtime-params nil))
+         (runtime-params nil)
+         (binder-entries nil))
     (unless (= (length lambda-binders) (length expected-binders))
       (erasure-error :internal-invariant
                      "lambda arity mismatch during erasure"
@@ -210,6 +217,7 @@
                     (domain (instantiate-pi-domain
                              expected-type prior-values))
                     (erased-p (core-binder-erased-p binder domain)))
+               (push (cons erased-p binder) binder-entries)
                (unless erased-p
                  (push (core-binder-name binder) runtime-params))
                (setf cur (erase-kernel-extend cur binder domain erased-p))
@@ -225,7 +233,28 @@
                   :value 0
                   :span (core-lam-group-span term))
                  (erase-check cur (core-lam-group-body term)
-                              result-type global-env))))
+                              result-type global-env)))
+           (entries (nreverse binder-entries))
+           (binder-count (length entries)))
+      (loop for entry in entries
+            for position from 0
+            do (let ((erased-p (car entry))
+                     (binder (cdr entry)))
+                 (when (and (not erased-p)
+                            (erase-release-needed-p
+                             binder
+                             (core-lam-group-body term)
+                             (- binder-count 1 position)))
+                   (let ((runtime-index
+                           (count-if (lambda (later)
+                                       (not (car later)))
+                                     (subseq entries (1+ position)))))
+                     (setf erased-body
+                           (make-erased-release
+                            :index runtime-index
+                            :body erased-body
+                            :span (or (core-binder-span binder)
+                                      (core-lam-group-span term))))))))
       (make-erased-lam
        :params (nreverse runtime-params)
        :body erased-body
@@ -383,7 +412,9 @@
              :binder (core-binder-name binder)
              :value erased-value
              :body erased-body
-             :span (core-let-span term)))))))
+             :span (core-let-span term)
+             :release-p (erase-release-needed-p
+                         binder (core-let-body term) 0)))))))
 
 (defun erase-let-check (context term expected-type global-env)
   (multiple-value-bind (binder domain erased-p value-definition)
@@ -406,7 +437,9 @@
              :binder (core-binder-name binder)
              :value erased-value
              :body erased-body
-             :span (core-let-span term)))))))
+             :span (core-let-span term)
+             :release-p (erase-release-needed-p
+                         binder (core-let-body term) 0)))))))
 
 (defun erase-if-infer (context term global-env)
   (let* ((kernel-context (erase-context-kernel-context context))

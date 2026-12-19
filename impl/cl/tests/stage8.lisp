@@ -240,3 +240,47 @@ main = w0 =>
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 42 (castam::rt-handle-exit-code result)))))
+
+(test stage8-dropped-sender-closes-channel
+  (dolist (drop-fn '("dropTx" "dropTxLet"))
+    (let ((result
+            (stage8-run
+             (format nil "~A: (tx: affine Sender(Int), rx: affine Receiver(Int), io: affine IO) -> affine { rx: affine Receiver(Int), io: affine IO } =
+  (tx, rx, io) => ~A
+
+main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
+main = w0 =>
+  let @{ world = w1, io = io0, args = _ } = os.start(w0) in
+  let @{ tx = tx, rx = rx, io = io1 } = channel<Int>(1, io0) in
+  let @{ rx = rx2, io = io2 } = ~A(tx, rx, io1) in
+  let rr = channelRecv<Int>(io2, rx2) in
+  let @{ result = res, io = io3 } = rr in
+  res |> ( (@Msg(v, rx1)) => os.exitFailure(99, io3, w1)
+         <| (@Closed) => os.exitFailure(7, io3, w1) )"
+                     drop-fn
+                     (if (string= drop-fn "dropTx")
+                         "{ rx = rx, io = io }"
+                         "let tx2 = tx in { rx = rx, io = io }")
+                     drop-fn))))
+      (is (castam::rt-handle-p result))
+      (is (eq :done (castam::rt-handle-state result)))
+      (is (= 7 (castam::rt-handle-exit-code result))))))
+
+(test stage8-dropped-receiver-closes-channel
+  (let ((result
+          (stage8-run
+           "dropRx: (tx: affine Sender(Int), rx: affine Receiver(Int), io: affine IO) -> affine { tx: affine Sender(Int), io: affine IO } =
+  (tx, rx, io) => { tx = tx, io = io }
+
+main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
+main = w0 =>
+  let @{ world = w1, io = io0, args = _ } = os.start(w0) in
+  let @{ tx = tx, rx = rx, io = io1 } = channel<Int>(1, io0) in
+  let @{ tx = tx2, io = io2 } = dropRx(tx, rx, io1) in
+  let sr = channelSend<Int>(io2, tx2, 5) in
+  let @{ result = res, io = io3 } = sr in
+  res |> ( (@Sent(tx3)) => os.exitFailure(99, io3, w1)
+         <| (@Closed) => os.exitFailure(7, io3, w1) )")))
+    (is (castam::rt-handle-p result))
+    (is (eq :done (castam::rt-handle-state result)))
+    (is (= 7 (castam::rt-handle-exit-code result)))))
