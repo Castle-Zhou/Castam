@@ -48,6 +48,14 @@
                (castam::oracle-format-value result)))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
 
+(test stdlib-prelude-is-not-an-importable-module
+  (let ((result
+          (stdlib-format-module
+           "std/prelude"
+           "main: () -> Int = () => 1")))
+    (is (eq :diagnostic (first result)))
+    (is (eq :reserved-module-name (second result)))))
+
 (test stdlib-namespace-export-and-import
   (is (equal "42"
              (let ((root (stdlib-temp-directory)))

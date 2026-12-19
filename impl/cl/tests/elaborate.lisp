@@ -1020,6 +1020,14 @@ main: () -> Int = () => let @Some(n) = (Some(1) as Maybe) in n")))
   (elab-ok "Maybe = choice { Some(Int), None }
 f: Maybe -> Int = (@Some(x)) => x"))
 
+(test elaborate-prelude-source-file
+  (let ((path (castam::prelude-source-pathname)))
+    (is (probe-file path))
+    (is (string= castam::*prelude-source*
+                 (castam::read-prelude-source)))
+    (is (castam::surface-program-p
+         (parse-program-raw castam::*prelude-source*)))))
+
 (test elaborate-constructor-pattern-subject-single-evaluation
   (let* ((program
            (elab-ok "Maybe = choice { Some(Int), None }

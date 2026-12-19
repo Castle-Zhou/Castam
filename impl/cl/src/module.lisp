@@ -93,6 +93,11 @@
 
 (defun resolve-module-source-path (search-roots module-path node)
   (validate-module-path module-path node)
+  (when (string= module-path "std/prelude")
+    (module-fail :reserved-module-name
+                 "standard prelude is not an importable module"
+                 :span (surface-span node)
+                 :details (list :path module-path)))
   (when (std-module-path-p module-path)
     (let ((root (builtin-std-library-root)))
       (when (string= module-path "std")
