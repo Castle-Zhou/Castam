@@ -22,6 +22,7 @@
            #:run-project
            #:check-file
            #:run-file
+           #:check-program-in-project
            #:diagnostic
            #:diagnostic-p
            #:diagnostic-phase

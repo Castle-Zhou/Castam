@@ -167,8 +167,6 @@ report =
   (@Nil) => "ok"
   <| (@Cons(car, cdr)) => car
 
-os = import("os")
-
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, args } = os.start(w0) in

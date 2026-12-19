@@ -103,27 +103,15 @@ main = (w0) =>
     (is (castam::diagnostic-p result))
     (is (eq :invalid-argument (castam::diagnostic-code result)))))
 
-(test os-module-import-and-world-alias
+(test os-world-alias-and-builtin-access
   (multiple-value-bind (result output)
       (os-run-project-with-output
-       "os = import(\"os\")
-main: affine OSWorld(Ready) -> affine OSWorld(Done)
+       "main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
-  let @ = { io1 = io0 |> os.print(\"from module\") } in
+  let @ = { io1 = io0 |> os.print(\"from builtins\") } in
   w1 |> os.exit(io1)")
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 0 (castam::rt-handle-exit-code result)))
-    (is (equal "from module" output)))
-  (multiple-value-bind (result output)
-      (os-run-project-with-output
-       "os = import(\"os\")
-main: affine os.OSWorld(Ready) -> affine os.OSWorld(Done)
-main = (w0) =>
-  let r = os.start(w0) in
-  let io1 = r.io |> os.print(\"qualified\") in
-  r.world |> os.exit(io1)")
-    (is (eq :done (castam::rt-handle-state result)))
-    (is (= 0 (castam::rt-handle-exit-code result)))
-    (is (equal "qualified" output))))
+    (is (equal "from builtins" output))))

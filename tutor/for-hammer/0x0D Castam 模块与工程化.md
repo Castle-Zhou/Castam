@@ -231,8 +231,6 @@ export {
 
 ```ctm
 // src/main.ctm
-os = import("os")
-
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
@@ -255,7 +253,7 @@ export {
 
 入口函数的类型统一是 `affine OSWorld(Ready) -> affine OSWorld(Done)`。运行时把 `affine OSWorld(Ready)` 令牌交给它，执行返回的 `affine OSWorld(Done)` 链。
 
-`World(M)(s)` 和 `IO` 是原语。`os` 提供 `OSState`、`OSWorld`、`start`、`print`、`readLine`、`randomInt`、`exit`、`exitWithCode`、`exitFailure`。`Ready` / `Running` / `Done` 是 `OSState` 的三个状态。
+`World(M)(s)` 和 `IO` 是原语。`OSState` 与 `OSWorld` 由核心提供；内建 `os` 命名空间提供 `start`、`print`、`readLine`、`randomInt`、`exit`、`exitWithCode`、`exitFailure`。`Ready` / `Running` / `Done` 是 `OSState` 的三个状态。
 
 `os.start` 是唯一发放根 `IO` 的地方：
 
@@ -283,7 +281,7 @@ castam test path/to/main.ctm
 
 ## 包管理
 
-`castam` 是统一的命令行工具，编译、运行、测试和包管理都通过它的子命令提供。现有的 `castam run` 用于运行项目，`castam repl` 提供交互式检查和求值入口（支持 `:type`、`:load`、`:reload`、`:run`、`:reset`、`:paste`、`:quit` 等命令），构建、发布、升级和接口差异检查也都从 `castam` 进入。
+`castam` 是统一的命令行工具，编译、运行、测试和包管理都通过它的子命令提供。现有的 `castam run` 用于运行项目，`castam repl` 提供交互式检查和求值入口（支持 `:type`、`:load`、`:reload`、`:run`、`:with-world`、`:reset`、`:paste`、`:quit` 等命令，并按项目搜索根解析 `import`），构建、发布、升级和接口差异检查也都从 `castam` 进入。
 
 项目可以作为包发布。`project.ctm` 描述怎样构建项目，`castam` 在此基础上管理包的获取和版本。
 

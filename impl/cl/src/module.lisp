@@ -93,10 +93,6 @@
 
 (defun resolve-module-source-path (search-roots module-path node)
   (validate-module-path module-path node)
-  (when (string= module-path "os")
-    (let ((ctm (module-file-path (builtin-std-library-root) "os" ".ctm")))
-      (when (probe-file ctm)
-        (return-from resolve-module-source-path (values ctm nil nil)))))
   (when (std-module-path-p module-path)
     (let ((root (builtin-std-library-root)))
       (when (string= module-path "std")
@@ -748,6 +744,104 @@
                       (run-checked-program
                        checked module-name effective-entry
                        :args args)))))))
+    (castam-elaboration-error (condition)
+      (castam-elaboration-error-diagnostic condition))
+    (erasure-error (condition)
+      (erasure-error->diagnostic condition))
+    (runtime-error (condition)
+      (runtime-error->diagnostic condition))
+    (lexer-error (condition)
+      (lexer-error->diagnostic condition))
+    (parser-error (condition)
+      (parser-error->diagnostic condition))
+    (core-type-error (condition)
+      (core-type-error->diagnostic condition))
+    (core-definition-error (condition)
+      (core-definition-error->diagnostic condition))
+    (core-eval-error (condition)
+      (core-eval-error->diagnostic condition))
+    (core-syntax-error (condition)
+      (core-syntax-error->diagnostic condition))))
+
+(defun check-program-in-project (program module-name root &key search-roots)
+  (handler-case
+      (let ((dependencies (surface-module-dependencies program)))
+        (if (null dependencies)
+            (check-program program :module-name module-name)
+            (let* ((base-root
+                     (uiop:ensure-directory-pathname
+                      (or root (uiop:getcwd))))
+                   (base-root
+                     (if (uiop:absolute-pathname-p base-root)
+                         base-root
+                         (merge-pathnames base-root (uiop:getcwd))))
+                   (config (load-project-config base-root)))
+              (if (diagnostic-p config)
+                  config
+                  (let* ((effective-roots
+                           (or search-roots
+                               (project-config-search-roots config)))
+                         (table (make-hash-table :test #'equal))
+                         (order nil))
+                    (dolist (dependency dependencies)
+                      (setf order
+                            (visit-module-source
+                             effective-roots dependency table order nil)))
+                    (let ((prior-definitions nil)
+                          (interfaces (make-hash-table :test #'equal))
+                          (oracle-bindings nil))
+                      (dolist (source order)
+                        (let ((imports
+                                (mapcar
+                                 (lambda (dependency)
+                                   (cons dependency
+                                         (gethash dependency interfaces)))
+                                 (surface-module-dependencies
+                                  (module-source-surface source)))))
+                          (multiple-value-bind (checked interface)
+                              (elaborate-program
+                               (module-source-surface source)
+                               :module-name (module-source-name source)
+                               :module-imports imports
+                               :prior-definitions prior-definitions
+                               :declarations (module-source-declarations source)
+                               :ffi-manifest (module-source-ffi-manifest source))
+                            (when (diagnostic-p checked)
+                              (return-from check-program-in-project checked))
+                            (setf (gethash (module-source-name source) interfaces)
+                                  interface
+                                  prior-definitions
+                                  (remove-if
+                                   (lambda (definition)
+                                     (module-prefix-p
+                                      (core-definition-id definition) "std"))
+                                   (checked-program-runtime-definitions
+                                    checked))
+                                  oracle-bindings
+                                  (append
+                                   oracle-bindings
+                                   (module-oracle-bindings
+                                    (module-source-name source)
+                                    (module-source-declarations source)
+                                    (module-source-ffi-manifest source)))))))
+                      (let* ((imports
+                               (mapcar
+                                (lambda (dependency)
+                                  (cons dependency
+                                        (gethash dependency interfaces)))
+                                dependencies))
+                             (checked
+                               (elaborate-program
+                                program
+                                :module-name module-name
+                                :module-imports imports
+                                :prior-definitions prior-definitions)))
+                        (if (diagnostic-p checked)
+                            checked
+                            (progn
+                              (setf (checked-program-oracles checked)
+                                    oracle-bindings)
+                              checked)))))))))
     (castam-elaboration-error (condition)
       (castam-elaboration-error-diagnostic condition))
     (erasure-error (condition)

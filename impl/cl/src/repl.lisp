@@ -284,6 +284,20 @@
                            (or expression-condition
                                program-condition)))))))))
 
+(defun repl-parse-program-source (source)
+  (handler-case
+      (values (parse-program-raw source) nil)
+    (lexer-error (condition)
+      (values nil (lexer-error->diagnostic condition)))
+    (parser-error (condition)
+      (values nil (parser-error->diagnostic condition)))))
+
+(defun repl-check-session-program (session program)
+  (check-program-in-project
+   program
+   (repl-session-module-name session)
+   (or (repl-session-project-root session) (uiop:getcwd))))
+
 (defun repl-identifier-char-p (character)
   (or (alphanumericp character)
       (char= character #\_)))
@@ -441,9 +455,7 @@
   (let* ((name (format nil "__repl_expr_~D"
                        (incf (repl-session-counter session))))
          (program (repl-expression-program session expression name)))
-    (values (check-program
-             program
-             :module-name (repl-session-module-name session))
+    (values (repl-check-session-program session program)
             name)))
 
 (defun repl-print-expression-type (session expression)
@@ -511,24 +523,141 @@
                (core-syntax-error->diagnostic condition)
                (repl-session-error-output session))))))))
 
+(defun repl-write-run-result (session result)
+  (cond
+    ((diagnostic-p result)
+     (repl-print-diagnostic result (repl-session-error-output session)))
+    ((rt-handle-p result)
+     (if (eq (rt-handle-state result) :done)
+         (repl-write-line (repl-session-output session)
+                          "exited with code ~D"
+                          (or (rt-handle-exit-code result) 0))
+         (repl-write-line (repl-session-output session)
+                          "~A"
+                          (oracle-format-value result))))
+    (t
+     (repl-write-line (repl-session-output session)
+                      "~A"
+                      (oracle-format-value result)))))
+
+(defun repl-with-world-entry-type-p (type global-env)
+  (and type
+       (sem-pi-group-p type)
+       (let* ((pi-term (sem-pi-group-term type))
+              (binders (core-pi-group-binders pi-term)))
+         (and (= 1 (length binders))
+              (eq (core-effective-binder-multiplicity (first binders))
+                  :affine)
+              (multiple-value-bind (ok reason)
+                  (convert-type
+                   (instantiate-pi-domain type nil)
+                   (eval-core (osworld-reference-type "Ready")
+                              nil global-env))
+                (declare (ignore reason))
+                ok)))))
+
+(defun repl-run-with-world-expression (session expression)
+  (multiple-value-bind (checked name)
+      (repl-check-expression session expression)
+    (if (diagnostic-p checked)
+        (repl-print-diagnostic checked (repl-session-error-output session))
+        (let* ((module-name (repl-session-module-name session))
+               (id (format nil "~A:~A" module-name name))
+               (definition
+                 (find id (checked-program-definitions checked)
+                       :key #'core-definition-id
+                       :test #'string=))
+               (global-env (checked-program-global-env checked))
+               (signature
+                 (when definition (core-definition-signature definition)))
+               (type
+                 (when signature
+                   (handler-case (eval-core signature nil global-env)
+                     (core-eval-error () nil)))))
+          (unless (repl-with-world-entry-type-p type global-env)
+            (repl-print-diagnostic
+             (make-diagnostic
+              :phase :repl
+              :code :with-world-entry-type
+              :message
+              ":with-world expects an expression of type affine OSWorld(Ready) -> R")
+             (repl-session-error-output session))
+            (return-from repl-run-with-world-expression))
+          (handler-case
+              (let* ((erased-program (erase-program checked))
+                     (erased-definition
+                       (find id
+                             (erased-program-definitions erased-program)
+                             :key #'erased-definition-id
+                             :test #'string=)))
+                (if (null erased-definition)
+                    (repl-write-line
+                     (repl-session-error-output session)
+                     ":with-world expression has no runtime representation")
+                    (let* ((handle
+                             (make-rt-handle
+                              :token "repl-os-world-0"
+                              :representation :os-world
+                              :state :ready))
+                           (argument
+                             (make-erased-runtime-value :value handle))
+                           (value
+                             (eval-erased-term
+                              (make-erased-app
+                               :function
+                               (erased-definition-body erased-definition)
+                               :arguments (list argument))
+                              erased-program
+                              nil)))
+                      (repl-write-run-result session value))))
+            (erasure-error (condition)
+              (repl-print-diagnostic
+               (erasure-error->diagnostic condition)
+               (repl-session-error-output session)))
+            (runtime-error (condition)
+              (repl-print-diagnostic
+               (runtime-error->diagnostic condition)
+               (repl-session-error-output session)))
+            (core-type-error (condition)
+              (repl-print-diagnostic
+               (core-type-error->diagnostic condition)
+               (repl-session-error-output session)))
+            (core-definition-error (condition)
+              (repl-print-diagnostic
+               (core-definition-error->diagnostic condition)
+               (repl-session-error-output session)))
+            (core-eval-error (condition)
+              (repl-print-diagnostic
+               (core-eval-error->diagnostic condition)
+               (repl-session-error-output session)))
+            (core-syntax-error (condition)
+              (repl-print-diagnostic
+               (core-syntax-error->diagnostic condition)
+               (repl-session-error-output session))))))))
+
 (defun repl-execute-definition (session source program)
   (let ((old-entries (repl-session-entries session)))
     (setf (repl-session-entries session)
           (append old-entries
                   (list (make-repl-entry :kind :interactive :source source))))
-    (let ((result (check-source
-                   (repl-session-source session)
-                   :module-name (repl-session-module-name session))))
-      (if (diagnostic-p result)
+    (multiple-value-bind (full-program parse-diagnostic)
+        (repl-parse-program-source (repl-session-source session))
+      (if parse-diagnostic
           (progn
             (setf (repl-session-entries session) old-entries)
-            (repl-print-diagnostic result
+            (repl-print-diagnostic parse-diagnostic
                                    (repl-session-error-output session)))
-          (let ((names (repl-defined-names program)))
-            (if names
-                (repl-write-line (repl-session-output session)
-                                 "defined ~{~A~^, ~}" names)
-                (repl-write-line (repl-session-output session) "ok")))))))
+          (let ((result (repl-check-session-program session full-program)))
+            (if (diagnostic-p result)
+                (progn
+                  (setf (repl-session-entries session) old-entries)
+                  (repl-print-diagnostic result
+                                         (repl-session-error-output session)))
+                (let ((names (repl-defined-names program)))
+                  (if names
+                      (repl-write-line (repl-session-output session)
+                                       "defined ~{~A~^, ~}" names)
+                      (repl-write-line (repl-session-output session) "ok")))))))))
 
 (defun repl-execute-pending (session source)
   (multiple-value-bind (kind parsed diagnostic)
@@ -558,36 +687,26 @@
     (nreverse words)))
 
 (defun repl-run-session (session arguments)
-  (let* ((module-name (repl-session-module-name session))
-         (checked (check-source (repl-session-source session)
-                                :module-name module-name)))
-    (if (diagnostic-p checked)
-        (repl-print-diagnostic checked (repl-session-error-output session))
-        (let ((result
-                (run-checked-program checked module-name "main"
-                                     :args arguments)))
-          (when (and (diagnostic-p result)
-                     (eq (diagnostic-code result) :entry-not-found)
-                     (repl-session-project-root session))
-            (setf result
-                  (run-project (repl-session-project-root session)
-                               :args arguments)))
-          (cond
-            ((diagnostic-p result)
-             (repl-print-diagnostic result
-                                    (repl-session-error-output session)))
-            ((rt-handle-p result)
-             (if (eq (rt-handle-state result) :done)
-                 (repl-write-line (repl-session-output session)
-                                  "exited with code ~D"
-                                  (or (rt-handle-exit-code result) 0))
-                 (repl-write-line (repl-session-output session)
-                                  "~A"
-                                  (oracle-format-value result))))
-            (t
-             (repl-write-line (repl-session-output session)
-                              "~A"
-                              (oracle-format-value result))))))))
+  (let ((module-name (repl-session-module-name session)))
+    (multiple-value-bind (program parse-diagnostic)
+        (repl-parse-program-source (repl-session-source session))
+      (if parse-diagnostic
+          (repl-print-diagnostic parse-diagnostic
+                                 (repl-session-error-output session))
+          (let ((checked (repl-check-session-program session program)))
+            (if (diagnostic-p checked)
+                (repl-print-diagnostic checked
+                                       (repl-session-error-output session))
+                (let ((result
+                        (run-checked-program checked module-name "main"
+                                             :args arguments)))
+                  (when (and (diagnostic-p result)
+                             (eq (diagnostic-code result) :entry-not-found)
+                             (repl-session-project-root session))
+                    (setf result
+                          (run-project (repl-session-project-root session)
+                                       :args arguments)))
+                  (repl-write-run-result session result))))))))
 
 (defun repl-resolve-path (session path)
   (let ((pathname (pathname path)))
@@ -610,16 +729,21 @@
                        :source source)))
           (setf (repl-session-entries session)
                 (append old-entries (list entry)))
-          (let ((result (check-source
-                         (repl-session-source session)
-                         :module-name (repl-session-module-name session))))
-            (if (diagnostic-p result)
+          (multiple-value-bind (full-program parse-diagnostic)
+              (repl-parse-program-source (repl-session-source session))
+            (if parse-diagnostic
                 (progn
                   (setf (repl-session-entries session) old-entries)
-                  (repl-print-diagnostic result
+                  (repl-print-diagnostic parse-diagnostic
                                          (repl-session-error-output session)))
-                (repl-write-line (repl-session-output session)
-                                 "loaded ~A" path))))
+                (let ((result (repl-check-session-program session full-program)))
+                  (if (diagnostic-p result)
+                      (progn
+                        (setf (repl-session-entries session) old-entries)
+                        (repl-print-diagnostic result
+                                               (repl-session-error-output session)))
+                      (repl-write-line (repl-session-output session)
+                                       "loaded ~A" path))))))
       (error (condition)
         (repl-write-line (repl-session-error-output session)
                          "cannot read ~A: ~A" path condition)))))
@@ -645,15 +769,21 @@
                          "cannot reload: ~A" failed)
         (let ((new-entries (nreverse new-entries)))
           (setf (repl-session-entries session) new-entries)
-          (let ((result (check-source
-                         (repl-session-source session)
-                         :module-name (repl-session-module-name session))))
-            (if (diagnostic-p result)
+          (multiple-value-bind (full-program parse-diagnostic)
+              (repl-parse-program-source (repl-session-source session))
+            (if parse-diagnostic
                 (progn
                   (setf (repl-session-entries session) old-entries)
-                  (repl-print-diagnostic result
+                  (repl-print-diagnostic parse-diagnostic
                                          (repl-session-error-output session)))
-                (repl-write-line (repl-session-output session) "reloaded")))))))
+                (let ((result (repl-check-session-program session full-program)))
+                  (if (diagnostic-p result)
+                      (progn
+                        (setf (repl-session-entries session) old-entries)
+                        (repl-print-diagnostic result
+                                               (repl-session-error-output session)))
+                      (repl-write-line (repl-session-output session)
+                                       "reloaded")))))))))
 
 (defun repl-command-line-p (line)
   (let ((trimmed (repl-trim line)))
@@ -673,14 +803,15 @@
 
 (defun repl-help (session)
   (let ((stream (repl-session-output session)))
-    (repl-write-line stream ":help            show this help")
-    (repl-write-line stream ":type <expr>     show inferred type")
-    (repl-write-line stream ":load <path>     load a source file into the session")
-    (repl-write-line stream ":reload          reload loaded files")
-    (repl-write-line stream ":run [args...]   run session main (or project main)")
-    (repl-write-line stream ":reset           clear session definitions")
-    (repl-write-line stream ":paste           paste multi-line input, finish with .")
-    (repl-write-line stream ":quit            exit the REPL")))
+    (repl-write-line stream ":help               show this help")
+    (repl-write-line stream ":type <expr>        show inferred type")
+    (repl-write-line stream ":load <path>        load a source file into the session")
+    (repl-write-line stream ":reload             reload loaded files")
+    (repl-write-line stream ":run [args...]      run session main (or project main)")
+    (repl-write-line stream ":with-world <expr>  run expression with a fresh OSWorld(Ready)")
+    (repl-write-line stream ":reset              clear session definitions")
+    (repl-write-line stream ":paste              paste multi-line input, finish with .")
+    (repl-write-line stream ":quit               exit the REPL")))
 
 (defun repl-handle-command (session command argument)
   (cond
@@ -723,6 +854,23 @@
      (values t nil))
     ((string= command ":run")
      (repl-run-session session (repl-split-words argument))
+     (values t nil))
+    ((string= command ":with-world")
+     (let* ((expression-source
+              (if (zerop (length argument)) "main" argument))
+            (parsed nil)
+            (condition nil))
+       (handler-case
+           (setf parsed (parse-expression-raw expression-source))
+         (lexer-error (error)
+           (setf condition error))
+         (parser-error (error)
+           (setf condition error)))
+       (if condition
+           (repl-print-diagnostic
+            (repl-condition->diagnostic condition)
+            (repl-session-error-output session))
+           (repl-run-with-world-expression session parsed)))
      (values t nil))
     ((string= command ":paste")
      (values t nil :paste))

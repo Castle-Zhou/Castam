@@ -131,3 +131,69 @@
       (cli-run-command (list "--help"))
     (is (= 0 code))
     (is (search "castam repl" output))))
+
+(test repl-imports-and-project-modules
+  (let* ((root (repl-temp-directory)))
+    (unwind-protect
+         (progn
+           (with-open-file (stream (merge-pathnames "util.ctm" root)
+                                   :direction :output
+                                   :if-exists :supersede
+                                   :external-format :utf-8)
+             (write-string "inc: Int -> Int = x => x + 1
+export { inc }" stream))
+           (multiple-value-bind (code output error-output)
+               (repl-run-lines
+                '("import(\"util\")"
+                  "inc(41)"
+                  "main: () -> Int = () => inc(41)"
+                  ":run")
+                :project-root root)
+             (is (= 0 code))
+             (is (equal "" error-output))
+             (is (search "ok" output))
+             (is (search "42: Int" output))
+             (is (search "42" output)))
+           (multiple-value-bind (code output error-output)
+               (repl-run-lines
+                '("import(\"std/format\")"
+                  "showIntHex(255)")
+                :project-root root)
+             (is (= 0 code))
+             (is (equal "" error-output))
+             (is (search "\"ff\": String" output)))
+           (multiple-value-bind (code output error-output)
+               (repl-run-lines
+                '("import(\"missing\")")
+                :project-root root)
+             (declare (ignore output))
+             (is (= 0 code))
+             (is (search "module/module-not-found" error-output))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test repl-with-world-command
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       '(":paste"
+         "runHello: affine OSWorld(Ready) -> Int = (w0) =>"
+         "  let r = os.start(w0) in"
+         "  let io1 = r.io |> os.print(\"hello\\n\") in"
+         "  42"
+         ""
+         "main: affine OSWorld(Ready) -> affine OSWorld(Done)"
+         "main = (w0) =>"
+         "  let r = os.start(w0) in"
+         "  r.world |> os.exit(r.io |> os.print(\"done\\n\"))"
+         "."
+         ":with-world runHello"
+         ":with-world runHello"
+         ":with-world main"
+         ":with-world 1"
+         ":with-world (w: affine OSWorld(Ready)) => 7"))
+    (is (= 0 code))
+    (is (search "hello" output))
+    (is (search "42" output))
+    (is (search "done" output))
+    (is (search "exited with code 0" output))
+    (is (search "7" output))
+    (is (search "repl/with-world-entry-type" error-output))))
