@@ -505,6 +505,32 @@ main: () -> Maybe(Array(2, Int)) = () => Array.slice(2, 2, arr)")))
             "arr: Array(3, Int) = [1, 2, 3]
 main: () -> Int = () => Array.at(3, arr)")))))
 
+(test stage7-int-parse-oracle
+  (is (equal "42"
+             (stage7-format
+              "describe: Maybe(Int) -> Int =
+  (@Some(n)) => n
+  <| (@None) => 0
+main: () -> Int = () => describe(Int.parse(\"42\"))")))
+  (is (equal "-7"
+             (stage7-format
+              "describe: Maybe(Int) -> Int =
+  (@Some(n)) => n
+  <| (@None) => 0
+main: () -> Int = () => describe(Int.parse(\"-7\"))")))
+  (is (equal "0"
+             (stage7-format
+              "describe: Maybe(Int) -> Int =
+  (@Some(n)) => n
+  <| (@None) => 0
+main: () -> Int = () => describe(Int.parse(\"12x\"))")))
+  (is (equal "None"
+             (stage7-format
+              "main: () -> Maybe(Int) = () => Int.parse(\"\")")))
+  (is (equal "Some(8)"
+             (stage7-format
+              "main: () -> Maybe(Int) = () => Int.parse(\"+8\")"))))
+
 (test stage7-os-readline-and-random
   (let* ((input (make-string-input-stream (format nil "line~%"))))
     (let ((*standard-input* input))

@@ -19,6 +19,8 @@ oracle Array.modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n,
 oracle Array.getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
 oracle Array.slice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A)) -> Maybe(Array(len, A))
 
+oracle Int.parse: (String) -> Maybe(Int)
+
 cong: <A: Type, B: Type, x: A, y: A>(f: (A) -> B, p: erase Equal(x, y)) -> Equal(f(x), f(y))
 cong = <A: Type, B: Type, x: A, y: A>(f, @Refl) => Refl
 

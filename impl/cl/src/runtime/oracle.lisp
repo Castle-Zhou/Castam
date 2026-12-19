@@ -173,7 +173,8 @@
     ("std:Array.at" . 2)
     ("std:Array.modify" . 3)
     ("std:Array.getAt" . 3)
-    ("std:Array.slice" . 4)))
+    ("std:Array.slice" . 4)
+    ("std:Int.parse" . 1)))
 
 (defun lookup-oracle-primitive (id)
   (let ((entry (assoc id *oracle-primitive-arities* :test #'string=)))
@@ -321,6 +322,28 @@
      (signal-runtime-error :invalid-argument
                            "expected a Fin value"
                            :term term :value value))))
+
+(defun oracle-parse-integer-string (string)
+  (let ((length (length string)))
+    (when (zerop length)
+      (return-from oracle-parse-integer-string (values nil nil)))
+    (let ((start 0)
+          (sign 1))
+      (cond
+        ((char= (char string 0) #\-)
+         (setf sign -1 start 1))
+        ((char= (char string 0) #\+)
+         (setf start 1)))
+      (when (>= start length)
+        (return-from oracle-parse-integer-string (values nil nil)))
+      (let ((value 0))
+        (loop for index from start below length
+              do (let ((digit (digit-char-p (char string index) 10)))
+                   (unless digit
+                     (return-from oracle-parse-integer-string
+                       (values nil nil)))
+                   (setf value (+ (* value 10) digit))))
+        (values t (* sign value))))))
 
 (defun oracle-rt-maybe-none ()
   (make-rt-constructor
@@ -592,6 +615,14 @@
               (make-rt-array
                :elements (subseq elements start (+ start count))))
              (oracle-rt-maybe-none))))
+      ((string= name "std:Int.parse")
+       (oracle-require-arguments-count arguments 1 term)
+       (let ((string (oracle-string-argument arguments 0 term)))
+         (multiple-value-bind (ok value)
+             (oracle-parse-integer-string string)
+           (if ok
+               (oracle-rt-maybe-some (make-rt-integer :value value))
+               (oracle-rt-maybe-none)))))
       (t
        (signal-runtime-error :unknown-global
                              (format nil "unknown oracle primitive ~S" name)
