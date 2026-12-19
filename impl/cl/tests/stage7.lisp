@@ -612,3 +612,124 @@ main: () -> Float = () => nope(1.0)")
             (stage7-diagnostic-code
              (castam:run-project root :module "main"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(test stage7-impl-export-import-and-diamond
+  (let* ((root
+           (stage7-make-project
+            "color"
+            "Color = choice { Red, Blue }
+Eq(Color) = impl {
+  eq = (@Red, @Red) => True
+    <| (@Blue, @Blue) => True
+    <| _ => False
+}
+export { Color }
+exportImpl { Eq(Color) }"
+            "withimpl"
+            "import(\"color\")
+importImpl \"color\"
+r: Color = Red
+main: () -> Bool = () => eq(r, r)"
+            "withoutimpl"
+            "import(\"color\")
+r: Color = Red
+main: () -> Bool = () => eq(r, r)"
+            "left"
+            "import(\"color\")
+importImpl \"color\"
+exportImpl \"color\""
+            "right"
+            "import(\"color\")
+importImpl \"color\"
+exportImpl \"color\""
+            "diamond"
+            "import(\"color\")
+importImpl \"left\"
+importImpl \"right\"
+r: Color = Red
+main: () -> Bool = () => eq(r, r)"))
+         (with-value (castam:run-project root :module "withimpl"))
+         (without-result (castam:check-project root :module "withoutimpl"))
+         (diamond-value (castam:run-project root :module "diamond")))
+    (is (castam::rt-constructor-p with-value))
+    (is (equal castam::*true-constructor-name*
+               (castam::rt-constructor-name with-value)))
+    (is (eq :no-instance (stage7-diagnostic-code without-result)))
+    (is (castam::rt-constructor-p diamond-value))
+    (is (equal castam::*true-constructor-name*
+               (castam::rt-constructor-name diamond-value)))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root
+           (stage7-make-project
+            "color"
+            "Color = choice { Red }
+export { Color }"
+            "a"
+            "import(\"color\")
+Eq(Color) = impl { eq = (_, _) => True }
+exportImpl { Eq(Color) }"
+            "b"
+            "import(\"color\")
+Eq(Color) = impl { eq = (_, _) => False }
+exportImpl { Eq(Color) }"
+            "main"
+            "import(\"color\")
+importImpl \"a\"
+importImpl \"b\"
+r: Color = Red
+main: () -> Bool = () => eq(r, r)"))
+         (result (castam:check-project root :module "main")))
+    (is (eq :overlapping-instance (stage7-diagnostic-code result)))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(test stage7-impl-export-errors
+  (let* ((root
+           (stage7-make-project
+            "color"
+            "Color = choice { Red }
+export { Color }"
+            "bad"
+            "exportImpl \"color\""))
+         (result (castam:check-project root :module "bad")))
+    (is (eq :impl-not-imported (stage7-diagnostic-code result)))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root
+           (stage7-make-project
+            "bad"
+            "Color = choice { Red }
+export { Color }
+x: Int = 1")))
+    (is (eq :export-not-last
+            (stage7-diagnostic-code
+             (castam:check-project root :module "bad"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root
+           (stage7-make-project
+            "bad"
+            "Color = choice { Red }
+export { Color }
+exportImpl { Eq(Color) }")))
+    (is (eq :missing-exported-instance
+            (stage7-diagnostic-code
+             (castam:check-project root :module "bad"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(test stage7-generic-impl-export
+  (let* ((root
+           (stage7-make-project
+            "box"
+            "Box = (A: Type) => choice { Boxed(A) }
+Eq(Box(A)) = impl <A: Type | Eq(A)> {
+  eq = (@Boxed(x), @Boxed(y)) => eq(x, y)
+}
+export { Box }
+exportImpl { <A: Type | Eq(A)> Eq(Box(A)) }"
+            "main"
+            "import(\"box\")
+importImpl \"box\"
+b: Box(Int) = Boxed(1)
+main: () -> Bool = () => eq(b, b)"))
+         (value (castam:run-project root :module "main")))
+    (is (castam::rt-constructor-p value))
+    (is (equal castam::*true-constructor-name* (castam::rt-constructor-name value)))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))

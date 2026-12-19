@@ -4902,6 +4902,19 @@
                 (elaboration-state-definitions state)
                 (cons checked (elaboration-state-definitions state))))))))
 
+(defun validate-export-placement (items)
+  (let ((seen-export nil))
+    (dolist (item items)
+      (cond
+        ((or (surface-export-p item)
+             (surface-export-impl-p item))
+         (setf seen-export t))
+        (seen-export
+         (elaborate-fail
+          :export-not-last
+          "export and exportImpl declarations must appear after all definitions"
+          item))))))
+
 (defun elaborate-program-internal
     (surface-program module-name
      &key module-imports prior-definitions declarations ffi-manifest)
@@ -4946,11 +4959,14 @@
                               items))
              (export-items
                (remove-if-not #'surface-export-p items))
+             (export-impl-items
+               (remove-if-not #'surface-export-impl-p items))
              (body-items
                (remove-if (lambda (item)
                             (or (surface-import-p item)
                                 (surface-import-impl-p item)
-                                (surface-export-p item)))
+                                (surface-export-p item)
+                                (surface-export-impl-p item)))
                           items)))
         (dolist (item import-items)
           (let* ((path (if (surface-import-p item)
@@ -4986,6 +5002,7 @@
                                     (car entry))
                             nil
                             :span span)))
+        (validate-export-placement items)
         (when (> (length export-items) 1)
           (elaborate-fail :duplicate-export
                           "module may contain at most one export declaration"
@@ -5038,7 +5055,9 @@
                     :interfaces
                     (module-interface-interfaces-for
                      state module-name (mapcar #'cdr export-names))
-                    :instances nil
+                    :instances
+                    (collect-exported-instances
+                     state module-name export-impl-items)
                     :unique-constructors
                     (module-interface-unique-constructors-for
                      state module-name (mapcar #'cdr export-names))

@@ -973,8 +973,31 @@
       (unless (find (instance-info-id entry)
                     (elaboration-state-instances state)
                     :key #'instance-info-id :test #'string=)
+        (dolist (existing (elaboration-state-instances state))
+          (when (and (string= (instance-info-interface-id existing)
+                              (instance-info-interface-id entry))
+                     (instance-heads-overlap-p entry existing))
+            (elaborate-fail
+             :overlapping-instance
+             (format nil
+                     "imported instance for ~A overlaps an existing instance"
+                     (instance-info-interface-name entry))
+             node
+             :details (list :interface
+                            (instance-info-interface-name entry)
+                            :existing (instance-info-id existing)
+                            :imported (instance-info-id entry)))))
         (setf (elaboration-state-instances state)
-              (append (elaboration-state-instances state) (list entry))))))
+              (append (elaboration-state-instances state) (list entry)))))
+    (let* ((path (module-interface-path interface))
+           (existing (assoc path (elaboration-state-impl-imports state)
+                            :test #'string=))
+           (imported (copy-list (module-interface-instances interface))))
+      (if existing
+          (setf (cdr existing) imported)
+          (setf (elaboration-state-impl-imports state)
+                (cons (cons path imported)
+                      (elaboration-state-impl-imports state))))))
   state)
 
 (defun module-interface-interfaces-for (state module-name exported-ids)
@@ -985,11 +1008,207 @@
             (member id exported-ids :test #'string=))))
    (elaboration-state-interfaces state)))
 
-(defun module-interface-instances-for (state module-name)
+(defun elaborate-export-instance-pattern (state node)
+  (let* ((head-surface (surface-export-instance-head node))
+         (implicit-parameters
+           (surface-export-instance-implicit-parameters node))
+         (implicit-constraints
+           (surface-export-instance-implicit-constraints node))
+         (global-env (elaboration-state-global-env state)))
+    (multiple-value-bind (interface-name arg-surfaces parsed)
+        (parse-interface-application-surface head-surface)
+      (unless (and parsed arg-surfaces)
+        (elaborate-fail
+         :invalid-instance-head
+         "exported instance head must be an interface application"
+         head-surface))
+      (let ((interface (lookup-interface-by-name state interface-name)))
+        (unless interface
+          (elaborate-fail
+           :unknown-interface
+           (format nil "unknown interface ~S" interface-name)
+           head-surface))
+        (unless (= (length (interface-info-parameters interface))
+                   (length arg-surfaces))
+          (elaborate-fail
+           :invalid-instance-head
+           (format nil "interface ~A expects ~D argument~:P, got ~D"
+                   interface-name
+                   (length (interface-info-parameters interface))
+                   (length arg-surfaces))
+           head-surface))
+        (multiple-value-bind (implicit-binders implicit-context)
+            (elaborate-surface-implicit-binders
+             state (empty-kernel-context)
+             implicit-parameters implicit-constraints node)
+          (let* ((type-param-names
+                   (mapcar #'pattern-parameter-name implicit-parameters))
+                 (type-param-count (length implicit-parameters))
+                 (context-depth (kernel-context-depth implicit-context))
+                 (head-referenced
+                   (loop for arg in arg-surfaces
+                         append (surface-referenced-variable-names arg))))
+            (dolist (name type-param-names)
+              (unless (member name head-referenced :test #'string=)
+                (elaborate-fail
+                 :invalid-instance-head
+                 (format nil "instance parameter ~S does not appear in the head"
+                         name)
+                 node)))
+            (dolist (name head-referenced)
+              (unless (or (member name type-param-names :test #'string=)
+                          (lookup-surface-global
+                           (elaboration-state-names state) name)
+                          (assoc name *builtin-type-names* :test #'string=)
+                          (string= name "Type"))
+                (elaborate-fail
+                 :invalid-instance-head
+                 (format nil "head variable ~S is not bound by impl parameters"
+                         name)
+                 node)))
+            (multiple-value-bind
+                (head-core expected-record-type head-arg-cores)
+                (elaborate-instance-head-core
+                 state implicit-context interface head-surface
+                 type-param-count implicit-binders)
+              (declare (ignore head-core expected-record-type))
+              (let* ((pattern-env (kernel-env-for-depth context-depth))
+                     (head-arg-patterns
+                       (mapcar (lambda (core)
+                                 (eval-core core pattern-env global-env))
+                               head-arg-cores))
+                     (var-level-map
+                       (loop for index from 0 below type-param-count
+                             collect (cons index index)))
+                     (subgoals
+                       (instance-binder-subgoals
+                        state implicit-binders global-env)))
+                (make-instance-info
+                 :id nil
+                 :interface-id (interface-info-id interface)
+                 :interface-name (interface-info-name interface)
+                 :head-args head-arg-patterns
+                 :var-level-map var-level-map
+                 :type-param-count type-param-count
+                 :subgoals subgoals
+                 :binder-count (length implicit-binders)
+                 :span (surface-span node))))))))))
+
+(defun canonical-pattern-bindings (var-level-map base)
+  (let ((table (make-hash-table :test #'eql)))
+    (dolist (pair var-level-map table)
+      (setf (gethash (cdr pair) table)
+            (make-sem-neutral-var (+ base (cdr pair)))))))
+
+(defun canonical-instance-pattern (value var-level-map)
+  (substitute-semantic-pattern
+   value var-level-map
+   (canonical-pattern-bindings var-level-map 500000000)))
+
+(defun canonical-instance-subgoal (subgoal var-level-map)
+  (list (first subgoal)
+        (mapcar (lambda (value)
+                  (canonical-instance-pattern value var-level-map))
+                (second subgoal))))
+
+(defun canonical-semantic-equal-p (left right)
+  (multiple-value-bind (ok reason)
+      (convert-canonical left right)
+    (declare (ignore reason))
+    ok))
+
+(defun canonical-subgoal-matches-p (left right
+                                    left-map right-map)
+  (and (string= (first left) (first right))
+       (= (length (second left)) (length (second right)))
+       (every (lambda (left-value right-value)
+                (canonical-semantic-equal-p
+                 (canonical-instance-pattern left-value left-map)
+                 (canonical-instance-pattern right-value right-map)))
+              (second left) (second right))))
+
+(defun instance-subgoals-equivalent-p (left right)
+  (let ((right-remaining (copy-list (instance-info-subgoals right)))
+        (left-map (instance-info-var-level-map left))
+        (right-map (instance-info-var-level-map right)))
+    (dolist (left-subgoal (instance-info-subgoals left) t)
+      (let ((match
+              (find-if
+               (lambda (right-subgoal)
+                 (canonical-subgoal-matches-p
+                  left-subgoal right-subgoal left-map right-map))
+               right-remaining)))
+        (unless match
+          (return-from instance-subgoals-equivalent-p nil))
+        (setf right-remaining (remove match right-remaining :test #'eq))))))
+
+(defun instance-pattern-equivalent-p (left right)
+  (and (string= (instance-info-interface-id left)
+                (instance-info-interface-id right))
+       (= (instance-info-type-param-count left)
+          (instance-info-type-param-count right))
+       (= (length (instance-info-head-args left))
+          (length (instance-info-head-args right)))
+       (every (lambda (left-pattern right-pattern)
+                (canonical-semantic-equal-p
+                 (canonical-instance-pattern
+                  left-pattern (instance-info-var-level-map left))
+                 (canonical-instance-pattern
+                  right-pattern (instance-info-var-level-map right))))
+              (instance-info-head-args left)
+              (instance-info-head-args right))
+       (instance-subgoals-equivalent-p left right)))
+
+(defun module-exportable-instances (state module-name)
   (remove-if-not
    (lambda (instance)
-     (module-prefix-p (instance-info-id instance) module-name))
+     (or (module-prefix-p (instance-info-id instance) module-name)
+         (some (lambda (entry)
+                 (find (instance-info-id instance) (cdr entry)
+                       :key #'instance-info-id :test #'string=))
+               (elaboration-state-impl-imports state))))
    (elaboration-state-instances state)))
+
+(defun collect-exported-instances (state module-name export-items)
+  (let ((exported nil))
+    (flet ((add-instance (instance)
+             (unless (find (instance-info-id instance) exported
+                           :key #'instance-info-id :test #'string=)
+               (setf exported (append exported (list instance))))))
+      (dolist (item export-items exported)
+        (if (surface-export-impl-path item)
+            (let* ((path (surface-export-impl-path item))
+                   (entry (assoc path (elaboration-state-impl-imports state)
+                                 :test #'string=)))
+              (unless entry
+                (elaborate-fail
+                 :impl-not-imported
+                 (format nil
+                         "exportImpl path ~S has not been imported with importImpl"
+                         path)
+                 item
+                 :details (list :path path)))
+              (dolist (instance (cdr entry))
+                (add-instance instance)))
+            (dolist (export-node (surface-export-impl-items item))
+              (let* ((query
+                       (elaborate-export-instance-pattern state export-node))
+                     (candidates
+                       (remove-if-not
+                        (lambda (existing)
+                          (instance-pattern-equivalent-p query existing))
+                        (module-exportable-instances state module-name)))
+                     (match (first candidates)))
+                (unless match
+                  (elaborate-fail
+                   :missing-exported-instance
+                   (format nil
+                           "no matching instance found for exported ~A"
+                           (instance-info-interface-name query))
+                   export-node
+                   :details (list :interface
+                                  (instance-info-interface-name query))))
+                (add-instance match))))))))
 
 (defun module-interface-unique-constructors-for
     (state module-name exported-ids)
@@ -1266,13 +1485,15 @@
 (defun source-type-info (value)
   (cond
     ((sem-choice-type-p value)
-     (values (sem-choice-type-source-global-id value)
-             (sem-choice-type-source-args value)
-             t))
+     (let ((source (sem-choice-type-source-global-id value)))
+       (if source
+           (values source (sem-choice-type-source-args value) t)
+           (values nil nil nil))))
     ((sem-newtype-type-p value)
-     (values (sem-newtype-type-source-global-id value)
-             (sem-newtype-type-source-args value)
-             t))
+     (let ((source (sem-newtype-type-source-global-id value)))
+       (if source
+           (values source (sem-newtype-type-source-args value) t)
+           (values nil nil nil))))
     (t (values nil nil nil))))
 
 (defun match-instance-pattern (state pattern goal var-level-map bindings

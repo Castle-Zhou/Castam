@@ -181,6 +181,7 @@
   (meta-level-counter 1000000)
   (interfaces nil)
   (instances nil)
+  (impl-imports nil)
   (instance-counter 0)
   (unique-constructors (initial-unique-constructors)))
 
