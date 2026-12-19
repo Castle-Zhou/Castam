@@ -46,6 +46,24 @@
    :term (runtime-error-term condition)
    :actual (runtime-error-value condition)))
 
+(defun check-program (program &key (module-name "main"))
+  (handler-case
+      (elaborate-program program :module-name module-name)
+    (lexer-error (condition)
+      (lexer-error->diagnostic condition))
+    (parser-error (condition)
+      (parser-error->diagnostic condition))
+    (castam-elaboration-error (condition)
+      (castam-elaboration-error-diagnostic condition))
+    (core-type-error (condition)
+      (core-type-error->diagnostic condition))
+    (core-definition-error (condition)
+      (core-definition-error->diagnostic condition))
+    (core-eval-error (condition)
+      (core-eval-error->diagnostic condition))
+    (core-syntax-error (condition)
+      (core-syntax-error->diagnostic condition))))
+
 (defun check-source (source &key (module-name "main"))
   (unless (stringp source)
     (return-from check-source

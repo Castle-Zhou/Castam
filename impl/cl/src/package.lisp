@@ -2,6 +2,7 @@
   (:use #:cl)
   (:export #:main
            #:run-cli
+           #:run-repl
            #:tokenize
            #:token
            #:token-kind

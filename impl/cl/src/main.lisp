@@ -37,6 +37,7 @@
   (write-line "Usage:" stream)
   (write-line "  castam run [project-root] [--module NAME] [--entry NAME] [-- ARGS...]" stream)
   (write-line "  castam test [project-root] [--module NAME]" stream)
+  (write-line "  castam repl [project-root] [--module NAME]" stream)
   (write-line "  castam --help" stream)
   (finish-output stream))
 
@@ -80,6 +81,34 @@
                             (format nil "unexpected argument ~S" argument)))))))
     (values (or root ".") module entry program-args nil)))
 
+(defun cli-parse-repl-options (arguments)
+  (let ((root nil)
+        (module nil)
+        (index 0))
+    (loop while (< index (length arguments))
+          do (let ((argument (nth index arguments)))
+               (cond
+                 ((string= argument "--module")
+                  (incf index)
+                  (unless (< index (length arguments))
+                    (return-from cli-parse-repl-options
+                      (values nil nil "missing value for --module")))
+                  (setf module (nth index arguments))
+                  (incf index))
+                 ((and (plusp (length argument))
+                       (char= (char argument 0) #\-))
+                  (return-from cli-parse-repl-options
+                    (values nil nil
+                            (format nil "unknown option ~S" argument))))
+                 ((null root)
+                  (setf root argument)
+                  (incf index))
+                 (t
+                  (return-from cli-parse-repl-options
+                    (values nil nil
+                            (format nil "unexpected argument ~S" argument)))))))
+    (values (or root ".") module nil)))
+
 (defun run-cli-command (command arguments &key (output *standard-output*)
                                               (error-output *error-output*))
   (let ((*standard-output* output)
@@ -112,6 +141,19 @@
               (write-line (oracle-format-value result) output)
               (finish-output output)
               0)))))
+      ((string= command "repl")
+       (multiple-value-bind (root module error)
+           (cli-parse-repl-options arguments)
+         (when error
+           (write-line error error-output)
+           (finish-output error-output)
+           (return-from run-cli-command 2))
+         (run-repl :input *standard-input*
+                   :output output
+                   :error-output error-output
+                   :prompt-p t
+                   :project-root root
+                   :module-name (or module "main"))))
       ((string= command "test")
        (let ((root nil)
              (module nil)

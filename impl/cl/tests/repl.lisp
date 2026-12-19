@@ -1,0 +1,133 @@
+(in-package #:castam-tests)
+
+(defun repl-temp-directory ()
+  (let* ((root
+           (merge-pathnames
+            (format nil "castam-repl-~D-~D/"
+                    (get-universal-time)
+                    (random 1000000))
+            #p"/tmp/"))
+         (directory (merge-pathnames root #p"/")))
+    (ensure-directories-exist directory)
+    directory))
+
+(defun repl-run-lines (lines &key project-root)
+  (with-input-from-string (input (format nil "~{~A~%~}" lines))
+    (let ((output (make-string-output-stream))
+          (error-output (make-string-output-stream)))
+      (let ((code (castam:run-repl
+                   :input input
+                   :output output
+                   :error-output error-output
+                   :prompt-p nil
+                   :project-root project-root)))
+        (values code
+                (get-output-stream-string output)
+                (get-output-stream-string error-output))))))
+
+(test repl-definitions-expressions-and-type
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       '("x: Int = 40"
+         "x + 2"
+         ":type x + 2"
+         "f: (Int, Int) -> Int = (a, b) => a + b"
+         "f(20, 22)"
+         "l: List(Int) = [1, 2]"
+         "l"
+         ":type l"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search "defined x" output))
+    (is (search "42: Int" output))
+    (is (search "defined f" output))
+    (is (search "Cons(1, Cons(2, Nil)): List(Int)" output))
+    (is (search "List(Int)" output))))
+
+(test repl-rollback-multiline-and-reset
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       '("bad: Int = \"no\""
+         "bad"
+         "double: Int -> Int"
+         "double = x => x * 2"
+         "double(21)"
+         ":paste"
+         "triple: Int -> Int"
+         "triple = x =>"
+         "  x * 3"
+         "."
+         "triple(7)"
+         ":reset"
+         "double"
+         ":quit"
+         "this line must not run"))
+    (is (= 0 code))
+    (is (search "elaborate/type-mismatch" error-output))
+    (is (search "elaborate/unknown-name" error-output))
+    (is (not (search "defined bad" output)))
+    (is (search "defined double" output))
+    (is (search "42: Int" output))
+    (is (search "defined triple" output))
+    (is (search "21: Int" output))
+    (is (search "reset" output))))
+
+(test repl-load-reload-and-run
+  (let* ((root (repl-temp-directory))
+         (library (merge-pathnames "lib.ctm" root))
+         (main (merge-pathnames "main.ctm" root)))
+    (unwind-protect
+         (progn
+           (with-open-file (stream library
+                                   :direction :output
+                                   :if-exists :supersede
+                                   :external-format :utf-8)
+             (write-string "v: Int = 7" stream))
+           (multiple-value-bind (code output error-output)
+               (repl-run-lines
+                '(":load lib.ctm"
+                  "v"
+                  ":reload"
+                  "v"
+                  ":reset"
+                  "v")
+                :project-root root)
+             (is (= 0 code))
+             (is (search "loaded lib.ctm" output))
+             (is (search "reloaded" output))
+             (is (search "7: Int" output))
+             (is (search "elaborate/unknown-name" error-output)))
+           (with-open-file (stream main
+                                   :direction :output
+                                   :if-exists :supersede
+                                   :external-format :utf-8)
+             (write-string "main: () -> Int = () => 99" stream))
+           (multiple-value-bind (code output error-output)
+               (repl-run-lines '(":run") :project-root root)
+             (is (= 0 code))
+             (is (equal "" error-output))
+             (is (search "99" output)))
+           (multiple-value-bind (code output error-output)
+               (repl-run-lines
+                '("main: () -> Int = () => 5"
+                  ":run")
+                :project-root root)
+             (is (= 0 code))
+             (is (equal "" error-output))
+             (is (search "5" output))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test repl-cli-entry
+  (with-input-from-string (input (format nil "x: Int = 5~%x + 1~%:quit~%"))
+    (let ((*standard-input* input)
+          (output (make-string-output-stream))
+          (error-output (make-string-output-stream)))
+      (is (= 0 (castam:run-cli (list "repl")
+                               :output output
+                               :error-output error-output)))
+      (is (search "6: Int" (get-output-stream-string output)))
+      (is (equal "" (get-output-stream-string error-output)))))
+  (multiple-value-bind (code output)
+      (cli-run-command (list "--help"))
+    (is (= 0 code))
+    (is (search "castam repl" output))))

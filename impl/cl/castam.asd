@@ -44,6 +44,7 @@
                  (:file "driver")
                  (:file "ffi")
                  (:file "module")
+                 (:file "repl")
                  (:file "main")))))
 
 (asdf:defsystem #:castam/tests
@@ -66,6 +67,7 @@
                  (:file "concurrency")
                  (:file "stdlib")
                  (:file "cli")
+                 (:file "repl")
                  (:file "numeric")
                  (:file "conformance")
                  (:file "runtime")

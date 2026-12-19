@@ -274,7 +274,7 @@ start: affine OSWorld(Ready)
 
 ## 包管理
 
-`castam` 是统一的命令行工具，编译、运行、测试和包管理都通过它的子命令提供。现有的 `castam run` 用于运行项目，构建、发布、升级和接口差异检查也都从 `castam` 进入。
+`castam` 是统一的命令行工具，编译、运行、测试和包管理都通过它的子命令提供。现有的 `castam run` 用于运行项目，`castam repl` 提供交互式检查和求值入口（支持 `:type`、`:load`、`:reload`、`:run`、`:reset`、`:paste`、`:quit` 等命令），构建、发布、升级和接口差异检查也都从 `castam` 进入。
 
 项目可以作为包发布。`project.ctm` 描述怎样构建项目，`castam` 在此基础上管理包的获取和版本。
 
