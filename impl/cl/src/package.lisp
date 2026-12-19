@@ -31,4 +31,12 @@
            #:checked-program
            #:checked-program-p
            #:checked-program-definitions
-           #:checked-program-global-env))
+           #:checked-program-global-env
+           #:compare-project-interfaces
+           #:interface-difference
+           #:interface-difference-p
+           #:interface-difference-code
+           #:interface-difference-message
+           #:interface-difference-caller-impact
+           #:interface-difference-implementer-impact
+           #:interface-difference-details))

@@ -228,7 +228,8 @@
          (prior-definitions nil)
          (interfaces (make-hash-table :test #'equal))
          (oracle-bindings nil)
-         (final-checked nil))
+         (final-checked nil)
+         (final-interface nil))
     (dolist (source order)
       (let ((imports
               (mapcar (lambda (dependency)
@@ -247,6 +248,9 @@
           (when (diagnostic-p checked)
             (return-from check-project-internal checked))
           (setf final-checked checked
+                final-interface
+                (when (string= (module-source-name source) module-name)
+                  interface)
                 (gethash (module-source-name source) interfaces) interface
                 prior-definitions
                 (remove-if (lambda (definition)
@@ -261,7 +265,7 @@
                          (module-source-ffi-manifest source)))))))
     (when final-checked
       (setf (checked-program-oracles final-checked) oracle-bindings))
-    final-checked))
+    (values final-checked final-interface)))
 
 (defun global-library-roots ()
   (let ((configured (uiop:getenv "CASTAM_LIB")))
@@ -608,3 +612,355 @@
       (core-eval-error->diagnostic condition))
     (core-syntax-error (condition)
       (core-syntax-error->diagnostic condition))))
+
+(defstruct interface-difference
+  code
+  message
+  (caller-impact :none)
+  (implementer-impact :none)
+  details)
+
+(defun interface-difference-breaking-p (difference)
+  (or (eq (interface-difference-caller-impact difference) :breaking)
+      (eq (interface-difference-implementer-impact difference) :breaking)))
+
+(defun core-type-key (term)
+  (when term
+    (strip-binder-names-from-sexpr (core-term->s-expression term))))
+
+(defun core-method-signature-key (term)
+  (when term
+    (let ((key (core-type-key term)))
+      (if (and (consp key)
+               (eq (first key) :pi-group)
+               (>= (length key) 4))
+          (append (subseq key 0 3)
+                  (list nil)
+                  (subseq key 4))
+          key))))
+
+(defun interface-method-total-p (method)
+  (let ((type-core (interface-method-type-core method)))
+    (and (core-pi-group-p type-core)
+         (core-pi-group-total-p type-core))))
+
+(defun body-choice-specs (term)
+  (cond
+    ((core-choice-p term)
+     (core-choice-constructors term))
+    ((core-lam-group-p term)
+     (body-choice-specs (core-lam-group-body term)))
+    (t nil)))
+
+(defun definition-constructor-summary (definition)
+  (when definition
+    (let ((specs (body-choice-specs (core-definition-body definition))))
+      (mapcar (lambda (spec)
+                (list (core-constructor-spec-name spec)
+                      (mapcar #'core-term->s-expression
+                              (core-constructor-spec-payload-types spec))
+                      (copy-list
+                       (core-constructor-spec-payload-multiplicities spec))
+                      (not (null (core-constructor-spec-unique-id spec)))))
+              specs))))
+
+(defun make-difference
+    (code message &key (caller-impact :none)
+                      (implementer-impact :none)
+                      details)
+  (make-interface-difference
+   :code code
+   :message message
+   :caller-impact caller-impact
+   :implementer-impact implementer-impact
+   :details details))
+
+(defun compare-exported-definitions (name old-definition new-definition)
+  (let ((differences nil))
+    (flet ((add (code message &key (caller-impact :none)
+                                     (implementer-impact :none)
+                                     details)
+             (push (make-difference
+                    code message
+                    :caller-impact caller-impact
+                    :implementer-impact implementer-impact
+                    :details details)
+                   differences)))
+      (unless (equal (core-definition-kind old-definition)
+                     (core-definition-kind new-definition))
+        (add :definition-kind-changed
+             (format nil "exported definition ~S changed kind" name)
+             :caller-impact :breaking
+             :implementer-impact :breaking
+             :details (list :name name
+                            :old-kind (core-definition-kind old-definition)
+                            :new-kind (core-definition-kind new-definition))))
+      (unless (equal (core-type-key
+                      (core-definition-signature old-definition))
+                     (core-type-key
+                      (core-definition-signature new-definition)))
+        (add :signature-changed
+             (format nil "exported definition ~S changed type" name)
+             :caller-impact :breaking
+             :implementer-impact :breaking
+             :details (list :name name)))
+      (let ((old-total (core-definition-total-p old-definition))
+            (new-total (core-definition-total-p new-definition)))
+        (cond
+          ((and old-total (not new-total))
+           (add :total-lost
+                (format nil "exported definition ~S lost its total guarantee"
+                        name)
+                :caller-impact :breaking
+                :details (list :name name)))
+          ((and (not old-total) new-total)
+           (add :total-gained
+                (format nil "exported definition ~S gained a total guarantee"
+                        name)
+                :caller-impact :compatible
+                :details (list :name name)))))
+      (let ((old-constructors (definition-constructor-summary old-definition))
+            (new-constructors (definition-constructor-summary new-definition)))
+        (when (or old-constructors new-constructors)
+          (dolist (old-constructor old-constructors)
+            (let* ((constructor-name (first old-constructor))
+                   (new-constructor
+                     (find constructor-name new-constructors
+                           :key #'first :test #'string=)))
+              (cond
+                ((null new-constructor)
+                 (add :constructor-removed
+                      (format nil "constructor ~S was removed from ~S"
+                              constructor-name name)
+                      :caller-impact :breaking
+                      :implementer-impact :breaking
+                      :details (list :name name
+                                     :constructor constructor-name)))
+                ((not (equal old-constructor new-constructor))
+                 (add :constructor-changed
+                      (format nil "constructor ~S changed payload in ~S"
+                              constructor-name name)
+                      :caller-impact :breaking
+                      :implementer-impact :breaking
+                      :details (list :name name
+                                     :constructor constructor-name))))))
+          (dolist (new-constructor new-constructors)
+            (unless (find (first new-constructor) old-constructors
+                          :key #'first :test #'string=)
+              (add :constructor-added
+                   (format nil "constructor ~S was added to ~S"
+                           (first new-constructor) name)
+                   :caller-impact :breaking
+                   :implementer-impact :compatible
+                   :details (list :name name
+                                  :constructor (first new-constructor))))))))
+    (nreverse differences)))
+
+(defun compare-interface-infos (old-interface new-interface)
+  (let ((differences nil))
+    (flet ((add (code message &key (caller-impact :none)
+                                     (implementer-impact :none)
+                                     details)
+             (push (make-difference
+                    code message
+                    :caller-impact caller-impact
+                    :implementer-impact implementer-impact
+                    :details details)
+                   differences)))
+      (let ((old-methods (interface-info-methods old-interface))
+            (new-methods (interface-info-methods new-interface)))
+        (dolist (old-method old-methods)
+          (let* ((name (interface-method-name old-method))
+                 (new-method
+                   (find name new-methods
+                         :key #'interface-method-name :test #'string=)))
+            (cond
+              ((null new-method)
+               (add :interface-method-removed
+                    (format nil "interface method ~S was removed from ~S"
+                            name (interface-info-name old-interface))
+                    :caller-impact :breaking
+                    :implementer-impact :compatible
+                    :details (list :interface (interface-info-name old-interface)
+                                   :method name)))
+              (t
+               (let ((old-total (interface-method-total-p old-method))
+                     (new-total (interface-method-total-p new-method)))
+                 (cond
+                   ((and old-total (not new-total))
+                    (add :interface-total-removed
+                         (format nil "interface method ~S lost a total requirement"
+                                 name)
+                         :caller-impact :breaking
+                         :implementer-impact :compatible
+                         :details (list :interface
+                                        (interface-info-name old-interface)
+                                        :method name)))
+                   ((and (not old-total) new-total)
+                    (add :interface-total-added
+                         (format nil "interface method ~S gained a total requirement"
+                                 name)
+                         :caller-impact :compatible
+                         :implementer-impact :breaking
+                         :details (list :interface
+                                        (interface-info-name old-interface)
+                                        :method name)))))
+               (unless (equal
+                        (core-method-signature-key
+                         (interface-method-type-core old-method))
+                        (core-method-signature-key
+                         (interface-method-type-core new-method)))
+                 (add :interface-method-changed
+                      (format nil "interface method ~S changed type in ~S"
+                              name (interface-info-name old-interface))
+                      :caller-impact :breaking
+                      :implementer-impact :breaking
+                      :details (list :interface
+                                     (interface-info-name old-interface)
+                                     :method name)))))))
+        (dolist (new-method new-methods)
+          (unless (find (interface-method-name new-method) old-methods
+                        :key #'interface-method-name :test #'string=)
+            (add :interface-method-added
+                 (format nil "interface method ~S was added to ~S"
+                         (interface-method-name new-method)
+                         (interface-info-name new-interface))
+                 :caller-impact :compatible
+                 :implementer-impact :breaking
+                 :details (list :interface (interface-info-name new-interface)
+                                :method (interface-method-name new-method)))))))
+    (nreverse differences)))
+
+(defun compare-module-interfaces-internal
+    (old-checked old-interface new-checked new-interface)
+  (let ((differences nil)
+        (old-env (checked-program-global-env old-checked))
+        (new-env (checked-program-global-env new-checked))
+        (old-exports (module-interface-exports old-interface))
+        (new-exports (module-interface-exports new-interface)))
+    (dolist (entry old-exports)
+      (let ((name (car entry))
+            (old-id (cdr entry))
+            (new-id (cdr (assoc (car entry) new-exports :test #'string=))))
+        (cond
+          ((null new-id)
+           (push (make-interface-difference
+                  :code :export-removed
+                  :message (format nil "exported name ~S was removed" name)
+                  :caller-impact :breaking
+                  :implementer-impact :breaking
+                  :details (list :name name))
+                 differences))
+          (old-id
+           (let ((old-definition (lookup-core-definition old-env old-id))
+                 (new-definition (lookup-core-definition new-env new-id)))
+             (when (and old-definition new-definition)
+               (setf differences
+                     (append (compare-exported-definitions
+                              name old-definition new-definition)
+                             differences))))))))
+    (dolist (entry new-exports)
+      (unless (assoc (car entry) old-exports :test #'string=)
+        (push (make-interface-difference
+               :code :export-added
+               :message (format nil "exported name ~S was added" (car entry))
+               :caller-impact :compatible
+               :implementer-impact :compatible
+               :details (list :name (car entry)))
+              differences)))
+    (let ((old-interfaces (module-interface-interfaces old-interface))
+          (new-interfaces (module-interface-interfaces new-interface)))
+      (dolist (old-entry old-interfaces)
+        (let* ((id (interface-info-id old-entry))
+               (new-entry
+                 (find id new-interfaces
+                       :key #'interface-info-id :test #'string=)))
+          (if (null new-entry)
+              (push (make-interface-difference
+                     :code :interface-removed
+                     :message (format nil "exported interface ~A was removed"
+                                      (interface-info-name old-entry))
+                     :caller-impact :breaking
+                     :implementer-impact :breaking
+                     :details (list :interface (interface-info-name old-entry)))
+                    differences)
+              (setf differences
+                    (append (compare-interface-infos old-entry new-entry)
+                            differences)))))
+      (dolist (new-entry new-interfaces)
+        (unless (find (interface-info-id new-entry) old-interfaces
+                      :key #'interface-info-id :test #'string=)
+          (push (make-interface-difference
+                 :code :interface-added
+                 :message (format nil "exported interface ~A was added"
+                                  (interface-info-name new-entry))
+                 :caller-impact :compatible
+                 :implementer-impact :compatible
+                 :details (list :interface
+                                (interface-info-name new-entry)))
+                differences))))
+    (nreverse (remove-duplicates differences :test #'equal))))
+
+(defun load-interface-for-comparison (root module search-roots)
+  (handler-case
+      (multiple-value-bind (config effective-module effective-roots diagnostic)
+          (resolve-project-check-arguments root module search-roots)
+        (if diagnostic
+            (values nil nil diagnostic)
+            (multiple-value-bind (checked interface)
+                (check-project-internal
+                 (project-config-root config) effective-module effective-roots)
+              (if (diagnostic-p checked)
+                  (values nil nil checked)
+                  (values checked interface nil)))))
+    (castam-elaboration-error (condition)
+      (values nil nil (castam-elaboration-error-diagnostic condition)))
+    (erasure-error (condition)
+      (values nil nil (erasure-error->diagnostic condition)))
+    (runtime-error (condition)
+      (values nil nil (runtime-error->diagnostic condition)))
+    (lexer-error (condition)
+      (values nil nil (lexer-error->diagnostic condition)))
+    (parser-error (condition)
+      (values nil nil (parser-error->diagnostic condition)))
+    (core-type-error (condition)
+      (values nil nil (core-type-error->diagnostic condition)))
+    (core-definition-error (condition)
+      (values nil nil (core-definition-error->diagnostic condition)))
+    (core-eval-error (condition)
+      (values nil nil (core-eval-error->diagnostic condition)))
+    (core-syntax-error (condition)
+      (values nil nil (core-syntax-error->diagnostic condition)))))
+
+(defun compare-project-interfaces (old-root new-root &key (module "main")
+                                                      search-roots)
+  (multiple-value-bind (old-checked old-interface old-diagnostic)
+      (load-interface-for-comparison old-root module search-roots)
+    (when old-diagnostic
+      (return-from compare-project-interfaces
+        (list (make-interface-difference
+               :code :old-check-failed
+               :message (format nil "old project failed to check: ~A"
+                                (diagnostic-code old-diagnostic))
+               :caller-impact :breaking
+               :implementer-impact :breaking
+               :details old-diagnostic))))
+    (multiple-value-bind (new-checked new-interface new-diagnostic)
+        (load-interface-for-comparison new-root module search-roots)
+      (when new-diagnostic
+        (return-from compare-project-interfaces
+          (list (make-interface-difference
+                 :code :new-check-failed
+                 :message (format nil "new project failed to check: ~A"
+                                  (diagnostic-code new-diagnostic))
+                 :caller-impact :breaking
+                 :implementer-impact :breaking
+                 :details new-diagnostic))))
+      (if (or (null old-interface) (null new-interface))
+          (list (make-interface-difference
+                 :code :module-interface-missing
+                 :message "module interface could not be compared"
+                 :caller-impact :breaking
+                 :implementer-impact :breaking))
+          (compare-module-interfaces-internal
+           old-checked old-interface new-checked new-interface)))))

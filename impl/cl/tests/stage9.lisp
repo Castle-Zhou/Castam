@@ -173,3 +173,103 @@
     (is (= 0 (castam::run-cli (list "--help")
                              :output output :error-output error-output)))
     (is (search "Usage:" (get-output-stream-string output)))))
+
+(defun stage9-differences (old-source new-source)
+  (let ((old-root (stage9-temp-directory))
+        (new-root (stage9-temp-directory)))
+    (unwind-protect
+         (progn
+           (stage9-write-file old-root "main.ctm" old-source)
+           (stage9-write-file new-root "main.ctm" new-source)
+           (castam:compare-project-interfaces old-root new-root :module "main"))
+      (uiop:delete-directory-tree old-root :validate t :if-does-not-exist :ignore)
+      (uiop:delete-directory-tree new-root :validate t :if-does-not-exist :ignore))))
+
+(test stage9-interface-compatibility
+  (is (null (stage9-differences
+             "main: () -> Int = () => 1
+export main"
+             "main: () -> Int = () => 2
+export main")))
+  (let ((differences
+          (stage9-differences
+           "main: () -> Int = () => 1
+extra: Int = 2
+export { main }"
+           "main: () -> Int = () => 1
+extra: Int = 2
+export { main, extra }")))
+    (is (= 1 (length differences)))
+    (is (eq :export-added (castam:interface-difference-code (first differences))))
+    (is (eq :compatible
+            (castam:interface-difference-caller-impact (first differences)))))
+  (let ((differences
+          (stage9-differences
+           "main: () -> Int = () => 1
+export { main }"
+           "main: () -> Bool = () => True
+export { main }")))
+    (is (find :signature-changed differences
+              :key #'castam:interface-difference-code))
+    (is (eq :breaking
+            (castam:interface-difference-caller-impact
+             (find :signature-changed differences
+                   :key #'castam:interface-difference-code))))
+    (is (eq :breaking
+            (castam:interface-difference-implementer-impact
+             (find :signature-changed differences
+                   :key #'castam:interface-difference-code)))))
+  (let ((differences
+          (stage9-differences
+           "Color = choice { Red }
+export { Color }"
+           "Color = choice { Red, Blue }
+export { Color }")))
+    (is (find :constructor-added differences
+              :key #'castam:interface-difference-code))
+    (is (eq :breaking
+            (castam:interface-difference-caller-impact
+             (find :constructor-added differences
+                   :key #'castam:interface-difference-code)))))
+  (let ((differences
+          (stage9-differences
+           "Iface = interface (A: Type) => { run: (A) -> Int }
+export { Iface }"
+           "Iface = interface (A: Type) => { run: total ((A) -> Int) }
+export { Iface }")))
+    (let ((difference
+            (find :interface-total-added differences
+                  :key #'castam:interface-difference-code)))
+      (is (not (null difference)))
+      (is (eq :compatible
+              (castam:interface-difference-caller-impact difference)))
+      (is (eq :breaking
+              (castam:interface-difference-implementer-impact difference)))))
+  (let ((differences
+          (stage9-differences
+           "Iface = interface (A: Type) => { run: total ((A) -> Int) }
+export { Iface }"
+           "Iface = interface (A: Type) => { run: (A) -> Int }
+export { Iface }")))
+    (let ((difference
+            (find :interface-total-removed differences
+                  :key #'castam:interface-difference-code)))
+      (is (not (null difference)))
+      (is (eq :breaking
+              (castam:interface-difference-caller-impact difference)))
+      (is (eq :compatible
+              (castam:interface-difference-implementer-impact difference)))))
+  (let ((differences
+          (stage9-differences
+           "Iface = interface (A: Type) => { run: (A) -> Int }
+export { Iface }"
+           "Iface = interface (A: Type) => { run: (A) -> Int, stop: (A) -> Bool }
+export { Iface }")))
+    (let ((difference
+            (find :interface-method-added differences
+                  :key #'castam:interface-difference-code)))
+      (is (not (null difference)))
+      (is (eq :compatible
+              (castam:interface-difference-caller-impact difference)))
+      (is (eq :breaking
+              (castam:interface-difference-implementer-impact difference))))))
