@@ -733,3 +733,84 @@ main: () -> Bool = () => eq(b, b)"))
     (is (castam::rt-constructor-p value))
     (is (equal castam::*true-constructor-name* (castam::rt-constructor-name value)))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(test stage7-project-manifest-evaluation-and-search-roots
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "meta.ctm"
+                       "flag: String = \"demo\"
+count: Int = let @Some(n) = Int.parse(\"7\") else 0 in n
+export { flag, count }")
+    (stage7-write-file root "project.ctm"
+                       "@{ flag, count } = import(\"meta\")
+export {
+  name = flag,
+  root = \"proj\",
+  lib = [\"lib\"],
+  main = if eqInt(count, 7) then \"src/main.ctm\" else \"missing.ctm\",
+  entry = \"main\"
+}")
+    (stage7-write-file root "proj/src/main.ctm"
+                       "import(\"util\")
+main: () -> Int = () => double(21)
+export { main }")
+    (stage7-write-file root "proj/lib/util.ctm"
+                       "double: Int -> Int = x => x * 2
+export { double }")
+    (let ((value (castam:run-project root)))
+      (is (castam::rt-integer-p value))
+      (is (= 42 (castam::rt-integer-value value))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "project.ctm"
+                       "export { main = \"main.ctm\" }")
+    (stage7-write-file root "main.ctm"
+                       "main: () -> Int = () => 5
+export main")
+    (let ((value (castam:run-project root)))
+      (is (castam::rt-integer-p value))
+      (is (= 5 (castam::rt-integer-value value))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(test stage7-project-manifest-errors
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "project.ctm"
+                       "export { root = \"proj\", lib = [\"lib\"], main = \"src/main.ctm\", entry = \"main\" }")
+    (stage7-write-file root "proj/src/main.ctm"
+                       "main: () -> Int = () => 1
+other: () -> Int = () => 2
+export { main }")
+    (is (eq :entry-not-found
+            (stage7-diagnostic-code
+             (castam:run-project root :entry "other"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "project.ctm"
+                       "export { root = \"proj\" }")
+    (is (eq :missing-main
+            (stage7-diagnostic-code (castam:run-project root))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "project.ctm"
+                       "export { unknown = \"x\" }")
+    (is (eq :invalid-project-manifest
+            (stage7-diagnostic-code (castam:check-project root))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "project.ctm"
+                       "export { root = \"../outside\" }")
+    (is (eq :invalid-project-manifest
+            (stage7-diagnostic-code (castam:check-project root))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "project.ctm"
+                       "import(\"only\")
+export { main = \"main.ctm\" }")
+    (stage7-write-file root "lib/only.ctm"
+                       "x: Int = 1
+export { x }")
+    (stage7-write-file root "main.ctm"
+                       "main: () -> Int = () => 1
+export main")
+    (is (eq :module-not-found
+            (stage7-diagnostic-code (castam:run-project root))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
