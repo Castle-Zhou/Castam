@@ -50,12 +50,6 @@
   key
   span)
 
-(defstruct continuation-if
-  then
-  else
-  env
-  span)
-
 (defstruct continuation-let
   body
   env
@@ -743,14 +737,6 @@
                                 :span (erased-record-value-span control))
                                (runtime-task-continuation task))
                          (runtime-task-enter task (first entries) env)))))
-                (erased-if
-                 (push (make-continuation-if
-                        :then (erased-if-then control)
-                        :else (erased-if-else control)
-                        :env env
-                        :span (erased-if-span control))
-                       (runtime-task-continuation task))
-                 (runtime-task-enter task (erased-if-condition control) env))
                 (erased-projection
                  (push (make-continuation-projection
                         :slot (erased-projection-slot control)
@@ -958,17 +944,6 @@
                               :span (continuation-projection-span frame)
                               :value value))
                            (runtime-task-produce task (nth slot slots)))))
-                      (continuation-if
-                       (let ((condition
-                               (oracle-condition-boolean
-                                (runtime-task-value task)
-                                :span (continuation-if-span frame))))
-                         (runtime-task-enter
-                          task
-                          (if condition
-                              (continuation-if-then frame)
-                              (continuation-if-else frame))
-                          (continuation-if-env frame))))
                       (continuation-let
                        (let* ((frame-env (continuation-let-env frame))
                               (bound (runtime-task-value task))

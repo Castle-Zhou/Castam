@@ -1050,23 +1050,6 @@
                (actual (mc-join-all branch-actuals)))
           (values actual usage))))))
 
-(defun mc-analyze-if
-    (context term runtime-p expected-type)
-  (multiple-value-bind (condition-actual condition-usage)
-      (mc-analyze context (core-if-condition term) runtime-p nil)
-    (declare (ignore condition-actual))
-    (multiple-value-bind (then-actual then-usage)
-        (mc-analyze context (core-if-then term) runtime-p expected-type)
-      (multiple-value-bind (else-actual else-usage)
-          (mc-analyze context (core-if-else term) runtime-p expected-type)
-        (let* ((branches
-                 (mc-usage-merge-branches
-                  (list then-usage else-usage)))
-               (usage
-                 (mc-usage-merge-sequential condition-usage branches)))
-          (values (mc-join then-actual else-actual)
-                  usage))))))
-
 (defun mc-analyze-rec-group
     (context term runtime-p expected-type)
   (declare (ignore expected-type))
@@ -1178,8 +1161,6 @@
      (mc-analyze-projection context term runtime-p expected-type))
     (core-let
      (mc-analyze-let context term runtime-p expected-type))
-    (core-if
-     (mc-analyze-if context term runtime-p expected-type))
     (core-constructor-spec
      (values :erased nil))
     (core-choice

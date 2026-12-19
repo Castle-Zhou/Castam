@@ -77,12 +77,6 @@
   value
   span)
 
-(defstruct core-if
-  condition
-  then
-  else
-  span)
-
 (defstruct core-constructor-spec
   name
   payload-types
@@ -323,12 +317,6 @@
         :span (core-let-span term))))
     (core-literal
      term)
-    (core-if
-     (make-core-if
-      :condition (core-walk (core-if-condition term) on-var depth)
-      :then (core-walk (core-if-then term) on-var depth)
-      :else (core-walk (core-if-else term) on-var depth)
-      :span (core-if-span term)))
     (core-constructor-spec
      (make-core-constructor-spec
       :name (core-constructor-spec-name term)

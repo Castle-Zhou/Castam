@@ -67,11 +67,6 @@
        ,(core-term->s-expression (core-let-body term))))
     (core-literal
      `(:literal ,(core-literal-kind term) ,(core-literal-value term)))
-    (core-if
-     `(:if
-       ,(core-term->s-expression (core-if-condition term))
-       ,(core-term->s-expression (core-if-then term))
-       ,(core-term->s-expression (core-if-else term))))
     (core-constructor-spec
      `(:constructor-spec
        ,(core-constructor-spec-name term)
@@ -107,9 +102,10 @@
                 (core-case-alternative-binders term))
        ,@(when (core-case-alternative-impossible-p term)
            '(:impossible))
-       ,(core-term->s-expression
-         (or (core-case-alternative-body term)
-             (make-core-literal :kind :boolean :value nil)))))
+       ,(if (core-case-alternative-body term)
+            (core-term->s-expression
+             (core-case-alternative-body term))
+            nil)))
     (core-case
      `(:case
        ,(core-term->s-expression (core-case-scrutinee term))

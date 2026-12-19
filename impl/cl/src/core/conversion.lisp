@@ -125,7 +125,6 @@
 (defun %check-pi-value (pi-type value)
   (cond
     ((or (sem-neutral-p value)
-         (sem-blocked-if-p value)
          (sem-wf-rec-closure-p value))
      nil)
     ((sem-lam-group-p value)
@@ -147,34 +146,7 @@
          (:string
           (string= (sem-literal-value left)
                    (sem-literal-value right)))
-         (:boolean
-          (eq (sem-literal-value left)
-              (sem-literal-value right)))
          (otherwise nil))))
-
-(defun %convert-blocked-if (left right context)
-  (let ((condition-left (sem-blocked-if-condition left))
-        (condition-right (sem-blocked-if-condition right)))
-    (multiple-value-bind (ok reason)
-        (%convert-canonical condition-left condition-right context)
-      (unless ok
-        (return-from %convert-blocked-if
-          (values nil (or reason :blocked-if-condition))))))
-  (multiple-value-bind (ok reason)
-      (%convert-canonical (sem-blocked-if-then left)
-                          (sem-blocked-if-then right)
-                          context)
-    (unless ok
-      (return-from %convert-blocked-if
-        (values nil (or reason :blocked-if-branch)))))
-  (multiple-value-bind (ok reason)
-      (%convert-canonical (sem-blocked-if-else left)
-                          (sem-blocked-if-else right)
-                          context)
-    (unless ok
-      (return-from %convert-blocked-if
-        (values nil (or reason :blocked-if-branch)))))
-  (values t :equal))
 
 (defun %convert-meta (left right context)
   (unless (eq (sem-meta-cell left) (sem-meta-cell right))
@@ -531,8 +503,6 @@
      (%convert-neutral left right context))
     ((and (sem-blocked-case-p left) (sem-blocked-case-p right))
      (%convert-blocked-case left right context))
-    ((and (sem-blocked-if-p left) (sem-blocked-if-p right))
-     (%convert-blocked-if left right context))
     (t
      (values nil :type-head-mismatch))))
 
@@ -599,22 +569,6 @@
      (%convert-meta left right context))
     ((or (sem-meta-p left) (sem-meta-p right))
      (values nil :meta-mismatch))
-    ((and (sem-blocked-if-p left) (sem-blocked-if-p right))
-     (%convert-blocked-if left right context))
-    ((sem-blocked-if-p left)
-     (multiple-value-bind (ok reason)
-         (%convert-canonical (sem-blocked-if-then left) right context)
-       (unless ok
-         (return-from %convert-canonical
-           (values nil (or reason :blocked-if-branch)))))
-     (multiple-value-bind (ok reason)
-         (%convert-canonical (sem-blocked-if-else left) right context)
-       (unless ok
-         (return-from %convert-canonical
-           (values nil (or reason :blocked-if-branch)))))
-     (values t :equal))
-    ((sem-blocked-if-p right)
-     (%convert-canonical right left context))
     ((and (sem-blocked-case-p left) (sem-blocked-case-p right))
      (%convert-blocked-case left right context))
     ((and (sem-constructor-p left) (sem-constructor-p right))

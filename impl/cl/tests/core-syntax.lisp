@@ -228,7 +228,7 @@
     (is (equal '(:field "proof" (:global "std:Equal") :affine :erased)
                (castam::core-field->s-expression stealth)))))
 
-(test core-printer-covers-literals-and-if
+(test core-printer-covers-literals
   (let ((cases
           (list
            (cons (castam::make-core-literal :kind :integer :value 42)
@@ -236,32 +236,24 @@
            (cons (castam::make-core-literal :kind :float :value 1.5)
                  '(:literal :float 1.5))
            (cons (castam::make-core-literal :kind :string :value "yes")
-                 '(:literal :string "yes"))
-           (cons (castam::make-core-literal :kind :boolean :value t)
-                 '(:literal :boolean t))
-           (cons (castam::make-core-if
-                  :condition (core-test-var 0)
-                  :then (castam::make-core-literal :kind :integer :value 1)
-                  :else (castam::make-core-literal :kind :integer :value 2))
-                 '(:if (:var 0) (:literal :integer 1)
-                       (:literal :integer 2))))))
+                 '(:literal :string "yes")))))
     (dolist (test-case cases)
       (is (equal (cdr test-case)
                  (castam::core-term->s-expression (car test-case)))))))
 
-(test core-shift-walks-literal-and-if
-  (let* ((term (castam::make-core-if
-                :condition (core-test-var 0)
-                :then (castam::make-core-literal :kind :integer :value 1)
-                :else (core-test-var 1)))
+(test core-shift-walks-literals-and-vars
+  (let* ((term (castam::make-core-app-group
+                :function (core-test-var 0)
+                :arguments (list (castam::make-core-literal
+                                  :kind :integer :value 1)
+                                 (core-test-var 1))))
          (shifted (castam::core-shift term 2 0)))
-    (is (castam::core-if-p shifted))
     (is (= 2 (castam::core-var-index
-              (castam::core-if-condition shifted))))
+              (castam::core-app-group-function shifted))))
     (is (= 3 (castam::core-var-index
-              (castam::core-if-else shifted))))
+              (second (castam::core-app-group-arguments shifted)))))
     (is (= 1 (castam::core-literal-value
-              (castam::core-if-then shifted))))))
+              (first (castam::core-app-group-arguments shifted)))))))
 
 (test core-choice-and-constructor-print-and-shift
   (let* ((nat (core-test-global "std:Nat"))

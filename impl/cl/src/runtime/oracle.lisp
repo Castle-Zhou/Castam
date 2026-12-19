@@ -38,13 +38,6 @@
                                :span (erased-literal-span literal)
                                :term literal))
        (make-rt-string :value value))
-      (:boolean
-       (unless (or (eq value t) (eq value nil))
-         (signal-runtime-error :invalid-erased-term
-                               "boolean literal is malformed"
-                               :span (erased-literal-span literal)
-                               :term literal))
-       (oracle-boolean-constructor value))
       (otherwise
        (signal-runtime-error :invalid-erased-term
                              (format nil "unknown literal kind ~S" kind)

@@ -490,10 +490,23 @@ main: () -> Nat = () => add(2, 3)")
          (body
            (castam::make-core-lam-group
             :binders (list b-binder x-binder)
-            :body (castam::make-core-if
-                   :condition (kt-var 1)
-                   :then (kt-var 0)
-                   :else (kt-literal :integer 1)))))
+            :body (castam::make-core-case
+                   :scrutinee (kt-var 1)
+                   :scrutinee-type bool
+                   :result-type int
+                   :motive nil
+                   :alternatives
+                   (list
+                    (castam::make-core-case-alternative
+                     :constructor-name "True"
+                     :constructor-unique-id "std:True"
+                     :binders nil
+                     :body (kt-var 0))
+                    (castam::make-core-case-alternative
+                     :constructor-name "False"
+                     :constructor-unique-id "std:False"
+                     :binders nil
+                     :body (kt-literal :integer 1)))))))
     (is (eq :linear-unused
             (stage6-check-core
              (stage6-kernel-definition

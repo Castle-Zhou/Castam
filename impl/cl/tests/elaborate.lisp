@@ -40,10 +40,6 @@
   (when term
     (cond
       ((funcall predicate term) t)
-      ((castam::core-if-p term)
-       (or (core-contains-form-p (castam::core-if-condition term) predicate)
-           (core-contains-form-p (castam::core-if-then term) predicate)
-           (core-contains-form-p (castam::core-if-else term) predicate)))
       ((castam::core-lam-group-p term)
        (core-contains-form-p (castam::core-lam-group-body term) predicate))
       ((castam::core-app-group-p term)
@@ -71,10 +67,6 @@
   (cond
     ((null term) 0)
     ((funcall predicate term) 1)
-    ((castam::core-if-p term)
-     (+ (core-form-count (castam::core-if-condition term) predicate)
-        (core-form-count (castam::core-if-then term) predicate)
-        (core-form-count (castam::core-if-else term) predicate)))
     ((castam::core-lam-group-p term)
      (core-form-count (castam::core-lam-group-body term) predicate))
     ((castam::core-app-group-p term)
@@ -209,6 +201,14 @@ main: Int = let @ = { y = x } in y")
                  (castam::core-definition-body
                   (elab-definition program "main:main")))))
       (is (core-contains-form-p body #'castam::core-case-p))))
+  (let ((program
+          (elab-ok "main: Bool -> Bool = b => if b then False else True")))
+    (let ((body (castam::core-lam-group-body
+                 (castam::core-definition-body
+                  (elab-definition program "main:main")))))
+      (is (core-contains-form-p body #'castam::core-case-p))))
+  (is (eq :branch-type-mismatch
+          (elab-code "value = if True then 1 else \"no\"")))
   (elab-ok "main: String = if True then \"yes\" else \"no\"")
   (is (eq :type-mismatch
           (elab-code "main: Bool = if 1 then True else False")))

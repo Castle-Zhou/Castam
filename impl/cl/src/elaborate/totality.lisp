@@ -260,10 +260,6 @@
      (total-walk-term (core-projection-object term) stack))
     (core-let
      (total-walk-let term stack))
-    (core-if
-     (total-walk-term (core-if-condition term) stack)
-     (total-walk-term (core-if-then term) stack)
-     (total-walk-term (core-if-else term) stack))
     (core-choice
      (total-walk-choice term stack))
     (core-constructor-spec

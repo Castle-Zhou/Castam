@@ -1358,13 +1358,6 @@
                   (semantic-has-unsolved-meta-p
                    (sem-record-entry-value entry) visited))
                 (sem-record-value-entries value)))
-         ((sem-blocked-if-p value)
-          (or (semantic-has-unsolved-meta-p
-               (sem-blocked-if-condition value) visited)
-              (semantic-has-unsolved-meta-p
-               (sem-blocked-if-then value) visited)
-              (semantic-has-unsolved-meta-p
-               (sem-blocked-if-else value) visited)))
          (t nil))))))
 
 (defun substitute-semantic-pattern (value var-level-map bindings)
@@ -1463,12 +1456,6 @@
                              (sem-record-value-entries value))
                      :term (sem-record-value-term value)
                      :span (sem-record-value-span value)))
-                   ((sem-blocked-if-p value)
-                    (make-sem-blocked-if
-                     :condition (rec (sem-blocked-if-condition value))
-                     :then (rec (sem-blocked-if-then value))
-                     :else (rec (sem-blocked-if-else value))
-                     :span (sem-blocked-if-span value)))
                    (t value)))))
       (rec value))))
 

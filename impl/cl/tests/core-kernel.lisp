@@ -9,6 +9,13 @@
 (defun kt-global (id)
   (castam::make-core-global :id id))
 
+(defun kt-bool (value)
+  (castam::make-core-constructor
+   :owner (kt-global "std:Bool")
+   :name (if value "True" "False")
+   :unique-id (if value "std:True" "std:False")
+   :arguments nil))
+
 (defun kt-var (index)
   (castam::make-core-var :index index))
 
@@ -98,17 +105,13 @@
            (castam::make-sem-level-zero))))
     (dolist (pair '(("std:Float" :float 1.5)
                     ("std:Int" :integer 7)
-                    ("std:String" :string "s")
-                    ("std:Bool" :boolean t)))
+                    ("std:String" :string "s")))
       (let* ((name (first pair))
              (kind (second pair))
              (value (third pair))
              (literal (kt-literal kind value))
              (type (castam::infer-core-term env ctx literal))
-             (expected
-               (if (string= name "std:Bool")
-                   (kt-type-value env ctx (kt-global "std:Bool"))
-                   (castam::make-sem-neutral-global name))))
+             (expected (castam::make-sem-neutral-global name)))
         (multiple-value-bind (ok reason)
             (castam::convert-type type expected)
           (is (not (null ok)))
@@ -189,7 +192,7 @@
              (lambda ()
                (castam::infer-core-term
                 env ctx
-                (kt-universe (kt-literal :boolean t)))))))))
+                (kt-universe (kt-bool t)))))))))
 
 (test kernel-pi-lambda-application
   (let* ((env (kt-env))
@@ -393,18 +396,18 @@
       (is (keywordp reason)))
     (let ((value (kt-record-value
                   (list (kt-entry "n" (kt-literal :integer 3))
-                        (kt-entry "flag" (kt-literal :boolean t))))))
+                        (kt-entry "flag" (kt-bool t))))))
       (is (eq value
               (castam::check-core-term env ctx value record-type))))
     (dolist (value (list
                     (kt-record-value
-                     (list (kt-entry "flag" (kt-literal :boolean t))
+                     (list (kt-entry "flag" (kt-bool t))
                            (kt-entry "n" (kt-literal :integer 3))))
                     (kt-record-value
                      (list (kt-entry "n" (kt-literal :integer 3))))
                     (kt-record-value
                      (list (kt-entry "n" (kt-literal :integer 3))
-                           (kt-entry "flag" (kt-literal :boolean t))
+                           (kt-entry "flag" (kt-bool t))
                            (kt-entry "extra" (kt-literal :integer 4))))))
       (is (eq :record-field-mismatch
               (kt-error-code
@@ -417,7 +420,7 @@
                 env ctx
                 (kt-record-value
                  (list (kt-entry "n" (kt-literal :string "bad"))
-                       (kt-entry "flag" (kt-literal :boolean t))))
+                       (kt-entry "flag" (kt-bool t))))
                 record-type)))))
     (is (eq :duplicate-field
             (kt-error-code
@@ -482,52 +485,59 @@
                 (castam::check-core-term
                  env ctx value dependent-type)))))))
 
-(test kernel-if-and-let
+(test kernel-case-and-let
   (let* ((env (kt-env))
          (ctx (kt-ctx))
          (int (kt-global "std:Int"))
-         (if-term
-           (castam::make-core-if
-            :condition (kt-literal :boolean t)
-            :then (kt-literal :integer 1)
-            :else (kt-literal :integer 2))))
-    (let ((type (castam::infer-core-term env ctx if-term)))
+         (case-term
+           (castam::make-core-case
+            :scrutinee (kt-bool t)
+            :scrutinee-type (kt-global "std:Bool")
+            :result-type int
+            :motive nil
+            :alternatives
+            (list
+             (castam::make-core-case-alternative
+              :constructor-name "True"
+              :constructor-unique-id "std:True"
+              :binders nil
+              :body (kt-literal :integer 1))
+             (castam::make-core-case-alternative
+              :constructor-name "False"
+              :constructor-unique-id "std:False"
+              :binders nil
+              :body (kt-literal :integer 2))))))
+    (let ((type (castam::infer-core-term env ctx case-term)))
       (is (castam::sem-neutral-p type))
       (is (equal "std:Int"
                  (castam::sem-neutral-head-value
                   (castam::sem-neutral-head type)))))
-    (is (eq if-term
+    (is (eq case-term
             (castam::check-core-term
-             env ctx if-term
+             env ctx case-term
              (kt-type-value env ctx int))))
-    (is (eq :type-mismatch
+    (is (eq :not-a-choice
             (kt-error-code
              (lambda ()
                (castam::infer-core-term
                 env ctx
-                (castam::make-core-if
-                 :condition (kt-literal :integer 1)
-                 :then (kt-literal :integer 1)
-                 :else (kt-literal :integer 2)))))))
-    (is (eq :branch-type-mismatch
-            (kt-error-code
-             (lambda ()
-               (castam::infer-core-term
-                env ctx
-                (castam::make-core-if
-                 :condition (kt-literal :boolean t)
-                 :then (kt-literal :integer 1)
-                 :else (kt-literal :string "no")))))))
-    (is (eq :type-mismatch
-            (kt-error-code
-             (lambda ()
-               (castam::check-core-term
-                env ctx
-                (castam::make-core-if
-                 :condition (kt-literal :boolean t)
-                 :then (kt-literal :integer 1)
-                 :else (kt-literal :integer 2))
-                (kt-type-value env ctx (kt-global "std:String"))))))))
+                (castam::make-core-case
+                 :scrutinee (kt-literal :integer 1)
+                 :scrutinee-type (kt-global "std:Bool")
+                 :result-type int
+                 :motive nil
+                 :alternatives
+                 (list
+                  (castam::make-core-case-alternative
+                   :constructor-name "True"
+                   :constructor-unique-id "std:True"
+                   :binders nil
+                   :body (kt-literal :integer 1))
+                  (castam::make-core-case-alternative
+                   :constructor-name "False"
+                   :constructor-unique-id "std:False"
+                   :binders nil
+                   :body (kt-literal :integer 2))))))))))
   (let* ((env (kt-env))
          (ctx (kt-ctx))
          (int-type (kt-type-value env ctx (kt-global "std:Int")))

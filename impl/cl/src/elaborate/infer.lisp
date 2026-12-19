@@ -526,17 +526,6 @@
                (semantic-known-multiplicity
                 field-type (core-effective-field-multiplicity field))
                :default))))
-      ((core-if-p core)
-       (let ((left
-               (core-expression-known-multiplicity
-                state context (core-if-then core)))
-             (right
-               (core-expression-known-multiplicity
-                state context (core-if-else core))))
-         (cond
-           ((or (eq left :linear) (eq right :linear)) :linear)
-           ((or (eq left :affine) (eq right :affine)) :affine)
-           (t :default))))
       ((core-app-group-p core)
        (let ((function-type
                (handler-case
@@ -1455,20 +1444,6 @@
                         :span (core-let-span node))
                        (or binders-replaced value-replaced
                            body-replaced))))))
-               (core-if
-                (multiple-value-bind (condition c-replaced)
-                    (rec (core-if-condition node) current-depth)
-                  (multiple-value-bind (then t-replaced)
-                      (rec (core-if-then node) current-depth)
-                    (multiple-value-bind (else e-replaced)
-                        (rec (core-if-else node) current-depth)
-                      (values
-                       (make-core-if
-                        :condition condition
-                        :then then
-                        :else else
-                        :span (core-if-span node))
-                       (or c-replaced t-replaced e-replaced))))))
                (core-constructor-spec
                 (multiple-value-bind (payloads replaced)
                     (rec-list (core-constructor-spec-payload-types node)

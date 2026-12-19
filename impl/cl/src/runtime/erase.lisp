@@ -53,12 +53,6 @@
   key
   span)
 
-(defstruct erased-if
-  condition
-  then
-  else
-  span)
-
 (defstruct erased-let
   binder
   value
@@ -441,24 +435,6 @@
              :release-p (erase-release-needed-p
                          binder (core-let-body term) 0)))))))
 
-(defun erase-if-infer (context term global-env)
-  (let* ((kernel-context (erase-context-kernel-context context))
-         (type (infer-core-term global-env kernel-context term)))
-    (make-erased-if
-     :condition (erase-infer context (core-if-condition term) global-env)
-     :then (erase-check context (core-if-then term) type global-env)
-     :else (erase-check context (core-if-else term) type global-env)
-     :span (core-if-span term))))
-
-(defun erase-if-check (context term expected-type global-env)
-  (make-erased-if
-   :condition (erase-infer context (core-if-condition term) global-env)
-   :then (erase-check context (core-if-then term)
-                      expected-type global-env)
-   :else (erase-check context (core-if-else term)
-                      expected-type global-env)
-   :span (core-if-span term)))
-
 (defun erase-choice-constructor-tag (choice spec)
   (let ((unique-id (core-constructor-spec-unique-id spec)))
     (cond
@@ -693,8 +669,6 @@
       :kind (core-literal-kind term)
       :value (core-literal-value term)
       :span (core-literal-span term)))
-    (core-if
-     (erase-if-infer context term global-env))
     (core-lam-group
      (let* ((kernel-context (erase-context-kernel-context context))
             (type (infer-core-term global-env kernel-context term)))
@@ -804,8 +778,6 @@
          (erase-record-value-check
           context term expected-type global-env)
          (erase-infer context term global-env)))
-    ((core-if-p term)
-     (erase-if-check context term expected-type global-env))
     ((core-let-p term)
      (erase-let-check context term expected-type global-env))
     ((core-case-p term)

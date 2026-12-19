@@ -151,12 +151,16 @@ u: Unit = {}"))
       (is (equal "True"
                  (castam::erased-case-alternative-constructor-name
                   true-branch)))
+      (is (equal "std:True"
+                 (castam::erased-case-alternative-tag true-branch)))
       (is (= 1
              (castam::erased-literal-value
               (castam::erased-case-alternative-body true-branch))))
       (is (equal "False"
                  (castam::erased-case-alternative-constructor-name
                   false-branch)))
+      (is (equal "std:False"
+                 (castam::erased-case-alternative-tag false-branch)))
       (is (= 2
              (castam::erased-literal-value
               (castam::erased-case-alternative-body false-branch)))))))
@@ -264,8 +268,30 @@ h: (x: affine Int) -> affine Int = x => x"))
   (castam::make-erased-projection
    :object object :slot slot :key (or key "f")))
 
-(defun rt-if (condition then else)
-  (castam::make-erased-if :condition condition :then then :else else))
+(defun rt-bool-term (value)
+  (castam::make-erased-constructor
+   :tag (if value "std:True" "std:False")
+   :name (if value "True" "False")
+   :unique-id (if value "std:True" "std:False")
+   :arguments nil))
+
+(defun rt-bool-case (condition then else)
+  (castam::make-erased-case
+   :scrutinee condition
+   :alternatives
+   (list
+    (castam::make-erased-case-alternative
+     :tag "std:True"
+     :constructor-name "True"
+     :constructor-unique-id "std:True"
+     :binders nil
+     :body then)
+    (castam::make-erased-case-alternative
+     :tag "std:False"
+     :constructor-name "False"
+     :constructor-unique-id "std:False"
+     :binders nil
+     :body else))))
 
 (defun runtime-error-code* (thunk)
   (handler-case
@@ -275,8 +301,8 @@ h: (x: affine Int) -> affine Int = x => x"))
 
 (test runtime-boolean-values-use-constructors
   (let* ((program (rt-program))
-         (true-value (castam::eval-erased-term (rt-lit :boolean t) program))
-         (false-value (castam::eval-erased-term (rt-lit :boolean nil) program))
+         (true-value (castam::eval-erased-term (rt-bool-term t) program))
+         (false-value (castam::eval-erased-term (rt-bool-term nil) program))
          (wrapped (castam::foreign-descriptor-wrap-result t "bool"))
          (coerced (castam::foreign-descriptor-coerce-argument
                    true-value "bool" nil)))
@@ -416,42 +442,42 @@ h: (x: affine Int) -> affine Int = x => x"))
              (rt-record (list bad-missing bad-call))
              program)))))
 
-(test runtime-if-only-evaluates-selected-branch-and-short-circuits
+(test runtime-case-only-evaluates-selected-branch-and-short-circuits
   (let ((bad (rt-projection (rt-record nil) 0 "x"))
         (program (rt-program)))
     (is (= 42
            (castam::rt-integer-value
             (castam::eval-erased-term
-             (rt-if (rt-lit :boolean t)
-                    (rt-lit :integer 42)
-                    bad)
+             (rt-bool-case (rt-bool-term t)
+                           (rt-lit :integer 42)
+                           bad)
              program))))
     (is (= 7
            (castam::rt-integer-value
             (castam::eval-erased-term
-             (rt-if (rt-lit :boolean nil)
-                    bad
-                    (rt-lit :integer 7))
+             (rt-bool-case (rt-bool-term nil)
+                           bad
+                           (rt-lit :integer 7))
              program))))
     (is (eq nil
             (castam::oracle-condition-boolean
              (castam::eval-erased-term
-              (rt-if (rt-lit :boolean nil)
-                     bad
-                     (rt-lit :boolean nil))
+              (rt-bool-case (rt-bool-term nil)
+                            bad
+                            (rt-bool-term nil))
               program))))
     (is (eq t
             (castam::oracle-condition-boolean
              (castam::eval-erased-term
-              (rt-if (rt-lit :boolean t)
-                     (rt-lit :boolean t)
-                     bad)
+              (rt-bool-case (rt-bool-term t)
+                            (rt-bool-term t)
+                            bad)
               program))))
-    (is (eq :not-a-boolean
+    (is (eq :pattern-match-failure
             (rt-error-code
-             (rt-if (rt-lit :integer 1)
-                    (rt-lit :integer 1)
-                    (rt-lit :integer 2))
+             (rt-bool-case (rt-lit :integer 1)
+                           (rt-lit :integer 1)
+                           (rt-lit :integer 2))
              program)))))
 
 (test runtime-let-projection-and-structured-errors
@@ -572,10 +598,6 @@ main: () -> String = () => pick(True)"))
     ((castam::erased-wf-rec-p term)
      (and (erased-only-term-p (castam::erased-wf-rec-step term))
           (erased-only-term-p (castam::erased-wf-rec-index term))))
-    ((castam::erased-if-p term)
-     (and (erased-only-term-p (castam::erased-if-condition term))
-          (erased-only-term-p (castam::erased-if-then term))
-          (erased-only-term-p (castam::erased-if-else term))))
     ((castam::erased-let-p term)
      (and (erased-only-term-p (castam::erased-let-value term))
           (erased-only-term-p (castam::erased-let-body term))))

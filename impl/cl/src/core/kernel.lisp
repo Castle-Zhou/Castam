@@ -104,7 +104,6 @@
     (core-global (core-global-span term))
     (core-universe (core-universe-span term))
     (core-literal (core-literal-span term))
-    (core-if (core-if-span term))
     (core-pi-group (core-pi-group-span term))
     (core-lam-group (core-lam-group-span term))
     (core-app-group (core-app-group-span term))
@@ -622,13 +621,6 @@
                        :span (core-literal-span term)
                        :term term))
        "std:String")
-      (:boolean
-       (unless (or (eq value t) (eq value nil))
-         (kernel-error :invalid-literal
-                       "boolean literal must hold T or NIL"
-                       :span (core-literal-span term)
-                       :term term))
-       *bool-type-id*)
       (otherwise
        (kernel-error :invalid-literal
                      (format nil "unknown literal kind ~S" kind)
@@ -1087,13 +1079,6 @@
            (some (lambda (entry)
                    (kernel-semantic-contains-level-p entry level))
                  (sem-blocked-case-env value))))
-      ((sem-blocked-if-p value)
-       (or (kernel-semantic-contains-level-p
-            (sem-blocked-if-condition value) level)
-           (kernel-semantic-contains-level-p
-            (sem-blocked-if-then value) level)
-           (kernel-semantic-contains-level-p
-            (sem-blocked-if-else value) level)))
       ((sem-lam-group-p value)
        (some (lambda (entry)
                (kernel-semantic-contains-level-p entry level))
@@ -1793,13 +1778,6 @@
           (core-let-value term) targets depth)
          (core-term-target-var-occurs-p
           (core-let-body term) targets (1+ depth))))
-    (core-if
-     (or (core-term-target-var-occurs-p
-          (core-if-condition term) targets depth)
-         (core-term-target-var-occurs-p
-          (core-if-then term) targets depth)
-         (core-term-target-var-occurs-p
-          (core-if-else term) targets depth)))
     (core-choice
      (some (lambda (spec)
              (some (lambda (payload)
@@ -2447,26 +2425,6 @@
                       :step (make-sem-neutral-var (+ depth 2))
                       :span (core-wf-rec-span term)))))))))))
 
-(defun kernel-infer-if (global-env context term)
-  (let ((condition-term (core-if-condition term))
-        (then-term (core-if-then term))
-        (else-term (core-if-else term)))
-    (check-core-term global-env context condition-term
-                     (kernel-primitive-type global-env *bool-type-id*))
-    (let ((then-type (infer-core-term global-env context then-term))
-          (else-type (infer-core-term global-env context else-term)))
-      (multiple-value-bind (ok reason)
-          (convert-type then-type else-type)
-        (unless ok
-          (kernel-error :branch-type-mismatch
-                        "conditional branches have different types"
-                        :span (core-if-span term)
-                        :term term
-                        :expected then-type
-                        :actual else-type
-                        :reason reason)))
-      then-type)))
-
 (defun kernel-infer-meta (global-env context term)
   (let ((cell (core-meta-cell term)))
     (unless cell
@@ -2546,8 +2504,6 @@
        (kernel-infer-projection global-env context term))
       (core-let
        (kernel-infer-let global-env context term))
-      (core-if
-       (kernel-infer-if global-env context term))
       (core-choice
        (kernel-infer-choice global-env context term))
       (core-constructor
@@ -2692,18 +2648,6 @@
                                       global-env context entry-term))))))))
   term)
 
-(defun kernel-check-if (global-env context term expected-type)
-  (check-core-term global-env context
-                   (core-if-condition term)
-                   (kernel-primitive-type global-env *bool-type-id*))
-  (check-core-term global-env context
-                   (core-if-then term)
-                   expected-type)
-  (check-core-term global-env context
-                   (core-if-else term)
-                   expected-type)
-  term)
-
 (defun kernel-check-let (global-env context term expected-type)
   (let* ((binder (core-let-binder term))
          (binder-type-term (core-binder-type binder)))
@@ -2756,8 +2700,6 @@
               expected-type
               term)
              term)))
-      ((core-if-p term)
-       (kernel-check-if global-env context term expected-type))
       ((core-let-p term)
        (kernel-check-let global-env context term expected-type))
       (t
@@ -2829,8 +2771,7 @@
                 (when (sem-newtype-type-p value)
                   (setf (sem-newtype-type-source-global-id value) id
                         (sem-newtype-type-source-args value) arguments))
-                (unless (or (sem-blocked-case-p value)
-                            (sem-blocked-if-p value))
+                (unless (sem-blocked-case-p value)
                   value))
             (core-eval-error () nil)))))))
 
@@ -2959,15 +2900,6 @@
       :span (sem-record-value-span value)))
     ((sem-literal-p value)
      value)
-    ((sem-blocked-if-p value)
-     (make-sem-blocked-if
-      :condition (kernel-subst-semantic
-                  (sem-blocked-if-condition value) target replacement)
-      :then (kernel-subst-semantic
-             (sem-blocked-if-then value) target replacement)
-      :else (kernel-subst-semantic
-             (sem-blocked-if-else value) target replacement)
-      :span (sem-blocked-if-span value)))
     ((sem-equal-type-p value)
      (make-sem-equal-type
       :type (kernel-subst-semantic
@@ -3115,10 +3047,6 @@
                     (contains (core-let-value node))
                     (contains (core-let-body node))))
                (core-literal nil)
-               (core-if
-                (or (contains (core-if-condition node))
-                    (contains (core-if-then node))
-                    (contains (core-if-else node))))
                (core-constructor-spec
                 (some #'contains
                       (core-constructor-spec-payload-types node)))
@@ -3244,13 +3172,6 @@
           (core-let-value term) param-index depth)
          (core-term-contains-parameter-index-p
           (core-let-body term) param-index (1+ depth))))
-    (core-if
-     (or (core-term-contains-parameter-index-p
-          (core-if-condition term) param-index depth)
-         (core-term-contains-parameter-index-p
-          (core-if-then term) param-index depth)
-         (core-term-contains-parameter-index-p
-          (core-if-else term) param-index depth)))
     (core-choice
      (some (lambda (spec)
              (some (lambda (payload)

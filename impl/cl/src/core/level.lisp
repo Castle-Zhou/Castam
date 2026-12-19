@@ -146,8 +146,7 @@
              (semantic-value->level (second arguments)))))
          (t
           (make-sem-level-neutral value)))))
-    ((or (sem-literal-p value)
-         (sem-blocked-if-p value))
+    ((sem-literal-p value)
      (make-sem-level-neutral value))
     (t
      (make-sem-level-neutral value))))
