@@ -82,7 +82,7 @@
 
 (defun builtin-std-library-root ()
   (handler-case
-      (asdf:system-relative-pathname "castam" "std/")
+      (asdf:system-relative-pathname "castam" "../../stdlib/")
     (error ()
       (merge-pathnames "std/" (or *compile-file-pathname* #p"./")))))
 
