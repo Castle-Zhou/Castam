@@ -417,7 +417,10 @@
                  (make-core-pi-group
                   :binders param-binders
                   :result (make-core-universe
-                           :level (make-core-global :id "std:Z")
+                           :level (make-core-app-group
+                                   :function (make-core-global :id "std:S")
+                                   :arguments (list (make-core-global :id "std:Z"))
+                                   :span span)
                            :span span)
                   :total-p nil
                   :span span))
