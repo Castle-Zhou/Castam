@@ -584,6 +584,50 @@ exportImpl { Eq(Bool) }")
     (is (castam::surface-export-impl-p (nth 14 items)))
     (is (listp (castam::surface-ast->s-expression program)))))
 
+(test block-and-doc-comments
+  (let* ((program (program* "/* multi
+line */
+x = 1"))
+         (items (castam::surface-program-items program)))
+    (is (= 1 (length items)))
+    (is (= 3 (castam::span-start-line
+              (castam::surface-binding-span (first items))))))
+  (is (= 1 (length (castam::surface-program-items
+                    (program* "/* /* */ x = 1")))))
+  (dolist (source (list "/* unterminated" "/*/" "/** unterminated"))
+    (signals castam::lexer-error (program* source)))
+  (is (null (castam::surface-binding-documentation
+             (first-item "/**/ x = 1"))))
+  (is (equal "Adds one."
+             (castam::surface-binding-documentation
+              (first-item "/** Adds one. */ x = 1"))))
+  (is (equal "Adds one.
+Second line."
+             (castam::surface-binding-documentation
+              (first-item "/**
+ * Adds one.
+ * Second line.
+ */
+x = 1"))))
+  (is (equal "A
+B"
+             (castam::surface-binding-documentation
+              (first-item "/** A */ /** B */ x = 1"))))
+  (is (equal "Oracle doc"
+             (castam::surface-oracle-documentation
+              (first-item "/** Oracle doc */ oracle foo: Int"))))
+  (is (equal "Signature doc"
+             (castam::surface-signature-documentation
+              (first-item "/** Signature doc */ foo: Int"))))
+  (let* ((program (program* "f: (Int) -> Int = x =>
+  /** inner */
+  x + 1
+g = 2"))
+         (items (castam::surface-program-items program)))
+    (is (= 2 (length items)))
+    (is (null (castam::surface-binding-documentation (first items))))
+    (is (null (castam::surface-binding-documentation (second items))))))
+
 (test rendering-empty-input-and-spans
   (is (equal '(:infix "+"
                (:literal :integer "1")

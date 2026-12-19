@@ -364,6 +364,7 @@
         (in-string nil)
         (escaped nil)
         (in-comment nil)
+        (in-block-comment nil)
         (length (length source))
         (index 0))
     (loop while (< index length)
@@ -372,6 +373,12 @@
                  (in-comment
                   (when (char= character #\NewLine)
                     (setf in-comment nil)))
+                 (in-block-comment
+                  (when (and (char= character #\*)
+                             (< (1+ index) length)
+                             (char= (char source (1+ index)) #\/))
+                    (setf in-block-comment nil)
+                    (incf index)))
                  (in-string
                   (cond
                     (escaped (setf escaped nil))
@@ -382,6 +389,11 @@
                        (char= (char source (1+ index)) #\/))
                   (setf in-comment t)
                   (incf index))
+                 ((and (char= character #\/)
+                       (< (1+ index) length)
+                       (char= (char source (1+ index)) #\*))
+                  (setf in-block-comment t)
+                  (incf index))
                  ((char= character #\")
                   (setf in-string t))
                  ((member character '(#\( #\[ #\{))
@@ -391,7 +403,8 @@
                       (pop stack)
                       (return-from repl-delimiters-open-p nil)))))
              (incf index))
-    (and (not in-string) (not (null stack)))))
+    (or in-block-comment
+        (and (not in-string) (not (null stack))))))
 
 (defun repl-parser-eof-error-p (condition)
   (and (typep condition 'parser-error)

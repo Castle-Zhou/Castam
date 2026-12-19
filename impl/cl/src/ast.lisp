@@ -40,13 +40,15 @@
   annotation
   value
   recursive-p
-  span)
+  span
+  documentation)
 
 ;; conbination's key's signature
 (defstruct surface-signature
   name
   annotation
-  span)
+  span
+  documentation)
 
 ;; multiplicity
 (defstruct surface-multiplicity
@@ -202,7 +204,8 @@
 (defstruct surface-pattern-binding
   pattern
   value
-  span)
+  span
+  documentation)
 
 ;;; branches
 
@@ -254,13 +257,15 @@
 (defstruct surface-instance-binding
   head
   implementation
-  span)
+  span
+  documentation)
 
 ;; type namespace
 (defstruct surface-namespace
   target
   body
-  span)
+  span
+  documentation)
 
 ;; mutual definition block
 (defstruct surface-mutual
@@ -269,29 +274,34 @@
 ;; import expression
 (defstruct surface-import
   path
-  span)
+  span
+  documentation)
 
 ;; importImpl declaration
 (defstruct surface-import-impl
   path
-  span)
+  span
+  documentation)
 
 ;; oracle declaration in .d.ctm overlays
 (defstruct surface-oracle
   name
   annotation
-  span)
+  span
+  documentation)
 
 ;; export declaration
 (defstruct surface-export
   value
-  span)
+  span
+  documentation)
 
 ;; exportImpl declaration
 (defstruct surface-export-impl
   path
   items
-  span)
+  span
+  documentation)
 
 ;; exported interface instance
 (defstruct surface-export-instance
@@ -301,6 +311,11 @@
   span)
 
 ;;; debugger
+
+(defun surface-node-span (node)
+  (when node
+    (handler-case (slot-value node 'span)
+      (error () nil))))
 
 (defun surface-ast->s-expression (node)
   "convert a surface ast node to s-expression list"

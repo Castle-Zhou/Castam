@@ -1494,6 +1494,118 @@
            parser
            "expected an annotation, '=' or '<-' after the key name"))))))))
 
+(defun doc-position<= (line1 column1 line2 column2)
+  (or (< line1 line2)
+      (and (= line1 line2) (<= column1 column2))))
+
+(defun normalize-doc-comment-content (content)
+  (let ((lines nil)
+        (start 0)
+        (index 0)
+        (length (length content)))
+    (loop while (< index length)
+          do (let ((character (char content index)))
+               (cond
+                 ((char= character #\NewLine)
+                  (push (subseq content start index) lines)
+                  (incf index)
+                  (setf start index))
+                 ((char= character #\Return)
+                  (push (subseq content start index) lines)
+                  (incf index)
+                  (when (and (< index length)
+                             (char= (char content index) #\NewLine))
+                    (incf index))
+                  (setf start index))
+                 (t (incf index)))))
+    (push (subseq content start length) lines)
+    (let* ((normalized
+             (mapcar
+              (lambda (line)
+                (let* ((trimmed (string-left-trim '(#\Space #\Tab) line))
+                       (without-star
+                         (if (and (plusp (length trimmed))
+                                  (char= (char trimmed 0) #\*))
+                             (let ((rest (subseq trimmed 1)))
+                               (if (and (plusp (length rest))
+                                        (char= (char rest 0) #\Space))
+                                   (subseq rest 1)
+                                   rest))
+                             trimmed)))
+                  (string-right-trim '(#\Space #\Tab) without-star)))
+              (nreverse lines)))
+           (start-index 0)
+           (end-index (length normalized)))
+      (loop while (and (< start-index end-index)
+                       (string= "" (nth start-index normalized)))
+            do (incf start-index))
+      (loop while (and (< start-index end-index)
+                       (string= "" (nth (1- end-index) normalized)))
+            do (decf end-index))
+      (if (>= start-index end-index)
+          ""
+          (format nil "~{~A~^~%~}"
+                  (subseq normalized start-index end-index))))))
+
+(defun set-item-documentation (item documentation)
+  (cond
+    ((surface-binding-p item)
+     (setf (surface-binding-documentation item) documentation))
+    ((surface-signature-p item)
+     (setf (surface-signature-documentation item) documentation))
+    ((surface-pattern-binding-p item)
+     (setf (surface-pattern-binding-documentation item) documentation))
+    ((surface-instance-binding-p item)
+     (setf (surface-instance-binding-documentation item) documentation))
+    ((surface-namespace-p item)
+     (setf (surface-namespace-documentation item) documentation))
+    ((surface-import-p item)
+     (setf (surface-import-documentation item) documentation))
+    ((surface-import-impl-p item)
+     (setf (surface-import-impl-documentation item) documentation))
+    ((surface-oracle-p item)
+     (setf (surface-oracle-documentation item) documentation))
+    ((surface-export-p item)
+     (setf (surface-export-documentation item) documentation))
+    ((surface-export-impl-p item)
+     (setf (surface-export-impl-documentation item) documentation)))
+  item)
+
+(defun attach-program-documentation (program docs)
+  (let ((items (surface-program-items program))
+        (remaining docs)
+        (previous-end-line 1)
+        (previous-end-column 0))
+    (dolist (item items)
+      (let ((span (surface-node-span item)))
+        (when span
+          (let ((item-line (span-start-line span))
+                (item-column (span-start-column span))
+                (matched nil))
+            (loop while (and remaining
+                             (doc-position<=
+                              (getf (first remaining) :end-line)
+                              (getf (first remaining) :end-column)
+                              item-line item-column))
+                  do (let ((doc (pop remaining)))
+                       (when (doc-position<=
+                              previous-end-line previous-end-column
+                              (getf doc :start-line)
+                              (getf doc :start-column))
+                         (push doc matched))))
+            (when matched
+              (set-item-documentation
+               item
+               (format nil "~{~A~^~%~}"
+                       (mapcar
+                        (lambda (doc)
+                          (normalize-doc-comment-content
+                           (getf doc :content)))
+                        (nreverse matched)))))
+            (setf previous-end-line (span-end-line span)
+                  previous-end-column (span-end-column span))))))
+    program))
+
 (defun parse-program (parser)
   "parse top level bindings and signatures into a surface program"
   (let ((start-token (parser-peek parser))
@@ -1511,5 +1623,8 @@
 
 (defun parse-program-raw (source)
   "parse a source string into a surface program"
-  (parse-program
-   (make-parser :tokens (tokenize source))))
+  (multiple-value-bind (tokens docs)
+      (tokenize-with-doc-comments source)
+    (attach-program-documentation
+     (parse-program (make-parser :tokens tokens))
+     docs)))

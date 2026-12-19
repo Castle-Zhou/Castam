@@ -13,7 +13,8 @@
   length
   (index 0)
   (line 1)
-  (column 1))
+  (column 1)
+  (doc-comments nil))
 
 (define-condition lexer-error (error)
   ((message
@@ -97,6 +98,38 @@
          (incf (scanner-column scanner)))))
     ch))
 
+(defun scan-block-comment (scanner)
+  "consume a block comment; return whether it is a doc comment and its content"
+  (let* ((start-line (scanner-line scanner))
+         (start-column (scanner-column scanner))
+         (doc-p
+           (and (let ((ch (lexer-peek scanner 2)))
+                  (and ch (char= ch #\*)))
+                (let ((ch (lexer-peek scanner 3)))
+                  (not (and ch (char= ch #\/)))))))
+    (lexer-consume scanner)
+    (lexer-consume scanner)
+    (when doc-p
+      (lexer-consume scanner))
+    (let ((content-start (scanner-index scanner)))
+      (loop
+        (let ((ch (lexer-peek scanner)))
+          (when (null ch)
+            (signal-lexer-error scanner "unterminated block comment"))
+          (let ((next (lexer-peek scanner 1)))
+            (when (and (char= ch #\*) next (char= next #\/))
+              (let ((content-end (scanner-index scanner)))
+                (lexer-consume scanner)
+                (lexer-consume scanner)
+                (return-from scan-block-comment
+                  (values doc-p
+                          (subseq (scanner-source scanner)
+                                  content-start content-end)
+                          start-line start-column
+                          (scanner-line scanner)
+                          (scanner-column scanner))))))
+          (lexer-consume scanner))))))
+
 (defun skip-trivia (scanner)
   "skip the whitespace or comments of scanner"
   (loop
@@ -116,6 +149,19 @@
                           (not (char= current #\NewLine))
                           (not (char= current #\Return)))
                do (lexer-consume scanner)))
+        ((and (char= ch #\/)
+              (let ((next (lexer-peek scanner 1)))
+                (and next (char= next #\*))))
+         (multiple-value-bind (doc-p content start-line start-column
+                                end-line end-column)
+             (scan-block-comment scanner)
+           (when doc-p
+             (push (list :content content
+                         :start-line start-line
+                         :start-column start-column
+                         :end-line end-line
+                         :end-column end-column)
+                   (scanner-doc-comments scanner)))))
         (t
          (return))))))
 
@@ -287,7 +333,7 @@
       (t
        (scan-punctuator scanner)))))
 
-(defun tokenize (source)
+(defun tokenize-with-doc-comments (source)
   (check-type source string)
   (let ((scanner (make-scanner
                   :source source
@@ -314,4 +360,8 @@
                                 :line line
                                 :column column)
                     tokens)))))
-    (coerce (nreverse tokens) 'vector)))
+    (values (coerce (nreverse tokens) 'vector)
+            (nreverse (scanner-doc-comments scanner)))))
+
+(defun tokenize (source)
+  (values (tokenize-with-doc-comments source)))

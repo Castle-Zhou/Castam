@@ -38,6 +38,12 @@
     (:alt-enter (concatenate 'string (string #\Escape) (string #\Return)))
     (otherwise (error "unknown key ~S" name))))
 
+(test repl-block-comment-delimiters
+  (is (castam::repl-delimiters-open-p "/* comment"))
+  (is (castam::repl-delimiters-open-p "/** doc"))
+  (is (not (castam::repl-delimiters-open-p "/* comment */")))
+  (is (not (castam::repl-delimiters-open-p "/** doc */"))))
+
 (test repl-comment-record-and-os-display
   (multiple-value-bind (code output error-output)
       (repl-run-lines
