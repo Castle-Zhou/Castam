@@ -230,7 +230,7 @@
 (declaim (ftype (function (t t t t t t) (values t t)) unify-elab-types)
          (ftype (function (t t t t t t) (values t t)) unify-elab-values))
 
-(defun solve-meta-cell (state cell value context depth span)
+(defun solve-meta-cell (state cell value context depth span &key value-core)
   (when (meta-cell-solved-p cell)
     (return-from solve-meta-cell
       (unify-elab-values state
@@ -245,9 +245,15 @@
   (let* ((meta-depth (meta-cell-depth cell))
          (cell-context (meta-cell-context cell))
          (cell-global-env (meta-cell-global-env cell))
-         (value-core (readback-value value meta-depth))
+         (value-core (or value-core (readback-value value meta-depth)))
          (candidate-type
-           (infer-core-term cell-global-env cell-context value-core)))
+           (handler-case
+               (infer-core-term cell-global-env cell-context value-core)
+             (core-type-error (condition)
+               (return-from solve-meta-cell
+                 (values nil (or (core-type-error-reason condition)
+                                 :meta-type-mismatch))))
+             (core-eval-error () (values nil :meta-type-mismatch)))))
     (let ((*solving-meta-stack* (cons cell *solving-meta-stack*)))
       (multiple-value-bind (ok reason)
           (unify-elab-types state
@@ -668,10 +674,28 @@
            (values t :equal))))
       ((and (sem-choice-type-p left) (sem-choice-type-p right))
        (let ((left-id (sem-choice-type-nominal-id left))
-             (right-id (sem-choice-type-nominal-id right)))
+             (right-id (sem-choice-type-nominal-id right))
+             (left-source (sem-choice-type-source-global-id left))
+             (right-source (sem-choice-type-source-global-id right))
+             (left-args (sem-choice-type-source-args left))
+             (right-args (sem-choice-type-source-args right)))
          (when (or left-id right-id)
            (unless (and left-id right-id (equal left-id right-id))
              (return-from unify-elab-values (values nil :nominal-mismatch)))
+           (when (and left-source right-source
+                      (string= left-source right-source))
+             (unless (= (length left-args) (length right-args))
+               (return-from unify-elab-values
+                 (values nil :source-argument-mismatch)))
+             (loop for left-arg in left-args
+                   for right-arg in right-args
+                   do (multiple-value-bind (ok reason)
+                          (unify-elab-values state left-arg right-arg
+                                             context depth span)
+                        (unless ok
+                          (return-from unify-elab-values
+                            (values nil (or reason
+                                            :source-argument-mismatch)))))))
            (return-from unify-elab-values (values t :equal))))
        (let ((left-specs (sem-choice-constructor-specs left))
              (right-specs (sem-choice-constructor-specs right)))
@@ -778,9 +802,27 @@
                     (sem-newtype-type-p right))
          (return-from unify-elab-values (values nil :nominal-mismatch)))
        (let ((left-id (sem-newtype-type-nominal-id left))
-             (right-id (sem-newtype-type-nominal-id right)))
+             (right-id (sem-newtype-type-nominal-id right))
+             (left-source (sem-newtype-type-source-global-id left))
+             (right-source (sem-newtype-type-source-global-id right))
+             (left-args (sem-newtype-type-source-args left))
+             (right-args (sem-newtype-type-source-args right)))
          (unless (and left-id right-id (equal left-id right-id))
            (return-from unify-elab-values (values nil :nominal-mismatch)))
+         (when (and left-source right-source
+                    (string= left-source right-source))
+           (unless (= (length left-args) (length right-args))
+             (return-from unify-elab-values
+               (values nil :source-argument-mismatch)))
+           (loop for left-arg in left-args
+                 for right-arg in right-args
+                 do (multiple-value-bind (ok reason)
+                        (unify-elab-values state left-arg right-arg
+                                           context depth span)
+                      (unless ok
+                        (return-from unify-elab-values
+                          (values nil (or reason
+                                          :source-argument-mismatch)))))))
          (unify-elab-types state
                            (sem-newtype-type-underlying left)
                            (sem-newtype-type-underlying right)

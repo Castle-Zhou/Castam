@@ -394,7 +394,8 @@
                                         (kernel-env-for-depth depth)
                                         global-env)))
                  (multiple-value-bind (ok reason)
-                     (solve-meta-cell state cell value context depth span)
+                     (solve-meta-cell state cell value context depth span
+                                      :value-core dict-core)
                    (if ok
                        :solved
                        (elaborate-fail
