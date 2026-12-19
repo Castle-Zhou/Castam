@@ -407,8 +407,8 @@ oracle f = {
            "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in
-  let io1 = os.print(\"hello\\n\", r.io) in
-  os.exit(io1, r.world)")
+  let io1 = os.print(\"hello\\n\")(r.io) in
+  os.exit(io1)(r.world)")
          (result nil)
          (output
            (with-output-to-string (out)
@@ -421,12 +421,12 @@ main = w0 =>
   (let* ((source
            "showArgs: (List(String), affine IO) -> affine IO
 showArgs <- (@Nil, io) => io
-          <| (@Cons(s, rest), io) => showArgs(rest, os.print(s, io))
+          <| (@Cons(s, rest), io) => showArgs(rest, os.print(s)(io))
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in
   let io1 = showArgs(r.args, r.io) in
-  os.exit(io1, r.world)")
+  os.exit(io1)(r.world)")
          (result nil)
          (output
            (with-output-to-string (out)
@@ -439,7 +439,7 @@ main = w0 =>
            "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in
-  os.exitFailure(3, r.io, r.world)")
+  os.exitFailure(3, r.io)(r.world)")
          (result (castam:run-source source)))
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
@@ -561,8 +561,8 @@ main: () -> Int = () => second.value"))))
 main = w0 =>
   let r = os.start(w0) in
   let line = os.readLine(r.io) in
-  let io1 = os.print(line.line, line.next) in
-  os.exit(io1, r.world)")))
+  let io1 = os.print(line.line)(line.next) in
+  os.exit(io1)(r.world)")))
         (is (castam::rt-handle-p result))
         (is (eq :done (castam::rt-handle-state result))))))
   (let* ((io (castam::make-rt-io-witness))
@@ -833,8 +833,8 @@ export { message }")
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in
-  let io1 = os.print(message, r.io) in
-  os.exit(io1, r.world)
+  let io1 = os.print(message)(r.io) in
+  os.exit(io1)(r.world)
 export { main }")
     (let ((result nil))
       (let ((output
@@ -913,7 +913,7 @@ main = w0 =>
   let @{ world = w1, io = io0, args = _ } = os.start(w0) in
   let @{ device = dev, io = io1 } = openDevice(\"dev\", io0) in
   let io2 = closeDevice(dev, io1) in
-  os.exitFailure(0, io2, w1)"))
+  os.exitWithCode(0, io2)(w1)"))
 
 (test modules-effect-ffi-runtime-adapter
   (let* ((root (modules-temp-directory))

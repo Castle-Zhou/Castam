@@ -314,14 +314,18 @@
                                      :name "s" :type string
                                      :multiplicity :default
                                      :visibility :explicit
-                                     :relevance :runtime)
-                                    (make-core-binder
-                                     :name "io" :type io-type
-                                     :multiplicity :affine
-                                     :visibility :explicit
                                      :relevance :runtime))
-                          :result io-type
-                          :result-multiplicity :affine
+                          :result
+                          (make-core-pi-group
+                           :binders (list
+                                     (make-core-binder
+                                      :name "io" :type io-type
+                                      :multiplicity :affine
+                                      :visibility :explicit
+                                      :relevance :runtime))
+                           :result io-type
+                           :result-multiplicity :affine
+                           :total-p nil)
                           :total-p nil)
                          nil :total-p nil))
        (cons "std:os.readLine"
@@ -412,15 +416,49 @@
                                      :name "io" :type io-type
                                      :multiplicity :affine
                                      :visibility :explicit
+                                     :relevance :runtime))
+                          :result
+                          (make-core-pi-group
+                           :binders (list
+                                     (make-core-binder
+                                      :name "w"
+                                      :type (funcall osworld-type
+                                                     osstate-running)
+                                      :multiplicity :affine
+                                      :visibility :explicit
+                                      :relevance :runtime))
+                           :result (funcall osworld-type osstate-done)
+                           :result-multiplicity :affine
+                           :total-p nil)
+                          :total-p nil)
+                         nil :total-p nil))
+       (cons "std:os.exitWithCode"
+             (definition "std:os.exitWithCode" :oracle
+                         (make-core-pi-group
+                          :binders (list
+                                    (make-core-binder
+                                     :name "code" :type int
+                                     :multiplicity :default
+                                     :visibility :explicit
                                      :relevance :runtime)
                                     (make-core-binder
-                                     :name "w"
-                                     :type (funcall osworld-type osstate-running)
+                                     :name "io" :type io-type
                                      :multiplicity :affine
                                      :visibility :explicit
                                      :relevance :runtime))
-                          :result (funcall osworld-type osstate-done)
-                          :result-multiplicity :affine
+                          :result
+                          (make-core-pi-group
+                           :binders (list
+                                     (make-core-binder
+                                      :name "w"
+                                      :type (funcall osworld-type
+                                                     osstate-running)
+                                      :multiplicity :affine
+                                      :visibility :explicit
+                                      :relevance :runtime))
+                           :result (funcall osworld-type osstate-done)
+                           :result-multiplicity :affine
+                           :total-p nil)
                           :total-p nil)
                          nil :total-p nil))
        (cons "std:os.exitFailure"
@@ -436,15 +474,20 @@
                                      :name "io" :type io-type
                                      :multiplicity :affine
                                      :visibility :explicit
-                                     :relevance :runtime)
-                                    (make-core-binder
-                                     :name "w"
-                                     :type (funcall osworld-type osstate-running)
-                                     :multiplicity :affine
-                                     :visibility :explicit
                                      :relevance :runtime))
-                          :result (funcall osworld-type osstate-done)
-                          :result-multiplicity :affine
+                          :result
+                          (make-core-pi-group
+                           :binders (list
+                                     (make-core-binder
+                                      :name "w"
+                                      :type (funcall osworld-type
+                                                     osstate-running)
+                                      :multiplicity :affine
+                                      :visibility :explicit
+                                      :relevance :runtime))
+                           :result (funcall osworld-type osstate-done)
+                           :result-multiplicity :affine
+                           :total-p nil)
                           :total-p nil)
                          nil :total-p nil))
        (cons "std:Z" (definition "std:Z" :oracle nat nil))

@@ -161,9 +161,6 @@ report =
 
 os = import("os")
 
-OSState = choice { Ready, Running, Done }
-OSWorld = World(OSState)
-
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, args } = os.start(w0) in

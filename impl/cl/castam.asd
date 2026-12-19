@@ -62,6 +62,7 @@
                  (:file "dependent-types")
                  (:file "multiplicity")
                  (:file "modules")
+                 (:file "os")
                  (:file "concurrency")
                  (:file "stdlib")
                  (:file "cli")

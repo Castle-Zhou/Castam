@@ -255,7 +255,7 @@ export {
 
 入口函数的类型统一是 `affine OSWorld(Ready) -> affine OSWorld(Done)`。运行时把 `affine OSWorld(Ready)` 令牌交给它，执行返回的 `affine OSWorld(Done)` 链。
 
-`World(M)(s)` 和 `IO` 是原语。`os` 提供 `OSState`、`OSWorld`、`start`、`print`、`readLine`、`randomInt`、`exit`、`exitFailure`。`Ready` / `Running` / `Done` 是 `OSState` 的三个状态。
+`World(M)(s)` 和 `IO` 是原语。`os` 提供 `OSState`、`OSWorld`、`start`、`print`、`readLine`、`randomInt`、`exit`、`exitWithCode`、`exitFailure`。`Ready` / `Running` / `Done` 是 `OSState` 的三个状态。
 
 `os.start` 是唯一发放根 `IO` 的地方：
 
@@ -264,7 +264,7 @@ start: affine OSWorld(Ready)
   -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
 ```
 
-`os.print`、`os.readLine`、`os.randomInt` 挂在 `IO` 上，例如 `print: String -> affine IO -> affine IO`。`os.exit` 以退出码 0 结束，`os.exitFailure(code)` 以非零失败码结束。两者同时消费 `affine IO` 与 `OSWorld` 令牌，退出后不能再执行需要 `IO` 的操作。
+`os.print`、`os.readLine`、`os.randomInt` 挂在 `IO` 上，例如 `print: String -> affine IO -> affine IO`。`os.exit` 以退出码 0 结束，`os.exitWithCode(code)` 允许显式指定任意退出码（包括 0），`os.exitFailure(code)` 以非零失败码结束（收到 0 会报运行时错误）。它们都同时消费 `affine IO` 与 `OSWorld` 令牌，退出后不能再执行需要 `IO` 的操作。
 
 业务状态机（如 `ATMWorl`）是独立的令牌族，不能直接接 `OSWorld`。入口只负责 OS 层。要把业务状态机接到入口，需要运行时提供显式的桥接操作，或者把业务状态机作为独立程序入口。
 

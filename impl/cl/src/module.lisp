@@ -93,6 +93,10 @@
 
 (defun resolve-module-source-path (search-roots module-path node)
   (validate-module-path module-path node)
+  (when (string= module-path "os")
+    (let ((ctm (module-file-path (builtin-std-library-root) "os" ".ctm")))
+      (when (probe-file ctm)
+        (return-from resolve-module-source-path (values ctm nil nil)))))
   (when (std-module-path-p module-path)
     (let ((root (builtin-std-library-root)))
       (when (string= module-path "std")

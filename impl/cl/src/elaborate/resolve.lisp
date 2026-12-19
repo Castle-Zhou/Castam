@@ -100,6 +100,7 @@
      ("os.randomInt" . "std:os.randomInt")
      ("os.start" . "std:os.start")
      ("os.exit" . "std:os.exit")
+     ("os.exitWithCode" . "std:os.exitWithCode")
      ("os.exitFailure" . "std:os.exitFailure"))))
 
 (defparameter *reserved-surface-names*

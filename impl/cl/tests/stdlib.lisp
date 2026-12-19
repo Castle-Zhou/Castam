@@ -824,3 +824,13 @@ main: () -> Int = () =>
   let p = push<Int>(99, s) in
   toList<Int>(append<Int>(p, fromList<Int>(Nil)))"))))
 
+
+
+(test stdlib-qualified-core-names
+  (is (castam::checked-program-p
+       (castam:check-source "main: () -> std.Bool = () => True")))
+  (is (equal "Cons(2, Cons(3, Nil))"
+             (castam::oracle-format-value
+              (castam:run-source
+               "main: () -> List(Int) = () =>
+  std.mapList<Int, Int>((x) => x + 1, [1, 2])")))))

@@ -1046,13 +1046,15 @@
         (let* ((name (surface-binding-name binding))
                (type-term (readback-value
                            value-type (kernel-context-depth cur)))
+               (value-multiplicity
+                 (core-expression-known-multiplicity state cur core-value))
                (relevance (if (sem-universe-p value-type)
                               :erased
                               :runtime))
                (binder (make-core-binder
                         :name name
                         :type type-term
-                        :multiplicity :default
+                        :multiplicity (stored-multiplicity value-multiplicity)
                         :visibility :explicit
                         :relevance relevance
                         :span (surface-span binding))))
@@ -1060,6 +1062,7 @@
           (setf cur
                 (kernel-context-extend
                  cur name value-type
+                 :multiplicity (stored-multiplicity value-multiplicity)
                  :relevance relevance
                  :span (surface-span binding))))))
     (let* ((specs (nreverse specs))
@@ -2544,6 +2547,21 @@
           (when oracle-id
             (let ((core (make-core-global
                          :id oracle-id :span (surface-span node))))
+              (return-from elaborate-projection-infer
+                (values core
+                        (infer-core-term global-env context core)))))))
+      (when (and (string= (surface-variable-name object-surface) "std")
+                 (null (elaborate-context-lookup context "std"))
+                 (null (lookup-surface-global
+                        (elaboration-state-names state) "std")))
+        (let ((target
+                (or (lookup-surface-global
+                     (elaboration-state-names state) key)
+                    (cdr (assoc key *builtin-type-names* :test #'string=))
+                    (cdr (assoc key *builtin-oracle-names* :test #'string=)))))
+          (when target
+            (let ((core (make-core-global :id target
+                                          :span (surface-span node))))
               (return-from elaborate-projection-infer
                 (values core
                         (infer-core-term global-env context core)))))))

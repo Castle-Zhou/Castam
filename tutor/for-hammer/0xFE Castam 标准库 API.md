@@ -742,10 +742,11 @@ readLine: affine IO -> { line: String, next: affine IO }
 randomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO }
 
 exit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done)
+exitWithCode: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Done)
 exitFailure: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Done)
 ```
 
-`os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数。`print`、`readLine`、`randomInt` 挂在 `IO` 上。`exit` 正常退出，退出码为 0。`exitFailure(code)` 以非零失败码退出。`exit` 和 `exitFailure` 同时消费 `affine IO` 与 `OSWorld` 令牌。
+`os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数。`print`、`readLine`、`randomInt` 挂在 `IO` 上。`exit` 正常退出，退出码为 0。`exitWithCode(code)` 以显式退出码退出，允许 0。`exitFailure(code)` 以非零失败码退出，运行时收到 0 会报运行时错误。它们同时消费 `affine IO` 与 `OSWorld` 令牌。
 
 ## 并发
 

@@ -13,6 +13,8 @@ Fin <- (@Z) => Void
 
 Char = newtype String
 
+OSWorld = World(OSState)
+
 oracle Array: (Nat, Type) -> Type
 oracle Array.fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
 oracle Array.toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
