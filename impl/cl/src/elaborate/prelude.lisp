@@ -21,6 +21,10 @@ oracle Array.slice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A))
 
 oracle Int.parse: (String) -> Maybe(Int)
 
+oracle Seed: Type
+oracle Seed.fromInt: (Int) -> Seed
+oracle Seed.next: (Seed) -> { value: Int, next: Seed }
+
 cong: <A: Type, B: Type, x: A, y: A>(f: (A) -> B, p: erase Equal(x, y)) -> Equal(f(x), f(y))
 cong = <A: Type, B: Type, x: A, y: A>(f, @Refl) => Refl
 

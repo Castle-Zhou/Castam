@@ -18,6 +18,9 @@
 (defstruct rt-array
   (elements #()))
 
+(defstruct rt-seed
+  state)
+
 (defstruct rt-closure
   params
   body

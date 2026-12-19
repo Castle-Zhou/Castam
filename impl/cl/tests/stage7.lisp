@@ -531,6 +531,22 @@ main: () -> Int = () => describe(Int.parse(\"12x\"))")))
              (stage7-format
               "main: () -> Maybe(Int) = () => Int.parse(\"+8\")"))))
 
+(test stage7-pure-prng-oracle
+  (is (equal "13679457532755275413"
+             (stage7-format
+              "first: { value: Int, next: Seed } = Seed.next(Seed.fromInt(42))
+main: () -> Int = () => first.value")))
+  (is (equal "0"
+             (stage7-format
+              "first: { value: Int, next: Seed } = Seed.next(Seed.fromInt(42))
+second: { value: Int, next: Seed } = Seed.next(Seed.fromInt(42))
+main: () -> Int = () => first.value - second.value")))
+  (is (equal "2949826092126892291"
+             (stage7-format
+              "first: { value: Int, next: Seed } = Seed.next(Seed.fromInt(42))
+second: { value: Int, next: Seed } = Seed.next(first.next)
+main: () -> Int = () => second.value"))))
+
 (test stage7-os-readline-and-random
   (let* ((input (make-string-input-stream (format nil "line~%"))))
     (let ((*standard-input* input))

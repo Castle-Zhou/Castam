@@ -114,6 +114,8 @@
      (format nil "[~{~A~^, ~}]"
              (mapcar #'oracle-format-value
                      (coerce (rt-array-elements value) 'list))))
+    (rt-seed
+     (format nil "#<seed ~D>" (rt-seed-state value)))
     (rt-constructor
      (let ((unique-id (rt-constructor-unique-id value))
            (name (rt-constructor-name value))
@@ -174,7 +176,9 @@
     ("std:Array.modify" . 3)
     ("std:Array.getAt" . 3)
     ("std:Array.slice" . 4)
-    ("std:Int.parse" . 1)))
+    ("std:Int.parse" . 1)
+    ("std:Seed.fromInt" . 1)
+    ("std:Seed.next" . 1)))
 
 (defun lookup-oracle-primitive (id)
   (let ((entry (assoc id *oracle-primitive-arities* :test #'string=)))
@@ -352,6 +356,27 @@
 (defun oracle-rt-maybe-some (value)
   (make-rt-constructor
    :tag 1 :name "Some" :unique-id nil :slots (list value)))
+
+(defparameter *oracle-seed-mask* #xFFFFFFFFFFFFFFFF)
+
+(defun oracle-seed-next-state (state)
+  (let* ((state (logand (+ state #x9E3779B97F4A7C15)
+                        *oracle-seed-mask*))
+         (z (logand (* (logxor state (ash state -30))
+                       #xBF58476D1CE4E5B9)
+                    *oracle-seed-mask*))
+         (z (logand (* (logxor z (ash z -27))
+                       #x94D049BB133111EB)
+                    *oracle-seed-mask*))
+         (value (logand (logxor z (ash z -31)) *oracle-seed-mask*)))
+    (values state value)))
+
+(defun oracle-require-seed (value term)
+  (unless (rt-seed-p value)
+    (signal-runtime-error :invalid-argument
+                          "expected a Seed value"
+                          :term term :value value))
+  value)
 
 (defun oracle-require-array (value term)
   (unless (rt-array-p value)
@@ -623,6 +648,20 @@
            (if ok
                (oracle-rt-maybe-some (make-rt-integer :value value))
                (oracle-rt-maybe-none)))))
+      ((string= name "std:Seed.fromInt")
+       (oracle-require-arguments-count arguments 1 term)
+       (make-rt-seed
+        :state (logand (oracle-int-argument arguments 0 term)
+                       *oracle-seed-mask*)))
+      ((string= name "std:Seed.next")
+       (oracle-require-arguments-count arguments 1 term)
+       (let* ((seed (oracle-require-seed (nth 0 arguments) term))
+              (state (rt-seed-state seed)))
+         (multiple-value-bind (next-state value)
+             (oracle-seed-next-state state)
+           (make-rt-record
+            :slots (list (make-rt-integer :value value)
+                         (make-rt-seed :state next-state))))))
       (t
        (signal-runtime-error :unknown-global
                              (format nil "unknown oracle primitive ~S" name)
@@ -651,6 +690,8 @@
                   always (oracle-primitive-equal
                           (aref left-elements index)
                           (aref right-elements index))))))
+    ((and (rt-seed-p left) (rt-seed-p right))
+     (= (rt-seed-state left) (rt-seed-state right)))
     ((and (rt-io-witness-p left) (rt-io-witness-p right))
      t)
     ((and (rt-handle-p left) (rt-handle-p right))
