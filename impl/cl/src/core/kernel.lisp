@@ -254,6 +254,36 @@
                                :payload-types (list nat)
                                :unique-id "std:Nat:ctor:S"))
                         :nominal-id "std:Nat"))
+           (maybe-type
+             (make-core-pi-group
+              :binders (list (make-core-binder
+                              :name "A"
+                              :type type-zero
+                              :multiplicity :default
+                              :visibility :explicit
+                              :relevance :erased))
+              :result type-zero
+              :total-p nil))
+           (maybe-body
+             (make-core-lam-group
+              :binders (list (make-core-binder
+                              :name "A"
+                              :type type-zero
+                              :multiplicity :default
+                              :visibility :explicit
+                              :relevance :erased))
+              :body
+              (make-core-choice
+               :constructors
+               (list (make-core-constructor-spec
+                      :name "None"
+                      :payload-types nil
+                      :unique-id nil)
+                     (make-core-constructor-spec
+                      :name "Some"
+                      :payload-types (list (make-core-var :index 0))
+                      :unique-id nil))
+               :nominal-id "std:Maybe")))
            (void-choice (make-core-choice
                          :constructors nil
                          :nominal-id "std:Void"))
@@ -280,6 +310,8 @@
       (list
        (cons "std:Nat" (definition "std:Nat" :inductive type-zero nat-choice))
        (cons "std:Void" (definition "std:Void" :inductive type-zero void-choice))
+       (cons "std:Maybe"
+             (definition "std:Maybe" :inductive maybe-type maybe-body))
        (cons "std:Int" (definition "std:Int" :oracle type-zero nil
                                    :unrestricted-p t
                                    :runtime-representation :value))

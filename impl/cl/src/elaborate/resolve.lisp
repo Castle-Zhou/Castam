@@ -89,7 +89,8 @@
         (cons "Unit" "std:Unit")
         (cons "IO" "std:IO")
         (cons "World" "std:World")
-        (cons "OSState" "std:OSState")))
+        (cons "OSState" "std:OSState")
+        (cons "Maybe" "std:Maybe")))
 
 (defparameter *builtin-value-names* nil)
 

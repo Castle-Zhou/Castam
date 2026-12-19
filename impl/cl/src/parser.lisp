@@ -1329,18 +1329,31 @@
 
 (defun parse-oracle (parser)
   "parse an oracle declaration"
-  (let ((start-token (parser-expect-keyword parser "oracle"))
-        (name-token (parser-peek parser)))
+  (let* ((start-token (parser-expect-keyword parser "oracle"))
+         (name-token (parser-peek parser))
+         (name nil))
     (unless (eq (token-kind name-token) :identifier)
       (signal-parser-error
        parser
        (format nil "expected an oracle name, got ~S"
                (token-lexeme name-token))))
     (parser-consume parser)
+    (setf name (token-lexeme name-token))
+    (loop while (parser-punctuator-p parser ".")
+          do (parser-consume parser)
+             (let ((part-token (parser-peek parser)))
+               (unless (eq (token-kind part-token) :identifier)
+                 (signal-parser-error
+                  parser
+                  (format nil "expected an oracle name segment, got ~S"
+                          (token-lexeme part-token))))
+               (parser-consume parser)
+               (setf name (format nil "~A.~A" name
+                                  (token-lexeme part-token)))))
     (parser-expect-punctuator parser ":")
     (let ((annotation (parse-expression parser)))
       (make-surface-oracle
-       :name (token-lexeme name-token)
+       :name name
        :annotation annotation
        :span (span-between start-token (parser-peek parser -1))))))
 

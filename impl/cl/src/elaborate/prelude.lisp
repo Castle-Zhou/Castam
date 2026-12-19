@@ -3,6 +3,22 @@
 (defparameter *prelude-source*
   "List <- (A: Type) => choice { Nil, Cons(A, List(A)) }
 
+Vect: (Nat, Type) -> Type
+Vect <- (@Z, A) => choice { Nil }
+     <| (@S(k), A) => choice { Cons(A, Vect(k, A)) }
+
+Fin: Nat -> Type
+Fin <- (@Z) => Void
+    <| (@S(k)) => choice { FZ, FS(Fin(k)) }
+
+oracle Array: (Nat, Type) -> Type
+oracle Array.fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
+oracle Array.toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
+oracle Array.at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A
+oracle Array.modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n, A)
+oracle Array.getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
+oracle Array.slice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A)) -> Maybe(Array(len, A))
+
 cong: <A: Type, B: Type, x: A, y: A>(f: (A) -> B, p: erase Equal(x, y)) -> Equal(f(x), f(y))
 cong = <A: Type, B: Type, x: A, y: A>(f, @Refl) => Refl
 

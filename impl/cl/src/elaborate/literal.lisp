@@ -244,6 +244,58 @@
                  :arguments (list element-core tail-core)
                  :span span))))))))
 
+(defun semantic-global-application-arguments (value global-id)
+  (let ((forced (force-semantic-value value)))
+    (when (and (sem-neutral-p forced)
+               (eq (sem-neutral-head-kind (sem-neutral-head forced)) :global)
+               (string= (sem-neutral-head-value (sem-neutral-head forced))
+                        global-id))
+      (let ((arguments nil)
+            (ok t))
+        (dolist (frame (sem-neutral-spine forced))
+          (if (sem-neutral-app-p frame)
+              (setf arguments
+                    (append arguments (sem-neutral-app-arguments frame)))
+              (setf ok nil)))
+        (when ok
+          (values arguments t))))))
+
+(defun elaborate-array-literal-check
+    (state context node expected-type n-value element-type)
+  (declare (ignore expected-type))
+  (let* ((span (surface-span node))
+         (depth (kernel-context-depth context))
+         (global-env (elaboration-state-global-env state))
+         (n-core (readback-value n-value depth))
+         (element-core (readback-value element-type depth))
+         (vect-id (or (lookup-surface-global
+                       (elaboration-state-names state) "Vect")
+                      "std:Vect"))
+         (from-vect-id
+           (or (lookup-surface-global
+                (elaboration-state-names state) "Array.fromVect")
+               "std:Array.fromVect"))
+         (vect-type-term
+           (make-core-app-group
+            :function (make-core-global :id vect-id :span span)
+            :arguments (list n-core element-core)
+            :span span))
+         (vect-type
+           (kernel-evaluate-type global-env context vect-type-term))
+         (vect-core
+           (elaborate-sequence-check-into
+            state context (surface-sequence-elements node)
+            vect-type depth span node))
+         (implicit-application
+           (make-core-app-group
+            :function (make-core-global :id from-vect-id :span span)
+            :arguments (list element-core n-core)
+            :span span)))
+    (make-core-app-group
+     :function implicit-application
+     :arguments (list vect-core)
+     :span span)))
+
 (defun elaborate-sequence-check (state context node expected-type)
   (let* ((span (surface-span node))
          (forced-expected (force-semantic-value expected-type))
@@ -263,6 +315,13 @@
              :actual type
              :details (list :reason reason)))
           (return-from elaborate-sequence-check core))))
+    (multiple-value-bind (array-arguments array-p)
+        (semantic-global-application-arguments forced-expected "std:Array")
+      (when (and array-p (= 2 (length array-arguments)))
+        (return-from elaborate-sequence-check
+          (elaborate-array-literal-check
+           state context node expected-type
+           (first array-arguments) (second array-arguments)))))
     (elaborate-sequence-check-into
      state context elements forced-expected
      (kernel-context-depth context) span node)))
@@ -369,69 +428,110 @@
          ((meta-cell-solved-p cell) :drop)
          ((semantic-has-unsolved-meta-p type-value) :defer)
          (t
-          (let ((forced (force-semantic-value type-value))
-                (int-type (kernel-primitive-type global-env "std:Int")))
-            (multiple-value-bind (same reason)
-                (convert-canonical forced int-type)
-              (declare (ignore reason))
-              (if same
-                  (let ((value (make-sem-literal
-                                :kind :integer
-                                :value literal-value
-                                :span span)))
-                    (multiple-value-bind (ok reason)
-                        (solve-meta-cell state cell value context depth span)
-                      (if ok
-                          :solved
-                          (elaborate-fail
-                           :meta-solution-failed
-                           (format nil "integer literal type check failed (~A)"
-                                   reason)
-                           nil
-                           :span span
-                           :details (list :reason reason)))))
-                  (multiple-value-bind (dict-core status)
-                      (resolve-constraint-goal
-                       state "std:Num" (list forced) context depth)
-                    (cond
-                      ((null status)
-                       (let* ((literal (make-core-literal
-                                        :kind :integer
-                                        :value literal-value
-                                        :span span))
-                              (core
-                                (make-core-app-group
-                                 :function
-                                 (make-core-projection
-                                  :object dict-core
-                                  :key "fromInt"
-                                  :span span)
-                                 :arguments (list literal)
-                                 :span span))
-                              (value (eval-core core
-                                                (kernel-env-for-depth depth)
-                                                global-env)))
-                         (multiple-value-bind (ok reason)
-                             (solve-meta-cell state cell value context depth span)
-                           (if ok
-                               :solved
-                               (elaborate-fail
-                                :meta-solution-failed
-                                (format nil "numeric literal solution failed type check (~A)"
-                                        reason)
-                                nil
-                                :span span
-                                :details (list :reason reason))))))
-                      ((eq status :defer) :defer)
-                      (t
+          (let* ((raw-forced (force-semantic-value type-value))
+                 (forced (or (and (sem-neutral-p raw-forced)
+                                  (kernel-try-reduce-neutral-application
+                                   raw-forced))
+                             raw-forced))
+                 (int-type (kernel-primitive-type global-env "std:Int")))
+            (cond
+              ((nat-choice-type-p forced)
+               (let* ((core (build-nat-literal-core
+                             literal-value forced depth span nil))
+                      (value (eval-core core
+                                        (kernel-env-for-depth depth)
+                                        global-env)))
+                 (multiple-value-bind (ok reason)
+                     (solve-meta-cell state cell value context depth span)
+                   (if ok
+                       :solved
                        (elaborate-fail
-                        :type-mismatch
-                        "integer literal cannot be checked against this type"
+                        :meta-solution-failed
+                        (format nil "integer literal type check failed (~A)"
+                                reason)
                         nil
                         :span span
-                        :expected forced
-                        :actual int-type
-                        :details (list :reason status))))))))))))
+                        :details (list :reason reason))))))
+              ((fin-choice-type-p forced)
+               (let* ((core (build-fin-literal-core
+                             literal-value forced depth span nil))
+                      (value (eval-core core
+                                        (kernel-env-for-depth depth)
+                                        global-env)))
+                 (multiple-value-bind (ok reason)
+                     (solve-meta-cell state cell value context depth span)
+                   (if ok
+                       :solved
+                       (elaborate-fail
+                        :meta-solution-failed
+                        (format nil "integer literal type check failed (~A)"
+                                reason)
+                        nil
+                        :span span
+                        :details (list :reason reason))))))
+              (t
+               (multiple-value-bind (same reason)
+                   (convert-canonical forced int-type)
+                 (declare (ignore reason))
+                 (if same
+                     (let ((value (make-sem-literal
+                                   :kind :integer
+                                   :value literal-value
+                                   :span span)))
+                       (multiple-value-bind (ok reason)
+                           (solve-meta-cell state cell value context depth span)
+                         (if ok
+                             :solved
+                             (elaborate-fail
+                              :meta-solution-failed
+                              (format nil "integer literal type check failed (~A)"
+                                      reason)
+                              nil
+                              :span span
+                              :details (list :reason reason)))))
+                     (multiple-value-bind (dict-core status)
+                         (resolve-constraint-goal
+                          state "std:Num" (list forced) context depth)
+                       (cond
+                         ((null status)
+                          (let* ((literal (make-core-literal
+                                           :kind :integer
+                                           :value literal-value
+                                           :span span))
+                                 (core
+                                   (make-core-app-group
+                                    :function
+                                    (make-core-projection
+                                     :object dict-core
+                                     :key "fromInt"
+                                     :span span)
+                                    :arguments (list literal)
+                                    :span span))
+                                 (value (eval-core core
+                                                   (kernel-env-for-depth depth)
+                                                   global-env)))
+                            (multiple-value-bind (ok reason)
+                                (solve-meta-cell state cell value
+                                                 context depth span)
+                              (if ok
+                                  :solved
+                                  (elaborate-fail
+                                   :meta-solution-failed
+                                   (format nil "numeric literal solution failed type check (~A)"
+                                           reason)
+                                   nil
+                                   :span span
+                                   :details (list :reason reason))))))
+                         ((eq status :defer) :defer)
+                         (t
+                          (elaborate-fail
+                           :type-mismatch
+                           "integer literal cannot be checked against this type"
+                           nil
+                           :span span
+                           :expected forced
+                           :actual int-type
+                           :details (list :reason status))))))))))))))
     (otherwise :defer)))
 
 (defun default-pending-constraint (state constraint)

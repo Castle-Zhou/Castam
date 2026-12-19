@@ -110,6 +110,10 @@
     (rt-record
      (format nil "{~{~A~^, ~}}"
              (mapcar #'oracle-format-value (rt-record-slots value))))
+    (rt-array
+     (format nil "[~{~A~^, ~}]"
+             (mapcar #'oracle-format-value
+                     (coerce (rt-array-elements value) 'list))))
     (rt-constructor
      (let ((unique-id (rt-constructor-unique-id value))
            (name (rt-constructor-name value))
@@ -163,7 +167,13 @@
     ("std:os.randomInt" . 3)
     ("std:os.start" . 1)
     ("std:os.exit" . 2)
-    ("std:os.exitFailure" . 3)))
+    ("std:os.exitFailure" . 3)
+    ("std:Array.fromVect" . 1)
+    ("std:Array.toVect" . 1)
+    ("std:Array.at" . 2)
+    ("std:Array.modify" . 3)
+    ("std:Array.getAt" . 3)
+    ("std:Array.slice" . 4)))
 
 (defun lookup-oracle-primitive (id)
   (let ((entry (assoc id *oracle-primitive-arities* :test #'string=)))
@@ -260,6 +270,104 @@
              count (length arguments))
      :term term))
   arguments)
+
+(defun oracle-nat-value (value term)
+  (unless (rt-constructor-p value)
+    (signal-runtime-error :invalid-argument
+                          "expected a Nat value"
+                          :term term :value value))
+  (cond
+    ((string= (rt-constructor-name value) "Z") 0)
+    ((string= (rt-constructor-name value) "S")
+     (let ((slots (rt-constructor-slots value)))
+       (unless (= 1 (length slots))
+         (signal-runtime-error :invalid-argument
+                               "Nat successor payload is malformed"
+                               :term term :value value))
+       (1+ (oracle-nat-value (first slots) term))))
+    (t
+     (signal-runtime-error :invalid-argument
+                           "expected a Nat value"
+                           :term term :value value))))
+
+(defun oracle-rt-nat (value)
+  (if (zerop value)
+      (make-rt-constructor
+       :tag "std:Nat:ctor:Z"
+       :name "Z"
+       :unique-id "std:Nat:ctor:Z"
+       :slots nil)
+      (make-rt-constructor
+       :tag "std:Nat:ctor:S"
+       :name "S"
+       :unique-id "std:Nat:ctor:S"
+       :slots (list (oracle-rt-nat (1- value))))))
+
+(defun oracle-fin-index (value term)
+  (unless (rt-constructor-p value)
+    (signal-runtime-error :invalid-argument
+                          "expected a Fin value"
+                          :term term :value value))
+  (cond
+    ((string= (rt-constructor-name value) "FZ") 0)
+    ((string= (rt-constructor-name value) "FS")
+     (let ((slots (rt-constructor-slots value)))
+       (unless (= 1 (length slots))
+         (signal-runtime-error :invalid-argument
+                               "Fin successor payload is malformed"
+                               :term term :value value))
+       (1+ (oracle-fin-index (first slots) term))))
+    (t
+     (signal-runtime-error :invalid-argument
+                           "expected a Fin value"
+                           :term term :value value))))
+
+(defun oracle-rt-maybe-none ()
+  (make-rt-constructor
+   :tag 0 :name "None" :unique-id nil :slots nil))
+
+(defun oracle-rt-maybe-some (value)
+  (make-rt-constructor
+   :tag 1 :name "Some" :unique-id nil :slots (list value)))
+
+(defun oracle-require-array (value term)
+  (unless (rt-array-p value)
+    (signal-runtime-error :invalid-argument
+                          "expected an Array value"
+                          :term term :value value))
+  value)
+
+(defun oracle-vect-elements (value term)
+  (labels ((walk (current collected)
+             (unless (rt-constructor-p current)
+               (signal-runtime-error :invalid-argument
+                                     "expected a Vect value"
+                                     :term term :value value))
+             (cond
+               ((string= (rt-constructor-name current) "Nil")
+                (coerce (nreverse collected) 'simple-vector))
+               ((string= (rt-constructor-name current) "Cons")
+                (let ((slots (rt-constructor-slots current)))
+                  (unless (= 2 (length slots))
+                    (signal-runtime-error :invalid-argument
+                                          "Vect constructor payload is malformed"
+                                          :term term :value current))
+                  (walk (second slots) (cons (first slots) collected))))
+               (t
+                (signal-runtime-error :invalid-argument
+                                      "expected a Vect value"
+                                      :term term :value current)))))
+    (walk value nil)))
+
+(defun oracle-rt-vect (elements)
+  (let ((tail (make-rt-constructor
+               :tag nil :name "Nil" :unique-id nil :slots nil)))
+    (loop for index from (1- (length elements)) downto 0
+          do (setf tail
+                   (make-rt-constructor
+                    :tag nil :name "Cons" :unique-id nil
+                    :slots (list (aref elements index) tail))))
+    tail))
 
 (defun oracle-list-from-strings (strings)
   (let ((result
@@ -428,6 +536,62 @@
                                            :running term)))
          (declare (ignore io world))
          (oracle-next-osworld-handle :done code)))
+      ((string= name "std:Array.fromVect")
+       (oracle-require-arguments-count arguments 1 term)
+       (make-rt-array
+        :elements (oracle-vect-elements (nth 0 arguments) term)))
+      ((string= name "std:Array.toVect")
+       (oracle-require-arguments-count arguments 1 term)
+       (let* ((array (oracle-require-array (nth 0 arguments) term)))
+         (oracle-rt-vect (rt-array-elements array))))
+      ((string= name "std:Array.at")
+       (oracle-require-arguments-count arguments 2 term)
+       (let* ((index (oracle-fin-index (nth 0 arguments) term))
+              (array (oracle-require-array (nth 1 arguments) term))
+              (elements (rt-array-elements array)))
+         (unless (and (>= index 0) (< index (length elements)))
+           (signal-runtime-error :array-index-out-of-range
+                                 "array index is out of bounds"
+                                 :term term :value index))
+         (aref elements index)))
+      ((string= name "std:Array.modify")
+       (oracle-require-arguments-count arguments 3 term)
+       (let* ((index (oracle-fin-index (nth 0 arguments) term))
+              (replacement (nth 1 arguments))
+              (array (oracle-require-array (nth 2 arguments) term))
+              (elements (copy-seq (rt-array-elements array))))
+         (unless (and (>= index 0) (< index (length elements)))
+           (signal-runtime-error :array-index-out-of-range
+                                 "array index is out of bounds"
+                                 :term term :value index))
+         (setf (aref elements index) replacement)
+         (make-rt-array :elements elements)))
+      ((string= name "std:Array.getAt")
+       (oracle-require-arguments-count arguments 3 term)
+       (let* ((length-value (oracle-nat-value (nth 0 arguments) term))
+              (index (oracle-int-argument arguments 1 term))
+              (array (oracle-require-array (nth 2 arguments) term))
+              (elements (rt-array-elements array)))
+         (if (and (>= index 0)
+                  (< index length-value)
+                  (< index (length elements)))
+             (oracle-rt-maybe-some (aref elements index))
+             (oracle-rt-maybe-none))))
+      ((string= name "std:Array.slice")
+       (oracle-require-arguments-count arguments 4 term)
+       (let* ((length-value (oracle-nat-value (nth 0 arguments) term))
+              (start (oracle-fin-index (nth 1 arguments) term))
+              (count (oracle-nat-value (nth 2 arguments) term))
+              (array (oracle-require-array (nth 3 arguments) term))
+              (elements (rt-array-elements array)))
+         (if (and (>= start 0)
+                  (>= count 0)
+                  (<= (+ start count) length-value)
+                  (<= (+ start count) (length elements)))
+             (oracle-rt-maybe-some
+              (make-rt-array
+               :elements (subseq elements start (+ start count))))
+             (oracle-rt-maybe-none))))
       (t
        (signal-runtime-error :unknown-global
                              (format nil "unknown oracle primitive ~S" name)
@@ -448,6 +612,14 @@
            (right-slots (rt-record-slots right)))
        (and (= (length left-slots) (length right-slots))
             (every #'oracle-primitive-equal left-slots right-slots))))
+    ((and (rt-array-p left) (rt-array-p right))
+     (let ((left-elements (rt-array-elements left))
+           (right-elements (rt-array-elements right)))
+       (and (= (length left-elements) (length right-elements))
+            (loop for index from 0 below (length left-elements)
+                  always (oracle-primitive-equal
+                          (aref left-elements index)
+                          (aref right-elements index))))))
     ((and (rt-io-witness-p left) (rt-io-witness-p right))
      t)
     ((and (rt-handle-p left) (rt-handle-p right))

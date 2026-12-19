@@ -2548,7 +2548,10 @@
               (format nil "~A.~A"
                       (surface-variable-name object-surface) key)))
         (let ((oracle-id
-                (cdr (assoc dotted *builtin-oracle-names* :test #'string=))))
+                (or (cdr (assoc dotted *builtin-oracle-names*
+                                :test #'string=))
+                    (lookup-surface-global
+                     (elaboration-state-names state) dotted))))
           (when oracle-id
             (let ((core (make-core-global
                          :id oracle-id :span (surface-span node))))
@@ -4853,7 +4856,8 @@
       (core-multiplicity-type core)))
     (t nil)))
 
-(defun elaborate-module-declarations (state module-name declarations)
+(defun elaborate-module-declarations
+    (state module-name declarations &key (total-functions-p nil))
   (dolist (declaration declarations)
     (let ((name (surface-oracle-name declaration)))
       (when (or (reserved-surface-name-p name)
@@ -4880,7 +4884,7 @@
                   :kind :oracle
                   :signature adjusted
                   :body nil
-                  :total-p (if opaque-p t nil)
+                  :total-p (if (or opaque-p total-functions-p) t nil)
                   :pure-p t
                   :result-erased-p nil
                   :value-multiplicity (stored-multiplicity multiplicity)
@@ -4911,10 +4915,13 @@
         (pending nil))
     (dolist (item (surface-program-items
                    (parse-program-raw *prelude-source*)))
-      (multiple-value-bind (new-pending definition)
-          (elaborate-toplevel-item state item pending)
-        (declare (ignore definition))
-        (setf pending new-pending)))
+      (if (surface-oracle-p item)
+          (elaborate-module-declarations
+           state "std" (list item) :total-functions-p t)
+          (multiple-value-bind (new-pending definition)
+              (elaborate-toplevel-item state item pending)
+            (declare (ignore definition))
+            (setf pending new-pending))))
     (when pending
       (elaborate-fail :missing-definition
                       "prelude has an unfinished signature"

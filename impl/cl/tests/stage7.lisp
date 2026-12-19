@@ -442,6 +442,69 @@ main = w0 =>
           (stage7-diagnostic-code
            (castam:run-source "main: Int -> Int = x => x")))))
 
+(defun stage7-format (source)
+  (castam::oracle-format-value (castam:run-source source)))
+
+(test stage7-array-literals-and-persistence
+  (is (equal "[1, 2, 3]"
+             (stage7-format
+              "main: () -> Array(3, Int) = () => [1, 2, 3]")))
+  (is (equal "[]"
+             (stage7-format
+              "main: () -> Array(0, Int) = () => []")))
+  (is (equal "11"
+             (stage7-format
+              "arr: Array(3, Int) = [1, 2, 3]
+updated: Array(3, Int) = Array.modify(1, 9, arr)
+main: () -> Int = () => Array.at(1, updated) + Array.at(1, arr)")))
+  (is (equal "[1, 9, 3]"
+             (stage7-format
+              "arr: Array(3, Int) = [1, 2, 3]
+main: () -> Array(3, Int) = () => Array.modify(1, 9, arr)")))
+  (is (equal "Cons(4, Cons(5, Cons(6, Nil)))"
+             (stage7-format
+              "vec: Vect(3, Int) = [4, 5, 6]
+arr: Array(3, Int) = Array.fromVect(vec)
+main: () -> Vect(3, Int) = () => Array.toVect(arr)")))
+  (is (equal "6"
+             (stage7-format
+              "vec: Vect(3, Int) = [4, 5, 6]
+arr: Array(3, Int) = Array.fromVect(vec)
+main: () -> Int = () => Array.at(2, arr)")))
+  (is (equal "\"some\""
+             (stage7-format
+              "arr: Array(3, Int) = [1, 2, 3]
+describe: Maybe(Int) -> String =
+  (@Some(x)) => \"some\"
+  <| (@None) => \"none\"
+main: () -> String = () => describe(Array.getAt(3, 1, arr))")))
+  (is (equal "\"none\""
+             (stage7-format
+              "arr: Array(3, Int) = [1, 2, 3]
+describe: Maybe(Int) -> String =
+  (@Some(x)) => \"some\"
+  <| (@None) => \"none\"
+main: () -> String = () => describe(Array.getAt(3, 5, arr))")))
+  (is (equal "Some([2, 3])"
+             (stage7-format
+              "arr: Array(3, Int) = [1, 2, 3]
+main: () -> Maybe(Array(2, Int)) = () => Array.slice(1, 2, arr)")))
+  (is (equal "None"
+             (stage7-format
+              "arr: Array(3, Int) = [1, 2, 3]
+main: () -> Maybe(Array(2, Int)) = () => Array.slice(2, 2, arr)")))
+  (is (eq :type-mismatch
+          (stage7-diagnostic-code
+           (castam:check-source "bad: Array(3, Int) = [1, 2]"))))
+  (is (eq :type-mismatch
+          (stage7-diagnostic-code
+           (castam:check-source "bad: Array(3, Int) = [1, 2, 3, 4]"))))
+  (is (eq :fin-literal-out-of-bounds
+          (stage7-diagnostic-code
+           (castam:check-source
+            "arr: Array(3, Int) = [1, 2, 3]
+main: () -> Int = () => Array.at(3, arr)")))))
+
 (test stage7-os-readline-and-random
   (let* ((input (make-string-input-stream (format nil "line~%"))))
     (let ((*standard-input* input))

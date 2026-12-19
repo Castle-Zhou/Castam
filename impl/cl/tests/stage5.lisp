@@ -113,14 +113,6 @@ plusComm <- (@Z, b) => sym(plusZRight(b))
          <| (@S(a), b) =>
            trans(cong(S, plusComm(a, b)), sym(plusS(b, a)))
 
-Vect: (Nat, Type) -> Type
-Vect <- (@Z, A) => choice { Nil }
-     <| (@S(k), A) => choice { Cons(A, Vect(k, A)) }
-
-Fin: Nat -> Type
-Fin <- (@Z) => Void
-    <| (@S(k)) => choice { FZ, FS(Fin(k)) }
-
 append: <A: Type>(n: Nat, m: Nat, Vect(n, A), Vect(m, A)) -> Vect(plus(n, m), A)
 append <- <A: Type>(
   (@Z, m, @Nil, lst) => lst
@@ -213,9 +205,16 @@ isZeroFin: Fin(3) -> Bool =
   <| (@FS(_)) => False
 main: () -> Bool = () => isZeroFin(0)")))
   (let ((program (stage5-ok "")))
-    (dolist (id '("main:plus" "main:Vect" "main:Fin"
-                  "main:append" "main:index"))
-      (is (stage5-total-p program id)))))
+    (dolist (id '("main:plus" "main:append" "main:index"))
+      (is (stage5-total-p program id)))
+    (dolist (id '("std:Vect" "std:Fin"))
+      (let ((definition
+              (find id
+                    (castam::checked-program-runtime-definitions program)
+                    :key #'castam::core-definition-id
+                    :test #'string=)))
+        (is (not (null definition)))
+        (is (castam::core-definition-total-p definition))))))
 
 (test stage5-dependent-patterns-and-coverage
   (is (equal "5"

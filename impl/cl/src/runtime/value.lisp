@@ -15,6 +15,9 @@
 (defstruct rt-record
   slots)
 
+(defstruct rt-array
+  (elements #()))
+
 (defstruct rt-closure
   params
   body
@@ -37,7 +40,8 @@
 
 (defstruct rt-primitive
   name
-  arity)
+  arity
+  (arguments nil))
 
 (defstruct rt-foreign
   id

@@ -250,18 +250,18 @@ g: (x: World(M)(S)) -> World(M)(S) = x => useU(x)"))))
           (stage6-code
            (concatenate 'string
                         *stage6-unrestricted-helper*
-                        "Vect: (Nat, Type) -> Type
-Vect <- (@Z, A) => choice { VNil }
-     <| (@S(k), A) => choice { VCons(A, Vect(k, A)) }
-g: (xs: Vect(2, Int)) -> Vect(2, Int) = xs => useU(xs)"))))
+                        "VecU: (Nat, Type) -> Type
+VecU <- (@Z, A) => choice { VNil }
+      <| (@S(k), A) => choice { VCons(A, VecU(k, A)) }
+g: (xs: VecU(2, Int)) -> VecU(2, Int) = xs => useU(xs)"))))
   (is (eq :no-instance
           (stage6-code
            (concatenate 'string
                         *stage6-unrestricted-helper*
-                        "Vect: (Nat, Type) -> Type
-Vect <- (@Z, A) => choice { VNil }
-     <| (@S(k), A) => choice { VCons(A, Vect(k, A)) }
-g: <n: Nat>(xs: Vect(n, Int)) -> Vect(n, Int) = <n>(xs) => useU(xs)")))))
+                        "VecU: (Nat, Type) -> Type
+VecU <- (@Z, A) => choice { VNil }
+      <| (@S(k), A) => choice { VCons(A, VecU(k, A)) }
+g: <n: Nat>(xs: VecU(n, Int)) -> VecU(n, Int) = <n>(xs) => useU(xs)")))))
 
 (test stage6-erase-relevance
   (is (eq :erased-value-used-at-runtime

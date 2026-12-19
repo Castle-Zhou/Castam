@@ -125,7 +125,17 @@
                          (rt-closure-env function))
                  nil nil)))
       ((rt-primitive-p function)
-       (values nil nil t (apply-oracle-primitive function arguments term)))
+       (let* ((arity (rt-primitive-arity function))
+              (supplied (append (rt-primitive-arguments function)
+                                arguments)))
+         (if (< (length supplied) arity)
+             (values nil nil t
+                     (make-rt-primitive
+                      :name (rt-primitive-name function)
+                      :arity arity
+                      :arguments supplied))
+             (values nil nil t
+                     (apply-oracle-primitive function supplied term)))))
       ((rt-foreign-p function)
        (values nil nil t (apply-foreign-oracle function arguments term)))
       ((rt-wf-rec-p function)

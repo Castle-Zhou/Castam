@@ -376,9 +376,15 @@
                                context depth span))
       (t (values nil :higher-order-unification)))))
 
+(defun elaborate-normalize-value (value)
+  (let ((forced (force-semantic-value value)))
+    (if (sem-neutral-p forced)
+        (or (kernel-try-reduce-neutral-application forced) forced)
+        forced)))
+
 (defun unify-elab-values (state raw-left raw-right context depth span)
-  (let ((left (force-semantic-value raw-left))
-        (right (force-semantic-value raw-right)))
+  (let ((left (elaborate-normalize-value raw-left))
+        (right (elaborate-normalize-value raw-right)))
     (cond
       ((eq left right) (values t :equal))
       ((and (sem-meta-p left) (sem-meta-p right))
