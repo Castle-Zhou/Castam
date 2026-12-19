@@ -15,6 +15,7 @@
                                (:file "env")
                                (:file "print")
                                (:file "level")
+                               (:file "builtins")
                                (:file "eval")
                                (:file "readback")
                                (:file "conversion")

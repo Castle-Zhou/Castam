@@ -306,17 +306,12 @@
                                       :type right))
                       :result result
                       :total-p nil))))
-      (list
-       (cons "std:Nat" (definition "std:Nat" :inductive type-zero nat-choice))
+      (append
+       (list
+        (cons "std:Nat" (definition "std:Nat" :inductive type-zero nat-choice))
        (cons "std:Void" (definition "std:Void" :inductive type-zero void-choice))
        (cons "std:Maybe"
              (definition "std:Maybe" :inductive maybe-type maybe-body))
-       (cons "std:Int" (definition "std:Int" :oracle type-zero nil
-                                   :unrestricted-p t
-                                   :runtime-representation :value))
-       (cons "std:Float" (definition "std:Float" :oracle type-zero nil
-                                     :unrestricted-p t
-                                     :runtime-representation :value))
        (cons "std:String" (definition "std:String" :oracle type-zero nil
                                       :unrestricted-p t
                                       :runtime-representation :value))
@@ -476,49 +471,10 @@
        (cons *true-constructor-unique-id*
              (definition *true-constructor-unique-id* :alias bool true-value))
        (cons *false-constructor-unique-id*
-             (definition *false-constructor-unique-id* :alias bool false-value))
-       (cons "std:eqInt" (definition "std:eqInt" :oracle
-                                     (funcall binary int int bool) nil))
-       (cons "std:ltInt" (definition "std:ltInt" :oracle
-                                     (funcall binary int int bool) nil))
-       (cons "std:addInt" (definition "std:addInt" :oracle
-                                      (funcall binary int int int) nil))
-       (cons "std:mulInt" (definition "std:mulInt" :oracle
-                                      (funcall binary int int int) nil))
-       (cons "std:negInt" (definition "std:negInt" :oracle
-                                      (funcall unary int int) nil))
-       (cons "std:divInt" (definition "std:divInt" :oracle
-                                      (funcall binary int int int) nil))
-       (cons "std:eqFloat" (definition "std:eqFloat" :oracle
-                                       (funcall binary float float bool) nil))
-       (cons "std:ltFloat" (definition "std:ltFloat" :oracle
-                                       (funcall binary float float bool) nil))
-       (cons "std:addFloat" (definition "std:addFloat" :oracle
-                                        (funcall binary float float float) nil))
-       (cons "std:mulFloat" (definition "std:mulFloat" :oracle
-                                        (funcall binary float float float) nil))
-       (cons "std:negFloat" (definition "std:negFloat" :oracle
-                                        (funcall unary float float) nil))
-       (cons "std:divFloat" (definition "std:divFloat" :oracle
-                                        (funcall binary float float float) nil))
-       (cons "std:floatFromInt"
-             (definition "std:floatFromInt" :oracle
-                         (funcall unary int float) nil))
-       (cons "std:eqString" (definition "std:eqString" :oracle
-                                        (funcall binary string string bool) nil))
-       (cons "std:ltString" (definition "std:ltString" :oracle
-                                        (funcall binary string string bool) nil))
-       (cons "std:concatString"
-             (definition "std:concatString" :oracle
-                         (funcall binary string string string) nil))
-       (cons "std:eqBool" (definition "std:eqBool" :oracle
-                                      (funcall binary bool bool bool) nil))
-       (cons "std:showInt" (definition "std:showInt" :oracle
-                                       (funcall unary int string) nil))
-       (cons "std:showFloat" (definition "std:showFloat" :oracle
-                                         (funcall unary float string) nil))
-       (cons "std:showBool" (definition "std:showBool" :oracle
-                                        (funcall unary bool string) nil))))))
+             (definition *false-constructor-unique-id* :alias bool false-value)))
+       (mapcar (lambda (definition)
+                 (cons (core-definition-id definition) definition))
+               (builtin-core-definitions))))))
 
 (defun kernel-primitive-type (global-env id)
   (eval-core (make-core-global :id id) nil global-env))
@@ -597,35 +553,24 @@
     (nth index (kernel-context-bindings context))))
 
 (defun kernel-literal-type-name (term)
-  (let ((kind (core-literal-kind term))
-        (value (core-literal-value term)))
-    (case kind
-      (:integer
-       (unless (integerp value)
-         (kernel-error :invalid-literal
-                       "integer literal must hold an integer"
-                       :span (core-literal-span term)
-                       :term term))
-       "std:Int")
-      (:float
-       (unless (floatp value)
-         (kernel-error :invalid-literal
-                       "float literal must hold a float"
-                       :span (core-literal-span term)
-                       :term term))
-       "std:Float")
-      (:string
-       (unless (stringp value)
-         (kernel-error :invalid-literal
-                       "string literal must hold a string"
-                       :span (core-literal-span term)
-                       :term term))
-       "std:String")
-      (otherwise
-       (kernel-error :invalid-literal
-                     (format nil "unknown literal kind ~S" kind)
-                     :span (core-literal-span term)
-                     :term term)))))
+  (let* ((kind (core-literal-kind term))
+         (value (core-literal-value term))
+         (type-id (builtin-literal-type-id kind)))
+    (unless type-id
+      (kernel-error :invalid-literal
+                    (format nil "unknown literal kind ~S" kind)
+                    :span (core-literal-span term)
+                    :term term))
+    (unless (case kind
+              (:integer (integerp value))
+              (:float (floatp value))
+              (:string (stringp value))
+              (otherwise nil))
+      (kernel-error :invalid-literal
+                    (format nil "~A literal has an invalid value" kind)
+                    :span (core-literal-span term)
+                    :term term))
+    type-id))
 
 (defun kernel-infer-pi-group (global-env context term)
   (let ((cur context)

@@ -80,52 +80,36 @@
       (error () nil))))
 
 (defparameter *builtin-type-names*
-  (list (cons "Int" "std:Int")
-        (cons "Float" "std:Float")
-        (cons "String" "std:String")
-        (cons "Bool" *bool-type-id*)
-        (cons "Nat" "std:Nat")
-        (cons "Void" "std:Void")
-        (cons "Unit" "std:Unit")
-        (cons "IO" "std:IO")
-        (cons "World" "std:World")
-        (cons "OSState" "std:OSState")
-        (cons "Maybe" "std:Maybe")))
+  (append
+   (builtin-type-name-alist)
+   (list (cons "String" "std:String")
+         (cons "Bool" *bool-type-id*)
+         (cons "Nat" "std:Nat")
+         (cons "Void" "std:Void")
+         (cons "Unit" "std:Unit")
+         (cons "IO" "std:IO")
+         (cons "World" "std:World")
+         (cons "OSState" "std:OSState")
+         (cons "Maybe" "std:Maybe"))))
 
 (defparameter *builtin-oracle-names*
-  '(("eqInt" . "std:eqInt")
-    ("ltInt" . "std:ltInt")
-    ("addInt" . "std:addInt")
-    ("mulInt" . "std:mulInt")
-    ("negInt" . "std:negInt")
-    ("divInt" . "std:divInt")
-    ("eqFloat" . "std:eqFloat")
-    ("ltFloat" . "std:ltFloat")
-    ("addFloat" . "std:addFloat")
-    ("mulFloat" . "std:mulFloat")
-    ("negFloat" . "std:negFloat")
-    ("divFloat" . "std:divFloat")
-    ("floatFromInt" . "std:floatFromInt")
-    ("eqString" . "std:eqString")
-    ("ltString" . "std:ltString")
-    ("concatString" . "std:concatString")
-    ("eqBool" . "std:eqBool")
-    ("showInt" . "std:showInt")
-    ("showFloat" . "std:showFloat")
-    ("showBool" . "std:showBool")
-    ("os.print" . "std:os.print")
-    ("os.readLine" . "std:os.readLine")
-    ("os.randomInt" . "std:os.randomInt")
-    ("os.start" . "std:os.start")
-    ("os.exit" . "std:os.exit")
-    ("os.exitFailure" . "std:os.exitFailure")))
+  (append
+   (builtin-operator-name-alist)
+   '(("os.print" . "std:os.print")
+     ("os.readLine" . "std:os.readLine")
+     ("os.randomInt" . "std:os.randomInt")
+     ("os.start" . "std:os.start")
+     ("os.exit" . "std:os.exit")
+     ("os.exitFailure" . "std:os.exitFailure"))))
 
 (defparameter *reserved-surface-names*
-  (list "Int" "Float" "String" "Bool" "Nat" "Void" "Unit" "IO" "World"
-        "OSState" "Type"
-        *true-constructor-name* *false-constructor-name*
-        "Z" "S" "Equal" *refl-constructor-name* "rewrite"
-        "Acc" *acc-intro-constructor-name* "wfRec"))
+  (append
+   (builtin-reserved-numeric-names)
+   (list "String" "Bool" "Nat" "Void" "Unit" "IO" "World"
+         "OSState" "Type"
+         *true-constructor-name* *false-constructor-name*
+         "Z" "S" "Equal" *refl-constructor-name* "rewrite"
+         "Acc" *acc-intro-constructor-name* "wfRec")))
 
 (defstruct unique-constructor-entry
   name

@@ -1,5 +1,14 @@
 (in-package #:castam)
 
+(defparameter *builtin-primitive-handlers* (make-hash-table :test #'equal))
+
+(defun register-builtin-primitive-handler (id arity handler)
+  (setf (gethash id *builtin-primitive-handlers*) (cons arity handler))
+  id)
+
+(defun lookup-builtin-primitive-handler (id)
+  (gethash id *builtin-primitive-handlers*))
+
 (defun oracle-boolean-constructor (value)
   (make-rt-constructor
    :tag (if value
@@ -131,24 +140,7 @@
                            :value value))))
 
 (defparameter *oracle-primitive-arities*
-  '(("std:eqInt" . 2)
-    ("std:ltInt" . 2)
-    ("std:addInt" . 2)
-    ("std:mulInt" . 2)
-    ("std:negInt" . 1)
-    ("std:divInt" . 2)
-    ("std:eqFloat" . 2)
-    ("std:ltFloat" . 2)
-    ("std:addFloat" . 2)
-    ("std:mulFloat" . 2)
-    ("std:negFloat" . 1)
-    ("std:divFloat" . 2)
-    ("std:floatFromInt" . 1)
-    ("std:eqString" . 2)
-    ("std:ltString" . 2)
-    ("std:concatString" . 2)
-    ("std:eqBool" . 2)
-    ("std:os.print" . 2)
+  '(("std:os.print" . 2)
     ("std:os.readLine" . 1)
     ("std:os.randomInt" . 3)
     ("std:os.start" . 1)
@@ -170,9 +162,6 @@
     ("std:channel" . 2)
     ("std:channelSend" . 3)
     ("std:channelRecv" . 2)
-    ("std:showInt" . 1)
-    ("std:showFloat" . 1)
-    ("std:showBool" . 1)
     ("std:String.length" . 1)
     ("std:String.charAt" . 2)
     ("std:String.toChars" . 1)
@@ -207,9 +196,15 @@
     ("std:intMeasureStep" . 1)))
 
 (defun lookup-oracle-primitive (id)
-  (let ((entry (assoc id *oracle-primitive-arities* :test #'string=)))
-    (when entry
-      (make-rt-primitive :name id :arity (cdr entry)))))
+  (let ((entry (lookup-builtin-primitive-handler id)))
+    (cond
+      (entry
+       (make-rt-primitive :name id :arity (car entry)))
+      (t
+       (let ((arity-entry
+               (assoc id *oracle-primitive-arities* :test #'string=)))
+         (when arity-entry
+           (make-rt-primitive :name id :arity (cdr arity-entry))))))))
 
 (defun oracle-require-kind (value predicate code term)
   (unless (funcall predicate value)
@@ -626,6 +621,153 @@
       ((rt-string-p value) (rt-string-value value))
       (t value))))
 
+(defun builtin-numeric-argument (arguments index descriptor term)
+  (ecase (getf descriptor :kind)
+    (:integer (oracle-int-argument arguments index term))
+    (:float
+     (let ((value (oracle-float-argument arguments index term)))
+       (if (eql (getf descriptor :bits) 32)
+           (coerce value 'single-float)
+           (coerce value 'double-float))))))
+
+(defun builtin-numeric-result (value descriptor)
+  (ecase (getf descriptor :kind)
+    (:integer
+     (let ((bits (getf descriptor :bits)))
+       (make-rt-integer
+        :value (if bits
+                   (builtin-fixed-integer-wrap
+                    value bits (getf descriptor :signed))
+                   value))))
+    (:float
+     (make-rt-float
+      :value (if (eql (getf descriptor :bits) 32)
+                 (coerce value 'single-float)
+                 (coerce value 'double-float))))))
+
+(defun builtin-numeric-operator-handler (type-descriptor op)
+  (let ((kind (getf type-descriptor :kind)))
+    (ecase op
+      (:eq
+       (lambda (arguments term)
+         (oracle-rt-boolean
+          (= (builtin-numeric-argument arguments 0 type-descriptor term)
+             (builtin-numeric-argument arguments 1 type-descriptor term)))))
+      (:lt
+       (lambda (arguments term)
+         (oracle-rt-boolean
+          (< (builtin-numeric-argument arguments 0 type-descriptor term)
+             (builtin-numeric-argument arguments 1 type-descriptor term)))))
+      (:add
+       (lambda (arguments term)
+         (builtin-numeric-result
+          (+ (builtin-numeric-argument arguments 0 type-descriptor term)
+             (builtin-numeric-argument arguments 1 type-descriptor term))
+          type-descriptor)))
+      (:mul
+       (lambda (arguments term)
+         (builtin-numeric-result
+          (* (builtin-numeric-argument arguments 0 type-descriptor term)
+             (builtin-numeric-argument arguments 1 type-descriptor term))
+          type-descriptor)))
+      (:neg
+       (lambda (arguments term)
+         (builtin-numeric-result
+          (- (builtin-numeric-argument arguments 0 type-descriptor term))
+          type-descriptor)))
+      (:div
+       (lambda (arguments term)
+         (let ((left (builtin-numeric-argument arguments 0 type-descriptor term))
+               (right (builtin-numeric-argument arguments 1 type-descriptor term)))
+           (when (zerop right)
+             (signal-runtime-error
+              :division-by-zero
+              (if (eq kind :integer)
+                  "integer division by zero"
+                  "float division by zero")
+              :term term))
+           (builtin-numeric-result
+            (if (eq kind :integer)
+                (truncate left right)
+                (/ left right))
+            type-descriptor))))
+      (:show
+       (lambda (arguments term)
+         (let ((value (builtin-numeric-argument arguments 0 type-descriptor term)))
+           (make-rt-string
+            :value (if (eq kind :integer)
+                       (format nil "~D" value)
+                       (let ((*read-default-float-format*
+                               (if (eql (getf type-descriptor :bits) 32)
+                                   'single-float
+                                   'double-float)))
+                         (format nil "~F" value))))))))))
+
+(defun builtin-conversion-handler (descriptor)
+  (let ((op (getf descriptor :op))
+        (target
+          (builtin-numeric-type-descriptor-by-id (getf descriptor :type-id))))
+    (ecase op
+      (:int-to-float
+       (lambda (arguments term)
+         (builtin-numeric-result
+          (oracle-int-argument arguments 0 term)
+          target))))))
+
+(defun builtin-extra-operator-handler (descriptor)
+  (case (getf descriptor :op)
+    (:eq-bool
+     (lambda (arguments term)
+       (oracle-rt-boolean
+        (eq (oracle-bool-argument arguments 0 term)
+            (oracle-bool-argument arguments 1 term)))))
+    (:show-bool
+     (lambda (arguments term)
+       (make-rt-string
+        :value (if (oracle-bool-argument arguments 0 term)
+                   "True"
+                   "False"))))
+    (:eq-string
+     (lambda (arguments term)
+       (oracle-rt-boolean
+        (string= (oracle-string-argument arguments 0 term)
+                 (oracle-string-argument arguments 1 term)))))
+    (:lt-string
+     (lambda (arguments term)
+       (oracle-rt-boolean
+        (string< (oracle-string-argument arguments 0 term)
+                 (oracle-string-argument arguments 1 term)))))
+    (:concat-string
+     (lambda (arguments term)
+       (make-rt-string
+        :value (concatenate
+                'string
+                (oracle-string-argument arguments 0 term)
+                (oracle-string-argument arguments 1 term)))))
+    (otherwise
+     (error "unknown builtin operator handler ~S" (getf descriptor :op)))))
+
+(defun initialize-builtin-primitive-handlers ()
+  (dolist (descriptor (builtin-operator-descriptors))
+    (let* ((op (getf descriptor :op))
+           (type-descriptor
+             (and (getf descriptor :type-id)
+                  (builtin-numeric-type-descriptor-by-id
+                   (getf descriptor :type-id))))
+           (handler
+             (cond
+               ((member op '(:eq :lt :add :mul :neg :div :show))
+                (builtin-numeric-operator-handler type-descriptor op))
+               ((member op '(:eq-bool :show-bool
+                             :eq-string :lt-string :concat-string))
+                (builtin-extra-operator-handler descriptor))
+               (t
+                (builtin-conversion-handler descriptor)))))
+      (register-builtin-primitive-handler
+       (getf descriptor :id) (getf descriptor :arity) handler))))
+
+(initialize-builtin-primitive-handlers)
+
 (defun apply-oracle-primitive (primitive arguments term)
   (let ((name (rt-primitive-name primitive))
         (arity (rt-primitive-arity primitive)))
@@ -635,95 +777,11 @@
        (format nil "oracle primitive ~A expects ~D argument~:P, got ~D"
                name arity (length arguments))
        :term term))
+    (let ((builtin-entry (lookup-builtin-primitive-handler name)))
+      (when builtin-entry
+        (return-from apply-oracle-primitive
+          (funcall (cdr builtin-entry) arguments term))))
     (cond
-      ((string= name "std:eqInt")
-       (oracle-rt-boolean
-        (= (oracle-int-argument arguments 0 term)
-           (oracle-int-argument arguments 1 term))))
-      ((string= name "std:ltInt")
-       (oracle-rt-boolean
-        (< (oracle-int-argument arguments 0 term)
-           (oracle-int-argument arguments 1 term))))
-      ((string= name "std:addInt")
-       (make-rt-integer
-        :value (+ (oracle-int-argument arguments 0 term)
-                  (oracle-int-argument arguments 1 term))))
-      ((string= name "std:mulInt")
-       (make-rt-integer
-        :value (* (oracle-int-argument arguments 0 term)
-                  (oracle-int-argument arguments 1 term))))
-      ((string= name "std:negInt")
-       (make-rt-integer
-        :value (- (oracle-int-argument arguments 0 term))))
-      ((string= name "std:divInt")
-       (let ((left (oracle-int-argument arguments 0 term))
-             (right (oracle-int-argument arguments 1 term)))
-         (when (zerop right)
-           (signal-runtime-error :division-by-zero
-                                 "integer division by zero"
-                                 :term term))
-         (make-rt-integer :value (truncate left right))))
-      ((string= name "std:eqFloat")
-       (oracle-rt-boolean
-        (= (oracle-float-argument arguments 0 term)
-           (oracle-float-argument arguments 1 term))))
-      ((string= name "std:ltFloat")
-       (oracle-rt-boolean
-        (< (oracle-float-argument arguments 0 term)
-           (oracle-float-argument arguments 1 term))))
-      ((string= name "std:addFloat")
-       (make-rt-float
-        :value (+ (oracle-float-argument arguments 0 term)
-                  (oracle-float-argument arguments 1 term))))
-      ((string= name "std:mulFloat")
-       (make-rt-float
-        :value (* (oracle-float-argument arguments 0 term)
-                  (oracle-float-argument arguments 1 term))))
-      ((string= name "std:negFloat")
-       (make-rt-float
-        :value (- (oracle-float-argument arguments 0 term))))
-      ((string= name "std:divFloat")
-       (let ((left (oracle-float-argument arguments 0 term))
-             (right (oracle-float-argument arguments 1 term)))
-         (when (zerop right)
-           (signal-runtime-error :division-by-zero
-                                 "float division by zero"
-                                 :term term))
-         (make-rt-float :value (/ left right))))
-      ((string= name "std:floatFromInt")
-       (make-rt-float
-        :value (coerce (oracle-int-argument arguments 0 term)
-                       'double-float)))
-      ((string= name "std:eqString")
-       (oracle-rt-boolean
-        (string= (oracle-string-argument arguments 0 term)
-                 (oracle-string-argument arguments 1 term))))
-      ((string= name "std:ltString")
-       (oracle-rt-boolean
-        (string< (oracle-string-argument arguments 0 term)
-                 (oracle-string-argument arguments 1 term))))
-      ((string= name "std:concatString")
-       (make-rt-string
-        :value (concatenate
-                'string
-                (oracle-string-argument arguments 0 term)
-                (oracle-string-argument arguments 1 term))))
-      ((string= name "std:eqBool")
-       (oracle-rt-boolean
-        (eq (oracle-bool-argument arguments 0 term)
-            (oracle-bool-argument arguments 1 term))))
-      ((string= name "std:showInt")
-       (make-rt-string
-        :value (format nil "~D" (oracle-int-argument arguments 0 term))))
-      ((string= name "std:showFloat")
-       (let ((*read-default-float-format* 'double-float))
-         (make-rt-string
-          :value (format nil "~F" (oracle-float-argument arguments 0 term)))))
-      ((string= name "std:showBool")
-       (make-rt-string
-        :value (if (oracle-bool-argument arguments 0 term)
-                   "True"
-                   "False")))
       ((string= name "std:String.length")
        (oracle-rt-nat
         (length (oracle-string-argument arguments 0 term))))
