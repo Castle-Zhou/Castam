@@ -125,7 +125,7 @@
              (t "")))
          (explicit-text
            (cond
-             ((null explicit) "")
+             ((null explicit) "() -> ")
              ((and (= 1 (length explicit))
                    (let ((name (core-binder-name (first explicit))))
                      (or (null name)
@@ -181,12 +181,50 @@
                                         (repl-format-annotated-type
                                          type multiplicity))))))))
 
+(defun repl-core-level-integer (term)
+  (cond
+    ((and (core-global-p term)
+          (string= (core-global-id term) "std:Z"))
+     0)
+    ((core-app-group-p term)
+     (let ((function (core-app-group-function term))
+           (arguments (core-app-group-arguments term)))
+       (cond
+         ((and (core-global-p function)
+               (string= (core-global-id function) "std:S")
+               (= 1 (length arguments)))
+          (let ((argument (repl-core-level-integer (first arguments))))
+            (and argument (1+ argument))))
+         ((and (core-global-p function)
+               (string= (core-global-id function) "std:max")
+               (= 2 (length arguments)))
+          (let ((left (repl-core-level-integer (first arguments)))
+                (right (repl-core-level-integer (second arguments))))
+            (and left right (max left right))))
+         (t nil))))
+    ((core-constructor-p term)
+     (let ((name (core-constructor-name term))
+           (arguments (core-constructor-arguments term)))
+       (cond
+         ((and (string= name "Z") (null arguments)) 0)
+         ((and (string= name "S") (= 1 (length arguments)))
+          (let ((argument (repl-core-level-integer (first arguments))))
+            (and argument (1+ argument))))
+         (t nil))))
+    (t nil)))
+
 (defun repl-format-core-term (term)
   (cond
     ((core-global-p term)
      (repl-shorten-global-id (core-global-id term)))
     ((core-universe-p term)
-     "Type")
+     (let ((level-term (core-universe-level term))
+           (integer (repl-core-level-integer (core-universe-level term))))
+       (cond
+         ((eql integer 0) "Type")
+         (integer (format nil "TypeUniverse(~D)" integer))
+         (t (format nil "TypeUniverse(~A)"
+                    (repl-format-core-term level-term))))))
     ((core-var-p term)
      (format nil "_~D" (core-var-index term)))
     ((core-pi-group-p term)

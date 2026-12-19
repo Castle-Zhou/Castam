@@ -172,6 +172,25 @@
     (is (search "Cons(1, Cons(2, Nil)): List(Int)" output))
     (is (search "List(Int)" output))))
 
+(test repl-function-and-universe-type-display
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       '("g = () => 1"
+         "g"
+         ":type g"
+         "Type"
+         ":type Type"
+         "TypeUniverse(0)"
+         "TypeUniverse(1)"
+         ":type TypeUniverse"
+         ":quit"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search "#<function>: () -> Int" output))
+    (is (search "(type-level) TypeUniverse(1)" output))
+    (is (search "(type-level) TypeUniverse(2)" output))
+    (is (search "(i: erase Nat) -> TypeUniverse(S(_0))" output))))
+
 (test repl-character-literals
   (multiple-value-bind (code output error-output)
       (repl-run-lines '("c = 'a'"
