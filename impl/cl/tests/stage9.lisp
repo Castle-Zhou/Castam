@@ -128,3 +128,48 @@
   let @Some(z0) = z else 0 in
   let @Some(z1) = right<Int>(z0) else 0 in
   focus<Int>(z1)"))))
+
+(test stage9-cli-run-and-test
+  (let* ((root (stage9-temp-directory)))
+    (stage9-write-file root "main.ctm"
+                       "main: () -> Int = () => 42")
+    (unwind-protect
+         (let ((output (make-string-output-stream))
+               (error-output (make-string-output-stream)))
+           (is (= 0 (castam::run-cli
+                     (list "run" (namestring root))
+                     :output output :error-output error-output)))
+           (is (equal (format nil "42~%")
+                      (get-output-stream-string output)))
+           (is (equal "" (get-output-stream-string error-output))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+  (let* ((root (stage9-temp-directory)))
+    (stage9-write-file root "main.ctm"
+                       "main: () -> Int = () => \"bad\"")
+    (unwind-protect
+         (let ((output (make-string-output-stream))
+               (error-output (make-string-output-stream)))
+           (is (= 1 (castam::run-cli
+                     (list "run" (namestring root))
+                     :output output :error-output error-output)))
+           (let ((diagnostic (get-output-stream-string error-output)))
+             (is (search "\"phase\":\"elaborate\"" diagnostic))
+             (is (search "\"code\":\"type-mismatch\"" diagnostic))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+  (let* ((root (stage9-temp-directory)))
+    (stage9-write-file root "main.ctm"
+                       "main: () -> Int = () => 7")
+    (unwind-protect
+         (let ((output (make-string-output-stream))
+               (error-output (make-string-output-stream)))
+           (is (= 0 (castam::run-cli
+                     (list "test" (namestring root))
+                     :output output :error-output error-output)))
+           (is (equal (format nil "ok~%")
+                      (get-output-stream-string output))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+  (let ((output (make-string-output-stream))
+        (error-output (make-string-output-stream)))
+    (is (= 0 (castam::run-cli (list "--help")
+                             :output output :error-output error-output)))
+    (is (search "Usage:" (get-output-stream-string output)))))
