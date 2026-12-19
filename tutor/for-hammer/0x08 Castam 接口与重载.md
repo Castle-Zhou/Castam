@@ -56,6 +56,8 @@ hello(Red) // "Hello, Red"
 
 注意 `show` 函数是通过接口约束来使用的，编译器会根据类型参数 `A` 的具体类型找到对应的接口实现。当 `A` 是具体类型时，编译器直接找全局实例。`A` 是抽象类型时，就必须由约束提供。
 
+`Show` 只提供无参数的规范 `show: (A) -> String`；十六进制、多进制和固定小数位等格式由独立的格式化函数提供，不放进 `Show` 接口。
+
 多个约束之间用 `&` 分隔：
 
 ```ctm
@@ -168,34 +170,34 @@ Div = interface (A: Type) => {
 
 ## 数字与数值字面量
 
-`Num` 是数值类型的约束包：
-
-```ctm
-Num = interface (A: Type | Add(A) & Mul(A)) => {
-  fromInt: Int -> A
-}
-```
-
-可以看出数值类型要求加法和乘法接口的实现，同时提供一个从整数转换为该数值类型的函数 `fromInt`。内建类型如 `Int`、`Float` 都在标准库实现了 `Num` 接口。
+数值运算能力由 `Add`、`Mul`、`Neg`、`Div` 等独立接口表达；整数字面量由内建数值类型清单根据期望类型解析。
 
 ### 整数字面量
 
-整数字面量是泛型的，可以根据上下文推导出具体的数值类型，默认是 `Int`。例如：
+整数字面量根据上下文类型解析，默认是 `Int`：
 
 ```ctm
-x: Int = 1   // 推导为 Int。这里使用了 Num(Int) 中的 fromInt()。
-y: Float = 1 // 推导为 Float。这里使用了 Num(Float) 中的 fromInt()。
-z = 2        // 推导为 Int。因为无期望类型，默认为 Int。
+x: Int = 1       // 直接是 Int
+y: Float = 1     // 转换为 Float
+z = 2            // 无期望类型，默认为 Int
+a: Int32 = 42    // 固定宽度整数做范围检查
+b: Float32 = 1.5 // Float32 字面量
 ```
 
-其中 `Nat` 和 `Fin` 是一个例外，它们没有实现 `Num` 接口，但仍可以写 `2` 得到 `S(S(Z))` 或 `FS(FS(FZ))`。这是因为像 `2` 这样的字面量是 `Nat` 或 `Fin` 的语法糖。
+`Nat` 和 `Fin` 是例外，它们没有实现数值接口，但仍可以写 `2` 得到 `S(S(Z))` 或 `FS(FS(FZ))`，因为这是 `Nat` 和 `Fin` 的语法糖。固定宽度整数（`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64`）的字面量在编译期检查范围：
+
+```ctm
+x: Int8 = 127    // 正确
+y: Int8 = 300    // 错误：超出 Int8 范围
+```
 
 ### 小数字面量
 
-小数字面量只可能是 `Float` 类型。
+小数字面量默认是 `Float`（binary64）：
 
 ```ctm
 pi = 3.14 // 推导为 Float
+f: Float32 = 3.14 // 检查并舍入为 binary32
 ```
 
 ## 类型转换
@@ -206,8 +208,12 @@ pi = 3.14 // 推导为 Float
 
 ```ctm
 x: Int = 1
-x as Int   // 正确：x 已经是 Int
-x as Float // 错误：Int 不是 Float
+x as Int    // 正确：x 已经是 Int
+x as Float  // 错误：Int 不是 Float
+
+a: Int32 = 42 as Int32   // 正确：字面量按 Int32 检查
+b: Int8 = 300 as Int8    // 错误：字面量超出范围
+c: Int32 = x as Int32    // 错误：as 不会把 Int 变量转成 Int32
 ```
 
 第二件是 `newtype` 组合的包装和拆开。`newtype` 组合的底层表示和普通组合一样，所以可以用 `as` 在两者之间显式转换：
@@ -231,13 +237,17 @@ Cast = interface (A: Type, B: Type) => {
 }
 ```
 
-标准库实现了 `Int` 到 `Float` 的 `Cast`，所以可以写：
+标准库实现了总能成功的数值 `Cast`，例如：
 
 ```ctm
-x: Float = cast(1)
+x: Float = cast(1)              // Int -> Float
+y: Float32 = cast(1)            // Int -> Float32
+i8: Int8 = cast(300)            // Int -> Int8，按位宽取低 8 位得到 44
+u32: UInt32 = cast(-1)          // Int -> UInt32，按位宽取模得到 4294967295
+z: Int = cast(i8)               // Int8 -> Int，精确扩展
 ```
 
-这里的 `1` 是 `Int`，期望类型是 `Float`，编译器找到 `Cast(Int, Float)`，所以 `cast(1)` 成立。找不到对应的 `Cast` 就报错。
+数值 `Cast` 是 total 的，采用补 0、符号扩展和截断语义：目标 `UIntN` 取低 N 位，目标 `IntN` 取低 N 位后按有符号补码解释。`Int` 到固定宽度的 `Cast` 不会做范围报错；字面量本身仍会做编译期范围检查。找不到对应的 `Cast` 就报错。范围校验转换（如需要）应作为显式 `Maybe` API 或后续 `TryCast` 接口提供，不属于 `Cast`。
 
 ## 泛型实现
 

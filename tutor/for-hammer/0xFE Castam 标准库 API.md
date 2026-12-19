@@ -9,10 +9,20 @@
 ```ctm
 Unit
 Void = choice {}
-Bool = newtype choice { newtype True, newtype False }
+Bool // 内建名义 choice，构造子 True / False（全局唯一身份）
 Nat <- choice { Z, S(Nat) }
 Int
+Int8
+Int16
+Int32
+Int64
+UInt8
+UInt16
+UInt32
+UInt64
 Float
+Float32
+Float64 = Float
 String
 Char
 Type // 即 TypeUniverse(0)
@@ -21,9 +31,11 @@ TypeUniverse: (i: Nat) -> TypeUniverse(S(i))
 
 `A: TypeUniverse(i)` 且 `i ≤ j` 时，也有 `A: TypeUniverse(j)`。低层类型可以直接用于更高层。
 
-`Int` 是任意精度整数，没有溢出。`Add`、`Mul`、`Neg` 在 `Int` 上是 total。可能失败的操作（例如除法除零、`Int.parse`）必须通过 `Maybe`、`Result` 或 `choice` 返回失败，或者明确声明为运行时错误。固定宽度整数类型不在 V1 中引入。以后需要时新增独立的 `Int64` / `UInt64` 类型，不改变 `Int` 的语义。
+`Int` 是任意精度整数，没有溢出。`Add`、`Mul`、`Neg` 在 `Int` 上是 total。可能失败的操作（例如除法除零、`Int.parse`）必须通过 `Maybe`、`Result` 或 `choice` 返回失败，或者明确声明为运行时错误。
 
-`Float` 采用 IEEE-754 binary64。`NaN` 的比较与相等、`+0.0` 与 `-0.0` 的行为按 IEEE-754 规则定义。如果为 `Float` 提供 `Ord` 实现，需要单独定义其全序语义。
+固定宽度整数 `Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 采用二进制补码表示；`Add`、`Mul`、`Neg` 溢出时按位宽回绕，`Div` 除零报运行时错误、有符号除法向零截断。显式数值转换为 total：目标 `UIntN` 取低 N 位（补 0），目标 `IntN` 取低 N 位后按补码解释（符号扩展或截断）。字面量在编译期做范围检查。
+
+`Float` 采用 IEEE-754 binary64；`Float64` 是 `Float` 的别名。`Float32` 采用 IEEE-754 binary32。`NaN` 的比较与相等、`+0.0` 与 `-0.0` 的行为按 IEEE-754 规则定义。如果为浮点类型提供 `Ord` 实现，需要单独定义其全序语义。
 
 `Char` 表示 Unicode 标量值，`String` 表示不可变字符串。长度、下标、切片、规范化和格式化等宿主相关细节由版本化神谕语义表定义。
 
@@ -193,10 +205,6 @@ Div = interface (A: Type) => {
   div: (A, A) -> A
 }
 
-Num = interface (A: Type | Add(A) & Mul(A)) => {
-  fromInt: (Int) -> A
-}
-
 Cast = interface (A: Type, B: Type) => {
   cast: (A) -> B
 }
@@ -205,6 +213,8 @@ Hash = interface (A: Type | Eq(A)) => {
   hash: (A) -> Int
 }
 ```
+
+`Show` 为 `Int`、`Float`、`Float32`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 等提供规范十进制输出实例。`Cast` 提供总能成功的数值转换实例：`Cast(Int, Float)`、`Cast(Int, Float32)`、`Cast(Float32, Float)`、`Cast(Float, Float32)`，以及 `Int` 与各固定宽度整数之间的双向转换。数值 `Cast` 使用补 0、符号扩展和截断语义。
 
 ## Sized、Head、Tail 与 Append
 
@@ -659,6 +669,64 @@ intMeasureStep: (n: Int, erase Positive(n))
 
 `intMeasure` 把非正数映射为 `Z`，把正数映射为对应的自然数。
 
+## 固定宽度数值类型
+
+```ctm
+Int8
+Int16
+Int32
+Int64
+UInt8
+UInt16
+UInt32
+UInt64
+Float32
+Float64 = Float
+```
+
+固定宽度整数、`Float32` 均为满足 `Unrestricted` 的内建数值类型，`Eq`、`Ord`、`Add`、`Mul`、`Neg`、`Div`、`Show` 均有对应实例。
+
+转换函数：
+
+```ctm
+int8ToInt: (Int8) -> Int
+int16ToInt: (Int16) -> Int
+int32ToInt: (Int32) -> Int
+int64ToInt: (Int64) -> Int
+uint8ToInt: (UInt8) -> Int
+uint16ToInt: (UInt16) -> Int
+uint32ToInt: (UInt32) -> Int
+uint64ToInt: (UInt64) -> Int
+
+intToInt8: (Int) -> Int8
+intToInt16: (Int) -> Int16
+intToInt32: (Int) -> Int32
+intToInt64: (Int) -> Int64
+intToUInt8: (Int) -> UInt8
+intToUInt16: (Int) -> UInt16
+intToUInt32: (Int) -> UInt32
+intToUInt64: (Int) -> UInt64
+
+float32FromInt: (Int) -> Float32
+float32ToFloat: (Float32) -> Float
+floatToFloat32: (Float) -> Float32
+```
+
+固定宽度到 `Int` 是精确扩展；`Int` 到固定宽度按目标位宽取模（补 0 / 符号扩展 / 截断），全部为 total，不做范围失败返回。字面量 `x: Int8 = 300` 报编译期范围错误；显式转换 `int8ToInt(cast(300))` 按截断得到 `44`。
+
+## std/format
+
+`import("std/format")` 后可用：
+
+```ctm
+showIntBase: (Int, Nat) -> Maybe(String) // base 2..36，小写数字
+showIntHex: (Int) -> String             // 等价于 base 16
+showIntBinary: (Int) -> String          // 等价于 base 2
+formatFixed: (Float, Nat) -> String     // 固定小数位数，round-half-even
+```
+
+`showIntBase` 在 base 不在 2..36 时返回 `None`；负数输出带 `-` 号。`formatFixed` 补齐指定小数位，采用 round-half-even；`digits = 0` 时不输出小数点，`-0.0` 保留负号，`NaN` 输出 `NaN`，无穷输出 `Infinity`/`-Infinity`。
+
 ## os
 
 ```ctm
@@ -711,7 +779,7 @@ channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A))
   -> { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO }
 ```
 
-这是并发计算和并发 IO 的神谕。`spawn` 分叉父 `affine IO`，给子 actor 独立 `affine IO`。actor 的最终状态和其中的 `World` 或线性资源通过线性 `Join` 归还。`Sender(A)` 和 `Receiver(A)` 是仿射端点，通道收发同时消费并返回 `affine IO`。通道负载要求满足 `Unrestricted(A)`。mailbox 容量由运行时配置决定，不写在 `spawn` 签名里。队列满时 `actorSend` 阻塞。通道容量为 0 时会合，大于 0 时有界缓冲，满时发送阻塞。任一端点关闭后，`channelSend` 和 `channelRecv` 返回 `Closed`。V1 不承诺调度公平性、跨 actor 全局顺序、无死锁或消息必然送达。
+这是并发计算和并发 IO 的神谕。`spawn` 分叉父 `affine IO`，给子 actor 独立 `affine IO`。actor 的最终状态和其中的 `World` 或线性资源通过线性 `Join` 归还。`Sender(A)` 和 `Receiver(A)` 是仿射端点，通道收发同时消费并返回 `affine IO`。通道负载要求满足 `Unrestricted(A)`。mailbox 容量由运行时配置决定，不写在 `spawn` 签名里。队列满时 `actorSend` 阻塞。通道容量为 0 时会合，大于 0 时有界缓冲，满时发送阻塞。任一端点关闭后，`channelSend` 和 `channelRecv` 返回 `Closed`。当前语义不承诺调度公平性、跨 actor 全局顺序、无死锁或消息必然送达。
 
 ## 运算符
 

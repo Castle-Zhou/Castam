@@ -23,7 +23,7 @@
 | `erase`                 | 运行时不存在                                         | 类型参数、索引、证明                                  |
 | `Unrestricted(A)`       | `A` 的每个运行时值都可以自由复制和丢弃               | 内核结构判定，证明擦除，用户不能写 `impl`             |
 | 擦除                    | 类型 / 索引 / 证明 / `erase` 值不进入运行时          | 见 0x0F                                               |
-| 神谕类型                | 运行时提供实现或编译器内置的类型                     | `Int`、`Float`、`Equal`、`World(M)(s)`                |
+| 神谕类型                | 运行时提供实现或编译器内置的类型                     | `Int`、`Float`、`Int32`、`Float32`、`Equal`、`World(M)(s)` |
 | `World(M)(s)` 令牌      | `affine World(M)(s)`                                 | 独占状态令牌，状态索引运行时擦除                      |
 | `IO`                    | `affine IO` 环境/并发能力令牌                        | 不可复制。`os.start` 发放根能力。值签名写 `affine IO` |
 | 类型参数                | `List(A)` 的 `A`                                     | 类型层                                                |
@@ -74,7 +74,10 @@
 | `if` / `then` / `else`        | 条件表达式                                            | `if b then x else y`                                  |
 | `let` / `in`                  | 模式绑定，可失败模式需要 `else`                       | `let @ = { x = 1 } in x`                              |
 | `where`                       | 局部绑定组合或打开命名空间                            | `x where { ... }`。`x where PIN`                      |
-| `as`                          | 类型标注 / 转换                                       | `x as Int`                                            |
+| `as`                          | 类型标注 / 同表示 newtype 转换                        | `x as Int`、`42 as Int32`                             |
+| 固定宽度整数                  | 二进制补码固定位宽整数                                | `Int8`..`Int64`、`UInt8`..`UInt64`；显式转换按位截断/扩展 |
+| `Cast`                        | 总能成功的显式类型转换接口                            | `Cast(Int, Int32)`、`Cast(Int, Float)`                |
+| `Show`                        | 规范无参数字符串表示接口                              | `show: (A) -> String`                                 |
 | `erase` / `affine` / `linear` | 多重性                                                | `affine World(M)(s)`                                  |
 | `impossible`                  | 不可能分支                                            | `(@Refl) => impossible`                               |
 | `TypeUniverse`                | 宇宙层级构造器。`TypeUniverse(i): TypeUniverse(S(i))` | `Type = TypeUniverse(0)`                              |

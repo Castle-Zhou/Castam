@@ -2,13 +2,7 @@
 
 ## Bool 类型
 
-在 Castam 中，`Bool` 的定义为：
-
-```ctm
-Bool = newtype choice { newtype True, newtype False }
-```
-
-其中 `False` 表示假，`True` 表示真。类型前的 `newtype` 保证了 `Bool` 有独立的类型身份，构造子前的 `newtype` 让 `True` 和 `False` 成为全局构造子，即见到 `True` 或 `False` 时只会匹配到这两个构造子。
+在 Castam 中，`Bool` 是内建的名义 `choice` 类型，构造子为 `True` 和 `False`。`True` 和 `False` 具有全局唯一的构造子身份，因此见到 `True` 或 `False` 时只会匹配到这两个构造子；它们不需要用户用 `newtype choice` 定义。
 
 可以用模式匹配来消去 `Bool`：
 
@@ -18,7 +12,7 @@ not: Bool -> Bool =
   <| (@True) => False
 ```
 
-对 `Bool` 类型也有一套逻辑运算符。`&&` 表示逻辑与，`||` 表示逻辑或，`!` 表示逻辑非。
+对 `Bool` 类型也有一套逻辑运算符。`&&` 表示逻辑与，`||` 表示逻辑或，`!` 表示逻辑非。`!`、`&&`、`||` 和 `if` 都是 `Bool` 上的语法糖，编译器把它们降为 `Bool` 的 `case`；`if` 只求值选中的分支，`&&` 和 `||` 保持短路。
 
 ## if 表达式
 

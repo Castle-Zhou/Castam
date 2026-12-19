@@ -31,11 +31,9 @@ z: MaybeInt = 42 // 类型错误，42 是 Int 而不是 MaybeInt
 Tagged = choice { Tag({ name: String, value: Int }) }
 ```
 
-变体也可以用 `newtype` 定义为独特变体类型。当 `newtype` 写在类型前面时，与组合类型一样，会给该类型一个独立的类型身份。当 `newtype` 写在构造子前面时，会让构造子全局唯一：
+变体也可以用 `newtype` 定义为独特变体类型。当 `newtype` 写在类型前面时，与组合类型一样，会给该类型一个独立的类型身份。当 `newtype` 写在构造子前面时，会让构造子全局唯一。
 
-```ctm
-Bool = newtype choice { newtype True, newtype False }
-```
+内建类型 `Bool` 本身就是名义 `choice` 类型，构造子 `True` 和 `False` 具有全局唯一身份；它由语言内置，不需要用户用 `newtype choice` 定义。
 
 > 提示：构造子前的 `newtype` 决定它是否全局唯一。类型前的 `newtype` 只决定类型身份。
 
