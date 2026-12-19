@@ -1,5 +1,7 @@
 # 0x0E Castam 证明与等式
 
+> 核心 prelude 已提供本章用到的 `plus`、`cong`、`sym`、`trans`、`plusZLeft`、`plusZRight`、`plusS`、`plusComm`、`Dec`、`noZS`、`noSZ` 与 `sInjective`，`Equal`、`Refl`、`rewrite` 是核心内建定义。下面为了讲解证明过程会写出它们的定义或片段；实际程序中直接使用这些名字即可，不要重复声明。
+
 ## 命题即类型
 
 类型不只是数据的分类，也可以表示命题。
@@ -37,14 +39,14 @@ oneEqOne = Refl
 
 `1` 和 `1` 是同一个表达式，`Refl` 的类型 `Equal(x, x)` 取 `x = 1`，正好是 `Equal(1, 1)`。
 
-`plus(Z, m)` 也能直接 `Refl`：
+`plus(Z, m)` 也能直接 `Refl`。`plusZLeft` 已由标准库提供，这里展示它的证明：
 
 ```ctm
 plusZLeft: (m: Nat) -> erase Equal(plus(Z, m), m)
 plusZLeft = (m) => Refl
 ```
 
-回顾一下 `plus` 的定义：
+`plus` 已由核心 prelude 提供，回顾一下它的定义：
 
 ```ctm
 plus: (Nat, Nat) -> Nat
@@ -62,7 +64,7 @@ plus <- (@Z, b) => b
 plusZRight: (n: Nat) -> erase Equal(plus(n, Z), n)
 ```
 
-先写 `Z` 分支：
+`plusZRight` 已由标准库提供；下面先写 `Z` 分支展示推演过程：
 
 ```ctm
 plusZRight <- (@Z) => Refl
@@ -89,7 +91,7 @@ Equal(S(plus(k, Z)), S(k))
 Equal(plus(k, Z), k)
 ```
 
-目标正好是归纳假设的两边各套一个 `S`。这里需要一个东西，把 `Equal(a, b)` 变成 `Equal(S(a), S(b))`。这个东西叫 `cong`：
+目标正好是归纳假设的两边各套一个 `S`。这里需要一个东西，把 `Equal(a, b)` 变成 `Equal(S(a), S(b))`。这个东西叫 `cong`，它已由标准库提供，签名如下：
 
 ```ctm
 cong: <A: Type, B: Type, x: A, y: A>(
@@ -99,7 +101,7 @@ cong: <A: Type, B: Type, x: A, y: A>(
 
 `cong` 是 congruence（同余）的缩写。
 
-所以 `S(k)` 分支写成：
+所以 `S(k)` 分支写成（标准库中的 `plusZRight` 完整定义与这里一致，实际程序无需复制）：
 
 ```ctm
 plusZRight <- (@Z) => Refl
@@ -110,7 +112,7 @@ plusZRight <- (@Z) => Refl
 
 `cong` 本身对任何 `f` 都恒成立。它在这里的作用，是把归纳假设从 `k` 推到 `k + 1`。这样我们就使用数学归纳法完成了 `plusZRight` 的证明，可以发现 `plusZRight` 对每个自然数 `n` 都有取值，即命题成立。
 
-再看一条引理：
+再看一条引理。`plusS` 同样由标准库提供：
 
 ```ctm
 plusS: (n: Nat, m: Nat) -> erase Equal(plus(n, S(m)), S(plus(n, m)))
@@ -142,7 +144,7 @@ Equal(S(plus(k, S(m))), S(S(plus(k, m))))
 
 ## sym 和 trans
 
-`sym` 是 symmetry（对称性）的缩写，用来交换等式的两边：
+`sym` 是 symmetry（对称性）的缩写，用来交换等式的两边。它已由标准库提供，签名和用法如下：
 
 ```ctm
 sym: <A: Type, x: A, y: A>(erase Equal(x, y)) -> Equal(y, x)
@@ -153,7 +155,7 @@ sym(plusZRight(m))
 
 `plusZRight(m)` 是 `Equal(plus(m, Z), m)`，那么 `sym(plusZRight(m))` 就是 `Equal(m, plus(m, Z))`。
 
-`trans` 是 transitivity（传递性）的缩写，用来把两条等式接起来：
+`trans` 是 transitivity（传递性）的缩写，用来把两条等式接起来。它已由标准库提供，签名和用法如下：
 
 ```ctm
 trans: <A: Type, x: A, y: A, z: A>(
@@ -168,7 +170,7 @@ trans(plusZLeft(m), sym(plusZRight(m)))
 
 ## rewrite
 
-`rewrite` 用一条等式改写目标：
+`rewrite` 是核心内建操作，用一条等式改写目标：
 
 ```ctm
 rewrite: <A: Type, x: A, y: A, P: A -> Type>(
@@ -178,7 +180,7 @@ rewrite: <A: Type, x: A, y: A, P: A -> Type>(
 
 如果 `proof: Equal(x, y)`，`rewrite(proof, expr)` 会把目标里的 `x` 换成 `y`。能改写，是因为 `proof` 就是 `x = y` 的证明。
 
-对 `plus` 的交换律的证明可以写成：
+`plusComm` 已由标准库提供；对 `plus` 的交换律的证明可以写成：
 
 ```ctm
 plusComm: (n: Nat, m: Nat) -> erase Equal(plus(n, m), plus(m, n))
@@ -210,14 +212,14 @@ Equal(S(plus(m, k)), S(plus(m, k)))
 
 两边一样，`Refl` 收尾。
 
-把这两步写在一起，就是：
+把这两步写在一起就是（这里展示标准库 `plusComm` 的等价写法）：
 
 ```ctm
 rewrite(plusComm(k, m),
   rewrite(plusS(m, k), Refl))
 ```
 
-嵌套 `rewrite` 的顺序是外层先改写，内层再改写，`Refl` 最后。步骤多了容易看晕，可以用 `let` 给证明命名：
+嵌套 `rewrite` 的顺序是外层先改写，内层再改写，`Refl` 最后。步骤多了容易看晕，可以用 `let` 给证明命名（下面仍是 `plusComm` 的另一种写法，仅用于说明展开过程）：
 
 ```ctm
 plusComm <- (@S(k), m) =>
@@ -231,7 +233,7 @@ plusComm <- (@S(k), m) =>
 
 ## Dec
 
-`Dec` 是 decidable（可判定的）的缩写，表示一个命题是否可判定：
+`Dec` 是 decidable（可判定的）的缩写，表示一个命题是否可判定。它已由标准库提供，定义如下：
 
 ```ctm
 Dec: (A: Type) -> Type
@@ -266,7 +268,7 @@ decEq12: Dec(Equal(1, 2))
 decEq12 = No(no12)
 ```
 
-自然数等式的判定可以写完整。先写两个“构造子不同”的反证：
+`noZS`、`noSZ`、`sInjective` 已由标准库提供，下面展示它们的证明思路。先写两个“构造子不同”的反证：
 
 ```ctm
 noZS: (k: Nat) -> Equal(Z, S(k)) -> Void

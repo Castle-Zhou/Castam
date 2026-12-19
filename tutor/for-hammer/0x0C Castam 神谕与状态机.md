@@ -58,12 +58,6 @@ op: affine World(M)(s) -> affine World(M)(t)
 
 OS 的生命周期由 `OSWorld` 令牌表示。入口从 `Ready` 开始，运行期在 `Running`，最后到 `Done`。
 
-```ctm
-OSState = choice { Ready, Running, Done }
-
-OSWorld = World(OSState)
-```
-
 `OSState` 是内建类型，`OSWorld` 是核心提供的 `World(OSState)` 别名；用户程序无需重新声明。运行时向入口发放初始的 `affine OSWorld(Ready)` 令牌。
 
 `OSWorld` 只负责进程生命周期和退出码。控制台、随机数这类共享服务使用另一类环境能力令牌 `affine IO`。`IO` 没有状态索引，不可复制，通过消费和返回传递使用权限。在值签名中，环境能力令牌统一写 `affine IO`。裸 `IO` 只表示类型名。
@@ -144,7 +138,7 @@ ringBell: affine DoorWorld(Closed) -> affine DoorWorld(Closed)
 
 其中，`open` 和 `ringBell` 只作用于关着的门，`close` 只作用于开着的门。类型签名明确规定了每个操作适用的状态。
 
-程序从运行时拿到初始令牌：
+状态机接入运行时后，程序从运行时拿到初始令牌：
 
 ```ctm
 initial: affine DoorWorld(Closed)
@@ -255,24 +249,35 @@ bad = (d0) =>
 
 ## 纯模型与运行时
 
-`World(M)(s)` 是抽象的，由运行时提供。测试时可以用一个具体类型代替它。以 Door 为例：
+`World(M)(s)` 是抽象的，由运行时提供。测试时可以用一个按状态索引的纯类型代替它。由于 `affine` 组合的投影会保持仿射多重性，纯模型用 `choice` 包住各状态的日志，再通过模式匹配取出可自由使用的纯日志：
 
 ```ctm
-PureWorld = (s: DoorState) => { log: List(String), state: s }
+DoorState = choice { Closed, Open }
 
-pureInitial: affine PureWorld(Closed) = { log = Nil, state = Closed }
+PureWorld: DoorState -> Type
+PureWorld <- (@Closed) => choice { PureClosed(List(String)) }
+         <| (@Open) => choice { PureOpen(List(String)) }
+
+pureInitial: affine PureWorld(Closed) = PureClosed(Nil)
 
 pureOpen: affine PureWorld(Closed) -> affine PureWorld(Open)
-pureOpen = (w) => { log = Cons("open", w.log), state = Open }
+pureOpen = (w) =>
+  w |> ( (@PureClosed(log)) => PureOpen(Cons("open", log)) )
 ```
 
-在测试时，可以用 `pureOpen` 来模拟开门操作，运行时实现再把令牌映射到系统调用、文件、网络：
+`PureWorld(Closed)` 和 `PureWorld(Open)` 是不同类型，`pureOpen` 只能作用在关着的纯世界上。测试时可以这样读出日志：
 
 ```ctm
-pureOpen(pureInitial) // { log = Cons("open", Nil), state = Open }
+pureLog: affine PureWorld(Closed) -> List(String)
+pureLog = (w) => w |> ( (@PureClosed(log)) => log )
+
+pureLogOpen: affine PureWorld(Open) -> List(String)
+pureLogOpen = (w) => w |> ( (@PureOpen(log)) => log )
+
+pureLogOpen(pureOpen(pureInitial)) // Cons("open", Nil)
 ```
 
-类型检查器只看到 `World`、`initial` 和操作的签名，不展开 `World` 的实现。仿射检查在编译期完成，运行时不需要检查令牌是否已使用。
+真实实现可以通过操作系统句柄或 FFI 提供同样的状态转移，纯模型则用普通数据模拟它，两者的操作签名一致。类型检查器只看到操作签名，仿射检查在编译期完成，运行时不需要检查令牌是否已使用。
 
 ## 并发神谕
 
@@ -291,7 +296,8 @@ Receiver: (A: Type) -> Type
 spawn: <S: Type, M: Type>(
   affine IO,
   linear S,
-  linear ((linear S, linear M, affine IO) -> (linear S, affine IO))
+  linear ((linear S, linear M, affine IO) ->
+          linear { state: linear S, io: affine IO })
 ) -> { io: affine IO, actor: Actor(M), join: linear Join(S) }
 
 actorSend: <M: Type>(Actor(M), linear M, affine IO)
@@ -312,7 +318,7 @@ channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A))
   -> { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO }
 ```
 
-`Actor(M)` 是可复制的发送句柄，`M` 是消息类型。`spawn(io, state0, handler)` 消费父 `affine IO`、初始状态和 handler，返回新的父 `affine IO`、句柄 `Actor(M)` 和线性结束句柄 `Join(S)`。运行时给子 actor 的 handler 提供自己的 `affine IO`。handler 逐条处理消息，消费并返回新的状态和 `affine IO`。actor 的状态 `S` 对外不可见，可以包含 `affine World(M)(s)`、线性文件、`Sender` 等资源。初始状态整体移动进入 actor，泛型签名不分析内部字段。`actorJoin` 返回最终状态 `S`，线性 `Join(S)` 保证它必须恰好被使用一次。
+`Actor(M)` 是可复制的发送句柄，`M` 是消息类型。`spawn(io, state0, handler)` 消费父 `affine IO`、初始状态和 handler，返回新的父 `affine IO`、句柄 `Actor(M)` 和线性结束句柄 `Join(S)`。运行时给子 actor 的 handler 提供自己的 `affine IO`。handler 逐条处理消息，消费状态、消息和 `affine IO`，返回新的 `{ state, io }` 组合。actor 的状态 `S` 对外不可见，可以包含 `affine World(M)(s)`、线性文件、`Sender` 等资源。初始状态整体移动进入 actor，泛型签名不分析内部字段。`actorJoin` 返回最终状态 `S`，线性 `Join(S)` 保证它必须恰好被使用一次。
 
 每条消息 `M` 以线性方式交给 handler。发送成功就移动给 handler，发送失败用 `Closed(linear M)` 原样返还，不静默丢失资源。每个 actor 的 `mailbox` 按入队顺序处理，跨 actor 没有全局顺序。mailbox 容量由运行时配置决定，不写在 `spawn` 签名里。队列满时 `actorSend` 阻塞，直到出现空位或 actor 停止。`actorStop` 设置停止状态，此前入队的消息处理完后退出。停止后的 `actorSend` 立即返回 `Closed(linear M)`。`actorJoin` 在还没有停止请求时先请求停止，等待退出并返回最终状态。
 
@@ -320,19 +326,34 @@ channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A))
 
 `A` 带 `Unrestricted(A)` 约束，表示 `A` 的每个运行时值都可以自由复制和丢弃。这个约束由编译器判断并在运行时擦除。`Int`、`List(Int)` 和纯组合满足该约束。`World`、`IO`、`Sender`、`Receiver`、`Join` 不满足。函数类型按外层多重性判断，无限制函数类型满足，`affine`、`linear` 和 `erase` 函数类型不满足。用户不能为 `Unrestricted(A)` 编写 `impl`。通道关闭时缓冲区里未消费的消息可能被丢弃，只有无限制值才能作为负载。需要移动线性资源时走 actor 状态或 actor 消息。多个生产者通过共享可复制的 `Actor(M)` 句柄实现，多个消费者通过 actor 分发。
 
-一个求和的 actor：
+一个求和的 actor。状态和消息都用 `C` 包装成 `choice`，在 handler 里用模式匹配取出纯 `Int` 后再相加：
 
 ```ctm
-sumHandler: (linear Int, linear Int, affine IO) -> (linear Int, affine IO)
-sumHandler = (sum, n, io) => (sum + n, io)
+C = choice { Count(Int) }
+
+sendCount: (Actor(C), linear C, affine IO) -> affine IO
+sendCount = (a, m, io) =>
+  let r = actorSend<C>(a, m, io) in
+  let @{ result = res, io = io1 } = r in
+  res |> (
+    (@Sent) => io1
+    <| (@Closed(m1)) => let @Count(_) = m1 in io1
+  )
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
-  let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
-  let @{ io1 @ io, actor, join } = spawn(io0, 0, sumHandler) in
-  let @{ state, io2 @ io } = actorJoin(join, io1) in
-  let @ = { io3 = io2 |> os.print(show(state)) } in
-  w1 |> os.exit(io3)
+  let @{ w1 @ world, io0 @ io, args = _ } = os.start(w0) in
+  let @{ io1 @ io, actor = a, join = j } = spawn<C, C>(io0, Count(0), (sum, msg, io) =>
+    let @Count(x) = sum in
+    let @Count(y) = msg in
+    { state = Count(x + y), io = io }) in
+  let io2 = sendCount(a, Count(1), io1) in
+  let io3 = sendCount(a, Count(2), io2) in
+  let io4 = sendCount(a, Count(3), io3) in
+  let @{ state = st, io5 @ io } = actorJoin<C>(j, io4) in
+  let @Count(sumTotal) = st in
+  let @ = { io6 = io5 |> os.print(show(sumTotal)) } in
+  w1 |> os.exit(io6)
 ```
 
 `World` 状态机不能分叉。`Door` 的 `Closed` 和 `Open` 只能由一个所有者管理。要把状态机交给子 actor，就把它放进 actor 初始状态 `S` 或消息里移动过去，父 actor 之后不能再使用它，退出时通过 `Join` 取回。

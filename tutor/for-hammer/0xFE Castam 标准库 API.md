@@ -729,11 +729,9 @@ formatFixed: (Float, Nat) -> String     // 固定小数位数，round-half-even
 
 ## os
 
-```ctm
-IO
-OSState = choice { Ready, Running, Done }
-OSWorld = World(OSState)
+`IO`、`OSState`（`choice { Ready, Running, Done }`）与 `OSWorld = World(OSState)` 都由核心提供，无需在程序中重新声明。下面是 `os` 模块的函数签名：
 
+```ctm
 start: affine OSWorld(Ready)
   -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
 
@@ -759,7 +757,8 @@ Receiver: (A: Type) -> Type
 spawn: <S: Type, M: Type>(
   affine IO,
   linear S,
-  linear ((linear S, linear M, affine IO) -> (linear S, affine IO))
+  linear ((linear S, linear M, affine IO) ->
+          linear { state: linear S, io: affine IO })
 ) -> { io: affine IO, actor: Actor(M), join: linear Join(S) }
 
 actorSend: <M: Type>(Actor(M), linear M, affine IO)

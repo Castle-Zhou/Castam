@@ -17,7 +17,9 @@ Vect(0, Int) // 空
 
 ## 类型级函数
 
-`Vect` 本身就是一个类型级函数，它接受一个值（长度）和一个类型，返回一个新的类型：
+> 核心 prelude 已提供 `Vect`、`Fin`、`plus`、`replicate`、`lengthVect` 与 `SizedVect`。下面展示的这些完整定义仅用于说明归约规则；实际程序中直接使用这些名字，不要重复声明。
+
+`Vect` 本身就是一个类型级函数，它接受一个值（长度）和一个类型，返回一个新的类型。标准库中的定义如下：
 
 ```ctm
 Vect: (Nat, Type) -> Type
@@ -40,7 +42,7 @@ vec2: Vect(2, Int) = Cons(4, Nil) // 类型错误，长度不匹配
 
 > 提示：`Vect(n, A)` 与 `List(A)` 都有 `Nil` 和 `Cons` 构造子。此处由期望类型区分。也可以使用 `as` 显式区分。如果无期望类型也无 `as`，就会导致歧义，从而报错。
 
-小于 `n` 的自然数 `Fin` 也可以用依赖类型表示：
+小于 `n` 的自然数 `Fin` 也由标准库提供，它的定义是：
 
 ```ctm
 Fin: Nat -> Type
@@ -62,7 +64,7 @@ two: Fin(3)  = 2
 
 ## 依赖函数
 
-依赖函数允许返回值类型依赖其参数值：
+依赖函数允许返回值类型依赖其参数值。核心 prelude 已提供下面这个 `replicate` 的定义，这里展示它来说明依赖返回类型：
 
 ```ctm
 replicate: <A: Type>(n: Nat, A) -> Vect(n, A)
@@ -99,13 +101,9 @@ index <- <A: Type>(
 
 此处 `n` 不可能为 `Z`，因为 `Fin(Z)` 是 `Void`，没有任何值可以传入 `i`，所以类型检查会在编译期就排除这种情况。`n` 至少是 `S(k)`，保证了 `lst` 至少有一个元素，从而安全地取 `@Cons(car, cdr)`。
 
-还可以把向量合并的长度写进类型：
+还可以把向量合并的长度写进类型。`plus` 已由标准库提供，下面只写 `append` 的定义：
 
 ```ctm
-plus: (Nat, Nat) -> Nat
-plus <- (@Z, b) => b
-     <| (@S(a), b) => S(plus(a, b))
-
 append: <A: Type>(n: Nat, m: Nat, Vect(n, A), Vect(m, A))
   -> Vect(plus(n, m), A)
 append <- <A: Type>(
@@ -119,7 +117,7 @@ append <- <A: Type>(
 
 > 提示：`append` 的长度只靠 `plus` 的归约，但 `plus(n, m) = plus(m, n)` 这类等式需要证明，不能仅靠归约，这会在后续章节讨论。
 
-长度本身也可以单独取出来：
+长度本身也可以单独取出来。`lengthVect` 已由标准库提供，下面展示它的定义：
 
 ```ctm
 lengthVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
@@ -133,7 +131,7 @@ lengthVect <- <A: Type, n: erase Nat>(
 
 也正因为 `n` 被擦了，`lengthVect` 不能直接返回 `n`。它只能沿 `Nil` / `Cons` 递归，把长度重新数出来。要直接返回 `n`，就不能标 `erase`，`Vect` 的运行时表示也得保留长度。
 
-`erase` 只用在值参数上。类型级参数不用写 `erase`，它们本来就在类型层，运行时不出现。三个 `n` 的情况不一样：
+`erase` 只用在值参数上。类型级参数不用写 `erase`，它们本来就在类型层，运行时不出现。三个 `n` 的情况不一样（下面只是签名对比，这些定义都由标准库提供）：
 
 ```ctm
 // Vect 的类型级参数：天生擦除
@@ -187,8 +185,9 @@ wheels = (@Pedal, @Bicycle) => 2
 
 依赖函数让返回类型依赖参数值，而依赖组合则允许组合后面的键依赖前面的键：
 
+`SizedVect` 已由核心 prelude 提供，类型是 `SizedVect(A) = { n: Nat, vec: Vect(n, A) }`，使用时不需要重新定义：
+
 ```ctm
-SizedVect = (A: Type) => { n: Nat, vec: Vect(n, A) }
 sized: SizedVect(Int) = { n = 3, vec = Cons(1, Cons(2, Cons(3, Nil))) }
 size: <A: Type>(SizedVect(A)) -> Nat = <A>(v) => v.n
 ```
