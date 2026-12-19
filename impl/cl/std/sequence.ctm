@@ -1,0 +1,74 @@
+Sequence: (A: Type) -> Type
+Sequence <- (A: Type) => choice { MkSeq(List(A)) }
+
+Seq = Sequence
+
+seqItems: <A: Type>(Sequence(A)) -> List(A)
+seqItems <- <A: Type>(
+  (@MkSeq(xs)) => xs
+)
+
+nthList: <A: Type>(Nat, List(A)) -> Maybe(A)
+nthList <- <A: Type>(
+  (@Z, @Nil) => None
+  <| (@Z, @Cons(x, _)) => Some(x)
+  <| (@S(k), @Nil) => None
+  <| (@S(k), @Cons(_, xs)) => nthList<A>(k, xs)
+)
+
+empty: <A: Type>() -> Sequence(A)
+empty = <A: Type>() => MkSeq(Nil)
+
+cons: <A: Type>(A, Sequence(A)) -> Sequence(A)
+cons = <A: Type>(x, s) => MkSeq(Cons(x, seqItems<A>(s)))
+
+snoc: <A: Type>(Sequence(A), A) -> Sequence(A)
+snoc = <A: Type>(s, x) =>
+  MkSeq(appendList<A>(seqItems<A>(s), Cons(x, Nil)))
+
+index: <A: Type>(Nat, Sequence(A)) -> Maybe(A)
+index = <A: Type>(n, s) => nthList<A>(n, seqItems<A>(s))
+
+splitAt: <A: Type>(Nat, Sequence(A))
+  -> { left: Sequence(A), right: Sequence(A) }
+splitAt = <A: Type>(n, s) =>
+  { left = MkSeq(take<A>(n, seqItems<A>(s))),
+    right = MkSeq(drop<A>(n, seqItems<A>(s))) }
+
+toList: <A: Type>(Sequence(A)) -> List(A)
+toList = <A: Type>(s) => seqItems<A>(s)
+
+fromList: <A: Type>(List(A)) -> Sequence(A)
+fromList = <A: Type>(xs) => MkSeq(xs)
+
+tailSeq: <A: Type>(Sequence(A)) -> Maybe(Sequence(A))
+tailSeq = <A: Type>(s) =>
+  tailList<A>(seqItems<A>(s)) |> (
+    (@Some(xs)) => Some(MkSeq(xs))
+    <| (@None) => None
+  )
+
+Sized(Sequence(A)) = impl <A: Type> {
+  length = (s) => lengthList<A>(seqItems<A>(s))
+}
+
+Head(Sequence(A), A) = impl <A: Type> {
+  head = (s) => headList<A>(seqItems<A>(s))
+}
+
+Tail(Sequence(A)) = impl <A: Type> {
+  tail = (s) => tailSeq<A>(s)
+}
+
+Append(Sequence(A)) = impl <A: Type> {
+  append = (left, right) =>
+    MkSeq(appendList<A>(seqItems<A>(left), seqItems<A>(right)))
+}
+
+export { Sequence, Seq, empty, cons, snoc, index, splitAt, toList, fromList }
+exportImpl {
+  <A: Type> Sized(Sequence(A)),
+  <A: Type> Head(Sequence(A), A),
+  <A: Type> Tail(Sequence(A)),
+  <A: Type> Append(Sequence(A))
+}

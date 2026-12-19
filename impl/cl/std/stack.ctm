@@ -1,0 +1,64 @@
+Stack: (A: Type) -> Type
+Stack <- (A: Type) => choice { MkStack(List(A)) }
+
+stackItems: <A: Type>(Stack(A)) -> List(A)
+stackItems <- <A: Type>(
+  (@MkStack(xs)) => xs
+)
+
+empty: <A: Type>() -> Stack(A)
+empty = <A: Type>() => MkStack(Nil)
+
+push: <A: Type>(A, Stack(A)) -> Stack(A)
+push = <A: Type>(x, s) => MkStack(Cons(x, stackItems<A>(s)))
+
+pop: <A: Type>(Stack(A)) -> Maybe({ value: A, next: Stack(A) })
+pop <- <A: Type>(
+  (@MkStack(@Nil)) => None
+  <| (@MkStack(@Cons(x, xs))) =>
+    Some({ value = x, next = MkStack(xs) })
+)
+
+head: <A: Type>(Stack(A)) -> Maybe(A)
+head = <A: Type>(s) => headList<A>(stackItems<A>(s))
+
+tail: <A: Type>(Stack(A)) -> Maybe(Stack(A))
+tail = <A: Type>(s) =>
+  tailList<A>(stackItems<A>(s)) |> (
+    (@Some(xs)) => Some(MkStack(xs))
+    <| (@None) => None
+  )
+
+append: <A: Type>(Stack(A), Stack(A)) -> Stack(A)
+append = <A: Type>(left, right) =>
+  MkStack(appendList<A>(stackItems<A>(left), stackItems<A>(right)))
+
+toList: <A: Type>(Stack(A)) -> List(A)
+toList = <A: Type>(s) => stackItems<A>(s)
+
+fromList: <A: Type>(List(A)) -> Stack(A)
+fromList = <A: Type>(xs) => MkStack(xs)
+
+Sized(Stack(A)) = impl <A: Type> {
+  length = (s) => lengthList<A>(stackItems<A>(s))
+}
+
+Head(Stack(A), A) = impl <A: Type> {
+  head = (s) => head<A>(s)
+}
+
+Tail(Stack(A)) = impl <A: Type> {
+  tail = (s) => tail<A>(s)
+}
+
+Append(Stack(A)) = impl <A: Type> {
+  append = (left, right) => append<A>(left, right)
+}
+
+export { Stack, empty, push, pop, head, tail, append, toList, fromList }
+exportImpl {
+  <A: Type> Sized(Stack(A)),
+  <A: Type> Head(Stack(A), A),
+  <A: Type> Tail(Stack(A)),
+  <A: Type> Append(Stack(A))
+}

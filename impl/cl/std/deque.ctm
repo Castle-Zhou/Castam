@@ -1,0 +1,86 @@
+Deque: (A: Type) -> Type
+Deque <- (A: Type) => choice { MkDeque(List(A)) }
+
+dequeItems: <A: Type>(Deque(A)) -> List(A)
+dequeItems <- <A: Type>(
+  (@MkDeque(xs)) => xs
+)
+
+popBackList: <A: Type>(List(A)) -> Maybe({ value: A, next: List(A) })
+popBackList <- <A: Type>(
+  (@Nil) => None
+  <| (@Cons(x, @Nil)) => Some({ value = x, next = Nil })
+  <| (@Cons(x, rest)) =>
+    popBackList<A>(rest) |> (
+      (@Some(r)) => Some({ value = r.value, next = Cons(x, r.next) })
+      <| (@None) => None
+    )
+)
+
+empty: <A: Type>() -> Deque(A)
+empty = <A: Type>() => MkDeque(Nil)
+
+pushFront: <A: Type>(A, Deque(A)) -> Deque(A)
+pushFront = <A: Type>(x, d) => MkDeque(Cons(x, dequeItems<A>(d)))
+
+pushBack: <A: Type>(A, Deque(A)) -> Deque(A)
+pushBack = <A: Type>(x, d) =>
+  MkDeque(appendList<A>(dequeItems<A>(d), Cons(x, Nil)))
+
+popFront: <A: Type>(Deque(A)) -> Maybe({ value: A, next: Deque(A) })
+popFront <- <A: Type>(
+  (@MkDeque(@Nil)) => None
+  <| (@MkDeque(@Cons(x, xs))) =>
+    Some({ value = x, next = MkDeque(xs) })
+)
+
+popBack: <A: Type>(Deque(A)) -> Maybe({ value: A, next: Deque(A) })
+popBack = <A: Type>(d) =>
+  popBackList<A>(dequeItems<A>(d)) |> (
+    (@Some(r)) => Some({ value = r.value, next = MkDeque(r.next) })
+    <| (@None) => None
+  )
+
+head: <A: Type>(Deque(A)) -> Maybe(A)
+head = <A: Type>(d) => headList<A>(dequeItems<A>(d))
+
+tail: <A: Type>(Deque(A)) -> Maybe(Deque(A))
+tail = <A: Type>(d) =>
+  tailList<A>(dequeItems<A>(d)) |> (
+    (@Some(xs)) => Some(MkDeque(xs))
+    <| (@None) => None
+  )
+
+append: <A: Type>(Deque(A), Deque(A)) -> Deque(A)
+append = <A: Type>(left, right) =>
+  MkDeque(appendList<A>(dequeItems<A>(left), dequeItems<A>(right)))
+
+toList: <A: Type>(Deque(A)) -> List(A)
+toList = <A: Type>(d) => dequeItems<A>(d)
+
+fromList: <A: Type>(List(A)) -> Deque(A)
+fromList = <A: Type>(xs) => MkDeque(xs)
+
+Sized(Deque(A)) = impl <A: Type> {
+  length = (d) => lengthList<A>(dequeItems<A>(d))
+}
+
+Head(Deque(A), A) = impl <A: Type> {
+  head = (d) => head<A>(d)
+}
+
+Tail(Deque(A)) = impl <A: Type> {
+  tail = (d) => tail<A>(d)
+}
+
+Append(Deque(A)) = impl <A: Type> {
+  append = (left, right) => append<A>(left, right)
+}
+
+export { Deque, empty, pushFront, pushBack, popFront, popBack, head, tail, append, toList, fromList }
+exportImpl {
+  <A: Type> Sized(Deque(A)),
+  <A: Type> Head(Deque(A), A),
+  <A: Type> Tail(Deque(A)),
+  <A: Type> Append(Deque(A))
+}

@@ -1,0 +1,55 @@
+Heap: (A: Type) -> Type
+Heap <- (A: Type) => choice { MkHeap(List(A)) }
+
+PriorityQueue = Heap
+
+heapItems: <A: Type>(Heap(A)) -> List(A)
+heapItems <- <A: Type>(
+  (@MkHeap(xs)) => xs
+)
+
+empty: <A: Type | Ord(A)>() -> Heap(A)
+empty = <A: Type>() => MkHeap(Nil)
+
+insert: <A: Type | Ord(A)>(A, Heap(A)) -> Heap(A)
+insert = <A: Type>(x, h) =>
+  MkHeap(insertSorted<A>(x, heapItems<A>(h)))
+
+merge: <A: Type | Ord(A)>(Heap(A), Heap(A)) -> Heap(A)
+merge = <A: Type>(left, right) =>
+  MkHeap(sort<A>(appendList<A>(heapItems<A>(left), heapItems<A>(right))))
+
+head: <A: Type>(Heap(A)) -> Maybe(A)
+head = <A: Type>(h) => headList<A>(heapItems<A>(h))
+
+tail: <A: Type>(Heap(A)) -> Maybe(Heap(A))
+tail = <A: Type>(h) =>
+  tailList<A>(heapItems<A>(h)) |> (
+    (@Some(xs)) => Some(MkHeap(xs))
+    <| (@None) => None
+  )
+
+toList: <A: Type | Ord(A)>(Heap(A)) -> List(A)
+toList = <A: Type>(h) => heapItems<A>(h)
+
+fromList: <A: Type | Ord(A)>(List(A)) -> Heap(A)
+fromList = <A: Type>(xs) => MkHeap(sort<A>(xs))
+
+Sized(Heap(A)) = impl <A: Type> {
+  length = (h) => lengthList<A>(heapItems<A>(h))
+}
+
+Head(Heap(A), A) = impl <A: Type> {
+  head = (h) => head<A>(h)
+}
+
+Tail(Heap(A)) = impl <A: Type> {
+  tail = (h) => tail<A>(h)
+}
+
+export { Heap, PriorityQueue, empty, insert, merge, head, tail, toList, fromList }
+exportImpl {
+  <A: Type> Sized(Heap(A)),
+  <A: Type> Head(Heap(A), A),
+  <A: Type> Tail(Heap(A))
+}

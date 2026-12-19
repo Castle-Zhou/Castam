@@ -1,0 +1,94 @@
+HashMap: (K: Type, V: Type) -> Type
+HashMap <- (K: Type, V: Type) => choice { MkHashMap(List(Pair(K, V))) }
+
+hashMapEntries: <K: Type, V: Type>(HashMap(K, V)) -> List(Pair(K, V))
+hashMapEntries <- <K: Type, V: Type>(
+  (@MkHashMap(entries)) => entries
+)
+
+insertList: <K: Type, V: Type | Hash(K)>(K, V, List(Pair(K, V))) -> List(Pair(K, V))
+insertList <- <K: Type, V: Type | Hash(K)>(
+  (k, v, @Nil) => Cons({ first = k, second = v }, Nil)
+  <| (k, v, @Cons(p, rest)) =>
+    if eq(k, p.first) then Cons({ first = k, second = v }, rest)
+    else Cons(p, insertList<K, V>(k, v, rest))
+)
+
+lookupList: <K: Type, V: Type | Hash(K)>(K, List(Pair(K, V))) -> Maybe(V)
+lookupList <- <K: Type, V: Type | Hash(K)>(
+  (k, @Nil) => None
+  <| (k, @Cons(p, rest)) =>
+    if eq(k, p.first) then Some(p.second)
+    else lookupList<K, V>(k, rest)
+)
+
+memberList: <K: Type, V: Type | Hash(K)>(K, List(Pair(K, V))) -> Bool
+memberList <- <K: Type, V: Type | Hash(K)>(
+  (k, @Nil) => False
+  <| (k, @Cons(p, rest)) =>
+    if eq(k, p.first) then True else memberList<K, V>(k, rest)
+)
+
+deleteList: <K: Type, V: Type | Hash(K)>(K, List(Pair(K, V))) -> List(Pair(K, V))
+deleteList <- <K: Type, V: Type | Hash(K)>(
+  (k, @Nil) => Nil
+  <| (k, @Cons(p, rest)) =>
+    if eq(k, p.first) then rest else Cons(p, deleteList<K, V>(k, rest))
+)
+
+keysList: <K: Type, V: Type | Hash(K)>(List(Pair(K, V))) -> List(K)
+keysList <- <K: Type, V: Type | Hash(K)>(
+  (@Nil) => Nil
+  <| (@Cons(p, rest)) => Cons(p.first, keysList<K, V>(rest))
+)
+
+valuesList: <K: Type, V: Type | Hash(K)>(List(Pair(K, V))) -> List(V)
+valuesList <- <K: Type, V: Type | Hash(K)>(
+  (@Nil) => Nil
+  <| (@Cons(p, rest)) => Cons(p.second, valuesList<K, V>(rest))
+)
+
+fromListList: <K: Type, V: Type | Hash(K)>(List(Pair(K, V))) -> List(Pair(K, V))
+fromListList <- <K: Type, V: Type | Hash(K)>(
+  (@Nil) => Nil
+  <| (@Cons(p, rest)) =>
+    insertList<K, V>(p.first, p.second, fromListList<K, V>(rest))
+)
+
+empty: <K: Type, V: Type | Hash(K)>() -> HashMap(K, V)
+empty = <K: Type, V: Type>() => MkHashMap(Nil)
+
+insert: <K: Type, V: Type | Hash(K)>(K, V, HashMap(K, V)) -> HashMap(K, V)
+insert = <K: Type, V: Type>(k, v, m) =>
+  MkHashMap(insertList<K, V>(k, v, hashMapEntries<K, V>(m)))
+
+lookup: <K: Type, V: Type | Hash(K)>(K, HashMap(K, V)) -> Maybe(V)
+lookup = <K: Type, V: Type>(k, m) =>
+  lookupList<K, V>(k, hashMapEntries<K, V>(m))
+
+delete: <K: Type, V: Type | Hash(K)>(K, HashMap(K, V)) -> HashMap(K, V)
+delete = <K: Type, V: Type>(k, m) =>
+  MkHashMap(deleteList<K, V>(k, hashMapEntries<K, V>(m)))
+
+member: <K: Type, V: Type | Hash(K)>(K, HashMap(K, V)) -> Bool
+member = <K: Type, V: Type>(k, m) =>
+  memberList<K, V>(k, hashMapEntries<K, V>(m))
+
+keys: <K: Type, V: Type | Hash(K)>(HashMap(K, V)) -> List(K)
+keys = <K: Type, V: Type>(m) => keysList<K, V>(hashMapEntries<K, V>(m))
+
+values: <K: Type, V: Type | Hash(K)>(HashMap(K, V)) -> List(V)
+values = <K: Type, V: Type>(m) => valuesList<K, V>(hashMapEntries<K, V>(m))
+
+toList: <K: Type, V: Type | Hash(K)>(HashMap(K, V)) -> List(Pair(K, V))
+toList = <K: Type, V: Type>(m) => hashMapEntries<K, V>(m)
+
+fromList: <K: Type, V: Type | Hash(K)>(List(Pair(K, V))) -> HashMap(K, V)
+fromList = <K: Type, V: Type>(pairs) => MkHashMap(fromListList<K, V>(pairs))
+
+Sized(HashMap(K, V)) = impl <K: Type, V: Type> {
+  length = (m) => lengthList<Pair(K, V)>(hashMapEntries<K, V>(m))
+}
+
+export { HashMap, empty, insert, lookup, delete, member, keys, values, toList, fromList }
+exportImpl { <K: Type, V: Type> Sized(HashMap(K, V)) }

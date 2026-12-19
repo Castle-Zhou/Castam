@@ -262,6 +262,11 @@ Show(Float) = impl { show = (x) => showFloat(x) }
 Show(String) = impl { show = (x) => x }
 Show(Bool) = impl { show = (x) => showBool(x) }
 
+Hash(Int) = impl { hash = (x) => 0 }
+Hash(Float) = impl { hash = (x) => 0 }
+Hash(String) = impl { hash = (x) => 0 }
+Hash(Bool) = impl { hash = (x) => 0 }
+
 lengthString: (String) -> Nat = s => String.length(s)
 
 Sized(List(A)) = impl <A: Type> { length = (xs) => lengthList<A>(xs) }

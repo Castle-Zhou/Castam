@@ -1,0 +1,58 @@
+Queue: (A: Type) -> Type
+Queue <- (A: Type) => choice { MkQueue(List(A)) }
+
+queueItems: <A: Type>(Queue(A)) -> List(A)
+queueItems <- <A: Type>(
+  (@MkQueue(xs)) => xs
+)
+
+empty: <A: Type>() -> Queue(A)
+empty = <A: Type>() => MkQueue(Nil)
+
+push: <A: Type>(A, Queue(A)) -> Queue(A)
+push = <A: Type>(x, q) =>
+  MkQueue(appendList<A>(queueItems<A>(q), Cons(x, Nil)))
+
+head: <A: Type>(Queue(A)) -> Maybe(A)
+head = <A: Type>(q) => headList<A>(queueItems<A>(q))
+
+tail: <A: Type>(Queue(A)) -> Maybe(Queue(A))
+tail = <A: Type>(q) =>
+  tailList<A>(queueItems<A>(q)) |> (
+    (@Some(xs)) => Some(MkQueue(xs))
+    <| (@None) => None
+  )
+
+append: <A: Type>(Queue(A), Queue(A)) -> Queue(A)
+append = <A: Type>(left, right) =>
+  MkQueue(appendList<A>(queueItems<A>(left), queueItems<A>(right)))
+
+toList: <A: Type>(Queue(A)) -> List(A)
+toList = <A: Type>(q) => queueItems<A>(q)
+
+fromList: <A: Type>(List(A)) -> Queue(A)
+fromList = <A: Type>(xs) => MkQueue(xs)
+
+Sized(Queue(A)) = impl <A: Type> {
+  length = (q) => lengthList<A>(queueItems<A>(q))
+}
+
+Head(Queue(A), A) = impl <A: Type> {
+  head = (q) => head<A>(q)
+}
+
+Tail(Queue(A)) = impl <A: Type> {
+  tail = (q) => tail<A>(q)
+}
+
+Append(Queue(A)) = impl <A: Type> {
+  append = (left, right) => append<A>(left, right)
+}
+
+export { Queue, empty, push, head, tail, append, toList, fromList }
+exportImpl {
+  <A: Type> Sized(Queue(A)),
+  <A: Type> Head(Queue(A), A),
+  <A: Type> Tail(Queue(A)),
+  <A: Type> Append(Queue(A))
+}

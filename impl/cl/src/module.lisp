@@ -80,8 +80,35 @@
             do (write-string line output)
                (terpri output)))))
 
+(defun builtin-std-library-root ()
+  (handler-case
+      (asdf:system-relative-pathname "castam" "std/")
+    (error ()
+      (merge-pathnames "std/" (or *compile-file-pathname* #p"./")))))
+
+(defun std-module-path-p (module-path)
+  (or (string= module-path "std")
+      (and (>= (length module-path) 4)
+           (string= "std/" module-path :end2 4))))
+
 (defun resolve-module-source-path (search-roots module-path node)
   (validate-module-path module-path node)
+  (when (std-module-path-p module-path)
+    (let ((root (builtin-std-library-root)))
+      (when (string= module-path "std")
+        (module-fail :module-not-found
+                     "standard library root is not a module"
+                     :span (surface-span node)
+                     :details (list :path module-path)))
+      (let ((ctm (module-file-path
+                  root (subseq module-path 4) ".ctm")))
+        (when (probe-file ctm)
+          (return-from resolve-module-source-path (values ctm nil nil))))
+      (module-fail :module-not-found
+                   (format nil "standard library module ~S was not found"
+                           module-path)
+                   :span (surface-span node)
+                   :details (list :path module-path))))
   (let ((implementation nil)
         (declaration nil)
         (binding nil))
