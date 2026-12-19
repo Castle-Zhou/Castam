@@ -1327,9 +1327,28 @@
      (t
       (signal-parser-error parser "expected a module path or instance list")))))
 
+(defun parse-oracle (parser)
+  "parse an oracle declaration"
+  (let ((start-token (parser-expect-keyword parser "oracle"))
+        (name-token (parser-peek parser)))
+    (unless (eq (token-kind name-token) :identifier)
+      (signal-parser-error
+       parser
+       (format nil "expected an oracle name, got ~S"
+               (token-lexeme name-token))))
+    (parser-consume parser)
+    (parser-expect-punctuator parser ":")
+    (let ((annotation (parse-expression parser)))
+      (make-surface-oracle
+       :name (token-lexeme name-token)
+       :annotation annotation
+       :span (span-between start-token (parser-peek parser -1))))))
+
 (defun parse-module-item (parser)
   "parse a top-level module item"
   (cond
+   ((parser-keyword-p parser "oracle")
+    (parse-oracle parser))
    ((parser-keyword-p parser "importImpl")
     (parse-import-impl parser))
    ((parser-keyword-p parser "import")

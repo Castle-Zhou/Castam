@@ -4,17 +4,9 @@
   name
   path
   surface
-  dependencies)
-
-(defun module-fail (code message &key span details)
-  (error 'castam-elaboration-error
-         :diagnostic
-         (make-diagnostic
-          :phase :module
-          :code code
-          :message message
-          :span span
-          :details details)))
+  dependencies
+  (declarations nil)
+  (ffi-manifest nil))
 
 (defun root-directory-string (root)
   (let ((string (etypecase root
@@ -102,19 +94,18 @@
                 declaration dctm
                 binding ffi))))
     (when implementation
-      (when (and declaration (probe-file declaration))
-        (module-fail :unsupported-declaration
-                     "declaration overlays are not yet supported"
-                     :span (surface-span node)
-                     :details (list :path module-path
-                                    :file (namestring declaration))))
-      (when (and binding (probe-file binding))
-        (module-fail :missing-module-declaration
-                     "FFI binding has no declaration overlay"
-                     :span (surface-span node)
-                     :details (list :path module-path
-                                    :file (namestring binding))))
-      (return-from resolve-module-source-path implementation))
+      (let ((existing-declaration
+              (and declaration (probe-file declaration)))
+            (existing-binding
+              (and binding (probe-file binding))))
+        (when (and existing-binding (not existing-declaration))
+          (module-fail :missing-module-declaration
+                       "FFI binding has no declaration overlay"
+                       :span (surface-span node)
+                       :details (list :path module-path
+                                      :file (namestring existing-binding))))
+        (return-from resolve-module-source-path
+          (values implementation existing-declaration existing-binding))))
     (dolist (root search-roots)
       (let ((dctm (module-file-path root module-path ".d.ctm"))
             (ffi (module-file-path root module-path ".ffi.ctm")))
@@ -165,23 +156,43 @@
       ((eq status :done)
        order)
       (t
-       (let* ((node (make-surface-import :path module-path :span nil))
-              (path (resolve-module-source-path search-roots module-path node))
-              (source (read-source-file path))
-              (surface (parse-program-raw source))
-              (dependencies (surface-module-dependencies surface)))
-         (setf (gethash module-path table) :loading)
-         (dolist (dependency dependencies)
-           (setf order
-                 (visit-module-source search-roots dependency table order
-                                      (cons module-path stack))))
-         (setf (gethash module-path table) :done)
-         (nconc order
-                (list (make-module-source
-                       :name module-path
-                       :path path
-                       :surface surface
-                       :dependencies dependencies))))))))
+       (let* ((node (make-surface-import :path module-path :span nil)))
+         (multiple-value-bind (path declaration binding)
+             (resolve-module-source-path search-roots module-path node)
+           (let* ((source (read-source-file path))
+                  (surface (parse-program-raw source))
+                  (dependencies (surface-module-dependencies surface))
+                  (declarations
+                    (when declaration
+                      (parse-declaration-overlay-source
+                       (read-source-file declaration))))
+                  (ffi-manifest
+                    (cond
+                      ((and declarations (not binding))
+                       (module-fail :missing-ffi-binding
+                                    "declaration overlay has no FFI binding manifest"
+                                    :details (list :path module-path)))
+                      (binding
+                       (let* ((binding-source (read-source-file binding))
+                              (manifest
+                                (parse-ffi-manifest-source binding-source)))
+                         (validate-ffi-manifest
+                          manifest declarations (namestring binding))))
+                      (t nil))))
+             (setf (gethash module-path table) :loading)
+             (dolist (dependency dependencies)
+               (setf order
+                     (visit-module-source search-roots dependency table order
+                                          (cons module-path stack))))
+             (setf (gethash module-path table) :done)
+             (nconc order
+                    (list (make-module-source
+                           :name module-path
+                           :path path
+                           :surface surface
+                           :dependencies dependencies
+                           :declarations declarations
+                           :ffi-manifest ffi-manifest))))))))))
 
 (defun check-project-internal (root module-name search-roots)
   (let* ((roots (or search-roots (list root)))
@@ -202,7 +213,9 @@
              (module-source-surface source)
              :module-name (module-source-name source)
              :module-imports imports
-             :prior-definitions prior-definitions)
+             :prior-definitions prior-definitions
+             :declarations (module-source-declarations source)
+             :ffi-manifest (module-source-ffi-manifest source))
           (when (diagnostic-p checked)
             (return-from check-project-internal checked))
           (setf final-checked checked

@@ -4722,6 +4722,10 @@
     ((surface-export-impl-p item)
      (elaborate-fail :unsupported-module
                      "exportImpl is not supported in stage 2" item))
+    ((surface-oracle-p item)
+     (elaborate-fail :oracle-declaration-not-allowed
+                     "oracle declarations belong in .d.ctm declaration overlays"
+                     item))
     ((surface-pattern-binding-p item)
      (elaborate-toplevel-pattern-binding state item pending))
     ((surface-instance-binding-p item)
@@ -4760,8 +4764,68 @@
            (push (cons (surface-variable-name surface) id) names)))))
     (nreverse names)))
 
+(defun core-signature-ends-in-universe-p (core)
+  (cond
+    ((core-universe-p core) t)
+    ((core-pi-group-p core)
+     (core-signature-ends-in-universe-p
+      (core-pi-group-result core)))
+    ((core-lam-group-p core)
+     (core-signature-ends-in-universe-p
+      (core-lam-group-body core)))
+    ((core-multiplicity-p core)
+     (core-signature-ends-in-universe-p
+      (core-multiplicity-type core)))
+    (t nil)))
+
+(defun elaborate-module-declarations (state module-name declarations)
+  (dolist (declaration declarations)
+    (let ((name (surface-oracle-name declaration)))
+      (when (or (reserved-surface-name-p name)
+                (lookup-surface-global
+                 (elaboration-state-names state) name))
+        (elaborate-fail
+         :duplicate-definition
+         (format nil "oracle declaration ~S conflicts with an existing name"
+                 name)
+         declaration))
+      (multiple-value-bind (core semantic multiplicity erased-p)
+          (elaborate-surface-type-annotation
+           state (empty-kernel-context)
+           (surface-oracle-annotation declaration))
+        (declare (ignore semantic))
+        (let* ((adjusted
+                 (annotation-multiplicity-core core multiplicity))
+               (opaque-p
+                 (core-signature-ends-in-universe-p adjusted))
+               (id (format nil "~A:~A" module-name name))
+               (definition
+                 (make-core-definition
+                  :id id
+                  :kind :oracle
+                  :signature adjusted
+                  :body nil
+                  :total-p (if opaque-p t nil)
+                  :pure-p t
+                  :result-erased-p nil
+                  :value-multiplicity (stored-multiplicity multiplicity)
+                  :span (surface-oracle-span declaration)))
+               (checked
+                 (finalize-core-definition
+                  state definition
+                  (elaboration-state-global-env state))))
+          (declare (ignore erased-p))
+          (setf (elaboration-state-global-env state)
+                (register-core-definition
+                 (elaboration-state-global-env state) checked)
+                (elaboration-state-names state)
+                (cons (cons name id) (elaboration-state-names state))
+                (elaboration-state-definitions state)
+                (cons checked (elaboration-state-definitions state))))))))
+
 (defun elaborate-program-internal
-    (surface-program module-name &key module-imports prior-definitions)
+    (surface-program module-name
+     &key module-imports prior-definitions declarations ffi-manifest)
   (unless (surface-program-p surface-program)
     (elaborate-fail :invalid-program
                     "elaborate-program requires a surface program"
@@ -4826,6 +4890,7 @@
              state interface item
              :names-p (surface-import-p item)
              :instances-p (surface-import-impl-p item))))
+        (elaborate-module-declarations state module-name declarations)
         (dolist (item body-items)
           (multiple-value-bind (new-pending definition)
               (elaborate-toplevel-item state item pending)
@@ -4894,17 +4959,22 @@
                     :instances nil
                     :unique-constructors
                     (module-interface-unique-constructors-for
-                     state module-name (mapcar #'cdr export-names)))))
+                     state module-name (mapcar #'cdr export-names))
+                    :ffi-manifest ffi-manifest)))
             (values checked-program interface)))))))
 
 (defun elaborate-program (surface-program &key (module-name "main")
                                               module-imports
-                                              prior-definitions)
+                                              prior-definitions
+                                              declarations
+                                              ffi-manifest)
   (handler-case
       (elaborate-program-internal
        surface-program module-name
        :module-imports module-imports
-       :prior-definitions prior-definitions)
+       :prior-definitions prior-definitions
+       :declarations declarations
+       :ffi-manifest ffi-manifest)
     (castam-elaboration-error (condition)
       (castam-elaboration-error-diagnostic condition))
     (core-type-error (condition)

@@ -3382,7 +3382,7 @@
                     :span span
                     :id id))
     (unless (member kind '(:alias :function :recursive-function
-                           :inductive :nominal))
+                           :inductive :nominal :oracle))
       (kernel-error :unsupported-definition-kind
                     (format nil "unsupported definition kind ~S" kind)
                     :span span
@@ -3423,6 +3423,13 @@
           (let ((signature-type
                   (infer-core-term check-env context signature)))
             (kernel-require-universe signature-type signature))
+          (when (eq kind :oracle)
+            (when (core-definition-body definition)
+              (kernel-error :invalid-oracle-definition
+                            "oracle definition must not have a body"
+                            :span span
+                            :id id))
+            (return-from check-core-definition definition))
           (let ((body (core-definition-body definition)))
             (unless body
               (kernel-error :missing-body

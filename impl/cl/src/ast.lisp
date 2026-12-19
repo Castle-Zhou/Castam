@@ -276,6 +276,12 @@
   path
   span)
 
+;; oracle declaration in .d.ctm overlays
+(defstruct surface-oracle
+  name
+  annotation
+  span)
+
 ;; export declaration
 (defstruct surface-export
   value
@@ -528,6 +534,10 @@
      `(:import ,(surface-import-path node)))
     (surface-import-impl
      `(:import-impl ,(surface-import-impl-path node)))
+    (surface-oracle
+     `(:oracle
+       ,(surface-oracle-name node)
+       ,(surface-ast->s-expression (surface-oracle-annotation node))))
     (surface-export
      `(:export
        ,(surface-ast->s-expression (surface-export-value node))))

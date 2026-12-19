@@ -144,7 +144,18 @@
   (exports nil)
   (interfaces nil)
   (instances nil)
-  (unique-constructors nil))
+  (unique-constructors nil)
+  (ffi-manifest nil))
+
+(defun module-fail (code message &key span details)
+  (error 'castam-elaboration-error
+         :diagnostic
+         (make-diagnostic
+          :phase :module
+          :code code
+          :message message
+          :span span
+          :details details)))
 
 (defstruct elaboration-state
   module-name

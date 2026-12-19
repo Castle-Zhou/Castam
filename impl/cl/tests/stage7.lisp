@@ -11,8 +11,8 @@
     (ensure-directories-exist directory)
     directory))
 
-(defun stage7-write-module (root module-name source)
-  (let ((path (merge-pathnames (format nil "~A.ctm" module-name) root)))
+(defun stage7-write-file (root relative source)
+  (let ((path (merge-pathnames relative root)))
     (ensure-directories-exist path)
     (with-open-file (output path
                             :direction :output
@@ -20,6 +20,9 @@
                             :external-format :utf-8)
       (write-string source output))
     path))
+
+(defun stage7-write-module (root module-name source)
+  (stage7-write-file root (format nil "~A.ctm" module-name) source))
 
 (defun stage7-diagnostic-code (result)
   (if (castam::diagnostic-p result)
@@ -178,3 +181,187 @@ export main"))
 main: () -> Int = () => 1")))
     (is (castam::surface-import-p
          (first (castam::surface-program-items program))))))
+
+(test stage7-oracle-declarations-and-ffi-bindings
+  (let* ((root (stage7-temp-directory))
+         (math-declaration
+           "oracle cSin: (Float) -> Float
+oracle cCos: (Float) -> Float")
+         (math-binding
+           "target = \"native\"
+libraries = {
+  libm = { name = \"m\", mode = \"dynamic\", search = [] }
+}
+oracle cSin = {
+  library = \"libm\", symbol = \"sin\", abi = \"c\",
+  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+}
+oracle cCos = {
+  library = \"libm\", symbol = \"cos\", abi = \"c\",
+  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+}")
+         (math-implementation
+           "sin: (Float) -> Float = x => cSin(x)
+cos: (Float) -> Float = x => cCos(x)
+export { sin, cos }"))
+    (stage7-write-file root "math.d.ctm" math-declaration)
+    (stage7-write-file root "math.ffi.ctm" math-binding)
+    (stage7-write-file root "math.ctm" math-implementation)
+    (let ((checked (castam:check-project root :module "math")))
+      (is (castam::checked-program-p checked))
+      (is (find "math:cSin"
+                (castam::checked-program-runtime-definitions checked)
+                :key #'castam::core-definition-id :test #'string=))
+      (is (eq :oracle
+              (castam::core-definition-kind
+               (find "math:cSin"
+                     (castam::checked-program-runtime-definitions checked)
+                     :key #'castam::core-definition-id :test #'string=)))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory))
+         (device-declaration
+           "oracle Device: Type
+oracle deviceOpen: (String, affine IO) -> { device: linear Device, io: affine IO }
+oracle deviceClose: (linear Device, affine IO) -> affine IO")
+         (device-binding
+           "target = \"native\"
+libraries = {
+  devicelib = { name = \"mydevice\", mode = \"dynamic\", search = [] }
+}
+oracle Device = {
+  representation = \"opaque-handle\",
+  table = \"device-handles\",
+  cleanup = \"deviceClose\"
+}
+oracle deviceOpen = {
+  library = \"devicelib\", symbol = \"device_open\", abi = \"c\",
+  purity = \"effect\", args = [utf8-string],
+  result = { handle = \"Device\" }, failure = \"runtime-error\"
+}
+oracle deviceClose = {
+  library = \"devicelib\", symbol = \"device_close\", abi = \"c\",
+  purity = \"effect\", args = [{ handle = \"Device\" }],
+  result = unit, failure = \"runtime-error\"
+}")
+         (device-implementation
+           "openDevice: (String, affine IO) -> { device: linear Device, io: affine IO }
+openDevice = (path, io) => deviceOpen(path, io)
+closeDevice: (linear Device, affine IO) -> affine IO
+closeDevice = (device, io) => deviceClose(device, io)
+export { Device, openDevice, closeDevice }"))
+    (stage7-write-file root "device.d.ctm" device-declaration)
+    (stage7-write-file root "device.ffi.ctm" device-binding)
+    (stage7-write-file root "device.ctm" device-implementation)
+    (is (castam::checked-program-p
+         (castam:check-project root :module "device")))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(test stage7-ffi-validation-errors
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "bad.d.ctm"
+                       "oracle bad: (affine IO) -> affine IO")
+    (stage7-write-file root "bad.ffi.ctm"
+                       "target = \"native\"
+libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+oracle bad = {
+  library = \"lib\", symbol = \"bad\", abi = \"c\",
+  purity = \"pure\", args = [], result = unit, failure = \"none\"
+}")
+    (stage7-write-file root "bad.ctm"
+                       "run: (affine IO) -> affine IO = io => bad(io)
+export { run }")
+    (is (eq :ffi-purity-mismatch
+            (stage7-diagnostic-code
+             (castam:check-project root :module "bad"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "bad.d.ctm"
+                       "oracle bad: (Int) -> Int")
+    (stage7-write-file root "bad.ffi.ctm"
+                       "target = \"native\"
+libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+oracle bad = {
+  library = \"lib\", symbol = \"bad\", abi = \"c\",
+  purity = \"effect\", args = [i64], result = i64, failure = \"runtime-error\"
+}")
+    (stage7-write-file root "bad.ctm"
+                       "run: Int = bad(1)
+export { run }")
+    (is (eq :ffi-purity-mismatch
+            (stage7-diagnostic-code
+             (castam:check-project root :module "bad"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "bad.d.ctm"
+                       "oracle Device: Type
+oracle peek: () -> Device")
+    (stage7-write-file root "bad.ffi.ctm"
+                       "target = \"native\"
+libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+oracle Device = {
+  representation = \"opaque-handle\", table = \"device-handles\"
+}
+oracle peek = {
+  library = \"lib\", symbol = \"peek\", abi = \"c\",
+  purity = \"pure\", args = [], result = { handle = \"Device\" },
+  failure = \"none\"
+}")
+    (stage7-write-file root "bad.ctm"
+                       "sample: () -> Device = () => peek()
+export { sample }")
+    (is (eq :pure-ffi-handle
+            (stage7-diagnostic-code
+             (castam:check-project root :module "bad"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "bad.d.ctm" "oracle f: (Int) -> Int")
+    (stage7-write-file root "bad.ctm" "x: Int = 1")
+    (is (eq :missing-ffi-binding
+            (stage7-diagnostic-code
+             (castam:check-project root :module "bad"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "bad.d.ctm" "oracle f: (Int) -> Int")
+    (stage7-write-file root "bad.ffi.ctm"
+                       "target = \"native\"
+libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+oracle f = {
+  library = \"lib\", symbol = \"f\", abi = \"c\",
+  purity = \"pure\", args = [i64], result = i64, failure = \"none\"
+}
+oracle extra = {
+  library = \"lib\", symbol = \"x\", abi = \"c\",
+  purity = \"pure\", args = [i64], result = i64, failure = \"none\"
+}")
+    (stage7-write-file root "bad.ctm" "x: Int = 1")
+    (is (eq :unknown-ffi-binding
+            (stage7-diagnostic-code
+             (castam:check-project root :module "bad"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "bad.d.ctm" "x: Int = 1")
+    (stage7-write-file root "bad.ctm" "x: Int = 1")
+    (is (eq :invalid-declaration-overlay
+            (stage7-diagnostic-code
+             (castam:check-project root :module "bad"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "bad.ctm" "oracle Device: Type
+x: Int = 1")
+    (is (eq :oracle-declaration-not-allowed
+            (stage7-diagnostic-code
+             (castam:check-project root :module "bad"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "bad.ffi.ctm"
+                       "target = \"native\"
+libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+oracle f = {
+  library = \"lib\", symbol = \"f\", abi = \"c\",
+  purity = \"pure\", args = [i64], result = i64, failure = \"none\"
+}")
+    (stage7-write-file root "bad.ctm" "x: Int = 1")
+    (is (eq :missing-module-declaration
+            (stage7-diagnostic-code
+             (castam:check-project root :module "bad"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))

@@ -632,7 +632,7 @@
                  :body nil
                  :total-p t
                  :pure-p t))))))
-    (is (eq :unsupported-definition-kind
+    (is (eq :invalid-oracle-definition
             (kt-error-code
              (lambda ()
                (castam::check-core-definition

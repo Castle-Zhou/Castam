@@ -1211,7 +1211,7 @@
 (defun check-core-definition-multiplicity (global-env definition)
   (let* ((kind (core-definition-kind definition))
          (id (core-definition-id definition)))
-    (when (member kind '(:inductive :nominal))
+    (when (member kind '(:inductive :nominal :oracle))
       (return-from check-core-definition-multiplicity definition))
     (let* ((*mc-global-env* global-env)
            (*mc-definition-id* id)

@@ -37,6 +37,7 @@
                                (:file "oracle")
                                (:file "eval")))
                  (:file "driver")
+                 (:file "ffi")
                  (:file "module")
                  (:file "main")))))
 
