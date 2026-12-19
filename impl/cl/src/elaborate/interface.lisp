@@ -934,6 +934,72 @@
                                     (list info))))
                     checked))))))))))
 
+(defun module-prefix-p (id module-name)
+  (and (stringp id)
+       (let ((prefix (concatenate 'string module-name ":")))
+         (and (>= (length id) (length prefix))
+              (string= prefix id :end2 (length prefix))))))
+
+(defun merge-module-interface-into-state
+    (state interface node &key names-p instances-p)
+  (when names-p
+    (dolist (entry (module-interface-exports interface))
+      (let* ((name (car entry))
+             (id (cdr entry))
+             (existing
+               (lookup-surface-global (elaboration-state-names state) name)))
+        (when id
+          (when (and existing (not (string= existing id)))
+            (elaborate-fail
+             :import-conflict
+             (format nil "imported name ~S conflicts with an existing definition"
+                     name)
+             node
+             :details (list :name name :existing existing :imported id)))
+          (unless existing
+            (push (cons name id) (elaboration-state-names state))))))
+    (dolist (entry (module-interface-interfaces interface))
+      (unless (find (interface-info-id entry)
+                    (elaboration-state-interfaces state)
+                    :key #'interface-info-id :test #'string=)
+        (push entry (elaboration-state-interfaces state))))
+    (dolist (entry (module-interface-unique-constructors interface))
+      (unless (find (unique-constructor-entry-name entry)
+                    (elaboration-state-unique-constructors state)
+                    :key #'unique-constructor-entry-name :test #'string=)
+        (push entry (elaboration-state-unique-constructors state)))))
+  (when instances-p
+    (dolist (entry (module-interface-instances interface))
+      (unless (find (instance-info-id entry)
+                    (elaboration-state-instances state)
+                    :key #'instance-info-id :test #'string=)
+        (setf (elaboration-state-instances state)
+              (append (elaboration-state-instances state) (list entry))))))
+  state)
+
+(defun module-interface-interfaces-for (state module-name exported-ids)
+  (remove-if-not
+   (lambda (interface)
+     (let ((id (interface-info-id interface)))
+       (and (module-prefix-p id module-name)
+            (member id exported-ids :test #'string=))))
+   (elaboration-state-interfaces state)))
+
+(defun module-interface-instances-for (state module-name)
+  (remove-if-not
+   (lambda (instance)
+     (module-prefix-p (instance-info-id instance) module-name))
+   (elaboration-state-instances state)))
+
+(defun module-interface-unique-constructors-for
+    (state module-name exported-ids)
+  (remove-if-not
+   (lambda (entry)
+     (let ((choice-id (unique-constructor-entry-choice-id entry)))
+       (and (module-prefix-p choice-id module-name)
+            (member choice-id exported-ids :test #'string=))))
+   (elaboration-state-unique-constructors state)))
+
 ;;; Instance solver
 
 (defun constraint-status-code (status)

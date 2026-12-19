@@ -37,6 +37,7 @@
                                (:file "oracle")
                                (:file "eval")))
                  (:file "driver")
+                 (:file "module")
                  (:file "main")))))
 
 (asdf:defsystem #:castam/tests

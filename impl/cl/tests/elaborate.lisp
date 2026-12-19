@@ -260,8 +260,7 @@ y: Int = 1"))))
           (elab-code "x = []")))
   (is (eq :unsupported-module
           (elab-code "x = import(\"m\")")))
-  (is (eq :unsupported-module
-          (elab-code "export 1")))
+  (is (castam::checked-program-p (elab-source "export 1")))
   (is (eq :missing-annotation
           (elab-code "x <- 1")))
   (is (eq :missing-definition

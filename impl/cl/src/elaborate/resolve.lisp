@@ -136,9 +136,20 @@
         (make-unique-constructor-entry
          :name "S" :choice-id "std:Nat" :unique-id "std:Nat:ctor:S")))
 
+(defstruct module-interface
+  name
+  path
+  export-core
+  export-type
+  (exports nil)
+  (interfaces nil)
+  (instances nil)
+  (unique-constructors nil))
+
 (defstruct elaboration-state
   module-name
   (global-env nil)
+  (module-imports nil)
   (names nil)
   (definitions nil)
   (pattern-counter 0)

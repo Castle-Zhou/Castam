@@ -1332,6 +1332,8 @@
   (cond
    ((parser-keyword-p parser "importImpl")
     (parse-import-impl parser))
+   ((parser-keyword-p parser "import")
+    (parse-import parser))
    ((parser-keyword-p parser "exportImpl")
     (parse-export-impl parser))
    ((parser-keyword-p parser "export")

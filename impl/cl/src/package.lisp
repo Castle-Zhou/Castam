@@ -16,6 +16,8 @@
            #:parse-program-raw
            #:check-source
            #:run-source
+           #:check-project
+           #:run-project
            #:diagnostic
            #:diagnostic-p
            #:diagnostic-phase

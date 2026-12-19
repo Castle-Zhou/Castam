@@ -1042,6 +1042,10 @@
                    collect (make-core-field
                             :name (surface-binding-name binding)
                             :type (core-binder-type binder)
+                            :multiplicity
+                            (core-binder-multiplicity binder)
+                            :relevance
+                            (core-binder-relevance binder)
                             :span (surface-span binding))))
            (record-type-term
              (make-core-record-type
@@ -4012,8 +4016,23 @@
       ((surface-sequence-p surface)
        (elaborate-sequence-infer state context surface))
       ((surface-import-p surface)
-       (elaborate-fail :unsupported-module
-                       "imports are not supported in stage 2" surface))
+       (let* ((path (surface-import-path surface))
+              (interface
+                (cdr (assoc path
+                            (elaboration-state-module-imports state)
+                            :test #'string=))))
+         (unless interface
+           (elaborate-fail :unsupported-module
+                           "imports require the module loader"
+                           surface
+                           :details (list :path path)))
+         (unless (module-interface-export-core interface)
+           (elaborate-fail :module-no-export
+                           (format nil "module ~S has no export" path)
+                           surface
+                           :details (list :path path)))
+         (values (core-shift (module-interface-export-core interface) 0 0)
+                 (module-interface-export-type interface))))
       ((surface-import-impl-p surface)
        (elaborate-fail :unsupported-module
                        "importImpl is not supported in stage 2" surface))
@@ -4695,14 +4714,11 @@
                             (elaboration-state-definitions state)))
                 (values pending checked-definition))))))))
     ((surface-import-p item)
-     (elaborate-fail :unsupported-module
-                     "imports are not supported in stage 2" item))
+     (values pending nil))
     ((surface-import-impl-p item)
-     (elaborate-fail :unsupported-module
-                     "importImpl is not supported in stage 2" item))
+     (values pending nil))
     ((surface-export-p item)
-     (elaborate-fail :unsupported-module
-                     "exports are not supported in stage 2" item))
+     (values pending nil))
     ((surface-export-impl-p item)
      (elaborate-fail :unsupported-module
                      "exportImpl is not supported in stage 2" item))
@@ -4718,7 +4734,34 @@
      (elaborate-fail :unsupported-syntax
                      "unsupported top-level item in stage 2" item)))))
 
-(defun elaborate-program-internal (surface-program module-name)
+(defun lookup-module-interface (state path)
+  (cdr (assoc path (elaboration-state-module-imports state)
+              :test #'string=)))
+
+(defun surface-export-name-id-alist (state surface)
+  (let ((names nil))
+    (cond
+      ((surface-combination-p surface)
+       (dolist (key (surface-combination-keys surface))
+         (when (surface-binding-p key)
+           (let ((name (surface-binding-name key))
+                 (value (surface-binding-value key)))
+             (when (surface-variable-p value)
+               (let ((id (lookup-surface-global
+                          (elaboration-state-names state)
+                          (surface-variable-name value))))
+                 (when id
+                   (push (cons name id) names))))))))
+      ((surface-variable-p surface)
+       (let ((id (lookup-surface-global
+                  (elaboration-state-names state)
+                  (surface-variable-name surface))))
+         (when id
+           (push (cons (surface-variable-name surface) id) names)))))
+    (nreverse names)))
+
+(defun elaborate-program-internal
+    (surface-program module-name &key module-imports prior-definitions)
   (unless (surface-program-p surface-program)
     (elaborate-fail :invalid-program
                     "elaborate-program requires a surface program"
@@ -4740,27 +4783,128 @@
     (let ((prelude-definitions
             (nreverse (elaboration-state-definitions state))))
       (setf (elaboration-state-definitions state) nil
-            (elaboration-state-module-name state) module-name)
-      (dolist (item (surface-program-items surface-program))
-        (multiple-value-bind (new-pending definition)
-            (elaborate-toplevel-item state item pending)
-          (declare (ignore definition))
-          (setf pending new-pending)))
-      (when pending
-        (let* ((entry (first pending))
-               (span (getf (cdr entry) :span)))
-          (elaborate-fail :missing-definition
-                          (format nil "signature ~S has no definition" (car entry))
-                          nil
-                          :span span)))
-      (check-core-program
-       (standard-core-environment)
-       (nreverse (elaboration-state-definitions state))
-       :prelude-definitions prelude-definitions))))
+            (elaboration-state-module-name state) module-name
+            (elaboration-state-module-imports state) module-imports)
+      (dolist (definition prior-definitions)
+        (unless (lookup-core-definition
+                 (elaboration-state-global-env state)
+                 (core-definition-id definition))
+          (setf (elaboration-state-global-env state)
+                (register-core-definition
+                 (elaboration-state-global-env state) definition))))
+      (let* ((items (surface-program-items surface-program))
+             (import-items
+               (remove-if-not (lambda (item)
+                                (or (surface-import-p item)
+                                    (surface-import-impl-p item)))
+                              items))
+             (export-items
+               (remove-if-not #'surface-export-p items))
+             (body-items
+               (remove-if (lambda (item)
+                            (or (surface-import-p item)
+                                (surface-import-impl-p item)
+                                (surface-export-p item)))
+                          items)))
+        (dolist (item import-items)
+          (let* ((path (if (surface-import-p item)
+                           (surface-import-path item)
+                           (surface-import-impl-path item)))
+                 (interface (lookup-module-interface state path)))
+            (unless interface
+              (elaborate-fail :module-not-found
+                              (format nil "module ~S has not been loaded" path)
+                              item
+                              :details (list :path path)))
+            (when (and (surface-import-p item)
+                       (null (module-interface-export-core interface)))
+              (elaborate-fail :module-no-export
+                              (format nil "module ~S has no export" path)
+                              item
+                              :details (list :path path)))
+            (merge-module-interface-into-state
+             state interface item
+             :names-p (surface-import-p item)
+             :instances-p (surface-import-impl-p item))))
+        (dolist (item body-items)
+          (multiple-value-bind (new-pending definition)
+              (elaborate-toplevel-item state item pending)
+            (declare (ignore definition))
+            (setf pending new-pending)))
+        (when pending
+          (let* ((entry (first pending))
+                 (span (getf (cdr entry) :span)))
+            (elaborate-fail :missing-definition
+                            (format nil "signature ~S has no definition"
+                                    (car entry))
+                            nil
+                            :span span)))
+        (when (> (length export-items) 1)
+          (elaborate-fail :duplicate-export
+                          "module may contain at most one export declaration"
+                          (second export-items)))
+        (let ((export-core nil)
+              (export-type nil)
+              (export-names nil)
+              (export-node (first export-items)))
+          (when export-node
+            (multiple-value-bind (core type)
+                (elaborate-infer state (empty-kernel-context)
+                                 (surface-export-value export-node))
+              (let* ((export-id (format nil "~A:$export" module-name))
+                     (definition
+                       (make-core-definition
+                        :id export-id
+                        :kind :alias
+                        :signature (readback-value type 0)
+                        :body core
+                        :total-p t
+                        :pure-p t
+                        :span (surface-span export-node)))
+                     (checked
+                       (finalize-core-definition
+                        state definition
+                        (elaboration-state-global-env state))))
+                (setf (elaboration-state-global-env state)
+                      (register-core-definition
+                       (elaboration-state-global-env state) checked)
+                      (elaboration-state-definitions state)
+                      (cons checked (elaboration-state-definitions state)))
+                (setf export-core (make-core-global :id export-id)
+                      export-type type
+                      export-names
+                      (surface-export-name-id-alist
+                       state (surface-export-value export-node))))))
+          (let* ((checked-program
+                   (check-core-program
+                    (standard-core-environment)
+                    (nreverse (elaboration-state-definitions state))
+                    :prelude-definitions
+                    (append prelude-definitions prior-definitions)))
+                 (interface
+                   (make-module-interface
+                    :name module-name
+                    :path module-name
+                    :export-core export-core
+                    :export-type export-type
+                    :exports export-names
+                    :interfaces
+                    (module-interface-interfaces-for
+                     state module-name (mapcar #'cdr export-names))
+                    :instances nil
+                    :unique-constructors
+                    (module-interface-unique-constructors-for
+                     state module-name (mapcar #'cdr export-names)))))
+            (values checked-program interface)))))))
 
-(defun elaborate-program (surface-program &key (module-name "main"))
+(defun elaborate-program (surface-program &key (module-name "main")
+                                              module-imports
+                                              prior-definitions)
   (handler-case
-      (elaborate-program-internal surface-program module-name)
+      (elaborate-program-internal
+       surface-program module-name
+       :module-imports module-imports
+       :prior-definitions prior-definitions)
     (castam-elaboration-error (condition)
       (castam-elaboration-error-diagnostic condition))
     (core-type-error (condition)
@@ -4771,3 +4915,4 @@
       (core-eval-error->diagnostic condition))
     (core-syntax-error (condition)
       (core-syntax-error->diagnostic condition))))
+
