@@ -264,7 +264,7 @@ export {
 
 入口函数的类型统一是 `affine OSWorld(Ready) -> affine OSWorld(Done)`。运行时把 `affine OSWorld(Ready)` 令牌交给它，执行返回的 `affine OSWorld(Done)` 链。
 
-`World(M)(s)` 和 `IO` 是原语。`OSState` 与 `OSWorld` 由核心提供；内建 `os` 命名空间提供 `start`、`print`、`readLine`、`randomInt`、`exit`、`exitWithCode`、`exitFailure`。`Ready` / `Running` / `Done` 是 `OSState` 的三个状态。
+`World(M)(s)` 和 `IO` 是原语。`OSState` 与 `OSWorld` 由核心提供；内建 `os` 组合值提供字段 `start`、`print`、`readLine`、`randomInt`、`exit`、`exitWithCode`、`exitFailure`。`Ready` / `Running` / `Done` 是 `OSState` 的三个状态。
 
 `os.start` 是唯一发放根 `IO` 的地方：
 

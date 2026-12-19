@@ -38,6 +38,28 @@
     (:alt-enter (concatenate 'string (string #\Escape) (string #\Return)))
     (otherwise (error "unknown key ~S" name))))
 
+(test repl-comment-record-and-os-display
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       '("//"
+         "//n8"
+         "y = { x = 1 }"
+         "y"
+         "os"
+         ":type os"
+         ":quit"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (not (search "ok" output)))
+    (is (search "{ x = 1 }: { x: Int }" output))
+    (is (search "{ print = #<primitive>" output))
+    (is (search "print:" output)))
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines '("y = {}" "y" ":quit"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search "{}: Unit" output))))
+
 (test repl-arrow-editing-and-history
   (multiple-value-bind (code output error-output)
       (repl-run-lines

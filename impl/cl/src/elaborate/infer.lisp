@@ -2601,20 +2601,24 @@
          (key (surface-projection-key node))
          (object-surface (surface-projection-object node)))
     (when (surface-variable-p object-surface)
-      (let ((dotted
-              (format nil "~A.~A"
-                      (surface-variable-name object-surface) key)))
-        (let ((oracle-id
-                (or (cdr (assoc dotted *builtin-oracle-names*
-                                :test #'string=))
-                    (lookup-surface-global
-                     (elaboration-state-names state) dotted))))
-          (when oracle-id
-            (let ((core (make-core-global
-                         :id oracle-id :span (surface-span node))))
-              (return-from elaborate-projection-infer
-                (values core
-                        (infer-core-term global-env context core)))))))
+      (let* ((object-name (surface-variable-name object-surface))
+             (dotted (format nil "~A.~A" object-name key))
+             (named-id (lookup-surface-global
+                        (elaboration-state-names state) dotted))
+             (builtin-id (cdr (assoc dotted *builtin-oracle-names*
+                                     :test #'string=)))
+             (object-bound
+               (or (elaborate-context-lookup context object-name)
+                   (lookup-surface-global
+                    (elaboration-state-names state) object-name)))
+             (oracle-id (or named-id
+                            (and (not object-bound) builtin-id))))
+        (when oracle-id
+          (let ((core (make-core-global
+                       :id oracle-id :span (surface-span node))))
+            (return-from elaborate-projection-infer
+              (values core
+                      (infer-core-term global-env context core))))))
       (when (and (string= (surface-variable-name object-surface) "std")
                  (null (elaborate-context-lookup context "std"))
                  (null (lookup-surface-global

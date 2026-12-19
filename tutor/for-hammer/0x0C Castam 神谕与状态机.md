@@ -93,7 +93,7 @@ os.randomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO }
 
 `os.print` 消费并返回新的 `IO`。`os.readLine` 返回读到的行和下一个 `IO`。`os.randomInt(lo, hi, io)` 返回闭区间 `[lo, hi]` 内的整数和下一个 `IO`。它们不改变 `OSWorld` 的状态。
 
-这些操作是内建 `os` 命名空间的神谕：`os.start`、`os.print`、`os.readLine`、`os.randomInt`、`os.exit`、`os.exitWithCode`、`os.exitFailure`。
+`os` 是内建组合值，其字段 `start`、`print`、`readLine`、`randomInt`、`exit`、`exitWithCode`、`exitFailure` 分别对应这些内建神谕；`os.print` 等写法是对该组合字段的投影。
 
 可以用模式绑定 `let @{ ... } = ... in` 和开放绑定 `let @ = { ... } in` 中写入依赖组合来解构返回值、串联令牌。
 

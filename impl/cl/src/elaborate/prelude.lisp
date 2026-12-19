@@ -13,6 +13,16 @@ Fin <- (@Z) => Void
 
 OSWorld = World(OSState)
 
+os = {
+  print = os.print,
+  readLine = os.readLine,
+  randomInt = os.randomInt,
+  start = os.start,
+  exit = os.exit,
+  exitWithCode = os.exitWithCode,
+  exitFailure = os.exitFailure
+}
+
 oracle Array: (Nat, Type) -> Type
 oracle Array.fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
 oracle Array.toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)

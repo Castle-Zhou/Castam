@@ -167,16 +167,19 @@
                                                     payloads)))))))))
 
 (defun repl-format-record-type (term)
-  (format nil "{ ~{~A~^, ~} }"
-          (loop for field in (core-record-type-fields term)
-                collect (let ((name (core-field-name field))
-                              (type (core-field-type field))
-                              (multiplicity
-                                (core-effective-field-multiplicity field)))
-                          (format nil "~A: ~A"
-                                  name
-                                  (repl-format-annotated-type
-                                   type multiplicity))))))
+  (let ((fields (core-record-type-fields term)))
+    (if (null fields)
+        "Unit"
+        (format nil "{ ~{~A~^, ~} }"
+                (loop for field in fields
+                      collect (let ((name (core-field-name field))
+                                    (type (core-field-type field))
+                                    (multiplicity
+                                      (core-effective-field-multiplicity field)))
+                                (format nil "~A: ~A"
+                                        name
+                                        (repl-format-annotated-type
+                                         type multiplicity))))))))
 
 (defun repl-format-core-term (term)
   (cond
@@ -434,6 +437,120 @@
      :items combined
      :span (surface-program-span program))))
 
+(defun repl-definition-type-value (checked-program id)
+  (let* ((definition
+           (find id (checked-program-definitions checked-program)
+                 :key #'core-definition-id
+                 :test #'string=))
+         (signature
+           (when definition (core-definition-signature definition)))
+         (global-env (checked-program-global-env checked-program)))
+    (when signature
+      (handler-case (eval-core signature nil global-env)
+        (error () nil)))))
+
+(defun repl-array-element-type (type)
+  (multiple-value-bind (arguments ok)
+      (semantic-global-application-arguments type "std:Array")
+    (when (and ok (= 2 (length arguments)))
+      (second arguments))))
+
+(defun repl-format-typed-record (value record-type depth)
+  (let ((fields (core-record-type-fields (sem-record-type-term record-type)))
+        (slots (rt-record-slots value))
+        (slot-index 0)
+        (prior-values nil)
+        (entries nil))
+    (block format-record
+      (loop for field in fields
+            for field-index from 0
+            do (let* ((field-type
+                        (instantiate-record-field-type
+                         record-type field-index prior-values))
+                      (erased (core-field-erased-p field field-type)))
+                 (if erased
+                     (setf prior-values
+                           (append prior-values
+                                   (list
+                                    (make-sem-neutral-var
+                                     (+ 100000000 field-index)))))
+                     (progn
+                       (when (>= slot-index (length slots))
+                         (return-from format-record
+                           (oracle-format-value value)))
+                       (let ((slot-value (nth slot-index slots)))
+                         (push
+                          (format nil "~A = ~A"
+                                  (core-field-name field)
+                                  (repl-format-typed-value
+                                   slot-value field-type (1+ depth)))
+                          entries)
+                         (incf slot-index)
+                         (setf prior-values
+                               (append prior-values
+                                       (list
+                                        (make-sem-neutral-var
+                                         (+ 100000000 field-index)))))))))))
+    (if (null entries)
+        "{}"
+        (format nil "{ ~{~A~^, ~} }" (nreverse entries)))))
+
+(defun repl-format-typed-array (value type depth)
+  (let ((element-type (repl-array-element-type type)))
+    (if element-type
+        (format nil "[~{~A~^, ~}]"
+                (loop for element across (rt-array-elements value)
+                      collect (repl-format-typed-value
+                               element element-type (1+ depth))))
+        (oracle-format-value value))))
+
+(defun repl-format-typed-constructor (value type depth)
+  (let* ((specs (sem-choice-constructor-specs type))
+         (unique-id (rt-constructor-unique-id value))
+         (name (rt-constructor-name value))
+         (spec (or (and unique-id
+                        (find unique-id specs
+                              :key #'core-constructor-spec-unique-id
+                              :test #'equal))
+                   (find name specs
+                         :key #'core-constructor-spec-name
+                         :test #'string=)))
+         (slots (rt-constructor-slots value)))
+    (if (null spec)
+        (oracle-format-value value)
+        (let ((payload-types (eval-choice-payload-types type spec)))
+          (if (or (null slots)
+                  (not (= (length payload-types) (length slots))))
+              (oracle-format-value value)
+              (format nil "~A(~{~A~^, ~})"
+                      name
+                      (loop for slot in slots
+                            for payload-type in payload-types
+                            collect (repl-format-typed-value
+                                     slot payload-type (1+ depth)))))))))
+
+(defun repl-format-typed-value (value type &optional (depth 0))
+  (let ((semantic-type
+          (and type
+               (handler-case (force-semantic-value type)
+                 (error () nil)))))
+    (if (or (null semantic-type) (> depth 100))
+        (oracle-format-value value)
+        (let ((unwrapped
+                (handler-case (unwrap-semantic-newtype semantic-type)
+                  (error () semantic-type))))
+          (cond
+            ((and (rt-record-p value) (sem-record-type-p unwrapped))
+             (repl-format-typed-record value unwrapped depth))
+            ((and (rt-array-p value)
+                  (repl-array-element-type unwrapped))
+             (repl-format-typed-array value unwrapped depth))
+            ((and (rt-constructor-p value)
+                  (sem-choice-type-p unwrapped))
+             (repl-format-typed-constructor value unwrapped depth))
+            (t
+             (oracle-format-value value)))))))
+
 (defun repl-definition-type-string (checked-program id module-name)
   (let* ((definition
            (find id (checked-program-definitions checked-program)
@@ -479,6 +596,7 @@
         (repl-print-diagnostic checked (repl-session-error-output session))
         (let* ((module-name (repl-session-module-name session))
                (id (format nil "~A:~A" module-name name))
+               (type-value (repl-definition-type-value checked id))
                (type-string
                  (repl-definition-type-string checked id module-name)))
           (handler-case
@@ -498,7 +616,8 @@
                              nil)))
                       (repl-write-line (repl-session-output session)
                                        "~A: ~A"
-                                       (oracle-format-value value)
+                                       (repl-format-typed-value
+                                        value type-value)
                                        type-string))))
             (erasure-error (condition)
               (repl-print-diagnostic
@@ -666,7 +785,8 @@
       (diagnostic
        (repl-print-diagnostic diagnostic (repl-session-error-output session)))
       ((eq kind :program)
-       (repl-execute-definition session source parsed))
+       (when (surface-program-items parsed)
+         (repl-execute-definition session source parsed)))
       ((eq kind :expression)
        (repl-evaluate-expression session parsed)))))
 
