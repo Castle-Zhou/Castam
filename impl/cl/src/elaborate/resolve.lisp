@@ -86,7 +86,9 @@
         (cons "Bool" *bool-type-id*)
         (cons "Nat" "std:Nat")
         (cons "Void" "std:Void")
-        (cons "Unit" "std:Unit")))
+        (cons "Unit" "std:Unit")
+        (cons "IO" "std:IO")
+        (cons "World" "std:World")))
 
 (defparameter *builtin-value-names* nil)
 
@@ -110,7 +112,7 @@
     ("eqBool" . "std:eqBool")))
 
 (defparameter *reserved-surface-names*
-  (list "Int" "Float" "String" "Bool" "Nat" "Void" "Unit" "Type"
+  (list "Int" "Float" "String" "Bool" "Nat" "Void" "Unit" "IO" "World" "Type"
         *true-constructor-name* *false-constructor-name*
         "Z" "S" "Equal" *refl-constructor-name* "rewrite"
         "Acc" *acc-intro-constructor-name* "wfRec"))

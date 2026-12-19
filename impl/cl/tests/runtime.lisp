@@ -147,14 +147,31 @@ u: Unit = {}"))
               (castam::erased-if-else conditional))))))
 
 (test erase-rejects-projection-of-erased-field
-  (let* ((checked
-           (elab-ok "recType = { hidden: erase Int, keep: Int }
-bad: recType -> Int = r => r.hidden"))
+  (let* ((env (kt-env))
+         (int (kt-global "std:Int"))
+         (record-type
+           (kt-record-type
+            (list (kt-field "hidden" int :relevance :erased)
+                  (kt-field "keep" int))))
+         (signature
+           (kt-pi (list (kt-binder "r" record-type)) int))
+         (body
+           (kt-lam (list (kt-binder "r" record-type))
+                   (castam::make-core-projection
+                    :object (kt-var 0) :key "hidden")))
+         (definition
+           (castam::make-core-definition
+            :id "m:bad" :kind :function
+            :signature signature :body body
+            :total-p t :pure-p t))
+         (program
+           (castam::make-checked-program
+            :definitions (list definition)
+            :global-env env
+            :runtime-definitions (list definition)))
          (code
            (handler-case
-               (progn
-                 (castam::erase-program checked)
-                 nil)
+               (progn (castam::erase-program program) nil)
              (castam::erasure-error (condition)
                (castam::erasure-error-code condition)))))
     (is (eq :erased-field-projection code))))

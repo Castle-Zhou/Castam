@@ -34,6 +34,8 @@
   result
   total-p
   (result-relevance :runtime)
+  (result-multiplicity :default)
+  (multiplicity :default)
   span)
 
 (defstruct core-lam-group
@@ -84,6 +86,7 @@
 (defstruct core-constructor-spec
   name
   payload-types
+  (payload-multiplicities nil)
   unique-id
   span)
 
@@ -176,6 +179,51 @@
   type
   span)
 
+(defstruct core-multiplicity
+  (kind :default)
+  type
+  span)
+
+(defun core-effective-binder-multiplicity (binder)
+  (if (eq (core-binder-relevance binder) :erased)
+      :erased
+      (core-binder-multiplicity binder)))
+
+(defun core-effective-field-multiplicity (field)
+  (if (eq (core-field-relevance field) :erased)
+      :erased
+      (core-field-multiplicity field)))
+
+(defun core-effective-pi-result-multiplicity (pi-term)
+  (if (eq (core-pi-group-result-relevance pi-term) :erased)
+      :erased
+      (core-pi-group-result-multiplicity pi-term)))
+
+(defun core-pi-group-outer-multiplicity (pi-term)
+  (core-pi-group-multiplicity pi-term))
+
+(defun core-constructor-payload-multiplicity (spec index)
+  (let ((multiplicities (core-constructor-spec-payload-multiplicities spec)))
+    (or (nth index multiplicities) :default)))
+
+(defun multiplicity-compatible-p (actual required)
+  (case actual
+    (:default t)
+    (:affine (member required '(:affine :linear :erased) :test #'eq))
+    (:linear (eq required :linear))
+    (:erased (eq required :erased))
+    (otherwise nil)))
+
+(defun multiplicity-join (left right)
+  (cond
+    ((eq left :linear) :linear)
+    ((eq right :linear) :linear)
+    ((eq left :affine) :affine)
+    ((eq right :affine) :affine)
+    ((eq left :erased) :erased)
+    ((eq right :erased) :erased)
+    (t :default)))
+
 (defvar *core-meta-transform* nil)
 
 (define-condition core-syntax-error (error)
@@ -223,6 +271,8 @@
         :result (core-walk (core-pi-group-result term) on-var inner-depth)
         :total-p (core-pi-group-total-p term)
         :result-relevance (core-pi-group-result-relevance term)
+        :result-multiplicity (core-pi-group-result-multiplicity term)
+        :multiplicity (core-pi-group-multiplicity term)
         :span (core-pi-group-span term))))
     (core-lam-group
      (multiple-value-bind (binders inner-depth)
@@ -285,6 +335,8 @@
       :payload-types (mapcar (lambda (payload)
                                (core-walk payload on-var depth))
                              (core-constructor-spec-payload-types term))
+      :payload-multiplicities
+      (copy-list (core-constructor-spec-payload-multiplicities term))
       :unique-id (core-constructor-spec-unique-id term)
       :span (core-constructor-spec-span term)))
     (core-choice
@@ -360,6 +412,11 @@
       :term (core-walk (core-coerce-term term) on-var depth)
       :type (core-walk (core-coerce-type term) on-var depth)
       :span (core-coerce-span term)))
+    (core-multiplicity
+     (make-core-multiplicity
+      :kind (core-multiplicity-kind term)
+      :type (core-walk (core-multiplicity-type term) on-var depth)
+      :span (core-multiplicity-span term)))
     (core-meta
      (if *core-meta-transform*
          (funcall *core-meta-transform* term depth)

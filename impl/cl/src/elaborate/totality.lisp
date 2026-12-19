@@ -288,6 +288,8 @@
     (core-coerce
      (total-walk-term (core-coerce-term term) stack)
      (total-walk-term (core-coerce-type term) stack))
+    (core-multiplicity
+     (total-walk-term (core-multiplicity-type term) stack))
     (core-equal
      (total-walk-term (core-equal-type term) stack)
      (total-walk-term (core-equal-left term) stack)

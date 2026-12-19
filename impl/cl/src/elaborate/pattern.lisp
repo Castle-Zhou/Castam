@@ -4,6 +4,7 @@
   name
   type
   core
+  (multiplicity :default)
   span)
 
 (defstruct pattern-plan
@@ -22,11 +23,13 @@
                   :key key
                   :span span)))))
 
-(defun make-pattern-binding-entry (name type path span)
+(defun make-pattern-binding-entry (name type path span
+                                  &optional (multiplicity :default))
   (make-pattern-binding
    :name name
    :type type
    :core (pattern-projection-core path span)
+   :multiplicity multiplicity
    :span span))
 
 (defun ensure-unique-pattern-binding (name pattern seen)
@@ -52,14 +55,15 @@
                  subject-value
                  (core-field-name field))))
 
-(defun elaborate-pattern-node (state pattern subject-type subject-value path seen)
+(defun elaborate-pattern-node (state pattern subject-type subject-value path seen
+                                &optional (multiplicity :default))
   (cond
     ((surface-variable-pattern-p pattern)
      (let* ((name (surface-variable-pattern-name pattern))
             (span (surface-variable-pattern-span pattern))
             (seen (ensure-unique-pattern-binding name pattern seen))
             (binding (make-pattern-binding-entry
-                      name subject-type path span)))
+                      name subject-type path span multiplicity)))
        (values (list binding) seen nil)))
     ((surface-wildcard-pattern-p pattern)
      (values nil seen nil))
@@ -68,7 +72,7 @@
             (span (surface-named-pattern-span pattern))
             (seen (ensure-unique-pattern-binding name pattern seen))
             (whole (make-pattern-binding-entry
-                    name subject-type path span)))
+                    name subject-type path span multiplicity)))
        (multiple-value-bind (sub-bindings sub-seen sub-refutable)
            (elaborate-pattern-node
             state
@@ -108,7 +112,8 @@
                   (surface-record-pattern-entry-pattern entry)
                   field-type field-value
                   (append path (list key))
-                  seen)
+                  seen
+                  (core-effective-field-multiplicity (nth index fields)))
                (setf bindings (append bindings entry-bindings)
                      seen new-seen
                      refutable (or refutable entry-refutable))))))
@@ -124,7 +129,7 @@
        (when name
          (setf seen (ensure-unique-pattern-binding name pattern seen))
          (push (make-pattern-binding-entry
-                name subject-type path span)
+                name subject-type path span multiplicity)
                bindings))
        (loop for field in fields
              for index from 0
@@ -141,7 +146,8 @@
                               key pattern seen))
                   (push (make-pattern-binding-entry
                          key field-type (append path (list key))
-                         field-span)
+                         field-span
+                         (core-effective-field-multiplicity field))
                         bindings)))
        (values (nreverse bindings) seen nil)))
     ((surface-constructor-pattern-p pattern)
@@ -158,13 +164,14 @@
                      "unsupported pattern form"
                      pattern))))
 
-(defun elaborate-pattern (state context pattern subject-type)
+(defun elaborate-pattern (state context pattern subject-type
+                          &optional (multiplicity :default))
   (let* ((context (ensure-kernel-context context))
          (subject-value
            (make-sem-neutral-var (kernel-context-depth context))))
     (multiple-value-bind (bindings seen refutable)
         (elaborate-pattern-node
-         state pattern subject-type subject-value nil nil)
+         state pattern subject-type subject-value nil nil multiplicity)
       (declare (ignore seen))
       (make-pattern-plan
        :bindings bindings
@@ -191,9 +198,15 @@
     (t nil)))
 
 (defun match-binding-relevance (binding)
-  (if (sem-universe-p (pattern-binding-type binding))
+  (if (or (sem-universe-p (pattern-binding-type binding))
+          (eq (pattern-binding-multiplicity binding) :erased))
       :erased
       :runtime))
+
+(defun stored-pattern-multiplicity (binding)
+  (if (eq (pattern-binding-multiplicity binding) :erased)
+      :default
+      (pattern-binding-multiplicity binding)))
 
 (defun ensure-unique-match-binding (name bindings pattern)
   (when (find name bindings
@@ -209,7 +222,7 @@
   (make-core-binder
    :name (pattern-binding-name binding)
    :type (readback-value (pattern-binding-type binding) depth)
-   :multiplicity :default
+   :multiplicity (stored-pattern-multiplicity binding)
    :visibility :explicit
    :relevance (match-binding-relevance binding)
    :span (pattern-binding-span binding)))
@@ -229,6 +242,7 @@
                current
                (pattern-binding-name binding)
                (pattern-binding-type binding)
+               :multiplicity (stored-pattern-multiplicity binding)
                :relevance (match-binding-relevance binding)
                :definition definition
                :span (pattern-binding-span binding)))
@@ -275,6 +289,7 @@
    :core (if (zerop shift)
              (pattern-binding-core binding)
              (core-shift (pattern-binding-core binding) shift 0))
+   :multiplicity (pattern-binding-multiplicity binding)
    :span (pattern-binding-span binding)))
 
 (defun shift-match-item (item shift)
@@ -283,7 +298,8 @@
       (list (first item)
             (core-shift (second item) shift 0)
             (third item)
-            (fourth item))))
+            (fourth item)
+            (fifth item))))
 
 (defun apply-match-refinements (value refinements)
   (dolist (refinement refinements value)
@@ -298,7 +314,8 @@
       (list (first item)
             (second item)
             (apply-match-refinements (third item) refinements)
-            (fourth item))))
+            (fourth item)
+            (fifth item))))
 
 (defun refine-match-items (items refinements)
   (if (null refinements)
@@ -347,7 +364,8 @@
      (surface-span node) node
      :code :branch-type-mismatch)))
 
-(declaim (ftype (function (t t t t t t t t t t t t t) (values t t))
+(declaim (ftype (function (t t t t t t t t t t t t t &optional t)
+                          (values t t))
                 compile-pattern-match)
          (ftype (function (t t t t t t t t t t) (values t t))
                 compile-pattern-items))
@@ -382,7 +400,8 @@
               state next-context
               refined-rest
               next-bindings on-fail-core on-fail-type fail-depth
-              next-result-type shifted-result-term success-fn)))))))
+              next-result-type shifted-result-term success-fn)))
+         (or (fifth item) :default)))))
 
 (defun compile-constructor-pattern
     (state context subject-core subject-type subject-value pattern bindings
@@ -424,14 +443,19 @@
                (binders
                  (loop for index from 0 below payload-count
                        for payload-type in payload-types
+                       for payload-mult =
+                         (core-constructor-payload-multiplicity spec index)
                        collect (make-core-binder
                                 :name (format nil "$pattern-payload~D" index)
                                 :type (readback-value payload-type depth)
-                                :multiplicity :default
+                                :multiplicity
+                                (stored-multiplicity payload-mult)
                                 :visibility :explicit
-                                :relevance (if (sem-universe-p payload-type)
-                                               :erased
-                                               :runtime))))
+                                :relevance
+                                (if (or (sem-universe-p payload-type)
+                                        (eq payload-mult :erased))
+                                    :erased
+                                    :runtime))))
                (alt-context context))
           (loop for binder in binders
                 for payload-type in payload-types
@@ -440,6 +464,8 @@
                           alt-context
                           (core-binder-name binder)
                           payload-type
+                          :multiplicity (core-binder-multiplicity binder)
+                          :visibility (core-binder-visibility binder)
                           :relevance (core-binder-relevance binder)
                           :span (core-binder-span binder))))
           (let* ((payload-neutral-values
@@ -489,7 +515,9 @@
                                         :span (surface-span argument))
                                        (apply-match-refinements
                                         payload-type refinements)
-                                       (make-sem-neutral-var (+ depth index))))))
+                                       (make-sem-neutral-var (+ depth index))
+                                       (core-constructor-payload-multiplicity
+                                        spec index)))))
             (multiple-value-bind (matched-core matched-type)
                 (compile-pattern-items
                  state refined-alt-context items shifted-bindings
@@ -581,7 +609,7 @@
 (defun compile-pattern-match
     (state context subject-core subject-type subject-value pattern bindings
      on-fail-core on-fail-type fail-depth result-type-value result-type-term
-     success-fn)
+     success-fn &optional (multiplicity :default))
   (cond
     ((surface-variable-pattern-p pattern)
      (let* ((name (surface-variable-pattern-name pattern))
@@ -591,6 +619,7 @@
                        :name name
                        :type subject-type
                        :core subject-core
+                       :multiplicity multiplicity
                        :span span)))
          (funcall success-fn context (cons binding bindings)
                   nil result-type-value))))
@@ -604,13 +633,15 @@
                        :name name
                        :type subject-type
                        :core subject-core
+                       :multiplicity multiplicity
                        :span span)))
          (compile-pattern-match
           state context subject-core subject-type subject-value
           (surface-named-pattern-pattern pattern)
           (cons binding bindings)
           on-fail-core on-fail-type fail-depth
-          result-type-value result-type-term success-fn))))
+          result-type-value result-type-term success-fn
+          multiplicity))))
     ((surface-record-pattern-p pattern)
      (let* ((record-type (pattern-record-type pattern subject-type))
             (fields (core-record-type-fields
@@ -635,7 +666,9 @@
                           :key key
                           :span (surface-span entry))
                          field-type
-                         field-value)
+                         field-value
+                         (core-effective-field-multiplicity
+                          (nth index fields)))
                    items))))
        (compile-pattern-items
         state context (nreverse items) bindings
@@ -653,6 +686,7 @@
                 :name whole-name
                 :type subject-type
                 :core subject-core
+                :multiplicity multiplicity
                 :span (surface-open-pattern-span pattern))
                bindings))
        (loop for field in fields
@@ -669,6 +703,8 @@
                                   :key key
                                   :span (or (core-field-span field)
                                             (surface-open-pattern-span pattern)))
+                           :multiplicity
+                           (core-effective-field-multiplicity field)
                            :span (or (core-field-span field)
                                      (surface-open-pattern-span pattern)))
                           bindings))))
@@ -1033,7 +1069,8 @@
 (defstruct branch-column
   core
   type
-  value)
+  value
+  (multiplicity :default))
 
 (defstruct branch-row
   patterns
@@ -1045,7 +1082,8 @@
   kind
   pattern)
 
-(defun branch-pattern-decompose (pattern subject-core subject-type)
+(defun branch-pattern-decompose (pattern subject-core subject-type
+                                   &optional (multiplicity :default))
   (cond
     ((surface-variable-pattern-p pattern)
      (make-branch-pattern-info
@@ -1054,6 +1092,7 @@
              :name (surface-variable-pattern-name pattern)
              :type subject-type
              :core subject-core
+             :multiplicity multiplicity
              :span (surface-variable-pattern-span pattern)))
       :kind :irrefutable
       :pattern pattern))
@@ -1069,6 +1108,7 @@
                  :name name
                  :type subject-type
                  :core subject-core
+                 :multiplicity multiplicity
                  :span (surface-open-pattern-span pattern)))))
       :kind :open
       :pattern pattern))
@@ -1077,13 +1117,14 @@
             (span (surface-named-pattern-span pattern))
             (inner (branch-pattern-decompose
                     (surface-named-pattern-pattern pattern)
-                    subject-core subject-type)))
+                    subject-core subject-type multiplicity)))
        (make-branch-pattern-info
         :bindings
         (cons (make-pattern-binding
                :name name
                :type subject-type
                :core subject-core
+               :multiplicity multiplicity
                :span span)
               (branch-pattern-info-bindings inner))
         :kind (branch-pattern-info-kind inner)
@@ -1123,6 +1164,7 @@
    :core (if (zerop shift)
              (pattern-binding-core binding)
              (core-shift (pattern-binding-core binding) shift 0))
+   :multiplicity (pattern-binding-multiplicity binding)
    :span (pattern-binding-span binding)))
 
 (defun shift-refine-column (column shift refinements)
@@ -1181,7 +1223,8 @@
    :type (refine-value-with-refinements
           (branch-column-type column) refinements)
    :value (refine-value-with-refinements
-           (branch-column-value column) refinements)))
+           (branch-column-value column) refinements)
+   :multiplicity (branch-column-multiplicity column)))
 
 (defun refine-binding-with-refinements (binding refinements)
   (make-pattern-binding
@@ -1189,6 +1232,7 @@
    :type (refine-value-with-refinements
           (pattern-binding-type binding) refinements)
    :core (pattern-binding-core binding)
+   :multiplicity (pattern-binding-multiplicity binding)
    :span (pattern-binding-span binding)))
 
 (defun compile-branch-equal-column
@@ -1203,7 +1247,8 @@
               (let ((info
                       (branch-pattern-decompose
                        (first (branch-row-patterns row))
-                       subject-core subject-type)))
+                       subject-core subject-type
+                       (branch-column-multiplicity column))))
                 (when (eq (branch-pattern-info-kind info) :constructor)
                   (let ((pattern (branch-pattern-info-pattern info)))
                     (unless (and (string=
@@ -1322,7 +1367,8 @@
       (dolist (row rows)
         (let* ((pattern (first (branch-row-patterns row)))
                (info (branch-pattern-decompose
-                      pattern subject-core subject-type))
+                      pattern subject-core subject-type
+                      (branch-column-multiplicity column)))
                (kind (branch-pattern-info-kind info)))
           (when (eq kind :constructor)
             (let* ((constructor-pattern (branch-pattern-info-pattern info))
@@ -1363,14 +1409,18 @@
                (binders
                  (loop for index from 0 below payload-count
                        for payload-type in payload-types
+                       for payload-mult =
+                         (core-constructor-payload-multiplicity spec index)
                        collect (make-core-binder
                                 :name (format nil "$branch-payload~D" index)
                                 :type (readback-value payload-type depth)
-                                :multiplicity :default
+                                :multiplicity (stored-multiplicity payload-mult)
                                 :visibility :explicit
-                                :relevance (if (sem-universe-p payload-type)
-                                               :erased
-                                               :runtime)
+                                :relevance
+                                (if (or (sem-universe-p payload-type)
+                                        (eq payload-mult :erased))
+                                    :erased
+                                    :runtime)
                                 :span span)))
                (extended-context context))
           (loop for binder in binders
@@ -1416,7 +1466,10 @@
                                          :span span)
                                   :type (apply-match-refinements
                                          payload-type refinements)
-                                  :value payload-value)))
+                                  :value payload-value
+                                  :multiplicity
+                                  (core-constructor-payload-multiplicity
+                                   spec index))))
                  (new-rest-columns
                    (mapcar (lambda (rest-column)
                              (shift-refine-column
@@ -1428,7 +1481,8 @@
             (dolist (row rows)
               (let* ((pattern (first (branch-row-patterns row)))
                      (info (branch-pattern-decompose
-                            pattern subject-core subject-type))
+                            pattern subject-core subject-type
+                            (branch-column-multiplicity column)))
                      (kind (branch-pattern-info-kind info))
                      (shifted-info-bindings
                        (mapcar (lambda (binding)
@@ -1577,7 +1631,8 @@
     (dolist (row rows)
       (let* ((pattern (first (branch-row-patterns row)))
              (info (branch-pattern-decompose
-                    pattern subject-core subject-type))
+                    pattern subject-core subject-type
+                    (branch-column-multiplicity column)))
              (kind (branch-pattern-info-kind info))
              (shifted-info-bindings
                (mapcar (lambda (binding)
@@ -1683,13 +1738,16 @@
                                    :key (core-field-name field)
                                    :span (or (core-field-span field) span))
                             :type field-type
-                            :value field-value))))
+                            :value field-value
+                            :multiplicity
+                            (core-effective-field-multiplicity field)))))
          (specialized-rows nil))
     (dolist (row rows)
       (let* ((pattern (first (branch-row-patterns row)))
              (info (branch-pattern-decompose
                     pattern subject-core
-                    (branch-column-type column)))
+                    (branch-column-type column)
+                    (branch-column-multiplicity column)))
              (kind (branch-pattern-info-kind info))
              (info-bindings (branch-pattern-info-bindings info))
              (row-branch (branch-row-branch row)))
@@ -1753,6 +1811,8 @@
                                       :key key
                                       :span (or (core-field-span field)
                                                 span))
+                               :multiplicity
+                               (core-effective-field-multiplicity field)
                                :span (or (core-field-span field)
                                          span)))
                         pattern))))
@@ -1782,7 +1842,8 @@
                     (lambda (row)
                       (branch-pattern-decompose
                        (first (branch-row-patterns row))
-                       subject-core subject-type))
+                       subject-core subject-type
+                       (branch-column-multiplicity column)))
                     rows)))
        (if (every (lambda (info)
                     (eq (branch-pattern-info-kind info) :irrefutable))
@@ -1846,7 +1907,8 @@
               (make-branch-column
                :core (second item)
                :type (third item)
-               :value (fourth item)))
+               :value (fourth item)
+               :multiplicity (or (fifth item) :default)))
             param-items))
          (rows (mapcar
                 (lambda (branch row-patterns)

@@ -42,3 +42,9 @@
 (defstruct rt-wf-rec
   step
   span)
+
+(defstruct rt-io-witness)
+
+(defstruct rt-handle
+  token
+  representation)

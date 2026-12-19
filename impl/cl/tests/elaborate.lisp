@@ -287,8 +287,8 @@ y: Int = 1"))))
           (elab-code "x: Int = impossible")))
   (is (eq :unknown-name
           (elab-code "x: Int = 1 |> f")))
-  (is (eq :unsupported-multiplicity
-          (elab-code "f: (x: linear Int) -> Int = x => 1")))
+  (is (eq :invalid-multiplicity
+          (elab-code "f: (x: linear linear Int) -> Int = x => 1")))
   (is (eq :type-mismatch
           (elab-code "v: { x: Int, y: Int } = { x = 1, y = \"bad\" }")))
   (is (eq :unknown-name

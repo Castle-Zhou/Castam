@@ -333,6 +333,13 @@
       :span (core-newtype-span term)))
     (core-coerce
      (eval-core (core-coerce-term term) env global-env))
+    (core-multiplicity
+     (make-sem-multiplicity-type
+      :multiplicity (core-multiplicity-kind term)
+      :type (force-semantic-value
+             (eval-core (core-multiplicity-type term) env global-env))
+      :term term
+      :span (core-multiplicity-span term)))
     (core-constructor
      (make-sem-constructor
       :owner (force-semantic-value

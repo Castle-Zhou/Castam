@@ -284,14 +284,14 @@
                           (format nil "interface parameter ~S conflicts with a built-in name"
                                   pname)
                           parameter))
-        (multiple-value-bind (type-core type-semantic erased)
+        (multiple-value-bind (type-core type-semantic multiplicity erased)
             (elaborate-binder-annotation state cur annotation parameter)
           (let* ((relevance (if erased :erased :runtime))
                  (binder
                    (make-core-binder
                     :name pname
                     :type type-core
-                    :multiplicity :default
+                    :multiplicity (stored-multiplicity multiplicity)
                     :visibility :explicit
                     :relevance relevance
                     :span (surface-parameter-span parameter)))
@@ -305,7 +305,7 @@
             (setf cur
                   (kernel-context-extend
                    cur pname type-semantic
-                   :multiplicity :default
+                   :multiplicity (stored-multiplicity multiplicity)
                    :visibility :explicit
                    :relevance relevance
                    :span (surface-parameter-span parameter)))))))
@@ -997,6 +997,9 @@
                                 (semantic-has-unsolved-meta-p payload visited))
                               (eval-choice-payload-types value spec)))
                       (sem-choice-constructor-specs value)))))
+         ((sem-multiplicity-type-p value)
+          (semantic-has-unsolved-meta-p
+           (sem-multiplicity-type-type value) visited))
          ((sem-newtype-type-p value)
           (or (semantic-has-unsolved-meta-p
                (sem-newtype-type-underlying value) visited)
@@ -1084,6 +1087,12 @@
                             (mapcar #'rec
                                     (sem-choice-type-source-args value)))
                       copy))
+                   ((sem-multiplicity-type-p value)
+                    (make-sem-multiplicity-type
+                     :multiplicity (sem-multiplicity-type-multiplicity value)
+                     :type (rec (sem-multiplicity-type-type value))
+                     :term (sem-multiplicity-type-term value)
+                     :span (sem-multiplicity-type-span value)))
                    ((sem-newtype-type-p value)
                     (let ((copy (copy-sem-newtype-type value)))
                       (setf (sem-newtype-type-env copy)
@@ -1149,6 +1158,9 @@
                                        (sem-choice-type-source-args value))
                            :initial-value 0))
               1))
+         ((sem-multiplicity-type-p value)
+          (+ 1 (semantic-type-size
+                (sem-multiplicity-type-type value) visited)))
          ((sem-newtype-type-p value)
           (+ 1 (semantic-type-size
                 (sem-newtype-type-underlying value) visited)))
@@ -1622,62 +1634,213 @@
                          (values evidence t)))))))))
     (values nil nil))
 
-(defun unrestricted-concrete-p (value &optional (visited (make-hash-table :test #'equal)))
-  (let* ((value (unwrap-semantic-newtype (force-semantic-value value)))
-         (visited-key
-           (if (and (sem-choice-type-p value)
-                    (sem-choice-type-source-global-id value))
-               (list :choice
-                     (sem-choice-type-source-global-id value)
-                     (mapcar #'semantic-type-size
-                             (sem-choice-type-source-args value)))
-               value)))
+(defun unrestricted-value-key (value &optional (depth 0))
+  (if (> depth 16)
+      :depth-limit
+      (let ((value (handler-case (force-semantic-value value)
+                     (core-eval-error () nil))))
+        (cond
+          ((null value) :nil)
+          ((sem-universe-p value) :universe)
+          ((sem-choice-type-p value)
+           (list :choice
+                 (sem-choice-type-source-global-id value)
+                 (sem-choice-type-nominal-id value)
+                 (loop for arg in (sem-choice-type-source-args value)
+                       collect (unrestricted-value-key arg (1+ depth)))))
+          ((sem-newtype-type-p value)
+           (unrestricted-value-key
+            (sem-newtype-type-underlying value) (1+ depth)))
+          ((sem-multiplicity-type-p value)
+           (list :multiplicity
+                 (sem-multiplicity-type-multiplicity value)
+                 (unrestricted-value-key
+                  (sem-multiplicity-type-type value) (1+ depth))))
+          ((sem-neutral-p value)
+           (let ((head (sem-neutral-head value))
+                 (spine (sem-neutral-spine value)))
+             (list :neutral
+                   (sem-neutral-head-kind head)
+                   (sem-neutral-head-value head)
+                   (loop for frame in spine
+                         collect (cond
+                                   ((sem-neutral-app-p frame)
+                                    (loop for arg
+                                          in (sem-neutral-app-arguments frame)
+                                          collect (unrestricted-value-key
+                                                   arg (1+ depth))))
+                                   ((sem-neutral-projection-p frame)
+                                    (sem-neutral-projection-key frame))
+                                   (t :frame))))))
+          ((sem-record-type-p value)
+           (list :record (sem-record-type-term value)))
+          (t (list :other (type-of value)))))))
+
+(defun unrestricted-concrete-p
+    (value &optional state context
+           (visited (make-hash-table :test #'equal)) (depth 0))
+  (when (> depth 32)
+    (return-from unrestricted-concrete-p nil))
+  (let* ((raw (handler-case (force-semantic-value value)
+                (core-eval-error () nil)))
+         (value (handler-case (unwrap-semantic-newtype raw)
+                  (core-eval-error () nil)))
+         (key (unrestricted-value-key value)))
     (cond
+      ((null value) nil)
       ((sem-universe-p value) t)
-      ((gethash visited-key visited) t)
+      ((sem-multiplicity-type-p value)
+       (and (eq (sem-multiplicity-type-multiplicity value) :default)
+            (unrestricted-concrete-p
+             (sem-multiplicity-type-type value)
+             state context visited (1+ depth))))
+      ((sem-newtype-type-p value)
+       (unrestricted-concrete-p
+        (sem-newtype-type-underlying value)
+        state context visited (1+ depth)))
+      ((gethash key visited) t)
       ((sem-neutral-p value)
        (let ((head (sem-neutral-head value))
              (spine (sem-neutral-spine value)))
-         (if (and (eq (sem-neutral-head-kind head) :global)
-                  (null spine))
-             (member (sem-neutral-head-value head)
-                     (list "std:Int" "std:Float" "std:String" *bool-type-id*
-                           "std:Nat" "std:Unit")
-                     :test #'string=)
-             nil)))
+         (cond
+           ((eq (sem-neutral-head-kind head) :global)
+            (let* ((id (sem-neutral-head-value head))
+                   (definition
+                     (and state
+                          (lookup-core-definition
+                           (elaboration-state-global-env state) id))))
+              (cond
+                ((null spine)
+                 (and definition
+                      (eq (core-definition-unrestricted-p definition) t)))
+                ((and definition
+                      (core-definition-unrestricted-p definition))
+                 t)
+                (t
+                 ;; Try normalization of reducible type-level applications.
+                 (let* ((global-env (sem-neutral-global-env value))
+                        (reduced
+                          (when global-env
+                            (handler-case
+                                (kernel-try-reduce-neutral-application
+                                 (make-sem-neutral
+                                  :head head
+                                  :spine spine
+                                  :global-env global-env))
+                              (core-eval-error () nil)))))
+                   (if (and reduced (not (eq reduced value)))
+                       (unrestricted-concrete-p
+                        reduced state context visited (1+ depth))
+                       nil))))))
+           ((eq (sem-neutral-head-kind head) :var)
+            (if (and state context)
+                (multiple-value-bind (evidence found)
+                    (lookup-lexical-dictionary
+                     state *unrestricted-interface-id*
+                     (list value) context)
+                  (declare (ignore evidence))
+                  found)
+                nil))
+           (t nil))))
       ((sem-record-type-p value)
-       (setf (gethash visited-key visited) t)
-       (let ((fields (core-record-type-fields
-                      (sem-record-type-term value)))
-             (prior nil))
-         (every (lambda (field)
-                  (let ((field-type
-                          (if (null prior)
-                              (eval-core (core-field-type field)
-                                         (sem-record-type-env value)
-                                         (sem-record-type-global-env value))
-                              (eval-core (core-field-type field)
-                                         (semantic-env-extend
-                                          (sem-record-type-env value)
-                                          prior)
-                                         (sem-record-type-global-env value)))))
-                    (setf prior (append prior (list value)))
-                    (or (sem-universe-p (force-semantic-value field-type))
-                        (unrestricted-concrete-p field-type visited))))
-                fields)))
+       (setf (gethash key visited) t)
+       (let* ((term (sem-record-type-term value))
+              (fields (core-record-type-fields term)))
+         (loop for field in fields
+               for index from 0
+               do (let* ((field-mult
+                           (core-effective-field-multiplicity field))
+                         (field-type
+                           (handler-case
+                               (let ((prior
+                                       (loop for i from 0 below index
+                                             collect (make-sem-neutral-var i))))
+                                 (instantiate-record-field-type
+                                  value index prior))
+                             (core-eval-error () nil)))
+                         (universe-p
+                           (and field-type
+                                (handler-case
+                                    (sem-universe-p
+                                     (force-semantic-value field-type))
+                                  (core-eval-error () nil)))))
+                    (unless (or (eq (core-field-relevance field) :erased)
+                                (eq field-mult :erased)
+                                universe-p)
+                      (when (not (eq field-mult :default))
+                        (return-from unrestricted-concrete-p nil))
+                      (unless field-type
+                        (return-from unrestricted-concrete-p nil))
+                      (unless (unrestricted-concrete-p
+                               field-type state context visited (1+ depth))
+                        (return-from unrestricted-concrete-p nil)))))
+         t))
       ((sem-choice-type-p value)
-       (setf (gethash visited-key visited) t)
-       (every (lambda (spec)
-                (every (lambda (payload)
-                         (unrestricted-concrete-p payload visited))
-                       (eval-choice-payload-types value spec)))
-              (sem-choice-constructor-specs value)))
+       (setf (gethash key visited) t)
+       (let* ((source-id (sem-choice-type-source-global-id value))
+              (definition
+                (and state source-id
+                     (lookup-core-definition
+                      (elaboration-state-global-env state) source-id)))
+              (signature
+                (and definition
+                     (core-definition-signature definition)))
+              (signature-value
+                (when signature
+                  (handler-case
+                      (eval-core signature nil
+                                 (elaboration-state-global-env state))
+                    (core-eval-error () nil)))))
+         (loop for arg in (sem-choice-type-source-args value)
+               for index from 0
+               do (if (and signature-value
+                           (sem-pi-group-p signature-value))
+                      (let* ((prior
+                               (subseq (sem-choice-type-source-args value)
+                                       0 index))
+                             (domain
+                               (handler-case
+                                   (instantiate-pi-domain
+                                    signature-value prior)
+                                 (core-eval-error () nil))))
+                        (if (and domain (sem-universe-p domain))
+                            (unless (unrestricted-concrete-p
+                                     arg state context visited (1+ depth))
+                              (return-from unrestricted-concrete-p nil))
+                            (unless (and domain
+                                         (unrestricted-concrete-p
+                                          domain state context visited
+                                          (1+ depth)))
+                              (return-from unrestricted-concrete-p nil))))
+                      (unless (unrestricted-concrete-p
+                               arg state context visited (1+ depth))
+                        (return-from unrestricted-concrete-p nil)))))
+       (dolist (spec (sem-choice-constructor-specs value))
+         (let ((payload-types (eval-choice-payload-types value spec))
+               (index 0))
+           (dolist (payload-type payload-types)
+             (let* ((payload-mult
+                      (core-constructor-payload-multiplicity spec index))
+                    (universe-p
+                      (handler-case
+                          (sem-universe-p
+                           (force-semantic-value payload-type))
+                        (core-eval-error () nil))))
+               (unless (or (eq payload-mult :erased) universe-p)
+                 (when (not (eq payload-mult :default))
+                   (return-from unrestricted-concrete-p nil))
+                 (unless (unrestricted-concrete-p
+                          payload-type state context visited (1+ depth))
+                   (return-from unrestricted-concrete-p nil))))
+             (incf index))))
+       t)
       ((sem-pi-group-p value)
-       (every (lambda (binder)
-                (equal (core-binder-multiplicity binder) :default))
-              (core-pi-group-binders (sem-pi-group-term value))))
-      ((sem-newtype-type-p value)
-       (unrestricted-concrete-p (sem-newtype-type-underlying value) visited))
+       (eq (core-pi-group-outer-multiplicity
+            (sem-pi-group-term value))
+           :default))
+      ((or (sem-equal-type-p value)
+           (sem-acc-type-p value))
+       nil)
       (t nil))))
 
 (defun resolve-unrestricted-goal (state args context)
@@ -1689,7 +1852,8 @@
       (when found
         (return-from resolve-unrestricted-goal
           (values evidence nil))))
-    (if (unrestricted-concrete-p arg)
+    (if (unrestricted-concrete-p
+         arg state context (make-hash-table :test #'equal))
         (values (make-core-record-value :entries nil) nil)
         (values nil :no-instance))))
 

@@ -138,15 +138,22 @@
 
 (defun core-binder-erased-p (binder &optional domain)
   (or (eq (core-binder-relevance binder) :erased)
+      (eq (core-effective-binder-multiplicity binder) :erased)
       (and (core-binder-type binder)
            (core-universe-p (core-binder-type binder)))
       (and domain (sem-universe-p domain))))
 
 (defun core-field-erased-p (field &optional domain)
   (or (eq (core-field-relevance field) :erased)
+      (eq (core-effective-field-multiplicity field) :erased)
       (and (core-field-type field)
            (core-universe-p (core-field-type field)))
       (and domain (sem-universe-p domain))))
+
+(defun constructor-payload-erased-p (binder payload-type spec index)
+  (or (core-binder-erased-p binder payload-type)
+      (eq (core-constructor-payload-multiplicity spec index) :erased)
+      (sem-universe-p payload-type)))
 
 (defun erase-variable-index (context index term)
   (let ((flags (erase-context-erased-flags context)))
@@ -431,7 +438,11 @@
              (erased-arguments nil))
         (loop for argument in arguments
               for payload-type in payload-types
-              do (unless (sem-universe-p payload-type)
+              for index from 0
+              do (unless (or (sem-universe-p payload-type)
+                             (eq (core-constructor-payload-multiplicity
+                                  spec index)
+                                 :erased))
                    (push (erase-check context argument
                                       payload-type global-env)
                          erased-arguments)))
@@ -464,9 +475,10 @@
     (loop for binder in binders
           for payload-type in payload-types
           for argument in arguments
+          for index from 0
           do (let ((erased-p
-                     (or (core-binder-erased-p binder payload-type)
-                         (sem-universe-p payload-type))))
+                     (constructor-payload-erased-p
+                      binder payload-type spec index)))
                (setf extended
                      (erase-kernel-extend
                       extended binder payload-type erased-p
@@ -549,9 +561,10 @@
               (declare (ignore constructor-value))
               (loop for binder in binders
                     for payload-type in payload-types
+                    for index from 0
                     do (let ((erased-p
-                               (or (core-binder-erased-p binder payload-type)
-                                   (sem-universe-p payload-type))))
+                               (constructor-payload-erased-p
+                                binder payload-type spec index)))
                          (unless erased-p
                            (push (core-binder-name binder)
                                  runtime-binders))))
@@ -654,6 +667,11 @@
                          (erase-context-kernel-context context)
                          inner)
         global-env)))
+    (core-multiplicity
+     (erasure-error :type-term-in-runtime
+                    "multiplicity type term reached runtime erasure"
+                    :span (core-multiplicity-span term)
+                    :term term))
     (core-wf-rec
      (let* ((kernel-context (erase-context-kernel-context context))
             (evidence-term (core-wf-rec-evidence term))

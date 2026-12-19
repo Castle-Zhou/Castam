@@ -55,6 +55,23 @@
   source-args
   span)
 
+(defstruct sem-multiplicity-type
+  multiplicity
+  type
+  term
+  span)
+
+(defun unwrap-semantic-multiplicity (value)
+  (loop while (sem-multiplicity-type-p value)
+        do (setf value (sem-multiplicity-type-type value)))
+  value)
+
+(defun semantic-outer-multiplicity (value)
+  (let ((value (force-semantic-value value)))
+    (if (sem-multiplicity-type-p value)
+        (sem-multiplicity-type-multiplicity value)
+        :default)))
+
 (defun unwrap-semantic-newtype (value)
   (loop while (sem-newtype-type-p value)
         do (setf value (sem-newtype-type-underlying value)))

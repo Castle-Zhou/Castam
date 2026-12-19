@@ -28,7 +28,12 @@
        ,(mapcar #'core-binder->s-expression
                 (core-pi-group-binders term))
        ,(core-term->s-expression (core-pi-group-result term))
-       ,(core-pi-group-total-p term)))
+       ,(core-pi-group-total-p term)
+       ,@(unless (eq (core-pi-group-result-multiplicity term) :default)
+           (list :result-multiplicity
+                 (core-pi-group-result-multiplicity term)))
+       ,@(unless (eq (core-pi-group-multiplicity term) :default)
+           (list :multiplicity (core-pi-group-multiplicity term)))))
     (core-lam-group
      `(:lam-group
        ,(mapcar #'core-binder->s-expression
@@ -72,7 +77,11 @@
        ,(core-constructor-spec-name term)
        ,(core-constructor-spec-unique-id term)
        ,(mapcar #'core-term->s-expression
-                (core-constructor-spec-payload-types term))))
+                (core-constructor-spec-payload-types term))
+       ,@(when (some (lambda (multiplicity)
+                       (not (eq multiplicity :default)))
+                     (core-constructor-spec-payload-multiplicities term))
+           (list (core-constructor-spec-payload-multiplicities term)))))
     (core-choice
      `(:choice
        ,(core-choice-nominal-id term)
@@ -126,6 +135,9 @@
      `(:coerce
        ,(core-term->s-expression (core-coerce-term term))
        ,(core-term->s-expression (core-coerce-type term))))
+    (core-multiplicity
+     `(:multiplicity ,(core-multiplicity-kind term)
+       ,(core-term->s-expression (core-multiplicity-type term))))
     (core-meta
      `(:meta ,(meta-cell-id (core-meta-cell term))))
     (core-equal

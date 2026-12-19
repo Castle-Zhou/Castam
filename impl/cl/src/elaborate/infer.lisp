@@ -54,14 +54,19 @@
                           surface-constructor
                           :details (list :name name)))
         (push name seen)
-        (let* ((payload-types
+        (let* ((payload-info
                  (mapcar
                   (lambda (payload)
-                    (multiple-value-bind (core semantic)
-                        (elaborate-surface-type state context payload)
+                    (multiple-value-bind (core semantic multiplicity erased)
+                        (elaborate-surface-type-annotation
+                         state context payload)
                       (declare (ignore semantic))
-                      core))
+                      (list (annotation-multiplicity-core core multiplicity)
+                            multiplicity
+                            erased)))
                   (surface-constructor-payload-types surface-constructor)))
+               (payload-types (mapcar #'first payload-info))
+               (payload-multiplicities (mapcar #'second payload-info))
                (unique-p (surface-constructor-unique-p surface-constructor))
                (unique-id
                  (when unique-p
@@ -69,6 +74,7 @@
                (spec (make-core-constructor-spec
                       :name name
                       :payload-types payload-types
+                      :payload-multiplicities payload-multiplicities
                       :unique-id unique-id
                       :span (surface-constructor-span surface-constructor))))
           (push spec constructors)
@@ -171,14 +177,14 @@
                (elaborate-fail :missing-annotation
                                "recursive type parameter requires an annotation"
                                parameter))
-             (multiple-value-bind (type-core type-semantic erased)
+             (multiple-value-bind (type-core type-semantic multiplicity erased)
                  (elaborate-binder-annotation
                   state cur annotation parameter)
                (let ((relevance (if erased :erased :runtime)))
                  (push (make-core-binder
                         :name name
                         :type type-core
-                        :multiplicity :default
+                        :multiplicity (stored-multiplicity multiplicity)
                         :visibility :explicit
                         :relevance relevance
                         :span (surface-pattern-parameter-span parameter))
@@ -186,6 +192,7 @@
                  (setf cur
                        (kernel-context-extend
                         cur name type-semantic
+                        :multiplicity (stored-multiplicity multiplicity)
                         :relevance relevance
                         :span (surface-pattern-parameter-span parameter))))))))
        (let ((result
@@ -380,15 +387,21 @@
    (list (make-core-global :id global-id :span span))))
 
 (defun pattern-binding-relevance (binding)
-  (if (sem-universe-p (pattern-binding-type binding))
+  (if (or (sem-universe-p (pattern-binding-type binding))
+          (eq (pattern-binding-multiplicity binding) :erased))
       :erased
       :runtime))
+
+(defun pattern-binding-stored-multiplicity (binding)
+  (if (eq (pattern-binding-multiplicity binding) :erased)
+      :default
+      (pattern-binding-multiplicity binding)))
 
 (defun pattern-binding-binder (binding depth)
   (make-core-binder
    :name (pattern-binding-name binding)
    :type (readback-value (pattern-binding-type binding) depth)
-   :multiplicity :default
+   :multiplicity (pattern-binding-stored-multiplicity binding)
    :visibility :explicit
    :relevance (pattern-binding-relevance binding)
    :span (pattern-binding-span binding)))
@@ -401,6 +414,7 @@
              current
              (pattern-binding-name binding)
              (pattern-binding-type binding)
+             :multiplicity (pattern-binding-stored-multiplicity binding)
              :relevance (pattern-binding-relevance binding)
              :span (pattern-binding-span binding))))))
 
@@ -433,17 +447,90 @@
                :body body
                :span (pattern-binding-span binding)))))))
 
-(defun make-pattern-subject-let (rhs-core rhs-type inner base-depth span)
-  (let ((binder
-          (make-core-binder
-           :name *pattern-subject-temp-name*
-           :type (readback-value rhs-type base-depth)
-           :multiplicity :default
-           :visibility :explicit
-           :relevance (if (sem-universe-p rhs-type)
-                          :erased
-                          :runtime)
-           :span span)))
+(defun semantic-known-multiplicity (type inherited)
+  (if (eq inherited :erased)
+      :erased
+      (let ((leaves
+              (mc-type-leaves
+               type '(0) inherited
+               (make-hash-table :test #'equal) 0)))
+        (let ((joined (mc-join-all (mapcar #'cdr leaves))))
+          (cond
+            ((not (eq joined :default)) joined)
+            ((not (eq inherited :default)) inherited)
+            (t :default))))))
+
+(defun core-expression-known-multiplicity (state context core)
+  (let ((global-env (elaboration-state-global-env state)))
+    (cond
+      ((core-var-p core)
+       (let ((binding (nth (core-var-index core)
+                           (kernel-context-bindings context))))
+         (cond
+           ((null binding) :default)
+           ((eq (kernel-binding-relevance binding) :erased) :erased)
+           (t (semantic-known-multiplicity
+               (kernel-binding-type binding)
+               (kernel-binding-multiplicity binding))))))
+      ((core-global-p core)
+       (let ((definition
+               (lookup-core-definition global-env (core-global-id core))))
+         (if (null definition)
+             :default
+             (let ((value-mult
+                     (core-definition-value-multiplicity definition)))
+               (let ((signature (core-definition-signature definition)))
+                 (if signature
+                     (handler-case
+                         (let ((type (eval-core signature nil global-env)))
+                           (semantic-known-multiplicity type value-mult))
+                       (core-eval-error () value-mult))
+                     value-mult))))))
+      ((core-coerce-p core)
+       (core-expression-known-multiplicity
+        state context (core-coerce-term core)))
+      ((core-multiplicity-p core)
+       (core-multiplicity-kind core))
+      ((core-projection-p core)
+       (let ((object-type
+               (handler-case
+                   (infer-core-term
+                    global-env context (core-projection-object core))
+                 (core-type-error () nil)
+                 (core-eval-error () nil))))
+         (multiple-value-bind (record field field-type)
+             (mc-field-info object-type (core-projection-key core))
+           (declare (ignore record))
+           (if field
+               (semantic-known-multiplicity
+                field-type (core-effective-field-multiplicity field))
+               :default))))
+      ((core-if-p core)
+       (let ((left
+               (core-expression-known-multiplicity
+                state context (core-if-then core)))
+             (right
+               (core-expression-known-multiplicity
+                state context (core-if-else core))))
+         (cond
+           ((or (eq left :linear) (eq right :linear)) :linear)
+           ((or (eq left :affine) (eq right :affine)) :affine)
+           (t :default))))
+      (t :default))))
+
+(defun make-pattern-subject-let
+    (rhs-core rhs-type inner base-depth span
+     &optional (multiplicity :default))
+  (let* ((erased (or (eq multiplicity :erased)
+                     (sem-universe-p rhs-type)))
+         (binder
+           (make-core-binder
+            :name *pattern-subject-temp-name*
+            :type (readback-value rhs-type base-depth)
+            :multiplicity (if erased :default multiplicity)
+            :visibility :explicit
+            :relevance (if erased :erased :runtime)
+            :span span)))
     (make-core-let
      :binder binder
      :value rhs-core
@@ -506,28 +593,61 @@
                        "unsupported literal kind"
                        node)))))
 
+(defun surface-multiplicity-keyword (kind node)
+  (cond
+    ((string= kind "erase") :erased)
+    ((string= kind "affine") :affine)
+    ((string= kind "linear") :linear)
+    (t (elaborate-fail :invalid-multiplicity
+                       (format nil "unknown multiplicity ~S" kind)
+                       node))))
+
+(defun stored-multiplicity (multiplicity)
+  (if (eq multiplicity :erased) :default multiplicity))
+
+(defun annotation-multiplicity-core (core multiplicity)
+  (if (and (not (eq multiplicity :default))
+           (core-pi-group-p core))
+      (let ((copy (copy-core-pi-group core)))
+        (setf (core-pi-group-multiplicity copy) multiplicity)
+        copy)
+      core))
+
+(defun wrap-annotation-type-core (core multiplicity span)
+  (cond
+    ((eq multiplicity :default) core)
+    ((core-pi-group-p core)
+     (annotation-multiplicity-core core multiplicity))
+    (t (make-core-multiplicity
+        :kind multiplicity
+        :type core
+        :span span))))
+
 (defun elaborate-surface-type-annotation (state context annotation)
   (let ((type-node annotation)
-        (explicit-erase nil))
+        (multiplicity :default)
+        (seen-multiplicity nil))
     (loop while (surface-multiplicity-p type-node)
           do (let ((kind (surface-multiplicity-kind type-node)))
-               (if (string= kind "erase")
-                   (progn
-                     (setf explicit-erase t
-                           type-node (surface-multiplicity-type type-node)))
-                   (elaborate-fail :unsupported-multiplicity
-                                   (format nil "multiplicity ~S is not supported"
-                                           kind)
-                                   type-node))))
+               (when seen-multiplicity
+                 (elaborate-fail :invalid-multiplicity
+                                 "nested multiplicity annotations are not supported"
+                                 type-node))
+               (setf seen-multiplicity t
+                     multiplicity (surface-multiplicity-keyword kind type-node)
+                     type-node (surface-multiplicity-type type-node))))
     (multiple-value-bind (type-core type-semantic)
         (elaborate-surface-type state context type-node)
-      (values type-core type-semantic explicit-erase))))
+      (values type-core type-semantic multiplicity
+              (eq multiplicity :erased)))))
 
 (defun elaborate-binder-annotation (state context annotation node)
   (declare (ignore node))
-  (multiple-value-bind (type-core type-semantic explicit-erase)
+  (multiple-value-bind (type-core type-semantic multiplicity explicit-erase)
       (elaborate-surface-type-annotation state context annotation)
-    (values type-core type-semantic
+    (values (annotation-multiplicity-core type-core multiplicity)
+            type-semantic
+            multiplicity
             (or explicit-erase (sem-universe-p type-semantic)))))
 
 (defun pi-group-implicit-p (type)
@@ -561,13 +681,13 @@
             (elaborate-fail :missing-annotation
                             "implicit parameter requires a type annotation"
                             parameter))
-          (multiple-value-bind (type-core type-semantic erased)
+          (multiple-value-bind (type-core type-semantic multiplicity erased)
               (elaborate-binder-annotation state cur annotation parameter)
             (let ((relevance (if erased :erased :runtime)))
               (push (make-core-binder
                      :name name
                      :type type-core
-                     :multiplicity :default
+                     :multiplicity (stored-multiplicity multiplicity)
                      :visibility :implicit
                      :relevance relevance
                      :role nil
@@ -576,7 +696,7 @@
               (setf cur
                     (kernel-context-extend
                      cur name type-semantic
-                     :multiplicity :default
+                     :multiplicity (stored-multiplicity multiplicity)
                      :visibility :implicit
                      :relevance relevance
                      :span (surface-pattern-parameter-span parameter))))))))
@@ -602,13 +722,13 @@
                           (format nil "duplicate parameter name ~S" name)
                           parameter))
         (when name (push name seen))
-        (multiple-value-bind (type-core type-semantic erased)
+        (multiple-value-bind (type-core type-semantic multiplicity erased)
             (elaborate-binder-annotation state cur annotation parameter)
           (let ((relevance (if erased :erased :runtime)))
             (push (make-core-binder
                    :name name
                    :type type-core
-                   :multiplicity :default
+                   :multiplicity (stored-multiplicity multiplicity)
                    :visibility :explicit
                    :relevance relevance
                    :span (surface-parameter-span parameter))
@@ -616,17 +736,22 @@
             (setf cur
                   (kernel-context-extend
                    cur name type-semantic
+                   :multiplicity (stored-multiplicity multiplicity)
                    :relevance relevance
                    :span (surface-parameter-span parameter)))))))
-    (multiple-value-bind (result-core result-semantic result-erased)
+    (multiple-value-bind (result-core result-semantic result-multiplicity
+                          result-erased)
         (elaborate-surface-type-annotation
          state cur (surface-function-type-result node))
       (declare (ignore result-semantic))
       (make-core-pi-group
        :binders (nreverse binders)
-       :result result-core
+       :result (annotation-multiplicity-core result-core result-multiplicity)
        :total-p nil
        :result-relevance (if result-erased :erased :runtime)
+       :result-multiplicity (if result-erased
+                                :default
+                                result-multiplicity)
        :span (surface-function-type-span node)))))
 
 (defun elaborate-function-type-core (state context node)
@@ -669,19 +794,20 @@
           (elaborate-fail :missing-annotation
                           "record field requires a type annotation"
                           key))
-        (multiple-value-bind (type-core type-semantic erased)
+        (multiple-value-bind (type-core type-semantic multiplicity erased)
             (elaborate-binder-annotation state cur annotation key)
           (let ((relevance (if erased :erased :runtime)))
             (push (make-core-field
                    :name name
                    :type type-core
-                   :multiplicity :default
+                   :multiplicity (stored-multiplicity multiplicity)
                    :relevance relevance
                    :span (surface-signature-span key))
                   fields)
             (setf cur
                   (kernel-context-extend
                    cur name type-semantic
+                   :multiplicity (stored-multiplicity multiplicity)
                    :relevance relevance
                    :span (surface-signature-span key)))))))
     (make-core-record-type
@@ -1180,6 +1306,9 @@
                       :total-p (core-pi-group-total-p node)
                       :result-relevance
                       (core-pi-group-result-relevance node)
+                      :result-multiplicity
+                      (core-pi-group-result-multiplicity node)
+                      :multiplicity (core-pi-group-multiplicity node)
                       :span (core-pi-group-span node))
                      (or replaced result-replaced)))))
                (core-lam-group
@@ -1271,6 +1400,9 @@
                    (make-core-constructor-spec
                     :name (core-constructor-spec-name node)
                     :payload-types payloads
+                    :payload-multiplicities
+                    (copy-list
+                     (core-constructor-spec-payload-multiplicities node))
                     :unique-id (core-constructor-spec-unique-id node)
                     :span (core-constructor-spec-span node))
                    replaced)))
@@ -1397,6 +1529,15 @@
                       :type type
                       :span (core-coerce-span node))
                      (or replaced type-replaced)))))
+               (core-multiplicity
+                (multiple-value-bind (type replaced)
+                    (rec (core-multiplicity-type node) current-depth)
+                  (values
+                   (make-core-multiplicity
+                    :kind (core-multiplicity-kind node)
+                    :type type
+                    :span (core-multiplicity-span node))
+                   replaced)))
                (core-equal
                 (multiple-value-bind (type t-replaced)
                     (rec (core-equal-type node) current-depth)
@@ -2451,33 +2592,17 @@
                 (setf *definition-coverage-complete-p* nil))
               (compile-branch-decision-tree
                state context
-               (list (list nil left-core left-type subject-value))
+               (list (list nil left-core left-type subject-value
+                           (core-expression-known-multiplicity
+                            state context left-core)))
                expected-type match-branches span)))
-          (let* ((binder
-                   (make-core-binder
-                    :name "$pipe-argument"
-                    :type (readback-value left-type depth)
-                    :multiplicity :default
-                    :visibility :explicit
-                    :relevance (if (sem-universe-p left-type)
-                                   :erased
-                                   :runtime)
-                    :span span))
-                 (pi-core
-                   (make-core-pi-group
-                    :binders (list binder)
-                    :result (readback-value expected-type (1+ depth))
-                    :total-p nil
-                    :span span))
-                 (pi-type
-                   (kernel-evaluate-type global-env context pi-core))
-                 (function-core
-                   (elaborate-check state context right pi-type)))
-            (make-core-app-group
-             :function function-core
-             :arguments (list left-core)
-             :span span))))))
-
+          (elaborate-check
+           state context
+           (make-surface-application
+            :function right
+            :arguments (list left)
+            :span span)
+           expected-type)))))
 (defun elaborate-infix-infer (state context node)
   (let* ((operator (surface-infix-operator node))
          (span (surface-span node))
@@ -2634,6 +2759,7 @@
                current
                (pattern-binding-name binding)
                (pattern-binding-type binding)
+               :multiplicity (pattern-binding-stored-multiplicity binding)
                :relevance (pattern-binding-relevance binding)
                :span (pattern-binding-span binding)))))))
 
@@ -2704,10 +2830,11 @@
                   "implicit lambda patterns must be variable or wildcard"
                   surface-parameter)))
               (when annotation
-                (multiple-value-bind (type-core type-semantic erased)
+                (multiple-value-bind (type-core type-semantic multiplicity
+                                      erased)
                     (elaborate-binder-annotation
                      state cur annotation surface-parameter)
-                  (declare (ignore type-core erased))
+                  (declare (ignore type-core multiplicity erased))
                   (ensure-elaborate-type-compatible
                    state type-semantic domain cur current-depth
                    (surface-span surface-parameter) surface-parameter
@@ -2834,13 +2961,16 @@
                   :cannot-infer-lambda
                   "unannotated lambda parameters require an expected function type"
                   node))
-               (multiple-value-bind (type-core type-semantic erased)
+               (multiple-value-bind (type-core type-semantic multiplicity
+                                     erased)
                    (elaborate-binder-annotation
                     state cur annotation parameter)
                  (let* ((pattern
                           (surface-pattern-parameter-pattern parameter))
                         (plan
-                          (elaborate-pattern state cur pattern type-semantic))
+                          (elaborate-pattern
+                           state cur pattern type-semantic
+                           (if erased :erased multiplicity)))
                         (complex-p (lambda-pattern-complex-p pattern))
                         (binder-name
                           (lambda-parameter-binder-name pattern index))
@@ -2859,7 +2989,7 @@
                    (push (make-core-binder
                           :name binder-name
                           :type type-core
-                          :multiplicity :default
+                          :multiplicity (stored-multiplicity multiplicity)
                           :visibility :explicit
                           :relevance relevance
                           :span (surface-pattern-parameter-span parameter))
@@ -2867,6 +2997,7 @@
                    (setf cur
                          (kernel-context-extend
                           cur binder-name type-semantic
+                          :multiplicity (stored-multiplicity multiplicity)
                           :relevance relevance
                           :span (surface-pattern-parameter-span parameter)))))))
     (setf binders (nreverse binders))
@@ -2875,17 +3006,24 @@
              (extend-context-with-lambda-leading-lets cur leading-specs))
            (result-annotation (surface-lambda-result-annotation node))
            (body-surface (surface-lambda-body node)))
-      (multiple-value-bind (body-core result-core)
+      (multiple-value-bind (body-core result-core result-multiplicity)
           (if result-annotation
-              (multiple-value-bind (result-type-core result-semantic)
-                  (elaborate-surface-type state cur result-annotation)
+              (multiple-value-bind (result-type-core result-semantic
+                                    result-multiplicity result-erased)
+                  (elaborate-surface-type-annotation
+                   state cur result-annotation)
                 (let* ((raw-body
                          (elaborate-check
                           state body-context body-surface result-semantic))
                        (wrapped-body
                          (wrap-lambda-leading-lets
                           raw-body leading-specs outer-depth param-count)))
-                  (values wrapped-body result-type-core)))
+                  (values wrapped-body
+                          (annotation-multiplicity-core
+                           result-type-core result-multiplicity)
+                          (if result-erased
+                              :default
+                              result-multiplicity))))
               (let* ((raw-body
                        (elaborate-infer
                         state body-context body-surface))
@@ -2896,10 +3034,12 @@
                        (infer-core-term global-env cur wrapped-body)))
                 (values wrapped-body
                         (readback-value
-                         body-type (kernel-context-depth cur)))))
+                         body-type (kernel-context-depth cur))
+                        :default)))
         (let* ((pi-term (make-core-pi-group
                          :binders binders
                          :result result-core
+                         :result-multiplicity result-multiplicity
                          :total-p nil
                          :span (surface-span node)))
                (lambda-core (make-core-lam-group
@@ -3003,19 +3143,33 @@
                       (annotation-erased nil))
                  (when annotation
                    (multiple-value-bind
-                         (type-core type-semantic erased)
+                         (type-core type-semantic multiplicity erased)
                        (elaborate-binder-annotation
                         state cur annotation parameter)
                      (ensure-elaborate-type-compatible
                       state type-semantic domain cur current-depth
                       (surface-span parameter) parameter
                       :code :binder-type-mismatch)
+                     (unless (or (eq multiplicity :default)
+                                 (equal multiplicity
+                                        (core-effective-binder-multiplicity
+                                         expected-binder)))
+                       (elaborate-fail
+                        :binder-mismatch
+                        "lambda parameter multiplicity does not match PiGroup binder"
+                        parameter
+                        :expected
+                        (core-effective-binder-multiplicity expected-binder)
+                        :actual multiplicity))
                      (setf annotation-core type-core
                            annotation-erased erased)))
                  (let* ((pattern
                           (surface-pattern-parameter-pattern parameter))
                         (plan
-                          (elaborate-pattern state cur pattern domain))
+                          (elaborate-pattern
+                           state cur pattern domain
+                           (core-effective-binder-multiplicity
+                            expected-binder)))
                         (complex-p (lambda-pattern-complex-p pattern))
                         (binder-name
                           (lambda-parameter-binder-name pattern index))
@@ -3188,12 +3342,18 @@
           (if else-surface
               (elaborate-infer state context else-surface)
               (values nil nil))
-        (let* ((subject-context
+        (let* ((rhs-mult
+                 (core-expression-known-multiplicity
+                  state context rhs-core))
+               (subject-context
                  (kernel-context-extend
                   context
                   *pattern-subject-temp-name*
                   rhs-type
-                  :relevance (if (sem-universe-p rhs-type)
+                  :multiplicity (if (eq rhs-mult :erased)
+                                    :default rhs-mult)
+                  :relevance (if (or (eq rhs-mult :erased)
+                                     (sem-universe-p rhs-type))
                                  :erased
                                  :runtime)
                   :span span))
@@ -3221,15 +3381,16 @@
           (multiple-value-bind (match-core match-type)
               (compile-pattern-items
                state subject-context
-               (list (list pattern subject-core rhs-type subject-value))
+               (list (list pattern subject-core rhs-type subject-value
+                           rhs-mult))
                nil
                fallback-core fallback-type base-depth
                nil nil success-fn)
             (make-pattern-subject-let
-             rhs-core rhs-type match-core base-depth span)
+             rhs-core rhs-type match-core base-depth span rhs-mult)
             (values
              (make-pattern-subject-let
-              rhs-core rhs-type match-core base-depth span)
+              rhs-core rhs-type match-core base-depth span rhs-mult)
              match-type)))))))
 
 (defun elaborate-let-constructor-check (state context node expected-type)
@@ -3253,12 +3414,18 @@
                 (elaborate-check state context else-surface expected-type)))
             (result-type-term
               (readback-value expected-type base-depth)))
-        (let* ((subject-context
+        (let* ((rhs-mult
+                 (core-expression-known-multiplicity
+                  state context rhs-core))
+               (subject-context
                  (kernel-context-extend
                   context
                   *pattern-subject-temp-name*
                   rhs-type
-                  :relevance (if (sem-universe-p rhs-type)
+                  :multiplicity (if (eq rhs-mult :erased)
+                                    :default rhs-mult)
+                  :relevance (if (or (eq rhs-mult :erased)
+                                     (sem-universe-p rhs-type))
                                  :erased
                                  :runtime)
                   :span span))
@@ -3283,7 +3450,8 @@
           (multiple-value-bind (match-core match-type)
               (compile-pattern-items
                state subject-context
-               (list (list pattern subject-core rhs-type subject-value))
+               (list (list pattern subject-core rhs-type subject-value
+                           rhs-mult))
                nil
                fallback-core
                (when fallback-core expected-type)
@@ -3293,7 +3461,7 @@
                success-fn)
             (declare (ignore match-type))
             (make-pattern-subject-let
-             rhs-core rhs-type match-core base-depth span)))))))
+             rhs-core rhs-type match-core base-depth span rhs-mult)))))))
 
 (defun elaborate-let-infer-node (state context node)
   (when (pattern-contains-constructor-p (surface-let-pattern node))
@@ -3306,9 +3474,15 @@
          (body-surface (surface-let-body node)))
     (multiple-value-bind (core-value value-type)
         (elaborate-infer state context (surface-let-value node))
-      (let* ((plan (elaborate-pattern state context pattern value-type)))
+      (let* ((plan (elaborate-pattern
+                    state context pattern value-type
+                    (core-expression-known-multiplicity
+                     state context core-value))))
         (check-pattern-exhaustiveness plan else-surface node)
-        (let* ((body-context
+        (let* ((rhs-mult
+                 (core-expression-known-multiplicity
+                  state context core-value))
+               (body-context
                  (extend-context-with-subject-and-pattern
                   context value-type plan (surface-span node)))
                (body-core
@@ -3318,7 +3492,7 @@
                (full-core
                  (make-pattern-subject-let
                   core-value value-type wrapped base-depth
-                  (surface-span node)))
+                  (surface-span node) rhs-mult))
                (result-type
                  (infer-core-term global-env context full-core)))
           (when else-surface
@@ -3343,9 +3517,15 @@
          (body-surface (surface-let-body node)))
     (multiple-value-bind (core-value value-type)
         (elaborate-infer state context (surface-let-value node))
-      (let* ((plan (elaborate-pattern state context pattern value-type)))
+      (let* ((plan (elaborate-pattern
+                    state context pattern value-type
+                    (core-expression-known-multiplicity
+                     state context core-value))))
         (check-pattern-exhaustiveness plan else-surface node)
-        (let* ((body-context
+        (let* ((rhs-mult
+                 (core-expression-known-multiplicity
+                  state context core-value))
+               (body-context
                  (extend-context-with-subject-and-pattern
                   context value-type plan (surface-span node)))
                (body-core
@@ -3355,7 +3535,7 @@
                (full-core
                  (make-pattern-subject-let
                   core-value value-type wrapped base-depth
-                  (surface-span node))))
+                  (surface-span node) rhs-mult)))
           (when else-surface
             (elaborate-check state context else-surface expected-type))
           full-core)))))
@@ -3493,12 +3673,15 @@
              (result-type (instantiate-pi-result expected-type prior-values))
              (param-items
                (loop for index from 0 below param-count
+                     for expected-binder in expected-binders
                      collect (list nil
                                    (make-core-var
                                     :index (- param-count 1 index)
                                     :span span)
                                    (nth index param-domains)
-                                   (nth index prior-values)))))
+                                   (nth index prior-values)
+                                   (core-effective-binder-multiplicity
+                                    expected-binder)))))
         (let ((coverage-matrix
                 (branch-pattern-matrix-rows branches param-count)))
           (unless (branch-patterns-covered-p
@@ -3603,14 +3786,14 @@
                               (format nil "duplicate parameter ~S" name)
                               parameter))
             (push name seen)
-            (multiple-value-bind (type-core type-semantic erased)
+            (multiple-value-bind (type-core type-semantic multiplicity erased)
                 (elaborate-binder-annotation
                  state cur annotation parameter)
               (let ((relevance (if erased :erased :runtime)))
                 (push (make-core-binder
                        :name name
                        :type type-core
-                       :multiplicity :default
+                       :multiplicity (stored-multiplicity multiplicity)
                        :visibility :explicit
                        :relevance relevance
                        :span (surface-pattern-parameter-span parameter))
@@ -3618,15 +3801,21 @@
                 (setf cur
                       (kernel-context-extend
                        cur name type-semantic
+                       :multiplicity (stored-multiplicity multiplicity)
                        :relevance relevance
                        :span (surface-pattern-parameter-span parameter))))))))
-      (multiple-value-bind (result-core result-semantic)
-          (elaborate-surface-type state cur result-annotation)
+      (multiple-value-bind (result-core result-semantic result-multiplicity
+                            result-erased)
+          (elaborate-surface-type-annotation state cur result-annotation)
         (declare (ignore result-semantic))
         (let* ((pi-term
                  (make-core-pi-group
                   :binders (nreverse binders)
-                  :result result-core
+                  :result (annotation-multiplicity-core
+                           result-core result-multiplicity)
+                  :result-multiplicity (if result-erased
+                                           :default
+                                           result-multiplicity)
                   :total-p nil
                   :span span))
                (pi-semantic
@@ -3842,19 +4031,18 @@
        (elaborate-surface-total state context surface))
       ((surface-multiplicity-p surface)
        (let ((kind (surface-multiplicity-kind surface)))
-         (unless (string= kind "erase")
-           (elaborate-fail :unsupported-multiplicity
-                           (format nil "multiplicity ~S is not supported here"
-                                   kind)
-                           surface))
-         (multiple-value-bind (core semantic)
-             (elaborate-surface-type
-              state context (surface-multiplicity-type surface))
-           (values core
-                   (infer-core-term
-                    (elaboration-state-global-env state)
-                    context
-                    core)))))
+         (multiple-value-bind (core semantic multiplicity erased)
+             (elaborate-surface-type-annotation
+              state context surface)
+           (declare (ignore semantic))
+           (let ((wrapped
+                   (wrap-annotation-type-core
+                    core multiplicity (surface-span surface))))
+             (values wrapped
+                     (infer-core-term
+                      (elaboration-state-global-env state)
+                      context
+                      wrapped))))))
       ((surface-where-p surface)
        (elaborate-fail :unsupported-where
                        "where expressions are not supported in stage 2" surface))
@@ -4226,17 +4414,27 @@
          (elaborate-fail :duplicate-definition
                          (format nil "duplicate or reserved top-level name ~S" name)
                          item))
-       (multiple-value-bind (core-signature semantic erased-p)
+       (multiple-value-bind (core-signature semantic multiplicity erased-p)
            (elaborate-surface-type-annotation
             state (empty-kernel-context)
             (surface-signature-annotation item))
          (declare (ignore semantic))
-         (values (cons (cons name
-                             (list :signature core-signature
-                                   :erased erased-p
-                                   :span (surface-signature-span item)))
-                       pending)
-                 nil))))
+         (let* ((adjusted
+                  (annotation-multiplicity-core
+                   core-signature multiplicity))
+                (semantic (if (eq adjusted core-signature)
+                              nil
+                              (eval-core
+                               adjusted nil
+                               (elaboration-state-global-env state)))))
+           (declare (ignore semantic))
+           (values (cons (cons name
+                               (list :signature adjusted
+                                     :erased erased-p
+                                     :multiplicity (stored-multiplicity multiplicity)
+                                     :span (surface-signature-span item)))
+                         pending)
+                   nil)))))
     ((surface-binding-p item)
      (let* ((name (surface-binding-name item))
             (annotation (surface-binding-annotation item))
@@ -4269,6 +4467,7 @@
               (has-signature nil)
               (signature-core nil)
               (signature-erased-p nil)
+              (signature-multiplicity :default)
               (declared-type nil))
          (cond
            (pending-entry
@@ -4280,17 +4479,28 @@
             (setf has-signature t
                   signature-core (getf (cdr pending-entry) :signature)
                   signature-erased-p (getf (cdr pending-entry) :erased)
+                  signature-multiplicity
+                  (getf (cdr pending-entry) :multiplicity :default)
                   pending (remove name pending
                                   :key #'car :test #'string=)))
            (annotation
             (let ((*current-definition-id* id))
-              (multiple-value-bind (core semantic erased-p)
+              (multiple-value-bind (core semantic multiplicity erased-p)
                   (elaborate-surface-type-annotation
                    state (empty-kernel-context) annotation)
-                (setf has-signature t
-                      signature-core core
-                      signature-erased-p erased-p
-                      declared-type semantic)))))
+                (let* ((adjusted
+                         (annotation-multiplicity-core core multiplicity))
+                       (semantic
+                         (if (eq adjusted core)
+                             semantic
+                             (eval-core
+                              adjusted nil
+                              (elaboration-state-global-env state)))))
+                  (setf has-signature t
+                        signature-core adjusted
+                        signature-erased-p erased-p
+                        signature-multiplicity multiplicity
+                        declared-type semantic))))))
          (cond
            ((and recursive-p (surface-choice-definition-p value))
             (let* ((kind (if (surface-newtype-choice-expression-p value)
@@ -4351,6 +4561,7 @@
                          :signature signature-core
                          :body body-core
                          :total-p t :pure-p t
+                         :value-multiplicity signature-multiplicity
                          :span (surface-span item))))
                   (let ((checked-definition
                           (finalize-core-definition
@@ -4405,6 +4616,7 @@
                           declared-type old-env)
                          :coverage-complete-p
                          *definition-coverage-complete-p*
+                         :value-multiplicity signature-multiplicity
                          :span (surface-span item))))
                   (let* ((checked
                            (finalize-core-definition
@@ -4464,6 +4676,7 @@
                        declared-type global-env)
                       :coverage-complete-p
                       *definition-coverage-complete-p*
+                      :value-multiplicity signature-multiplicity
                       :span (surface-span item))))
               (let* ((checked
                        (finalize-core-definition

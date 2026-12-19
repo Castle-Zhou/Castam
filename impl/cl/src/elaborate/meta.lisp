@@ -92,6 +92,8 @@
                   (or (visit (sem-newtype-type-underlying value))
                       (some #'visit (sem-newtype-type-env value))
                       (some #'visit (sem-newtype-type-source-args value))))
+                 ((sem-multiplicity-type-p value)
+                  (visit (sem-multiplicity-type-type value)))
                  ((sem-lam-group-p value)
                   (or (some #'visit (sem-lam-group-env value))
                       (some (lambda (binder)
@@ -189,6 +191,8 @@
                   (or (visit (sem-newtype-type-underlying value))
                       (some #'visit (sem-newtype-type-env value))
                       (some #'visit (sem-newtype-type-source-args value))))
+                 ((sem-multiplicity-type-p value)
+                  (visit (sem-multiplicity-type-type value)))
                  ((sem-lam-group-p value)
                   (or (some #'visit (sem-lam-group-env value))
                       (some (lambda (binder)
@@ -415,7 +419,15 @@
              (return-from unify-elab-values
                (values nil (if (and (not left-total) right-total)
                                :total-direction
-                               :binder-mismatch)))))
+                               :binder-mismatch))))
+           (unless (equal (core-effective-pi-result-multiplicity left-term)
+                          (core-effective-pi-result-multiplicity right-term))
+             (return-from unify-elab-values
+               (values nil :multiplicity-mismatch)))
+           (unless (equal (core-pi-group-outer-multiplicity left-term)
+                          (core-pi-group-outer-multiplicity right-term))
+             (return-from unify-elab-values
+               (values nil :multiplicity-mismatch))))
          (unless (every (lambda (a b)
                                (and (equal (core-binder-multiplicity a)
                                            (core-binder-multiplicity b))
@@ -576,6 +588,20 @@
                           (sem-blocked-rewrite-value left)
                           (sem-blocked-rewrite-value right)
                           context depth span))
+      ((or (sem-multiplicity-type-p left)
+           (sem-multiplicity-type-p right))
+       (unless (and (sem-multiplicity-type-p left)
+                    (sem-multiplicity-type-p right))
+         (return-from unify-elab-values
+           (values nil :multiplicity-mismatch)))
+       (unless (eq (sem-multiplicity-type-multiplicity left)
+                   (sem-multiplicity-type-multiplicity right))
+         (return-from unify-elab-values
+           (values nil :multiplicity-mismatch)))
+       (unify-elab-types state
+                         (sem-multiplicity-type-type left)
+                         (sem-multiplicity-type-type right)
+                         context depth span))
       ((or (sem-newtype-type-p left) (sem-newtype-type-p right))
        (unless (and (sem-newtype-type-p left)
                     (sem-newtype-type-p right))
@@ -756,6 +782,9 @@
      :pure-p (core-definition-pure-p definition)
      :result-erased-p (core-definition-result-erased-p definition)
      :coverage-complete-p (core-definition-coverage-complete-p definition)
+     :value-multiplicity (core-definition-value-multiplicity definition)
+     :unrestricted-p (core-definition-unrestricted-p definition)
+     :runtime-representation (core-definition-runtime-representation definition)
      :span (core-definition-span definition))))
 
 (defun ensure-elaborate-type-compatible

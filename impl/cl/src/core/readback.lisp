@@ -109,6 +109,8 @@
        :result result-term
        :total-p (core-pi-group-total-p term)
        :result-relevance (core-pi-group-result-relevance term)
+       :result-multiplicity (core-pi-group-result-multiplicity term)
+       :multiplicity (core-pi-group-multiplicity term)
        :span (core-pi-group-span term)))))
 
 (defun readback-record-type (record-type depth)
@@ -163,6 +165,8 @@
             (make-core-constructor-spec
              :name (core-constructor-spec-name spec)
              :unique-id (core-constructor-spec-unique-id spec)
+             :payload-multiplicities
+             (copy-list (core-constructor-spec-payload-multiplicities spec))
              :payload-types
              (mapcar (lambda (payload-type)
                        (readback-value
@@ -342,6 +346,11 @@
      (readback-record-type value depth))
     ((sem-choice-type-p value)
      (readback-choice value depth))
+    ((sem-multiplicity-type-p value)
+     (make-core-multiplicity
+      :kind (sem-multiplicity-type-multiplicity value)
+      :type (readback-value (sem-multiplicity-type-type value) depth)
+      :span (sem-multiplicity-type-span value)))
     ((sem-newtype-type-p value)
      (readback-newtype value depth))
     ((sem-constructor-p value)

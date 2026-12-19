@@ -126,6 +126,10 @@
      "#<function>")
     (rt-primitive
      "#<primitive>")
+    (rt-io-witness
+     "#<io>")
+    (rt-handle
+     (format nil "#<handle ~A>" (or (rt-handle-token value) "?")))
     (t
      (signal-runtime-error :invalid-runtime-value
                            "cannot format unknown runtime value"
@@ -323,4 +327,8 @@
            (right-slots (rt-record-slots right)))
        (and (= (length left-slots) (length right-slots))
             (every #'oracle-primitive-equal left-slots right-slots))))
+    ((and (rt-io-witness-p left) (rt-io-witness-p right))
+     t)
+    ((and (rt-handle-p left) (rt-handle-p right))
+     (equal (rt-handle-token left) (rt-handle-token right)))
     (t nil)))

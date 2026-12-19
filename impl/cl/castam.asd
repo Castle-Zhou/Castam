@@ -18,7 +18,8 @@
                                (:file "eval")
                                (:file "readback")
                                (:file "conversion")
-                               (:file "kernel")))
+                               (:file "kernel")
+                               (:file "multiplicity")))
                  (:module "elaborate"
                   :serial t
                   :components ((:file "resolve")

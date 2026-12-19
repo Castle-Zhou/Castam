@@ -182,7 +182,7 @@ bad: recType -> Int = r => r.hidden
 unused: () -> Int = () => 1"
            :entry "unused")))
     (is (castam::diagnostic-p erasure-result))
-    (is (eq :erased-field-projection
+    (is (eq :erased-value-used-at-runtime
             (castam::diagnostic-code erasure-result)))))
 
 (test end-to-end-check-source-parse-and-lex-diagnostics

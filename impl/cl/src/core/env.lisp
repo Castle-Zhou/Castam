@@ -9,6 +9,9 @@
   pure-p
   result-erased-p
   (coverage-complete-p t)
+  (value-multiplicity :default)
+  (unrestricted-p nil)
+  (runtime-representation nil)
   span)
 
 (define-condition core-definition-error (error)

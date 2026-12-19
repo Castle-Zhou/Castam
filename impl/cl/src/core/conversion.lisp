@@ -33,6 +33,7 @@
       (sem-newtype-type-p value)
       (sem-equal-type-p value)
       (sem-acc-type-p value)
+      (sem-multiplicity-type-p value)
       (sem-meta-p value)))
 
 (defun %convert-blocked-rewrite (left right context)
@@ -376,6 +377,17 @@
                   :yes))
          (values t :equal)
          (values nil :universe-level)))
+    ((and (sem-multiplicity-type-p left)
+          (sem-multiplicity-type-p right))
+     (unless (eq (sem-multiplicity-type-multiplicity left)
+                 (sem-multiplicity-type-multiplicity right))
+       (return-from %convert-type (values nil :multiplicity-mismatch)))
+     (%convert-type (sem-multiplicity-type-type left)
+                    (sem-multiplicity-type-type right)
+                    context))
+    ((or (sem-multiplicity-type-p left)
+         (sem-multiplicity-type-p right))
+     (values nil :multiplicity-mismatch))
     ((and (sem-equal-type-p left) (sem-equal-type-p right))
      (%convert-equal-type left right context))
     ((or (sem-equal-type-p left) (sem-equal-type-p right))
@@ -400,6 +412,18 @@
                     (%pi-group-total-p right))
        (return-from %convert-type
          (values nil :total-mismatch)))
+     (unless (equal
+              (core-effective-pi-result-multiplicity
+               (sem-pi-group-term left))
+              (core-effective-pi-result-multiplicity
+               (sem-pi-group-term right)))
+       (return-from %convert-type
+         (values nil :multiplicity-mismatch)))
+     (unless (equal
+              (core-pi-group-outer-multiplicity (sem-pi-group-term left))
+              (core-pi-group-outer-multiplicity (sem-pi-group-term right)))
+       (return-from %convert-type
+         (values nil :multiplicity-mismatch)))
      (unless (%binder-lists-compatible-p
               (%pi-group-binders left)
               (%pi-group-binders right))
@@ -452,6 +476,11 @@
              (unless (= (length left-payloads) (length right-payloads))
                (return-from %convert-type
                  (values nil :constructor-arity)))
+             (unless (equal
+                      (core-constructor-spec-payload-multiplicities left-spec)
+                      (core-constructor-spec-payload-multiplicities right-spec))
+               (return-from %convert-type
+                 (values nil :multiplicity-mismatch)))
              (loop for left-payload in left-payloads
                    for right-payload in right-payloads
                    do (multiple-value-bind (ok reason)
@@ -470,8 +499,15 @@
          (loop for left-field in left-fields
                for right-field in right-fields
                for index from 0
-               do (unless (equal (core-field-name left-field)
-                                 (core-field-name right-field))
+               do (unless (and
+                           (equal (core-field-name left-field)
+                                  (core-field-name right-field))
+                           (equal (core-effective-field-multiplicity
+                                   left-field)
+                                  (core-effective-field-multiplicity
+                                   right-field))
+                           (equal (core-field-relevance left-field)
+                                  (core-field-relevance right-field)))
                     (return-from %convert-type
                       (values nil :field-mismatch)))
                   (let ((left-type
@@ -616,6 +652,17 @@
      (values nil :head-mismatch))
     ((and (sem-neutral-p left) (sem-neutral-p right))
      (%convert-neutral left right context))
+    ((and (sem-multiplicity-type-p left)
+          (sem-multiplicity-type-p right))
+     (unless (eq (sem-multiplicity-type-multiplicity left)
+                 (sem-multiplicity-type-multiplicity right))
+       (return-from %convert-canonical (values nil :multiplicity-mismatch)))
+     (%convert-type (sem-multiplicity-type-type left)
+                    (sem-multiplicity-type-type right)
+                    context))
+    ((or (sem-multiplicity-type-p left)
+         (sem-multiplicity-type-p right))
+     (values nil :multiplicity-mismatch))
     ((and (sem-equal-type-p left) (sem-equal-type-p right))
      (%convert-equal-type left right context))
     ((or (sem-equal-type-p left) (sem-equal-type-p right))

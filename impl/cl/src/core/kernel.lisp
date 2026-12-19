@@ -120,6 +120,7 @@
     (core-meta (core-meta-span term))
     (core-newtype (core-newtype-span term))
     (core-coerce (core-coerce-span term))
+    (core-multiplicity (core-multiplicity-span term))
     (core-equal (core-equal-span term))
     (core-refl (core-refl-span term))
     (core-rewrite (core-rewrite-span term))
@@ -133,14 +134,17 @@
 (defun standard-core-environment ()
   (flet ((global (id)
            (make-core-global :id id))
-         (definition (id kind signature body)
+         (definition (id kind signature body &key (unrestricted-p nil)
+                                                   (runtime-representation nil))
            (make-core-definition
             :id id
             :kind kind
             :signature signature
             :body body
             :total-p t
-            :pure-p t)))
+            :pure-p t
+            :unrestricted-p unrestricted-p
+            :runtime-representation runtime-representation)))
     (let* ((type-zero (make-core-universe :level (global "std:Z")))
            (nat (global "std:Nat"))
            (bool (global *bool-type-id*))
@@ -156,6 +160,25 @@
                                       :name "b" :type nat))
                       :result nat
                       :total-p nil))
+           (world-type
+             (make-core-pi-group
+              :binders (list (make-core-binder
+                              :name "M"
+                              :type type-zero
+                              :multiplicity :default
+                              :visibility :explicit
+                              :relevance :erased))
+              :result
+              (make-core-pi-group
+               :binders (list (make-core-binder
+                               :name "s"
+                               :type (make-core-var :index 0)
+                               :multiplicity :default
+                               :visibility :explicit
+                               :relevance :erased))
+               :result type-zero
+               :total-p nil)
+              :total-p nil))
            (empty-record (make-core-record-type :fields nil))
            (true-spec (make-core-constructor-spec
                        :name *true-constructor-name*
@@ -215,11 +238,22 @@
       (list
        (cons "std:Nat" (definition "std:Nat" :inductive type-zero nat-choice))
        (cons "std:Void" (definition "std:Void" :inductive type-zero void-choice))
-       (cons "std:Int" (definition "std:Int" :oracle type-zero nil))
-       (cons "std:Float" (definition "std:Float" :oracle type-zero nil))
-       (cons "std:String" (definition "std:String" :oracle type-zero nil))
+       (cons "std:Int" (definition "std:Int" :oracle type-zero nil
+                                   :unrestricted-p t
+                                   :runtime-representation :value))
+       (cons "std:Float" (definition "std:Float" :oracle type-zero nil
+                                     :unrestricted-p t
+                                     :runtime-representation :value))
+       (cons "std:String" (definition "std:String" :oracle type-zero nil
+                                      :unrestricted-p t
+                                      :runtime-representation :value))
        (cons *bool-type-id* (definition *bool-type-id* :nominal type-zero bool-choice))
-       (cons "std:Unit" (definition "std:Unit" :alias type-zero empty-record))
+       (cons "std:Unit" (definition "std:Unit" :alias type-zero empty-record
+                                    :unrestricted-p t))
+       (cons "std:IO" (definition "std:IO" :oracle type-zero nil
+                                  :runtime-representation :io-witness))
+       (cons "std:World" (definition "std:World" :oracle world-type nil
+                                     :runtime-representation :opaque-handle))
        (cons "std:Z" (definition "std:Z" :oracle nat nil))
        (cons "std:S" (definition "std:S" :oracle s-type nil))
        (cons "std:max" (definition "std:max" :oracle max-type nil))
@@ -403,6 +437,12 @@
                  :visibility (core-binder-visibility binder)
                  :relevance (core-binder-relevance binder)
                  :span (core-binder-span binder))))))
+    (unless (member (core-pi-group-result-multiplicity term)
+                    '(:default :affine :linear :erased))
+      (kernel-error :invalid-multiplicity
+                    "invalid PiGroup result multiplicity"
+                    :span (core-pi-group-span term)
+                    :term term))
     (let* ((result (core-pi-group-result term))
            (result-type (infer-core-term global-env cur result)))
       (kernel-require-universe result-type result)
@@ -591,6 +631,25 @@
     (kernel-require-universe underlying-type underlying-term)
     underlying-type))
 
+(defun kernel-infer-multiplicity-type (global-env context term)
+  (let* ((type-term (core-multiplicity-type term))
+         (type-universe
+           (progn
+             (kernel-check-type-term-globals type-term)
+             (infer-core-term global-env context type-term))))
+    (kernel-require-universe type-universe type-term)
+    (unless (member (core-multiplicity-kind term)
+                    '(:default :affine :linear :erased))
+      (kernel-error :invalid-multiplicity
+                    (format nil "invalid multiplicity annotation ~S"
+                            (core-multiplicity-kind term))
+                    :span (core-multiplicity-span term)
+                    :term term))
+    (make-sem-universe
+     :level (sem-universe-level type-universe)
+     :term term
+     :span (core-multiplicity-span term))))
+
 (defun kernel-infer-coerce (global-env context term)
   (kernel-check-type-term-globals (core-coerce-type term))
   (let* ((inner-term (core-coerce-term term))
@@ -675,6 +734,22 @@
                         :span (core-constructor-spec-span spec)
                         :term spec))
         (push name seen)
+        (let* ((payloads (core-constructor-spec-payload-types spec))
+               (multiplicities
+                 (core-constructor-spec-payload-multiplicities spec)))
+          (when (and multiplicities
+                     (/= (length multiplicities) (length payloads)))
+            (kernel-error :invalid-multiplicity
+                          "constructor payload multiplicities do not match payload count"
+                          :span (core-constructor-spec-span spec)
+                          :term spec))
+          (unless (every (lambda (m)
+                           (member m '(:default :affine :linear :erased)))
+                         multiplicities)
+            (kernel-error :invalid-multiplicity
+                          "constructor payload has an invalid multiplicity"
+                          :span (core-constructor-spec-span spec)
+                          :term spec)))
         (dolist (payload-type
                  (core-constructor-spec-payload-types spec))
           (let ((universe-type
@@ -750,6 +825,9 @@
                               (sem-neutral-app-arguments frame)))
                        (t nil)))
                    (sem-neutral-spine value)))))
+      ((sem-multiplicity-type-p value)
+       (kernel-semantic-contains-level-p
+        (sem-multiplicity-type-type value) level))
       ((sem-constructor-p value)
        (or (kernel-semantic-contains-level-p
             (sem-constructor-owner value) level)
@@ -1560,6 +1638,9 @@
           (core-coerce-term term) targets depth)
          (core-term-target-var-occurs-p
           (core-coerce-type term) targets depth)))
+    (core-multiplicity
+     (core-term-target-var-occurs-p
+      (core-multiplicity-type term) targets depth))
     (core-equal
      (or (core-term-target-var-occurs-p
           (core-equal-type term) targets depth)
@@ -2258,6 +2339,8 @@
        (kernel-infer-newtype global-env context term))
       (core-coerce
        (kernel-infer-coerce global-env context term))
+      (core-multiplicity
+       (kernel-infer-multiplicity-type global-env context term))
       (core-equal
        (kernel-infer-equal global-env context term))
       (core-refl
@@ -2563,6 +2646,13 @@
              (kernel-subst-semantic
               (sem-newtype-type-underlying value) target replacement))
        copy))
+    ((sem-multiplicity-type-p value)
+     (make-sem-multiplicity-type
+      :multiplicity (sem-multiplicity-type-multiplicity value)
+      :type (kernel-subst-semantic
+             (sem-multiplicity-type-type value) target replacement)
+      :term (sem-multiplicity-type-term value)
+      :span (sem-multiplicity-type-span value)))
     ((sem-constructor-p value)
      (make-sem-constructor
       :owner (kernel-subst-semantic
@@ -2834,6 +2924,8 @@
                (core-coerce
                 (or (contains (core-coerce-term node))
                     (contains (core-coerce-type node))))
+               (core-multiplicity
+                (contains (core-multiplicity-type node)))
                (core-equal
                 (or (contains (core-equal-type node))
                     (contains (core-equal-left node))
@@ -2997,6 +3089,9 @@
           (core-coerce-term term) param-index depth)
          (core-term-contains-parameter-index-p
           (core-coerce-type term) param-index depth)))
+    (core-multiplicity
+     (core-term-contains-parameter-index-p
+      (core-multiplicity-type term) param-index depth))
     (core-equal
      (or (core-term-contains-parameter-index-p
           (core-equal-type term) param-index depth)
@@ -3261,6 +3356,9 @@
            (core-coerce-term term) target-id global-env param-count depth)
           (core-strictly-positive-p
            (core-coerce-type term) target-id global-env param-count depth)))
+    (core-multiplicity
+     (core-strictly-positive-p
+      (core-multiplicity-type term) target-id global-env param-count depth))
     (t
      (not (core-term-contains-global-p term target-id)))))
 
@@ -3364,7 +3462,8 @@
                                           "recursive type ~S contains a non-positive occurrence"
                                           id)
                                   :span span
-                                  :id id)))))))))
+                                  :id id)))))))
+            (check-core-definition-multiplicity check-env definition)))
     definition))
 
 (defun check-core-program (global-env definitions &key (prelude-definitions nil))
