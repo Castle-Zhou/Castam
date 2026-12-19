@@ -206,6 +206,19 @@
     ("std:String.substring" . 3)
     ("std:String.lines" . 1)
     ("std:String.words" . 1)
+    ("std:String.split" . 2)
+    ("std:String.join" . 2)
+    ("std:String.trim" . 1)
+    ("std:String.startsWith" . 2)
+    ("std:String.endsWith" . 2)
+    ("std:String.toUpper" . 1)
+    ("std:String.toLower" . 1)
+    ("std:String.contains" . 2)
+    ("std:Char.isDigit" . 1)
+    ("std:Char.isAlpha" . 1)
+    ("std:Char.isSpace" . 1)
+    ("std:Char.toUpper" . 1)
+    ("std:Char.toLower" . 1)
     ("std:lengthArray" . 1)
     ("std:lengthVect" . 1)
     ("std:headVect" . 1)
@@ -566,6 +579,47 @@
       (push (subseq string start length) parts))
     (nreverse parts)))
 
+(defun oracle-whitespace-character-p (character)
+  (member character '(#\Space #\Tab #\NewLine #\Return) :test #'char=))
+
+(defun oracle-split-string (string separator)
+  (if (zerop (length separator))
+      (loop for character across string
+            collect (string character))
+      (let ((parts nil)
+            (start 0)
+            (separator-length (length separator)))
+        (loop
+          (let ((position (search separator string
+                                  :start2 start :test #'char=)))
+            (if position
+                (progn
+                  (push (subseq string start position) parts)
+                  (setf start (+ position separator-length)))
+                (progn
+                  (push (subseq string start (length string)) parts)
+                  (return (nreverse parts)))))))))
+
+(defun oracle-trim-string (string)
+  (let ((start 0)
+        (end (length string)))
+    (loop while (and (< start end)
+                     (oracle-whitespace-character-p (char string start)))
+          do (incf start))
+    (loop while (and (> end start)
+                     (oracle-whitespace-character-p (char string (1- end))))
+          do (decf end))
+    (subseq string start end)))
+
+(defun oracle-string-ends-with-p (string suffix)
+  (let ((suffix-length (length suffix)))
+    (and (<= suffix-length (length string))
+         (string= suffix string
+                  :start2 (- (length string) suffix-length)))))
+
+(defun oracle-char-operation-argument (arguments index term)
+  (oracle-string-argument arguments index term))
+
 (defun oracle-rt-fin (index depth term)
   (cond
     ((<= depth 0)
@@ -749,6 +803,89 @@
        (oracle-require-arguments-count arguments 1 term)
        (oracle-list-from-strings
         (oracle-split-words (oracle-string-argument arguments 0 term))))
+      ((string= name "std:String.split")
+       (oracle-require-arguments-count arguments 2 term)
+       (oracle-list-from-strings
+        (oracle-split-string
+         (oracle-string-argument arguments 0 term)
+         (oracle-string-argument arguments 1 term))))
+      ((string= name "std:String.join")
+       (oracle-require-arguments-count arguments 2 term)
+       (let ((separator (oracle-string-argument arguments 0 term))
+             (parts (oracle-string-list-values (nth 1 arguments) term)))
+         (make-rt-string
+          :value
+          (with-output-to-string (output)
+            (loop for part in parts
+                  for first = t then nil
+                  do (unless first (write-string separator output))
+                     (write-string part output))))))
+      ((string= name "std:String.trim")
+       (oracle-require-arguments-count arguments 1 term)
+       (make-rt-string
+        :value (oracle-trim-string
+                (oracle-string-argument arguments 0 term))))
+      ((string= name "std:String.startsWith")
+       (oracle-require-arguments-count arguments 2 term)
+       (let ((string (oracle-string-argument arguments 0 term))
+             (prefix (oracle-string-argument arguments 1 term)))
+         (oracle-rt-boolean
+          (and (<= (length prefix) (length string))
+               (string= prefix string :end2 (length prefix))))))
+      ((string= name "std:String.endsWith")
+       (oracle-require-arguments-count arguments 2 term)
+       (oracle-rt-boolean
+        (oracle-string-ends-with-p
+         (oracle-string-argument arguments 0 term)
+         (oracle-string-argument arguments 1 term))))
+      ((string= name "std:String.toUpper")
+       (oracle-require-arguments-count arguments 1 term)
+       (make-rt-string
+        :value (string-upcase
+                (oracle-string-argument arguments 0 term))))
+      ((string= name "std:String.toLower")
+       (oracle-require-arguments-count arguments 1 term)
+       (make-rt-string
+        :value (string-downcase
+                (oracle-string-argument arguments 0 term))))
+      ((string= name "std:String.contains")
+       (oracle-require-arguments-count arguments 2 term)
+       (oracle-rt-boolean
+        (not (null (search (oracle-string-argument arguments 1 term)
+                           (oracle-string-argument arguments 0 term)
+                           :test #'char=)))))
+      ((string= name "std:Char.isDigit")
+       (oracle-require-arguments-count arguments 1 term)
+       (let ((string (oracle-char-operation-argument arguments 0 term)))
+         (oracle-rt-boolean
+          (and (plusp (length string))
+               (not (null (digit-char-p (char string 0))))))))
+      ((string= name "std:Char.isAlpha")
+       (oracle-require-arguments-count arguments 1 term)
+       (let ((string (oracle-char-operation-argument arguments 0 term)))
+         (oracle-rt-boolean
+          (and (plusp (length string))
+               (alpha-char-p (char string 0))))))
+      ((string= name "std:Char.isSpace")
+       (oracle-require-arguments-count arguments 1 term)
+       (let ((string (oracle-char-operation-argument arguments 0 term)))
+         (oracle-rt-boolean
+          (and (plusp (length string))
+               (oracle-whitespace-character-p (char string 0))))))
+      ((string= name "std:Char.toUpper")
+       (oracle-require-arguments-count arguments 1 term)
+       (let ((string (oracle-char-operation-argument arguments 0 term)))
+         (make-rt-string
+          :value (if (plusp (length string))
+                     (string-upcase (string (char string 0)))
+                     ""))))
+      ((string= name "std:Char.toLower")
+       (oracle-require-arguments-count arguments 1 term)
+       (let ((string (oracle-char-operation-argument arguments 0 term)))
+         (make-rt-string
+          :value (if (plusp (length string))
+                     (string-downcase (string (char string 0)))
+                     ""))))
       ((string= name "std:lengthArray")
        (oracle-require-arguments-count arguments 1 term)
        (oracle-rt-nat

@@ -102,6 +102,20 @@ oracle String.fromChars: (List(Char)) -> String
 oracle String.substring: (Nat, Nat, String) -> String
 oracle String.lines: (String) -> List(String)
 oracle String.words: (String) -> List(String)
+oracle String.split: (String, String) -> List(String)
+oracle String.join: (String, List(String)) -> String
+oracle String.trim: (String) -> String
+oracle String.startsWith: (String, String) -> Bool
+oracle String.endsWith: (String, String) -> Bool
+oracle String.toUpper: (String) -> String
+oracle String.toLower: (String) -> String
+oracle String.contains: (String, String) -> Bool
+
+oracle Char.isDigit: (Char) -> Bool
+oracle Char.isAlpha: (Char) -> Bool
+oracle Char.isSpace: (Char) -> Bool
+oracle Char.toUpper: (Char) -> Char
+oracle Char.toLower: (Char) -> Char
 
 oracle lengthArray: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
 oracle lengthVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
@@ -399,6 +413,8 @@ SizedArray = (A: Type) => { n: Nat, arr: Array(n, A) }
 getSizedArray: <A: Type>(sa: SizedArray(A), i: Fin(sa.n)) -> A
 getSizedArray = <A: Type>(sa, i) => Array.at(i, sa.arr)
 SizedVect = (A: Type) => { n: Nat, vec: Vect(n, A) }
+getSizedVect: <A: Type>(sv: SizedVect(A), i: Fin(sv.n)) -> A
+getSizedVect = <A: Type>(sv, i) => Array.at(i, Array.fromVect(sv.vec))
 
 Rel = (A: Type) => (A, A) -> Type
 

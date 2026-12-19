@@ -65,10 +65,16 @@ Append(Sequence(A)) = impl <A: Type> {
     MkSeq(appendList<A>(seqItems<A>(left), seqItems<A>(right)))
 }
 
+Zip(Sequence) = impl {
+  zipWith = <A: Type, B: Type, C: Type>(f, left, right) =>
+    MkSeq(zipWithList<A, B, C>(f, seqItems<A>(left), seqItems<B>(right)))
+}
+
 export { Sequence, Seq, empty, cons, snoc, index, splitAt, toList, fromList }
 exportImpl {
   <A: Type> Sized(Sequence(A)),
   <A: Type> Head(Sequence(A), A),
   <A: Type> Tail(Sequence(A)),
-  <A: Type> Append(Sequence(A))
+  <A: Type> Append(Sequence(A)),
+  Zip(Sequence)
 }

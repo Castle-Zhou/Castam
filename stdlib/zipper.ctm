@@ -51,4 +51,92 @@ toList = <A: Type>(z) =>
   let parts = zipperParts<A>(z) in
   appendList<A>(reverse<A>(parts.left), Cons(parts.focus, parts.right))
 
-export { ListZipper, fromList, focus, left, right, update, toList }
+
+Tree: (A: Type) -> Type
+Tree <- (A: Type) => newtype choice { Leaf, Node(Tree(A), A, Tree(A)) }
+
+leaf: <A: Type>() -> Tree(A)
+leaf = <A: Type>() => Leaf
+
+node: <A: Type>(Tree(A), A, Tree(A)) -> Tree(A)
+node = <A: Type>(left, value, right) => Node(left, value, right)
+
+TreePath: (A: Type) -> Type
+TreePath <- (A: Type) => choice {
+  AtRoot,
+  WentLeft(Tree(A), A, TreePath(A)),
+  WentRight(Tree(A), A, TreePath(A))
+}
+
+TreeZipper: (A: Type) -> Type
+TreeZipper <- (A: Type) => choice { MkTreeZipper(Tree(A), TreePath(A)) }
+
+TreeZipper {
+  fromTree: <A: Type>(Tree(A)) -> TreeZipper(A)
+  fromTree = <A: Type>(tree) => MkTreeZipper(tree, AtRoot)
+
+  focus: <A: Type>(TreeZipper(A)) -> Tree(A)
+  focus = <A: Type>(z) => z |> ( (@MkTreeZipper(tree, _)) => tree )
+
+  update: <A: Type>(Tree(A), TreeZipper(A)) -> TreeZipper(A)
+  update = <A: Type>(tree, z) =>
+    z |> ( (@MkTreeZipper(_, path)) => MkTreeZipper(tree, path) )
+
+  down: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
+  down = <A: Type>(z) =>
+    z |> ( (@MkTreeZipper(tree, path)) =>
+      tree |> (
+        (@Leaf) => None
+        <| (@Node(left, value, right)) =>
+          Some(MkTreeZipper(left, WentLeft(right, value, path)))
+      )
+    )
+
+  up: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
+  up = <A: Type>(z) =>
+    z |> ( (@MkTreeZipper(tree, path)) =>
+      path |> (
+        (@AtRoot) => None
+        <| (@WentLeft(right, value, rest)) =>
+          Some(MkTreeZipper(Node(tree, value, right), rest))
+        <| (@WentRight(left, value, rest)) =>
+          Some(MkTreeZipper(Node(left, value, tree), rest))
+      )
+    )
+
+  left: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
+  left = <A: Type>(z) =>
+    z |> ( (@MkTreeZipper(tree, path)) =>
+      path |> (
+        (@AtRoot) => None
+        <| (@WentLeft(_, _, _)) => None
+        <| (@WentRight(left, value, rest)) =>
+          Some(MkTreeZipper(left, WentLeft(tree, value, rest)))
+      )
+    )
+
+  right: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
+  right = <A: Type>(z) =>
+    z |> ( (@MkTreeZipper(tree, path)) =>
+      path |> (
+        (@AtRoot) => None
+        <| (@WentLeft(right, value, rest)) =>
+          Some(MkTreeZipper(right, WentRight(tree, value, rest)))
+        <| (@WentRight(_, _, _)) => None
+      )
+    )
+
+  toTree: <A: Type>(TreeZipper(A)) -> Tree(A)
+  toTree <- <A: Type>(z) =>
+    z |> ( (@MkTreeZipper(tree, path)) =>
+      path |> (
+        (@AtRoot) => tree
+        <| (@WentLeft(right, value, rest)) =>
+          toTree<A>(MkTreeZipper(Node(tree, value, right), rest))
+        <| (@WentRight(left, value, rest)) =>
+          toTree<A>(MkTreeZipper(Node(left, value, tree), rest))
+      )
+    )
+}
+
+export { ListZipper, fromList, focus, left, right, update, toList, Tree, TreeZipper, leaf, node }

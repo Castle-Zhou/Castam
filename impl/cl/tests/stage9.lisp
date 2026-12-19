@@ -578,3 +578,278 @@ main: () -> Vect(3, Int) = () => map((x: Int) => x * 2, v)")))
           (elab-code
            "f: <A: Type>(A) -> A = <A>(x) => map((y: A) => y, x)"))))
 
+(test stage9-string-char-and-show-apis
+  (is (equal "Cons(\"a\", Cons(\"b\", Cons(\"c\", Nil)))"
+             (stage9-format-source
+              "main: () -> List(String) = () => String.split(\"a,b,c\", \",\")")))
+  (is (equal "\"a-b-c\""
+             (stage9-format-source
+              "main: () -> String = () => String.join(\"-\", [\"a\", \"b\", \"c\"])")))
+  (is (equal "\"hi\""
+             (stage9-format-source
+              "main: () -> String = () => String.trim(\"  hi \\t\")")))
+  (is (equal "True"
+             (stage9-format-source
+              "main: () -> Bool = () => String.startsWith(\"foobar\", \"foo\")")))
+  (is (equal "False"
+             (stage9-format-source
+              "main: () -> Bool = () => String.startsWith(\"foobar\", \"bar\")")))
+  (is (equal "True"
+             (stage9-format-source
+              "main: () -> Bool = () => String.endsWith(\"foobar\", \"bar\")")))
+  (is (equal "True"
+             (stage9-format-source
+              "main: () -> Bool = () => String.contains(\"foobar\", \"oba\")")))
+  (is (equal "\"ABC\""
+             (stage9-format-source
+              "main: () -> String = () => String.toUpper(\"aBc\")")))
+  (is (equal "\"abc\""
+             (stage9-format-source
+              "main: () -> String = () => String.toLower(\"aBc\")")))
+  (is (equal "True"
+             (stage9-format-source
+              "main: () -> Bool = () => Char.isDigit(\"7\" as Char)")))
+  (is (equal "True"
+             (stage9-format-source
+              "main: () -> Bool = () => Char.isAlpha(\"Z\" as Char)")))
+  (is (equal "True"
+             (stage9-format-source
+              "main: () -> Bool = () => Char.isSpace(\" \" as Char)")))
+  (is (equal "\"A\""
+             (stage9-format-source
+              "main: () -> Char = () => Char.toUpper(\"a\" as Char)")))
+  (is (equal "\"a\""
+             (stage9-format-source
+              "main: () -> Char = () => Char.toLower(\"A\" as Char)")))
+  (is (equal "\"42\""
+             (stage9-format-source "main: () -> String = () => show(42)")))
+  (is (equal "\"True\""
+             (stage9-format-source "main: () -> String = () => show(True)")))
+  (is (equal "\"abc\""
+             (stage9-format-source "main: () -> String = () => show(\"abc\")")))
+  (is (equal "\"x\""
+             (stage9-format-source
+              "main: () -> String = () => show(\"x\" as Char)")))
+  (is (equal "20"
+             (stage9-format-source
+              "v: Vect(3, Int) = [10, 20, 30]
+main: () -> Int = () => getSizedVect({ n = 3, vec = v }, 1)"))))
+
+(test stage9-tree-zipper-module
+  (is (equal "2"
+             (stage9-format-module
+              "std/zipper"
+              "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
+t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
+main: () -> Int = () => treeValue(TreeZipper.focus(TreeZipper.fromTree(t)))")))
+  (is (equal "3"
+             (stage9-format-module
+              "std/zipper"
+              "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
+t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
+main: () -> Int = () =>
+  let z = TreeZipper.fromTree(t) in
+  let @Some(z1) = TreeZipper.down(z) else 0 in
+  let @Some(z2) = TreeZipper.right(z1) else 0 in
+  treeValue(TreeZipper.focus(z2))")))
+  (is (equal "2"
+             (stage9-format-module
+              "std/zipper"
+              "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
+t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
+main: () -> Int = () =>
+  let z = TreeZipper.fromTree(t) in
+  let @Some(z1) = TreeZipper.down(z) else 0 in
+  let @Some(z2) = TreeZipper.right(z1) else 0 in
+  let @Some(z3) = TreeZipper.up(z2) else 0 in
+  treeValue(TreeZipper.focus(z3))")))
+  (is (equal "1"
+             (stage9-format-module
+              "std/zipper"
+              "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
+t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
+main: () -> Int = () =>
+  let z = TreeZipper.fromTree(t) in
+  let @Some(z1) = TreeZipper.down(z) else 0 in
+  let @Some(z2) = TreeZipper.right(z1) else 0 in
+  let @Some(z3) = TreeZipper.left(z2) else 0 in
+  treeValue(TreeZipper.focus(z3))")))
+  (is (equal "9"
+             (stage9-format-module
+              "std/zipper"
+              "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
+t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
+main: () -> Int = () =>
+  let z = TreeZipper.fromTree(t) in
+  let @Some(z1) = TreeZipper.down(z) else 0 in
+  let @Some(z2) = TreeZipper.right(z1) else 0 in
+  let updated = TreeZipper.update(node(leaf(), 9, leaf()), z2) in
+  treeValue(TreeZipper.focus(updated))")))
+  (is (equal "9"
+             (stage9-format-module
+              "std/zipper"
+              "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
+t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
+main: () -> Int = () =>
+  let z = TreeZipper.fromTree(t) in
+  let @Some(z1) = TreeZipper.down(z) else 0 in
+  let updated = TreeZipper.update(node(leaf(), 9, leaf()), z1) in
+  let rebuilt = TreeZipper.toTree(updated) in
+  let @Some(z2) = TreeZipper.down(TreeZipper.fromTree(rebuilt)) else 0 in
+  treeValue(TreeZipper.focus(z2))")))
+  (is (equal "7"
+             (stage9-format-module
+              "std/zipper"
+              "main: () -> Int = () =>
+  TreeZipper.down(TreeZipper.fromTree(leaf<Int>())) |> ( (@Some(_)) => 0 <| (@None) => 7 )")))
+  (is (equal "Cons(10, Cons(99, Cons(30, Nil)))"
+             (stage9-format-module
+              "std/zipper"
+              "main: () -> List(Int) = () =>
+  fromList<Int>(1, [10, 20, 30]) |> (
+    (@Some(z)) => toList<Int>(update<Int>(99, z))
+    <| (@None) => Nil
+  )"))))
+
+(test stage9-container-exports-and-instances
+  (is (equal "S(S(Z))"
+             (stage9-format-module
+              "std/set"
+              "main: () -> Nat = () =>
+  let s = fromList<Int>([1, 2, 3]) in
+  length(difference<Int>(s, fromList<Int>([2])))")))
+  (is (equal "True"
+             (stage9-format-module
+              "std/set"
+              "main: () -> Bool = () =>
+  let s = union<Int>(fromList<Int>([1, 2]), fromList<Int>([2, 3])) in
+  member<Int>(3, s) == True")))
+  (is (equal "Cons(42, Nil)"
+             (stage9-format-module
+              "std/map"
+              "main: () -> List(Int) = () =>
+  let m = insert<Int, Int>(1, 41, empty<Int, Int>()) in
+  let m2 = insert<Int, Int>(2, 42, m) in
+  let m3 = delete<Int, Int>(1, m2) in
+  if member<Int, Int>(1, m3) then Nil else values<Int, Int>(m3)")))
+  (is (equal "7"
+             (stage9-format-module
+              "std/map"
+              "d: Dict(Int, Int) = insert<Int, Int>(1, 7, empty<Int, Int>())
+main: () -> Int = () =>
+  toList<Int, Int>(d) |> ( (@Cons(p, _)) => p.second <| (@Nil) => 0 )")))
+  (is (equal "Cons(3, Cons(1, Cons(2, Nil)))"
+             (stage9-format-module
+              "std/sequence"
+              "main: () -> List(Int) = () =>
+  let s = snoc<Int>(cons<Int>(1, empty<Int>()), 2) in
+  let s2 = cons<Int>(3, s) in
+  toList<Int>(s2)")))
+  (is (equal "Cons(1, Cons(2, Nil))"
+             (stage9-format-module
+              "std/sequence"
+              "main: () -> List(Int) = () =>
+  let s = fromList<Int>([1, 2, 3]) in
+  let parts = splitAt<Int>(2, s) in
+  toList<Int>(parts.left)")))
+  (is (equal "Cons(11, Cons(22, Nil))"
+             (stage9-format-module
+              "std/sequence"
+              "main: () -> List(Int) = () =>
+  let a = fromList<Int>([1, 2]) in
+  let b = fromList<Int>([10, 20]) in
+  toList<Int>(Zip.zipWith<Sequence, Int, Int, Int>((x, y) => x + y, a, b))")))
+  (is (equal "S(S(Z))"
+             (stage9-format-module
+              "std/sequence"
+              "main: () -> Nat = () =>
+  let s = cons<Int>(1, cons<Int>(2, empty<Int>())) in
+  length(s)")))
+  (is (equal "Cons(1, Cons(2, Nil))"
+             (stage9-format-module
+              "std/queue"
+              "main: () -> List(Int) = () =>
+  let q = append<Int>(push<Int>(1, empty<Int>()), push<Int>(2, empty<Int>())) in
+  toList<Int>(q)")))
+  (is (equal "Cons(1, Cons(2, Nil))"
+             (stage9-format-module
+              "std/queue"
+              "main: () -> List(Int) = () =>
+  let q = push<Int>(2, push<Int>(1, fromList<Int>([0]))) in
+  tail<Int>(q) |> ( (@Some(q2)) => toList<Int>(q2) <| (@None) => Nil )")))
+  (is (equal "Cons(2, Cons(3, Nil))"
+             (stage9-format-module
+              "std/deque"
+              "main: () -> List(Int) = () =>
+  let d = pushBack<Int>(2, pushFront<Int>(1, empty<Int>())) in
+  let d2 = pushBack<Int>(3, d) in
+  popFront<Int>(d2) |> (
+    (@Some(p)) => toList<Int>(append<Int>(p.next, fromList<Int>(Nil)))
+    <| (@None) => Nil
+  )")))
+  (is (equal "2"
+             (stage9-format-module
+              "std/deque"
+              "main: () -> Int = () =>
+  let d = pushFront<Int>(1, pushBack<Int>(2, empty<Int>())) in
+  popBack<Int>(d) |> ( (@Some(p)) => p.value <| (@None) => 0 )")))
+  (is (equal "Cons(3, Cons(2, Cons(1, Nil)))"
+             (stage9-format-module
+              "std/stack"
+              "main: () -> List(Int) = () =>
+  let s = push<Int>(3, push<Int>(2, push<Int>(1, empty<Int>()))) in
+  toList<Int>(s)")))
+  (is (equal "1"
+             (stage9-format-module
+              "std/stack"
+              "main: () -> Int = () =>
+  let s = fromList<Int>([1, 2]) in
+  pop<Int>(s) |> ( (@Some(p)) => p.value <| (@None) => 0 )")))
+  (is (equal "1"
+             (stage9-format-module
+              "std/heap"
+              "main: () -> Int = () =>
+  let h = merge<Int>(insert<Int>(3, empty<Int>()), insert<Int>(1, empty<Int>())) in
+  let @Some(v) = head<Int>(h) else 0 in
+  v")))
+  (is (equal "Cons(2, Cons(3, Nil))"
+             (stage9-format-module
+              "std/heap"
+              "main: () -> List(Int) = () =>
+  let h = fromList<Int>([3, 1, 2]) in
+  tail<Int>(h) |> ( (@Some(t)) => toList<Int>(t) <| (@None) => Nil )")))
+  (is (equal "Cons(3, Cons(2, Nil))"
+             (stage9-format-module
+              "std/hash-set"
+              "main: () -> List(Int) = () =>
+  let s = insert<Int>(2, insert<Int>(1, empty<Int>())) in
+  let s2 = delete<Int>(1, s) in
+  toList<Int>(union<Int>(s2, fromList<Int>([3])))")))
+  (is (equal "9"
+             (stage9-format-module
+              "std/hash-map"
+              "main: () -> Int = () =>
+  let m = insert<Int, Int>(1, 7, empty<Int, Int>()) in
+  let m2 = delete<Int, Int>(1, insert<Int, Int>(2, 9, m)) in
+  let @Some(v) = lookup<Int, Int>(2, m2) else 0 in
+  if member<Int, Int>(1, m2) then 99 else v")))
+  (is (equal "Cons(1, Cons(2, Nil))"
+             (stage9-format-module
+              "std/hash-map"
+              "main: () -> List(Int) = () =>
+  let m = fromList<Int, Int>([{ first = 2, second = 20 }, { first = 1, second = 10 }]) in
+  keys<Int, Int>(m)")))
+  (is (equal "S(S(Z))"
+             (stage9-format-module
+              "std/hash-map"
+              "main: () -> Nat = () =>
+  let m = fromList<Int, Int>([{ first = 1, second = 10 }, { first = 2, second = 20 }]) in
+  length(m)")))
+  (is (equal "Cons(99, Cons(10, Cons(20, Nil)))"
+             (stage9-format-module
+              "std/stack"
+              "main: () -> List(Int) = () =>
+  let s = fromList<Int>([10, 20]) in
+  let p = push<Int>(99, s) in
+  toList<Int>(append<Int>(p, fromList<Int>(Nil)))"))))
+
