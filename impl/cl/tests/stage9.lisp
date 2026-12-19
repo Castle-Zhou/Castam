@@ -845,6 +845,22 @@ main: () -> Int = () =>
               "main: () -> Nat = () =>
   let m = fromList<Int, Int>([{ first = 1, second = 10 }, { first = 2, second = 20 }]) in
   length(m)")))
+  (is (equal "Cons(2, Cons(3, Cons(1, Nil)))"
+             (stage9-format-module
+              "std/sequence"
+              "main: () -> List(Int) = () =>
+  let s = fromList<Int>([1, 2, 3]) in
+  let @Some(h) = head<Sequence(Int), Int>(s) else Nil in
+  let @Some(t) = tail<Sequence(Int)>(s) else Nil in
+  toList<Int>(append<Sequence(Int)>(t, fromList<Int>([h])))")))
+  (is (equal "Cons(2, Cons(1, Nil))"
+             (stage9-format-module
+              "std/queue"
+              "main: () -> List(Int) = () =>
+  let q = push<Int>(2, push<Int>(1, empty<Int>())) in
+  let @Some(h) = Head.head<Queue(Int), Int>(q) else Nil in
+  let @Some(t) = Tail.tail<Queue(Int)>(q) else Nil in
+  toList<Int>(Append.append<Queue(Int)>(t, push<Int>(h, empty<Int>())))")))
   (is (equal "Cons(99, Cons(10, Cons(20, Nil)))"
              (stage9-format-module
               "std/stack"
