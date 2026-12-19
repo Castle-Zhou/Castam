@@ -27,7 +27,7 @@
 (defun elaborate-bool-type (state)
   (elaborate-primitive-type state *bool-type-id*))
 
-(defun elaborate-bool-literal (value span)
+(defun elaborate-bool-constructor (value span)
   (make-core-constructor
    :owner (make-core-global :id *bool-type-id* :span span)
    :name (if value *true-constructor-name* *false-constructor-name*)
@@ -972,15 +972,10 @@
             (elaborate-unique-constructor-term
              state context name nil span node)
           (return-from elaborate-variable-infer (values core type)))))
-    (let ((type-id (cdr (assoc name *builtin-type-names* :test #'string=)))
-          (value-entry (assoc name *builtin-value-names* :test #'string=)))
+    (let ((type-id (cdr (assoc name *builtin-type-names* :test #'string=))))
       (cond
         (type-id
          (let ((core (make-core-global :id type-id :span span)))
-           (values core
-                   (infer-core-term global-env context core))))
-        (value-entry
-         (let ((core (elaborate-bool-literal (cdr value-entry) span)))
            (values core
                    (infer-core-term global-env context core))))
         ((string= name "Type")
@@ -2640,14 +2635,16 @@
     (cond
       ((string= operator "!")
        (let* ((bool-type (elaborate-bool-type state))
+              (depth (kernel-context-depth context))
               (condition
                 (elaborate-check
                  state context (surface-prefix-operand node) bool-type))
-              (core (make-core-if
-                     :condition condition
-                     :then (elaborate-bool-literal nil span)
-                     :else (elaborate-bool-literal t span)
-                     :span span)))
+              (core (bool-case-core
+                     state context condition
+                     (readback-value bool-type depth)
+                     (elaborate-bool-constructor nil span)
+                     (elaborate-bool-constructor t span)
+                     span)))
          (values core bool-type)))
       ((string= operator "-")
        (elaborate-infer
@@ -2724,25 +2721,27 @@
          :span span)))
       ((string= operator "&&")
        (let* ((bool-type (elaborate-bool-type state))
+              (depth (kernel-context-depth context))
               (left-core (elaborate-check state context left bool-type))
               (right-core (elaborate-check state context right bool-type)))
          (values
-          (make-core-if
-           :condition left-core
-           :then right-core
-           :else (elaborate-bool-literal nil span)
-           :span span)
+          (bool-case-core
+           state context left-core
+           (readback-value bool-type depth)
+           right-core (elaborate-bool-constructor nil span)
+           span)
           bool-type)))
       ((string= operator "||")
        (let* ((bool-type (elaborate-bool-type state))
+              (depth (kernel-context-depth context))
               (left-core (elaborate-check state context left bool-type))
               (right-core (elaborate-check state context right bool-type)))
          (values
-          (make-core-if
-           :condition left-core
-           :then (elaborate-bool-literal t span)
-           :else right-core
-           :span span)
+          (bool-case-core
+           state context left-core
+           (readback-value bool-type depth)
+           (elaborate-bool-constructor t span) right-core
+           span)
           bool-type)))
       ((string= operator "+")
        (elaborate-infer
@@ -2808,26 +2807,49 @@
                        (format nil "operator ~S is not supported" operator)
                        node)))))
 
+(defun bool-case-core (state context condition result-type-core
+                       then-core else-core span)
+  (let ((depth (kernel-context-depth context)))
+    (make-core-case
+     :scrutinee condition
+     :scrutinee-type (readback-value (elaborate-bool-type state) depth)
+     :result-type result-type-core
+     :motive nil
+     :alternatives
+     (list
+      (make-core-case-alternative
+       :constructor-name *true-constructor-name*
+       :constructor-unique-id *true-constructor-unique-id*
+       :binders nil
+       :body then-core
+       :span span)
+      (make-core-case-alternative
+       :constructor-name *false-constructor-name*
+       :constructor-unique-id *false-constructor-unique-id*
+       :binders nil
+       :body else-core
+       :span span))
+     :span span)))
+
 (defun elaborate-if-infer (state context node)
   (let* ((bool-type (elaborate-bool-type state))
          (condition
            (elaborate-check
-            state context (surface-if-condition node) bool-type)))
+            state context (surface-if-condition node) bool-type))
+         (depth (kernel-context-depth context)))
     (multiple-value-bind (then-core then-type)
         (elaborate-infer state context (surface-if-then-branch node))
       (multiple-value-bind (else-core else-type)
           (elaborate-infer state context (surface-if-else-branch node))
         (ensure-elaborate-type-compatible
-         state then-type else-type context
-         (kernel-context-depth context)
+         state then-type else-type context depth
          (surface-span node) node
          :code :branch-type-mismatch)
         (values
-         (make-core-if
-          :condition condition
-          :then then-core
-          :else else-core
-          :span (surface-span node))
+         (bool-case-core
+          state context condition
+          (readback-value then-type depth)
+          then-core else-core (surface-span node))
          then-type)))))
 
 (defun elaborate-if-check (state context node expected-type)
@@ -2841,11 +2863,10 @@
          (else-core
            (elaborate-check
             state context (surface-if-else-branch node) expected-type)))
-    (make-core-if
-     :condition condition
-     :then then-core
-     :else else-core
-     :span (surface-span node))))
+    (bool-case-core
+     state context condition
+     (readback-value expected-type (kernel-context-depth context))
+     then-core else-core (surface-span node))))
 
 (defun lambda-pattern-complex-p (pattern)
   (not (or (surface-variable-pattern-p pattern)

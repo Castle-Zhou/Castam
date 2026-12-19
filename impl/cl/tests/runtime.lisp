@@ -142,12 +142,24 @@ u: Unit = {}"))
            (elab-ok "choose: Bool -> Int = b => if b then 1 else 2"))
          (erased (castam::erase-program checked))
          (body (erased-body erased "main:choose"))
-         (conditional (castam::erased-lam-body body)))
-    (is (castam::erased-if-p conditional))
-    (is (= 1 (castam::erased-literal-value
-              (castam::erased-if-then conditional))))
-    (is (= 2 (castam::erased-literal-value
-              (castam::erased-if-else conditional))))))
+         (conditional (castam::erased-lam-body body))
+         (alternatives (castam::erased-case-alternatives conditional)))
+    (is (castam::erased-case-p conditional))
+    (is (= 2 (length alternatives)))
+    (let ((true-branch (first alternatives))
+          (false-branch (second alternatives)))
+      (is (equal "True"
+                 (castam::erased-case-alternative-constructor-name
+                  true-branch)))
+      (is (= 1
+             (castam::erased-literal-value
+              (castam::erased-case-alternative-body true-branch))))
+      (is (equal "False"
+                 (castam::erased-case-alternative-constructor-name
+                  false-branch)))
+      (is (= 2
+             (castam::erased-literal-value
+              (castam::erased-case-alternative-body false-branch)))))))
 
 (test erase-marks-unused-affine-bindings-for-release
   (let* ((checked

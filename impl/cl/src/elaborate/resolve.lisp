@@ -92,8 +92,6 @@
         (cons "OSState" "std:OSState")
         (cons "Maybe" "std:Maybe")))
 
-(defparameter *builtin-value-names* nil)
-
 (defparameter *builtin-oracle-names*
   '(("eqInt" . "std:eqInt")
     ("ltInt" . "std:ltInt")

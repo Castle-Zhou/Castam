@@ -202,13 +202,13 @@ main: Int = let @ = { y = x } in y")
     (let ((body (castam::core-lam-group-body
                  (castam::core-definition-body
                   (elab-definition program "main:main")))))
-      (is (core-contains-form-p body #'castam::core-if-p))))
+      (is (core-contains-form-p body #'castam::core-case-p))))
   (let ((program
           (elab-ok "main: Bool -> Bool = a => a || False")))
     (let ((body (castam::core-lam-group-body
                  (castam::core-definition-body
                   (elab-definition program "main:main")))))
-      (is (core-contains-form-p body #'castam::core-if-p))))
+      (is (core-contains-form-p body #'castam::core-case-p))))
   (elab-ok "main: String = if True then \"yes\" else \"no\"")
   (is (eq :type-mismatch
           (elab-code "main: Bool = if 1 then True else False")))
