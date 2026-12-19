@@ -200,6 +200,7 @@
          (order (visit-module-source roots module-name table nil nil))
          (prior-definitions nil)
          (interfaces (make-hash-table :test #'equal))
+         (oracle-bindings nil)
          (final-checked nil))
     (dolist (source order)
       (let ((imports
@@ -224,7 +225,15 @@
                 (remove-if (lambda (definition)
                              (module-prefix-p (core-definition-id definition)
                                               "std"))
-                           (checked-program-runtime-definitions checked))))))
+                           (checked-program-runtime-definitions checked))
+                oracle-bindings
+                (append oracle-bindings
+                        (module-oracle-bindings
+                         (module-source-name source)
+                         (module-source-declarations source)
+                         (module-source-ffi-manifest source)))))))
+    (when final-checked
+      (setf (checked-program-oracles final-checked) oracle-bindings))
     final-checked))
 
 (defun check-project (root &key (module "main") search-roots)

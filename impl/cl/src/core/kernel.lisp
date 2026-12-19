@@ -43,7 +43,8 @@
 (defstruct checked-program
   definitions
   global-env
-  runtime-definitions)
+  runtime-definitions
+  (oracles nil))
 
 (defun empty-kernel-context ()
   (make-kernel-context))

@@ -217,6 +217,36 @@ export { sin, cos }"))
                (find "math:cSin"
                      (castam::checked-program-runtime-definitions checked)
                      :key #'castam::core-definition-id :test #'string=)))))
+    (stage7-write-file root "app.ctm"
+                       "import(\"math\")
+main: () -> Float = () => sqrt(9.0)")
+    (stage7-write-file root "math.ctm"
+                       "sin: (Float) -> Float = x => cSin(x)
+cos: (Float) -> Float = x => cCos(x)
+sqrt: (Float) -> Float = x => sqrtForeign(x)
+export { sin, cos, sqrt }")
+    (stage7-write-file root "math.d.ctm"
+                       "oracle cSin: (Float) -> Float
+oracle cCos: (Float) -> Float
+oracle sqrtForeign: (Float) -> Float")
+    (stage7-write-file root "math.ffi.ctm"
+                       "target = \"native\"
+libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+oracle cSin = {
+  library = \"libm\", symbol = \"sin\", abi = \"c\",
+  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+}
+oracle cCos = {
+  library = \"libm\", symbol = \"cos\", abi = \"c\",
+  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+}
+oracle sqrtForeign = {
+  library = \"libm\", symbol = \"sqrt\", abi = \"c\",
+  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+}")
+    (let ((value (castam:run-project root :module "app")))
+      (is (castam::rt-float-p value))
+      (is (= 3.0d0 (castam::rt-float-value value))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let* ((root (stage7-temp-directory))
          (device-declaration
@@ -437,3 +467,43 @@ main = w0 =>
     (is (castam::rt-integer-p (first slots)))
     (is (<= 1 (castam::rt-integer-value (first slots)) 5))
     (is (castam::rt-io-witness-p (second slots)))))
+
+(test stage7-ffi-runtime-call
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "calc.d.ctm" "oracle cSqrt: (Float) -> Float")
+    (stage7-write-file root "calc.ffi.ctm"
+                       "target = \"native\"
+libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+oracle cSqrt = {
+  library = \"libm\", symbol = \"sqrt\", abi = \"c\",
+  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+}")
+    (stage7-write-file root "calc.ctm"
+                       "sqrt: (Float) -> Float = x => cSqrt(x)
+export { sqrt }")
+    (stage7-write-file root "main.ctm"
+                       "import(\"calc\")
+main: () -> Float = () => sqrt(16.0)")
+    (let ((value (castam:run-project root :module "main")))
+      (is (castam::rt-float-p value))
+      (is (= 4.0d0 (castam::rt-float-value value))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "bad.d.ctm" "oracle cNope: (Float) -> Float")
+    (stage7-write-file root "bad.ffi.ctm"
+                       "target = \"native\"
+libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+oracle cNope = {
+  library = \"libm\", symbol = \"no_such_symbol\", abi = \"c\",
+  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+}")
+    (stage7-write-file root "bad.ctm"
+                       "nope: (Float) -> Float = x => cNope(x)
+export { nope }")
+    (stage7-write-file root "main.ctm"
+                       "import(\"bad\")
+main: () -> Float = () => nope(1.0)")
+    (is (eq :unknown-foreign-symbol
+            (stage7-diagnostic-code
+             (castam:run-project root :module "main"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))

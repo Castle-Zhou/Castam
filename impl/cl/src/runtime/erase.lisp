@@ -104,7 +104,8 @@
   body)
 
 (defstruct erased-program
-  definitions)
+  definitions
+  (oracles nil))
 
 (defstruct erase-context
   (kernel-context (empty-kernel-context))
@@ -827,4 +828,5 @@
                    :body erased-body)
                   erased-definitions)))))
     (make-erased-program
-     :definitions (nreverse erased-definitions))))
+     :definitions (nreverse erased-definitions)
+     :oracles (checked-program-oracles checked-program))))

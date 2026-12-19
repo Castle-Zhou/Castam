@@ -39,6 +39,10 @@
   name
   arity)
 
+(defstruct rt-foreign
+  id
+  binding)
+
 (defstruct rt-wf-rec
   step
   span)

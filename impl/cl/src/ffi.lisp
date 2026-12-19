@@ -324,3 +324,39 @@
                   (ffi-validate-argument-list args opaque-names nil path)
                   (ffi-validate-descriptor result opaque-names nil t path)))))))
     manifest))
+
+(defun ffi-runtime-descriptor (descriptor)
+  (cond
+    ((stringp descriptor) descriptor)
+    ((ffi-object-p descriptor)
+     (let ((handle (ffi-object-get descriptor "handle")))
+       (if (stringp handle)
+           (list :handle handle)
+           descriptor)))
+    (t descriptor)))
+
+(defun module-oracle-bindings (module-name declarations manifest)
+  (when manifest
+    (let ((entries (ffi-manifest-oracles manifest))
+          (result nil))
+      (dolist (declaration declarations)
+        (let* ((name (surface-oracle-name declaration))
+               (binding (cdr (assoc name entries :test #'string=))))
+          (when (and binding
+                     (not (surface-oracle-annotation-ends-in-universe-p
+                           (surface-oracle-annotation declaration))))
+            (let ((args (ffi-object-get binding "args"))
+                  (result-value (ffi-object-get binding "result")))
+              (push
+               (cons (format nil "~A:~A" module-name name)
+                     (list :library (ffi-object-get binding "library")
+                           :symbol (ffi-object-get binding "symbol")
+                           :abi (ffi-object-get binding "abi")
+                           :purity (ffi-object-get binding "purity")
+                           :args (when (ffi-array-p args)
+                                   (mapcar #'ffi-runtime-descriptor
+                                           (ffi-array-items args)))
+                           :result (ffi-runtime-descriptor result-value)
+                           :failure (ffi-object-get binding "failure")))
+               result)))))
+      (nreverse result))))

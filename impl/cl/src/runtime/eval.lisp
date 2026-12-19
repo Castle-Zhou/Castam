@@ -126,6 +126,8 @@
                  nil nil)))
       ((rt-primitive-p function)
        (values nil nil t (apply-oracle-primitive function arguments term)))
+      ((rt-foreign-p function)
+       (values nil nil t (apply-foreign-oracle function arguments term)))
       ((rt-wf-rec-p function)
        (unless (= 1 (length arguments))
          (signal-runtime-error :arity-mismatch
@@ -193,14 +195,19 @@
                                           new-cell))))
                           (produce (runtime-force-cell cell))))
                        (t
-                        (let ((primitive (lookup-oracle-primitive id)))
-                          (if primitive
-                              (produce primitive)
-                              (signal-runtime-error
-                               :unknown-global
-                               (format nil "unknown runtime global ~S" id)
-                               :span (erased-global-span control)
-                               :term control))))))))
+                        (let ((oracle (assoc id (erased-program-oracles program)
+                                             :test #'string=)))
+                          (if oracle
+                              (produce (make-rt-foreign
+                                        :id id :binding (cdr oracle)))
+                              (let ((primitive (lookup-oracle-primitive id)))
+                                (if primitive
+                                    (produce primitive)
+                                    (signal-runtime-error
+                                     :unknown-global
+                                     (format nil "unknown runtime global ~S" id)
+                                     :span (erased-global-span control)
+                                     :term control))))))))))
                 (erased-literal
                  (produce (oracle-literal-value control)))
                 (erased-runtime-value

@@ -129,6 +129,8 @@
      "#<function>")
     (rt-primitive
      "#<primitive>")
+    (rt-foreign
+     (format nil "#<foreign ~A>" (rt-foreign-id value)))
     (rt-io-witness
      "#<io>")
     (rt-handle
@@ -451,3 +453,110 @@
     ((and (rt-handle-p left) (rt-handle-p right))
      (equal (rt-handle-token left) (rt-handle-token right)))
     (t nil)))
+
+(defun foreign-descriptor-coerce-argument (value descriptor term)
+  (cond
+    ((string= descriptor "f64")
+     (make-rt-float
+      :value (coerce (oracle-int-like-or-float value term) 'double-float)))
+    ((string= descriptor "i64")
+     (make-rt-integer
+      :value (if (rt-integer-p value)
+                 (rt-integer-value value)
+                 (signal-runtime-error :invalid-argument
+                                       "expected integer argument"
+                                       :term term :value value))))
+    ((string= descriptor "bool")
+     (oracle-rt-boolean (oracle-condition-boolean value :term term)))
+    ((member descriptor '("utf8-string" "string") :test #'string=)
+     (make-rt-string
+      :value (if (rt-string-p value)
+                 (rt-string-value value)
+                 (signal-runtime-error :invalid-argument
+                                       "expected string argument"
+                                       :term term :value value))))
+    (t
+     (signal-runtime-error :invalid-argument
+                           (format nil "unsupported FFI descriptor ~S" descriptor)
+                           :term term))))
+
+(defun oracle-int-like-or-float (value term)
+  (cond
+    ((rt-float-p value) (rt-float-value value))
+    ((rt-integer-p value) (rt-integer-value value))
+    (t (signal-runtime-error :invalid-argument
+                             "expected floating-point argument"
+                             :term term :value value))))
+
+(defun foreign-descriptor-wrap-result (value descriptor)
+  (cond
+    ((string= descriptor "f64") (make-rt-float :value (coerce value 'double-float)))
+    ((string= descriptor "i64") (make-rt-integer :value value))
+    ((string= descriptor "bool") (oracle-rt-boolean value))
+    ((member descriptor '("utf8-string" "string") :test #'string=)
+     (make-rt-string :value value))
+    ((string= descriptor "unit") (make-rt-record :slots nil))
+    (t (signal-runtime-error :invalid-argument
+                             (format nil "unsupported FFI result descriptor ~S"
+                                     descriptor)))))
+
+(defun foreign-c-host-function (symbol)
+  (cond
+    ((string= symbol "sin") #'sin)
+    ((string= symbol "cos") #'cos)
+    ((string= symbol "tan") #'tan)
+    ((string= symbol "sqrt") #'sqrt)
+    ((string= symbol "pow") #'expt)
+    ((string= symbol "fabs") #'abs)
+    ((string= symbol "floor") #'floor)
+    ((string= symbol "ceil") #'ceiling)
+    ((string= symbol "exp") #'exp)
+    ((string= symbol "log") #'log)
+    (t nil)))
+
+(defun apply-foreign-oracle (foreign arguments term)
+  (let* ((binding (rt-foreign-binding foreign))
+         (purity (getf binding :purity))
+         (descriptors (getf binding :args))
+         (result-descriptor (getf binding :result))
+         (symbol (getf binding :symbol)))
+    (unless (string= purity "pure")
+      (signal-runtime-error
+       :unsupported-effect-ffi
+       (format nil "effect FFI oracle ~S requires a native runtime adapter"
+               (rt-foreign-id foreign))
+       :term term))
+    (unless (= (length arguments) (length descriptors))
+      (signal-runtime-error
+       :arity-mismatch
+       (format nil "FFI oracle ~S expects ~D argument~:P, got ~D"
+               (rt-foreign-id foreign) (length descriptors)
+               (length arguments))
+       :term term))
+    (let* ((host (foreign-c-host-function symbol))
+           (coerced
+             (mapcar (lambda (value descriptor)
+                       (foreign-descriptor-coerce-argument
+                        value descriptor term))
+                     arguments descriptors)))
+      (unless host
+        (signal-runtime-error
+         :unknown-foreign-symbol
+         (format nil "no host implementation for foreign symbol ~S" symbol)
+         :term term))
+      (let ((raw-arguments
+              (mapcar (lambda (value)
+                        (cond ((rt-float-p value) (rt-float-value value))
+                              ((rt-integer-p value) (rt-integer-value value))
+                              ((rt-string-p value) (rt-string-value value))
+                              (t value)))
+                      coerced)))
+        (handler-case
+            (foreign-descriptor-wrap-result
+             (apply host raw-arguments) result-descriptor)
+          (runtime-error (condition) (error condition))
+          (error (condition)
+            (signal-runtime-error :foreign-call-failed
+                                  (format nil "foreign call ~S failed: ~A"
+                                          symbol condition)
+                                  :term term)))))))
