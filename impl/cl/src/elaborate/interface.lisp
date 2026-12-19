@@ -2238,7 +2238,6 @@
                             (values nil :no-instance)))
                         (push (readback-value value depth)
                               dictionary-args)))
-             (setf dictionary-args (nreverse dictionary-args))
              (let ((new-stack (cons goal-key stack)))
                (dolist (subgoal subgoals)
                  (multiple-value-bind (dict-core status)

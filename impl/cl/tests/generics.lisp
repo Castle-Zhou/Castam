@@ -246,6 +246,17 @@ same: <A: Type | Eq(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
 b: Box(Int) = Wrap(1)
 main: () -> Bool = () => same(b, b)"))))
 
+(test generics-multi-parameter-instance-dictionary-order
+  (is (equal "\"a\""
+             (generics-format
+              "Box = (A: Type, B: Type) => choice { MkBox(A, B) }
+I = interface (T: Type, A: Type) => { get: (T) -> A }
+I(Box(K, V), K) = impl <K: Type, V: Type> {
+  get = (b) => b |> ( (@MkBox(x, _)) => x )
+}
+b: Box(String, Int) = MkBox(\"a\", 1)
+main: () -> String = () => get(b)"))))
+
 (test generics-constraint-lambda-branches
   (is (equal "True"
              (generics-format
