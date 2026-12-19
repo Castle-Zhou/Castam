@@ -5610,7 +5610,12 @@
              state interface item
              :names-p (surface-import-p item)
              :instances-p (surface-import-impl-p item))))
-        (elaborate-module-declarations state module-name declarations)
+        (elaborate-module-declarations
+         state module-name declarations
+         :effectful-names
+         (when ffi-manifest
+           (funcall 'ffi-effectful-declaration-names
+                    declarations ffi-manifest)))
         (dolist (item body-items)
           (multiple-value-bind (new-pending definition)
               (elaborate-toplevel-item state item pending)

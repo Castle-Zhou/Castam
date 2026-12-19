@@ -24,6 +24,12 @@
 (defun stage7-write-module (root module-name source)
   (stage7-write-file root (format nil "~A.ctm" module-name) source))
 
+(defun stage7-runtime-error-code (thunk)
+  (handler-case
+      (progn (funcall thunk) nil)
+    (castam::runtime-error (condition)
+      (castam::runtime-error-code condition))))
+
 (defun stage7-diagnostic-code (result)
   (if (castam::diagnostic-p result)
       (castam::diagnostic-code result)
@@ -863,4 +869,174 @@ main: () -> String = () => describe(final)"))
          (value (castam:run-project root :module "main")))
     (is (castam::rt-string-p value))
     (is (equal "done" (castam::rt-string-value value)))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(defun stage7-device-project (root)
+  (stage7-write-file
+   root "device.d.ctm"
+   "oracle Device: Type
+oracle deviceOpen: (String, affine IO) -> { device: linear Device, io: affine IO }
+oracle deviceClose: (linear Device, affine IO) -> affine IO")
+  (stage7-write-file
+   root "device.ffi.ctm"
+   "target = \"native\"
+libraries = {
+  devicelib = { name = \"mydevice\", mode = \"dynamic\", search = [] }
+}
+oracle Device = {
+  representation = \"opaque-handle\",
+  table = \"device-handles\",
+  cleanup = \"deviceClose\"
+}
+oracle deviceOpen = {
+  library = \"devicelib\", symbol = \"device_open\", abi = \"c\",
+  purity = \"effect\", args = [utf8-string],
+  result = { handle = \"Device\" }, failure = \"runtime-error\"
+}
+oracle deviceClose = {
+  library = \"devicelib\", symbol = \"device_close\", abi = \"c\",
+  purity = \"effect\", args = [{ handle = \"Device\" }],
+  result = unit, failure = \"runtime-error\"
+}")
+  (stage7-write-file
+   root "device.ctm"
+   "openDevice: (String, affine IO) -> { device: linear Device, io: affine IO }
+openDevice = (path, io) => deviceOpen(path, io)
+closeDevice: (linear Device, affine IO) -> affine IO
+closeDevice = (device, io) => deviceClose(device, io)
+export { Device, openDevice, closeDevice }")
+  (stage7-write-file
+   root "main.ctm"
+   "import(\"device\")
+main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
+main = w0 =>
+  let @{ world = w1, io = io0, args = _ } = os.start(w0) in
+  let @{ device = dev, io = io1 } = openDevice(\"dev\", io0) in
+  let io2 = closeDevice(dev, io1) in
+  os.exitFailure(0, io2, w1)"))
+
+(test stage7-effect-ffi-runtime-adapter
+  (let* ((root (stage7-temp-directory))
+         (castam::*foreign-effect-adapters* (make-hash-table :test #'equal))
+         (opened nil)
+         (closed nil))
+    (stage7-device-project root)
+    (castam::register-foreign-effect-adapter
+     "devicelib" "device_open"
+     (lambda (path)
+       (setf opened path)
+       (format nil "handle:~A" path)))
+    (castam::register-foreign-effect-adapter
+     "devicelib" "device_close"
+     (lambda (handle)
+       (setf closed handle)
+       t))
+    (let ((result (castam:run-project root :module "main")))
+      (is (castam::rt-handle-p result))
+      (is (eq :done (castam::rt-handle-state result)))
+      (is (= 0 (castam::rt-handle-exit-code result)))
+      (is (equal "dev" opened))
+      (is (equal (list :handle "Device" :token "handle:dev") closed)))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(test stage7-effect-ffi-runtime-errors
+  (let* ((root (stage7-temp-directory))
+         (castam::*foreign-effect-adapters* (make-hash-table :test #'equal)))
+    (stage7-device-project root)
+    (is (eq :missing-effect-adapter
+            (stage7-diagnostic-code
+             (castam:run-project root :module "main"))))
+    (castam::register-foreign-effect-adapter
+     "devicelib" "device_open"
+     (lambda (path)
+       (declare (ignore path))
+       (error "device backend unavailable")))
+    (is (eq :foreign-call-failed
+            (stage7-diagnostic-code
+             (castam:run-project root :module "main"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let ((binding
+          (list :library "lib"
+                :symbol "bad"
+                :abi "c"
+                :purity "effect"
+                :args (list (list :handle "Device"))
+                :result "unit"
+                :failure "runtime-error"
+                :token-args '((1 . "IO"))
+                :result-layout '(:kind :value))))
+    (let ((castam::*foreign-effect-adapters* (make-hash-table :test #'equal)))
+      (castam::register-foreign-effect-adapter
+       "lib" "bad" (lambda (argument) (declare (ignore argument)) t))
+      (is (eq :ffi-effect-token-mismatch
+              (stage7-runtime-error-code
+               (lambda ()
+                 (castam::apply-foreign-oracle
+                  (castam::make-rt-foreign :id "m:bad" :binding binding)
+                  (list (castam::make-rt-integer :value 1))
+                  nil)))))
+      (is (eq :ffi-handle-mismatch
+              (stage7-runtime-error-code
+               (lambda ()
+                 (castam::apply-foreign-oracle
+                  (castam::make-rt-foreign :id "m:bad" :binding binding)
+                  (list (castam::make-rt-integer :value 1)
+                        (castam::make-rt-io-witness))
+                  nil)))))))
+  (let ((pure-binding
+          (list :library "lib"
+                :symbol "sqrt"
+                :abi "c"
+                :purity "pure"
+                :args '("i64")
+                :result "i64"
+                :failure "none")))
+    (is (eq :ffi-effect-token-mismatch
+            (stage7-runtime-error-code
+             (lambda ()
+               (castam::apply-foreign-oracle
+                (castam::make-rt-foreign :id "m:pure" :binding pure-binding)
+                (list (castam::make-rt-io-witness))
+                nil)))))))
+
+(test stage7-ffi-is-rejected-in-type-level-computation
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "bad.d.ctm"
+                       "oracle bad: (Nat, affine IO) -> Nat")
+    (stage7-write-file
+     root "bad.ffi.ctm"
+     "target = \"native\"
+libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+oracle bad = {
+  library = \"lib\", symbol = \"bad\", abi = \"c\",
+  purity = \"effect\", args = [i64], result = i64, failure = \"runtime-error\"
+}")
+    (stage7-write-file
+     root "bad.ctm"
+     "useBad: (io: affine IO, v: Vect(bad(1, io), Int)) -> Vect(bad(1, io), Int)
+useBad = (io, v) => v
+export { useBad }")
+    (is (eq :impure-in-type
+            (stage7-diagnostic-code
+             (castam:check-project root :module "bad"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "pureop.d.ctm"
+                       "oracle pureOp: (Nat) -> Nat")
+    (stage7-write-file
+     root "pureop.ffi.ctm"
+     "target = \"native\"
+libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+oracle pureOp = {
+  library = \"lib\", symbol = \"pure_op\", abi = \"c\",
+  purity = \"pure\", args = [i64], result = i64, failure = \"none\"
+}")
+    (stage7-write-file
+     root "pureop.ctm"
+     "usePure: (v: Vect(pureOp(1), Int)) -> Vect(pureOp(1), Int)
+usePure = v => v
+export { usePure }")
+    (is (eq :non-total-in-type
+            (stage7-diagnostic-code
+             (castam:check-project root :module "pureop"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))

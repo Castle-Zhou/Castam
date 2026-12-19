@@ -171,11 +171,104 @@
                (t nil))))
     (walk (surface-ast->s-expression surface))))
 
+(defun ffi-surface-unwrap-multiplicity (surface)
+  (let ((erased nil))
+    (loop while (surface-multiplicity-p surface)
+          do (when (string-equal (string (surface-multiplicity-kind surface))
+                                 "erase")
+               (setf erased t))
+             (setf surface (surface-multiplicity-type surface)))
+    (values surface erased)))
+
+(defun ffi-surface-erased-annotation-p (surface)
+  (multiple-value-bind (inner erased)
+      (ffi-surface-unwrap-multiplicity surface)
+    (or erased
+        (and (surface-variable-p inner)
+             (string= (surface-variable-name inner) "Type")))))
+
+(defun ffi-surface-type-head-name (surface)
+  (multiple-value-bind (inner erased)
+      (ffi-surface-unwrap-multiplicity surface)
+    (declare (ignore erased))
+    (loop while (or (surface-application-p inner)
+                    (surface-total-p inner))
+          do (setf inner
+                   (if (surface-application-p inner)
+                       (surface-application-function inner)
+                       (surface-total-type inner))))
+    (when (surface-variable-p inner)
+      (surface-variable-name inner))))
+
+(defun ffi-surface-token-kind (surface)
+  (let ((head (ffi-surface-type-head-name surface)))
+    (cond
+      ((equal head "IO") "IO")
+      ((equal head "World") "World")
+      (t nil))))
+
+(defun ffi-surface-result-layout (result)
+  (multiple-value-bind (inner erased)
+      (ffi-surface-unwrap-multiplicity result)
+    (declare (ignore erased))
+    (when (surface-total-p inner)
+      (setf inner (surface-total-type inner)))
+    (let ((token (ffi-surface-token-kind inner)))
+      (cond
+        (token
+         (list :kind :token :token-kind token))
+        ((surface-combination-type-p inner)
+         (let ((fields nil))
+           (dolist (field (surface-combination-type-keys inner))
+             (when (surface-signature-p field)
+               (let ((annotation (surface-signature-annotation field)))
+                 (unless (ffi-surface-erased-annotation-p annotation)
+                   (let ((field-token (ffi-surface-token-kind annotation)))
+                     (push (if field-token
+                               (list :token field-token)
+                               (list :value))
+                           fields))))))
+           (list :kind :record :fields (nreverse fields))))
+        (t
+         (list :kind :value))))))
+
+(defun ffi-surface-signature-layout (annotation)
+  (multiple-value-bind (inner erased)
+      (ffi-surface-unwrap-multiplicity annotation)
+    (declare (ignore erased))
+    (when (surface-total-p inner)
+      (setf inner (surface-total-type inner)))
+    (when (surface-function-type-p inner)
+      (let ((runtime-index 0)
+            (tokens nil))
+        (dolist (parameter (surface-function-type-parameters inner))
+          (let ((parameter-annotation
+                  (surface-parameter-annotation parameter)))
+            (unless (ffi-surface-erased-annotation-p parameter-annotation)
+              (let ((token (ffi-surface-token-kind parameter-annotation)))
+                (when token
+                  (push (cons runtime-index token) tokens)))
+              (incf runtime-index))))
+        (list :token-args (nreverse tokens)
+              :result-layout
+              (ffi-surface-result-layout
+               (surface-function-type-result inner)))))))
+
+(defun ffi-effectful-declaration-names (declarations manifest)
+  (when manifest
+    (let ((entries (ffi-manifest-oracles manifest)))
+      (loop for declaration in declarations
+            for name = (surface-oracle-name declaration)
+            for binding = (cdr (assoc name entries :test #'string=))
+            when (and binding
+                      (equal (ffi-object-get binding "purity") "effect"))
+            collect name))))
+
 (defun ffi-pure-scalar-p (value)
   (and (stringp value)
        (member value
                '("f64" "f32" "i64" "i32" "u64" "u32"
-                 "bool" "unit" "utf8-string" "string" "bytes")
+                 "bool" "unit" "utf8-string" "utf8string" "string" "bytes")
                :test #'string=)))
 
 (defun ffi-validate-descriptor
@@ -312,7 +405,8 @@
                                  :details (list :path path :name name)))
                   (ffi-validate-argument-list args opaque-names t path)
                   (ffi-validate-descriptor result opaque-names t nil path)
-                  (when (or (null failure) (and (stringp failure) (zerop (length failure))))
+                  (unless (and (stringp failure)
+                               (plusp (length failure)))
                     (module-fail :invalid-ffi-binding
                                  (format nil "pure FFI ~S must declare failure semantics" name)
                                  :details (list :path path :name name))))
@@ -322,7 +416,12 @@
                                  (format nil "effect FFI ~S lacks an effect token in its signature" name)
                                  :details (list :path path :name name)))
                   (ffi-validate-argument-list args opaque-names nil path)
-                  (ffi-validate-descriptor result opaque-names nil t path)))))))
+                  (ffi-validate-descriptor result opaque-names nil t path)
+                  (unless (and (stringp failure)
+                               (plusp (length failure)))
+                    (module-fail :invalid-ffi-binding
+                                 (format nil "effect FFI ~S must declare failure semantics" name)
+                                 :details (list :path path :name name)))))))))
     manifest))
 
 (defun ffi-runtime-descriptor (descriptor)
@@ -345,8 +444,11 @@
           (when (and binding
                      (not (surface-oracle-annotation-ends-in-universe-p
                            (surface-oracle-annotation declaration))))
-            (let ((args (ffi-object-get binding "args"))
-                  (result-value (ffi-object-get binding "result")))
+            (let* ((args (ffi-object-get binding "args"))
+                   (result-value (ffi-object-get binding "result"))
+                   (layout
+                     (ffi-surface-signature-layout
+                      (surface-oracle-annotation declaration))))
               (push
                (cons (format nil "~A:~A" module-name name)
                      (list :library (ffi-object-get binding "library")
@@ -357,6 +459,8 @@
                                    (mapcar #'ffi-runtime-descriptor
                                            (ffi-array-items args)))
                            :result (ffi-runtime-descriptor result-value)
-                           :failure (ffi-object-get binding "failure")))
+                           :failure (ffi-object-get binding "failure")
+                           :token-args (getf layout :token-args)
+                           :result-layout (getf layout :result-layout)))
                result)))))
       (nreverse result))))

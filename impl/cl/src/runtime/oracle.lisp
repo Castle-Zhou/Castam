@@ -1160,8 +1160,58 @@
      (equal (rt-handle-token left) (rt-handle-token right)))
     (t nil)))
 
+(defvar *ffi-handle-counter* 0)
+(defvar *foreign-effect-adapters* (make-hash-table :test #'equal))
+
+(defun register-foreign-effect-adapter (library symbol function)
+  (setf (gethash (list library symbol) *foreign-effect-adapters*)
+        function)
+  function)
+
+(defun foreign-effect-adapter (library symbol)
+  (gethash (list library symbol) *foreign-effect-adapters*))
+
+(defun foreign-runtime-token-kind (value)
+  (cond
+    ((rt-io-witness-p value) "IO")
+    ((and (rt-handle-p value)
+          (eq (rt-handle-representation value) :os-world))
+     "World")
+    (t nil)))
+
+(defun foreign-actual-token-args (arguments)
+  (loop for value in arguments
+        for index from 0
+        for kind = (foreign-runtime-token-kind value)
+        when kind collect (cons index kind)))
+
+(defun foreign-coerced-raw-value (value)
+  (cond
+    ((rt-float-p value) (rt-float-value value))
+    ((rt-integer-p value) (rt-integer-value value))
+    ((rt-string-p value) (rt-string-value value))
+    ((rt-boolean-p value) (rt-boolean-value value))
+    ((and (rt-constructor-p value)
+          (or (equal (rt-constructor-unique-id value)
+                     *true-constructor-unique-id*)
+              (equal (rt-constructor-unique-id value)
+                     *false-constructor-unique-id*)))
+     (oracle-condition-boolean value))
+    (t value)))
+
 (defun foreign-descriptor-coerce-argument (value descriptor term)
   (cond
+    ((and (consp descriptor)
+          (eq (first descriptor) :handle))
+     (let ((type-name (second descriptor)))
+       (unless (and (rt-handle-p value)
+                    (equal (rt-handle-representation value) type-name)
+                    (not (eq (rt-handle-state value) :closed)))
+         (signal-runtime-error
+          :ffi-handle-mismatch
+          (format nil "expected opaque handle of type ~A" type-name)
+          :term term :value value))
+       (list :handle type-name :token (rt-handle-token value))))
     ((string= descriptor "f64")
      (make-rt-float
       :value (coerce (oracle-int-like-or-float value term) 'double-float)))
@@ -1174,7 +1224,7 @@
                                        :term term :value value))))
     ((string= descriptor "bool")
      (oracle-rt-boolean (oracle-condition-boolean value :term term)))
-    ((member descriptor '("utf8-string" "string") :test #'string=)
+    ((member descriptor '("utf8-string" "utf8string" "string") :test #'string=)
      (make-rt-string
       :value (if (rt-string-p value)
                  (rt-string-value value)
@@ -1196,10 +1246,25 @@
 
 (defun foreign-descriptor-wrap-result (value descriptor)
   (cond
-    ((string= descriptor "f64") (make-rt-float :value (coerce value 'double-float)))
+    ((and (consp descriptor)
+          (eq (first descriptor) :handle))
+     (let ((type-name (second descriptor)))
+       (if (and (rt-handle-p value)
+                (equal (rt-handle-representation value) type-name))
+           value
+           (make-rt-handle
+            :token (cond
+                     ((rt-string-p value) (rt-string-value value))
+                     ((stringp value) value)
+                     (t (format nil "ffi-handle-~D"
+                                (incf *ffi-handle-counter*))))
+            :representation type-name
+            :state :live))))
+    ((string= descriptor "f64")
+     (make-rt-float :value (coerce value 'double-float)))
     ((string= descriptor "i64") (make-rt-integer :value value))
     ((string= descriptor "bool") (oracle-rt-boolean value))
-    ((member descriptor '("utf8-string" "string") :test #'string=)
+    ((member descriptor '("utf8-string" "utf8string" "string") :test #'string=)
      (make-rt-string :value value))
     ((string= descriptor "unit") (make-rt-record :slots nil))
     (t (signal-runtime-error :invalid-argument
@@ -1220,16 +1285,64 @@
     ((string= symbol "log") #'log)
     (t nil)))
 
-(defun apply-foreign-oracle (foreign arguments term)
-  (let* ((binding (rt-foreign-binding foreign))
-         (purity (getf binding :purity))
-         (descriptors (getf binding :args))
-         (result-descriptor (getf binding :result))
-         (symbol (getf binding :symbol)))
-    (unless (string= purity "pure")
+(defun foreign-token-argument (arguments token-args kind term)
+  (let ((entry (find kind token-args :key #'cdr :test #'string=)))
+    (unless entry
       (signal-runtime-error
-       :unsupported-effect-ffi
-       (format nil "effect FFI oracle ~S requires a native runtime adapter"
+       :ffi-effect-token-mismatch
+       (format nil "effect FFI result requires a ~A token that was not supplied"
+               kind)
+       :term term))
+    (nth (car entry) arguments)))
+
+(defun foreign-effect-wrap-result
+    (raw layout result-descriptor arguments token-args term)
+  (let ((kind (if layout (getf layout :kind) :value)))
+    (case kind
+      (:token
+       (foreign-token-argument arguments token-args
+                               (getf layout :token-kind) term))
+      (:record
+       (let ((fields (getf layout :fields))
+             (slots nil)
+             (value-count 0))
+         (dolist (field fields)
+           (case (first field)
+             (:token
+              (push (foreign-token-argument
+                     arguments token-args (second field) term)
+                    slots))
+             (:value
+              (incf value-count)
+              (when (> value-count 1)
+                (signal-runtime-error
+                 :ffi-effect-token-mismatch
+                 "effect FFI record result has multiple value fields"
+                 :term term))
+              (push (foreign-descriptor-wrap-result
+                     raw result-descriptor)
+                    slots))
+             (otherwise
+              (signal-runtime-error
+               :internal-invariant
+               "unknown effect FFI result field layout"
+               :term term))))
+         (make-rt-record :slots (nreverse slots))))
+      (:value
+       (foreign-descriptor-wrap-result raw result-descriptor))
+      (otherwise
+       (signal-runtime-error :internal-invariant
+                             "unknown effect FFI result layout"
+                             :term term)))))
+
+(defun apply-pure-foreign-oracle (foreign binding arguments term)
+  (let ((descriptors (getf binding :args))
+        (result-descriptor (getf binding :result))
+        (symbol (getf binding :symbol)))
+    (when (foreign-actual-token-args arguments)
+      (signal-runtime-error
+       :ffi-effect-token-mismatch
+       (format nil "pure FFI oracle ~S cannot receive effect tokens"
                (rt-foreign-id foreign))
        :term term))
     (unless (= (length arguments) (length descriptors))
@@ -1251,12 +1364,7 @@
          (format nil "no host implementation for foreign symbol ~S" symbol)
          :term term))
       (let ((raw-arguments
-              (mapcar (lambda (value)
-                        (cond ((rt-float-p value) (rt-float-value value))
-                              ((rt-integer-p value) (rt-integer-value value))
-                              ((rt-string-p value) (rt-string-value value))
-                              (t value)))
-                      coerced)))
+              (mapcar #'foreign-coerced-raw-value coerced)))
         (handler-case
             (foreign-descriptor-wrap-result
              (apply host raw-arguments) result-descriptor)
@@ -1266,3 +1374,73 @@
                                   (format nil "foreign call ~S failed: ~A"
                                           symbol condition)
                                   :term term)))))))
+
+(defun apply-effect-foreign-oracle (foreign binding arguments term)
+  (let* ((id (rt-foreign-id foreign))
+         (descriptors (getf binding :args))
+         (result-descriptor (getf binding :result))
+         (library (getf binding :library))
+         (symbol (getf binding :symbol))
+         (expected-token-args (getf binding :token-args))
+         (layout (getf binding :result-layout))
+         (actual-token-args (foreign-actual-token-args arguments)))
+    (unless (equal actual-token-args expected-token-args)
+      (signal-runtime-error
+       :ffi-effect-token-mismatch
+       (format nil
+               "effect FFI oracle ~S effect tokens do not match its declaration"
+               id)
+       :term term
+       :value (list :expected expected-token-args
+                    :actual actual-token-args)))
+    (let ((non-token-arguments
+            (remove-if #'foreign-runtime-token-kind arguments)))
+      (unless (= (length non-token-arguments) (length descriptors))
+        (signal-runtime-error
+         :ffi-effect-token-mismatch
+         (format nil
+                 "effect FFI oracle ~S expects ~D marshalled argument~:P, got ~D"
+                 id (length descriptors) (length non-token-arguments))
+         :term term))
+      (let ((adapter (foreign-effect-adapter library symbol)))
+        (unless adapter
+          (signal-runtime-error
+           :missing-effect-adapter
+           (format nil "no host effect adapter for ~S in library ~S"
+                   symbol library)
+           :term term
+           :value (list :library library :symbol symbol)))
+        (let* ((coerced
+                 (mapcar (lambda (value descriptor)
+                           (foreign-descriptor-coerce-argument
+                            value descriptor term))
+                         non-token-arguments descriptors))
+               (raw-arguments
+                 (mapcar #'foreign-coerced-raw-value coerced))
+               (raw
+                 (handler-case
+                     (apply adapter raw-arguments)
+                   (runtime-error (condition) (error condition))
+                   (error (condition)
+                     (signal-runtime-error
+                      :foreign-call-failed
+                      (format nil "effect FFI call ~S (~A) failed: ~A"
+                              symbol library condition)
+                      :term term)))))
+          (foreign-effect-wrap-result
+           raw layout result-descriptor arguments expected-token-args term))))))
+
+(defun apply-foreign-oracle (foreign arguments term)
+  (let* ((binding (rt-foreign-binding foreign))
+         (purity (getf binding :purity)))
+    (cond
+      ((equal purity "pure")
+       (apply-pure-foreign-oracle foreign binding arguments term))
+      ((equal purity "effect")
+       (apply-effect-foreign-oracle foreign binding arguments term))
+      (t
+       (signal-runtime-error
+        :invalid-argument
+        (format nil "FFI oracle ~S has unsupported purity ~S"
+                (rt-foreign-id foreign) purity)
+        :term term)))))
