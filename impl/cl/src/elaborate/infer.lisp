@@ -3545,7 +3545,223 @@
             (make-pattern-subject-let
              rhs-core rhs-type match-core base-depth span rhs-mult)))))))
 
+(defun surface-reference-name (surface)
+  (cond
+    ((surface-variable-p surface)
+     (surface-variable-name surface))
+    ((surface-projection-p surface)
+     (let ((base (surface-reference-name
+                  (surface-projection-object surface))))
+       (when base
+         (format nil "~A.~A" base
+                 (surface-projection-key surface)))))
+    (t nil)))
+
+(defun namespace-definition-kind-p (definition)
+  (and definition
+       (or (member (core-definition-kind definition)
+                   '(:nominal :inductive :oracle))
+           (let ((body (core-definition-body definition)))
+             (and body (core-choice-type-expression-p body))))))
+
+(defun namespace-target-id (state name)
+  (or (lookup-surface-global (elaboration-state-names state) name)
+      (cdr (assoc name *builtin-type-names* :test #'string=))
+      (cdr (assoc name *builtin-oracle-names* :test #'string=))))
+
+(defun namespace-scan-members (state target-name)
+  (let* ((prefix (concatenate 'string target-name "."))
+         (prefix-length (length prefix))
+         (members nil))
+    (dolist (entry (reverse (elaboration-state-names state)))
+      (let ((name (car entry)))
+        (when (and (> (length name) prefix-length)
+                   (string= prefix name :end2 prefix-length)
+                   (not (find #\. name :start prefix-length)))
+          (push (cons (subseq name prefix-length) (cdr entry))
+                members))))
+    members))
+
+(defun namespace-members-for-target (state target-name)
+  (let ((target-id (namespace-target-id state target-name)))
+    (when target-id
+      (let ((registry
+              (assoc target-id
+                     (elaboration-state-namespaces state)
+                     :test #'string=)))
+        (if registry
+            (values (cdr registry) target-id t)
+            (let ((definition
+                    (lookup-core-definition
+                     (elaboration-state-global-env state) target-id)))
+              (when (namespace-definition-kind-p definition)
+                (let ((members (namespace-scan-members state target-name)))
+                  (when members
+                    (values members target-id t))))))))))
+
+(defun namespace-pattern-member-specs (pattern members node)
+  (let ((seen nil)
+        (specs nil))
+    (labels ((add-spec (name id span)
+               (when (member name seen :test #'string=)
+                 (elaborate-fail
+                  :duplicate-binding
+                  (format nil "duplicate pattern binding ~S" name)
+                  pattern
+                  :details (list :name name)))
+               (push name seen)
+               (push (list name id span) specs)))
+      (cond
+        ((surface-open-pattern-p pattern)
+         (when (surface-open-pattern-name pattern)
+           (elaborate-fail
+            :unsupported-syntax
+            "named whole binding of a type namespace is not supported"
+            pattern))
+         (dolist (member members)
+           (add-spec (car member) (cdr member)
+                     (or (surface-open-pattern-span pattern) (surface-span node))))
+         (values (nreverse specs) nil))
+        ((surface-record-pattern-p pattern)
+         (dolist (entry (surface-record-pattern-entries pattern))
+           (let* ((key (surface-record-pattern-entry-key entry))
+                  (member (assoc key members :test #'string=)))
+             (unless member
+               (elaborate-fail
+                :missing-field
+                (format nil "type namespace has no member ~S" key)
+                entry))
+             (let ((sub (surface-record-pattern-entry-pattern entry)))
+               (cond
+                 ((surface-variable-pattern-p sub)
+                  (add-spec (surface-variable-pattern-name sub)
+                            (cdr member)
+                            (or (surface-span entry) (surface-span node))))
+                 ((surface-wildcard-pattern-p sub) nil)
+                 (t
+                  (elaborate-fail
+                   :unsupported-syntax
+                   "namespace member pattern must be a variable or wildcard"
+                   sub))))))
+         (values (nreverse specs) nil))
+        (t
+         (elaborate-fail :unsupported-syntax
+                         "unsupported namespace destructuring pattern"
+                         node))))))
+
+(defun namespace-destructuring-pattern-p (pattern)
+  (or (surface-open-pattern-p pattern)
+      (surface-record-pattern-p pattern)))
+
+(defun namespace-destructuring-specs
+    (state context pattern value node)
+  (when (namespace-destructuring-pattern-p pattern)
+    (let ((target-name (surface-reference-name value)))
+      (when target-name
+        (unless (and (surface-variable-p value)
+                     (elaborate-context-lookup context target-name))
+          (multiple-value-bind (members target-id found)
+              (namespace-members-for-target state target-name)
+            (declare (ignore target-id))
+            (when found
+              (return-from namespace-destructuring-specs
+                (values (namespace-pattern-member-specs
+                         pattern members node)
+                        t)))))))))
+
+(defun namespace-binding-descriptors (state context specs)
+  (let ((global-env (elaboration-state-global-env state))
+        (cur context)
+        (descriptors nil))
+    (dolist (spec specs)
+      (let* ((name (first spec))
+             (id (second spec))
+             (span (third spec))
+             (core-value (make-core-global :id id :span span))
+             (value-type
+               (infer-core-term global-env
+                                (empty-kernel-context) core-value))
+             (type-term (readback-value
+                         value-type (kernel-context-depth cur)))
+             (relevance
+               (if (sem-universe-p value-type) :erased :runtime))
+             (definition
+               (safe-evaluate-core-in-env core-value nil global-env))
+             (binder
+               (make-core-binder
+                :name name
+                :type type-term
+                :multiplicity :default
+                :visibility :explicit
+                :relevance relevance
+                :span span)))
+        (push (list name binder core-value span) descriptors)
+        (setf cur
+              (kernel-context-extend
+               cur name value-type
+               :relevance relevance
+               :definition definition
+               :span span))))
+    (values cur (nreverse descriptors))))
+
+(defun wrap-namespace-binding-lets (specs inner)
+  (let ((body inner))
+    (dolist (spec (reverse specs) body)
+      (setf body
+            (make-core-let
+             :binder (second spec)
+             :value (third spec)
+             :body body
+             :span (fourth spec))))))
+
+(defun elaborate-namespace-let-infer
+    (state context node specs)
+  (let ((global-env (elaboration-state-global-env state)))
+    (multiple-value-bind (body-context descriptors)
+        (namespace-binding-descriptors state context specs)
+      (let* ((body-core
+               (elaborate-infer
+                state body-context (surface-let-body node)))
+             (full-core
+               (wrap-namespace-binding-lets descriptors body-core))
+             (result-type
+               (infer-core-term global-env context full-core)))
+        (when (surface-let-else-branch node)
+          (multiple-value-bind (else-core else-type)
+              (elaborate-infer
+               state context (surface-let-else-branch node))
+            (declare (ignore else-core))
+            (ensure-elaborate-type-compatible
+             state result-type else-type context
+             (kernel-context-depth context)
+             (surface-span (surface-let-else-branch node))
+             (surface-let-else-branch node)
+             :code :branch-type-mismatch)))
+        (values full-core result-type)))))
+
+(defun elaborate-namespace-let-check
+    (state context node expected-type specs)
+  (multiple-value-bind (body-context descriptors)
+      (namespace-binding-descriptors state context specs)
+    (let* ((body-core
+             (elaborate-check
+              state body-context
+              (surface-let-body node) expected-type))
+           (full-core
+             (wrap-namespace-binding-lets descriptors body-core)))
+      (when (surface-let-else-branch node)
+        (elaborate-check
+         state context (surface-let-else-branch node) expected-type))
+      full-core)))
+
 (defun elaborate-let-infer-node (state context node)
+  (multiple-value-bind (specs namespace-p)
+      (namespace-destructuring-specs
+       state context
+       (surface-let-pattern node) (surface-let-value node) node)
+    (when namespace-p
+      (return-from elaborate-let-infer-node
+        (elaborate-namespace-let-infer state context node specs))))
   (when (pattern-contains-constructor-p (surface-let-pattern node))
     (return-from elaborate-let-infer-node
       (elaborate-let-constructor-infer state context node)))
@@ -3589,6 +3805,14 @@
           (values full-core result-type))))))
 
 (defun elaborate-let-check-node (state context node expected-type)
+  (multiple-value-bind (specs namespace-p)
+      (namespace-destructuring-specs
+       state context
+       (surface-let-pattern node) (surface-let-value node) node)
+    (when namespace-p
+      (return-from elaborate-let-check-node
+        (elaborate-namespace-let-check
+         state context node expected-type specs))))
   (when (pattern-contains-constructor-p (surface-let-pattern node))
     (return-from elaborate-let-check-node
       (elaborate-let-constructor-check
@@ -4266,7 +4490,8 @@
                        surface))
       ((surface-namespace-p surface)
        (elaborate-fail :unsupported-namespace
-                       "type namespaces are not supported in stage 2" surface))
+                       "type namespaces are only allowed at top level"
+                       surface))
       ((surface-instance-binding-p surface)
        (elaborate-fail :unsupported-instance
                        "interface instances are not supported in stage 2"
@@ -4514,7 +4739,34 @@
                 (elaboration-state-names state) new-names)
           (values pending nil))))))
 
+(defun elaborate-toplevel-namespace-pattern
+    (state item pending specs)
+  (let ((names (elaboration-state-names state)))
+    (dolist (spec specs)
+      (let ((name (first spec))
+            (id (second spec)))
+        (when (or (reserved-surface-name-p name)
+                  (lookup-surface-global names name)
+                  (assoc name pending :test #'string=))
+          (elaborate-fail
+           :duplicate-definition
+           (format nil "duplicate or reserved top-level name ~S" name)
+           item))
+        (setf names (cons (cons name id) names))))
+    (setf (elaboration-state-names state) names)
+    (values pending nil)))
+
 (defun elaborate-toplevel-pattern-binding (state item pending)
+  (multiple-value-bind (specs namespace-p)
+      (namespace-destructuring-specs
+       state (empty-kernel-context)
+       (surface-pattern-binding-pattern item)
+       (surface-pattern-binding-value item)
+       item)
+    (when namespace-p
+      (return-from elaborate-toplevel-pattern-binding
+        (elaborate-toplevel-namespace-pattern
+         state item pending specs))))
   (when (pattern-contains-constructor-p
          (surface-pattern-binding-pattern item))
     (return-from elaborate-toplevel-pattern-binding
@@ -4606,6 +4858,159 @@
                 (elaboration-state-definitions state) new-definitions
                 (elaboration-state-names state) new-names)
           (values pending nil))))))
+
+(defun namespace-body-entries (body item)
+  (cond
+    ((surface-combination-p body)
+     (surface-combination-keys body))
+    ((surface-combination-type-p body)
+     (surface-combination-type-keys body))
+    (t
+     (elaborate-fail
+      :unsupported-syntax
+      "type namespace body must be a combination"
+      item))))
+
+(defun namespace-qualified-member-name (prefix name)
+  (format nil "~A.~A" prefix name))
+
+(defun namespace-member-surface-item (prefix entry)
+  (cond
+    ((surface-signature-p entry)
+     (values
+      (make-surface-signature
+       :name (namespace-qualified-member-name
+              prefix (surface-signature-name entry))
+       :annotation (surface-signature-annotation entry)
+       :span (surface-span entry))
+      (surface-signature-name entry)
+      :signature))
+    ((surface-binding-p entry)
+     (values
+      (make-surface-binding
+       :name (namespace-qualified-member-name
+              prefix (surface-binding-name entry))
+       :annotation (surface-binding-annotation entry)
+       :value (surface-binding-value entry)
+       :recursive-p (surface-binding-recursive-p entry)
+       :span (surface-span entry))
+      (surface-binding-name entry)
+      :binding))
+    (t
+     (values nil nil nil))))
+
+(defun elaborate-toplevel-namespace (state item top-level-pending)
+  (let* ((target-surface (surface-namespace-target item))
+         (target-name
+           (and (surface-variable-p target-surface)
+                (surface-variable-name target-surface)))
+         (body (surface-namespace-body item))
+         (module-name (elaboration-state-module-name state))
+         (global-env (elaboration-state-global-env state)))
+    (unless target-name
+      (elaborate-fail
+       :invalid-namespace-target
+       "type namespace target must be a type name"
+       item))
+    (let* ((target-id
+             (lookup-surface-global
+              (elaboration-state-names state) target-name))
+           (definition
+             (and target-id
+                  (lookup-core-definition global-env target-id))))
+      (unless (and target-id
+                   (module-prefix-p target-id module-name)
+                   (namespace-definition-kind-p definition))
+        (elaborate-fail
+         :invalid-namespace-target
+         "type namespace must attach to a unique type defined in the same module"
+         item
+         :details (list :target target-name)))
+      (let* ((entries (namespace-body-entries body item))
+             (old-names (elaboration-state-names state))
+             (local-pending nil)
+             (aliases nil)
+             (members nil))
+        (dolist (entry entries)
+          (multiple-value-bind (transformed short kind)
+              (namespace-member-surface-item target-name entry)
+            (unless kind
+              (elaborate-fail
+               :unsupported-syntax
+               "unsupported type namespace member form"
+               entry))
+            (let* ((qualified
+                     (namespace-qualified-member-name target-name short))
+                   (expected-id
+                     (format nil "~A:~A" module-name qualified)))
+              (when (and (eq kind :binding)
+                         (surface-binding-recursive-p entry))
+                (let ((alias (cons short expected-id)))
+                  (push alias aliases)
+                  (setf (elaboration-state-names state)
+                        (cons alias
+                              (elaboration-state-names state)))))
+              (multiple-value-bind (new-local-pending definition)
+                  (elaborate-toplevel-item
+                   state transformed local-pending)
+                (setf local-pending new-local-pending)
+                (when (eq kind :binding)
+                  (unless definition
+                    (elaborate-fail
+                     :internal-error
+                     "type namespace member did not produce a definition"
+                     entry))
+                  (let* ((id (core-definition-id definition))
+                         (alias (cons short id)))
+                    (push alias aliases)
+                    (setf (elaboration-state-names state)
+                          (cons alias
+                                (elaboration-state-names state)))
+                    (push (cons short id) members)))))))
+        (when local-pending
+          (let* ((entry (first local-pending))
+                 (span (getf (cdr entry) :span)))
+            (elaborate-fail
+             :missing-definition
+             (format nil "namespace member signature ~S has no definition"
+                     (car entry))
+             nil
+             :span span)))
+        (let ((current (elaboration-state-names state)))
+          (if (eq current old-names)
+              nil
+              (let ((added nil)
+                    (tail current))
+                (loop while (and tail (not (eq tail old-names)))
+                      do (push (car tail) added)
+                         (setf tail (cdr tail)))
+                (if (eq tail old-names)
+                    (setf (elaboration-state-names state)
+                          (append
+                           (reverse
+                            (remove-if
+                             (lambda (alias-entry)
+                               (member alias-entry aliases
+                                       :test #'equal))
+                             added))
+                           old-names))
+                    (setf (elaboration-state-names state)
+                          (remove-if
+                           (lambda (alias-entry)
+                             (member alias-entry aliases
+                                     :test #'equal))
+                           current))))))
+        (let* ((members (nreverse members))
+               (existing
+                 (assoc target-id
+                        (elaboration-state-namespaces state)
+                        :test #'string=)))
+          (if existing
+              (setf (cdr existing)
+                    (append (cdr existing) members))
+              (push (cons target-id members)
+                    (elaboration-state-namespaces state))))
+        (values top-level-pending nil)))))
 
 (defun elaborate-toplevel-item (state item pending)
   (let ((*definition-coverage-complete-p* t))
@@ -4918,8 +5323,7 @@
      (let ((checked (elaborate-toplevel-instance-binding state item)))
        (values pending checked)))
     ((surface-namespace-p item)
-     (elaborate-fail :unsupported-namespace
-                     "type namespaces are not supported in stage 2" item))
+     (elaborate-toplevel-namespace state item pending))
     (t
      (elaborate-fail :unsupported-syntax
                      "unsupported top-level item in stage 2" item)))))
@@ -4948,7 +5352,26 @@
                   (surface-variable-name surface))))
          (when id
            (push (cons (surface-variable-name surface) id) names)))))
-    (nreverse names)))
+    (let* ((base (nreverse names))
+           (namespaces (elaboration-state-namespaces state))
+           (expanded (copy-list base)))
+      (dolist (entry base)
+        (let ((members
+                (cdr (assoc (cdr entry) namespaces :test #'string=))))
+          (dolist (member members)
+            (let ((exported
+                    (namespace-qualified-member-name
+                     (car entry) (car member))))
+              (unless (assoc exported expanded :test #'string=)
+                (setf expanded
+                      (append expanded
+                              (list (cons exported (cdr member))))))))))
+      expanded)))
+
+(defun module-interface-namespaces-for (state exported-ids)
+  (loop for entry in (elaboration-state-namespaces state)
+        when (member (car entry) exported-ids :test #'string=)
+        collect (cons (car entry) (copy-list (cdr entry)))))
 
 (defun core-signature-ends-in-universe-p (core)
   (cond
@@ -5182,6 +5605,9 @@
                     :unique-constructors
                     (module-interface-unique-constructors-for
                      state module-name (mapcar #'cdr export-names))
+                    :namespaces
+                    (module-interface-namespaces-for
+                     state (mapcar #'cdr export-names))
                     :ffi-manifest ffi-manifest)))
             (values checked-program interface)))))))
 

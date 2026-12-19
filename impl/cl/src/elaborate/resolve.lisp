@@ -157,6 +157,7 @@
   (interfaces nil)
   (instances nil)
   (unique-constructors nil)
+  (namespaces nil)
   (ffi-manifest nil))
 
 (defun module-fail (code message &key span details)
@@ -193,6 +194,7 @@
   (instances nil)
   (impl-imports nil)
   (instance-counter 0)
+  (namespaces nil)
   (unique-constructors (initial-unique-constructors)))
 
 (defun lookup-unique-constructor (state name)

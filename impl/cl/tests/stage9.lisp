@@ -40,6 +40,30 @@
                (castam::oracle-format-value result)))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
 
+(test stage9-namespace-export-and-import
+  (is (equal "42"
+             (let ((root (stage9-temp-directory)))
+               (unwind-protect
+                    (progn
+                      (stage9-write-file
+                       root "types.ctm"
+                       "PIN = newtype String
+PIN {
+  answer: Int = 41
+}
+export { PIN }")
+                      (stage9-write-file
+                       root "main.ctm"
+                       "import(\"types\")
+main: () -> Int = () => (answer where PIN) + PIN.answer - 40")
+                      (let ((result (castam:run-project root :module "main")))
+                        (if (castam::diagnostic-p result)
+                            (list :diagnostic
+                                  (castam::diagnostic-code result)
+                                  (castam::diagnostic-message result))
+                            (castam::oracle-format-value result))))
+                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
+
 (test stage9-std-set-and-list-core
   (is (equal "S(S(S(Z)))"
              (stage9-format-module
