@@ -157,6 +157,21 @@
          (or (and (null left) (null right))
              (equal left right)))))
 
+(defun core-global-application-parts (term)
+  (cond
+    ((core-global-p term)
+     (values (core-global-id term) nil t))
+    ((core-app-group-p term)
+     (multiple-value-bind (id groups ok)
+         (core-global-application-parts (core-app-group-function term))
+       (if ok
+           (values id
+                   (append groups
+                           (list (core-app-group-arguments term)))
+                   t)
+           (values nil nil nil))))
+    (t (values nil nil nil))))
+
 (defun eval-core (term env global-env)
   (etypecase term
     (core-var
@@ -225,17 +240,26 @@
                                  (eval-core argument env global-env))
                                (core-app-group-arguments term)))
             (result (apply-semantic-function function arguments)))
-       (when (and (core-global-p function-term)
-                  (or (sem-blocked-case-p result)
-                      (sem-blocked-if-p result)))
-         (let* ((id (core-global-id function-term))
-                (definition (lookup-core-definition global-env id)))
-           (when (unfold-definition-p definition)
-             (setf result
-                   (make-sem-neutral
-                    :head (make-sem-neutral-head :kind :global :value id)
-                    :spine (list (make-sem-neutral-app :arguments arguments))
-                    :global-env global-env)))))
+       (when (or (sem-blocked-case-p result)
+                 (sem-blocked-if-p result))
+         (multiple-value-bind (id groups ok)
+             (core-global-application-parts term)
+           (when ok
+             (let ((definition (lookup-core-definition global-env id)))
+               (when (unfold-definition-p definition)
+                 (setf result
+                       (make-sem-neutral
+                        :head (make-sem-neutral-head :kind :global :value id)
+                        :spine
+                        (mapcar
+                         (lambda (group)
+                           (make-sem-neutral-app
+                            :arguments
+                            (mapcar (lambda (argument)
+                                      (eval-core argument env global-env))
+                                    group)))
+                         groups)
+                        :global-env global-env)))))))
        (when (and (core-global-p function-term)
                   (or (sem-choice-type-p result)
                       (sem-newtype-type-p result)))
