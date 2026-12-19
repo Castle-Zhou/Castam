@@ -172,6 +172,23 @@
     (is (search "Cons(1, Cons(2, Nil)): List(Int)" output))
     (is (search "List(Int)" output))))
 
+(test repl-diagnostic-source-snippet
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines '("#" ":quit"))
+    (is (= 0 code))
+    (is (equal "" output))
+    (is (search (format nil
+                        "lex/lex-error at 1:1: unexpected character '#'~% |~C#~% |~C^~%"
+                        #\Tab #\Tab)
+                error-output)))
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines '("bad: Int = \"no\"" ":quit"))
+    (is (= 0 code))
+    (is (equal "" output))
+    (is (search "elaborate/type-mismatch at 1:" error-output))
+    (is (search (format nil " |~Cbad: Int = \"no\"~%" #\Tab) error-output))
+    (is (search (format nil " |~C           ^~%" #\Tab) error-output))))
+
 (test repl-function-and-universe-type-display
   (multiple-value-bind (code output error-output)
       (repl-run-lines

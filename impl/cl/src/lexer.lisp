@@ -41,6 +41,18 @@
 
 ;;; char's utility fn
 
+(defun format-character-literal (character)
+  "format character in Castam character literal syntax"
+  (with-output-to-string (stream)
+    (write-char #\' stream)
+    (case character
+      (#\' (write-string "\\'" stream))
+      (#\\ (write-string "\\\\" stream))
+      (#\NewLine (write-string "\\n" stream))
+      (#\Tab (write-string "\\t" stream))
+      (otherwise (write-char character stream)))
+    (write-char #\' stream)))
+
 (defun ascii-letter-p (ch)
   "check if ch is a ascii letter"
   (and ch
@@ -257,7 +269,8 @@
           (values :punctuator lexeme nil))
         (signal-lexer-error
          scanner
-         (format nil "unexpected character ~S" (lexer-peek scanner))))))
+         (format nil "unexpected character ~A"
+                 (format-character-literal (lexer-peek scanner)))))))
 
 (defun scan-token (scanner)
   "move scanner through a token"

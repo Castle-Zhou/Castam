@@ -214,6 +214,12 @@ unused: () -> Int = () => 1"
     (is (castam::diagnostic-p result))
     (is (eq :lex-error (castam::diagnostic-code result)))
     (is (castam::diagnostic-span result)))
+  (let ((result (castam:check-source "#")))
+    (is (castam::diagnostic-p result))
+    (is (eq :lex-error (castam::diagnostic-code result)))
+    (is (equal "unexpected character '#'"
+               (castam::diagnostic-message result)))
+    (is (equal "#" (castam::diagnostic-source result))))
   (let ((result (castam:check-source "main: Int = \"Castam\"")))
     (is (castam::diagnostic-p result))
     (is (eq :type-mismatch (castam::diagnostic-code result)))

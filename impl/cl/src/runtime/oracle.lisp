@@ -91,15 +91,7 @@
     (write-char #\" stream)))
 
 (defun oracle-format-character (character)
-  (with-output-to-string (stream)
-    (write-char #\' stream)
-    (case character
-      (#\' (write-string "\\'" stream))
-      (#\\ (write-string "\\\\" stream))
-      (#\NewLine (write-string "\\n" stream))
-      (#\Tab (write-string "\\t" stream))
-      (otherwise (write-char character stream)))
-    (write-char #\' stream)))
+  (format-character-literal character))
 
 (defun cl-format-value (value)
   (typecase value

@@ -1,37 +1,7 @@
 (in-package #:castam)
 
-(defun cli-json-escape (string)
-  (with-output-to-string (output)
-    (loop for character across string
-          do (case character
-               (#\" (write-string "\\\"" output))
-               (#\\ (write-string "\\\\" output))
-               (#\NewLine (write-string "\\n" output))
-               (#\Return (write-string "\\r" output))
-               (#\Tab (write-string "\\t" output))
-               (otherwise (write-char character output))))))
-
-(defun diagnostic-json-string (diagnostic)
-  (let* ((span (diagnostic-span diagnostic))
-         (span-json
-           (if span
-               (format nil
-                       "\"span\":{\"start-line\":~D,\"start-column\":~D,\"end-line\":~D,\"end-column\":~D}"
-                       (span-start-line span)
-                       (span-start-column span)
-                       (span-end-line span)
-                       (span-end-column span))
-               "\"span\":null")))
-    (format nil
-            "{\"phase\":\"~(~A~)\",\"code\":\"~(~A~)\",\"message\":\"~A\",~A}"
-            (diagnostic-phase diagnostic)
-            (diagnostic-code diagnostic)
-            (cli-json-escape (or (diagnostic-message diagnostic) ""))
-            span-json)))
-
 (defun cli-write-diagnostic (diagnostic stream)
-  (write-line (diagnostic-json-string diagnostic) stream)
-  (finish-output stream))
+  (write-diagnostic-report diagnostic stream))
 
 (defun cli-usage (stream)
   (write-line "Usage:" stream)

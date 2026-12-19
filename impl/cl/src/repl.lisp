@@ -49,20 +49,7 @@
       :message (format nil "~A" condition)))))
 
 (defun repl-print-diagnostic (diagnostic stream)
-  (let ((span (diagnostic-span diagnostic)))
-    (if span
-        (repl-write-line stream
-                         "~(~A~)/~(~A~) at ~D:~D: ~A"
-                         (diagnostic-phase diagnostic)
-                         (diagnostic-code diagnostic)
-                         (span-start-line span)
-                         (span-start-column span)
-                         (diagnostic-message diagnostic))
-        (repl-write-line stream
-                         "~(~A~)/~(~A~): ~A"
-                         (diagnostic-phase diagnostic)
-                         (diagnostic-code diagnostic)
-                         (diagnostic-message diagnostic)))))
+  (write-diagnostic-report diagnostic stream))
 
 (defun repl-shorten-global-id (id)
   (let ((module-prefix (format nil "~A:" *repl-format-module-name*)))
@@ -300,7 +287,8 @@
         (write-string (repl-entry-source entry) stream)))))
 
 (defun repl-parse-source (source)
-  (let ((program nil)
+  (let ((*diagnostic-source* source)
+        (program nil)
         (program-condition nil))
     (handler-case
         (setf program (parse-program-raw source))
@@ -328,12 +316,13 @@
                                program-condition)))))))))
 
 (defun repl-parse-program-source (source)
-  (handler-case
-      (values (parse-program-raw source) nil)
-    (lexer-error (condition)
-      (values nil (lexer-error->diagnostic condition)))
-    (parser-error (condition)
-      (values nil (parser-error->diagnostic condition)))))
+  (let ((*diagnostic-source* source))
+    (handler-case
+        (values (parse-program-raw source) nil)
+      (lexer-error (condition)
+        (values nil (lexer-error->diagnostic condition)))
+      (parser-error (condition)
+        (values nil (parser-error->diagnostic condition))))))
 
 (defun repl-check-session-program (session program)
   (check-program-in-project
@@ -608,16 +597,20 @@
           (repl-format-core-term type-term))
         "?")))
 
-(defun repl-check-expression (session expression)
+(defun repl-check-expression (session expression &optional source)
   (let* ((name (format nil "__repl_expr_~D"
                        (incf (repl-session-counter session))))
-         (program (repl-expression-program session expression name)))
-    (values (repl-check-session-program session program)
-            name)))
+         (program (repl-expression-program session expression name))
+         (checked
+           (if source
+               (let ((*diagnostic-source* source))
+                 (repl-check-session-program session program))
+               (repl-check-session-program session program))))
+    (values checked name)))
 
-(defun repl-print-expression-type (session expression)
+(defun repl-print-expression-type (session expression &optional source)
   (multiple-value-bind (checked name)
-      (repl-check-expression session expression)
+      (repl-check-expression session expression source)
     (if (diagnostic-p checked)
         (repl-print-diagnostic checked (repl-session-error-output session))
         (let ((id (format nil "~A:~A"
@@ -627,60 +620,61 @@
                            (repl-definition-type-string
                             checked id (repl-session-module-name session)))))))
 
-(defun repl-evaluate-expression (session expression)
-  (multiple-value-bind (checked name)
-      (repl-check-expression session expression)
-    (if (diagnostic-p checked)
-        (repl-print-diagnostic checked (repl-session-error-output session))
-        (let* ((module-name (repl-session-module-name session))
-               (id (format nil "~A:~A" module-name name))
-               (type-value (repl-definition-type-value checked id))
-               (type-string
-                 (repl-definition-type-string checked id module-name)))
-          (handler-case
-              (let* ((erased-program (erase-program checked))
-                     (erased-definition
-                       (find id
-                             (erased-program-definitions erased-program)
-                             :key #'erased-definition-id
-                             :test #'string=)))
-                (if (null erased-definition)
-                    (repl-write-line (repl-session-output session)
-                                     "(type-level) ~A" type-string)
-                    (let ((value
-                            (eval-erased-term
-                             (erased-definition-body erased-definition)
-                             erased-program
-                             nil)))
+(defun repl-evaluate-expression (session expression &optional source)
+  (let ((*diagnostic-source* source))
+    (multiple-value-bind (checked name)
+        (repl-check-expression session expression source)
+      (if (diagnostic-p checked)
+          (repl-print-diagnostic checked (repl-session-error-output session))
+          (let* ((module-name (repl-session-module-name session))
+                 (id (format nil "~A:~A" module-name name))
+                 (type-value (repl-definition-type-value checked id))
+                 (type-string
+                   (repl-definition-type-string checked id module-name)))
+            (handler-case
+                (let* ((erased-program (erase-program checked))
+                       (erased-definition
+                         (find id
+                               (erased-program-definitions erased-program)
+                               :key #'erased-definition-id
+                               :test #'string=)))
+                  (if (null erased-definition)
                       (repl-write-line (repl-session-output session)
-                                       "~A: ~A"
-                                       (repl-format-typed-value
-                                        value type-value)
-                                       type-string))))
-            (erasure-error (condition)
-              (repl-print-diagnostic
-               (erasure-error->diagnostic condition)
-               (repl-session-error-output session)))
-            (runtime-error (condition)
-              (repl-print-diagnostic
-               (runtime-error->diagnostic condition)
-               (repl-session-error-output session)))
-            (core-type-error (condition)
-              (repl-print-diagnostic
-               (core-type-error->diagnostic condition)
-               (repl-session-error-output session)))
-            (core-definition-error (condition)
-              (repl-print-diagnostic
-               (core-definition-error->diagnostic condition)
-               (repl-session-error-output session)))
-            (core-eval-error (condition)
-              (repl-print-diagnostic
-               (core-eval-error->diagnostic condition)
-               (repl-session-error-output session)))
-            (core-syntax-error (condition)
-              (repl-print-diagnostic
-               (core-syntax-error->diagnostic condition)
-               (repl-session-error-output session))))))))
+                                       "(type-level) ~A" type-string)
+                      (let ((value
+                              (eval-erased-term
+                               (erased-definition-body erased-definition)
+                               erased-program
+                               nil)))
+                        (repl-write-line (repl-session-output session)
+                                         "~A: ~A"
+                                         (repl-format-typed-value
+                                          value type-value)
+                                         type-string))))
+              (erasure-error (condition)
+                (repl-print-diagnostic
+                 (erasure-error->diagnostic condition)
+                 (repl-session-error-output session)))
+              (runtime-error (condition)
+                (repl-print-diagnostic
+                 (runtime-error->diagnostic condition)
+                 (repl-session-error-output session)))
+              (core-type-error (condition)
+                (repl-print-diagnostic
+                 (core-type-error->diagnostic condition)
+                 (repl-session-error-output session)))
+              (core-definition-error (condition)
+                (repl-print-diagnostic
+                 (core-definition-error->diagnostic condition)
+                 (repl-session-error-output session)))
+              (core-eval-error (condition)
+                (repl-print-diagnostic
+                 (core-eval-error->diagnostic condition)
+                 (repl-session-error-output session)))
+              (core-syntax-error (condition)
+                (repl-print-diagnostic
+                 (core-syntax-error->diagnostic condition)
+                 (repl-session-error-output session)))))))))
 
 (defun repl-write-run-result (session result)
   (cond
@@ -715,82 +709,83 @@
                 (declare (ignore reason))
                 ok)))))
 
-(defun repl-run-with-world-expression (session expression)
-  (multiple-value-bind (checked name)
-      (repl-check-expression session expression)
-    (if (diagnostic-p checked)
-        (repl-print-diagnostic checked (repl-session-error-output session))
-        (let* ((module-name (repl-session-module-name session))
-               (id (format nil "~A:~A" module-name name))
-               (definition
-                 (find id (checked-program-definitions checked)
-                       :key #'core-definition-id
-                       :test #'string=))
-               (global-env (checked-program-global-env checked))
-               (signature
-                 (when definition (core-definition-signature definition)))
-               (type
-                 (when signature
-                   (handler-case (eval-core signature nil global-env)
-                     (core-eval-error () nil)))))
-          (unless (repl-with-world-entry-type-p type global-env)
-            (repl-print-diagnostic
-             (make-diagnostic
-              :phase :repl
-              :code :with-world-entry-type
-              :message
-              ":with-world expects an expression of type affine OSWorld(Ready) -> R")
-             (repl-session-error-output session))
-            (return-from repl-run-with-world-expression))
-          (handler-case
-              (let* ((erased-program (erase-program checked))
-                     (erased-definition
-                       (find id
-                             (erased-program-definitions erased-program)
-                             :key #'erased-definition-id
-                             :test #'string=)))
-                (if (null erased-definition)
-                    (repl-write-line
-                     (repl-session-error-output session)
-                     ":with-world expression has no runtime representation")
-                    (let* ((handle
-                             (runtime-make-osworld-handle
-                              :ready :token "repl-os-world-0"))
-                           (argument
-                             (make-erased-runtime-value :value handle))
-                           (value
-                             (eval-erased-term
-                              (make-erased-app
-                               :function
-                               (erased-definition-body erased-definition)
-                               :arguments (list argument))
-                              erased-program
-                              nil)))
-                      (repl-write-run-result session value))))
-            (erasure-error (condition)
+(defun repl-run-with-world-expression (session expression &optional source)
+  (let ((*diagnostic-source* source))
+    (multiple-value-bind (checked name)
+        (repl-check-expression session expression source)
+      (if (diagnostic-p checked)
+          (repl-print-diagnostic checked (repl-session-error-output session))
+          (let* ((module-name (repl-session-module-name session))
+                 (id (format nil "~A:~A" module-name name))
+                 (definition
+                   (find id (checked-program-definitions checked)
+                         :key #'core-definition-id
+                         :test #'string=))
+                 (global-env (checked-program-global-env checked))
+                 (signature
+                   (when definition (core-definition-signature definition)))
+                 (type
+                   (when signature
+                     (handler-case (eval-core signature nil global-env)
+                       (core-eval-error () nil)))))
+            (unless (repl-with-world-entry-type-p type global-env)
               (repl-print-diagnostic
-               (erasure-error->diagnostic condition)
-               (repl-session-error-output session)))
-            (runtime-error (condition)
-              (repl-print-diagnostic
-               (runtime-error->diagnostic condition)
-               (repl-session-error-output session)))
-            (core-type-error (condition)
-              (repl-print-diagnostic
-               (core-type-error->diagnostic condition)
-               (repl-session-error-output session)))
-            (core-definition-error (condition)
-              (repl-print-diagnostic
-               (core-definition-error->diagnostic condition)
-               (repl-session-error-output session)))
-            (core-eval-error (condition)
-              (repl-print-diagnostic
-               (core-eval-error->diagnostic condition)
-               (repl-session-error-output session)))
-            (core-syntax-error (condition)
-              (repl-print-diagnostic
-               (core-syntax-error->diagnostic condition)
-               (repl-session-error-output session))))))))
+               (make-diagnostic
+                :phase :repl
+                :code :with-world-entry-type
+                :message
+                ":with-world expects an expression of type affine OSWorld(Ready) -> R")
+               (repl-session-error-output session))
+              (return-from repl-run-with-world-expression))
+            (handler-case
+                (let* ((erased-program (erase-program checked))
+                       (erased-definition
+                         (find id
+                               (erased-program-definitions erased-program)
+                               :key #'erased-definition-id
+                               :test #'string=)))
+                  (if (null erased-definition)
+                      (repl-write-line
+                       (repl-session-error-output session)
+                       ":with-world expression has no runtime representation")
+                      (let* ((handle
+                               (runtime-make-osworld-handle
+                                :ready :token "repl-os-world-0"))
+                             (argument
+                               (make-erased-runtime-value :value handle))
+                             (value
+                               (eval-erased-term
+                                (make-erased-app
+                                 :function
+                                 (erased-definition-body erased-definition)
+                                 :arguments (list argument))
+                                erased-program
+                                nil)))
+                        (repl-write-run-result session value))))
+              (erasure-error (condition)
+                (repl-print-diagnostic
+                 (erasure-error->diagnostic condition)
+                 (repl-session-error-output session)))
+              (runtime-error (condition)
+                (repl-print-diagnostic
+                 (runtime-error->diagnostic condition)
+                 (repl-session-error-output session)))
+              (core-type-error (condition)
+                (repl-print-diagnostic
+                 (core-type-error->diagnostic condition)
+                 (repl-session-error-output session)))
+              (core-definition-error (condition)
+                (repl-print-diagnostic
+                 (core-definition-error->diagnostic condition)
+                 (repl-session-error-output session)))
+              (core-eval-error (condition)
+                (repl-print-diagnostic
+                 (core-eval-error->diagnostic condition)
+                 (repl-session-error-output session)))
+              (core-syntax-error (condition)
+                (repl-print-diagnostic
+                 (core-syntax-error->diagnostic condition)
+                 (repl-session-error-output session)))))))))
 
 (defun repl-execute-definition (session source program)
   (let ((old-entries (repl-session-entries session)))
@@ -804,7 +799,10 @@
             (setf (repl-session-entries session) old-entries)
             (repl-print-diagnostic parse-diagnostic
                                    (repl-session-error-output session)))
-          (let ((result (repl-check-session-program session full-program)))
+          (let ((result
+                  (let ((*diagnostic-source*
+                          (repl-session-source session)))
+                    (repl-check-session-program session full-program))))
             (if (diagnostic-p result)
                 (progn
                   (setf (repl-session-entries session) old-entries)
@@ -826,7 +824,7 @@
        (when (surface-program-items parsed)
          (repl-execute-definition session source parsed)))
       ((eq kind :expression)
-       (repl-evaluate-expression session parsed)))))
+       (repl-evaluate-expression session parsed source)))))
 
 (defun repl-split-words (string)
   (let ((words nil)
@@ -851,7 +849,10 @@
       (if parse-diagnostic
           (repl-print-diagnostic parse-diagnostic
                                  (repl-session-error-output session))
-          (let ((checked (repl-check-session-program session program)))
+          (let ((checked
+                  (let ((*diagnostic-source*
+                          (repl-session-source session)))
+                    (repl-check-session-program session program))))
             (if (diagnostic-p checked)
                 (repl-print-diagnostic checked
                                        (repl-session-error-output session))
@@ -894,7 +895,10 @@
                   (setf (repl-session-entries session) old-entries)
                   (repl-print-diagnostic parse-diagnostic
                                          (repl-session-error-output session)))
-                (let ((result (repl-check-session-program session full-program)))
+                (let ((result
+                        (let ((*diagnostic-source*
+                                (repl-session-source session)))
+                          (repl-check-session-program session full-program))))
                   (if (diagnostic-p result)
                       (progn
                         (setf (repl-session-entries session) old-entries)
@@ -934,7 +938,10 @@
                   (setf (repl-session-entries session) old-entries)
                   (repl-print-diagnostic parse-diagnostic
                                          (repl-session-error-output session)))
-                (let ((result (repl-check-session-program session full-program)))
+                (let ((result
+                        (let ((*diagnostic-source*
+                                (repl-session-source session)))
+                          (repl-check-session-program session full-program))))
                   (if (diagnostic-p result)
                       (progn
                         (setf (repl-session-entries session) old-entries)
@@ -984,7 +991,8 @@
      (if (zerop (length argument))
          (repl-write-line (repl-session-error-output session)
                           ":type requires an expression")
-         (let ((parsed nil)
+         (let ((*diagnostic-source* argument)
+               (parsed nil)
                (condition nil))
            (handler-case
                (setf parsed (parse-expression-raw argument))
@@ -996,7 +1004,7 @@
                (repl-print-diagnostic
                 (repl-condition->diagnostic condition)
                 (repl-session-error-output session))
-               (repl-print-expression-type session parsed))))
+               (repl-print-expression-type session parsed argument))))
      (values t nil))
     ((string= command ":load")
      (if (zerop (length argument))
@@ -1018,6 +1026,7 @@
     ((string= command ":with-world")
      (let* ((expression-source
               (if (zerop (length argument)) "main" argument))
+            (*diagnostic-source* expression-source)
             (parsed nil)
             (condition nil))
        (handler-case
@@ -1030,7 +1039,7 @@
            (repl-print-diagnostic
             (repl-condition->diagnostic condition)
             (repl-session-error-output session))
-           (repl-run-with-world-expression session parsed)))
+           (repl-run-with-world-expression session parsed expression-source)))
      (values t nil))
     ((string= command ":paste")
      (values t nil :paste))

@@ -49,8 +49,11 @@
              (cli-run-command (list "run" (namestring root)))
            (is (= 1 code))
            (is (equal "" output))
-           (is (search "\"phase\":\"elaborate\"" error-output))
-           (is (search "\"code\":\"type-mismatch\"" error-output)))
+           (is (search "elaborate/type-mismatch" error-output))
+           (is (search "type mismatch" error-output))
+           (is (search (format nil " |~Cmain: () -> Int = () => \"bad\"~%"
+                               #\Tab)
+                       error-output)))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
   (let* ((root (cli-temp-directory)))
     (cli-write-file root "main.ctm"

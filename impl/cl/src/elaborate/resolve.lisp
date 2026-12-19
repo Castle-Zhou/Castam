@@ -1,5 +1,7 @@
 (in-package #:castam)
 
+(defparameter *diagnostic-source* nil)
+
 (defstruct diagnostic
   (phase :elaborate)
   code
@@ -8,7 +10,8 @@
   expected
   actual
   term
-  details)
+  details
+  source)
 
 (define-condition castam-elaboration-error (error)
   ((diagnostic
@@ -39,7 +42,8 @@
           :expected expected
           :actual actual
           :term term
-          :details details)))
+          :details details
+          :source *diagnostic-source*)))
 
 (defun core-type-error->diagnostic (condition)
   (make-diagnostic
@@ -51,27 +55,31 @@
    :actual (core-type-error-actual condition)
    :term (core-type-error-term condition)
    :details (list :reason (core-type-error-reason condition)
-                  :id (core-type-error-id condition))))
+                  :id (core-type-error-id condition))
+   :source *diagnostic-source*))
 
 (defun core-definition-error->diagnostic (condition)
   (make-diagnostic
    :phase :kernel
    :code :duplicate-definition
    :message (core-definition-error-message condition)
-   :details (list :id (core-definition-error-id condition))))
+   :details (list :id (core-definition-error-id condition))
+   :source *diagnostic-source*))
 
 (defun core-eval-error->diagnostic (condition)
   (make-diagnostic
    :phase :kernel
    :code (core-eval-error-kind condition)
    :message (core-eval-error-message condition)
-   :term (core-eval-error-term condition)))
+   :term (core-eval-error-term condition)
+   :source *diagnostic-source*))
 
 (defun core-syntax-error->diagnostic (condition)
   (make-diagnostic
    :phase :kernel
    :code :core-syntax-error
-   :message (core-syntax-error-message condition)))
+   :message (core-syntax-error-message condition)
+   :source *diagnostic-source*))
 
 (defun surface-span (node)
   (when node
@@ -153,7 +161,8 @@
           :code code
           :message message
           :span span
-          :details details)))
+          :details details
+          :source *diagnostic-source*)))
 
 (defparameter *prelude-effect-oracle-names*
   '("spawn" "actorSend" "actorStop" "actorJoin"

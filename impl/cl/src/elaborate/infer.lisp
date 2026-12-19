@@ -5668,22 +5668,23 @@
                 :module-name "std"
                 :global-env (standard-core-environment)))
         (pending nil))
-    (dolist (item (surface-program-items
-                   (parse-program-raw *prelude-source*)))
-      (if (surface-oracle-p item)
-          (elaborate-module-declarations
-           state "std" (list item)
-           :total-functions-p t
-           :effectful-names *prelude-effect-oracle-names*
-           :unrestricted-names *prelude-unrestricted-oracle-names*)
-          (multiple-value-bind (new-pending definition)
-              (elaborate-toplevel-item state item pending)
-            (declare (ignore definition))
-            (setf pending new-pending))))
-    (when pending
-      (elaborate-fail :missing-definition
-                      "prelude has an unfinished signature"
-                      nil))
+    (let ((*diagnostic-source* *prelude-source*))
+      (dolist (item (surface-program-items
+                     (parse-program-raw *prelude-source*)))
+        (if (surface-oracle-p item)
+            (elaborate-module-declarations
+             state "std" (list item)
+             :total-functions-p t
+             :effectful-names *prelude-effect-oracle-names*
+             :unrestricted-names *prelude-unrestricted-oracle-names*)
+            (multiple-value-bind (new-pending definition)
+                (elaborate-toplevel-item state item pending)
+              (declare (ignore definition))
+              (setf pending new-pending))))
+      (when pending
+        (elaborate-fail :missing-definition
+                        "prelude has an unfinished signature"
+                        nil)))
     (let ((prelude-definitions
             (nreverse (elaboration-state-definitions state))))
       (setf (elaboration-state-definitions state) nil

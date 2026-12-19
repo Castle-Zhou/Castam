@@ -6,7 +6,8 @@
   surface
   dependencies
   (declarations nil)
-  (ffi-manifest nil))
+  (ffi-manifest nil)
+  (source nil))
 
 (defun root-directory-string (root)
   (let ((string (etypecase root
@@ -79,6 +80,17 @@
             while line
             do (write-string line output)
                (terpri output)))))
+
+(defun parse-with-diagnostic-source (source thunk)
+  (let ((*diagnostic-source* source))
+    (handler-case
+        (funcall thunk)
+      (lexer-error (condition)
+        (error 'castam-elaboration-error
+               :diagnostic (lexer-error->diagnostic condition)))
+      (parser-error (condition)
+        (error 'castam-elaboration-error
+               :diagnostic (parser-error->diagnostic condition))))))
 
 (defun builtin-std-library-root ()
   (handler-case
@@ -192,12 +204,21 @@
          (multiple-value-bind (path declaration binding)
              (resolve-module-source-path search-roots module-path node)
            (let* ((source (read-source-file path))
-                  (surface (parse-program-raw source))
+                  (surface
+                    (parse-with-diagnostic-source
+                     source
+                     (lambda () (parse-program-raw source))))
                   (dependencies (surface-module-dependencies surface))
-                  (declarations
+                  (declaration-source
                     (when declaration
-                      (parse-declaration-overlay-source
-                       (read-source-file declaration))))
+                      (read-source-file declaration)))
+                  (declarations
+                    (when declaration-source
+                      (parse-with-diagnostic-source
+                       declaration-source
+                       (lambda ()
+                         (parse-declaration-overlay-source
+                          declaration-source)))))
                   (ffi-manifest
                     (cond
                       ((and declarations (not binding))
@@ -207,7 +228,11 @@
                       (binding
                        (let* ((binding-source (read-source-file binding))
                               (manifest
-                                (parse-ffi-manifest-source binding-source)))
+                                (parse-with-diagnostic-source
+                                 binding-source
+                                 (lambda ()
+                                   (parse-ffi-manifest-source
+                                    binding-source)))))
                          (validate-ffi-manifest
                           manifest declarations (namestring binding))))
                       (t nil))))
@@ -224,7 +249,8 @@
                            :surface surface
                            :dependencies dependencies
                            :declarations declarations
-                           :ffi-manifest ffi-manifest))))))))))
+                           :ffi-manifest ffi-manifest
+                           :source source))))))))))
 
 (defun check-project-internal (root module-name search-roots)
   (let* ((roots (or search-roots (list root)))
@@ -241,7 +267,8 @@
                         (cons dependency
                               (gethash dependency interfaces)))
                       (surface-module-dependencies
-                       (module-source-surface source)))))
+                       (module-source-surface source))))
+            (*diagnostic-source* (module-source-source source)))
         (multiple-value-bind (checked interface)
             (elaborate-program
              (module-source-surface source)
@@ -802,7 +829,9 @@
                                    (cons dependency
                                          (gethash dependency interfaces)))
                                  (surface-module-dependencies
-                                  (module-source-surface source)))))
+                                  (module-source-surface source))))
+                              (*diagnostic-source*
+                                (module-source-source source)))
                           (multiple-value-bind (checked interface)
                               (elaborate-program
                                (module-source-surface source)

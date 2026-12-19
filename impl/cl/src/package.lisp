@@ -33,6 +33,7 @@
            #:diagnostic-actual
            #:diagnostic-term
            #:diagnostic-details
+           #:diagnostic-source
            #:checked-program
            #:checked-program-p
            #:checked-program-definitions

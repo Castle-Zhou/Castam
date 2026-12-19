@@ -11,7 +11,8 @@
             :start-line line
             :start-column column
             :end-line line
-            :end-column (1+ column)))))
+            :end-column (1+ column))
+     :source *diagnostic-source*)))
 
 (defun parser-error->diagnostic (condition)
   (let* ((token (parser-error-token condition))
@@ -27,7 +28,8 @@
             :start-line line
             :start-column column
             :end-line line
-            :end-column end-column))))
+            :end-column end-column)
+     :source *diagnostic-source*)))
 
 (defun erasure-error->diagnostic (condition)
   (make-diagnostic
@@ -35,7 +37,8 @@
    :code (erasure-error-code condition)
    :message (erasure-error-message condition)
    :span (erasure-error-span condition)
-   :term (erasure-error-term condition)))
+   :term (erasure-error-term condition)
+   :source *diagnostic-source*))
 
 (defun runtime-error->diagnostic (condition)
   (make-diagnostic
@@ -44,7 +47,75 @@
    :message (runtime-error-message condition)
    :span (runtime-error-span condition)
    :term (runtime-error-term condition)
-   :actual (runtime-error-value condition)))
+   :actual (runtime-error-value condition)
+   :source *diagnostic-source*))
+
+(defun source-line-text (source line)
+  (when (and (stringp source) (integerp line) (plusp line))
+    (let ((start 0)
+          (current 1)
+          (length (length source)))
+      (loop
+        (let ((end start)
+              (next nil))
+          (loop while (< end length)
+                for character = (char source end)
+                do (cond
+                     ((char= character #\NewLine)
+                      (setf next (1+ end))
+                      (return))
+                     ((char= character #\Return)
+                      (setf next
+                            (if (and (< (1+ end) length)
+                                     (char= (char source (1+ end))
+                                            #\NewLine))
+                                (+ end 2)
+                                (1+ end)))
+                      (return))
+                     (t (incf end))))
+          (when (= current line)
+            (return-from source-line-text (subseq source start end)))
+          (when (or (null next) (>= next length))
+            (return-from source-line-text nil))
+          (setf start next)
+          (incf current))))))
+
+(defun diagnostic-caret-prefix (line-text column)
+  (let ((width (max 0 (1- (or column 1)))))
+    (with-output-to-string (stream)
+      (dotimes (index width)
+        (if (and line-text
+                 (< index (length line-text))
+                 (char= (char line-text index) #\Tab))
+            (write-char #\Tab stream)
+            (write-char #\Space stream))))))
+
+(defun diagnostic-header-string (diagnostic)
+  (let ((span (diagnostic-span diagnostic)))
+    (if span
+        (format nil "~(~A~)/~(~A~) at ~D:~D: ~A"
+                (diagnostic-phase diagnostic)
+                (diagnostic-code diagnostic)
+                (span-start-line span)
+                (span-start-column span)
+                (diagnostic-message diagnostic))
+        (format nil "~(~A~)/~(~A~): ~A"
+                (diagnostic-phase diagnostic)
+                (diagnostic-code diagnostic)
+                (diagnostic-message diagnostic)))))
+
+(defun write-diagnostic-report (diagnostic stream)
+  (write-line (diagnostic-header-string diagnostic) stream)
+  (let ((span (diagnostic-span diagnostic))
+        (source (diagnostic-source diagnostic)))
+    (when (and span source)
+      (let ((line-text (source-line-text source (span-start-line span))))
+        (when line-text
+          (format stream " |~C~A~%" #\Tab line-text)
+          (format stream " |~C~A^~%" #\Tab
+                  (diagnostic-caret-prefix
+                   line-text (span-start-column span)))))))
+  (finish-output stream))
 
 (defun check-program (program &key (module-name "main"))
   (handler-case
@@ -71,25 +142,26 @@
        :phase :parse
        :code :invalid-source
        :message "source must be a string")))
-  (handler-case
-      (let* ((program (parse-program-raw source))
-             (result (elaborate-program
-                      program :module-name module-name)))
-        result)
-    (lexer-error (condition)
-      (lexer-error->diagnostic condition))
-    (parser-error (condition)
-      (parser-error->diagnostic condition))
-    (castam-elaboration-error (condition)
-      (castam-elaboration-error-diagnostic condition))
-    (core-type-error (condition)
-      (core-type-error->diagnostic condition))
-    (core-definition-error (condition)
-      (core-definition-error->diagnostic condition))
-    (core-eval-error (condition)
-      (core-eval-error->diagnostic condition))
-    (core-syntax-error (condition)
-      (core-syntax-error->diagnostic condition))))
+  (let ((*diagnostic-source* source))
+    (handler-case
+        (let* ((program (parse-program-raw source))
+               (result (elaborate-program
+                        program :module-name module-name)))
+          result)
+      (lexer-error (condition)
+        (lexer-error->diagnostic condition))
+      (parser-error (condition)
+        (parser-error->diagnostic condition))
+      (castam-elaboration-error (condition)
+        (castam-elaboration-error-diagnostic condition))
+      (core-type-error (condition)
+        (core-type-error->diagnostic condition))
+      (core-definition-error (condition)
+        (core-definition-error->diagnostic condition))
+      (core-eval-error (condition)
+        (core-eval-error->diagnostic condition))
+      (core-syntax-error (condition)
+        (core-syntax-error->diagnostic condition)))))
 
 (defun osworld-reference-type (state)
   (make-core-app-group
@@ -270,7 +342,8 @@
                      (module-name "main")
                      (entry "main")
                      (args nil))
-  (let ((checked (check-source source :module-name module-name)))
-    (if (diagnostic-p checked)
-        checked
-        (run-checked-program checked module-name entry :args args))))
+  (let ((*diagnostic-source* source))
+    (let ((checked (check-source source :module-name module-name)))
+      (if (diagnostic-p checked)
+          checked
+          (run-checked-program checked module-name entry :args args)))))
