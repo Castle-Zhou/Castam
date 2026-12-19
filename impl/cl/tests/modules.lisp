@@ -1040,3 +1040,37 @@ export { usePure }")
             (modules-diagnostic-code
              (castam:check-project root :module "pureop"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(test modules-export-projection-implicit-dictionaries
+  (let* ((root
+           (modules-make-project
+            "projected"
+            "M = import(\"std/heap\")
+main: () -> Maybe(Int) = () => M.head<Int>(M.empty<Int>())"
+            "inserted"
+            "M = import(\"std/heap\")
+main: () -> List(Int) = () =>
+  M.toList<Int>(M.insert<Int>(2, M.insert<Int>(1, M.empty<Int>())))"
+            "fromlist"
+            "M = import(\"std/heap\")
+main: () -> Maybe(Int) = () => M.head<Int>(M.fromList<Int>([3, 3, 1]))"
+            "destructured"
+            "@{ head, empty } = import(\"std/heap\")
+main: () -> Maybe(Int) = () => head<Int>(empty<Int>())"
+            "opened"
+            "@ = import(\"std/heap\")
+main: () -> Maybe(Int) = () => head<Int>(empty<Int>())"))
+         (format-result
+           (lambda (module)
+             (let ((result (castam:run-project root :module module)))
+               (if (castam::diagnostic-p result)
+                   (list :diagnostic
+                         (castam::diagnostic-code result)
+                         (castam::diagnostic-message result))
+                   (castam::oracle-format-value result))))))
+    (is (equal "None" (funcall format-result "projected")))
+    (is (equal "Cons(1, Cons(2, Nil))" (funcall format-result "inserted")))
+    (is (equal "Some(1)" (funcall format-result "fromlist")))
+    (is (equal "None" (funcall format-result "destructured")))
+    (is (equal "None" (funcall format-result "opened")))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))

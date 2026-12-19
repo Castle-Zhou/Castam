@@ -134,21 +134,9 @@
       (t nil))))
 
 (defun export-record-field-slot (record-type index)
-  (let* ((fields (core-record-type-fields
-                  (sem-record-type-term record-type)))
-         (prior-values nil)
-         (slot 0))
-    (loop for field in (subseq fields 0 index)
-          for field-index from 0
-          do (let ((field-type
-                     (instantiate-record-field-type
-                      record-type field-index prior-values)))
-               (unless (core-field-erased-p field field-type)
-                 (incf slot))
-               (setf prior-values
-                     (append prior-values
-                             (list (make-sem-neutral-var
-                                    (+ 100000000 field-index)))))))
+  (multiple-value-bind (slot field-type)
+      (record-type-runtime-field-info record-type index)
+    (declare (ignore field-type))
     slot))
 
 (defun resolve-entry-target (checked-program module-name entry)

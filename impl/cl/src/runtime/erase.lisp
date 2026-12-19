@@ -287,6 +287,26 @@
        :entries (nreverse erased-entries)
        :span (core-record-value-span term)))))
 
+(defun record-type-runtime-field-info (record-type index)
+  (let* ((fields (core-record-type-fields
+                  (sem-record-type-term record-type)))
+         (prior-values nil)
+         (slot 0))
+    (loop for field in fields
+          for field-index from 0
+          do (let ((field-type
+                     (instantiate-record-field-type
+                      record-type field-index prior-values)))
+               (when (= field-index index)
+                 (return-from record-type-runtime-field-info
+                   (values slot field-type)))
+               (unless (core-field-erased-p field field-type)
+                 (incf slot))
+               (setf prior-values
+                     (append prior-values
+                             (list (make-sem-neutral-var
+                                    (+ 100000000 field-index)))))))))
+
 (defun erase-projection-infer (context term global-env)
   (let* ((kernel-context (erase-context-kernel-context context))
          (object-term (core-projection-object term))
@@ -310,14 +330,13 @@
                        "projection field is missing from record type"
                        :span (core-projection-span term)
                        :term term))
-      (when (core-field-erased-p (nth index fields))
-        (erasure-error :erased-field-projection
-                       (format nil "runtime projection of erased field ~S" key)
-                       :span (core-projection-span term)
-                       :term term))
-      (let ((slot
-              (loop for field in (subseq fields 0 index)
-                    count (not (core-field-erased-p field)))))
+      (multiple-value-bind (slot field-type)
+          (record-type-runtime-field-info unwrapped-type index)
+        (when (core-field-erased-p (nth index fields) field-type)
+          (erasure-error :erased-field-projection
+                         (format nil "runtime projection of erased field ~S" key)
+                         :span (core-projection-span term)
+                         :term term))
         (make-erased-projection
          :object (erase-check context object-term
                               object-type global-env)

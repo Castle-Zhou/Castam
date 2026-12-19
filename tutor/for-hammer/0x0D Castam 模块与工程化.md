@@ -105,7 +105,18 @@ color @ { Color } = import("src/util/color")
 // describe = Color -> String
 ```
 
-`import` 也可以放在模块的任意位置：
+顶层还可以直接写裸 `import("...")`，它是顶层 `@ = import("...")` 的语法糖，会把模块导出的名字全部引入当前作用域：
+
+```ctm
+import("src/util/color")
+// 等价于顶层写 @ = import("src/util/color")
+// Color = choice { Red, Green, Blue }
+// describe = Color -> String
+```
+
+裸 `import("...")` 只能作为顶层模块项使用，不能写在表达式、组合、函数体、`let` 或 `where` 等位置；需要局部导入时仍写 `import("...")` 表达式。
+
+作为表达式的 `import("...")` 可以放在表达式位置：
 
 ```ctm
 describe = import("src/util/color").describe
