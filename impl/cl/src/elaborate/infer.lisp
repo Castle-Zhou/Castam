@@ -367,13 +367,10 @@
              t)))))))
 
 (defun elaborate-check-implicit (node implicit-parameters implicit-constraints)
-  (unless (null implicit-constraints)
-    (elaborate-fail :unsupported-constraint
-                    "implicit constraints are not supported in stage 2"
-                    node))
+  (declare (ignore implicit-constraints))
   (unless (null implicit-parameters)
     (elaborate-fail :unsupported-implicit-parameter
-                    "implicit parameters are not supported in stage 2"
+                    "implicit parameters are not supported here"
                     node)))
 
 (defparameter *pattern-subject-temp-name* "$pattern-subject")
@@ -3982,22 +3979,15 @@
 
 (defun elaborate-branch-list-check (state context branches span expected-type)
   (when (pi-group-implicit-p expected-type)
-    (let* ((first-implicit
-             (surface-lambda-implicit-parameters (first branches)))
-           (first-constraints
-             (surface-lambda-implicit-constraints (first branches))))
+    (let ((first-implicit
+            (surface-lambda-implicit-parameters (first branches))))
       (dolist (branch branches)
         (unless (= (length (surface-lambda-implicit-parameters branch))
                    (length first-implicit))
           (elaborate-fail
            :binder-mismatch
            "all branches must bind the same implicit parameters"
-           branch))
-        (unless (null (surface-lambda-implicit-constraints branch))
-          (unless (null first-constraints)
-            (elaborate-fail :unsupported-constraint
-                            "implicit constraints are not supported yet"
-                            branch))))
+           branch)))
       (multiple-value-bind (implicit-binders implicit-context result-type)
           (bind-expected-implicit-binders
            state context expected-type first-implicit (first branches))

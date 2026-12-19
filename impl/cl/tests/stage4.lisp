@@ -246,6 +246,47 @@ same: <A: Type | Eq(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
 b: Box(Int) = Wrap(1)
 main: () -> Bool = () => same(b, b)"))))
 
+(test stage4-constraint-lambda-branches
+  (is (equal "True"
+             (stage4-format
+              "Maybe = (A: Type) => choice { Some(A), None }
+same: <A: Type | Eq(A)>(Maybe(A), Maybe(A)) -> Bool =
+  <A>(@None, @None) => True
+  <| <A>(@Some(x), @Some(y)) => eq(x, y)
+  <| <A>(_, _) => False
+main: () -> Bool = () => same(Some(1) as Maybe(Int), Some(1) as Maybe(Int))")))
+  (is (equal "False"
+             (stage4-format
+              "Maybe = (A: Type) => choice { Some(A), None }
+same: <A: Type | Eq(A)>(Maybe(A), Maybe(A)) -> Bool =
+  <A: Type | Eq(A)>(@None, @None) => True
+  <| <A: Type | Eq(A)>(@Some(x), @Some(y)) => eq(x, y)
+  <| <A: Type | Eq(A)>(_, _) => False
+main: () -> Bool = () => same(Some(1) as Maybe(Int), Some(2) as Maybe(Int))")))
+  (is (eq :unknown-interface
+          (elab-code "f: <A: Type | Int>(A) -> A = <A>(x) => x")))
+  (is (equal "\"1 == 1\""
+             (stage4-format
+              "showEq: <A: Type | Show(A) & Eq(A)>(A, A) -> String = <A>(x, y) =>
+  show(x) + (if eq(x, y) then \" == \" else \" != \") + show(y)
+main: () -> String = () => showEq(1, 1)")))
+  (let* ((program
+           (elab-ok
+            "same: <A: Type | Eq(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)"))
+         (erased (castam::erase-program program))
+         (definition
+           (find "main:same"
+                 (castam::erased-program-definitions erased)
+                 :key #'castam::erased-definition-id
+                 :test #'string=))
+         (outer (castam::erased-definition-body definition))
+         (inner (and (castam::erased-lam-p outer)
+                     (castam::erased-lam-body outer))))
+    (is (castam::erased-lam-p outer))
+    (is (equal '("$dEq1") (castam::erased-lam-params outer)))
+    (is (castam::erased-lam-p inner))
+    (is (equal '("x" "y") (castam::erased-lam-params inner)))))
+
 (test stage4-literals-operators-and-prelude
   (is (equal "3" (stage4-format "main: () -> Int = () => 1 + 2")))
   (is (equal "7" (stage4-format "main: () -> Int = () => 1 + 2 * 3")))
