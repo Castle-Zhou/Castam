@@ -2359,9 +2359,67 @@
                          :span (sem-pi-group-span type-value))))
                   (values lambda-core total-type))))))))))
 
+(defun direct-lambda-application-lambda
+    (state context node)
+  (declare (ignore state context))
+  (let* ((function-surface (surface-application-function node))
+         (arguments (surface-application-arguments node))
+         (lambda
+           (cond
+             ((surface-section-p function-surface)
+              (section-synthetic-lambda function-surface))
+             ((surface-lambda-p function-surface)
+              function-surface)
+             (t nil))))
+    (when (and lambda
+               (null (surface-lambda-implicit-parameters lambda))
+               (null (surface-lambda-implicit-constraints lambda))
+               (not (lambda-pattern-parameters-contain-constructor-p lambda))
+               (= (length (surface-lambda-parameters lambda))
+                  (length arguments))
+               (every (lambda (parameter)
+                        (null (surface-pattern-parameter-annotation parameter)))
+                      (surface-lambda-parameters lambda)))
+      lambda)))
+
+(defun elaborate-direct-lambda-application
+    (state context node lambda arguments)
+  (let* ((global-env (elaboration-state-global-env state))
+         (argument-cores nil)
+         (argument-types nil))
+    (dolist (argument arguments)
+      (multiple-value-bind (core type)
+          (elaborate-infer state context argument)
+        (push core argument-cores)
+        (push type argument-types)))
+    (setf argument-cores (nreverse argument-cores)
+          argument-types (nreverse argument-types))
+    (multiple-value-bind (lambda-core function-type)
+        (elaborate-lambda-infer state context lambda argument-types)
+      (resolve-ready-constraints state)
+      (let* ((argument-values
+               (mapcar (lambda (core)
+                         (safe-elaborate-evaluate-core
+                          core context global-env))
+                       argument-cores))
+             (result-type
+               (instantiate-pi-result function-type argument-values)))
+        (values
+         (make-core-app-group
+          :function lambda-core
+          :arguments argument-cores
+          :span (surface-span node))
+         result-type)))))
+
 (defun elaborate-application-infer (state context node &optional expected-type)
   (let* ((function-surface (surface-application-function node))
          (arguments (surface-application-arguments node)))
+    (let ((direct-lambda
+            (direct-lambda-application-lambda state context node)))
+      (when direct-lambda
+        (return-from elaborate-application-infer
+          (elaborate-direct-lambda-application
+           state context node direct-lambda arguments))))
     (when (surface-variable-p function-surface)
       (let ((name (surface-variable-name function-surface)))
         (when (surface-special-name-free-p state context name)
@@ -3055,7 +3113,7 @@
            (surface-pattern-parameter-pattern parameter)))
         (surface-lambda-parameters node)))
 
-(defun elaborate-lambda-infer (state context node)
+(defun elaborate-lambda-infer (state context node &optional parameter-types)
   (when (or (surface-lambda-implicit-parameters node)
             (surface-lambda-implicit-constraints node))
     (return-from elaborate-lambda-infer
@@ -3079,17 +3137,27 @@
     (loop for parameter in parameters
           for index from 0
           do
-             (let ((annotation
-                     (surface-pattern-parameter-annotation parameter)))
-               (unless annotation
-                 (elaborate-fail
-                  :cannot-infer-lambda
-                  "unannotated lambda parameters require an expected function type"
-                  node))
+             (let* ((annotation
+                      (surface-pattern-parameter-annotation parameter))
+                    (provided-type (nth index parameter-types)))
                (multiple-value-bind (type-core type-semantic multiplicity
                                      erased)
-                   (elaborate-binder-annotation
-                    state cur annotation parameter)
+                   (cond
+                     (annotation
+                      (elaborate-binder-annotation
+                       state cur annotation parameter))
+                     (provided-type
+                      (values
+                       (readback-value
+                        provided-type (kernel-context-depth cur))
+                       provided-type
+                       :default
+                       (sem-universe-p provided-type)))
+                     (t
+                      (elaborate-fail
+                       :cannot-infer-lambda
+                       "unannotated lambda parameters require an expected function type"
+                       node)))
                  (let* ((pattern
                           (surface-pattern-parameter-pattern parameter))
                         (plan

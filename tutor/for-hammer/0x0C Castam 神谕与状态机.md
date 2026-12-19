@@ -256,7 +256,7 @@ DoorState = choice { Closed, Open }
 
 PureWorld: DoorState -> Type
 PureWorld <- (@Closed) => choice { PureClosed(List(String)) }
-         <| (@Open) => choice { PureOpen(List(String)) }
+          <| (@Open) => choice { PureOpen(List(String)) }
 
 pureInitial: affine PureWorld(Closed) = PureClosed(Nil)
 

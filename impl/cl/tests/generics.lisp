@@ -298,6 +298,30 @@ main: () -> String = () => showEq(1, 1)")))
     (is (castam::erased-lam-p inner))
     (is (equal '("x" "y") (castam::erased-lam-params inner)))))
 
+(test generics-num-literal-interface
+  (is (equal "42"
+             (generics-format
+              "inc: <A: Type | Num(A)>(A) -> A = <A>(x) => x + 1
+main: () -> Int = () => inc(41)")))
+  (is (equal "3.5"
+             (generics-format
+              "inc: <A: Type | Num(A)>(A) -> A = <A>(x) => x + 1
+main: () -> Float = () => inc(2.5)")))
+  (is (equal "42"
+             (generics-format
+              "inc: <A: Type | Num(A)>(A) -> A = <A>(x) => x + 1
+main: () -> Int32 = () => inc(41 as Int32)")))
+  (is (equal "2"
+             (generics-format
+              "Point = { x: Int, y: Int }
+Add(Point) = impl { add = (a, b) => { x = a.x + b.x, y = a.y + b.y } }
+Num(Point) = impl { fromInt = (n) => { x = n, y = n } }
+inc: <A: Type | Num(A)>(A) -> A = <A>(x) => x + 1
+main: () -> Int = () => (inc({ x = 1, y = 2 })).x")))
+  (is (eq :type-mismatch
+          (elab-code
+           "inc: <A: Type | Add(A)>(A) -> A = <A>(x) => x + 1"))))
+
 (test generics-literals-operators-and-prelude
   (is (equal "3" (generics-format "main: () -> Int = () => 1 + 2")))
   (is (equal "7" (generics-format "main: () -> Int = () => 1 + 2 * 3")))

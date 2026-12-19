@@ -497,6 +497,26 @@ main: () -> Int = () => square(3)")))
                       "apply: ((Int) -> Int, Int) -> Int = (f, x) => f(x)
 main: () -> Int = () => apply(`apply(`_ + 1`, _)`, 5)")))
                (castam::oracle-format-value value))))
+  (is (equal "4"
+             (let ((value
+                     (castam:run-source
+                      "main: () -> Int = () => (x => x + 1)(3)")))
+               (castam::oracle-format-value value))))
+  (is (equal "2"
+             (let ((value
+                     (castam:run-source
+                      "main: () -> Int = () => `_ + 1`(1)")))
+               (castam::oracle-format-value value))))
+  (is (equal "1"
+             (let ((value
+                     (castam:run-source
+                      "main: () -> Int = () => `_`(1)")))
+               (castam::oracle-format-value value))))
+  (is (equal "3"
+             (let ((value
+                     (castam:run-source
+                      "main: () -> Int = () => ((x, y) => x + y)(1, 2)")))
+               (castam::oracle-format-value value))))
   (is (eq :cannot-infer-lambda
           (elab-code "x = `_ + 1`")))
   (is (eq :arity-mismatch

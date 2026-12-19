@@ -67,6 +67,7 @@ trans = <A: Type, x: A, y: A, z: A>(@Refl, q) => q
 Eq = interface (A: Type) => { eq: (A, A) -> Bool }
 Ord = interface (A: Type | Eq(A)) => { less: (A, A) -> Bool }
 Add = interface (A: Type) => { add: (A, A) -> A }
+Num = interface (A: Type | Add(A)) => { fromInt: (Int) -> A }
 Mul = interface (A: Type) => { mul: (A, A) -> A }
 Neg = interface (A: Type) => { neg: (A) -> A }
 Div = interface (A: Type) => { div: (A, A) -> A }
@@ -119,6 +120,17 @@ Add(UInt16) = impl { add = (x, y) => addUInt16(x, y) }
 Add(UInt32) = impl { add = (x, y) => addUInt32(x, y) }
 Add(UInt64) = impl { add = (x, y) => addUInt64(x, y) }
 Add(Float32) = impl { add = (x, y) => addFloat32(x, y) }
+Num(Int) = impl { fromInt = (x) => x }
+Num(Float) = impl { fromInt = (x) => floatFromInt(x) }
+Num(Float32) = impl { fromInt = (x) => float32FromInt(x) }
+Num(Int8) = impl { fromInt = (x) => intToInt8(x) }
+Num(Int16) = impl { fromInt = (x) => intToInt16(x) }
+Num(Int32) = impl { fromInt = (x) => intToInt32(x) }
+Num(Int64) = impl { fromInt = (x) => intToInt64(x) }
+Num(UInt8) = impl { fromInt = (x) => intToUInt8(x) }
+Num(UInt16) = impl { fromInt = (x) => intToUInt16(x) }
+Num(UInt32) = impl { fromInt = (x) => intToUInt32(x) }
+Num(UInt64) = impl { fromInt = (x) => intToUInt64(x) }
 Mul(Int8) = impl { mul = (x, y) => mulInt8(x, y) }
 Mul(Int16) = impl { mul = (x, y) => mulInt16(x, y) }
 Mul(Int32) = impl { mul = (x, y) => mulInt32(x, y) }

@@ -193,6 +193,10 @@ Add = interface (A: Type) => {
   add: (A, A) -> A
 }
 
+Num = interface (A: Type | Add(A)) => {
+  fromInt: (Int) -> A
+}
+
 Mul = interface (A: Type) => {
   mul: (A, A) -> A
 }
@@ -215,6 +219,18 @@ Hash = interface (A: Type | Eq(A)) => {
 ```
 
 `Show` 为 `Bool`、`String`、`Char`、`Int`、`Float`、`Float32`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 等提供规范输出实例；`Eq`、`Ord` 也覆盖 `Char`。`Cast` 提供总能成功的数值转换实例：`Cast(Int, Float)`、`Cast(Int, Float32)`、`Cast(Float32, Float)`、`Cast(Float, Float32)`，以及 `Int` 与各固定宽度整数之间的双向转换。数值 `Cast` 使用补 0、符号扩展和截断语义。
+
+`Num` 为 `Int`、`Float`、`Float32`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 提供 `fromInt` 实例，并通过超约束提供 `Add(A)`。当整数字面量的期望类型是受 `Num(A)` 约束的类型变量时，编译器会自动用 `Num` 字典解析字面量，用户仍然只写 `x + 1`：
+
+```ctm
+inc: <A: Type | Num(A)>(A) -> A = <A>(x) => x + 1
+
+inc(41)        // 42: Int
+inc(2.5)       // 3.5: Float
+inc(41 as Int32) // 42: Int32
+```
+
+只有 `Add(A)` 约束而没有 `Num(A)` 时，`A` 类型上没有可用的 `1`，`x + 1` 会报类型错误。`Nat`、`Fin`、`String` 不实现 `Num`，它们的字面量和 `Add` 语义保持不变。
 
 ## Sized、Head、Tail 与 Append
 

@@ -91,6 +91,27 @@
                           :span span))))))))
     (build value type-value)))
 
+(defun resolve-num-literal-core
+    (state context value expected depth span)
+  (let* ((interface (lookup-interface-by-name state "Num"))
+         (interface-id (and interface (interface-info-id interface)))
+         (method (and interface
+                      (find "fromInt" (interface-info-methods interface)
+                            :key #'interface-method-name
+                            :test #'string=))))
+    (when (and interface-id method)
+      (multiple-value-bind (dict-core status)
+          (resolve-constraint-goal state interface-id
+                                   (list expected) context depth)
+        (when (null status)
+          (make-core-app-group
+           :function (make-core-projection
+                      :object dict-core
+                      :key (interface-method-name method)
+                      :span span)
+           :arguments (list (integer-literal-core value span))
+           :span span))))))
+
 (defun resolve-integer-literal-core
     (state context value expected-type depth span node)
   (let* ((expected (force-semantic-value expected-type))
@@ -139,13 +160,15 @@
            (convert-canonical expected int-type)
          (if same
              (integer-literal-core value span)
-             (elaborate-fail
-              :type-mismatch
-              "integer literal cannot be checked against this non-numeric type"
-              node
-              :expected expected-type
-              :actual int-type
-              :details (list :reason reason))))))))
+             (or (resolve-num-literal-core
+                  state context value expected depth span)
+                 (elaborate-fail
+                  :type-mismatch
+                  "integer literal requires a concrete numeric type or a Num(A) constraint/instance"
+                  node
+                  :expected expected-type
+                  :actual int-type
+                  :details (list :reason reason)))))))))
 
 (defun fixed-integer-type-descriptor (expected-type)
   (let* ((type (force-semantic-value expected-type))

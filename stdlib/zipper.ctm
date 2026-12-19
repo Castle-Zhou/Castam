@@ -51,7 +51,6 @@ toList = <A: Type>(z) =>
   let parts = zipperParts<A>(z) in
   appendList<A>(reverse<A>(parts.left), Cons(parts.focus, parts.right))
 
-
 Tree: (A: Type) -> Type
 Tree <- (A: Type) => newtype choice { Leaf, Node(Tree(A), A, Tree(A)) }
 
