@@ -914,6 +914,60 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
                "main: () -> List(Int) = () =>
   fromList<Int>(1, [10, 20, 30]) |> ( (@Some(z)) => asList(z) <| (@None) => Nil )")))))
 
+(test stdlib-finger-tree
+  (is (equal "Cons(0, Cons(1, Cons(2, Cons(3, Cons(4, Cons(6, Nil))))))"
+             (stdlib-format-module
+              "std/finger-tree"
+              "main: () -> List(Int) = () =>
+  let t = append<Int>(fromList<Int>([0, 1, 2]), fromList<Int>([3, 4])) in
+  let t2 = snoc<Int>(cons<Int>(5, t), 6) in
+  tail<Int>(t2) |> ( (@Some(r)) => toList<Int>(r) <| (@None) => Nil )"
+              :import-impl nil)))
+  (is (equal "Some(30)"
+             (stdlib-format-module
+              "std/finger-tree"
+              "main: () -> Maybe(Int) = () => index<Int>(2, fromList<Int>([10, 20, 30, 40]))"
+              :import-impl nil)))
+  (is (equal "None"
+             (stdlib-format-module
+              "std/finger-tree"
+              "main: () -> Maybe(Int) = () => index<Int>(4, fromList<Int>([10, 20, 30, 40]))"
+              :import-impl nil)))
+  (is (equal "S(S(S(S(S(Z)))))"
+             (stdlib-format-module
+              "std/finger-tree"
+              "main: () -> Nat = () =>
+  length<Int>(append<Int>(fromList<Int>([1, 2]), fromList<Int>([3, 4, 5])))"
+              :import-impl nil)))
+  (is (equal "Cons(1, Cons(2, Cons(3, Cons(4, Cons(5, Nil)))))"
+             (stdlib-format-module
+              "std/finger-tree"
+              "main: () -> List(Int) = () =>
+  let parts = splitAt<Int>(3, fromList<Int>([1, 2, 3, 4, 5])) in
+  appendList<Int>(toList<Int>(parts.left), toList<Int>(parts.right))"
+              :import-impl nil))))
+
+(test stdlib-sequence-and-heap-with-fingertree
+  (is (equal "3"
+             (stdlib-format-module
+              "std/sequence"
+              "main: () -> Int = () =>
+  let s = append<Sequence(Int)>(fromList<Int>([1, 2, 3, 4]), fromList<Int>([5, 6])) in
+  index<Int>(2, s) |> ( (@Some(x)) => x <| (@None) => 0 )")))
+  (is (equal "Cons(1, Cons(2, Cons(3, Cons(4, Nil))))"
+             (stdlib-format-module
+              "std/sequence"
+              "main: () -> List(Int) = () =>
+  let s = fromList<Int>([1, 2, 3, 4, 5]) in
+  let parts = splitAt<Int>(4, s) in
+  toList<Int>(parts.left)")))
+  (is (equal "Cons(2, Cons(4, Cons(5, Nil)))"
+             (stdlib-format-module
+              "std/heap"
+              "main: () -> List(Int) = () =>
+  let h = merge<Int>(fromList<Int>([5, 1]), fromList<Int>([4, 2])) in
+  tail<Int>(h) |> ( (@Some(t)) => toList<Int>(t) <| (@None) => Nil )"))))
+
 (test stdlib-qualified-core-names
   (is (castam::checked-program-p
        (castam:check-source "main: () -> std.Bool = () => True")))

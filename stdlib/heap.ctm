@@ -1,42 +1,55 @@
+FT = import("std/finger-tree")
+
 Heap: (A: Type) -> Type
-Heap <- (A: Type) => choice { MkHeap(List(A)) }
+Heap <- (A: Type) => choice { MkHeap(FT.FingerTree(A)) }
 
 PriorityQueue = Heap
 
-heapItems: <A: Type>(Heap(A)) -> List(A)
-heapItems <- <A: Type>(
-  (@MkHeap(xs)) => xs
+heapTree: <A: Type>(Heap(A)) -> FT.FingerTree(A)
+heapTree <- <A: Type>(
+  (@MkHeap(tree)) => tree
 )
 
 empty: <A: Type | Ord(A)>() -> Heap(A)
-empty = <A: Type>() => MkHeap(Nil)
+empty = <A: Type>() => MkHeap(FT.empty<A>())
 
 insert: <A: Type | Ord(A)>(A, Heap(A)) -> Heap(A)
 insert = <A: Type>(x, h) =>
-  MkHeap(insertSorted<A>(x, heapItems<A>(h)))
+  MkHeap(FT.fromList<A>(insertSorted<A>(x, FT.toList<A>(heapTree<A>(h)))))
+
+mergeSorted: <A: Type | Ord(A)>(List(A), List(A)) -> List(A)
+mergeSorted <- <A: Type | Ord(A)>(
+  (@Nil, ys) => ys
+  <| (xs, @Nil) => xs
+  <| (@Cons(x, xs), @Cons(y, ys)) =>
+       if less(x, y) then Cons(x, mergeSorted<A>(xs, Cons(y, ys)))
+       else Cons(y, mergeSorted<A>(Cons(x, xs), ys))
+)
 
 merge: <A: Type | Ord(A)>(Heap(A), Heap(A)) -> Heap(A)
 merge = <A: Type>(left, right) =>
-  MkHeap(sort<A>(appendList<A>(heapItems<A>(left), heapItems<A>(right))))
+  MkHeap(FT.fromList<A>(
+    mergeSorted<A>(FT.toList<A>(heapTree<A>(left)),
+                   FT.toList<A>(heapTree<A>(right)))))
 
 head: <A: Type>(Heap(A)) -> Maybe(A)
-head = <A: Type>(h) => headList<A>(heapItems<A>(h))
+head = <A: Type>(h) => FT.head<A>(heapTree<A>(h))
 
 tail: <A: Type>(Heap(A)) -> Maybe(Heap(A))
 tail = <A: Type>(h) =>
-  tailList<A>(heapItems<A>(h)) |> (
-    (@Some(xs)) => Some(MkHeap(xs))
+  (FT.tail<A>(heapTree<A>(h)) |> (
+    (@Some(tree)) => Some(MkHeap(tree))
     <| (@None) => None
-  )
+  ))
 
 toList: <A: Type | Ord(A)>(Heap(A)) -> List(A)
-toList = <A: Type>(h) => heapItems<A>(h)
+toList = <A: Type>(h) => FT.toList<A>(heapTree<A>(h))
 
 fromList: <A: Type | Ord(A)>(List(A)) -> Heap(A)
-fromList = <A: Type>(xs) => MkHeap(sort<A>(xs))
+fromList = <A: Type>(xs) => MkHeap(FT.fromList<A>(sort<A>(xs)))
 
 Sized(Heap(A)) = impl <A: Type> {
-  length = (h) => lengthList<A>(heapItems<A>(h))
+  length = (h) => FT.length<A>(heapTree<A>(h))
 }
 
 Head(Heap(A), A) = impl <A: Type> {
@@ -48,7 +61,7 @@ Tail(Heap(A)) = impl <A: Type> {
 }
 
 Listable(Heap(A), A) = impl <A: Type> {
-  toList = (h) => heapItems<A>(h)
+  toList = (h) => FT.toList<A>(heapTree<A>(h))
 }
 
 export { Heap, PriorityQueue, empty, insert, merge, head, tail, toList, fromList }

@@ -1,59 +1,52 @@
+FT = import("std/finger-tree")
+
 Sequence: (A: Type) -> Type
-Sequence <- (A: Type) => choice { MkSeq(List(A)) }
+Sequence <- (A: Type) => choice { MkSeq(FT.FingerTree(A)) }
 
 Seq = Sequence
 
-seqItems: <A: Type>(Sequence(A)) -> List(A)
-seqItems <- <A: Type>(
-  (@MkSeq(xs)) => xs
-)
-
-nthList: <A: Type>(Nat, List(A)) -> Maybe(A)
-nthList <- <A: Type>(
-  (@Z, @Nil) => None
-  <| (@Z, @Cons(x, _)) => Some(x)
-  <| (@S(k), @Nil) => None
-  <| (@S(k), @Cons(_, xs)) => nthList<A>(k, xs)
+seqTree: <A: Type>(Sequence(A)) -> FT.FingerTree(A)
+seqTree <- <A: Type>(
+  (@MkSeq(tree)) => tree
 )
 
 empty: <A: Type>() -> Sequence(A)
-empty = <A: Type>() => MkSeq(Nil)
+empty = <A: Type>() => MkSeq(FT.empty<A>())
 
 cons: <A: Type>(A, Sequence(A)) -> Sequence(A)
-cons = <A: Type>(x, s) => MkSeq(Cons(x, seqItems<A>(s)))
+cons = <A: Type>(x, s) => MkSeq(FT.cons<A>(x, seqTree<A>(s)))
 
 snoc: <A: Type>(Sequence(A), A) -> Sequence(A)
-snoc = <A: Type>(s, x) =>
-  MkSeq(appendList<A>(seqItems<A>(s), Cons(x, Nil)))
+snoc = <A: Type>(s, x) => MkSeq(FT.snoc<A>(seqTree<A>(s), x))
 
 index: <A: Type>(Nat, Sequence(A)) -> Maybe(A)
-index = <A: Type>(n, s) => nthList<A>(n, seqItems<A>(s))
+index = <A: Type>(n, s) => FT.index<A>(n, seqTree<A>(s))
 
 splitAt: <A: Type>(Nat, Sequence(A))
   -> { left: Sequence(A), right: Sequence(A) }
 splitAt = <A: Type>(n, s) =>
-  { left = MkSeq(take<A>(n, seqItems<A>(s))),
-    right = MkSeq(drop<A>(n, seqItems<A>(s))) }
+  (let parts = FT.splitAt<A>(n, seqTree<A>(s)) in
+   { left = MkSeq(parts.left), right = MkSeq(parts.right) })
 
 toList: <A: Type>(Sequence(A)) -> List(A)
-toList = <A: Type>(s) => seqItems<A>(s)
+toList = <A: Type>(s) => FT.toList<A>(seqTree<A>(s))
 
 fromList: <A: Type>(List(A)) -> Sequence(A)
-fromList = <A: Type>(xs) => MkSeq(xs)
+fromList = <A: Type>(xs) => MkSeq(FT.fromList<A>(xs))
 
 tailSeq: <A: Type>(Sequence(A)) -> Maybe(Sequence(A))
 tailSeq = <A: Type>(s) =>
-  tailList<A>(seqItems<A>(s)) |> (
-    (@Some(xs)) => Some(MkSeq(xs))
+  (FT.tail<A>(seqTree<A>(s)) |> (
+    (@Some(tree)) => Some(MkSeq(tree))
     <| (@None) => None
-  )
+  ))
 
 Sized(Sequence(A)) = impl <A: Type> {
-  length = (s) => lengthList<A>(seqItems<A>(s))
+  length = (s) => FT.length<A>(seqTree<A>(s))
 }
 
 Head(Sequence(A), A) = impl <A: Type> {
-  head = (s) => headList<A>(seqItems<A>(s))
+  head = (s) => FT.head<A>(seqTree<A>(s))
 }
 
 Tail(Sequence(A)) = impl <A: Type> {
@@ -62,16 +55,19 @@ Tail(Sequence(A)) = impl <A: Type> {
 
 Append(Sequence(A)) = impl <A: Type> {
   append = (left, right) =>
-    MkSeq(appendList<A>(seqItems<A>(left), seqItems<A>(right)))
+    MkSeq(FT.append<A>(seqTree<A>(left), seqTree<A>(right)))
 }
 
 Listable(Sequence(A), A) = impl <A: Type> {
-  toList = (s) => seqItems<A>(s)
+  toList = (s) => FT.toList<A>(seqTree<A>(s))
 }
 
 Zip(Sequence) = impl {
   zipWith = <A: Type, B: Type, C: Type>(f, left, right) =>
-    MkSeq(zipWithList<A, B, C>(f, seqItems<A>(left), seqItems<B>(right)))
+    MkSeq(FT.fromList<C>(
+      zipWithList<A, B, C>(f,
+        FT.toList<A>(seqTree<A>(left)),
+        FT.toList<B>(seqTree<B>(right)))))
 }
 
 export { Sequence, Seq, empty, cons, snoc, index, splitAt, toList, fromList }

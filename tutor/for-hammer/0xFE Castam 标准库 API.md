@@ -652,7 +652,7 @@ TreeZipper: (A: Type) -> Type
 
 `TreeZipper` 提供 `down` / `up` / `left` / `right` / `update` / `focus` / `toTree`。
 
-`FingerTree` 是 `Sequence` / `Heap` 的内部实现，暂不作为公开 API。需要自定义 measure 时再单独提供 `std/finger-tree`。
+`FingerTree` 是 `Sequence` / `Heap` 的内部实现，位于 `std/finger-tree` 模块，目前提供基础的按大小缓存序列操作：`empty` / `cons` / `snoc` / `append` / `head` / `tail` / `toList` / `fromList` / `length` / `index` / `splitAt`。该模块不作为稳定的公开 API，需要自定义 measure 的版本时再另行扩展。
 
 ## 字符与字符串
 
