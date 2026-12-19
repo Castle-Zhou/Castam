@@ -11,6 +11,8 @@ Fin: Nat -> Type
 Fin <- (@Z) => Void
     <| (@S(k)) => choice { FZ, FS(Fin(k)) }
 
+Char = newtype String
+
 oracle Array: (Nat, Type) -> Type
 oracle Array.fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
 oracle Array.toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
@@ -94,10 +96,31 @@ Num(Int) = impl { fromInt = (x) => x }
 Num(Float) = impl { fromInt = (x) => floatFromInt(x) }
 
 oracle String.length: (String) -> Nat
+oracle String.charAt: (Nat, String) -> Maybe(Char)
+oracle String.toChars: (String) -> List(Char)
+oracle String.fromChars: (List(Char)) -> String
+oracle String.substring: (Nat, Nat, String) -> String
+oracle String.lines: (String) -> List(String)
+oracle String.words: (String) -> List(String)
+
+oracle lengthArray: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
+oracle lengthVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
+oracle headVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A)
+
+oracle integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
 
 plus: (Nat, Nat) -> Nat
 plus <- (@Z, b) => b
          <| (@S(a), b) => S(plus(a, b))
+
+oracle Array.concat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) -> Array(plus(n, m), A)
+oracle appendVect: <A: Type, n: erase Nat, m: erase Nat>(Vect(n, A), Vect(m, A)) -> Vect(plus(n, m), A)
+
+replicate: <A: Type>(n: Nat, A) -> Vect(n, A)
+replicate <- <A: Type>(
+  (@Z, x) => Nil
+  <| (@S(k), x) => Cons(x, replicate<A>(k, x))
+)
 
 Pair = (A: Type, B: Type) => { first: A, second: B }
 Result = (A: Type, E: Type) => choice { Err(E), Ok(A) }
@@ -266,13 +289,20 @@ Hash(Int) = impl { hash = (x) => 0 }
 Hash(Float) = impl { hash = (x) => 0 }
 Hash(String) = impl { hash = (x) => 0 }
 Hash(Bool) = impl { hash = (x) => 0 }
+Eq(Char) = impl { eq = (x, y) => eqString((x as String), (y as String)) }
+Ord(Char) = impl { less = (x, y) => ltString((x as String), (y as String)) }
+Hash(Char) = impl { hash = (x) => 0 }
+Show(Char) = impl { show = (x) => x as String }
 
 lengthString: (String) -> Nat = s => String.length(s)
 
 Sized(List(A)) = impl <A: Type> { length = (xs) => lengthList<A>(xs) }
 Sized(String) = impl { length = (xs) => lengthString(xs) }
+Sized(Vect(n, A)) = impl <n: Nat, A: Type> { length = (xs) => lengthVect<A>(xs) }
+Sized(Array(n, A)) = impl <n: Nat, A: Type> { length = (arr) => lengthArray<A>(arr) }
 
 Head(List(A), A) = impl <A: Type> { head = (xs) => headList<A>(xs) }
+Head(Vect(n, A), A) = impl <n: Nat, A: Type> { head = (xs) => headVect<A>(xs) }
 Tail(List(A)) = impl <A: Type> { tail = (xs) => tailList<A>(xs) }
 Append(List(A)) = impl <A: Type> { append = (xs, ys) => appendList<A>(xs, ys) }
 ")

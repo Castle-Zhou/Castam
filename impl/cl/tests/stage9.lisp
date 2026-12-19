@@ -273,3 +273,104 @@ export { Iface }")))
               (castam:interface-difference-caller-impact difference)))
       (is (eq :breaking
               (castam:interface-difference-implementer-impact difference))))))
+
+(test stage9-string-vect-array-and-fin
+  (is (equal "\"b\""
+             (let ((root (stage9-temp-directory)))
+               (unwind-protect
+                    (progn
+                      (stage9-write-file
+                       root "main.ctm"
+                       "main: () -> String = () =>
+  let @Some(c) = String.charAt(1, \"abc\") else \"?\" in
+  c as String")
+                      (let ((result (castam:run-project root :module "main")))
+                        (if (castam::diagnostic-p result)
+                            (list :diagnostic
+                                  (castam::diagnostic-code result)
+                                  (castam::diagnostic-message result))
+                            (castam::oracle-format-value result))))
+                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+  (is (equal "S(S(S(Z)))"
+             (stage9-format-module
+              "std/set"
+              "main: () -> Nat = () => lengthString(\"abc\")"
+              :import-impl nil)))
+  (is (equal "S(S(S(Z)))"
+             (let ((root (stage9-temp-directory)))
+               (unwind-protect
+                    (progn
+                      (stage9-write-file
+                       root "main.ctm"
+                       "main: () -> Nat = () =>
+  let ws = String.words(\"a b c\") in
+  lengthList<String>(ws)")
+                      (let ((result (castam:run-project root :module "main")))
+                        (if (castam::diagnostic-p result)
+                            (list :diagnostic
+                                  (castam::diagnostic-code result)
+                                  (castam::diagnostic-message result))
+                            (castam::oracle-format-value result))))
+                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+  (is (equal "20"
+             (let ((root (stage9-temp-directory)))
+               (unwind-protect
+                    (progn
+                      (stage9-write-file
+                       root "main.ctm"
+                       "arr: Array(3, Int) = [10, 20, 30]
+main: () -> Int = () =>
+  let @Some(i) = integerToFin(1, 3) else 0 in
+  Array.at(i, arr)")
+                      (let ((result (castam:run-project root :module "main")))
+                        (if (castam::diagnostic-p result)
+                            (list :diagnostic
+                                  (castam::diagnostic-code result)
+                                  (castam::diagnostic-message result))
+                            (castam::oracle-format-value result))))
+                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+  (is (equal "[1, 2, 3, 4, 5]"
+             (let ((root (stage9-temp-directory)))
+               (unwind-protect
+                    (progn
+                      (stage9-write-file
+                       root "main.ctm"
+                       "main: () -> Array(5, Int) = () =>
+  Array.concat<Int, 2, 3>([1, 2], [3, 4, 5])")
+                      (let ((result (castam:run-project root :module "main")))
+                        (if (castam::diagnostic-p result)
+                            (list :diagnostic
+                                  (castam::diagnostic-code result)
+                                  (castam::diagnostic-message result))
+                            (castam::oracle-format-value result))))
+                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+  (is (equal "Some(1)"
+             (let ((root (stage9-temp-directory)))
+               (unwind-protect
+                    (progn
+                      (stage9-write-file
+                       root "main.ctm"
+                       "v: Vect(3, Int) = [1, 2, 3]
+main: () -> Maybe(Int) = () => headVect(v)")
+                      (let ((result (castam:run-project root :module "main")))
+                        (if (castam::diagnostic-p result)
+                            (list :diagnostic
+                                  (castam::diagnostic-code result)
+                                  (castam::diagnostic-message result))
+                            (castam::oracle-format-value result))))
+                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+  (is (equal "Cons(7, Cons(7, Nil))"
+             (let ((root (stage9-temp-directory)))
+               (unwind-protect
+                    (progn
+                      (stage9-write-file
+                       root "main.ctm"
+                       "main: () -> Vect(2, Int) = () =>
+  replicate<Int>(2, 7)")
+                      (let ((result (castam:run-project root :module "main")))
+                        (if (castam::diagnostic-p result)
+                            (list :diagnostic
+                                  (castam::diagnostic-code result)
+                                  (castam::diagnostic-message result))
+                            (castam::oracle-format-value result))))
+                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))

@@ -199,7 +199,19 @@
     ("std:showInt" . 1)
     ("std:showFloat" . 1)
     ("std:showBool" . 1)
-    ("std:String.length" . 1)))
+    ("std:String.length" . 1)
+    ("std:String.charAt" . 2)
+    ("std:String.toChars" . 1)
+    ("std:String.fromChars" . 1)
+    ("std:String.substring" . 3)
+    ("std:String.lines" . 1)
+    ("std:String.words" . 1)
+    ("std:lengthArray" . 1)
+    ("std:lengthVect" . 1)
+    ("std:headVect" . 1)
+    ("std:appendVect" . 2)
+    ("std:integerToFin" . 2)
+    ("std:Array.concat" . 4)))
 
 (defun lookup-oracle-primitive (id)
   (let ((entry (assoc id *oracle-primitive-arities* :test #'string=)))
@@ -496,6 +508,72 @@
                     :slots (list (aref elements index) tail))))
     tail))
 
+(defun oracle-string-list-values (value term)
+  (labels ((walk (current collected)
+             (unless (rt-constructor-p current)
+               (signal-runtime-error :invalid-argument
+                                     "expected a List of strings"
+                                     :term term :value value))
+             (cond
+               ((string= (rt-constructor-name current) "Nil")
+                (nreverse collected))
+               ((string= (rt-constructor-name current) "Cons")
+                (let ((slots (rt-constructor-slots current)))
+                  (unless (and (= 2 (length slots))
+                               (rt-string-p (first slots)))
+                    (signal-runtime-error
+                     :invalid-argument
+                     "expected a List of strings"
+                     :term term :value current))
+                  (walk (second slots)
+                        (cons (rt-string-value (first slots)) collected))))
+               (t
+                (signal-runtime-error :invalid-argument
+                                      "expected a List of strings"
+                                      :term term :value current)))))
+    (walk value nil)))
+
+(defun oracle-split-lines (string)
+  (let ((parts nil)
+        (start 0)
+        (length (length string)))
+    (loop for index from 0 below length
+          when (char= (char string index) #\NewLine)
+            do (push (subseq string start index) parts)
+               (setf start (1+ index)))
+    (push (subseq string start length) parts)
+    (nreverse parts)))
+
+(defun oracle-split-words (string)
+  (let ((parts nil)
+        (start nil)
+        (length (length string)))
+    (loop for index from 0 below length
+          do (let ((character (char string index)))
+               (if (member character '(#\Space #\Tab #\NewLine #\Return))
+                   (when start
+                     (push (subseq string start index) parts)
+                     (setf start nil))
+                   (unless start
+                     (setf start index)))))
+    (when start
+      (push (subseq string start length) parts))
+    (nreverse parts)))
+
+(defun oracle-rt-fin (index depth term)
+  (cond
+    ((<= depth 0)
+     (signal-runtime-error :invalid-argument
+                           "Fin index is out of bounds"
+                           :term term :value index))
+    ((zerop index)
+     (make-rt-constructor
+      :tag 1 :name "FZ" :unique-id nil :slots nil))
+    (t
+     (make-rt-constructor
+      :tag 0 :name "FS" :unique-id nil
+      :slots (list (oracle-rt-fin (1- index) (1- depth) term))))))
+
 (defun oracle-list-from-strings (strings)
   (let ((result
           (make-rt-constructor
@@ -627,6 +705,86 @@
       ((string= name "std:String.length")
        (oracle-rt-nat
         (length (oracle-string-argument arguments 0 term))))
+      ((string= name "std:String.charAt")
+       (oracle-require-arguments-count arguments 2 term)
+       (let* ((index (oracle-nat-value (nth 0 arguments) term))
+              (string (oracle-string-argument arguments 1 term)))
+         (if (and (>= index 0) (< index (length string)))
+             (oracle-rt-maybe-some
+              (make-rt-string :value (string (char string index))))
+             (oracle-rt-maybe-none))))
+      ((string= name "std:String.toChars")
+       (oracle-require-arguments-count arguments 1 term)
+       (let ((string (oracle-string-argument arguments 0 term)))
+         (oracle-list-from-strings
+          (loop for character across string
+                collect (string character)))))
+      ((string= name "std:String.fromChars")
+       (oracle-require-arguments-count arguments 1 term)
+       (make-rt-string
+        :value (format nil "~{~A~}"
+                       (oracle-string-list-values (nth 0 arguments) term))))
+      ((string= name "std:String.substring")
+       (oracle-require-arguments-count arguments 3 term)
+       (let* ((start (oracle-nat-value (nth 0 arguments) term))
+              (length-value (oracle-nat-value (nth 1 arguments) term))
+              (string (oracle-string-argument arguments 2 term))
+              (string-length (length string))
+              (end (min string-length (+ start length-value))))
+         (make-rt-string
+          :value (if (>= start string-length)
+                     ""
+                     (subseq string start (max start end))))))
+      ((string= name "std:String.lines")
+       (oracle-require-arguments-count arguments 1 term)
+       (oracle-list-from-strings
+        (oracle-split-lines (oracle-string-argument arguments 0 term))))
+      ((string= name "std:String.words")
+       (oracle-require-arguments-count arguments 1 term)
+       (oracle-list-from-strings
+        (oracle-split-words (oracle-string-argument arguments 0 term))))
+      ((string= name "std:lengthArray")
+       (oracle-require-arguments-count arguments 1 term)
+       (oracle-rt-nat
+        (length (rt-array-elements
+                 (oracle-require-array (nth 0 arguments) term)))))
+      ((string= name "std:lengthVect")
+       (oracle-require-arguments-count arguments 1 term)
+       (oracle-rt-nat
+        (length (oracle-vect-elements (nth 0 arguments) term))))
+      ((string= name "std:headVect")
+       (oracle-require-arguments-count arguments 1 term)
+       (let ((elements (oracle-vect-elements (nth 0 arguments) term)))
+         (if (plusp (length elements))
+             (oracle-rt-maybe-some (aref elements 0))
+             (oracle-rt-maybe-none))))
+      ((string= name "std:appendVect")
+       (oracle-require-arguments-count arguments 2 term)
+       (let* ((left (oracle-vect-elements (nth 0 arguments) term))
+              (right (oracle-vect-elements (nth 1 arguments) term))
+              (combined (make-array (+ (length left) (length right)))))
+         (replace combined left)
+         (replace combined right :start1 (length left))
+         (oracle-rt-vect combined)))
+      ((string= name "std:integerToFin")
+       (oracle-require-arguments-count arguments 2 term)
+       (let ((index (oracle-int-argument arguments 0 term))
+             (bound (oracle-nat-value (nth 1 arguments) term)))
+         (if (and (>= index 0) (< index bound))
+             (oracle-rt-maybe-some
+              (oracle-rt-fin index bound term))
+             (oracle-rt-maybe-none))))
+      ((string= name "std:Array.concat")
+       (oracle-require-arguments-count arguments 4 term)
+       (let* ((left (oracle-require-array (nth 2 arguments) term))
+              (right (oracle-require-array (nth 3 arguments) term))
+              (left-elements (rt-array-elements left))
+              (right-elements (rt-array-elements right))
+              (combined (make-array (+ (length left-elements)
+                                       (length right-elements)))))
+         (replace combined left-elements)
+         (replace combined right-elements :start1 (length left-elements))
+         (make-rt-array :elements combined)))
       ((string= name "std:os.print")
        (oracle-require-arguments-count arguments 2 term)
        (let ((string (oracle-string-argument arguments 0 term))
