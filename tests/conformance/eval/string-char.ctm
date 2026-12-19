@@ -1,0 +1,2 @@
+main: () -> String = () =>
+  String.toUpper(String.join("-", String.split("a,b,c", ",")))

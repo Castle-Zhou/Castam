@@ -1,0 +1,3 @@
+code = entry-not-zero-arity
+phase = driver
+stage = run

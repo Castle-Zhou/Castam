@@ -1,0 +1,3 @@
+Point = { x: Int, y: Int }
+rebuild: (Point) -> Point = p => { x = p.x, y = p.y }
+main: () -> Int = () => (rebuild({ x = 3, y = 4 })).y

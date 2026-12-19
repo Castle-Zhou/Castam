@@ -1,0 +1,6 @@
+import("std/sequence")
+importImpl "std/sequence"
+main: () -> List(Int) = () =>
+  let a = fromList<Int>([1, 2]) in
+  let b = fromList<Int>([10, 20]) in
+  toList<Int>(Zip.zipWith<Sequence, Int, Int, Int>((x, y) => x + y, a, b))

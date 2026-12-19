@@ -59,6 +59,7 @@
                  (:file "stage7")
                  (:file "stage8")
                  (:file "stage9")
+                 (:file "conformance")
                  (:file "runtime")
                  (:file "end-to-end"))))
   :perform (asdf:test-op (operation component)

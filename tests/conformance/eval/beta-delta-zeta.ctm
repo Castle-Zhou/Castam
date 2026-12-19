@@ -1,0 +1,4 @@
+alias = 21
+id: <A: Type>(A) -> A = <A>(x) => x
+double: (Int) -> Int = x => x + x
+main: () -> Int = () => let y = double(id(alias)) in y

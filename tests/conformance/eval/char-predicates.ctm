@@ -1,0 +1,2 @@
+main: () -> Bool = () =>
+  Char.isDigit("7" as Char) && Char.isAlpha("Z" as Char) && Char.isSpace(" " as Char)

@@ -1,0 +1,11 @@
+main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
+main = w0 =>
+  let @{ world = w1, io = io0, args = _ } = os.start(w0) in
+  let @{ tx = tx, rx = rx, io = io1 } = channel<Int>(2, io0) in
+  let sr = channelSend<Int>(io1, tx, 41) in
+  let @{ result = res, io = io2 } = sr in
+  let @Sent(tx1) = res else os.exitFailure(0, io2, w1) in
+  let rr = channelRecv<Int>(io2, rx) in
+  let @{ result = res2, io = io3 } = rr in
+  let @Msg(v, rx1) = res2 else os.exitFailure(0, io3, w1) in
+  os.exitFailure(v, io3, w1)

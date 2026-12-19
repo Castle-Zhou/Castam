@@ -1,0 +1,2 @@
+main: () -> Result(Int, String) = () =>
+  map((x: Int) => x + 1, Ok(1) as Result(Int, String))

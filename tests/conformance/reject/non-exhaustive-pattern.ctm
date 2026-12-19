@@ -1,0 +1,2 @@
+Maybe = choice { Some(Int), None }
+main: () -> Int = () => let @Some(n) = (Some(1) as Maybe) in n

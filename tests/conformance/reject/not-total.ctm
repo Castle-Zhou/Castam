@@ -1,0 +1,2 @@
+loop: total (Nat -> Nat)
+loop <- (n) => loop(n)
