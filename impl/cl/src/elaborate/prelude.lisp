@@ -127,6 +127,7 @@ replicate <- <A: Type>(
 
 Pair = (A: Type, B: Type) => { first: A, second: B }
 Result = (A: Type, E: Type) => choice { Err(E), Ok(A) }
+Dec = (A: Type) => choice { Yes(A), No((A) -> Void) }
 
 valueOr: <A: Type>(A, Maybe(A)) -> A
 valueOr = <A: Type>(default, m) =>

@@ -425,3 +425,51 @@ main: () -> Vect(2, Int) = () =>
                                   (castam::diagnostic-message result))
                             (castam::oracle-format-value result))))
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
+
+(test stage9-string-roundtrip-and-splitting
+  (is (equal "\"abc\""
+             (let ((root (stage9-temp-directory)))
+               (unwind-protect
+                    (progn
+                      (stage9-write-file
+                       root "main.ctm"
+                       "main: () -> String = () =>
+  String.fromChars(String.toChars(\"abc\"))")
+                      (let ((result (castam:run-project root :module "main")))
+                        (if (castam::diagnostic-p result)
+                            (list :diagnostic
+                                  (castam::diagnostic-code result)
+                                  (castam::diagnostic-message result))
+                            (castam::oracle-format-value result))))
+                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+  (is (equal "\"bc\""
+             (let ((root (stage9-temp-directory)))
+               (unwind-protect
+                    (progn
+                      (stage9-write-file
+                       root "main.ctm"
+                       "main: () -> String = () =>
+  String.substring(1, 2, \"abcd\")")
+                      (let ((result (castam:run-project root :module "main")))
+                        (if (castam::diagnostic-p result)
+                            (list :diagnostic
+                                  (castam::diagnostic-code result)
+                                  (castam::diagnostic-message result))
+                            (castam::oracle-format-value result))))
+                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+  (is (equal "S(S(Z))"
+             (let ((root (stage9-temp-directory)))
+               (unwind-protect
+                    (progn
+                      (stage9-write-file
+                       root "main.ctm"
+                       "main: () -> Nat = () =>
+  let ls = String.lines(\"a\\nb\") in
+  lengthList<String>(ls)")
+                      (let ((result (castam:run-project root :module "main")))
+                        (if (castam::diagnostic-p result)
+                            (list :diagnostic
+                                  (castam::diagnostic-code result)
+                                  (castam::diagnostic-message result))
+                            (castam::oracle-format-value result))))
+                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
