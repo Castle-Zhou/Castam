@@ -814,3 +814,53 @@ export main")
     (is (eq :module-not-found
             (stage7-diagnostic-code (castam:run-project root))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(test stage7-multimodule-hello-world-and-pure-model
+  (let* ((root (stage7-temp-directory)))
+    (stage7-write-file root "project.ctm"
+                       "export { main = \"main.ctm\", entry = \"main\" }")
+    (stage7-write-file root "hello.ctm"
+                       "message: String = \"Hello, Castam!\\n\"
+export { message }")
+    (stage7-write-file root "main.ctm"
+                       "import(\"hello\")
+main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
+main = w0 =>
+  let r = os.start(w0) in
+  let io1 = os.print(message, r.io) in
+  os.exit(io1, r.world)
+export { main }")
+    (let ((result nil))
+      (let ((output
+              (with-output-to-string (out)
+                (let ((*standard-output* out))
+                  (setf result (castam:run-project root))))))
+        (is (castam::rt-handle-p result))
+        (is (eq :done (castam::rt-handle-state result)))
+        (is (equal (format nil "Hello, Castam!~%") output))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root
+           (stage7-make-project
+            "machine"
+            "State = choice { Idle, Running, Done }
+Event = choice { Start, Finish }
+step: (State, Event) -> State
+step <- (@Idle, @Start) => Running
+     <| (@Running, @Finish) => Done
+     <| (s, _) => s
+run: List(Event) -> State
+run <- (@Nil) => Idle
+    <| (@Cons(e, rest)) => step(run(rest), e)
+export { State, Event, step, run }"
+            "main"
+            "import(\"machine\")
+final: State = step(step(Idle, Start), Finish)
+describe: State -> String =
+  (@Idle) => \"idle\"
+  <| (@Running) => \"running\"
+  <| (@Done) => \"done\"
+main: () -> String = () => describe(final)"))
+         (value (castam:run-project root :module "main")))
+    (is (castam::rt-string-p value))
+    (is (equal "done" (castam::rt-string-value value)))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
