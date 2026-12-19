@@ -92,6 +92,61 @@ Div(Int) = impl { div = (x, y) => divInt(x, y) }
 Div(Float) = impl { div = (x, y) => divFloat(x, y) }
 
 
+Eq(Int8) = impl { eq = (x, y) => eqInt8(x, y) }
+Eq(Int16) = impl { eq = (x, y) => eqInt16(x, y) }
+Eq(Int32) = impl { eq = (x, y) => eqInt32(x, y) }
+Eq(Int64) = impl { eq = (x, y) => eqInt64(x, y) }
+Eq(UInt8) = impl { eq = (x, y) => eqUInt8(x, y) }
+Eq(UInt16) = impl { eq = (x, y) => eqUInt16(x, y) }
+Eq(UInt32) = impl { eq = (x, y) => eqUInt32(x, y) }
+Eq(UInt64) = impl { eq = (x, y) => eqUInt64(x, y) }
+Eq(Float32) = impl { eq = (x, y) => eqFloat32(x, y) }
+Ord(Int8) = impl { less = (x, y) => ltInt8(x, y) }
+Ord(Int16) = impl { less = (x, y) => ltInt16(x, y) }
+Ord(Int32) = impl { less = (x, y) => ltInt32(x, y) }
+Ord(Int64) = impl { less = (x, y) => ltInt64(x, y) }
+Ord(UInt8) = impl { less = (x, y) => ltUInt8(x, y) }
+Ord(UInt16) = impl { less = (x, y) => ltUInt16(x, y) }
+Ord(UInt32) = impl { less = (x, y) => ltUInt32(x, y) }
+Ord(UInt64) = impl { less = (x, y) => ltUInt64(x, y) }
+Ord(Float32) = impl { less = (x, y) => ltFloat32(x, y) }
+Add(Int8) = impl { add = (x, y) => addInt8(x, y) }
+Add(Int16) = impl { add = (x, y) => addInt16(x, y) }
+Add(Int32) = impl { add = (x, y) => addInt32(x, y) }
+Add(Int64) = impl { add = (x, y) => addInt64(x, y) }
+Add(UInt8) = impl { add = (x, y) => addUInt8(x, y) }
+Add(UInt16) = impl { add = (x, y) => addUInt16(x, y) }
+Add(UInt32) = impl { add = (x, y) => addUInt32(x, y) }
+Add(UInt64) = impl { add = (x, y) => addUInt64(x, y) }
+Add(Float32) = impl { add = (x, y) => addFloat32(x, y) }
+Mul(Int8) = impl { mul = (x, y) => mulInt8(x, y) }
+Mul(Int16) = impl { mul = (x, y) => mulInt16(x, y) }
+Mul(Int32) = impl { mul = (x, y) => mulInt32(x, y) }
+Mul(Int64) = impl { mul = (x, y) => mulInt64(x, y) }
+Mul(UInt8) = impl { mul = (x, y) => mulUInt8(x, y) }
+Mul(UInt16) = impl { mul = (x, y) => mulUInt16(x, y) }
+Mul(UInt32) = impl { mul = (x, y) => mulUInt32(x, y) }
+Mul(UInt64) = impl { mul = (x, y) => mulUInt64(x, y) }
+Mul(Float32) = impl { mul = (x, y) => mulFloat32(x, y) }
+Neg(Int8) = impl { neg = (x) => negInt8(x) }
+Neg(Int16) = impl { neg = (x) => negInt16(x) }
+Neg(Int32) = impl { neg = (x) => negInt32(x) }
+Neg(Int64) = impl { neg = (x) => negInt64(x) }
+Neg(UInt8) = impl { neg = (x) => negUInt8(x) }
+Neg(UInt16) = impl { neg = (x) => negUInt16(x) }
+Neg(UInt32) = impl { neg = (x) => negUInt32(x) }
+Neg(UInt64) = impl { neg = (x) => negUInt64(x) }
+Neg(Float32) = impl { neg = (x) => negFloat32(x) }
+Div(Int8) = impl { div = (x, y) => divInt8(x, y) }
+Div(Int16) = impl { div = (x, y) => divInt16(x, y) }
+Div(Int32) = impl { div = (x, y) => divInt32(x, y) }
+Div(Int64) = impl { div = (x, y) => divInt64(x, y) }
+Div(UInt8) = impl { div = (x, y) => divUInt8(x, y) }
+Div(UInt16) = impl { div = (x, y) => divUInt16(x, y) }
+Div(UInt32) = impl { div = (x, y) => divUInt32(x, y) }
+Div(UInt64) = impl { div = (x, y) => divUInt64(x, y) }
+Div(Float32) = impl { div = (x, y) => divFloat32(x, y) }
+
 oracle String.length: (String) -> Nat
 oracle String.charAt: (Nat, String) -> Maybe(Char)
 oracle String.toChars: (String) -> List(Char)
@@ -343,6 +398,37 @@ Eq(Char) = impl { eq = (x, y) => eqString((x as String), (y as String)) }
 Ord(Char) = impl { less = (x, y) => ltString((x as String), (y as String)) }
 Hash(Char) = impl { hash = (x) => 0 }
 Show(Char) = impl { show = (x) => x as String }
+Show(Int8) = impl { show = (x) => showInt8(x) }
+Show(Int16) = impl { show = (x) => showInt16(x) }
+Show(Int32) = impl { show = (x) => showInt32(x) }
+Show(Int64) = impl { show = (x) => showInt64(x) }
+Show(UInt8) = impl { show = (x) => showUInt8(x) }
+Show(UInt16) = impl { show = (x) => showUInt16(x) }
+Show(UInt32) = impl { show = (x) => showUInt32(x) }
+Show(UInt64) = impl { show = (x) => showUInt64(x) }
+Show(Float32) = impl { show = (x) => showFloat32(x) }
+
+Cast(Int, Float) = impl { cast = (x) => floatFromInt(x) }
+Cast(Int, Float32) = impl { cast = (x) => float32FromInt(x) }
+Cast(Float32, Float) = impl { cast = (x) => float32ToFloat(x) }
+Cast(Float, Float32) = impl { cast = (x) => floatToFloat32(x) }
+Cast(Int, Int8) = impl { cast = (x) => intToInt8(x) }
+Cast(Int, Int16) = impl { cast = (x) => intToInt16(x) }
+Cast(Int, Int32) = impl { cast = (x) => intToInt32(x) }
+Cast(Int, Int64) = impl { cast = (x) => intToInt64(x) }
+Cast(Int, UInt8) = impl { cast = (x) => intToUInt8(x) }
+Cast(Int, UInt16) = impl { cast = (x) => intToUInt16(x) }
+Cast(Int, UInt32) = impl { cast = (x) => intToUInt32(x) }
+Cast(Int, UInt64) = impl { cast = (x) => intToUInt64(x) }
+Cast(Int8, Int) = impl { cast = (x) => int8ToInt(x) }
+Cast(Int16, Int) = impl { cast = (x) => int16ToInt(x) }
+Cast(Int32, Int) = impl { cast = (x) => int32ToInt(x) }
+Cast(Int64, Int) = impl { cast = (x) => int64ToInt(x) }
+Cast(UInt8, Int) = impl { cast = (x) => uint8ToInt(x) }
+Cast(UInt16, Int) = impl { cast = (x) => uint16ToInt(x) }
+Cast(UInt32, Int) = impl { cast = (x) => uint32ToInt(x) }
+Cast(UInt64, Int) = impl { cast = (x) => uint64ToInt(x) }
+
 
 lengthString: (String) -> Nat = s => String.length(s)
 

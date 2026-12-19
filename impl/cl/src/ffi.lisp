@@ -267,7 +267,8 @@
 (defun ffi-pure-scalar-p (value)
   (and (stringp value)
        (member value
-               '("f64" "f32" "i64" "i32" "u64" "u32"
+               '("f64" "f32" "i8" "i16" "i32" "i64"
+                 "u8" "u16" "u32" "u64"
                  "bool" "unit" "utf8-string" "utf8string" "string" "bytes")
                :test #'string=)))
 

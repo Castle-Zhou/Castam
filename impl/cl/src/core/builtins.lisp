@@ -9,7 +9,8 @@
          :bits nil
          :signed t
          :unrestricted-p t
-         :runtime-representation :value)
+         :runtime-representation :value
+         :ffi-descriptor nil)
    (list :id "std:Float"
          :name "Float"
          :suffix "Float"
@@ -18,10 +19,93 @@
          :signed nil
          :unrestricted-p t
          :runtime-representation :value
-         :from-int-op "std:floatFromInt")))
+         :from-int-op "std:floatFromInt"
+         :ffi-descriptor "f64")
+   (list :id "std:Float32"
+         :name "Float32"
+         :suffix "Float32"
+         :kind :float
+         :bits 32
+         :signed nil
+         :unrestricted-p t
+         :runtime-representation :value
+         :from-int-op "std:float32FromInt"
+         :ffi-descriptor "f32")
+   (list :id "std:Int8"
+         :name "Int8"
+         :suffix "Int8"
+         :kind :integer
+         :bits 8
+         :signed t
+         :unrestricted-p t
+         :runtime-representation :value
+         :ffi-descriptor "i8")
+   (list :id "std:Int16"
+         :name "Int16"
+         :suffix "Int16"
+         :kind :integer
+         :bits 16
+         :signed t
+         :unrestricted-p t
+         :runtime-representation :value
+         :ffi-descriptor "i16")
+   (list :id "std:Int32"
+         :name "Int32"
+         :suffix "Int32"
+         :kind :integer
+         :bits 32
+         :signed t
+         :unrestricted-p t
+         :runtime-representation :value
+         :ffi-descriptor "i32")
+   (list :id "std:Int64"
+         :name "Int64"
+         :suffix "Int64"
+         :kind :integer
+         :bits 64
+         :signed t
+         :unrestricted-p t
+         :runtime-representation :value
+         :ffi-descriptor "i64")
+   (list :id "std:UInt8"
+         :name "UInt8"
+         :suffix "UInt8"
+         :kind :integer
+         :bits 8
+         :signed nil
+         :unrestricted-p t
+         :runtime-representation :value
+         :ffi-descriptor "u8")
+   (list :id "std:UInt16"
+         :name "UInt16"
+         :suffix "UInt16"
+         :kind :integer
+         :bits 16
+         :signed nil
+         :unrestricted-p t
+         :runtime-representation :value
+         :ffi-descriptor "u16")
+   (list :id "std:UInt32"
+         :name "UInt32"
+         :suffix "UInt32"
+         :kind :integer
+         :bits 32
+         :signed nil
+         :unrestricted-p t
+         :runtime-representation :value
+         :ffi-descriptor "u32")
+   (list :id "std:UInt64"
+         :name "UInt64"
+         :suffix "UInt64"
+         :kind :integer
+         :bits 64
+         :signed nil
+         :unrestricted-p t
+         :runtime-representation :value
+         :ffi-descriptor "u64")))
 
 (defparameter *builtin-type-aliases*
-  nil)
+  '(("Float64" . "std:Float")))
 
 (defparameter *builtin-extra-operator-descriptors*
   (list
@@ -135,14 +219,58 @@
            :result-type "std:String"))))
 
 (defun builtin-numeric-conversion-descriptors ()
-  (list
-   (list :id "std:floatFromInt"
-         :name "floatFromInt"
-         :op :int-to-float
-         :arity 1
-         :type-id "std:Float"
-         :arg-types (list "std:Int")
-         :result-type "std:Float")))
+  (append
+   (list
+    (list :id "std:floatFromInt"
+          :name "floatFromInt"
+          :op :int-to-float
+          :arity 1
+          :type-id "std:Float"
+          :arg-types (list "std:Int")
+          :result-type "std:Float")
+    (list :id "std:float32FromInt"
+          :name "float32FromInt"
+          :op :int-to-float
+          :arity 1
+          :type-id "std:Float32"
+          :arg-types (list "std:Int")
+          :result-type "std:Float32")
+    (list :id "std:float32ToFloat"
+          :name "float32ToFloat"
+          :op :float-to-float
+          :arity 1
+          :type-id "std:Float"
+          :arg-types (list "std:Float32")
+          :result-type "std:Float")
+    (list :id "std:floatToFloat32"
+          :name "floatToFloat32"
+          :op :float-to-float
+          :arity 1
+          :type-id "std:Float32"
+          :arg-types (list "std:Float")
+          :result-type "std:Float32"))
+   (loop for descriptor in *builtin-numeric-types*
+         when (and (eq (getf descriptor :kind) :integer)
+                   (getf descriptor :bits))
+         append
+         (let ((id (getf descriptor :id))
+               (name (getf descriptor :name))
+               (lower (string-downcase (getf descriptor :name))))
+           (list
+            (list :id (format nil "std:~AToInt" lower)
+                  :name (format nil "~AToInt" lower)
+                  :op :fixed-to-int
+                  :arity 1
+                  :type-id id
+                  :arg-types (list id)
+                  :result-type "std:Int")
+            (list :id (format nil "std:intTo~A" name)
+                  :name (format nil "intTo~A" name)
+                  :op :int-to-fixed
+                  :arity 1
+                  :type-id id
+                  :arg-types (list "std:Int")
+                  :result-type id))))))
 
 (defun builtin-operator-descriptors ()
   (append

@@ -1,0 +1,183 @@
+(in-package #:castam-tests)
+
+(defun numeric-code (source)
+  (let ((result (castam:check-source source)))
+    (if (castam::diagnostic-p result)
+        (castam::diagnostic-code result)
+        :ok)))
+
+(defun numeric-run (source)
+  (castam:run-source source))
+
+(defun numeric-format (source)
+  (let ((result (castam:run-source source)))
+    (if (castam::diagnostic-p result)
+        (castam::diagnostic-code result)
+        (castam::oracle-format-value result))))
+
+(test numeric-fixed-width-literals-and-ranges
+  (is (eq :ok (numeric-code "x: Int8 = 127
+y: UInt8 = 255
+z: Int32 = 42
+w: Int64 = 9007199254740993")))
+  (is (eq :ok (numeric-code "main: () -> Float32 = () => 1.5")))
+  (is (eq :ok (numeric-code "main: () -> Float32 = () => 1")))
+  (is (eq :ok (numeric-code "main: () -> Float64 = () => 1.5")))
+  (is (equal "\"9007199254740993\""
+             (numeric-format
+              "main: () -> String = () => show(9007199254740993 as Int64)")))
+  (dolist (source '("x: Int8 = 128"
+                    "x: Int8 = -129"
+                    "x: UInt8 = -1"
+                    "x: UInt8 = 256"
+                    "x: Int32 = 2147483648"))
+    (is (eq :integer-literal-out-of-range (numeric-code source))))
+  (is (eq :type-mismatch
+          (numeric-code "x: Int32 = \"no\""))))
+
+(test numeric-fixed-width-wrapping-and-division
+  (is (equal "\"-128\""
+             (numeric-format
+              "main: () -> String = () => show((127 as Int8) + (1 as Int8))")))
+  (is (equal "\"0\""
+             (numeric-format
+              "main: () -> String = () => show((255 as UInt8) + (1 as UInt8))")))
+  (is (equal "\"-2\""
+             (numeric-format
+              "main: () -> String = () => show((127 as Int8) * (2 as Int8))")))
+  (is (equal "\"-128\""
+             (numeric-format
+              "main: () -> String = () => show(negInt8(-128 as Int8))")))
+  (is (equal "\"-3\""
+             (numeric-format
+              "main: () -> String = () => show(divInt8(-7 as Int8, 2 as Int8))")))
+  (is (equal "\"66\""
+             (numeric-format
+              "main: () -> String = () => show(divUInt8(200 as UInt8, 3 as UInt8))")))
+  (let ((result
+          (numeric-run
+           "main: () -> Int8 = () => divInt8(1 as Int8, 0 as Int8)")))
+    (is (castam::diagnostic-p result))
+    (is (eq :division-by-zero (castam::diagnostic-code result)))))
+
+(test numeric-conversions-and-cast
+  (is (equal "-1"
+             (numeric-format
+              "main: () -> Int = () => int8ToInt(-1 as Int8)")))
+  (is (equal "255"
+             (numeric-format
+              "main: () -> Int = () => uint8ToInt(255 as UInt8)")))
+  (is (equal "44"
+             (numeric-format
+              "main: () -> Int = () => int8ToInt(cast(300))")))
+  (is (equal "4294967295"
+             (numeric-format
+              "main: () -> Int = () => uint32ToInt(cast(-1))")))
+  (is (equal "-1"
+             (numeric-format
+              "main: () -> Int = () => int16ToInt(intToInt16(int8ToInt(-1 as Int8)))")))
+  (is (equal "255"
+             (numeric-format
+              "main: () -> Int = () => uint16ToInt(intToUInt16(uint8ToInt(255 as UInt8)))")))
+  (is (equal "255"
+             (numeric-format
+              "main: () -> Int = () => uint8ToInt(intToUInt8(-1))")))
+  (is (equal "-1"
+             (numeric-format
+              "main: () -> Int = () => int8ToInt(intToInt8(255))")))
+  (is (equal "42"
+             (numeric-format
+              "main: () -> Int = () => cast(42 as Int8)")))
+  (is (equal "1.0"
+             (numeric-format
+              "main: () -> Float = () => cast(1)")))
+  (is (equal "1.0"
+             (numeric-format
+              "main: () -> Float32 = () => cast(1)")))
+  (is (equal "42"
+             (numeric-format
+              "main: () -> Int32 = () => 42 as Int32")))
+  (is (eq :type-mismatch
+          (numeric-code
+           "main: () -> Int32 = () => let x = 42 in x as Int32")))
+  (is (eq :integer-literal-out-of-range
+          (numeric-code "main: () -> Int8 = () => 300 as Int8"))))
+
+(test numeric-float32
+  (is (equal "1.5"
+             (numeric-format "main: () -> Float32 = () => 1.5")))
+  (is (equal "\"4.0\""
+             (numeric-format
+              "main: () -> String = () => show((1.5 as Float32) + (2.5 as Float32))")))
+  (is (equal "1.5"
+             (numeric-format
+              "main: () -> Float = () => float32ToFloat(1.5 as Float32)")))
+  (is (equal "1.5"
+             (numeric-format
+              "main: () -> Float32 = () => floatToFloat32(1.5)")))
+  (is (equal "True"
+             (numeric-format
+              "main: () -> Bool = () => (1.5 as Float32) == (1.5 as Float32)"))))
+
+(test numeric-show-and-unrestricted
+  (is (equal "\"1\""
+             (numeric-format
+              "main: () -> String = () => show(1 as Int8)")))
+  (is (equal "\"1\""
+             (numeric-format
+              "main: () -> String = () => show(1 as Int32)")))
+  (is (equal "\"1.5\""
+             (numeric-format
+              "main: () -> String = () => show(1.5 as Float32)")))
+  (is (equal "True"
+             (numeric-format
+              "main: () -> Bool = () => (1 as Int32) == (1 as Int32)")))
+  (is (eq :ok
+          (numeric-code
+           "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
+main: () -> Int32 = () => useU(42 as Int32)")))
+  (is (eq :ok
+          (numeric-code
+           "main: () -> Int32 = () => 42 as Int32"))))
+
+(test numeric-kernel-rejects-out-of-range-literal
+  (let* ((env (castam::standard-core-environment))
+         (ctx (castam::empty-kernel-context))
+         (int8 (castam::make-core-global :id "std:Int8"))
+         (int8-type (castam::kernel-evaluate-type env ctx int8))
+         (literal (castam::make-core-literal :kind :integer :value 300))
+         (code
+           (handler-case
+               (progn
+                 (castam::check-core-term env ctx literal int8-type)
+                 nil)
+             (castam::core-type-error (condition)
+               (castam::core-type-error-code condition)))))
+    (is (eq :integer-literal-out-of-range code))))
+
+(test numeric-ffi-descriptors-and-marshalling
+  (dolist (descriptor '("i8" "i16" "i32" "i64"
+                        "u8" "u16" "u32" "u64"
+                        "f32" "f64"))
+    (is (castam::ffi-pure-scalar-p descriptor)))
+  (let ((coerced
+          (castam::foreign-descriptor-coerce-argument
+           (castam::make-rt-integer :value 127) "i8" nil)))
+    (is (= 127 (castam::rt-integer-value coerced))))
+  (is (eq :ffi-value-out-of-range
+          (runtime-error-code*
+           (lambda ()
+             (castam::foreign-descriptor-coerce-argument
+              (castam::make-rt-integer :value 128) "i8" nil)))))
+  (is (eq :ffi-value-out-of-range
+          (runtime-error-code*
+           (lambda ()
+             (castam::foreign-descriptor-coerce-argument
+              (castam::make-rt-integer :value -1) "u8" nil)))))
+  (let ((wrapped (castam::foreign-descriptor-wrap-result 1.5d0 "f32")))
+    (is (castam::rt-float-p wrapped))
+    (is (typep (castam::rt-float-value wrapped) 'single-float)))
+  (is (eq :ffi-value-out-of-range
+          (runtime-error-code*
+           (lambda ()
+             (castam::foreign-descriptor-wrap-result 128 "i8"))))))

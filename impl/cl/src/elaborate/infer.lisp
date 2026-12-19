@@ -3374,7 +3374,19 @@
               (elaboration-state-choice-counter state) choice-counter)
         (values nil nil)))))
 
+(defun literal-annotation-expression-p (node)
+  (or (surface-literal-p node)
+      (and (surface-prefix-p node)
+           (string= (surface-prefix-operator node) "-")
+           (surface-literal-p (surface-prefix-operand node)))))
+
 (defun elaborate-as-core (state context node target-core target-type)
+  (let ((expression (surface-as-expression node)))
+    (when (and (builtin-numeric-type-descriptor-by-id
+                (semantic-primitive-type-id target-type))
+               (literal-annotation-expression-p expression))
+      (return-from elaborate-as-core
+        (elaborate-check state context expression target-type))))
   (multiple-value-bind (core ok)
       (call-with-elaboration-state-snapshot
        state
@@ -4645,6 +4657,21 @@
        (elaborate-fail :negative-nat-literal
                        "negative integer literal cannot have type Nat or Fin"
                        surface))
+      ((and (surface-prefix-p surface)
+            (string= (surface-prefix-operator surface) "-")
+            (surface-literal-p (surface-prefix-operand surface))
+            (eq (surface-literal-kind (surface-prefix-operand surface))
+                :integer)
+            (fixed-integer-type-descriptor expected-type))
+       (elaborate-negative-integer-literal-check
+        state context surface expected-type))
+      ((and (surface-prefix-p surface)
+            (string= (surface-prefix-operator surface) "-")
+            (surface-literal-p (surface-prefix-operand surface))
+            (eq (surface-literal-kind (surface-prefix-operand surface))
+                :float)
+            (fixed-float-type-descriptor expected-type))
+       (elaborate-negative-float-literal-check surface))
       ((surface-lambda-p surface)
        (elaborate-lambda-check state context surface expected-type))
       ((surface-section-p surface)
@@ -4665,6 +4692,10 @@
        (elaborate-let-check-node state context surface expected-type))
       ((surface-where-p surface)
        (elaborate-where-check state context surface expected-type))
+      ((and (surface-literal-p surface)
+            (eq (surface-literal-kind surface) :float)
+            (fixed-float-type-descriptor expected-type))
+       (elaborate-float-literal-check surface))
       ((and (surface-literal-p surface)
             (eq (surface-literal-kind surface) :integer))
        (elaborate-integer-literal-check

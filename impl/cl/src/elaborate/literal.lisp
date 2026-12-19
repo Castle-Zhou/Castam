@@ -147,6 +147,50 @@
               :actual int-type
               :details (list :reason reason))))))))
 
+(defun fixed-integer-type-descriptor (expected-type)
+  (let* ((type (force-semantic-value expected-type))
+         (id (semantic-primitive-type-id type))
+         (descriptor (and id
+                          (builtin-numeric-type-descriptor-by-id id))))
+    (and descriptor
+         (eq (getf descriptor :kind) :integer)
+         (getf descriptor :bits)
+         descriptor)))
+
+(defun fixed-float-type-descriptor (expected-type)
+  (let* ((type (force-semantic-value expected-type))
+         (id (semantic-primitive-type-id type))
+         (descriptor (and id
+                          (builtin-numeric-type-descriptor-by-id id))))
+    (and descriptor
+         (eq (getf descriptor :kind) :float)
+         (eql (getf descriptor :bits) 32)
+         descriptor)))
+
+(defun elaborate-negative-integer-literal-check
+    (state context node expected-type)
+  (let* ((operand (surface-prefix-operand node))
+         (value (- (parse-integer (surface-literal-lexeme operand))))
+         (span (surface-span node))
+         (depth (kernel-context-depth context)))
+    (resolve-integer-literal-core
+     state context value (force-semantic-value expected-type)
+     depth span node)))
+
+(defun elaborate-float-literal-check (node)
+  (make-core-literal
+   :kind :float
+   :value (coerce (elaborate-parse-literal-value node) 'single-float)
+   :span (surface-span node)))
+
+(defun elaborate-negative-float-literal-check (node)
+  (let ((operand (surface-prefix-operand node)))
+    (make-core-literal
+     :kind :float
+     :value (coerce (- (elaborate-parse-literal-value operand))
+                    'single-float)
+     :span (surface-span node))))
+
 (defun elaborate-integer-literal-check (state context node expected-type)
   (let* ((value (parse-integer (surface-literal-lexeme node)))
          (span (surface-span node))

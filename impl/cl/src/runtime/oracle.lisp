@@ -706,9 +706,34 @@
 (defun builtin-conversion-handler (descriptor)
   (let ((op (getf descriptor :op))
         (target
-          (builtin-numeric-type-descriptor-by-id (getf descriptor :type-id))))
+          (builtin-numeric-type-descriptor-by-id (getf descriptor :type-id)))
+        (source
+          (let ((arg-types (getf descriptor :arg-types)))
+            (and arg-types
+                 (builtin-numeric-type-descriptor-by-id
+                  (first arg-types))))))
     (ecase op
       (:int-to-float
+       (lambda (arguments term)
+         (builtin-numeric-result
+          (oracle-int-argument arguments 0 term)
+          target)))
+      (:float-to-float
+       (lambda (arguments term)
+         (let ((raw (oracle-float-argument arguments 0 term)))
+           (builtin-numeric-result
+            (if (eql (getf source :bits) 32)
+                (coerce raw 'single-float)
+                (coerce raw 'double-float))
+            target))))
+      (:fixed-to-int
+       (lambda (arguments term)
+         (let* ((raw (oracle-int-argument arguments 0 term))
+                (value
+                  (builtin-fixed-integer-wrap
+                   raw (getf target :bits) (getf target :signed))))
+           (make-rt-integer :value value))))
+      (:int-to-fixed
        (lambda (arguments term)
          (builtin-numeric-result
           (oracle-int-argument arguments 0 term)
@@ -1240,6 +1265,53 @@
      (oracle-condition-boolean value))
     (t value)))
 
+(defparameter *ffi-integer-descriptors*
+  '(("i8" . (8 . t))
+    ("i16" . (16 . t))
+    ("i32" . (32 . t))
+    ("i64" . (64 . t))
+    ("u8" . (8 . nil))
+    ("u16" . (16 . nil))
+    ("u32" . (32 . nil))
+    ("u64" . (64 . nil))))
+
+(defun ffi-integer-descriptor-info (descriptor)
+  (cdr (assoc descriptor *ffi-integer-descriptors* :test #'string=)))
+
+(defun foreign-integer-coerce-argument (value descriptor term)
+  (let ((info (ffi-integer-descriptor-info descriptor)))
+    (unless (rt-integer-p value)
+      (signal-runtime-error :invalid-argument
+                            "expected integer argument"
+                            :term term :value value))
+    (let ((number (rt-integer-value value)))
+      (multiple-value-bind (minimum maximum)
+          (builtin-fixed-integer-range (car info) (cdr info))
+        (unless (<= minimum number maximum)
+          (signal-runtime-error
+           :ffi-value-out-of-range
+           (format nil "integer ~D is outside FFI descriptor ~S range"
+                   number descriptor)
+           :term term :value value)))
+      (make-rt-integer :value number))))
+
+(defun foreign-integer-wrap-result (value descriptor term)
+  (let ((info (ffi-integer-descriptor-info descriptor)))
+    (unless (integerp value)
+      (signal-runtime-error :foreign-call-failed
+                            (format nil "FFI result is not an integer for ~S"
+                                    descriptor)
+                            :term term :value value))
+    (multiple-value-bind (minimum maximum)
+        (builtin-fixed-integer-range (car info) (cdr info))
+      (unless (<= minimum value maximum)
+        (signal-runtime-error
+         :ffi-value-out-of-range
+         (format nil "FFI result ~D is outside descriptor ~S range"
+                 value descriptor)
+         :term term :value value)))
+    (make-rt-integer :value value)))
+
 (defun foreign-descriptor-coerce-argument (value descriptor term)
   (cond
     ((and (consp descriptor)
@@ -1256,13 +1328,11 @@
     ((string= descriptor "f64")
      (make-rt-float
       :value (coerce (oracle-int-like-or-float value term) 'double-float)))
-    ((string= descriptor "i64")
-     (make-rt-integer
-      :value (if (rt-integer-p value)
-                 (rt-integer-value value)
-                 (signal-runtime-error :invalid-argument
-                                       "expected integer argument"
-                                       :term term :value value))))
+    ((string= descriptor "f32")
+     (make-rt-float
+      :value (coerce (oracle-int-like-or-float value term) 'single-float)))
+    ((ffi-integer-descriptor-info descriptor)
+     (foreign-integer-coerce-argument value descriptor term))
     ((string= descriptor "bool")
      (oracle-rt-boolean (oracle-condition-boolean value :term term)))
     ((member descriptor '("utf8-string" "utf8string" "string") :test #'string=)
@@ -1303,7 +1373,10 @@
             :state :live))))
     ((string= descriptor "f64")
      (make-rt-float :value (coerce value 'double-float)))
-    ((string= descriptor "i64") (make-rt-integer :value value))
+    ((string= descriptor "f32")
+     (make-rt-float :value (coerce value 'single-float)))
+    ((ffi-integer-descriptor-info descriptor)
+     (foreign-integer-wrap-result value descriptor nil))
     ((string= descriptor "bool") (oracle-rt-boolean value))
     ((member descriptor '("utf8-string" "utf8string" "string") :test #'string=)
      (make-rt-string :value value))

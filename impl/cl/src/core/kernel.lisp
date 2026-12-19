@@ -2624,6 +2624,55 @@
                          expected-type))))
   term)
 
+(defun kernel-fixed-numeric-type-descriptor (type)
+  (let* ((id (semantic-primitive-type-id type))
+         (descriptor (and id
+                          (builtin-numeric-type-descriptor-by-id id))))
+    (when descriptor
+      (cond
+        ((and (eq (getf descriptor :kind) :integer)
+              (getf descriptor :bits))
+         descriptor)
+        ((and (eq (getf descriptor :kind) :float)
+              (eql (getf descriptor :bits) 32))
+         descriptor)
+        (t nil)))))
+
+(defun kernel-check-fixed-numeric-literal (term expected-type descriptor)
+  (let ((kind (getf descriptor :kind))
+        (literal-kind (core-literal-kind term))
+        (value (core-literal-value term)))
+    (case kind
+      (:integer
+       (unless (and (eq literal-kind :integer) (integerp value))
+         (kernel-error :invalid-literal
+                       "fixed-width integer literal must be an integer"
+                       :span (core-literal-span term)
+                       :term term))
+       (multiple-value-bind (minimum maximum)
+           (builtin-fixed-integer-range
+            (getf descriptor :bits) (getf descriptor :signed))
+         (unless (<= minimum value maximum)
+           (kernel-error :integer-literal-out-of-range
+                         (format nil
+                                 "integer literal ~D is outside the range of ~A"
+                                 value (getf descriptor :id))
+                         :span (core-literal-span term)
+                         :term term)))
+       term)
+      (:float
+       (unless (and (eq literal-kind :float) (floatp value))
+         (kernel-error :invalid-literal
+                       "float literal must hold a float"
+                       :span (core-literal-span term)
+                       :term term))
+       term)
+      (otherwise
+       (kernel-error :invalid-literal
+                     "unsupported fixed numeric literal type"
+                     :span (core-literal-span term)
+                     :term term)))))
+
 (defun check-core-term (global-env context term expected-type)
   (let ((context (ensure-kernel-context context)))
     (cond
@@ -2647,6 +2696,18 @@
              term)))
       ((core-let-p term)
        (kernel-check-let global-env context term expected-type))
+      ((core-literal-p term)
+       (let ((descriptor
+               (kernel-fixed-numeric-type-descriptor expected-type)))
+         (if descriptor
+             (kernel-check-fixed-numeric-literal
+              term expected-type descriptor)
+             (progn
+               (kernel-check-compatible
+                (infer-core-term global-env context term)
+                expected-type
+                term)
+               term))))
       (t
        (kernel-check-compatible
         (infer-core-term global-env context term)
