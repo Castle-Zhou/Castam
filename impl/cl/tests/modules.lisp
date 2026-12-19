@@ -1,9 +1,9 @@
 (in-package #:castam-tests)
 
-(defun stage7-temp-directory ()
+(defun modules-temp-directory ()
   (let* ((root
            (merge-pathnames
-            (format nil "castam-stage7-~D-~D/"
+            (format nil "castam-modules-~D-~D/"
                     (get-universal-time)
                     (random 1000000))
             #p"/tmp/"))
@@ -11,7 +11,7 @@
     (ensure-directories-exist directory)
     directory))
 
-(defun stage7-write-file (root relative source)
+(defun modules-write-file (root relative source)
   (let ((path (merge-pathnames relative root)))
     (ensure-directories-exist path)
     (with-open-file (output path
@@ -21,29 +21,29 @@
       (write-string source output))
     path))
 
-(defun stage7-write-module (root module-name source)
-  (stage7-write-file root (format nil "~A.ctm" module-name) source))
+(defun modules-write-module (root module-name source)
+  (modules-write-file root (format nil "~A.ctm" module-name) source))
 
-(defun stage7-runtime-error-code (thunk)
+(defun modules-runtime-error-code (thunk)
   (handler-case
       (progn (funcall thunk) nil)
     (castam::runtime-error (condition)
       (castam::runtime-error-code condition))))
 
-(defun stage7-diagnostic-code (result)
+(defun modules-diagnostic-code (result)
   (if (castam::diagnostic-p result)
       (castam::diagnostic-code result)
       :ok))
 
-(defun stage7-make-project (&rest files)
-  (let ((root (stage7-temp-directory)))
+(defun modules-make-project (&rest files)
+  (let ((root (modules-temp-directory)))
     (loop for (name source) on files by #'cddr
-          do (stage7-write-module root name source))
+          do (modules-write-module root name source))
     root))
 
-(test stage7-module-import-binding-and-bare-import
+(test modules-module-import-binding-and-bare-import
   (let* ((root
-           (stage7-make-project
+           (modules-make-project
             "util"
             "double: Int -> Int = x => x * 2
 label: String = \"util\"
@@ -70,9 +70,9 @@ main: () -> String = () => label"))
               :key #'castam::core-definition-id :test #'string=))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-module-exported-type-and-constructor
+(test modules-module-exported-type-and-constructor
   (let* ((root
-           (stage7-make-project
+           (modules-make-project
             "color"
             "Color = choice { Red, Green }
 describe: Color -> String = (@Red) => \"red\" <| (@Green) => \"green\"
@@ -85,9 +85,9 @@ main: () -> String = () => describe(Red)"))
     (is (equal "red" (castam::rt-string-value result)))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-module-privacy
+(test modules-module-privacy
   (let* ((root
-           (stage7-make-project
+           (modules-make-project
             "util"
             "double: Int -> Int = x => x * 2
 secret: Int -> Int = x => x + 1
@@ -96,12 +96,12 @@ export { double }"
             "util = import(\"util\")
 main: () -> Int = () => util.secret(1)"))
          (result (castam:check-project root :module "main")))
-    (is (eq :missing-field (stage7-diagnostic-code result)))
+    (is (eq :missing-field (modules-diagnostic-code result)))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-module-diamond-graph-and-cache
+(test modules-module-diamond-graph-and-cache
   (let* ((root
-           (stage7-make-project
+           (modules-make-project
             "base"
             "ten: Int = 10
 export { ten }"
@@ -128,32 +128,32 @@ main: () -> Int = () => left() + right()"))
     (is (= 1 (count "base:ten" runtime-ids :test #'string=)))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-module-errors
+(test modules-module-errors
   (let* ((cycle-root
-           (stage7-make-project
+           (modules-make-project
             "a" "b = import(\"b\")
 x: Int = 1"
             "b" "a = import(\"a\")
 x: Int = 1"))
          (cycle (castam:check-project cycle-root :module "a")))
-    (is (eq :module-cycle (stage7-diagnostic-code cycle)))
+    (is (eq :module-cycle (modules-diagnostic-code cycle)))
     (uiop:delete-directory-tree cycle-root :validate t :if-does-not-exist :ignore))
   (let* ((path-root
-           (stage7-make-project
+           (modules-make-project
             "main" "x = import(\"../evil\")
 main: () -> Int = () => 1"))
          (result (castam:check-project path-root :module "main")))
-    (is (eq :invalid-module-path (stage7-diagnostic-code result)))
+    (is (eq :invalid-module-path (modules-diagnostic-code result)))
     (uiop:delete-directory-tree path-root :validate t :if-does-not-exist :ignore))
   (let* ((missing-root
-           (stage7-make-project
+           (modules-make-project
             "main" "x = import(\"missing\")
 main: () -> Int = () => 1"))
          (result (castam:check-project missing-root :module "main")))
-    (is (eq :module-not-found (stage7-diagnostic-code result)))
+    (is (eq :module-not-found (modules-diagnostic-code result)))
     (uiop:delete-directory-tree missing-root :validate t :if-does-not-exist :ignore))
   (let* ((declaration-only-root
-           (stage7-make-project
+           (modules-make-project
             "main" "x = import(\"dev\")
 main: () -> Int = () => 1"))
          (dpath (merge-pathnames "dev.d.ctm" declaration-only-root)))
@@ -161,19 +161,19 @@ main: () -> Int = () => 1"))
       (write-string "oracle Device: Type" output))
     (let ((result (castam:check-project declaration-only-root :module "main")))
       (is (eq :missing-module-implementation
-              (stage7-diagnostic-code result))))
+              (modules-diagnostic-code result))))
     (uiop:delete-directory-tree declaration-only-root :validate t :if-does-not-exist :ignore))
   (let* ((reserved-root
-           (stage7-make-project
+           (modules-make-project
             "main" "x = import(\"foo.d\")
 main: () -> Int = () => 1"))
          (result (castam:check-project reserved-root :module "main")))
-    (is (eq :reserved-module-name (stage7-diagnostic-code result)))
+    (is (eq :reserved-module-name (modules-diagnostic-code result)))
     (uiop:delete-directory-tree reserved-root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-module-export-entry
+(test modules-module-export-entry
   (let* ((root
-           (stage7-make-project
+           (modules-make-project
             "main"
             "main: () -> Int = () => 7
 export main"))
@@ -182,14 +182,14 @@ export main"))
     (is (= 7 (castam::rt-integer-value value)))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-parser-bare-import-item
+(test modules-parser-bare-import-item
   (let ((program (parse-program-raw "import(\"util\")
 main: () -> Int = () => 1")))
     (is (castam::surface-import-p
          (first (castam::surface-program-items program))))))
 
-(test stage7-oracle-declarations-and-ffi-bindings
-  (let* ((root (stage7-temp-directory))
+(test modules-oracle-declarations-and-ffi-bindings
+  (let* ((root (modules-temp-directory))
          (math-declaration
            "oracle cSin: (Float) -> Float
 oracle cCos: (Float) -> Float")
@@ -210,9 +210,9 @@ oracle cCos = {
            "sin: (Float) -> Float = x => cSin(x)
 cos: (Float) -> Float = x => cCos(x)
 export { sin, cos }"))
-    (stage7-write-file root "math.d.ctm" math-declaration)
-    (stage7-write-file root "math.ffi.ctm" math-binding)
-    (stage7-write-file root "math.ctm" math-implementation)
+    (modules-write-file root "math.d.ctm" math-declaration)
+    (modules-write-file root "math.ffi.ctm" math-binding)
+    (modules-write-file root "math.ctm" math-implementation)
     (let ((checked (castam:check-project root :module "math")))
       (is (castam::checked-program-p checked))
       (is (find "math:cSin"
@@ -223,19 +223,19 @@ export { sin, cos }"))
                (find "math:cSin"
                      (castam::checked-program-runtime-definitions checked)
                      :key #'castam::core-definition-id :test #'string=)))))
-    (stage7-write-file root "app.ctm"
+    (modules-write-file root "app.ctm"
                        "import(\"math\")
 main: () -> Float = () => sqrt(9.0)")
-    (stage7-write-file root "math.ctm"
+    (modules-write-file root "math.ctm"
                        "sin: (Float) -> Float = x => cSin(x)
 cos: (Float) -> Float = x => cCos(x)
 sqrt: (Float) -> Float = x => sqrtForeign(x)
 export { sin, cos, sqrt }")
-    (stage7-write-file root "math.d.ctm"
+    (modules-write-file root "math.d.ctm"
                        "oracle cSin: (Float) -> Float
 oracle cCos: (Float) -> Float
 oracle sqrtForeign: (Float) -> Float")
-    (stage7-write-file root "math.ffi.ctm"
+    (modules-write-file root "math.ffi.ctm"
                        "target = \"native\"
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle cSin = {
@@ -254,7 +254,7 @@ oracle sqrtForeign = {
       (is (castam::rt-float-p value))
       (is (= 3.0d0 (castam::rt-float-value value))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory))
+  (let* ((root (modules-temp-directory))
          (device-declaration
            "oracle Device: Type
 oracle deviceOpen: (String, affine IO) -> { device: linear Device, io: affine IO }
@@ -285,53 +285,53 @@ openDevice = (path, io) => deviceOpen(path, io)
 closeDevice: (linear Device, affine IO) -> affine IO
 closeDevice = (device, io) => deviceClose(device, io)
 export { Device, openDevice, closeDevice }"))
-    (stage7-write-file root "device.d.ctm" device-declaration)
-    (stage7-write-file root "device.ffi.ctm" device-binding)
-    (stage7-write-file root "device.ctm" device-implementation)
+    (modules-write-file root "device.d.ctm" device-declaration)
+    (modules-write-file root "device.ffi.ctm" device-binding)
+    (modules-write-file root "device.ctm" device-implementation)
     (is (castam::checked-program-p
          (castam:check-project root :module "device")))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-ffi-validation-errors
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "bad.d.ctm"
+(test modules-ffi-validation-errors
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.d.ctm"
                        "oracle bad: (affine IO) -> affine IO")
-    (stage7-write-file root "bad.ffi.ctm"
+    (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle bad = {
   library = \"lib\", symbol = \"bad\", abi = \"c\",
   purity = \"pure\", args = [], result = unit, failure = \"none\"
 }")
-    (stage7-write-file root "bad.ctm"
+    (modules-write-file root "bad.ctm"
                        "run: (affine IO) -> affine IO = io => bad(io)
 export { run }")
     (is (eq :ffi-purity-mismatch
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "bad.d.ctm"
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.d.ctm"
                        "oracle bad: (Int) -> Int")
-    (stage7-write-file root "bad.ffi.ctm"
+    (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle bad = {
   library = \"lib\", symbol = \"bad\", abi = \"c\",
   purity = \"effect\", args = [i64], result = i64, failure = \"runtime-error\"
 }")
-    (stage7-write-file root "bad.ctm"
+    (modules-write-file root "bad.ctm"
                        "run: Int = bad(1)
 export { run }")
     (is (eq :ffi-purity-mismatch
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "bad.d.ctm"
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.d.ctm"
                        "oracle Device: Type
 oracle peek: () -> Device")
-    (stage7-write-file root "bad.ffi.ctm"
+    (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle Device = {
@@ -342,23 +342,23 @@ oracle peek = {
   purity = \"pure\", args = [], result = { handle = \"Device\" },
   failure = \"none\"
 }")
-    (stage7-write-file root "bad.ctm"
+    (modules-write-file root "bad.ctm"
                        "sample: () -> Device = () => peek()
 export { sample }")
     (is (eq :pure-ffi-handle
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "bad.d.ctm" "oracle f: (Int) -> Int")
-    (stage7-write-file root "bad.ctm" "x: Int = 1")
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.d.ctm" "oracle f: (Int) -> Int")
+    (modules-write-file root "bad.ctm" "x: Int = 1")
     (is (eq :missing-ffi-binding
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "bad.d.ctm" "oracle f: (Int) -> Int")
-    (stage7-write-file root "bad.ffi.ctm"
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.d.ctm" "oracle f: (Int) -> Int")
+    (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle f = {
@@ -369,40 +369,40 @@ oracle extra = {
   library = \"lib\", symbol = \"x\", abi = \"c\",
   purity = \"pure\", args = [i64], result = i64, failure = \"none\"
 }")
-    (stage7-write-file root "bad.ctm" "x: Int = 1")
+    (modules-write-file root "bad.ctm" "x: Int = 1")
     (is (eq :unknown-ffi-binding
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "bad.d.ctm" "x: Int = 1")
-    (stage7-write-file root "bad.ctm" "x: Int = 1")
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.d.ctm" "x: Int = 1")
+    (modules-write-file root "bad.ctm" "x: Int = 1")
     (is (eq :invalid-declaration-overlay
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "bad.ctm" "oracle Device: Type
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.ctm" "oracle Device: Type
 x: Int = 1")
     (is (eq :oracle-declaration-not-allowed
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "bad.ffi.ctm"
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle f = {
   library = \"lib\", symbol = \"f\", abi = \"c\",
   purity = \"pure\", args = [i64], result = i64, failure = \"none\"
 }")
-    (stage7-write-file root "bad.ctm" "x: Int = 1")
+    (modules-write-file root "bad.ctm" "x: Int = 1")
     (is (eq :missing-module-declaration
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-osworld-entry-lifecycle
+(test modules-osworld-entry-lifecycle
   (let* ((source
            "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
@@ -445,115 +445,115 @@ main = w0 =>
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 3 (castam::rt-handle-exit-code result))))
   (is (eq :entry-not-zero-arity
-          (stage7-diagnostic-code
+          (modules-diagnostic-code
            (castam:run-source "main: Int -> Int = x => x")))))
 
-(defun stage7-format (source)
+(defun modules-format (source)
   (castam::oracle-format-value (castam:run-source source)))
 
-(test stage7-array-literals-and-persistence
+(test modules-array-literals-and-persistence
   (is (equal "[1, 2, 3]"
-             (stage7-format
+             (modules-format
               "main: () -> Array(3, Int) = () => [1, 2, 3]")))
   (is (equal "[]"
-             (stage7-format
+             (modules-format
               "main: () -> Array(0, Int) = () => []")))
   (is (equal "11"
-             (stage7-format
+             (modules-format
               "arr: Array(3, Int) = [1, 2, 3]
 updated: Array(3, Int) = Array.modify(1, 9, arr)
 main: () -> Int = () => Array.at(1, updated) + Array.at(1, arr)")))
   (is (equal "[1, 9, 3]"
-             (stage7-format
+             (modules-format
               "arr: Array(3, Int) = [1, 2, 3]
 main: () -> Array(3, Int) = () => Array.modify(1, 9, arr)")))
   (is (equal "Cons(4, Cons(5, Cons(6, Nil)))"
-             (stage7-format
+             (modules-format
               "vec: Vect(3, Int) = [4, 5, 6]
 arr: Array(3, Int) = Array.fromVect(vec)
 main: () -> Vect(3, Int) = () => Array.toVect(arr)")))
   (is (equal "6"
-             (stage7-format
+             (modules-format
               "vec: Vect(3, Int) = [4, 5, 6]
 arr: Array(3, Int) = Array.fromVect(vec)
 main: () -> Int = () => Array.at(2, arr)")))
   (is (equal "\"some\""
-             (stage7-format
+             (modules-format
               "arr: Array(3, Int) = [1, 2, 3]
 describe: Maybe(Int) -> String =
   (@Some(x)) => \"some\"
   <| (@None) => \"none\"
 main: () -> String = () => describe(Array.getAt(3, 1, arr))")))
   (is (equal "\"none\""
-             (stage7-format
+             (modules-format
               "arr: Array(3, Int) = [1, 2, 3]
 describe: Maybe(Int) -> String =
   (@Some(x)) => \"some\"
   <| (@None) => \"none\"
 main: () -> String = () => describe(Array.getAt(3, 5, arr))")))
   (is (equal "Some([2, 3])"
-             (stage7-format
+             (modules-format
               "arr: Array(3, Int) = [1, 2, 3]
 main: () -> Maybe(Array(2, Int)) = () => Array.slice(1, 2, arr)")))
   (is (equal "None"
-             (stage7-format
+             (modules-format
               "arr: Array(3, Int) = [1, 2, 3]
 main: () -> Maybe(Array(2, Int)) = () => Array.slice(2, 2, arr)")))
   (is (eq :type-mismatch
-          (stage7-diagnostic-code
+          (modules-diagnostic-code
            (castam:check-source "bad: Array(3, Int) = [1, 2]"))))
   (is (eq :type-mismatch
-          (stage7-diagnostic-code
+          (modules-diagnostic-code
            (castam:check-source "bad: Array(3, Int) = [1, 2, 3, 4]"))))
   (is (eq :fin-literal-out-of-bounds
-          (stage7-diagnostic-code
+          (modules-diagnostic-code
            (castam:check-source
             "arr: Array(3, Int) = [1, 2, 3]
 main: () -> Int = () => Array.at(3, arr)")))))
 
-(test stage7-int-parse-oracle
+(test modules-int-parse-oracle
   (is (equal "42"
-             (stage7-format
+             (modules-format
               "describe: Maybe(Int) -> Int =
   (@Some(n)) => n
   <| (@None) => 0
 main: () -> Int = () => describe(Int.parse(\"42\"))")))
   (is (equal "-7"
-             (stage7-format
+             (modules-format
               "describe: Maybe(Int) -> Int =
   (@Some(n)) => n
   <| (@None) => 0
 main: () -> Int = () => describe(Int.parse(\"-7\"))")))
   (is (equal "0"
-             (stage7-format
+             (modules-format
               "describe: Maybe(Int) -> Int =
   (@Some(n)) => n
   <| (@None) => 0
 main: () -> Int = () => describe(Int.parse(\"12x\"))")))
   (is (equal "None"
-             (stage7-format
+             (modules-format
               "main: () -> Maybe(Int) = () => Int.parse(\"\")")))
   (is (equal "Some(8)"
-             (stage7-format
+             (modules-format
               "main: () -> Maybe(Int) = () => Int.parse(\"+8\")"))))
 
-(test stage7-pure-prng-oracle
+(test modules-pure-prng-oracle
   (is (equal "13679457532755275413"
-             (stage7-format
+             (modules-format
               "first: { value: Int, next: Seed } = Seed.next(Seed.fromInt(42))
 main: () -> Int = () => first.value")))
   (is (equal "0"
-             (stage7-format
+             (modules-format
               "first: { value: Int, next: Seed } = Seed.next(Seed.fromInt(42))
 second: { value: Int, next: Seed } = Seed.next(Seed.fromInt(42))
 main: () -> Int = () => first.value - second.value")))
   (is (equal "2949826092126892291"
-             (stage7-format
+             (modules-format
               "first: { value: Int, next: Seed } = Seed.next(Seed.fromInt(42))
 second: { value: Int, next: Seed } = Seed.next(first.next)
 main: () -> Int = () => second.value"))))
 
-(test stage7-os-readline-and-random
+(test modules-os-readline-and-random
   (let* ((input (make-string-input-stream (format nil "line~%"))))
     (let ((*standard-input* input))
       (let ((result (castam:run-source
@@ -579,49 +579,49 @@ main = w0 =>
     (is (<= 1 (castam::rt-integer-value (first slots)) 5))
     (is (castam::rt-io-witness-p (second slots)))))
 
-(test stage7-ffi-runtime-call
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "calc.d.ctm" "oracle cSqrt: (Float) -> Float")
-    (stage7-write-file root "calc.ffi.ctm"
+(test modules-ffi-runtime-call
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "calc.d.ctm" "oracle cSqrt: (Float) -> Float")
+    (modules-write-file root "calc.ffi.ctm"
                        "target = \"native\"
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle cSqrt = {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
   purity = \"pure\", args = [f64], result = f64, failure = \"none\"
 }")
-    (stage7-write-file root "calc.ctm"
+    (modules-write-file root "calc.ctm"
                        "sqrt: (Float) -> Float = x => cSqrt(x)
 export { sqrt }")
-    (stage7-write-file root "main.ctm"
+    (modules-write-file root "main.ctm"
                        "import(\"calc\")
 main: () -> Float = () => sqrt(16.0)")
     (let ((value (castam:run-project root :module "main")))
       (is (castam::rt-float-p value))
       (is (= 4.0d0 (castam::rt-float-value value))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "bad.d.ctm" "oracle cNope: (Float) -> Float")
-    (stage7-write-file root "bad.ffi.ctm"
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.d.ctm" "oracle cNope: (Float) -> Float")
+    (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle cNope = {
   library = \"libm\", symbol = \"no_such_symbol\", abi = \"c\",
   purity = \"pure\", args = [f64], result = f64, failure = \"none\"
 }")
-    (stage7-write-file root "bad.ctm"
+    (modules-write-file root "bad.ctm"
                        "nope: (Float) -> Float = x => cNope(x)
 export { nope }")
-    (stage7-write-file root "main.ctm"
+    (modules-write-file root "main.ctm"
                        "import(\"bad\")
 main: () -> Float = () => nope(1.0)")
     (is (eq :unknown-foreign-symbol
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:run-project root :module "main"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-impl-export-import-and-diamond
+(test modules-impl-export-import-and-diamond
   (let* ((root
-           (stage7-make-project
+           (modules-make-project
             "color"
             "Color = choice { Red, Blue }
 Eq(Color) = impl {
@@ -660,13 +660,13 @@ main: () -> Bool = () => eq(r, r)"))
     (is (castam::rt-constructor-p with-value))
     (is (equal castam::*true-constructor-name*
                (castam::rt-constructor-name with-value)))
-    (is (eq :no-instance (stage7-diagnostic-code without-result)))
+    (is (eq :no-instance (modules-diagnostic-code without-result)))
     (is (castam::rt-constructor-p diamond-value))
     (is (equal castam::*true-constructor-name*
                (castam::rt-constructor-name diamond-value)))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let* ((root
-           (stage7-make-project
+           (modules-make-project
             "color"
             "Color = choice { Red }
 export { Color }"
@@ -685,44 +685,44 @@ importImpl \"b\"
 r: Color = Red
 main: () -> Bool = () => eq(r, r)"))
          (result (castam:check-project root :module "main")))
-    (is (eq :overlapping-instance (stage7-diagnostic-code result)))
+    (is (eq :overlapping-instance (modules-diagnostic-code result)))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-impl-export-errors
+(test modules-impl-export-errors
   (let* ((root
-           (stage7-make-project
+           (modules-make-project
             "color"
             "Color = choice { Red }
 export { Color }"
             "bad"
             "exportImpl \"color\""))
          (result (castam:check-project root :module "bad")))
-    (is (eq :impl-not-imported (stage7-diagnostic-code result)))
+    (is (eq :impl-not-imported (modules-diagnostic-code result)))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let* ((root
-           (stage7-make-project
+           (modules-make-project
             "bad"
             "Color = choice { Red }
 export { Color }
 x: Int = 1")))
     (is (eq :export-not-last
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let* ((root
-           (stage7-make-project
+           (modules-make-project
             "bad"
             "Color = choice { Red }
 export { Color }
 exportImpl { Eq(Color) }")))
     (is (eq :missing-exported-instance
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-generic-impl-export
+(test modules-generic-impl-export
   (let* ((root
-           (stage7-make-project
+           (modules-make-project
             "box"
             "Box = (A: Type) => choice { Boxed(A) }
 Eq(Box(A)) = impl <A: Type | Eq(A)> {
@@ -740,13 +740,13 @@ main: () -> Bool = () => eq(b, b)"))
     (is (equal castam::*true-constructor-name* (castam::rt-constructor-name value)))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-project-manifest-evaluation-and-search-roots
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "meta.ctm"
+(test modules-project-manifest-evaluation-and-search-roots
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "meta.ctm"
                        "flag: String = \"demo\"
 count: Int = let @Some(n) = Int.parse(\"7\") else 0 in n
 export { flag, count }")
-    (stage7-write-file root "project.ctm"
+    (modules-write-file root "project.ctm"
                        "@{ flag, count } = import(\"meta\")
 export {
   name = flag,
@@ -755,21 +755,21 @@ export {
   main = if eqInt(count, 7) then \"src/main.ctm\" else \"missing.ctm\",
   entry = \"main\"
 }")
-    (stage7-write-file root "proj/src/main.ctm"
+    (modules-write-file root "proj/src/main.ctm"
                        "import(\"util\")
 main: () -> Int = () => double(21)
 export { main }")
-    (stage7-write-file root "proj/lib/util.ctm"
+    (modules-write-file root "proj/lib/util.ctm"
                        "double: Int -> Int = x => x * 2
 export { double }")
     (let ((value (castam:run-project root)))
       (is (castam::rt-integer-p value))
       (is (= 42 (castam::rt-integer-value value))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "project.ctm"
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "project.ctm"
                        "export { main = \"main.ctm\" }")
-    (stage7-write-file root "main.ctm"
+    (modules-write-file root "main.ctm"
                        "main: () -> Int = () => 5
 export main")
     (let ((value (castam:run-project root)))
@@ -777,58 +777,58 @@ export main")
       (is (= 5 (castam::rt-integer-value value))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-project-manifest-errors
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "project.ctm"
+(test modules-project-manifest-errors
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "project.ctm"
                        "export { root = \"proj\", lib = [\"lib\"], main = \"src/main.ctm\", entry = \"main\" }")
-    (stage7-write-file root "proj/src/main.ctm"
+    (modules-write-file root "proj/src/main.ctm"
                        "main: () -> Int = () => 1
 other: () -> Int = () => 2
 export { main }")
     (is (eq :entry-not-found
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:run-project root :entry "other"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "project.ctm"
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "project.ctm"
                        "export { root = \"proj\" }")
     (is (eq :missing-main
-            (stage7-diagnostic-code (castam:run-project root))))
+            (modules-diagnostic-code (castam:run-project root))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "project.ctm"
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "project.ctm"
                        "export { unknown = \"x\" }")
     (is (eq :invalid-project-manifest
-            (stage7-diagnostic-code (castam:check-project root))))
+            (modules-diagnostic-code (castam:check-project root))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "project.ctm"
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "project.ctm"
                        "export { root = \"../outside\" }")
     (is (eq :invalid-project-manifest
-            (stage7-diagnostic-code (castam:check-project root))))
+            (modules-diagnostic-code (castam:check-project root))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "project.ctm"
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "project.ctm"
                        "import(\"only\")
 export { main = \"main.ctm\" }")
-    (stage7-write-file root "lib/only.ctm"
+    (modules-write-file root "lib/only.ctm"
                        "x: Int = 1
 export { x }")
-    (stage7-write-file root "main.ctm"
+    (modules-write-file root "main.ctm"
                        "main: () -> Int = () => 1
 export main")
     (is (eq :module-not-found
-            (stage7-diagnostic-code (castam:run-project root))))
+            (modules-diagnostic-code (castam:run-project root))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-multimodule-hello-world-and-pure-model
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "project.ctm"
+(test modules-multimodule-hello-world-and-pure-model
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "project.ctm"
                        "export { main = \"main.ctm\", entry = \"main\" }")
-    (stage7-write-file root "hello.ctm"
+    (modules-write-file root "hello.ctm"
                        "message: String = \"Hello, Castam!\\n\"
 export { message }")
-    (stage7-write-file root "main.ctm"
+    (modules-write-file root "main.ctm"
                        "import(\"hello\")
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
@@ -846,7 +846,7 @@ export { main }")
         (is (equal (format nil "Hello, Castam!~%") output))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let* ((root
-           (stage7-make-project
+           (modules-make-project
             "machine"
             "State = choice { Idle, Running, Done }
 Event = choice { Start, Finish }
@@ -871,13 +871,13 @@ main: () -> String = () => describe(final)"))
     (is (equal "done" (castam::rt-string-value value)))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(defun stage7-device-project (root)
-  (stage7-write-file
+(defun modules-device-project (root)
+  (modules-write-file
    root "device.d.ctm"
    "oracle Device: Type
 oracle deviceOpen: (String, affine IO) -> { device: linear Device, io: affine IO }
 oracle deviceClose: (linear Device, affine IO) -> affine IO")
-  (stage7-write-file
+  (modules-write-file
    root "device.ffi.ctm"
    "target = \"native\"
 libraries = {
@@ -898,14 +898,14 @@ oracle deviceClose = {
   purity = \"effect\", args = [{ handle = \"Device\" }],
   result = unit, failure = \"runtime-error\"
 }")
-  (stage7-write-file
+  (modules-write-file
    root "device.ctm"
    "openDevice: (String, affine IO) -> { device: linear Device, io: affine IO }
 openDevice = (path, io) => deviceOpen(path, io)
 closeDevice: (linear Device, affine IO) -> affine IO
 closeDevice = (device, io) => deviceClose(device, io)
 export { Device, openDevice, closeDevice }")
-  (stage7-write-file
+  (modules-write-file
    root "main.ctm"
    "import(\"device\")
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
@@ -915,12 +915,12 @@ main = w0 =>
   let io2 = closeDevice(dev, io1) in
   os.exitFailure(0, io2, w1)"))
 
-(test stage7-effect-ffi-runtime-adapter
-  (let* ((root (stage7-temp-directory))
+(test modules-effect-ffi-runtime-adapter
+  (let* ((root (modules-temp-directory))
          (castam::*foreign-effect-adapters* (make-hash-table :test #'equal))
          (opened nil)
          (closed nil))
-    (stage7-device-project root)
+    (modules-device-project root)
     (castam::register-foreign-effect-adapter
      "devicelib" "device_open"
      (lambda (path)
@@ -939,12 +939,12 @@ main = w0 =>
       (is (equal (list :handle "Device" :token "handle:dev") closed)))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test stage7-effect-ffi-runtime-errors
-  (let* ((root (stage7-temp-directory))
+(test modules-effect-ffi-runtime-errors
+  (let* ((root (modules-temp-directory))
          (castam::*foreign-effect-adapters* (make-hash-table :test #'equal)))
-    (stage7-device-project root)
+    (modules-device-project root)
     (is (eq :missing-effect-adapter
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:run-project root :module "main"))))
     (castam::register-foreign-effect-adapter
      "devicelib" "device_open"
@@ -952,7 +952,7 @@ main = w0 =>
        (declare (ignore path))
        (error "device backend unavailable")))
     (is (eq :foreign-call-failed
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:run-project root :module "main"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let ((binding
@@ -969,14 +969,14 @@ main = w0 =>
       (castam::register-foreign-effect-adapter
        "lib" "bad" (lambda (argument) (declare (ignore argument)) t))
       (is (eq :ffi-effect-token-mismatch
-              (stage7-runtime-error-code
+              (modules-runtime-error-code
                (lambda ()
                  (castam::apply-foreign-oracle
                   (castam::make-rt-foreign :id "m:bad" :binding binding)
                   (list (castam::make-rt-integer :value 1))
                   nil)))))
       (is (eq :ffi-handle-mismatch
-              (stage7-runtime-error-code
+              (modules-runtime-error-code
                (lambda ()
                  (castam::apply-foreign-oracle
                   (castam::make-rt-foreign :id "m:bad" :binding binding)
@@ -992,18 +992,18 @@ main = w0 =>
                 :result "i64"
                 :failure "none")))
     (is (eq :ffi-effect-token-mismatch
-            (stage7-runtime-error-code
+            (modules-runtime-error-code
              (lambda ()
                (castam::apply-foreign-oracle
                 (castam::make-rt-foreign :id "m:pure" :binding pure-binding)
                 (list (castam::make-rt-io-witness))
                 nil)))))))
 
-(test stage7-ffi-is-rejected-in-type-level-computation
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "bad.d.ctm"
+(test modules-ffi-is-rejected-in-type-level-computation
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.d.ctm"
                        "oracle bad: (Nat, affine IO) -> Nat")
-    (stage7-write-file
+    (modules-write-file
      root "bad.ffi.ctm"
      "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
@@ -1011,19 +1011,19 @@ oracle bad = {
   library = \"lib\", symbol = \"bad\", abi = \"c\",
   purity = \"effect\", args = [i64], result = i64, failure = \"runtime-error\"
 }")
-    (stage7-write-file
+    (modules-write-file
      root "bad.ctm"
      "useBad: (io: affine IO, v: Vect(bad(1, io), Int)) -> Vect(bad(1, io), Int)
 useBad = (io, v) => v
 export { useBad }")
     (is (eq :impure-in-type
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root (stage7-temp-directory)))
-    (stage7-write-file root "pureop.d.ctm"
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "pureop.d.ctm"
                        "oracle pureOp: (Nat) -> Nat")
-    (stage7-write-file
+    (modules-write-file
      root "pureop.ffi.ctm"
      "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
@@ -1031,12 +1031,12 @@ oracle pureOp = {
   library = \"lib\", symbol = \"pure_op\", abi = \"c\",
   purity = \"pure\", args = [i64], result = i64, failure = \"none\"
 }")
-    (stage7-write-file
+    (modules-write-file
      root "pureop.ctm"
      "usePure: (v: Vect(pureOp(1), Int)) -> Vect(pureOp(1), Int)
 usePure = v => v
 export { usePure }")
     (is (eq :non-total-in-type
-            (stage7-diagnostic-code
+            (modules-diagnostic-code
              (castam:check-project root :module "pureop"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))

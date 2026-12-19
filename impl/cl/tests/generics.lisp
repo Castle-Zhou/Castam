@@ -1,6 +1,6 @@
 (in-package #:castam-tests)
 
-(defun stage4-run (source &key (entry "main"))
+(defun generics-run (source &key (entry "main"))
   (let ((value (castam:run-source source :entry entry)))
     (when (castam::diagnostic-p value)
       (error "unexpected runtime diagnostic ~A: ~A"
@@ -8,30 +8,30 @@
              (castam::diagnostic-message value)))
     value))
 
-(defun stage4-format (source &key (entry "main"))
-  (castam::oracle-format-value (stage4-run source :entry entry)))
+(defun generics-format (source &key (entry "main"))
+  (castam::oracle-format-value (generics-run source :entry entry)))
 
-(defun stage4-runtime-code (source &key (entry "main"))
+(defun generics-runtime-code (source &key (entry "main"))
   (let ((value (castam:run-source source :entry entry)))
     (unless (castam::diagnostic-p value)
       (error "expected runtime diagnostic for ~S, got ~S" source value))
     (castam::diagnostic-code value)))
 
-(test stage4-implicit-parameters-and-generic-types
+(test generics-implicit-parameters-and-generic-types
   (is (equal "5"
-             (stage4-format
+             (generics-format
               "id: <A: Type>(A) -> A = <A>(x) => x
 main: () -> Int = () => id(5)")))
   (is (equal "42"
-             (stage4-format
+             (generics-format
               "id: <A: Type>(A) -> A = <A>(x) => x
 main: () -> Int = () => id<Int>(42)")))
   (is (equal "1"
-             (stage4-format
+             (generics-format
               "main: () -> Int = () =>
   let f = <A: Type>(x: A) => x in f(1)")))
   (is (equal "Some(3)"
-             (stage4-format
+             (generics-format
               "Maybe = (A: Type) => choice { Some(A), None }
 mapMaybeLocal: <A: Type, B: Type>((A) -> B, Maybe(A)) -> Maybe(B)
 mapMaybeLocal =
@@ -39,13 +39,13 @@ mapMaybeLocal =
   <| (f, @Some(x)) => Some(f(x))
 main: () -> Maybe(Int) = () => mapMaybeLocal((x: Int) => x, Some(3))")))
   (is (equal "Cons(2, Cons(4, Nil))"
-             (stage4-format
+             (generics-format
               "mapListLocal: <A: Type, B: Type>((A) -> B, List(A)) -> List(B)
 mapListLocal <- (f, @Nil) => Nil
          <| (f, @Cons(x, xs)) => Cons(f(x), mapListLocal(f, xs))
 main: () -> List(Int) = () => mapListLocal((x: Int) => x * 2, [1, 2])"))))
 
-(test stage4-metavariables-unification-and-zonk
+(test generics-metavariables-unification-and-zonk
   (let* ((program (elab-ok "id: <A: Type>(A) -> A = <A>(x) => x"))
          (definition (elab-definition program "main:id")))
     (is (not (castam::core-term-has-meta-p
@@ -173,9 +173,9 @@ main: () -> List(Int) = () => mapListLocal((x: Int) => x * 2, [1, 2])"))))
         (is (eq :unsolved-metavariable
                 (castam::core-type-error-code condition)))))))
 
-(test stage4-interfaces-instances-and-dictionaries
+(test generics-interfaces-instances-and-dictionaries
   (is (equal "True"
-             (stage4-format
+             (generics-format
               "Maybe = (A: Type) => choice { Some(A), None }
 Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
   eq = (@None, @None) => True
@@ -185,7 +185,7 @@ Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
 same: <A: Type | Eq(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
 main: () -> Bool = () => same(Some(1) as Maybe(Int), Some(1) as Maybe(Int))")))
   (is (equal "False"
-             (stage4-format
+             (generics-format
               "Maybe = (A: Type) => choice { Some(A), None }
 Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
   eq = (@None, @None) => True
@@ -195,16 +195,16 @@ Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
 same: <A: Type | Eq(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
 main: () -> Bool = () => same(Some(1) as Maybe(Int), Some(2) as Maybe(Int))")))
   (is (equal "True"
-             (stage4-format
+             (generics-format
               "usesSuper: <A: Type | Ord(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
 main: () -> Bool = () => usesSuper(1, 1)")))
   (is (equal "7"
-             (stage4-format
+             (generics-format
               "LocalSized = interface (A: Type) => { size: (A) -> Int }
 LocalSized(Int) = impl { size = x => x }
 main: () -> Int = () => size(7)")))
   (is (equal "8"
-             (stage4-format
+             (generics-format
               "LocalSized = interface (A: Type) => { size: (A) -> Int }
 LocalSized(Int) = impl { size = x => x + 1 }
 main: () -> Int = () => LocalSized.size(7)")))
@@ -246,9 +246,9 @@ same: <A: Type | Eq(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
 b: Box(Int) = Wrap(1)
 main: () -> Bool = () => same(b, b)"))))
 
-(test stage4-constraint-lambda-branches
+(test generics-constraint-lambda-branches
   (is (equal "True"
-             (stage4-format
+             (generics-format
               "Maybe = (A: Type) => choice { Some(A), None }
 same: <A: Type | Eq(A)>(Maybe(A), Maybe(A)) -> Bool =
   <A>(@None, @None) => True
@@ -256,7 +256,7 @@ same: <A: Type | Eq(A)>(Maybe(A), Maybe(A)) -> Bool =
   <| <A>(_, _) => False
 main: () -> Bool = () => same(Some(1) as Maybe(Int), Some(1) as Maybe(Int))")))
   (is (equal "False"
-             (stage4-format
+             (generics-format
               "Maybe = (A: Type) => choice { Some(A), None }
 same: <A: Type | Eq(A)>(Maybe(A), Maybe(A)) -> Bool =
   <A: Type | Eq(A)>(@None, @None) => True
@@ -266,7 +266,7 @@ main: () -> Bool = () => same(Some(1) as Maybe(Int), Some(2) as Maybe(Int))")))
   (is (eq :unknown-interface
           (elab-code "f: <A: Type | Int>(A) -> A = <A>(x) => x")))
   (is (equal "\"1 == 1\""
-             (stage4-format
+             (generics-format
               "showEq: <A: Type | Show(A) & Eq(A)>(A, A) -> String = <A>(x, y) =>
   show(x) + (if eq(x, y) then \" == \" else \" != \") + show(y)
 main: () -> String = () => showEq(1, 1)")))
@@ -287,58 +287,58 @@ main: () -> String = () => showEq(1, 1)")))
     (is (castam::erased-lam-p inner))
     (is (equal '("x" "y") (castam::erased-lam-params inner)))))
 
-(test stage4-literals-operators-and-prelude
-  (is (equal "3" (stage4-format "main: () -> Int = () => 1 + 2")))
-  (is (equal "7" (stage4-format "main: () -> Int = () => 1 + 2 * 3")))
-  (is (equal "3" (stage4-format "main: () -> Int = () => 5 - 2")))
-  (is (equal "3" (stage4-format "main: () -> Int = () => 7 / 2")))
-  (is (equal "-5" (stage4-format "main: () -> Int = () => -5")))
-  (is (equal "3" (stage4-format "x = 1 + 2
+(test generics-literals-operators-and-prelude
+  (is (equal "3" (generics-format "main: () -> Int = () => 1 + 2")))
+  (is (equal "7" (generics-format "main: () -> Int = () => 1 + 2 * 3")))
+  (is (equal "3" (generics-format "main: () -> Int = () => 5 - 2")))
+  (is (equal "3" (generics-format "main: () -> Int = () => 7 / 2")))
+  (is (equal "-5" (generics-format "main: () -> Int = () => -5")))
+  (is (equal "3" (generics-format "x = 1 + 2
 main: () -> Int = () => x")))
   (is (= 1.0d0
          (castam::rt-float-value
-          (stage4-run "main: () -> Float = () => 1"))))
+          (generics-run "main: () -> Float = () => 1"))))
   (is (= 4.0d0
          (castam::rt-float-value
-          (stage4-run "main: () -> Float = () => 1.5 + 2.5"))))
+          (generics-run "main: () -> Float = () => 1.5 + 2.5"))))
   (is (equal "5.0"
-             (stage4-format
+             (generics-format
               "twice: <A: Type | Add(A)>(A) -> A = <A>(x) => x + x
 main: () -> Float = () => twice(2.5)")))
   (is (equal "\"ab\""
-             (stage4-format "main: () -> String = () => \"a\" + \"b\"")))
-  (is (equal "True" (stage4-format "main: () -> Bool = () => 1 == 1")))
-  (is (equal "True" (stage4-format "main: () -> Bool = () => 1 != 2")))
-  (is (equal "True" (stage4-format "main: () -> Bool = () => 1 < 2")))
-  (is (equal "False" (stage4-format "main: () -> Bool = () => 2 <= 1")))
-  (is (equal "True" (stage4-format "main: () -> Bool = () => 2 > 1")))
-  (is (equal "True" (stage4-format "main: () -> Bool = () => 1 >= 1")))
+             (generics-format "main: () -> String = () => \"a\" + \"b\"")))
+  (is (equal "True" (generics-format "main: () -> Bool = () => 1 == 1")))
+  (is (equal "True" (generics-format "main: () -> Bool = () => 1 != 2")))
+  (is (equal "True" (generics-format "main: () -> Bool = () => 1 < 2")))
+  (is (equal "False" (generics-format "main: () -> Bool = () => 2 <= 1")))
+  (is (equal "True" (generics-format "main: () -> Bool = () => 2 > 1")))
+  (is (equal "True" (generics-format "main: () -> Bool = () => 1 >= 1")))
   (is (equal "True"
-             (stage4-format "main: () -> Bool = () => True == True")))
+             (generics-format "main: () -> Bool = () => True == True")))
   (is (equal "True"
-             (stage4-format "main: () -> Bool = () => \"a\" < \"b\"")))
+             (generics-format "main: () -> Bool = () => \"a\" < \"b\"")))
   (is (equal "4"
-             (stage4-format
+             (generics-format
               "Point = { x: Int, y: Int }
 Add(Point) = impl { add = (a, b) => { x = a.x + b.x, y = a.y + b.y } }
 main: () -> Int = () => ({ x = 1, y = 2 } + { x = 3, y = 4 }).x")))
   (is (eq :type-mismatch
           (elab-code "main: () -> String = 1 + \"a\"")))
   (is (eq :division-by-zero
-          (stage4-runtime-code
+          (generics-runtime-code
            "main: () -> Int = () => 1 / 0"))))
 
-(test stage4-sequence-literals-and-list
+(test generics-sequence-literals-and-list
   (is (equal "Cons(1, Cons(2, Cons(3, Nil)))"
-             (stage4-format "main: () -> List(Int) = () => [1, 2, 3]")))
+             (generics-format "main: () -> List(Int) = () => [1, 2, 3]")))
   (is (equal "Nil"
-             (stage4-format "main: () -> List(Int) = () => []")))
+             (generics-format "main: () -> List(Int) = () => []")))
   (is (equal "Cons(1, Cons(2, Nil))"
-             (stage4-format
+             (generics-format
               "items = [1, 2]
 main: () -> List(Int) = () => items")))
   (is (equal "Cons(1.0, Cons(2.0, Nil))"
-             (stage4-format "main: () -> List(Float) = () => [1, 2]")))
+             (generics-format "main: () -> List(Float) = () => [1, 2]")))
   (is (eq :cannot-infer-empty-sequence
           (elab-code "x = []")))
   (is (eq :type-mismatch
@@ -346,38 +346,38 @@ main: () -> List(Int) = () => items")))
   (is (eq :type-mismatch
           (elab-code "main: () -> Int = () => [1]")))
   (is (equal "3"
-             (stage4-format
+             (generics-format
               "localLength: List(Int) -> Int
 localLength <- (@Nil) => 0
             <| (@Cons(_, xs)) => 1 + localLength(xs)
 main: () -> Int = () => localLength([1, 2, 3])"))))
 
-(test stage4-newtype-as-and-nominal-identity
+(test generics-newtype-as-and-nominal-identity
   (is (equal "\"abc\""
-             (stage4-format
+             (generics-format
               "PIN = newtype String
 main: () -> String = () => (\"abc\" as PIN) as String")))
   (is (equal "\"abc\""
-             (stage4-format
+             (generics-format
               "PIN = newtype String
 v: PIN = \"abc\" as PIN
 main: () -> String = () => v as String")))
   (is (equal "\"x\""
-             (stage4-format
+             (generics-format
               "PIN = newtype String
 PIN2 = newtype PIN
 main: () -> String = () => (\"x\" as PIN2) as String")))
   (is (equal "4"
-             (stage4-format
+             (generics-format
               "Comb1 = newtype { x: Int, y: Int }
 main: () -> Int = () => (({ x = 3, y = 4 } as Comb1).x + 1)")))
   (is (equal "9"
-             (stage4-format
+             (generics-format
               "Comb1 = newtype { x: Int, y: Int }
 f: Comb1 -> Int = (@{ x, y }) => x + y
 main: () -> Int = () => f({ x = 4, y = 5 } as Comb1)")))
   (is (equal "5"
-             (stage4-format
+             (generics-format
               "Comb1 = newtype { x: Int, y: Int }
 Comb2 = newtype Comb1
 main: () -> Int = () => (({ x = 4, y = 5 } as Comb1) as Comb2).y")))
@@ -413,18 +413,18 @@ v: PIN = \"abc\" as PIN"))
                (castam::erased-literal-value
                 (castam::erased-definition-body definition))))))
 
-(test stage4-unrestricted-constraint
+(test generics-unrestricted-constraint
   (is (equal "3"
-             (stage4-format
+             (generics-format
               "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
 forward: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => useU(x)
 main: () -> Int = () => forward(3)")))
   (is (equal "3"
-             (stage4-format
+             (generics-format
               "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
 main: () -> Int = () => useU(3)")))
   (is (equal "Cons(1, Cons(2, Nil))"
-             (stage4-format
+             (generics-format
               "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
 main: () -> List(Int) = () => useU([1, 2])")))
   (is (eq :sealed-constraint

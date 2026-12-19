@@ -128,7 +128,7 @@
 
 (defun conformance-run-reject-case (category source expected)
   (let* ((mode (conformance-option expected "mode" "source"))
-         (stage (conformance-option expected "stage" "check"))
+         (execution (conformance-option expected "execution" "check"))
          (expected-phase (conformance-option expected "phase"))
          (expected-code (conformance-option expected "code"))
          (entry (conformance-option expected "entry" "main")))
@@ -137,7 +137,7 @@
         "reject expectation needs code"))
     (let* ((result
              (cond
-               ((string= stage "run")
+               ((string= execution "run")
                 (if (string= mode "project")
                     (conformance-run-project
                      source expected

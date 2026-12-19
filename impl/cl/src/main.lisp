@@ -82,70 +82,72 @@
 
 (defun run-cli-command (command arguments &key (output *standard-output*)
                                               (error-output *error-output*))
-  (cond
-    ((member command '("--help" "-h" "help") :test #'string=)
-     (cli-usage output)
-     0)
-    ((string= command "run")
-     (multiple-value-bind (root module entry program-args error)
-         (cli-parse-run-options arguments)
-       (when error
-         (write-line error error-output)
-         (finish-output error-output)
-         (return-from run-cli-command 2))
-       (let ((result
-               (run-project root
-                            :module module
-                            :entry entry
-                            :args program-args)))
-         (cond
-           ((diagnostic-p result)
-            (cli-write-diagnostic result error-output)
-            1)
-           ((rt-handle-p result)
-            (if (eq (rt-handle-state result) :done)
-                (or (rt-handle-exit-code result) 0)
-                1))
-           (t
-            (write-line (oracle-format-value result) output)
-            (finish-output output)
-            0)))))
-    ((string= command "test")
-     (let ((root nil)
-           (module nil)
-           (index 0))
-       (loop while (< index (length arguments))
-             do (let ((argument (nth index arguments)))
-                  (cond
-                    ((string= argument "--module")
-                     (incf index)
-                     (unless (< index (length arguments))
-                       (write-line "missing value for --module" error-output)
+  (let ((*standard-output* output)
+        (*error-output* error-output))
+    (cond
+      ((member command '("--help" "-h" "help") :test #'string=)
+       (cli-usage output)
+       0)
+      ((string= command "run")
+       (multiple-value-bind (root module entry program-args error)
+           (cli-parse-run-options arguments)
+         (when error
+           (write-line error error-output)
+           (finish-output error-output)
+           (return-from run-cli-command 2))
+         (let ((result
+                 (run-project root
+                              :module module
+                              :entry entry
+                              :args program-args)))
+           (cond
+             ((diagnostic-p result)
+              (cli-write-diagnostic result error-output)
+              1)
+             ((rt-handle-p result)
+              (if (eq (rt-handle-state result) :done)
+                  (or (rt-handle-exit-code result) 0)
+                  1))
+             (t
+              (write-line (oracle-format-value result) output)
+              (finish-output output)
+              0)))))
+      ((string= command "test")
+       (let ((root nil)
+             (module nil)
+             (index 0))
+         (loop while (< index (length arguments))
+               do (let ((argument (nth index arguments)))
+                    (cond
+                      ((string= argument "--module")
+                       (incf index)
+                       (unless (< index (length arguments))
+                         (write-line "missing value for --module" error-output)
+                         (finish-output error-output)
+                         (return-from run-cli-command 2))
+                       (setf module (nth index arguments))
+                       (incf index))
+                      ((null root)
+                       (setf root argument)
+                       (incf index))
+                      (t
+                       (write-line (format nil "unexpected argument ~S" argument)
+                                   error-output)
                        (finish-output error-output)
-                       (return-from run-cli-command 2))
-                     (setf module (nth index arguments))
-                     (incf index))
-                    ((null root)
-                     (setf root argument)
-                     (incf index))
-                    (t
-                     (write-line (format nil "unexpected argument ~S" argument)
-                                 error-output)
-                     (finish-output error-output)
-                     (return-from run-cli-command 2)))))
-       (let ((result (check-project (or root ".") :module module)))
-         (if (diagnostic-p result)
-             (progn
-               (cli-write-diagnostic result error-output)
-               1)
-             (progn
-               (write-line "ok" output)
-               (finish-output output)
-               0)))))
-    (t
-     (write-line (format nil "unknown command ~S" command) error-output)
-     (cli-usage error-output)
-     2)))
+                       (return-from run-cli-command 2)))))
+         (let ((result (check-project (or root ".") :module module)))
+           (if (diagnostic-p result)
+               (progn
+                 (cli-write-diagnostic result error-output)
+                 1)
+               (progn
+                 (write-line "ok" output)
+                 (finish-output output)
+                 0)))))
+      (t
+       (write-line (format nil "unknown command ~S" command) error-output)
+       (cli-usage error-output)
+       2))))
 
 (defun run-cli (arguments &key (output *standard-output*)
                               (error-output *error-output*))

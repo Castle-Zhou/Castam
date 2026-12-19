@@ -1,0 +1,103 @@
+(in-package #:castam-tests)
+
+(defun cli-temp-directory ()
+  (let* ((root
+           (merge-pathnames
+            (format nil "castam-cli-~D-~D/"
+                    (get-universal-time)
+                    (random 1000000))
+            #p"/tmp/"))
+         (directory (merge-pathnames root #p"/")))
+    (ensure-directories-exist directory)
+    directory))
+
+(defun cli-write-file (root relative source)
+  (let ((path (merge-pathnames relative root)))
+    (ensure-directories-exist path)
+    (with-open-file (output path
+                            :direction :output
+                            :if-exists :supersede
+                            :external-format :utf-8)
+      (write-string source output))
+    path))
+
+(defun cli-run-command (arguments)
+  (let ((output (make-string-output-stream))
+        (error-output (make-string-output-stream)))
+    (values (castam::run-cli arguments
+                             :output output
+                             :error-output error-output)
+            (get-output-stream-string output)
+            (get-output-stream-string error-output))))
+
+(test cli-run-and-test
+  (let* ((root (cli-temp-directory)))
+    (cli-write-file root "main.ctm"
+                    "main: () -> Int = () => 42")
+    (unwind-protect
+         (multiple-value-bind (code output error-output)
+             (cli-run-command (list "run" (namestring root)))
+           (is (= 0 code))
+           (is (equal (format nil "42~%") output))
+           (is (equal "" error-output)))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+  (let* ((root (cli-temp-directory)))
+    (cli-write-file root "main.ctm"
+                    "main: () -> Int = () => \"bad\"")
+    (unwind-protect
+         (multiple-value-bind (code output error-output)
+             (cli-run-command (list "run" (namestring root)))
+           (is (= 1 code))
+           (is (equal "" output))
+           (is (search "\"phase\":\"elaborate\"" error-output))
+           (is (search "\"code\":\"type-mismatch\"" error-output)))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+  (let* ((root (cli-temp-directory)))
+    (cli-write-file root "main.ctm"
+                    "main: () -> Int = () => 7")
+    (unwind-protect
+         (multiple-value-bind (code output error-output)
+             (cli-run-command (list "test" (namestring root)))
+           (is (= 0 code))
+           (is (equal (format nil "ok~%") output))
+           (is (equal "" error-output)))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+  (multiple-value-bind (code output)
+      (cli-run-command (list "--help"))
+    (is (= 0 code))
+    (is (search "Usage:" output))))
+
+(test cli-world-entry-output-and-arguments
+  (let* ((root (cli-temp-directory)))
+    (cli-write-file
+     root "main.ctm"
+     "showArgs: (List(String), affine IO) -> affine IO
+showArgs <- (@Nil, io) => io
+          <| (@Cons(s, rest), io) => showArgs(rest, os.print(s, io))
+main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
+main = w0 =>
+  let r = os.start(w0) in
+  let io1 = showArgs(r.args, r.io) in
+  os.exit(io1, r.world)")
+    (unwind-protect
+         (multiple-value-bind (code output error-output)
+             (cli-run-command
+              (list "run" (namestring root) "--" "a" "b"))
+           (is (= 0 code))
+           (is (equal "ab" output))
+           (is (equal "" error-output)))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+  (let* ((root (cli-temp-directory)))
+    (cli-write-file
+     root "main.ctm"
+     "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
+main = w0 =>
+  let @{ world = w1, io = io0, args = _ } = os.start(w0) in
+  os.exitFailure(3, io0, w1)")
+    (unwind-protect
+         (multiple-value-bind (code output error-output)
+             (cli-run-command (list "run" (namestring root)))
+           (is (= 3 code))
+           (is (equal "" output))
+           (is (equal "" error-output)))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))

@@ -184,52 +184,52 @@ main: () -> Int32 = () => useU(42 as Int32)")))
 
 (test numeric-format-stdlib-module
   (is (equal "\"ff\""
-             (stage9-format-module
+             (stdlib-format-module
               "std/format"
               "main: () -> String = () => showIntHex(255)"
               :import-impl nil)))
   (is (equal "\"-ff\""
-             (stage9-format-module
+             (stdlib-format-module
               "std/format"
               "main: () -> String = () => showIntHex(-255)"
               :import-impl nil)))
   (is (equal "\"1010\""
-             (stage9-format-module
+             (stdlib-format-module
               "std/format"
               "main: () -> String = () => showIntBinary(10)"
               :import-impl nil)))
   (is (equal "Some(\"z\")"
-             (stage9-format-module
+             (stdlib-format-module
               "std/format"
               "main: () -> Maybe(String) = () => showIntBase(35, 36)"
               :import-impl nil)))
   (is (equal "None"
-             (stage9-format-module
+             (stdlib-format-module
               "std/format"
               "main: () -> Maybe(String) = () => showIntBase(35, 1)"
               :import-impl nil)))
   (is (equal "\"3.14\""
-             (stage9-format-module
+             (stdlib-format-module
               "std/format"
               "main: () -> String = () => formatFixed(3.14159, 2)"
               :import-impl nil)))
   (is (equal "\"1.2000\""
-             (stage9-format-module
+             (stdlib-format-module
               "std/format"
               "main: () -> String = () => formatFixed(1.2, 4)"
               :import-impl nil)))
   (is (equal "\"2\""
-             (stage9-format-module
+             (stdlib-format-module
               "std/format"
               "main: () -> String = () => formatFixed(2.5, 0)"
               :import-impl nil)))
   (is (equal "\"4\""
-             (stage9-format-module
+             (stdlib-format-module
               "std/format"
               "main: () -> String = () => formatFixed(3.5, 0)"
               :import-impl nil)))
   (is (equal "\"-0.00\""
-             (stage9-format-module
+             (stdlib-format-module
               "std/format"
               "main: () -> String = () => formatFixed(-0.0, 2)"
               :import-impl nil))))

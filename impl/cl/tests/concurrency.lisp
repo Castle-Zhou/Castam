@@ -1,15 +1,15 @@
 (in-package #:castam-tests)
 
-(defun stage8-code (source)
+(defun concurrency-code (source)
   (let ((result (castam:check-source source)))
     (if (castam::diagnostic-p result)
         (castam::diagnostic-code result)
         :ok)))
 
-(defun stage8-run (source)
+(defun concurrency-run (source)
   (castam:run-source source))
 
-(defparameter *stage8-actor-sum-source*
+(defparameter *concurrency-actor-sum-source*
   "C = choice { Count(Int) }
 
 discardC: (c: linear C, io: affine IO) -> affine IO = (c, io) =>
@@ -41,15 +41,15 @@ main = w0 =>
   let @Count(code) = st in
   os.exitFailure(code, io7, w1)")
 
-(test stage8-actor-sum-stop-and-join
-  (let ((result (stage8-run *stage8-actor-sum-source*)))
+(test concurrency-actor-sum-stop-and-join
+  (let ((result (concurrency-run *concurrency-actor-sum-source*)))
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 6 (castam::rt-handle-exit-code result)))))
 
-(test stage8-channel-send-recv
+(test concurrency-channel-send-recv
   (let ((result
-          (stage8-run
+          (concurrency-run
            "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let @{ world = w1, io = io0, args = _ } = os.start(w0) in
@@ -65,9 +65,9 @@ main = w0 =>
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 41 (castam::rt-handle-exit-code result)))))
 
-(test stage8-concurrency-static-checks
+(test concurrency-concurrency-static-checks
   (is (eq :multiplicity-conflict
-          (stage8-code
+          (concurrency-code
            "C = choice { Count(Int) }
 discardC: (c: linear C, io: affine IO) -> affine IO = (c, io) =>
   let @Count(n) = c in io
@@ -82,12 +82,12 @@ bad: (a: Actor(C), x: linear C, io: affine IO) -> affine IO = (a, x, io) =>
   let @{ result = res2, io = io3 } = r2 in
   consumeSend(res2, io3)")))
   (is (eq :multiplicity-conflict
-          (stage8-code
+          (concurrency-code
            "bad: (io: affine IO) -> affine IO = io =>
   let io1 = os.print(\"a\", io) in
   os.print(\"b\", io)")))
   (is (eq :multiplicity-conflict
-          (stage8-code
+          (concurrency-code
            "C = choice { Count(Int) }
 bad: (j: linear Join(C), io: affine IO) -> affine IO = (j, io) =>
   let r = actorJoin<C>(j, io) in
@@ -98,12 +98,12 @@ bad: (j: linear Join(C), io: affine IO) -> affine IO = (j, io) =>
   let @Count(n2) = s2 in
   io2")))
   (is (eq :no-instance
-          (stage8-code
+          (concurrency-code
            "Lin = { x: linear Int }
 bad: (io: affine IO) -> affine IO = io =>
   let r = channel<Lin>(1, io) in r.io")))
   (is (eq :ok
-          (stage8-code
+          (concurrency-code
            "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
 ok: (a: Actor(Int)) -> Actor(Int) = a => useU(a)")))
   (dolist (source
@@ -115,9 +115,9 @@ bad: (x: affine Sender(Int)) -> affine Sender(Int) = x => useU(x)"
 bad: (x: affine Receiver(Int)) -> affine Receiver(Int) = x => useU(x)"
              "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
 bad: (x: linear Join(Int)) -> linear Join(Int) = x => useU(x)"))
-    (is (eq :no-instance (stage8-code source)))))
+    (is (eq :no-instance (concurrency-code source)))))
 
-(test stage8-concurrency-oracles-are-not-total
+(test concurrency-concurrency-oracles-are-not-total
   (let* ((checked (castam:check-source "x: Int = 1"))
          (definitions
            (castam::checked-program-runtime-definitions checked)))
@@ -132,16 +132,16 @@ bad: (x: linear Join(Int)) -> linear Join(Int) = x => useU(x)"))
         (is (not (castam::core-definition-total-p definition)))
         (is (not (castam::core-definition-pure-p definition)))))))
 
-(test stage8-actor-stop-drains-queued-messages
+(test concurrency-actor-stop-drains-queued-messages
   (let ((castam::*mailbox-capacity* 3)
-        (result (stage8-run *stage8-actor-sum-source*)))
+        (result (concurrency-run *concurrency-actor-sum-source*)))
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 6 (castam::rt-handle-exit-code result)))))
 
-(test stage8-actor-closed-returns-message
+(test concurrency-actor-closed-returns-message
   (let ((result
-          (stage8-run
+          (concurrency-run
            "C = choice { Count(Int) }
 
 discardC: (c: linear C, io: affine IO) -> affine IO = (c, io) =>
@@ -172,9 +172,9 @@ main = w0 =>
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 37 (castam::rt-handle-exit-code result)))))
 
-(test stage8-channel-buffered-fifo
+(test concurrency-channel-buffered-fifo
   (let ((result
-          (stage8-run
+          (concurrency-run
            "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let @{ world = w1, io = io0, args = _ } = os.start(w0) in
@@ -196,9 +196,9 @@ main = w0 =>
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 42 (castam::rt-handle-exit-code result)))))
 
-(test stage8-channel-rendezvous
+(test concurrency-channel-rendezvous
   (let ((result
-          (stage8-run
+          (concurrency-run
            "GoMsg = choice { Go }
 State = choice { St(Int) }
 
@@ -241,10 +241,10 @@ main = w0 =>
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 42 (castam::rt-handle-exit-code result)))))
 
-(test stage8-dropped-sender-closes-channel
+(test concurrency-dropped-sender-closes-channel
   (dolist (drop-fn '("dropTx" "dropTxLet"))
     (let ((result
-            (stage8-run
+            (concurrency-run
              (format nil "~A: (tx: affine Sender(Int), rx: affine Receiver(Int), io: affine IO) -> affine { rx: affine Receiver(Int), io: affine IO } =
   (tx, rx, io) => ~A
 
@@ -266,9 +266,9 @@ main = w0 =>
       (is (eq :done (castam::rt-handle-state result)))
       (is (= 7 (castam::rt-handle-exit-code result))))))
 
-(test stage8-dropped-receiver-closes-channel
+(test concurrency-dropped-receiver-closes-channel
   (let ((result
-          (stage8-run
+          (concurrency-run
            "dropRx: (tx: affine Sender(Int), rx: affine Receiver(Int), io: affine IO) -> affine { tx: affine Sender(Int), io: affine IO } =
   (tx, rx, io) => { tx = tx, io = io }
 

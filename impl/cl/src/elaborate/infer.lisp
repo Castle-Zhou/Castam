@@ -592,9 +592,8 @@
     (if else-branch
         (elaborate-fail
          :unsupported-choice-pattern
-         "refutable pattern matching requires stage 3 choice support"
-         node
-         :details (list :stage 3))
+         "refutable pattern matching requires choice support"
+         node)
         (elaborate-fail
          :non-exhaustive-pattern
          "refutable pattern binding requires an else branch"
@@ -605,9 +604,8 @@
   (when (pattern-plan-refutable-p plan)
     (elaborate-fail
      :unsupported-choice-pattern
-     "refutable lambda parameter patterns require stage 3 choice support"
-     parameter
-     :details (list :stage 3)))
+     "refutable lambda parameter patterns require choice support"
+     parameter))
   plan)
 
 (defun check-new-pattern-binding-names (plan seen node)
@@ -1009,11 +1007,11 @@
                         key))
       (when (surface-binding-recursive-p key)
         (elaborate-fail :unsupported-recursive-definition
-                        "recursive bindings are not supported in stage 2"
+                        "recursive bindings are not supported"
                         key))
       (when (surface-binding-annotation key)
         (elaborate-fail :unsupported-field-annotation
-                        "annotated record fields are not supported in stage 2"
+                        "annotated record fields are not supported"
                         key))
       (let ((name (surface-binding-name key)))
         (when (member name seen :test #'equal)
@@ -4500,7 +4498,7 @@
                        "interface must be bound at top level" surface))
       ((surface-impl-p surface)
        (elaborate-fail :unsupported-impl
-                       "impl expressions are not supported in stage 2" surface))
+                       "impl expressions are not supported" surface))
       ((surface-mutual-p surface)
        (elaborate-mutual-infer state context surface))
       ((surface-section-p surface)
@@ -4527,16 +4525,16 @@
                  (module-interface-export-type interface))))
       ((surface-import-impl-p surface)
        (elaborate-fail :unsupported-module
-                       "importImpl is not supported in stage 2" surface))
+                       "importImpl is not supported" surface))
       ((surface-export-p surface)
        (elaborate-fail :unsupported-module
-                       "exports are not supported in stage 2" surface))
+                       "exports are not supported" surface))
       ((surface-export-impl-p surface)
        (elaborate-fail :unsupported-module
-                       "exportImpl is not supported in stage 2" surface))
+                       "exportImpl is not supported" surface))
       ((surface-export-instance-p surface)
        (elaborate-fail :unsupported-module
-                       "exported instances are not supported in stage 2"
+                       "exported instances are not supported"
                        surface))
       ((surface-total-p surface)
        (elaborate-surface-total state context surface))
@@ -4560,7 +4558,7 @@
        (elaborate-hole-infer state context surface))
       ((surface-impossible-p surface)
        (elaborate-fail :unsupported-impossible
-                       "impossible is not supported in stage 2" surface))
+                       "impossible is not supported" surface))
       ((surface-branches-p surface)
        (elaborate-branch-list-infer
         state context
@@ -4576,7 +4574,7 @@
                        surface))
       ((surface-instance-binding-p surface)
        (elaborate-fail :unsupported-instance
-                       "interface instances are not supported in stage 2"
+                       "interface instances are not supported"
                        surface))
       ((surface-signature-p surface)
        (elaborate-fail :unsupported-syntax
@@ -4584,7 +4582,7 @@
                        surface))
       (t
        (elaborate-fail :unsupported-syntax
-                       "unsupported surface expression in stage 2"
+                       "unsupported surface expression"
                        surface)))))
 
 (defun elaborate-default-check (state context surface expected-type)
@@ -5417,7 +5415,7 @@
      (values pending nil))
     ((surface-export-impl-p item)
      (elaborate-fail :unsupported-module
-                     "exportImpl is not supported in stage 2" item))
+                     "exportImpl is not supported" item))
     ((surface-oracle-p item)
      (elaborate-fail :oracle-declaration-not-allowed
                      "oracle declarations belong in .d.ctm declaration overlays"
@@ -5431,7 +5429,7 @@
      (elaborate-toplevel-namespace state item pending))
     (t
      (elaborate-fail :unsupported-syntax
-                     "unsupported top-level item in stage 2" item)))))
+                     "unsupported top-level item" item)))))
 
 (defun lookup-module-interface (state path)
   (cdr (assoc path (elaboration-state-module-imports state)

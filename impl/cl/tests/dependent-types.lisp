@@ -1,6 +1,6 @@
 (in-package #:castam-tests)
 
-(defparameter *stage5-library*
+(defparameter *dependent-library*
   "natToBin: total (Nat -> List(Bool))
 natToBin = measureRec(
   n => n,
@@ -30,26 +30,26 @@ index <- <A: Type>(
 )
 ")
 
-(defun stage5-program-source (source)
-  (concatenate 'string *stage5-library* source))
+(defun dependent-program-source (source)
+  (concatenate 'string *dependent-library* source))
 
-(defun stage5-check (source)
-  (castam:check-source (stage5-program-source source)))
+(defun dependent-check (source)
+  (castam:check-source (dependent-program-source source)))
 
-(defun stage5-code (source)
-  (let ((result (stage5-check source)))
+(defun dependent-code (source)
+  (let ((result (dependent-check source)))
     (if (castam::diagnostic-p result)
         (castam::diagnostic-code result)
         :ok)))
 
-(defun stage5-raw-code (source)
+(defun dependent-raw-code (source)
   (let ((result (castam:check-source source)))
     (if (castam::diagnostic-p result)
         (castam::diagnostic-code result)
         :ok)))
 
-(defun stage5-ok (source)
-  (let ((result (stage5-check source)))
+(defun dependent-ok (source)
+  (let ((result (dependent-check source)))
     (when (castam::diagnostic-p result)
       (error "unexpected diagnostic ~A: ~A"
              (castam::diagnostic-code result)
@@ -57,7 +57,7 @@ index <- <A: Type>(
     (is (castam::checked-program-p result))
     result))
 
-(defun stage5-definition (program id)
+(defun dependent-definition (program id)
   (or (find id
             (castam::checked-program-definitions program)
             :key #'castam::core-definition-id
@@ -67,53 +67,53 @@ index <- <A: Type>(
             :key #'castam::core-definition-id
             :test #'string=)))
 
-(defun stage5-total-p (program id)
-  (castam::core-definition-total-p (stage5-definition program id)))
+(defun dependent-total-p (program id)
+  (castam::core-definition-total-p (dependent-definition program id)))
 
-(defun stage5-run (source &key (entry "main"))
-  (let ((value (castam:run-source (stage5-program-source source) :entry entry)))
+(defun dependent-run (source &key (entry "main"))
+  (let ((value (castam:run-source (dependent-program-source source) :entry entry)))
     (when (castam::diagnostic-p value)
       (error "unexpected runtime diagnostic ~A: ~A"
              (castam::diagnostic-code value)
              (castam::diagnostic-message value)))
     value))
 
-(defun stage5-format (source &key (entry "main"))
-  (castam::oracle-format-value (stage5-run source :entry entry)))
+(defun dependent-format (source &key (entry "main"))
+  (castam::oracle-format-value (dependent-run source :entry entry)))
 
-(test stage5-vect-fin-and-literals
-  (is (eq :ok (stage5-code "
+(test dependent-vect-fin-and-literals
+  (is (eq :ok (dependent-code "
 vec: Vect(2, Int) = [1, 2]
 fin: Fin(3) = 2
 ")))
   (is (eq :type-mismatch
-          (stage5-code "
+          (dependent-code "
 badVec: Vect(3, Int) = [1, 2]
 ")))
   (is (eq :fin-literal-out-of-bounds
-          (stage5-code "
+          (dependent-code "
 badFin: Fin(3) = 3
 ")))
   (is (eq :negative-nat-literal
-          (stage5-code "
+          (dependent-code "
 badNat: Nat = -1
 ")))
   (is (eq :negative-nat-literal
-          (stage5-code "
+          (dependent-code "
 badFinNeg: Fin(3) = -1
 ")))
   (is (equal "Cons(1, Cons(2, Nil))"
-             (stage5-format "
+             (dependent-format "
 main: () -> Vect(2, Int) = () => [1, 2]")))
   (is (equal "True"
-             (stage5-format "
+             (dependent-format "
 isZeroFin: Fin(3) -> Bool =
   (@FZ) => True
   <| (@FS(_)) => False
 main: () -> Bool = () => isZeroFin(0)")))
-  (let ((program (stage5-ok "")))
+  (let ((program (dependent-ok "")))
     (dolist (id '("main:append" "main:index"))
-      (is (stage5-total-p program id)))
+      (is (dependent-total-p program id)))
     (dolist (id '("std:Vect" "std:Fin"))
       (let ((definition
               (find id
@@ -123,39 +123,39 @@ main: () -> Bool = () => isZeroFin(0)")))
         (is (not (null definition)))
         (is (castam::core-definition-total-p definition))))))
 
-(test stage5-dependent-patterns-and-coverage
+(test dependent-dependent-patterns-and-coverage
   (is (equal "5"
-             (stage5-format "
+             (dependent-format "
 main: () -> Int = () =>
   index(5, 4, append(2, 3, [1, 2], [3, 4, 5]))")))
   (is (equal "7"
-             (stage5-format "
+             (dependent-format "
 head: <A: Type>(n: erase Nat, Vect(S(n), A)) -> A
 head = <A: Type>(_, @Cons(x, _)) => x
 main: () -> Int = () => head(0, [7])")))
   (is (eq :not-total
-          (stage5-code "
+          (dependent-code "
 f: total (Nat -> Nat)
 f <- (@Z) => Z
 ")))
   (is (eq :ok
-          (stage5-code "
+          (dependent-code "
 f: Nat -> Nat
 f <- (@Z) => Z
 ")))
-  (let* ((program (stage5-ok "
+  (let* ((program (dependent-ok "
 f: Nat -> Nat
 f <- (@Z) => Z
 "))
-         (definition (stage5-definition program "main:f")))
+         (definition (dependent-definition program "main:f")))
     (is (not (castam::core-definition-total-p definition)))))
 
-(test stage5-equality-rewrite-and-no-confusion
-  (let ((program (stage5-ok "")))
+(test dependent-equality-rewrite-and-no-confusion
+  (let ((program (dependent-ok "")))
     (dolist (id '("std:plusZLeft" "std:plusZRight" "std:plusS"
                   "std:plusComm" "std:sInjective" "std:noZS" "std:noSZ"
                   "std:halfPlusHalfUp" "std:halfLess" "std:decLess"))
-      (is (stage5-total-p program id)))
+      (is (dependent-total-p program id)))
     (let* ((erased (castam::erase-program program))
            (ids (mapcar #'castam::erased-definition-id
                         (castam::erased-program-definitions erased))))
@@ -164,54 +164,54 @@ f <- (@Z) => Z
       (is (not (member "std:halfLess" ids :test #'string=)))
       (is (member "std:plus" ids :test #'string=))))
   (is (eq :type-mismatch
-          (stage5-code "
+          (dependent-code "
 badRefl: Equal(S(Z), Z) = Refl
 ")))
   (is (eq :type-mismatch
-          (stage5-code "
+          (dependent-code "
 badRefine: (x: Nat, y: Nat, Equal(x, y)) -> Equal(S(x), y)
 badRefine = (x, y, @Refl) => Refl
 ")))
   (is (eq :invalid-impossible
-          (stage5-code "
+          (dependent-code "
 badImpossible: Bool -> Bool = (@True) => impossible
 ")))
   (is (equal "S(S(S(S(S(Z)))))"
-             (stage5-format "
+             (dependent-format "
 useProof: (a: Nat, b: Nat, erase Equal(plus(a, b), plus(b, a))) -> Nat
 useProof = (a, b, _) => plus(a, b)
 main: () -> Nat = () => useProof(2, 3, plusComm(2, 3))"))))
 
-(test stage5-positivity-and-totality
+(test dependent-positivity-and-totality
   (is (eq :ok
-          (stage5-raw-code "
+          (dependent-raw-code "
 GoodPos <- choice { MkGood(List(GoodPos)) }")))
   (is (eq :non-positive-recursive-type
-          (stage5-raw-code "
+          (dependent-raw-code "
 BadNeg <- choice { MkBad((BadNeg) -> Int) }")))
   (is (eq :non-positive-recursive-type
-          (stage5-raw-code "
+          (dependent-raw-code "
 BadParam <- (A: Type) => choice { MkBad(BadParam(Int)) }")))
   (is (eq :non-positive-recursive-type
-          (stage5-raw-code "
+          (dependent-raw-code "
 UnknownType: (Type) -> Type
 UnknownType = (A: Type) => A
 BadUnknown <- choice { MkBad(UnknownType(BadUnknown)) }")))
   (is (eq :non-positive-recursive-type
-          (stage5-raw-code "
+          (dependent-raw-code "
 c = mutual {
   A: Type
   A = choice { MkA((A) -> Int) }
 }")))
   (is (eq :ok
-          (stage5-raw-code "
+          (dependent-raw-code "
 c = mutual {
   A: Type
   A = choice { MkA(B) }
   B: Type
   B = choice { MkB(A) }
 }")))
-  (let* ((program (stage5-ok "
+  (let* ((program (dependent-ok "
 loop: Nat -> Nat
 loop <- (n) => loop(n)
 
@@ -228,53 +228,53 @@ c = mutual {
       <| (@S(k)) => even(k)
 }
 "))
-         (loop-def (stage5-definition program "main:loop"))
-         (via-half-def (stage5-definition program "main:viaHalf")))
+         (loop-def (dependent-definition program "main:loop"))
+         (via-half-def (dependent-definition program "main:viaHalf")))
     (is (not (castam::core-definition-total-p loop-def)))
     (is (not (castam::core-definition-total-p via-half-def)))
-    (is (stage5-total-p program "main:c")))
+    (is (dependent-total-p program "main:c")))
   (is (eq :ok
-          (stage5-code "
+          (dependent-code "
 addT: total (Nat, Nat) -> Nat
 addT <- (@Z, b) => b
       <| (@S(a), b) => S(addT(a, b))
 ")))
   (is (eq :not-total
-          (stage5-code "
+          (dependent-code "
 badT: total (Nat -> Nat)
 badT <- (@Z) => Z
 ")))
   (is (eq :not-total
-          (stage5-code "
+          (dependent-code "
 badT2: total (Nat -> Nat)
 badT2 <- (n) => badT2(n)
 ")))
   (is (eq :not-total
-          (stage5-raw-code "
+          (dependent-raw-code "
 loopType: (Nat) -> Type
 loopType <- (n) => loopType(n)")))
   (is (eq :non-total-in-type
-          (stage5-code "
+          (dependent-code "
 loop: Nat -> Nat
 loop <- (n) => loop(n)
 badUse: Vect(loop(0), Int) -> Int
 badUse = _ => 0"))))
 
-(test stage5-acc-wfrec-and-measure-rec
+(test dependent-acc-wfrec-and-measure-rec
   (is (equal "Nil"
-             (stage5-format "main: () -> List(Bool) = () => natToBin(0)")))
+             (dependent-format "main: () -> List(Bool) = () => natToBin(0)")))
   (is (equal "Cons(True, Nil)"
-             (stage5-format "main: () -> List(Bool) = () => natToBin(1)")))
+             (dependent-format "main: () -> List(Bool) = () => natToBin(1)")))
   (is (equal "Cons(False, Cons(True, Nil))"
-             (stage5-format "main: () -> List(Bool) = () => natToBin(2)")))
+             (dependent-format "main: () -> List(Bool) = () => natToBin(2)")))
   (is (equal "Cons(False, Cons(False, Cons(True, Nil)))"
-             (stage5-format "main: () -> List(Bool) = () => natToBin(4)")))
-  (let ((program (stage5-ok "")))
+             (dependent-format "main: () -> List(Bool) = () => natToBin(4)")))
+  (let ((program (dependent-ok "")))
     (dolist (id '("std:wfNatLess" "std:wfMeasure" "std:measureRec"
                   "std:wfPred" "main:natToBin" "std:accPullback" "std:accPlus"))
-      (is (stage5-total-p program id))))
+      (is (dependent-total-p program id))))
   (is (equal "S(S(S(Z)))"
-             (stage5-format "
+             (dependent-format "
 countdown: total (Nat -> Nat) =
   wfRec(wfPred, (x: Nat, rec: (y: Nat, erase Equal(S(y), x)) -> Nat) =>
     x |> (
@@ -294,7 +294,7 @@ main: () -> Nat = () => countdown(3)")))
                  (kt-env))))
     (is (castam::sem-blocked-wf-rec-p value))))
 
-(test stage5-kernel-defenses
+(test dependent-kernel-defenses
   (let* ((env (kt-env))
          (nat (kt-global "std:Nat"))
          (ctx (castam::kernel-context-extend
@@ -357,35 +357,35 @@ main: () -> Nat = () => countdown(3)")))
              (lambda ()
                (castam::check-core-definition env definition)))))))
 
-(test stage5-standard-proof-and-int-measure-api
+(test dependent-standard-proof-and-int-measure-api
   (is (equal "True"
-             (stage5-format
+             (dependent-format
               "main: () -> Bool = () => decLess(1, 2) |> ( (@Yes(_)) => True <| (@No(_)) => False )")))
   (is (equal "False"
-             (stage5-format
+             (dependent-format
               "main: () -> Bool = () => decLess(2, 1) |> ( (@Yes(_)) => True <| (@No(_)) => False )")))
   (is (equal "False"
-             (stage5-format
+             (dependent-format
               "main: () -> Bool = () => decLess(2, 2) |> ( (@Yes(_)) => True <| (@No(_)) => False )")))
   (is (equal "S(S(S(Z)))"
-             (stage5-format "main: () -> Nat = () => intMeasure(3)")))
+             (dependent-format "main: () -> Nat = () => intMeasure(3)")))
   (is (equal "Z"
-             (stage5-format "main: () -> Nat = () => intMeasure(0)")))
+             (dependent-format "main: () -> Nat = () => intMeasure(0)")))
   (is (equal "Z"
-             (stage5-format "main: () -> Nat = () => intMeasure(-2)")))
+             (dependent-format "main: () -> Nat = () => intMeasure(-2)")))
   (is (equal "True"
-             (stage5-format
+             (dependent-format
               "main: () -> Bool = () => decPositive(3) |> ( (@Yes(_)) => True <| (@No(_)) => False )")))
   (is (equal "False"
-             (stage5-format
+             (dependent-format
               "main: () -> Bool = () => decPositive(0) |> ( (@Yes(_)) => True <| (@No(_)) => False )")))
   (is (equal "False"
-             (stage5-format
+             (dependent-format
               "isPositive: (Int) -> Bool = n =>
   decPositive(n) |> ( (@Yes(_)) => True <| (@No(_)) => False )
 main: () -> Bool = () => isPositive(-1)")))
   (is (equal "120"
-             (stage5-format
+             (dependent-format
               "factorialTotal: total (Int -> Int)
 factorialTotal = measureRec(
   intMeasure,
@@ -398,7 +398,7 @@ factorialTotal = measureRec(
 )
 main: () -> Int = () => factorialTotal(5)")))
   (is (equal "1"
-             (stage5-format
+             (dependent-format
               "factorialTotal: total (Int -> Int)
 factorialTotal = measureRec(
   intMeasure,
@@ -410,10 +410,10 @@ factorialTotal = measureRec(
     )
 )
 main: () -> Int = () => factorialTotal(-3)")))
-  (let ((program (stage5-ok "")))
-    (is (stage5-total-p program "std:intMeasure"))
+  (let ((program (dependent-ok "")))
+    (is (dependent-total-p program "std:intMeasure"))
     (is (eq :ok
-            (stage5-code
+            (dependent-code
              "factorialTotal: total (Int -> Int)
 factorialTotal = measureRec(
   intMeasure,

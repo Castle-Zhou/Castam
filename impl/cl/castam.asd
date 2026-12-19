@@ -1,6 +1,9 @@
 (asdf:defsystem #:castam
   :description "The Castam programming language"
   :version "0.1.0"
+  :build-operation "program-op"
+  :build-pathname "dist/castam"
+  :entry-point "castam:main"
   :components
   ((:module "src"
     :serial t
@@ -55,12 +58,13 @@
                  (:file "core-conversion")
                  (:file "core-kernel")
                  (:file "elaborate")
-                 (:file "stage4")
-                 (:file "stage5")
-                 (:file "stage6")
-                 (:file "stage7")
-                 (:file "stage8")
-                 (:file "stage9")
+                 (:file "generics")
+                 (:file "dependent-types")
+                 (:file "multiplicity")
+                 (:file "modules")
+                 (:file "concurrency")
+                 (:file "stdlib")
+                 (:file "cli")
                  (:file "numeric")
                  (:file "conformance")
                  (:file "runtime")

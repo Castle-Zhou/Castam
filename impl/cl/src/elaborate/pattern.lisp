@@ -12,7 +12,6 @@
   (irrefutable-p t)
   (refutable-p nil)
   choice-p
-  stage3
   span)
 
 (defun pattern-projection-core (path span)
@@ -153,10 +152,9 @@
     ((surface-constructor-pattern-p pattern)
      (elaborate-fail
       :unsupported-choice-pattern
-      "constructor patterns require choice support in stage 3"
+      "constructor patterns require choice support"
       pattern
-      :details (list :stage 3
-                     :constructor (surface-constructor-pattern-name pattern)
+      :details (list :constructor (surface-constructor-pattern-name pattern)
                      :arguments (surface-constructor-pattern-arguments
                                  pattern))))
     (t
@@ -178,8 +176,6 @@
        :irrefutable-p (not refutable)
        :refutable-p refutable
        :choice-p nil
-       :stage3 (when refutable
-                 (list :kind :constructor-pattern :stage 3))
        :span (surface-span pattern)))))
 
 ;;; Constructor-aware pattern matching compiler

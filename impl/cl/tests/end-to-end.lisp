@@ -224,7 +224,7 @@ main: () -> Int = () => idDep(Int, 42)")
 (defun end-to-end-error-code (result)
   (castam::diagnostic-code (end-to-end-diagnostic result)))
 
-(test end-to-end-stage3-choice-recursion-and-patterns
+(test end-to-end-choice-recursion-and-patterns
   (let* ((source "plusLocal: (Nat, Nat) -> Nat
 plusLocal <- (@Z, b) => b
             <| (@S(a), b) => S(plusLocal(a, b))
@@ -297,7 +297,7 @@ main: () -> Int = () => let @W(x) = (W(4) as Wrap) in x")))
             (end-to-end-error-code cycle)))
     (is (= 4 (castam::rt-integer-value single)))))
 
-(test end-to-end-stage3-mutual-and-bool-constructors
+(test end-to-end-mutual-and-bool-constructors
   (let* ((source "c = mutual {
   even: Nat -> Bool
   even <- (@Z) => True

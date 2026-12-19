@@ -1,16 +1,16 @@
 (in-package #:castam-tests)
 
-(defun stage6-check (source)
+(defun multiplicity-check (source)
   (castam:check-source source))
 
-(defun stage6-code (source)
-  (let ((result (stage6-check source)))
+(defun multiplicity-code (source)
+  (let ((result (multiplicity-check source)))
     (if (castam::diagnostic-p result)
         (castam::diagnostic-code result)
         :ok)))
 
-(defun stage6-ok (source)
-  (let ((result (stage6-check source)))
+(defun multiplicity-ok (source)
+  (let ((result (multiplicity-check source)))
     (when (castam::diagnostic-p result)
       (error "unexpected diagnostic ~A: ~A"
              (castam::diagnostic-code result)
@@ -18,7 +18,7 @@
     (is (castam::checked-program-p result))
     result))
 
-(defun stage6-format (source &key (entry "main"))
+(defun multiplicity-format (source &key (entry "main"))
   (let ((value (castam:run-source source :entry entry)))
     (when (castam::diagnostic-p value)
       (error "unexpected runtime diagnostic ~A: ~A"
@@ -26,11 +26,11 @@
              (castam::diagnostic-message value)))
     (castam::oracle-format-value value)))
 
-(defun stage6-erased (source)
-  (castam::erase-program (stage6-ok source)))
+(defun multiplicity-erased (source)
+  (castam::erase-program (multiplicity-ok source)))
 
-(defun stage6-erased-body (source id)
-  (let* ((erased (stage6-erased source))
+(defun multiplicity-erased-body (source id)
+  (let* ((erased (multiplicity-erased source))
          (definition
            (find id (castam::erased-program-definitions erased)
                  :key #'castam::erased-definition-id
@@ -39,7 +39,7 @@
       (error "missing erased definition ~S" id))
     (castam::erased-definition-body definition)))
 
-(defun stage6-kernel-definition (&key id kind signature body value-multiplicity)
+(defun multiplicity-kernel-definition (&key id kind signature body value-multiplicity)
   (castam::make-core-definition
    :id id
    :kind kind
@@ -49,254 +49,254 @@
    :pure-p t
    :value-multiplicity (or value-multiplicity :default)))
 
-(defun stage6-check-core (definition)
+(defun multiplicity-check-core (definition)
   (kt-error-code
    (lambda ()
      (castam::check-core-definition (kt-env) definition))))
 
-(defparameter *stage6-unrestricted-helper*
+(defparameter *multiplicity-unrestricted-helper*
   "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
 ")
 
-(test stage6-surface-multiplicity-annotations
+(test multiplicity-surface-multiplicity-annotations
   (is (eq :ok
-          (stage6-code "f: (x: linear Int) -> linear Int = x => x")))
+          (multiplicity-code "f: (x: linear Int) -> linear Int = x => x")))
   (is (eq :ok
-          (stage6-code "f: (x: affine Int) -> Int = x => 1")))
+          (multiplicity-code "f: (x: affine Int) -> Int = x => 1")))
   (is (eq :ok
-          (stage6-code "f: (x: erase Int) -> erase Int = x => x")))
+          (multiplicity-code "f: (x: erase Int) -> erase Int = x => x")))
   (is (eq :multiplicity-mismatch
-          (stage6-code "f: (x: linear Int) -> Int = x => x + 1")))
+          (multiplicity-code "f: (x: linear Int) -> Int = x => x + 1")))
   (is (eq :ok
-          (stage6-code "R = { tok: linear Int, n: Int }
+          (multiplicity-code "R = { tok: linear Int, n: Int }
 f: (r: R) -> linear Int = r => r.tok")))
   (is (eq :ok
-          (stage6-code "C <- choice { One(linear Int), Pure(Int) }
+          (multiplicity-code "C <- choice { One(linear Int), Pure(Int) }
 f: (c: C) -> linear Int = c => c |> ( (@One(x)) => x <| (@Pure(_)) => 0 )")))
   (is (eq :ok
-          (stage6-code "LinInt = linear Int
+          (multiplicity-code "LinInt = linear Int
 f: (x: LinInt) -> LinInt = x => x")))
   (is (eq :invalid-multiplicity
-          (stage6-code "f: (x: linear affine Int) -> Int = x => 1"))))
+          (multiplicity-code "f: (x: linear affine Int) -> Int = x => 1"))))
 
-(test stage6-multiplicity-compatibility
+(test multiplicity-multiplicity-compatibility
   (is (eq :ok
-          (stage6-code "f: (x: Int) -> linear Int = x => x")))
+          (multiplicity-code "f: (x: Int) -> linear Int = x => x")))
   (is (eq :ok
-          (stage6-code "f: (x: affine Int) -> linear Int = x => x")))
+          (multiplicity-code "f: (x: affine Int) -> linear Int = x => x")))
   (is (eq :multiplicity-mismatch
-          (stage6-code "g: (x: Int) -> Int = x => x
+          (multiplicity-code "g: (x: Int) -> Int = x => x
 f: (x: linear Int) -> linear Int = x => g(x)")))
   (is (eq :multiplicity-conflict
-          (stage6-code "R = { x: linear Int, y: linear Int }
+          (multiplicity-code "R = { x: linear Int, y: linear Int }
 f: (x: linear Int) -> linear R = x => { x = x, y = x }")))
   (is (eq :linear-unused
-          (stage6-code "f: (x: linear Int) -> linear Int = x => 1")))
+          (multiplicity-code "f: (x: linear Int) -> linear Int = x => 1")))
   (is (eq :ok
-          (stage6-code "f: (x: linear Int) -> linear Int = x => let y = 1 in x")))
+          (multiplicity-code "f: (x: linear Int) -> linear Int = x => let y = 1 in x")))
   (is (eq :linear-unused
-          (stage6-code "f: (x: linear Int) -> linear Int = x => let y = x in 1")))
+          (multiplicity-code "f: (x: linear Int) -> linear Int = x => let y = x in 1")))
   (is (eq :ok
-          (stage6-code "f: (x: linear Int) -> linear Int = x => let y = x in y")))
+          (multiplicity-code "f: (x: linear Int) -> linear Int = x => let y = x in y")))
   (is (eq :ok
-          (stage6-code "R = { x: linear Int, y: Int }
+          (multiplicity-code "R = { x: linear Int, y: Int }
 f: (r: R) -> linear Int = r => (x where r)")))
   (is (eq :linear-unused
-          (stage6-code "R = { x: linear Int, y: Int }
+          (multiplicity-code "R = { x: linear Int, y: Int }
 f: (r: R) -> Int = r => (y where r)")))
   (is (eq :multiplicity-conflict
-          (stage6-code "pair: (a: linear Int, b: linear Int) -> linear { x: linear Int, y: linear Int } = (a, b) => { x = a, y = b }
+          (multiplicity-code "pair: (a: linear Int, b: linear Int) -> linear { x: linear Int, y: linear Int } = (a, b) => { x = a, y = b }
 f: (x: linear Int) -> linear { x: linear Int, y: linear Int } = x => pair(x, x)"))))
 
-(test stage6-branching-and-paths
+(test multiplicity-branching-and-paths
   (is (eq :ok
-          (stage6-code "f: (b: Bool, x: linear Int) -> linear Int = (b, x) => if b then x else x")))
+          (multiplicity-code "f: (b: Bool, x: linear Int) -> linear Int = (b, x) => if b then x else x")))
   (is (eq :linear-unused
-          (stage6-code "f: (b: Bool, x: linear Int) -> linear Int = (b, x) => if b then x else 1")))
+          (multiplicity-code "f: (b: Bool, x: linear Int) -> linear Int = (b, x) => if b then x else 1")))
   (is (eq :ok
-          (stage6-code "f: (b: Bool, x: affine Int) -> linear Int = (b, x) => if b then x else 1")))
+          (multiplicity-code "f: (b: Bool, x: affine Int) -> linear Int = (b, x) => if b then x else 1")))
   (is (eq :ok
-          (stage6-code "f: (b: Bool, x: affine Int) -> Int = (b, x) => if b then 1 else 2")))
+          (multiplicity-code "f: (b: Bool, x: affine Int) -> Int = (b, x) => if b then 1 else 2")))
   (is (eq :ok
-          (stage6-code "f: (b: Bool, x: affine Int) -> linear Int = (b, x) => if b then x else x")))
+          (multiplicity-code "f: (b: Bool, x: affine Int) -> linear Int = (b, x) => if b then x else x")))
   (is (eq :linear-unused
-          (stage6-code "check: (b: linear Bool) -> Bool = b => if b then True else False
+          (multiplicity-code "check: (b: linear Bool) -> Bool = b => if b then True else False
 f: (b: Bool, c: linear Bool) -> Bool = (b, c) => b && check(c)")))
   (is (eq :linear-unused
-          (stage6-code "check: (b: linear Bool) -> Bool = b => if b then True else False
+          (multiplicity-code "check: (b: linear Bool) -> Bool = b => if b then True else False
 f: (b: Bool, c: linear Bool) -> Bool = (b, c) => b || check(c)")))
   (is (eq :ok
-          (stage6-code "f: (r: { a: Int, b: Int }) -> Int = r => r.a + r.a")))
+          (multiplicity-code "f: (r: { a: Int, b: Int }) -> Int = r => r.a + r.a")))
   (is (eq :linear-unused
-          (stage6-code "R = { tok: linear Int, n: Int }
+          (multiplicity-code "R = { tok: linear Int, n: Int }
 f: (r: R) -> Int = r => r.n")))
   (is (eq :ok
-          (stage6-code "R = { tok: linear Int, n: Int }
+          (multiplicity-code "R = { tok: linear Int, n: Int }
 f: (r: R) -> linear Int = r => r.tok")))
   (is (eq :linear-unused
-          (stage6-code "C <- choice { One(linear Int), Two(linear Int, Int) }
+          (multiplicity-code "C <- choice { One(linear Int), Two(linear Int, Int) }
 f: (c: C) -> linear Int = c => c |> ( (@One(x)) => x <| (@Two(_, n)) => 0 )")))
   (is (eq :ok
-          (stage6-code "C <- choice { One(linear Int), Two(linear Int, Int) }
+          (multiplicity-code "C <- choice { One(linear Int), Two(linear Int, Int) }
 f: (c: C) -> linear Int = c => c |> ( (@One(x)) => x <| (@Two(x, _)) => x )")))
   (is (eq :ok
-          (stage6-code "C <- choice { One(linear Int), Two(linear Int, Int) }
+          (multiplicity-code "C <- choice { One(linear Int), Two(linear Int, Int) }
 mk: (x: linear Int) -> linear C = x => One(x)")))
   (is (eq :multiplicity-conflict
-          (stage6-code "C <- choice { Two(linear Int, linear Int) }
+          (multiplicity-code "C <- choice { Two(linear Int, linear Int) }
 f: (x: linear Int) -> linear C = x => let y = x in Two(y, y)"))))
 
-(test stage6-closures-and-functions
+(test multiplicity-closures-and-functions
   (is (eq :ok
-          (stage6-code "mk: (x: linear Int) -> linear (() -> linear Int) = x => () => x")))
+          (multiplicity-code "mk: (x: linear Int) -> linear (() -> linear Int) = x => () => x")))
   (is (eq :ok
-          (stage6-code "f: (x: linear Int) -> linear Int = x => x
+          (multiplicity-code "f: (x: linear Int) -> linear Int = x => x
 use: (g: linear ((linear Int) -> linear Int)) -> linear Int = g => g(1)")))
   (is (eq :multiplicity-mismatch
-          (stage6-code "takeFn: (f: (Int) -> Int) -> Int = f => f(0)
+          (multiplicity-code "takeFn: (f: (Int) -> Int) -> Int = f => f(0)
 bad: (x: linear Int) -> Int = x => takeFn((y: Int) => x)")))
   (is (eq :multiplicity-mismatch
-          (stage6-code "id: (x: linear Int) -> linear Int = x => x
+          (multiplicity-code "id: (x: linear Int) -> linear Int = x => x
 g: (y: Int) -> Int = y => y
 bad: (x: linear Int) -> Int = x => g(id(x))")))
   (is (eq :ok
-          (stage6-code "id: (x: linear Int) -> linear Int = x => x
+          (multiplicity-code "id: (x: linear Int) -> linear Int = x => x
 good: (x: linear Int) -> linear Int = x => id(id(x))")))
   (is (eq :linear-unused
-          (stage6-code "f: (x: linear Int) -> linear (() -> linear Int) = x => () => 1"))))
+          (multiplicity-code "f: (x: linear Int) -> linear (() -> linear Int) = x => () => 1"))))
 
-(test stage6-unrestricted-structure
+(test multiplicity-unrestricted-structure
   (is (eq :ok
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "Pure = { a: Int, hidden: erase String }
 g: (x: Pure) -> Pure = x => useU(x)"))))
   (is (eq :no-instance
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "Lin = { a: linear Int }
 g: (x: Lin) -> Lin = x => useU(x)"))))
   (is (eq :no-instance
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "Aff = { a: affine Int }
 g: (x: Aff) -> Aff = x => useU(x)"))))
   (is (eq :ok
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "C = choice { A(Int), B(String) }
 g: (x: C) -> C = x => useU(x)"))))
   (is (eq :no-instance
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "C = choice { A(linear Int) }
 g: (x: C) -> C = x => useU(x)"))))
   (is (eq :ok
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "Age = newtype Int
 g: (x: Age) -> Age = x => useU(x)"))))
   (is (eq :ok
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "g: (xs: List(Int)) -> List(Int) = xs => useU(xs)"))))
   (is (eq :ok
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "f: <A: Type | Unrestricted(A)>(xs: List(A)) -> List(A) = <A>(xs) => useU(xs)"))))
   (is (eq :ok
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "g: (x: Void) -> Void = x => useU(x)"))))
   (is (eq :ok
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "g: (f: (Int) -> Int) -> (Int) -> Int = f => useU(f)"))))
   (is (eq :no-instance
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "g: (f: linear ((Int) -> Int)) -> linear ((Int) -> Int) = f => useU(f)"))))
   (is (eq :no-instance
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "g: (f: affine ((Int) -> Int)) -> affine ((Int) -> Int) = f => useU(f)"))))
   (is (eq :no-instance
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "g: (f: erase ((Int) -> Int)) -> erase ((Int) -> Int) = f => useU(f)"))))
   (is (eq :no-instance
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "g: (x: IO) -> IO = x => useU(x)"))))
   (is (eq :no-instance
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "M = choice { S }
 g: (x: World(M)(S)) -> World(M)(S) = x => useU(x)"))))
   (is (eq :sealed-constraint
-          (stage6-code "Unrestricted(Int) = impl {}"))))
+          (multiplicity-code "Unrestricted(Int) = impl {}"))))
 
-(test stage6-unrestricted-vect-normalization
+(test multiplicity-unrestricted-vect-normalization
   (is (eq :ok
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "VecU: (Nat, Type) -> Type
 VecU <- (@Z, A) => choice { VNil }
       <| (@S(k), A) => choice { VCons(A, VecU(k, A)) }
 g: (xs: VecU(2, Int)) -> VecU(2, Int) = xs => useU(xs)"))))
   (is (eq :no-instance
-          (stage6-code
+          (multiplicity-code
            (concatenate 'string
-                        *stage6-unrestricted-helper*
+                        *multiplicity-unrestricted-helper*
                         "VecU: (Nat, Type) -> Type
 VecU <- (@Z, A) => choice { VNil }
       <| (@S(k), A) => choice { VCons(A, VecU(k, A)) }
 g: <n: Nat>(xs: VecU(n, Int)) -> VecU(n, Int) = <n>(xs) => useU(xs)")))))
 
-(test stage6-erase-relevance
+(test multiplicity-erase-relevance
   (is (eq :erased-value-used-at-runtime
-          (stage6-code "f: (x: erase Int) -> Int = x => x")))
+          (multiplicity-code "f: (x: erase Int) -> Int = x => x")))
   (is (eq :erased-value-used-at-runtime
-          (stage6-code "f: (b: erase Bool) -> Int = b => if b then 1 else 2")))
+          (multiplicity-code "f: (b: erase Bool) -> Int = b => if b then 1 else 2")))
   (is (eq :erased-value-used-at-runtime
-          (stage6-code "R = { hidden: erase Int, keep: Int }
+          (multiplicity-code "R = { hidden: erase Int, keep: Int }
 bad: R -> Int = r => r.hidden")))
   (is (eq :ok
-          (stage6-code "f: (x: erase Int) -> erase Int = x => x")))
+          (multiplicity-code "f: (x: erase Int) -> erase Int = x => x")))
   (is (eq :ok
-          (stage6-code "f: (n: erase Nat, x: Int) -> Int = (n, x) => x")))
+          (multiplicity-code "f: (n: erase Nat, x: Int) -> Int = (n, x) => x")))
   (is (eq :erased-value-used-at-runtime
-          (stage6-code "bad: (n: erase Nat) -> Nat = n => n |> ( (@Z) => Z <| (@S(k)) => k )"))))
+          (multiplicity-code "bad: (n: erase Nat) -> Nat = n => n |> ( (@Z) => Z <| (@S(k)) => k )"))))
 
-(test stage6-erasure-layout
+(test multiplicity-erasure-layout
   (let* ((body
-           (stage6-erased-body
+           (multiplicity-erased-body
             "f: (x: linear Int) -> linear Int = x => x"
             "main:f")))
     (is (castam::erased-lam-p body))
     (is (equal '("x") (castam::erased-lam-params body))))
   (let* ((body
-           (stage6-erased-body
+           (multiplicity-erased-body
             "f: (n: erase Int, x: Int) -> Int = (n, x) => x
 main: () -> Int = () => f(1, 2)" "main:f"))
          (use
-           (stage6-erased-body
+           (multiplicity-erased-body
             "f: (n: erase Int, x: Int) -> Int = (n, x) => x
 main: () -> Int = () => f(1, 2)" "main:main")))
     (is (equal '("x") (castam::erased-lam-params body)))
@@ -306,7 +306,7 @@ main: () -> Int = () => f(1, 2)" "main:main")))
       (is (= 2 (castam::erased-literal-value
                (first (castam::erased-app-arguments app)))))))
   (is (equal "7"
-             (stage6-format
+             (multiplicity-format
               "C <- choice { Mk(erase Int, Int) }
 get: C -> Int = c => c |> (@Mk(_, x)) => x
 main: () -> Int = () => get(Mk(1, 7))")))
@@ -314,10 +314,10 @@ main: () -> Int = () => get(Mk(1, 7))")))
            "C <- choice { Mk(erase Int, Int) }
 mk: C = Mk(1, 2)
 get: C -> Int = c => c |> (@Mk(_, x)) => x")
-         (mk-body (stage6-erased-body source "main:mk"))
+         (mk-body (multiplicity-erased-body source "main:mk"))
          (get-body
            (castam::erased-lam-body
-            (stage6-erased-body source "main:get"))))
+            (multiplicity-erased-body source "main:get"))))
     (is (castam::erased-constructor-p mk-body))
     (is (= 1 (length (castam::erased-constructor-arguments mk-body))))
     (is (= 2 (castam::erased-literal-value
@@ -328,10 +328,10 @@ get: C -> Int = c => c |> (@Mk(_, x)) => x")
       (is (= 1 (length (castam::erased-case-alternative-binders
                         alternative))))))
   (let ((io-body
-          (stage6-erased-body
+          (multiplicity-erased-body
            "f: (x: affine IO) -> affine IO = x => x" "main:f"))
         (world-body
-          (stage6-erased-body
+          (multiplicity-erased-body
            "M = choice { S }
 f: (x: affine World(M)(S)) -> affine World(M)(S) = x => x" "main:f")))
     (is (castam::erased-lam-p io-body))
@@ -352,9 +352,9 @@ f: (x: affine World(M)(S)) -> affine World(M)(S) = x => x" "main:f")))
               (castam::erasure-error-code condition)))))
     (is (eq :type-term-in-runtime code)))
   (let* ((program
-           (stage6-ok "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x"))
+           (multiplicity-ok "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x"))
          (body
-           (stage6-erased-body
+           (multiplicity-erased-body
             "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x"
             "main:useU")))
     (is (castam::erased-lam-p body))
@@ -376,7 +376,7 @@ f: (x: affine World(M)(S)) -> affine World(M)(S) = x => x" "main:f")))
       (is (castam::oracle-primitive-equal
            handle (castam::make-rt-handle :token "h1"))))))
 
-(test stage6-closed-program-erasure-equivalence
+(test multiplicity-closed-program-erasure-equivalence
   (let* ((source
            "add: (a: Nat, b: Nat) -> Nat
 add <- (@Z, b) => b
@@ -385,7 +385,7 @@ proof: (n: Nat) -> Equal(add(n, Z), n)
 proof <- (@Z) => Refl
        <| (@S(k)) => cong(S, proof(k))
 main: () -> Nat = () => add(2, 3)")
-         (checked (stage6-ok source))
+         (checked (multiplicity-ok source))
          (erased (castam::erase-program checked))
          (main-def
            (find "main:main"
@@ -404,7 +404,7 @@ main: () -> Nat = () => add(2, 3)")
                (castam::oracle-format-value
                 (castam:run-source source))))))
 
-(test stage6-kernel-multiplicity-defenses
+(test multiplicity-kernel-multiplicity-defenses
   (let* ((int (kt-global "std:Int"))
          (lin-binder (kt-binder "x" int :multiplicity :linear))
          (signature
@@ -433,8 +433,8 @@ main: () -> Nat = () => add(2, 3)")
             :result-multiplicity :linear
             :total-p nil)))
     (is (eq :multiplicity-conflict
-            (stage6-check-core
-             (stage6-kernel-definition
+            (multiplicity-check-core
+             (multiplicity-kernel-definition
               :id "m:dup" :kind :function
               :signature signature-pair
               :body duplicate-body)))))
@@ -451,8 +451,8 @@ main: () -> Nat = () => add(2, 3)")
             :binders (list lin-binder)
             :body (kt-literal :integer 1))))
     (is (eq :linear-unused
-            (stage6-check-core
-             (stage6-kernel-definition
+            (multiplicity-check-core
+             (multiplicity-kernel-definition
               :id "m:unused" :kind :function
               :signature signature :body body)))))
   (let* ((int (kt-global "std:Int"))
@@ -473,8 +473,8 @@ main: () -> Nat = () => add(2, 3)")
             :binders (list (kt-binder "x" int :multiplicity :linear))
             :body (kt-app (kt-global "std:negInt") (list (kt-var 0))))))
     (is (eq :multiplicity-mismatch
-            (stage6-check-core
-             (stage6-kernel-definition
+            (multiplicity-check-core
+             (multiplicity-kernel-definition
               :id "m:flow" :kind :function
               :signature signature :body body)))))
   (let* ((bool (kt-global "std:Bool"))
@@ -508,8 +508,8 @@ main: () -> Nat = () => add(2, 3)")
                      :binders nil
                      :body (kt-literal :integer 1)))))))
     (is (eq :linear-unused
-            (stage6-check-core
-             (stage6-kernel-definition
+            (multiplicity-check-core
+             (multiplicity-kernel-definition
               :id "m:branch" :kind :function
               :signature signature :body body)))))
   (let* ((int (kt-global "std:Int"))
@@ -533,8 +533,8 @@ main: () -> Nat = () => add(2, 3)")
             :binders (list x-binder)
             :body inner)))
     (is (eq :multiplicity-mismatch
-            (stage6-check-core
-             (stage6-kernel-definition
+            (multiplicity-check-core
+             (multiplicity-kernel-definition
               :id "m:closure-capture" :kind :function
               :signature signature :body body)))))
   (let* ((int (kt-global "std:Int"))
@@ -549,7 +549,7 @@ main: () -> Nat = () => add(2, 3)")
             :binders (list x-binder)
             :body (kt-var 0))))
     (is (eq :erased-value-used-at-runtime
-            (stage6-check-core
-             (stage6-kernel-definition
+            (multiplicity-check-core
+             (multiplicity-kernel-definition
               :id "m:erased-runtime" :kind :function
               :signature signature :body body))))))

@@ -1,6 +1,7 @@
 (defpackage #:castam
   (:use #:cl)
   (:export #:main
+           #:run-cli
            #:tokenize
            #:token
            #:token-kind
