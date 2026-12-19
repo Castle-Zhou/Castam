@@ -25,6 +25,112 @@
                 (get-output-stream-string output)
                 (get-output-stream-string error-output))))))
 
+(defun repl-key (name)
+  (case name
+    (:up (format nil "~C[A" #\Escape))
+    (:down (format nil "~C[B" #\Escape))
+    (:right (format nil "~C[C" #\Escape))
+    (:left (format nil "~C[D" #\Escape))
+    (:delete (format nil "~C[3~~" #\Escape))
+    (:home (format nil "~C[H" #\Escape))
+    (:end (format nil "~C[F" #\Escape))
+    (:shift-enter (format nil "~C[13;2u" #\Escape))
+    (:alt-enter (concatenate 'string (string #\Escape) (string #\Return)))
+    (otherwise (error "unknown key ~S" name))))
+
+(test repl-arrow-editing-and-history
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       (list (concatenate 'string
+                          "x = 2"
+                          (repl-key :left)
+                          (repl-key :delete)
+                          "3")
+             "x"
+             ":quit"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search "defined x" output))
+    (is (search "3: Int" output)))
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       (list "1"
+             "2"
+             (concatenate 'string
+                          (repl-key :up)
+                          (repl-key :up))
+             (concatenate 'string
+                          "3"
+                          (repl-key :up)
+                          (repl-key :down))
+             ":quit"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search "3: Int" output))))
+
+(test repl-shift-enter-forces-newline-and-enter-confirms
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       (list "choose: (Bool) -> Int"
+             (concatenate 'string
+                          "choose <- (@True) => 1"
+                          (repl-key :shift-enter)
+                          "        <| (@False) => 2")
+             "choose(False)"
+             ":quit"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search "defined choose" output))
+    (is (search "2: Int" output)))
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       (list "choose: (Bool) -> Int"
+             (concatenate 'string
+                          "choose <- (@True) => 1"
+                          (repl-key :alt-enter)
+                          "        <| (@False) => 2")
+             "choose(False)"
+             ":quit"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search "defined choose" output))
+    (is (search "2: Int" output))))
+
+(test repl-completed-multiline-submits-from-empty-trailing-line
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       (list "x ="
+             (concatenate 'string
+                          (repl-key :up)
+                          (repl-key :right)
+                          (repl-key :right)
+                          (repl-key :right)
+                          "1"
+                          (repl-key :down))
+             "x"
+             ":quit"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search "defined x" output))
+    (is (search "1: Int" output))))
+
+(test repl-multiline-line-navigation
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       (list "double: Int -> Int"
+             (concatenate 'string
+                          "double = x => x * 2"
+                          (repl-key :up)
+                          (string #\Backspace)
+                          "t"
+                          (repl-key :down))
+             "double(21)"
+             ":quit"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search "defined double" output))
+    (is (search "42: Int" output))))
+
 (test repl-definitions-expressions-and-type
   (multiple-value-bind (code output error-output)
       (repl-run-lines

@@ -1,6 +1,7 @@
 (asdf:defsystem #:castam
   :description "The Castam programming language"
   :version "0.1.0"
+  :depends-on (#:sb-posix)
   :build-operation "program-op"
   :build-pathname "dist/castam"
   :entry-point "castam:main"

@@ -292,7 +292,7 @@ castam test path/to/main.ctm
 
 ## 包管理
 
-`castam` 是统一的命令行工具，编译、运行、测试和包管理都通过它的子命令提供。现有的 `castam run` 用于运行项目，`castam repl` 提供交互式检查和求值入口（支持 `:type`、`:load`、`:reload`、`:run`、`:with-world`、`:reset`、`:paste`、`:quit` 等命令，并按项目搜索根解析 `import`），构建、发布、升级和接口差异检查也都从 `castam` 进入。
+`castam` 是统一的命令行工具，编译、运行、测试和包管理都通过它的子命令提供。现有的 `castam run` 用于运行项目，`castam repl` 提供交互式检查和求值入口（支持 `:type`、`:load`、`:reload`、`:run`、`:with-world`、`:reset`、`:paste`、`:quit` 等命令，并按项目搜索根解析 `import`），构建、发布、升级和接口差异检查也都从 `castam` 进入。REPL 行编辑支持左右键在当前行移动光标、上下键切换历史输入或跳转多行输入；多行输入时上下键在输入行之间移动，行内支持 Backspace、Delete、Home 与 End 等基础编辑键。Enter 提交当前输入，源码尚不完整时会自动续行；Shift+Enter 或 Ctrl-J 强制插入换行而不提交，适合提前输入跨行分支（部分终端可能无法区分 Shift+Enter 与 Enter，可使用 Ctrl-J 或在终端设置中把 Shift+Enter 映射为发送 ESC Enter）。
 
 项目可以作为包发布。`project.ctm` 描述怎样构建项目，`castam` 在此基础上管理包的获取和版本。
 

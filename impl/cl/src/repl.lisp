@@ -11,7 +11,8 @@
   project-root
   output
   error-output
-  counter)
+  counter
+  history)
 
 (defparameter *repl-format-module-name* "main")
 
@@ -810,7 +811,9 @@
     (repl-write-line stream ":with-world <expr>  run expression with a fresh OSWorld(Ready)")
     (repl-write-line stream ":reset              clear session definitions")
     (repl-write-line stream ":paste              paste multi-line input, finish with .")
-    (repl-write-line stream ":quit               exit the REPL")))
+    (repl-write-line stream ":quit               exit the REPL")
+    (repl-write-line stream "Enter               submit input (continues when incomplete)")
+    (repl-write-line stream "Shift+Enter / Ctrl-J insert a new line without submitting")))
 
 (defun repl-handle-command (session command argument)
   (cond
@@ -878,6 +881,543 @@
                       "unknown command ~A; use :help" command)
      (values t nil))))
 
+(defstruct repl-history
+  (entries (make-array 0 :adjustable t :fill-pointer 0)))
+
+(defun repl-history-add (history entry)
+  (when (and (stringp entry) (plusp (length entry)))
+    (vector-push-extend entry (repl-history-entries history)))
+  entry)
+
+(defun repl-history-count (history)
+  (length (repl-history-entries history)))
+
+(defun repl-history-ref (history index)
+  (aref (repl-history-entries history) index))
+
+(defstruct repl-editor
+  (lines (list ""))
+  (row 0)
+  (col 0)
+  (history-index nil)
+  (draft nil)
+  (paste-p nil)
+  (rendered-row nil))
+
+(defun repl-editor-line (editor)
+  (nth (repl-editor-row editor) (repl-editor-lines editor)))
+
+(defun repl-editor-set-line (editor line)
+  (setf (nth (repl-editor-row editor) (repl-editor-lines editor)) line))
+
+(defun repl-editor-line-count (editor)
+  (length (repl-editor-lines editor)))
+
+(defun repl-editor-last-row (editor)
+  (1- (repl-editor-line-count editor)))
+
+(defun repl-source-of-lines (lines)
+  (with-output-to-string (stream)
+    (loop for line in lines
+          for first = t then nil
+          do (unless first
+               (write-char #\Newline stream))
+             (write-string line stream))))
+
+(defun repl-editor-source (editor)
+  (repl-source-of-lines (repl-editor-lines editor)))
+
+(defun repl-editor-replace-lines (editor lines)
+  (setf (repl-editor-lines editor) lines
+        (repl-editor-row editor) (1- (length lines))
+        (repl-editor-col editor) (length (car (last lines)))))
+
+(defun repl-editor-trim-trailing-empty-lines (lines)
+  (let ((result (reverse lines)))
+    (loop while (and (rest result)
+                     (zerop (length (repl-trim (first result)))))
+          do (pop result))
+    (nreverse result)))
+
+(defun repl-history-lines (entry)
+  (let ((lines nil)
+        (start 0))
+    (loop for index from 0 below (length entry)
+          when (char= (char entry index) #\Newline)
+            do (push (subseq entry start index) lines)
+               (setf start (1+ index)))
+    (push (subseq entry start) lines)
+    (nreverse lines)))
+
+(defun repl-editor-reset (editor)
+  (setf (repl-editor-lines editor) (list "")
+        (repl-editor-row editor) 0
+        (repl-editor-col editor) 0
+        (repl-editor-history-index editor) nil
+        (repl-editor-draft editor) nil))
+
+(defun repl-editor-insert-char (editor character)
+  (let* ((line (repl-editor-line editor))
+         (col (repl-editor-col editor))
+         (updated
+           (concatenate 'string
+                        (subseq line 0 col)
+                        (string character)
+                        (subseq line col))))
+    (repl-editor-set-line editor updated)
+    (incf (repl-editor-col editor))))
+
+(defun repl-editor-backspace (editor)
+  (let ((row (repl-editor-row editor))
+        (col (repl-editor-col editor)))
+    (cond
+      ((> col 0)
+       (let* ((line (repl-editor-line editor))
+              (updated
+                (concatenate 'string
+                             (subseq line 0 (1- col))
+                             (subseq line col))))
+         (repl-editor-set-line editor updated)
+         (decf (repl-editor-col editor))))
+      ((> row 0)
+       (let* ((lines (repl-editor-lines editor))
+              (previous (nth (1- row) lines))
+              (current (nth row lines))
+              (updated-lines
+                (append (subseq lines 0 (1- row))
+                        (list (concatenate 'string previous current))
+                        (subseq lines (1+ row)))))
+         (setf (repl-editor-lines editor) updated-lines
+               (repl-editor-row editor) (1- row)
+               (repl-editor-col editor) (length previous)))))))
+
+(defun repl-editor-delete (editor)
+  (let ((row (repl-editor-row editor))
+        (col (repl-editor-col editor))
+        (line (repl-editor-line editor)))
+    (cond
+      ((< col (length line))
+       (repl-editor-set-line
+        editor
+        (concatenate 'string
+                     (subseq line 0 col)
+                     (subseq line (1+ col)))))
+      ((< row (repl-editor-last-row editor))
+       (let* ((lines (repl-editor-lines editor))
+              (next (nth (1+ row) lines))
+              (updated-lines
+                (append (subseq lines 0 row)
+                        (list (concatenate 'string line next))
+                        (subseq lines (+ row 2)))))
+         (setf (repl-editor-lines editor) updated-lines))))))
+
+(defun repl-editor-insert-newline (editor)
+  (let* ((line (repl-editor-line editor))
+         (col (repl-editor-col editor))
+         (before (subseq line 0 col))
+         (after (subseq line col))
+         (lines (repl-editor-lines editor))
+         (row (repl-editor-row editor))
+         (updated-lines
+           (append (subseq lines 0 row)
+                   (list before after)
+                   (subseq lines (1+ row)))))
+    (setf (repl-editor-lines editor) updated-lines
+          (repl-editor-row editor) (1+ row)
+          (repl-editor-col editor) 0)))
+
+(defun repl-editor-clear-line (editor)
+  (repl-editor-set-line editor "")
+  (setf (repl-editor-col editor) 0))
+
+(defun repl-editor-move-left (editor)
+  (when (> (repl-editor-col editor) 0)
+    (decf (repl-editor-col editor))))
+
+(defun repl-editor-move-right (editor)
+  (when (< (repl-editor-col editor) (length (repl-editor-line editor)))
+    (incf (repl-editor-col editor))))
+
+(defun repl-editor-home (editor)
+  (setf (repl-editor-col editor) 0))
+
+(defun repl-editor-end (editor)
+  (setf (repl-editor-col editor) (length (repl-editor-line editor))))
+
+(defun repl-editor-load-history (editor history index)
+  (let* ((entry (repl-history-ref history index))
+         (lines (repl-history-lines entry)))
+    (setf (repl-editor-history-index editor) index
+          (repl-editor-lines editor) lines
+          (repl-editor-row editor) (1- (length lines))
+          (repl-editor-col editor) (length (car (last lines))))))
+
+(defun repl-editor-history-up (editor history)
+  (let ((row (repl-editor-row editor)))
+    (if (> row 0)
+        (progn
+          (setf (repl-editor-row editor) (1- row))
+          (setf (repl-editor-col editor)
+                (min (repl-editor-col editor)
+                     (length (repl-editor-line editor)))))
+        (let ((count (repl-history-count history))
+              (index (repl-editor-history-index editor)))
+          (cond
+            ((zerop count) nil)
+            ((null index)
+             (setf (repl-editor-draft editor)
+                   (list (copy-list (repl-editor-lines editor))
+                         (repl-editor-row editor)
+                         (repl-editor-col editor)))
+             (repl-editor-load-history editor history (1- count)))
+            ((> index 0)
+             (repl-editor-load-history editor history (1- index)))
+            (t nil))))))
+
+(defun repl-editor-history-down (editor history)
+  (let ((row (repl-editor-row editor))
+        (last-row (repl-editor-last-row editor)))
+    (if (< row last-row)
+        (progn
+          (setf (repl-editor-row editor) (1+ row))
+          (setf (repl-editor-col editor)
+                (min (repl-editor-col editor)
+                     (length (repl-editor-line editor)))))
+        (let ((index (repl-editor-history-index editor)))
+          (when index
+            (let ((count (repl-history-count history)))
+              (if (< (1+ index) count)
+                  (repl-editor-load-history editor history (1+ index))
+                  (let ((draft (repl-editor-draft editor)))
+                    (setf (repl-editor-history-index editor) nil
+                          (repl-editor-draft editor) nil)
+                    (if draft
+                        (setf (repl-editor-lines editor) (first draft)
+                              (repl-editor-row editor) (second draft)
+                              (repl-editor-col editor) (third draft))
+                        (setf (repl-editor-lines editor) (list "")
+                              (repl-editor-row editor) 0
+                              (repl-editor-col editor) 0))))))))))
+
+(defun repl-write-ansi (stream control &rest arguments)
+  (write-char (code-char 27) stream)
+  (write-char #\[ stream)
+  (apply #'format stream control arguments))
+
+(defun repl-editor-render (editor output interactive-p prompt-p)
+  (when interactive-p
+    (let* ((lines (repl-editor-lines editor))
+           (old-row (repl-editor-rendered-row editor))
+           (row (repl-editor-row editor))
+           (col (repl-editor-col editor))
+           (last-row (1- (length lines)))
+           (primary (if (not prompt-p)
+                        ""
+                        (if (repl-editor-paste-p editor)
+                            "...     "
+                            "castam> ")))
+           (continuation (if prompt-p "...     " ""))
+           (prompt-for-row (if (zerop row) primary continuation))
+           (column (+ (length prompt-for-row) col)))
+      (when old-row
+        (when (> old-row 0)
+          (repl-write-ansi output "~DA" old-row)))
+      (write-char #\Return output)
+      (repl-write-ansi output "J")
+      (loop for line in lines
+            for index from 0
+            do (write-string (if (zerop index) primary continuation) output)
+               (write-string line output)
+               (when (< index last-row)
+                 (write-char #\Newline output)))
+      (when (< row last-row)
+        (repl-write-ansi output "~DA" (- last-row row)))
+      (write-char #\Return output)
+      (when (> column 0)
+        (repl-write-ansi output "~DC" column))
+      (setf (repl-editor-rendered-row editor) row)
+      (finish-output output))))
+
+(defun repl-editor-finish-render (editor output interactive-p)
+  (when interactive-p
+    (let* ((row (repl-editor-row editor))
+           (last-row (repl-editor-last-row editor))
+           (delta (- last-row row)))
+      (when (> delta 0)
+        (repl-write-ansi output "~DB" delta))
+      (write-char #\Return output)
+      (write-char #\Newline output)
+      (finish-output output)
+      (setf (repl-editor-rendered-row editor) nil))))
+
+(defun repl-unwrap-stream (stream direction)
+  #+sbcl
+  (loop
+    (cond
+      ((typep stream 'sb-sys:fd-stream)
+       (return stream))
+      ((typep stream 'synonym-stream)
+       (setf stream (symbol-value (synonym-stream-symbol stream))))
+      ((typep stream 'two-way-stream)
+       (setf stream (ecase direction
+                      (:input (two-way-stream-input-stream stream))
+                      (:output (two-way-stream-output-stream stream)))))
+      ((typep stream 'echo-stream)
+       (setf stream (ecase direction
+                      (:input (echo-stream-input-stream stream))
+                      (:output (echo-stream-output-stream stream)))))
+      (t (return nil))))
+  #-sbcl nil)
+
+(defun repl-stream-fd (stream &optional (direction :input))
+  #+sbcl
+  (let ((unwrapped (repl-unwrap-stream stream direction)))
+    (and unwrapped (sb-sys:fd-stream-fd unwrapped)))
+  #-sbcl nil)
+
+(defun repl-tty-stream-p (stream &optional (direction :input))
+  #+sbcl
+  (let ((fd (repl-stream-fd stream direction)))
+    (and fd (plusp (sb-unix:unix-isatty fd))))
+  #-sbcl nil)
+
+(defmacro with-repl-raw-input ((stream interactive-p) &body body)
+  (let ((fd (gensym "FD"))
+        (original (gensym "ORIGINAL"))
+        (raw (gensym "RAW")))
+    `(let ((,fd (and ,interactive-p (repl-stream-fd ,stream :input))))
+       (if (null ,fd)
+           (progn ,@body)
+           (let ((,original (sb-posix:tcgetattr ,fd)))
+             (unwind-protect
+                  (let ((,raw (sb-posix:tcgetattr ,fd)))
+                    (setf (sb-posix:termios-lflag ,raw)
+                          (logandc2 (sb-posix:termios-lflag ,raw)
+                                    (logior sb-posix:icanon
+                                            sb-posix:echo
+                                            sb-posix:isig)))
+                    (setf (sb-posix:termios-iflag ,raw)
+                          (logandc2 (sb-posix:termios-iflag ,raw)
+                                    sb-posix:icrnl))
+                    (sb-posix:tcsetattr ,fd sb-posix:tcsanow ,raw)
+                    ,@body)
+               (sb-posix:tcsetattr ,fd sb-posix:tcsanow ,original)))))))
+
+(defun repl-parameter-parts (string)
+  (let ((parts nil)
+        (start 0))
+    (loop for index from 0 below (length string)
+          when (char= (char string index) #\;)
+            do (push (subseq string start index) parts)
+               (setf start (1+ index)))
+    (push (subseq string start) parts)
+    (nreverse parts)))
+
+(defun repl-csi-key (parameter-string final)
+  (let ((parts (repl-parameter-parts parameter-string)))
+    (cond
+      ((char= final #\A) :up)
+      ((char= final #\B) :down)
+      ((char= final #\C) :right)
+      ((char= final #\D) :left)
+      ((char= final #\H) :home)
+      ((char= final #\F) :end)
+      ((char= final #\u)
+       (cond
+         ((and (>= (length parts) 1)
+               (string= (first parts) "13"))
+          (if (and (>= (length parts) 2)
+                   (member (second parts) '("2" "3") :test #'string=))
+              :newline
+              :enter))
+         (t :ignore)))
+      ((char= final #\~)
+       (cond
+         ((and (= (length parts) 3)
+               (string= (first parts) "27")
+               (member (second parts) '("2" "3") :test #'string=)
+               (string= (third parts) "13"))
+          :newline)
+         ((and (= (length parts) 2)
+               (string= (first parts) "13")
+               (member (second parts) '("2" "3") :test #'string=))
+          :newline)
+         ((string= parameter-string "3") :delete)
+         ((member parameter-string '("1" "7") :test #'string=) :home)
+         ((member parameter-string '("4" "8") :test #'string=) :end)
+         (t :ignore)))
+      (t :ignore))))
+
+(defun repl-read-escape-key (input)
+  (let ((next (read-char input nil nil)))
+    (cond
+      ((null next) :ignore)
+      ((or (char= next #\Return) (char= next #\Newline)) :newline)
+      ((or (char= next #\[) (char= next #\O))
+       (let ((params (make-string-output-stream))
+             (final nil))
+         (loop
+           (let ((character (read-char input nil nil)))
+             (when (null character)
+               (return))
+             (if (or (char<= #\0 character #\9)
+                     (char= character #\;))
+                 (write-char character params)
+                 (progn
+                   (setf final character)
+                   (return)))))
+         (repl-csi-key (get-output-stream-string params) final)))
+      (t (list :char next)))))
+
+(defun repl-read-editor-key (input interactive-p)
+  (let ((character (read-char input nil nil)))
+    (cond
+      ((null character) :eof)
+      ((char= character #\Return) :enter)
+      ((char= character #\Newline)
+       (if interactive-p :newline :enter))
+      ((or (char= character #\Backspace) (char= character #\Rubout)) :backspace)
+      ((char= character #\Escape) (repl-read-escape-key input))
+      ((< (char-code character) 32)
+       (case (char-code character)
+         (1 :home)
+         (2 :left)
+         (3 :cancel)
+         (4 :ctrl-d)
+         (5 :end)
+         (6 :right)
+         (12 :redraw)
+         (14 :down)
+         (16 :up)
+         (21 :clear-line)
+         (otherwise (list :char character))))
+      (t (list :char character)))))
+
+(defun repl-editor-handle-enter (editor)
+  (let* ((lines (repl-editor-lines editor))
+         (row (repl-editor-row editor))
+         (last-row (1- (length lines))))
+    (if (repl-editor-paste-p editor)
+        (if (and (= row last-row)
+                 (string= (repl-trim (repl-editor-line editor)) "."))
+            (let ((remaining (subseq lines 0 last-row)))
+              (values
+               t
+               (repl-source-of-lines remaining)
+               :paste-submitted))
+            (progn
+              (repl-editor-insert-newline editor)
+              (values nil nil nil)))
+        (cond
+          ((< row last-row)
+           (repl-editor-insert-newline editor)
+           (values nil nil nil))
+          (t
+           (let* ((trimmed-lines
+                    (if (zerop (length (repl-trim (repl-editor-line editor))))
+                        (repl-editor-trim-trailing-empty-lines lines)
+                        lines))
+                  (trimmed-p (> (length lines) (length trimmed-lines)))
+                  (source (repl-source-of-lines trimmed-lines)))
+             (cond
+               ((zerop (length (repl-trim source)))
+                (when trimmed-p
+                  (repl-editor-replace-lines editor trimmed-lines))
+                (values t "" :submitted))
+               ((and (= (length trimmed-lines) 1)
+                     (repl-command-line-p source))
+                (when trimmed-p
+                  (repl-editor-replace-lines editor trimmed-lines))
+                (values t source :submitted))
+               ((repl-source-incomplete-p source)
+                (if trimmed-p
+                    (values t nil :cancelled)
+                    (progn
+                      (repl-editor-insert-newline editor)
+                      (values nil nil nil))))
+               (t
+                (when trimmed-p
+                  (repl-editor-replace-lines editor trimmed-lines))
+                (values t source :submitted)))))))))
+
+(defun repl-editor-read
+    (session input output &key prompt-p interactive-p paste-p)
+  (let* ((history (repl-session-history session))
+         (editor (make-repl-editor :paste-p paste-p)))
+    (when (and prompt-p (not interactive-p))
+      (write-string (if paste-p "...     " "castam> ") output)
+      (finish-output output))
+    (loop
+      (repl-editor-render editor output interactive-p prompt-p)
+      (let ((key (repl-read-editor-key input interactive-p)))
+        (cond
+          ((eq key :eof)
+           (let ((source (repl-editor-source editor)))
+             (repl-editor-finish-render editor output interactive-p)
+             (if (zerop (length (repl-trim source)))
+                 (return-from repl-editor-read (values nil :eof))
+                 (return-from repl-editor-read
+                   (values source :eof-content)))))
+          ((eq key :cancel)
+           (repl-editor-reset editor)
+           (repl-editor-finish-render editor output interactive-p)
+           (return-from repl-editor-read (values nil :cancelled)))
+          ((eq key :enter)
+           (multiple-value-bind (done source status)
+               (repl-editor-handle-enter editor)
+             (if done
+                 (progn
+                   (when (and (stringp source)
+                              (plusp (length source))
+                              (member status
+                                      '(:submitted :paste-submitted)
+                                      :test #'eq))
+                     (repl-history-add history source))
+                   (repl-editor-finish-render editor output interactive-p)
+                   (return-from repl-editor-read
+                     (values source status)))
+                 (when (and prompt-p (not interactive-p))
+                   (write-string "...     " output)
+                   (finish-output output)))))
+          ((eq key :up)
+           (repl-editor-history-up editor history))
+          ((eq key :down)
+           (repl-editor-history-down editor history))
+          ((eq key :newline)
+           (repl-editor-insert-newline editor)
+           (when (and prompt-p (not interactive-p))
+             (write-string "...     " output)
+             (finish-output output)))
+          ((eq key :left)
+           (repl-editor-move-left editor))
+          ((eq key :right)
+           (repl-editor-move-right editor))
+          ((eq key :home)
+           (repl-editor-home editor))
+          ((eq key :end)
+           (repl-editor-end editor))
+          ((eq key :backspace)
+           (repl-editor-backspace editor))
+          ((eq key :delete)
+           (repl-editor-delete editor))
+          ((eq key :clear-line)
+           (repl-editor-clear-line editor))
+          ((eq key :redraw)
+           nil)
+          ((eq key :ctrl-d)
+           (let ((line (repl-editor-line editor))
+                 (row (repl-editor-row editor)))
+             (if (and (zerop (length line))
+                      (zerop row)
+                      (= (repl-editor-line-count editor) 1))
+                 (progn
+                   (repl-editor-finish-render editor output interactive-p)
+                   (return-from repl-editor-read (values nil :eof)))
+                 (repl-editor-delete editor))))
+          ((and (consp key) (eq (first key) :char))
+           (repl-editor-insert-char editor (second key)))
+          (t nil))))))
+
 (defun run-repl (&key (input *standard-input*)
                       (output *standard-output*)
                       (error-output *error-output*)
@@ -893,68 +1433,52 @@
                   :project-root project-root
                   :output output
                   :error-output error-output
-                  :counter 0)))
+                  :counter 0
+                  :history (make-repl-history)))
+        (interactive-p (and prompt-p
+                            (repl-tty-stream-p input :input)
+                            (repl-tty-stream-p output :output))))
     (block repl-loop
-      (let ((pending nil)
-            (paste-p nil))
+      (let ((paste-p nil))
         (loop
-          (when prompt-p
-            (write-string (if (or pending paste-p) "...     " "castam> ")
-                          output)
-            (finish-output output))
-          (let ((line (read-line input nil nil)))
-            (when (null line)
-              (when pending
-                (repl-execute-pending session pending))
-              (return-from repl-loop 0))
-          (cond
-            (paste-p
-             (if (string= (repl-trim line) ".")
-                 (progn
-                   (when pending
-                     (repl-execute-pending session pending))
-                   (setf pending nil
-                         paste-p nil))
-                 (setf pending
-                       (concatenate 'string
-                                    (or pending "")
-                                    line
-                                    (string #\Newline)))))
-            (pending
-             (if (string= (repl-trim line) "")
-                 (progn
-                   (setf pending nil)
-                   (repl-write-line error-output "input cancelled"))
-                 (let ((candidate
-                         (concatenate 'string
-                                      pending
-                                      line
-                                      (string #\Newline))))
-                   (if (repl-source-incomplete-p candidate)
-                       (setf pending candidate)
-                       (progn
-                         (setf pending nil)
-                         (repl-execute-pending session candidate))))))
-            (t
-             (let ((trimmed (repl-trim line)))
+          (multiple-value-bind (source status)
+              (with-repl-raw-input (input interactive-p)
+                (repl-editor-read session input output
+                                  :prompt-p prompt-p
+                                  :interactive-p interactive-p
+                                  :paste-p paste-p))
+            (case status
+              (:eof
+               (return-from repl-loop 0))
+              (:eof-content
+               (when (and source (plusp (length (repl-trim source))))
+                 (repl-execute-pending
+                  session
+                  (concatenate 'string source (string #\Newline))))
+               (return-from repl-loop 0))
+              (:cancelled
+               (repl-write-line error-output "input cancelled")
+               (setf paste-p nil))
+              (:paste-submitted
+               (when (and source (plusp (length (repl-trim source))))
+                 (repl-execute-pending
+                  session
+                  (concatenate 'string source (string #\Newline))))
+               (setf paste-p nil))
+              (:submitted
                (cond
-                 ((zerop (length trimmed)) nil)
-                 ((repl-command-line-p line)
+                 ((zerop (length (repl-trim source))) nil)
+                 ((and (not (find #\Newline source))
+                       (repl-command-line-p source))
                   (multiple-value-bind (command argument)
-                      (repl-parse-command line)
+                      (repl-parse-command source)
                     (multiple-value-bind (handled stop paste)
                         (repl-handle-command session command argument)
                       (declare (ignore handled))
-                      (when paste
-                        (setf paste-p t
-                              pending nil))
+                      (setf paste-p (not (null paste)))
                       (when stop
                         (return-from repl-loop 0)))))
                  (t
-                  (let ((candidate
-                          (concatenate 'string
-                                       line
-                                       (string #\Newline))))
-                    (if (repl-source-incomplete-p candidate)
-                        (setf pending candidate)
-                        (repl-execute-pending session candidate))))))))))))))
+                  (repl-execute-pending
+                   session
+                   (concatenate 'string source (string #\Newline)))))))))))))
