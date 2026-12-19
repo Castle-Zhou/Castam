@@ -71,103 +71,6 @@
     (:erased "erase ")
     (otherwise "")))
 
-(defun repl-format-annotated-type (term multiplicity)
-  (concatenate 'string
-               (repl-multiplicity-prefix multiplicity)
-               (repl-format-core-term term)))
-
-(defun repl-format-binder (binder)
-  (let* ((name (core-binder-name binder))
-         (type (core-binder-type binder))
-         (multiplicity (core-effective-binder-multiplicity binder))
-         (anonymous-p (or (null name)
-                          (zerop (length name))
-                          (char= (char name 0) #\$))))
-    (if anonymous-p
-        (repl-format-annotated-type type multiplicity)
-        (format nil "~A: ~A" name
-                (repl-format-annotated-type type multiplicity)))))
-
-(defun repl-format-pi-group (term)
-  (let* ((binders (remove-if
-                   (lambda (binder)
-                     (member (core-binder-role binder)
-                             '(:dictionary :proof)))
-                   (core-pi-group-binders term)))
-         (implicit
-           (remove-if-not
-            (lambda (binder)
-              (eq (core-binder-visibility binder) :implicit))
-            binders))
-         (explicit
-           (remove-if-not
-            (lambda (binder)
-              (eq (core-binder-visibility binder) :explicit))
-            binders))
-         (prefix
-           (cond
-             (implicit
-              (format nil "<~{~A~^, ~}> "
-                      (mapcar #'repl-format-binder implicit)))
-             (t "")))
-         (explicit-text
-           (cond
-             ((null explicit) "() -> ")
-             ((and (= 1 (length explicit))
-                   (let ((name (core-binder-name (first explicit))))
-                     (or (null name)
-                         (zerop (length name))
-                         (char= (char name 0) #\$))))
-              (format nil "~A -> "
-                      (repl-format-binder (first explicit))))
-             (t
-              (format nil "(~{~A~^, ~}) -> "
-                      (mapcar #'repl-format-binder explicit)))))
-         (result (concatenate 'string
-                              prefix
-                              explicit-text
-                              (repl-format-annotated-type
-                               (core-pi-group-result term)
-                               (core-effective-pi-result-multiplicity term))))
-         (outer-multiplicity (core-pi-group-multiplicity term)))
-    (if (eq outer-multiplicity :default)
-        result
-        (format nil "~A(~A)"
-                (repl-multiplicity-prefix outer-multiplicity)
-                result))))
-
-(defun repl-format-choice (term)
-  (let ((constructors (core-choice-constructors term)))
-    (if (null constructors)
-        "choice {}"
-        (format nil "choice { ~{~A~^, ~} }"
-                (loop for constructor in constructors
-                      collect (let ((name (core-constructor-spec-name constructor))
-                                    (payloads
-                                      (core-constructor-spec-payload-types
-                                       constructor)))
-                                (if (null payloads)
-                                    name
-                                    (format nil "~A(~{~A~^, ~})"
-                                            name
-                                            (mapcar #'repl-format-core-term
-                                                    payloads)))))))))
-
-(defun repl-format-record-type (term)
-  (let ((fields (core-record-type-fields term)))
-    (if (null fields)
-        "Unit"
-        (format nil "{ ~{~A~^, ~} }"
-                (loop for field in fields
-                      collect (let ((name (core-field-name field))
-                                    (type (core-field-type field))
-                                    (multiplicity
-                                      (core-effective-field-multiplicity field)))
-                                (format nil "~A: ~A"
-                                        name
-                                        (repl-format-annotated-type
-                                         type multiplicity))))))))
-
 (defun repl-core-level-integer (term)
   (cond
     ((and (core-global-p term)
@@ -200,74 +103,213 @@
          (t nil))))
     (t nil)))
 
-(defun repl-format-core-term (term)
+(defun repl-doc-delimited (open close docs &key inner-space)
+  (if (null docs)
+      (fconcat (ftext open) (ftext close))
+      (let ((edge (if inner-space (fline) (fsoftline)))
+            (separator (fconcat (ftext ",") (fline))))
+        (fgroup
+         (fconcat
+          (ftext open)
+          (fnest 2
+                 (fconcat edge (fjoin separator docs)))
+          edge
+          (ftext close))))))
+
+(defun repl-annotated-type-doc (term multiplicity)
+  (fconcat (ftext (repl-multiplicity-prefix multiplicity))
+           (repl-core-term-doc term)))
+
+(defun repl-binder-doc (binder)
+  (let* ((name (core-binder-name binder))
+         (type (core-binder-type binder))
+         (multiplicity (core-effective-binder-multiplicity binder))
+         (anonymous-p (or (null name)
+                          (zerop (length name))
+                          (char= (char name 0) #\$))))
+    (if anonymous-p
+        (repl-annotated-type-doc type multiplicity)
+        (fconcat (ftext name) (ftext ": ")
+                 (repl-annotated-type-doc type multiplicity)))))
+
+(defun repl-pi-group-doc (term)
+  (let* ((binders (remove-if
+                   (lambda (binder)
+                     (member (core-binder-role binder)
+                             '(:dictionary :proof)))
+                   (core-pi-group-binders term)))
+         (implicit
+           (remove-if-not
+            (lambda (binder)
+              (eq (core-binder-visibility binder) :implicit))
+            binders))
+         (explicit
+           (remove-if-not
+            (lambda (binder)
+              (eq (core-binder-visibility binder) :explicit))
+            binders))
+         (prefix
+           (if implicit
+               (fconcat
+                (ftext "<")
+                (fjoin (ftext ", ")
+                       (mapcar #'repl-binder-doc implicit))
+                (ftext "> "))
+               (fempty)))
+         (explicit-text
+           (cond
+             ((null explicit) (ftext "() ->"))
+             ((and (= 1 (length explicit))
+                   (let ((name (core-binder-name (first explicit))))
+                     (or (null name)
+                         (zerop (length name))
+                         (char= (char name 0) #\$))))
+              (fconcat (repl-binder-doc (first explicit))
+                       (ftext " ->")))
+             (t
+              (fconcat
+               (ftext "(")
+               (fjoin (ftext ", ")
+                      (mapcar #'repl-binder-doc explicit))
+               (ftext ") ->")))))
+         (result
+           (repl-annotated-type-doc
+            (core-pi-group-result term)
+            (core-effective-pi-result-multiplicity term)))
+         (outer-multiplicity (core-pi-group-multiplicity term))
+         (body
+           (fgroup
+            (fconcat prefix explicit-text
+                     (fnest 2 (fconcat (fline) result))))))
+    (if (eq outer-multiplicity :default)
+        body
+        (fconcat (ftext (repl-multiplicity-prefix outer-multiplicity))
+                 (ftext "(")
+                 body
+                 (ftext ")")))))
+
+(defun repl-choice-doc (term)
+  (let ((constructors (core-choice-constructors term)))
+    (if (null constructors)
+        (ftext "choice {}")
+        (fconcat
+         (ftext "choice ")
+         (repl-doc-delimited
+          "{" "}"
+          (loop for constructor in constructors
+                collect (let ((name (core-constructor-spec-name constructor))
+                              (payloads
+                                (core-constructor-spec-payload-types
+                                 constructor)))
+                          (if (null payloads)
+                              (ftext name)
+                              (fconcat
+                               (ftext name)
+                               (repl-doc-delimited
+                                "(" ")"
+                                (mapcar #'repl-core-term-doc payloads))))))
+          :inner-space t)))))
+
+(defun repl-record-type-doc (term)
+  (let ((fields (core-record-type-fields term)))
+    (if (null fields)
+        (ftext "Unit")
+        (repl-doc-delimited
+         "{" "}"
+         (loop for field in fields
+               collect (fconcat
+                        (ftext (core-field-name field))
+                        (ftext ": ")
+                        (repl-annotated-type-doc
+                         (core-field-type field)
+                         (core-effective-field-multiplicity field))))
+         :inner-space t))))
+
+(defun repl-core-term-doc (term)
   (cond
     ((core-global-p term)
-     (repl-shorten-global-id (core-global-id term)))
+     (ftext (repl-shorten-global-id (core-global-id term))))
     ((core-universe-p term)
      (let ((level-term (core-universe-level term))
            (integer (repl-core-level-integer (core-universe-level term))))
        (cond
-         ((eql integer 0) "Type")
-         (integer (format nil "TypeUniverse(~D)" integer))
-         (t (format nil "TypeUniverse(~A)"
-                    (repl-format-core-term level-term))))))
+         ((eql integer 0) (ftext "Type"))
+         (integer (ftext (format nil "TypeUniverse(~D)" integer)))
+         (t (fconcat (ftext "TypeUniverse(")
+                     (repl-core-term-doc level-term)
+                     (ftext ")"))))))
     ((core-var-p term)
-     (format nil "_~D" (core-var-index term)))
+     (ftext (format nil "_~D" (core-var-index term))))
     ((core-pi-group-p term)
-     (repl-format-pi-group term))
+     (repl-pi-group-doc term))
     ((core-lam-group-p term)
-     (format nil "~S" (core-term->s-expression term)))
+     (ftext (format nil "~S" (core-term->s-expression term))))
     ((core-app-group-p term)
-     (format nil "~A(~{~A~^, ~})"
-             (let ((function (core-app-group-function term)))
-               (if (core-pi-group-p function)
-                   (format nil "(~A)" (repl-format-core-term function))
-                   (repl-format-core-term function)))
-             (mapcar #'repl-format-core-term
-                     (core-app-group-arguments term))))
+     (let* ((function (core-app-group-function term))
+            (function-doc
+              (let ((doc (repl-core-term-doc function)))
+                (if (core-pi-group-p function)
+                    (fconcat (ftext "(") doc (ftext ")"))
+                    doc))))
+       (fconcat
+        function-doc
+        (repl-doc-delimited
+         "(" ")"
+         (mapcar #'repl-core-term-doc (core-app-group-arguments term))))))
     ((core-constructor-p term)
      (let ((name (core-constructor-name term))
            (arguments (core-constructor-arguments term)))
        (if (null arguments)
-           name
-       (format nil "~A(~{~A~^, ~})"
-               name
-               (mapcar #'repl-format-core-term arguments)))))
+           (ftext name)
+           (fconcat
+            (ftext name)
+            (repl-doc-delimited
+             "(" ")"
+             (mapcar #'repl-core-term-doc arguments))))))
     ((core-choice-p term)
-     (repl-format-choice term))
+     (repl-choice-doc term))
     ((core-record-type-p term)
-     (repl-format-record-type term))
+     (repl-record-type-doc term))
     ((core-newtype-p term)
-     (repl-format-core-term (core-newtype-underlying term)))
+     (repl-core-term-doc (core-newtype-underlying term)))
     ((core-multiplicity-p term)
-     (repl-format-annotated-type (core-multiplicity-type term)
-                                 (core-multiplicity-kind term)))
+     (repl-annotated-type-doc (core-multiplicity-type term)
+                              (core-multiplicity-kind term)))
     ((core-projection-p term)
-     (format nil "~A.~A"
-             (repl-format-core-term (core-projection-object term))
-             (core-projection-key term)))
+     (fconcat (repl-core-term-doc (core-projection-object term))
+              (ftext ".")
+              (ftext (core-projection-key term))))
     ((core-coerce-p term)
-     (repl-format-core-term (core-coerce-type term)))
+     (repl-core-term-doc (core-coerce-type term)))
     ((core-literal-p term)
-     (case (core-literal-kind term)
-       (:integer (format nil "~D" (core-literal-value term)))
-       (:float (format nil "~A" (core-literal-value term)))
-       (:string (format nil "~S" (core-literal-value term)))
-       (:character (oracle-format-character (core-literal-value term)))
-       (otherwise (format nil "~S" (core-literal-value term)))))
+     (ftext
+      (case (core-literal-kind term)
+        (:integer (format nil "~D" (core-literal-value term)))
+        (:float (format nil "~A" (core-literal-value term)))
+        (:string (format nil "~S" (core-literal-value term)))
+        (:character (oracle-format-character (core-literal-value term)))
+        (otherwise (format nil "~S" (core-literal-value term))))))
     ((core-equal-p term)
-     (format nil "Equal(~A, ~A)"
-             (repl-format-core-term (core-equal-left term))
-             (repl-format-core-term (core-equal-right term))))
+     (fconcat
+      (ftext "Equal")
+      (repl-doc-delimited
+       "(" ")"
+       (list (repl-core-term-doc (core-equal-left term))
+             (repl-core-term-doc (core-equal-right term))))))
     ((core-refl-p term)
-     "Refl")
+     (ftext "Refl"))
     ((core-acc-p term)
-     (format nil "Acc(~A, ~A)"
-             (repl-format-core-term (core-acc-relation term))
-             (repl-format-core-term (core-acc-index term))))
+     (fconcat
+      (ftext "Acc")
+      (repl-doc-delimited
+       "(" ")"
+       (list (repl-core-term-doc (core-acc-relation term))
+             (repl-core-term-doc (core-acc-index term))))))
     (t
-     (format nil "~S" (core-term->s-expression term)))))
+     (ftext (format nil "~S" (core-term->s-expression term))))))
+
+(defun repl-format-doc-string (doc)
+  (render-fmt-doc doc 100))
 
 (defun repl-read-source-file (path)
   (with-open-file (stream path
@@ -495,7 +537,7 @@
     (when (and ok (= 2 (length arguments)))
       (second arguments))))
 
-(defun repl-format-typed-record (value record-type depth)
+(defun repl-format-typed-record-doc (value record-type depth)
   (let ((fields (core-record-type-fields (sem-record-type-term record-type)))
         (slots (rt-record-slots value))
         (slot-index 0)
@@ -517,13 +559,14 @@
                      (progn
                        (when (>= slot-index (length slots))
                          (return-from format-record
-                           (oracle-format-value value)))
+                           (ftext (oracle-format-value value))))
                        (let ((slot-value (nth slot-index slots)))
                          (push
-                          (format nil "~A = ~A"
-                                  (core-field-name field)
-                                  (repl-format-typed-value
-                                   slot-value field-type (1+ depth)))
+                          (fconcat
+                           (ftext (core-field-name field))
+                           (ftext " = ")
+                           (repl-format-typed-value-doc
+                            slot-value field-type (1+ depth)))
                           entries)
                          (incf slot-index)
                          (setf prior-values
@@ -532,19 +575,20 @@
                                         (make-sem-neutral-var
                                          (+ 100000000 field-index)))))))))))
     (if (null entries)
-        "{}"
-        (format nil "{ ~{~A~^, ~} }" (nreverse entries)))))
+        (ftext "{}")
+        (repl-doc-delimited "{" "}" (nreverse entries) :inner-space t))))
 
-(defun repl-format-typed-array (value type depth)
+(defun repl-format-typed-array-doc (value type depth)
   (let ((element-type (repl-array-element-type type)))
     (if element-type
-        (format nil "[~{~A~^, ~}]"
-                (loop for element across (rt-array-elements value)
-                      collect (repl-format-typed-value
-                               element element-type (1+ depth))))
-        (oracle-format-value value))))
+        (repl-doc-delimited
+         "[" "]"
+         (loop for element across (rt-array-elements value)
+               collect (repl-format-typed-value-doc
+                        element element-type (1+ depth))))
+        (ftext (oracle-format-value value)))))
 
-(defun repl-format-typed-constructor (value type depth)
+(defun repl-format-typed-constructor-doc (value type depth)
   (let* ((specs (sem-choice-constructor-specs type))
          (unique-id (rt-constructor-unique-id value))
          (name (rt-constructor-name value))
@@ -557,41 +601,43 @@
                          :test #'string=)))
          (slots (rt-constructor-slots value)))
     (if (null spec)
-        (oracle-format-value value)
+        (ftext (oracle-format-value value))
         (let ((payload-types (eval-choice-payload-types type spec)))
           (if (or (null slots)
                   (not (= (length payload-types) (length slots))))
-              (oracle-format-value value)
-              (format nil "~A(~{~A~^, ~})"
-                      name
-                      (loop for slot in slots
-                            for payload-type in payload-types
-                            collect (repl-format-typed-value
-                                     slot payload-type (1+ depth)))))))))
+              (ftext (oracle-format-value value))
+              (fconcat
+               (ftext name)
+               (repl-doc-delimited
+                "(" ")"
+                (loop for slot in slots
+                      for payload-type in payload-types
+                      collect (repl-format-typed-value-doc
+                               slot payload-type (1+ depth))))))))))
 
-(defun repl-format-typed-value (value type &optional (depth 0))
+(defun repl-format-typed-value-doc (value type &optional (depth 0))
   (let ((semantic-type
           (and type
                (handler-case (force-semantic-value type)
                  (error () nil)))))
     (if (or (null semantic-type) (> depth 100))
-        (oracle-format-value value)
+        (ftext (oracle-format-value value))
         (let ((unwrapped
                 (handler-case (unwrap-semantic-newtype semantic-type)
                   (error () semantic-type))))
           (cond
             ((and (rt-record-p value) (sem-record-type-p unwrapped))
-             (repl-format-typed-record value unwrapped depth))
+             (repl-format-typed-record-doc value unwrapped depth))
             ((and (rt-array-p value)
                   (repl-array-element-type unwrapped))
-             (repl-format-typed-array value unwrapped depth))
+             (repl-format-typed-array-doc value unwrapped depth))
             ((and (rt-constructor-p value)
                   (sem-choice-type-p unwrapped))
-             (repl-format-typed-constructor value unwrapped depth))
+             (repl-format-typed-constructor-doc value unwrapped depth))
             (t
-             (oracle-format-value value)))))))
+             (ftext (oracle-format-value value))))))))
 
-(defun repl-definition-type-string (checked-program id module-name)
+(defun repl-definition-type-doc (checked-program id module-name)
   (let* ((definition
            (find id (checked-program-definitions checked-program)
                  :key #'core-definition-id
@@ -607,8 +653,12 @@
                (error () signature)))))
     (if type-term
         (let ((*repl-format-module-name* module-name))
-          (repl-format-core-term type-term))
-        "?")))
+          (repl-core-term-doc type-term))
+        (ftext "?"))))
+
+(defun repl-definition-type-string (checked-program id module-name)
+  (repl-format-doc-string
+   (repl-definition-type-doc checked-program id module-name)))
 
 (defun repl-check-expression (session expression &optional source)
   (let* ((name (format nil "__repl_expr_~D"
@@ -642,8 +692,9 @@
           (let* ((module-name (repl-session-module-name session))
                  (id (format nil "~A:~A" module-name name))
                  (type-value (repl-definition-type-value checked id))
-                 (type-string
-                   (repl-definition-type-string checked id module-name)))
+                 (type-doc
+                   (repl-definition-type-doc checked id module-name))
+                 (type-string (repl-format-doc-string type-doc)))
             (handler-case
                 (let* ((erased-program (erase-program checked))
                        (erased-definition
@@ -659,11 +710,14 @@
                                (erased-definition-body erased-definition)
                                erased-program
                                nil)))
-                        (repl-write-line (repl-session-output session)
-                                         "~A: ~A"
-                                         (repl-format-typed-value
-                                          value type-value)
-                                         type-string))))
+                        (repl-write-line
+                         (repl-session-output session)
+                         "~A"
+                         (repl-format-doc-string
+                          (fconcat
+                           (repl-format-typed-value-doc value type-value)
+                           (ftext ": ")
+                           type-doc))))))
               (erasure-error (condition)
                 (repl-print-diagnostic
                  (erasure-error->diagnostic condition)
