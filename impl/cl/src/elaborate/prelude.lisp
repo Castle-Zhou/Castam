@@ -399,4 +399,123 @@ SizedArray = (A: Type) => { n: Nat, arr: Array(n, A) }
 getSizedArray: <A: Type>(sa: SizedArray(A), i: Fin(sa.n)) -> A
 getSizedArray = <A: Type>(sa, i) => Array.at(i, sa.arr)
 SizedVect = (A: Type) => { n: Nat, vec: Vect(n, A) }
+
+Rel = (A: Type) => (A, A) -> Type
+
+WellFounded: <A: Type>(R: (A, A) -> Type) -> Type
+WellFounded = <A: Type>(R) => total ((x: A) -> Acc(R, x))
+
+Less: (Nat, Nat) -> Type
+Less = (m, n) => { k: Nat, proof: erase Equal(S(plus(m, k)), n) }
+
+plusZRight: (n: Nat) -> Equal(plus(n, Z), n)
+plusZRight <- (@Z) => Refl
+           <| (@S(k)) => cong(S, plusZRight(k))
+
+plusS: (a: Nat, b: Nat) -> Equal(plus(a, S(b)), S(plus(a, b)))
+plusS <- (@Z, b) => Refl
+      <| (@S(k), b) => cong(S, plusS(k, b))
+
+plusSuccRight: (a: Nat, b: Nat) -> Equal(plus(S(a), b), S(plus(a, b)))
+plusSuccRight = (a, b) => Refl
+
+sInjective: <k: Nat, j: Nat>(Equal(S(k), S(j))) -> Equal(k, j)
+sInjective = <k, j>(@Refl) => Refl
+
+noZS: (n: Nat, Equal(S(n), Z)) -> Void
+noZS = (n, p) => p |> (@Refl) => impossible
+
+noSZ: (n: Nat, Equal(Z, S(n))) -> Void
+noSZ = (n, p) => p |> (@Refl) => impossible
+
+plusZLeft: (n: Nat) -> Equal(plus(Z, n), n)
+plusZLeft = (n) => Refl
+
+plusComm: (a: Nat, b: Nat) -> Equal(plus(a, b), plus(b, a))
+plusComm <- (@Z, b) => sym(plusZRight(b))
+         <| (@S(a), b) =>
+           trans(cong(S, plusComm(a, b)), sym(plusS(b, a)))
+
+pred: (Nat) -> Maybe(Nat)
+pred <- (@Z) => None
+     <| (@S(k)) => Some(k)
+
+half: total (Nat -> Nat)
+half <- (@Z) => Z
+     <| (@S(Z)) => Z
+     <| (@S(S(k))) => S(half(k))
+
+isOdd: total (Nat -> Bool)
+isOdd <- (@Z) => False
+      <| (@S(k)) => if isOdd(k) then False else True
+
+halfPlusHalfUp: (k: Nat) -> Equal(plus(half(k), half(S(k))), k)
+halfPlusHalfUp <- (@Z) => Refl
+               <| (@S(Z)) => Refl
+               <| (@S(S(j))) =>
+                 trans(cong(S, plusS(half(j), half(S(j)))),
+                       cong(S, cong(S, halfPlusHalfUp(j))))
+
+halfLess: (k: Nat) -> erase Less(half(S(S(k))), S(S(k)))
+halfLess = (n) => { k = half(S(n)), proof = cong(S, cong(S, halfPlusHalfUp(n))) }
+
+decLess: (m: Nat, n: Nat) -> Dec(Less(m, n))
+decLess <- (@Z, @Z) => No(p => noZS(plus(Z, p.k), p.proof))
+        <| (@Z, @S(b)) => Yes({ k = b, proof = Refl })
+        <| (@S(a), @Z) => No(p => noZS(plus(S(a), p.k), p.proof))
+        <| (@S(a), @S(b)) =>
+          decLess(a, b) |> (
+            (@Yes(p)) => Yes({ k = p.k, proof = cong(S, p.proof) })
+            <| (@No(f)) =>
+              No(p => f({ k = p.k, proof = sInjective(p.proof) }))
+          )
+
+accPlus: (y: Nat, k: Nat, h: Acc(Less, plus(y, k))) -> Acc(Less, y)
+accPlus <- (y, @Z, h) => rewrite(sym(plusZRight(y)), h)
+        <| (y, @S(k), h) =>
+          rewrite(plusS(y, k), h) |>
+            ( (@AccIntro(below)) =>
+              below(y, { k = k, proof = Refl }) )
+
+wfNatLess: erase WellFounded(Less)
+wfNatLess <- (@Z) => AccIntro((y, p) =>
+               p.proof |> ( (@Refl) => impossible ))
+          <| (@S(k)) => AccIntro((y, p) =>
+               accPlus(y, p.k,
+                 rewrite(sym(sInjective(p.proof)), wfNatLess(k))))
+
+Pred: (Nat, Nat) -> Type
+Pred = (y, x) => Equal(S(y), x)
+
+wfPred: (n: Nat) -> Acc(Pred, n)
+wfPred <- (@Z) => AccIntro((y, p) =>
+             p |> ( (@Refl) => impossible ))
+       <| (@S(k)) => AccIntro((y, p) =>
+             rewrite(sym(sInjective(p)), wfPred(k)))
+
+accPullback: <A: Type>(f: (A) -> Nat, x: A, h: Acc(Less, f(x))) -> Acc((y: A, z: A) => Less(f(y), f(z)), x)
+accPullback <- <A: Type>(
+  (f, x, h) => h |> ( (@AccIntro(below)) =>
+    AccIntro((y, p) => accPullback(f, y, below(f(y), p))) )
+)
+
+MeasureLess: <A: Type>(measure: total ((A) -> Nat), y: A, x: A) -> Type
+MeasureLess = <A: Type>(measure, y, x) => Less(measure(y), measure(x))
+
+wfMeasure: <A: Type>(measure: total ((A) -> Nat)) -> erase WellFounded((y: A, x: A) => MeasureLess(measure, y, x))
+wfMeasure = <A: Type>(measure) => (x: A) =>
+  accPullback(measure, x, wfNatLess(measure(x)))
+
+measureRec: <A: Type, B: (A) -> Type>(
+  measure: total ((A) -> Nat),
+  step: total ((x: A, rec: (y: A, erase Less(measure(y), measure(x))) -> B(y)) -> B(x))
+) -> total ((x: A) -> B(x))
+measureRec = <A: Type, B: (A) -> Type>(measure, step) =>
+  wfRec(wfMeasure(measure), step)
+
+oracle Positive: (Int) -> Type
+oracle decPositive: (n: Int) -> Dec(Positive(n))
+oracle intMeasure: total ((Int) -> Nat)
+oracle intMeasureStep: (n: Int, erase Positive(n))
+  -> erase Less(intMeasure(addInt(n, negInt(1))), intMeasure(n))
 ")

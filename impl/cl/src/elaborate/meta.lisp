@@ -924,6 +924,17 @@
                 :span (elab-constraint-span constraint)
                 :details (list :constraint constraint)))))))))
 
+(defun resolve-ready-constraints (state)
+  (let ((remaining nil))
+    (dolist (constraint (elaboration-state-constraints state))
+      (handler-case
+          (case (try-solve-elab-constraint state constraint)
+            ((:solved :drop) nil)
+            (otherwise (push constraint remaining)))
+        (error () (push constraint remaining))))
+    (setf (elaboration-state-constraints state) (nreverse remaining))
+    state))
+
 (defun zonk-core-term (term state &optional (depth 0))
   (let ((*core-meta-transform*
           (lambda (meta depth)

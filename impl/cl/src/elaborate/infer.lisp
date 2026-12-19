@@ -885,6 +885,7 @@
                       :expected nil
                       :actual type
                       :term core))
+    (resolve-ready-constraints state)
     (values core
             (kernel-evaluate-type
              (elaboration-state-global-env state)
@@ -1284,6 +1285,7 @@
                                      (elaborate-check
                                       state context argument domain)))
                                (push core-argument core-arguments)
+                               (resolve-ready-constraints state)
                                (setf prior-values
                                      (append prior-values
                                              (list
@@ -1836,7 +1838,10 @@
                           :left left-core
                           :right right-core
                           :span span))
-                   (inferred (infer-core-term global-env context core)))
+                   (inferred
+                     (progn
+                       (resolve-ready-constraints state)
+                       (infer-core-term global-env context core))))
               (values core inferred)))
           (multiple-value-bind (left-core left-type)
               (elaborate-infer state context left-surface)
@@ -1848,7 +1853,10 @@
                           :left left-core
                           :right right-core
                           :span span))
-                   (inferred (infer-core-term global-env context core)))
+                   (inferred
+                     (progn
+                       (resolve-ready-constraints state)
+                       (infer-core-term global-env context core))))
               (values core inferred)))))))
 
 (defun elaborate-refl-check (state context node expected-type)
@@ -2539,6 +2547,7 @@
                      (core-argument
                        (elaborate-check state context argument domain)))
                 (push core-argument core-arguments)
+                (resolve-ready-constraints state)
                 (setf prior-values
                       (append prior-values
                               (list (safe-elaborate-evaluate-core
@@ -2679,7 +2688,10 @@
                  branch)))
             (let* ((rows (branch-pattern-matrix-rows match-branches 1))
                    (subject-value
-                     (kernel-evaluate-type global-env context left-core)))
+                     (handler-case
+                         (kernel-evaluate-type global-env context left-core)
+                       (core-eval-error ()
+                         (make-sem-neutral-var depth)))))
               (unless (branch-patterns-covered-p
                        state (list left-type) (list subject-value)
                        rows depth)
@@ -3125,7 +3137,9 @@
                        (wrap-lambda-leading-lets
                         raw-body leading-specs outer-depth param-count))
                      (body-type
-                       (infer-core-term global-env cur wrapped-body)))
+                       (progn
+                         (resolve-ready-constraints state)
+                         (infer-core-term global-env cur wrapped-body))))
                 (values wrapped-body
                         (readback-value
                          body-type (kernel-context-depth cur))

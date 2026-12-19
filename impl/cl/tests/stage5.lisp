@@ -1,91 +1,7 @@
 (in-package #:castam-tests)
 
 (defparameter *stage5-library*
-  "plusZRight: (n: Nat) -> Equal(plus(n, Z), n)
-plusZRight <- (@Z) => Refl
-               <| (@S(k)) => cong(S, plusZRight(k))
-
-plusS: (a: Nat, b: Nat) -> Equal(plus(a, S(b)), S(plus(a, b)))
-plusS <- (@Z, b) => Refl
-          <| (@S(k), b) => cong(S, plusS(k, b))
-
-plusSuccRight: (a: Nat, b: Nat) -> Equal(plus(S(a), b), S(plus(a, b)))
-plusSuccRight = (a, b) => Refl
-
-sInjective: <k: Nat, j: Nat>(Equal(S(k), S(j))) -> Equal(k, j)
-sInjective = <k, j>(@Refl) => Refl
-
-noZS: (n: Nat, Equal(S(n), Z)) -> Void
-noZS = (n, p) => p |> (@Refl) => impossible
-
-noSZ: (n: Nat, Equal(Z, S(n))) -> Void
-noSZ = (n, p) => p |> (@Refl) => impossible
-
-Less: (Nat, Nat) -> Type
-Less = (m, n) => { k: Nat, proof: erase Equal(S(plus(m, k)), n) }
-
-WellFounded: <A: Type>(R: (A, A) -> Type) -> Type
-WellFounded = <A: Type>(R) => total ((x: A) -> Acc(R, x))
-
-
-accPlus: (y: Nat, k: Nat, h: Acc(Less, plus(y, k))) -> Acc(Less, y)
-accPlus <- (y, @Z, h) => rewrite(sym(plusZRight(y)), h)
-        <| (y, @S(k), h) =>
-          rewrite(plusS(y, k), h) |>
-            ( (@AccIntro(below)) =>
-              below(y, { k = k, proof = Refl }) )
-
-wfNatLess: erase WellFounded(Less)
-wfNatLess <- (@Z) => AccIntro((y, p) =>
-               p.proof |> ( (@Refl) => impossible ))
-          <| (@S(k)) => AccIntro((y, p) =>
-               accPlus(y, p.k,
-                 rewrite(sym(sInjective(p.proof)), wfNatLess(k))))
-
-accPullback: <A: Type>(f: (A) -> Nat, x: A, h: Acc(Less, f(x))) -> Acc((y: A, z: A) => Less(f(y), f(z)), x)
-accPullback <- <A: Type>(
-  (f, x, h) => h |> ( (@AccIntro(below)) =>
-    AccIntro((y, p) => accPullback(f, y, below(f(y), p))) )
-)
-
-MeasureLess: <A: Type>(measure: total ((A) -> Nat), y: A, x: A) -> Type
-MeasureLess = <A: Type>(measure, y, x) => Less(measure(y), measure(x))
-
-wfMeasure: <A: Type>(measure: total ((A) -> Nat)) -> erase WellFounded((y: A, x: A) => MeasureLess(measure, y, x))
-wfMeasure = <A: Type>(measure) => (x: A) =>
-  accPullback(measure, x, wfNatLess(measure(x)))
-
-measureRec: <A: Type, B: (A) -> Type>(
-  measure: total ((A) -> Nat),
-  step: total ((x: A, rec: (y: A, erase Less(measure(y), measure(x))) -> B(y)) -> B(x))
-) -> total ((x: A) -> B(x))
-measureRec = <A: Type, B: (A) -> Type>(measure, step) =>
-  wfRec(wfMeasure(measure), step)
-
-half: Nat -> Nat
-half <- (@Z) => Z
-     <| (@S(Z)) => Z
-     <| (@S(S(k))) => S(half(k))
-
-not: Bool -> Bool
-not <- (@True) => False
-    <| (@False) => True
-
-isOdd: Nat -> Bool
-isOdd <- (@Z) => False
-      <| (@S(k)) => not(isOdd(k))
-
-halfPlusHalfUp: (k: Nat) -> Equal(plus(half(k), half(S(k))), k)
-halfPlusHalfUp <- (@Z) => Refl
-               <| (@S(Z)) => Refl
-               <| (@S(S(j))) =>
-                 trans(cong(S, plusS(half(j), half(S(j)))),
-                       cong(S, cong(S, halfPlusHalfUp(j))))
-
-halfLess: (k: Nat) -> erase Less(half(S(S(k))), S(S(k)))
-halfLess = (n) => { k = half(S(n)), proof = cong(S, cong(S, halfPlusHalfUp(n))) }
-
-natToBin: total (Nat -> List(Bool))
+  "natToBin: total (Nat -> List(Bool))
 natToBin = measureRec(
   n => n,
   (n, rec) =>
@@ -99,15 +15,6 @@ natToBin = measureRec(
         )
     )
 )
-
-
-plusZLeft: (n: Nat) -> Equal(plus(Z, n), n)
-plusZLeft = (n) => Refl
-
-plusComm: (a: Nat, b: Nat) -> Equal(plus(a, b), plus(b, a))
-plusComm <- (@Z, b) => sym(plusZRight(b))
-         <| (@S(a), b) =>
-           trans(cong(S, plusComm(a, b)), sym(plusS(b, a)))
 
 append: <A: Type>(n: Nat, m: Nat, Vect(n, A), Vect(m, A)) -> Vect(plus(n, m), A)
 append <- <A: Type>(
@@ -151,10 +58,14 @@ index <- <A: Type>(
     result))
 
 (defun stage5-definition (program id)
-  (find id
-        (castam::checked-program-definitions program)
-        :key #'castam::core-definition-id
-        :test #'string=))
+  (or (find id
+            (castam::checked-program-definitions program)
+            :key #'castam::core-definition-id
+            :test #'string=)
+      (find id
+            (castam::checked-program-runtime-definitions program)
+            :key #'castam::core-definition-id
+            :test #'string=)))
 
 (defun stage5-total-p (program id)
   (castam::core-definition-total-p (stage5-definition program id)))
@@ -241,16 +152,16 @@ f <- (@Z) => Z
 
 (test stage5-equality-rewrite-and-no-confusion
   (let ((program (stage5-ok "")))
-    (dolist (id '("main:plusZLeft" "main:plusZRight" "main:plusS"
-                  "main:plusComm" "main:sInjective" "main:noZS" "main:noSZ"
-                  "main:halfPlusHalfUp" "main:halfLess"))
+    (dolist (id '("std:plusZLeft" "std:plusZRight" "std:plusS"
+                  "std:plusComm" "std:sInjective" "std:noZS" "std:noSZ"
+                  "std:halfPlusHalfUp" "std:halfLess" "std:decLess"))
       (is (stage5-total-p program id)))
     (let* ((erased (castam::erase-program program))
            (ids (mapcar #'castam::erased-definition-id
                         (castam::erased-program-definitions erased))))
-      (is (not (member "main:plusComm" ids :test #'string=)))
-      (is (not (member "main:wfNatLess" ids :test #'string=)))
-      (is (not (member "main:halfLess" ids :test #'string=)))
+      (is (not (member "std:plusComm" ids :test #'string=)))
+      (is (not (member "std:wfNatLess" ids :test #'string=)))
+      (is (not (member "std:halfLess" ids :test #'string=)))
       (is (member "std:plus" ids :test #'string=))))
   (is (eq :type-mismatch
           (stage5-code "
@@ -359,17 +270,11 @@ badUse = _ => 0"))))
   (is (equal "Cons(False, Cons(False, Cons(True, Nil)))"
              (stage5-format "main: () -> List(Bool) = () => natToBin(4)")))
   (let ((program (stage5-ok "")))
-    (dolist (id '("main:wfNatLess" "main:wfMeasure" "main:measureRec"
-                  "main:natToBin" "main:accPullback" "main:accPlus"))
+    (dolist (id '("std:wfNatLess" "std:wfMeasure" "std:measureRec"
+                  "std:wfPred" "main:natToBin" "std:accPullback" "std:accPlus"))
       (is (stage5-total-p program id))))
   (is (equal "S(S(S(Z)))"
              (stage5-format "
-Pred = (y: Nat, x: Nat) => Equal(S(y), x)
-wfPred: (n: Nat) -> Acc(Pred, n)
-wfPred <- (@Z) => AccIntro((y, p) =>
-             p |> ( (@Refl) => impossible ))
-       <| (@S(k)) => AccIntro((y, p) =>
-             rewrite(sym(sInjective(p)), wfPred(k)))
 countdown: total (Nat -> Nat) =
   wfRec(wfPred, (x: Nat, rec: (y: Nat, erase Equal(S(y), x)) -> Nat) =>
     x |> (
@@ -451,3 +356,71 @@ main: () -> Nat = () => countdown(3)")))
             (kt-error-code
              (lambda ()
                (castam::check-core-definition env definition)))))))
+
+(test stage5-standard-proof-and-int-measure-api
+  (is (equal "True"
+             (stage5-format
+              "main: () -> Bool = () => decLess(1, 2) |> ( (@Yes(_)) => True <| (@No(_)) => False )")))
+  (is (equal "False"
+             (stage5-format
+              "main: () -> Bool = () => decLess(2, 1) |> ( (@Yes(_)) => True <| (@No(_)) => False )")))
+  (is (equal "False"
+             (stage5-format
+              "main: () -> Bool = () => decLess(2, 2) |> ( (@Yes(_)) => True <| (@No(_)) => False )")))
+  (is (equal "S(S(S(Z)))"
+             (stage5-format "main: () -> Nat = () => intMeasure(3)")))
+  (is (equal "Z"
+             (stage5-format "main: () -> Nat = () => intMeasure(0)")))
+  (is (equal "Z"
+             (stage5-format "main: () -> Nat = () => intMeasure(-2)")))
+  (is (equal "True"
+             (stage5-format
+              "main: () -> Bool = () => decPositive(3) |> ( (@Yes(_)) => True <| (@No(_)) => False )")))
+  (is (equal "False"
+             (stage5-format
+              "main: () -> Bool = () => decPositive(0) |> ( (@Yes(_)) => True <| (@No(_)) => False )")))
+  (is (equal "False"
+             (stage5-format
+              "isPositive: (Int) -> Bool = n =>
+  decPositive(n) |> ( (@Yes(_)) => True <| (@No(_)) => False )
+main: () -> Bool = () => isPositive(-1)")))
+  (is (equal "120"
+             (stage5-format
+              "factorialTotal: total (Int -> Int)
+factorialTotal = measureRec(
+  intMeasure,
+  (n, rec) =>
+    decPositive(n) |> (
+      (@No(_)) => 1
+      <| (@Yes(p)) =>
+        n * rec(n - 1, intMeasureStep(n, p))
+    )
+)
+main: () -> Int = () => factorialTotal(5)")))
+  (is (equal "1"
+             (stage5-format
+              "factorialTotal: total (Int -> Int)
+factorialTotal = measureRec(
+  intMeasure,
+  (n, rec) =>
+    decPositive(n) |> (
+      (@No(_)) => 1
+      <| (@Yes(p)) =>
+        n * rec(n - 1, intMeasureStep(n, p))
+    )
+)
+main: () -> Int = () => factorialTotal(-3)")))
+  (let ((program (stage5-ok "")))
+    (is (stage5-total-p program "std:intMeasure"))
+    (is (eq :ok
+            (stage5-code
+             "factorialTotal: total (Int -> Int)
+factorialTotal = measureRec(
+  intMeasure,
+  (n, rec) =>
+    decPositive(n) |> (
+      (@No(_)) => 1
+      <| (@Yes(p)) =>
+        n * rec(n - 1, intMeasureStep(n, p))
+    )
+)")))))

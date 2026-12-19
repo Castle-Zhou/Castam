@@ -178,6 +178,14 @@
             do (unless flag (incf runtime-index)))
       runtime-index)))
 
+(defun erasure-uninhabited-result-p (type)
+  (let ((type (force-semantic-value type)))
+    (or (sem-universe-p type)
+        (sem-equal-type-p type)
+        (sem-acc-type-p type)
+        (and (sem-choice-type-p type)
+             (null (sem-choice-constructor-specs type))))))
+
 (defun erase-lambda-check (context term expected-type global-env)
   (let* ((lambda-binders (core-lam-group-binders term))
          (expected-binders
@@ -205,8 +213,13 @@
     (let* ((result-type
              (instantiate-pi-result expected-type prior-values))
            (erased-body
-             (erase-check cur (core-lam-group-body term)
-                          result-type global-env)))
+             (if (erasure-uninhabited-result-p result-type)
+                 (make-erased-literal
+                  :kind :integer
+                  :value 0
+                  :span (core-lam-group-span term))
+                 (erase-check cur (core-lam-group-body term)
+                              result-type global-env))))
       (make-erased-lam
        :params (nreverse runtime-params)
        :body erased-body
