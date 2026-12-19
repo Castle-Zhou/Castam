@@ -287,25 +287,7 @@
                          :constructors nil
                          :nominal-id "std:Void"))
            (int (global "std:Int"))
-           (float (global "std:Float"))
-           (string (global "std:String"))
-           (unary (lambda (domain result)
-                    (make-core-pi-group
-                     :binders (list (make-core-binder
-                                     :name "x"
-                                     :type domain))
-                     :result result
-                     :total-p nil)))
-           (binary (lambda (left right result)
-                     (make-core-pi-group
-                      :binders (list (make-core-binder
-                                      :name "x"
-                                      :type left)
-                                     (make-core-binder
-                                      :name "y"
-                                      :type right))
-                      :result result
-                      :total-p nil))))
+           (string (global "std:String")))
       (append
        (list
         (cons "std:Nat" (definition "std:Nat" :inductive type-zero nat-choice))
@@ -2639,6 +2621,7 @@
         (t nil)))))
 
 (defun kernel-check-fixed-numeric-literal (term expected-type descriptor)
+  (declare (ignore expected-type))
   (let ((kind (getf descriptor :kind))
         (literal-kind (core-literal-kind term))
         (value (core-literal-value term)))
