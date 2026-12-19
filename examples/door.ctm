@@ -1,0 +1,42 @@
+DoorState = choice { Closed, Open }
+
+PureWorld: DoorState -> Type
+PureWorld <- (@Closed) => choice { PureClosed(List(String)) }
+         <| (@Open) => choice { PureOpen(List(String)) }
+
+pureInitial: affine PureWorld(Closed) = PureClosed(Nil)
+
+pureOpen: affine PureWorld(Closed) -> affine PureWorld(Open)
+pureOpen = (w) =>
+  w |> ( (@PureClosed(log)) => PureOpen(Cons("open", log)) )
+
+pureClose: affine PureWorld(Open) -> affine PureWorld(Closed)
+pureClose = (w) =>
+  w |> ( (@PureOpen(log)) => PureClosed(Cons("close", log)) )
+
+pureRingBell: affine PureWorld(Closed) -> affine PureWorld(Closed)
+pureRingBell = (w) =>
+  w |> ( (@PureClosed(log)) => PureClosed(Cons("ringBell", log)) )
+
+pureLog: affine PureWorld(Closed) -> List(String)
+pureLog = (w) => w |> ( (@PureClosed(log)) => log )
+
+Door = interface (W: DoorState -> Type) => {
+  open: affine W(Closed) -> affine W(Open)
+  close: affine W(Open) -> affine W(Closed)
+  ringBell: affine W(Closed) -> affine W(Closed)
+}
+
+doorProg: <W: DoorState -> Type | Door(W)>(affine W(Closed)) -> affine W(Closed)
+doorProg = <W: DoorState -> Type | Door(W)>(d) =>
+  close<W>(open<W>(ringBell<W>(d)))
+
+Door(PureWorld) = impl {
+  open = pureOpen,
+  close = pureClose,
+  ringBell = pureRingBell
+}
+
+doorResult: affine PureWorld(Closed) = doorProg<PureWorld>(pureInitial)
+
+main: () -> List(String) = () => pureLog(doorResult)

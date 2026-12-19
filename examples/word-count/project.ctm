@@ -1,0 +1,6 @@
+export {
+  name = "word-count",
+  root = ".",
+  main = "src/main.ctm",
+  entry = "main"
+}

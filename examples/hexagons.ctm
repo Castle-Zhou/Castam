@@ -1,0 +1,16 @@
+repeat: (Int, String) -> String
+repeat <- (n, s) => if n <= 0 then "" else s + repeat(n - 1, s)
+
+hexagons: (Int, Int) -> List(String)
+hexagons <- (x, y) =>
+  if y == 0 then Nil
+  else
+    Cons(repeat(x, "/ \\_"),
+         Cons(repeat(x, "\\_/ "),
+              hexagons(x, y - 1)))
+
+main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = (w0) =>
+  let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
+  let io1 = io0 |> os.print(String.join("\n", hexagons(12, 9)) + "\n") in
+  w1 |> os.exit(io1)
