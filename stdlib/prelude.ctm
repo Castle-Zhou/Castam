@@ -74,10 +74,11 @@ trans = <A: Type, x: A, y: A, z: A>(@Refl, q) => q
 Eq = interface (A: Type) => { eq: (A, A) -> Bool }
 Ord = interface (A: Type | Eq(A)) => { less: (A, A) -> Bool }
 Add = interface (A: Type) => { add: (A, A) -> A }
-Num = interface (A: Type | Add(A)) => { fromInt: (Int) -> A }
+Num = interface (A: Type) => { fromInt: (Int) -> A }
 Mul = interface (A: Type) => { mul: (A, A) -> A }
 Neg = interface (A: Type) => { neg: (A) -> A }
 Div = interface (A: Type) => { div: (A, A) -> A }
+Mod = interface (A: Type) => { mod: (A, A) -> A }
 
 Eq(Int) = impl { eq = (x, y) => eqInt(x, y) }
 Eq(Float) = impl { eq = (x, y) => eqFloat(x, y) }
@@ -98,6 +99,7 @@ Neg(Int) = impl { neg = (x) => negInt(x) }
 Neg(Float) = impl { neg = (x) => negFloat(x) }
 Div(Int) = impl { div = (x, y) => divInt(x, y) }
 Div(Float) = impl { div = (x, y) => divFloat(x, y) }
+Mod(Int) = impl { mod = (x, y) => modInt(x, y) }
 
 
 Eq(Int8) = impl { eq = (x, y) => eqInt8(x, y) }
@@ -165,6 +167,14 @@ Div(UInt16) = impl { div = (x, y) => divUInt16(x, y) }
 Div(UInt32) = impl { div = (x, y) => divUInt32(x, y) }
 Div(UInt64) = impl { div = (x, y) => divUInt64(x, y) }
 Div(Float32) = impl { div = (x, y) => divFloat32(x, y) }
+Mod(Int8) = impl { mod = (x, y) => modInt8(x, y) }
+Mod(Int16) = impl { mod = (x, y) => modInt16(x, y) }
+Mod(Int32) = impl { mod = (x, y) => modInt32(x, y) }
+Mod(Int64) = impl { mod = (x, y) => modInt64(x, y) }
+Mod(UInt8) = impl { mod = (x, y) => modUInt8(x, y) }
+Mod(UInt16) = impl { mod = (x, y) => modUInt16(x, y) }
+Mod(UInt32) = impl { mod = (x, y) => modUInt32(x, y) }
+Mod(UInt64) = impl { mod = (x, y) => modUInt64(x, y) }
 
 oracle String.length: (String) -> Nat
 oracle String.charAt: (Nat, String) -> Maybe(Char)

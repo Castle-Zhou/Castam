@@ -60,6 +60,33 @@ w: Int64 = 9007199254740993")))
     (is (castam::diagnostic-p result))
     (is (eq :division-by-zero (castam::diagnostic-code result)))))
 
+(test numeric-modulo
+  (dolist (pair '(("7 % 3" . "1")
+                  ("-7 % 3" . "-1")
+                  ("7 % -3" . "1")
+                  ("-7 % -3" . "-1")
+                  ("0 % 5" . "0")
+                  ("modInt(-7, 3)" . "-1")))
+    (is (equal (cdr pair)
+               (numeric-format
+                (format nil "main: () -> Int = () => ~A" (car pair))))))
+  (is (equal "\"1\""
+             (numeric-format
+              "main: () -> String = () => show((7 as Int8) % (3 as Int8))")))
+  (is (equal "\"-1\""
+             (numeric-format
+              "main: () -> String = () => show((-7 as Int8) % (3 as Int8))")))
+  (is (equal "\"4\""
+             (numeric-format
+              "main: () -> String = () => show((200 as UInt8) % (7 as UInt8))")))
+  (is (equal "1"
+             (numeric-format
+              "modulo: <A: Type | Mod(A)>(A, A) -> A = <A>(x, y) => x % y
+main: () -> Int = () => modulo(10, 3)")))
+  (let ((result (numeric-run "main: () -> Int = () => 1 % 0")))
+    (is (castam::diagnostic-p result))
+    (is (eq :division-by-zero (castam::diagnostic-code result)))))
+
 (test numeric-conversions-and-cast
   (is (equal "-1"
              (numeric-format

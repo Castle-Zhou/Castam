@@ -2816,6 +2816,10 @@
        (elaborate-infer
         state context
         (surface-method-application "Div" "div" (list left right) span)))
+      ((string= operator "%")
+       (elaborate-infer
+        state context
+        (surface-method-application "Mod" "mod" (list left right) span)))
       ((string= operator "-")
        (elaborate-infer
         state context

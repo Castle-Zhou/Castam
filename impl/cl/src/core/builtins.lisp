@@ -195,42 +195,50 @@
 (defun builtin-numeric-standard-operator-descriptors (descriptor)
   (let* ((type-id (getf descriptor :id))
          (suffix (getf descriptor :suffix)))
-    (list
-     (list :id (format nil "std:eq~A" suffix)
-           :name (format nil "eq~A" suffix)
-           :op :eq :arity 2 :type-id type-id
-           :arg-types (list type-id type-id)
-           :result-type *bool-type-id*)
-     (list :id (format nil "std:lt~A" suffix)
-           :name (format nil "lt~A" suffix)
-           :op :lt :arity 2 :type-id type-id
-           :arg-types (list type-id type-id)
-           :result-type *bool-type-id*)
-     (list :id (format nil "std:add~A" suffix)
-           :name (format nil "add~A" suffix)
-           :op :add :arity 2 :type-id type-id
-           :arg-types (list type-id type-id)
-           :result-type type-id)
-     (list :id (format nil "std:mul~A" suffix)
-           :name (format nil "mul~A" suffix)
-           :op :mul :arity 2 :type-id type-id
-           :arg-types (list type-id type-id)
-           :result-type type-id)
-     (list :id (format nil "std:neg~A" suffix)
-           :name (format nil "neg~A" suffix)
-           :op :neg :arity 1 :type-id type-id
-           :arg-types (list type-id)
-           :result-type type-id)
-     (list :id (format nil "std:div~A" suffix)
-           :name (format nil "div~A" suffix)
-           :op :div :arity 2 :type-id type-id
-           :arg-types (list type-id type-id)
-           :result-type type-id)
-     (list :id (format nil "std:show~A" suffix)
-           :name (format nil "show~A" suffix)
-           :op :show :arity 1 :type-id type-id
-           :arg-types (list type-id)
-           :result-type "std:String"))))
+    (append
+     (list
+      (list :id (format nil "std:eq~A" suffix)
+            :name (format nil "eq~A" suffix)
+            :op :eq :arity 2 :type-id type-id
+            :arg-types (list type-id type-id)
+            :result-type *bool-type-id*)
+      (list :id (format nil "std:lt~A" suffix)
+            :name (format nil "lt~A" suffix)
+            :op :lt :arity 2 :type-id type-id
+            :arg-types (list type-id type-id)
+            :result-type *bool-type-id*)
+      (list :id (format nil "std:add~A" suffix)
+            :name (format nil "add~A" suffix)
+            :op :add :arity 2 :type-id type-id
+            :arg-types (list type-id type-id)
+            :result-type type-id)
+      (list :id (format nil "std:mul~A" suffix)
+            :name (format nil "mul~A" suffix)
+            :op :mul :arity 2 :type-id type-id
+            :arg-types (list type-id type-id)
+            :result-type type-id)
+      (list :id (format nil "std:neg~A" suffix)
+            :name (format nil "neg~A" suffix)
+            :op :neg :arity 1 :type-id type-id
+            :arg-types (list type-id)
+            :result-type type-id)
+      (list :id (format nil "std:div~A" suffix)
+            :name (format nil "div~A" suffix)
+            :op :div :arity 2 :type-id type-id
+            :arg-types (list type-id type-id)
+            :result-type type-id)
+      (list :id (format nil "std:show~A" suffix)
+            :name (format nil "show~A" suffix)
+            :op :show :arity 1 :type-id type-id
+            :arg-types (list type-id)
+            :result-type "std:String"))
+     (when (eq (getf descriptor :kind) :integer)
+       (list
+        (list :id (format nil "std:mod~A" suffix)
+              :name (format nil "mod~A" suffix)
+              :op :mod :arity 2 :type-id type-id
+              :arg-types (list type-id type-id)
+              :result-type type-id))))))
 
 (defun builtin-numeric-conversion-descriptors ()
   (append

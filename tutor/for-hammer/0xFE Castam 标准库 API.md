@@ -31,9 +31,9 @@ TypeUniverse: (i: Nat) -> TypeUniverse(S(i))
 
 `A: TypeUniverse(i)` 且 `i ≤ j` 时，也有 `A: TypeUniverse(j)`。低层类型可以直接用于更高层。
 
-`Int` 是任意精度整数，没有溢出。`Add`、`Mul`、`Neg` 在 `Int` 上是 total。可能失败的操作（例如除法除零、`Int.parse`）必须通过 `Maybe`、`Result` 或 `choice` 返回失败，或者明确声明为运行时错误。
+`Int` 是任意精度整数，没有溢出。`Add`、`Mul`、`Neg` 在 `Int` 上是 total。可能失败的操作（例如除法、取模除零、`Int.parse`）必须通过 `Maybe`、`Result` 或 `choice` 返回失败，或者明确声明为运行时错误。
 
-固定宽度整数 `Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 采用二进制补码表示；`Add`、`Mul`、`Neg` 溢出时按位宽回绕，`Div` 除零报运行时错误、有符号除法向零截断。显式数值转换为 total：目标 `UIntN` 取低 N 位（补 0），目标 `IntN` 取低 N 位后按补码解释（符号扩展或截断）。字面量在编译期做范围检查。
+固定宽度整数 `Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 采用二进制补码表示；`Add`、`Mul`、`Neg` 溢出时按位宽回绕，`Div` 除零报运行时错误、有符号除法向零截断，`Mod` 与 `Div` 配套且余数符号跟随被除数，除数为 0 时同样报运行时错误。显式数值转换为 total：目标 `UIntN` 取低 N 位（补 0），目标 `IntN` 取低 N 位后按补码解释（符号扩展或截断）。字面量在编译期做范围检查。
 
 `Float` 采用 IEEE-754 binary64；`Float64` 是 `Float` 的别名。`Float32` 采用 IEEE-754 binary32。`NaN` 的比较与相等、`+0.0` 与 `-0.0` 的行为按 IEEE-754 规则定义。如果为浮点类型提供 `Ord` 实现，需要单独定义其全序语义。
 
@@ -195,7 +195,7 @@ Add = interface (A: Type) => {
   add: (A, A) -> A
 }
 
-Num = interface (A: Type | Add(A)) => {
+Num = interface (A: Type) => {
   fromInt: (Int) -> A
 }
 
@@ -211,6 +211,10 @@ Div = interface (A: Type) => {
   div: (A, A) -> A
 }
 
+Mod = interface (A: Type) => {
+  mod: (A, A) -> A
+}
+
 Cast = interface (A: Type, B: Type) => {
   cast: (A) -> B
 }
@@ -222,17 +226,17 @@ Hash = interface (A: Type | Eq(A)) => {
 
 `Show` 为 `Bool`、`String`、`Char`、`Int`、`Float`、`Float32`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 等提供规范输出实例；`Eq`、`Ord` 也覆盖 `Char`。`Cast` 提供总能成功的数值转换实例：`Cast(Int, Float)`、`Cast(Int, Float32)`、`Cast(Float32, Float)`、`Cast(Float, Float32)`，以及 `Int` 与各固定宽度整数之间的双向转换。数值 `Cast` 使用补 0、符号扩展和截断语义。
 
-`Num` 为 `Int`、`Float`、`Float32`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 提供 `fromInt` 实例，并通过超约束提供 `Add(A)`。当整数字面量的期望类型是受 `Num(A)` 约束的类型变量时，编译器会自动用 `Num` 字典解析字面量，用户仍然只写 `x + 1`：
+`Num` 为 `Int`、`Float`、`Float32`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 提供 `fromInt` 实例。`Num(A)` 只表示类型支持整数字面量转换，不继承 `Add(A)`；需要做加法时还要显式声明 `Add(A)` 约束。当整数字面量的期望类型是受 `Num(A)` 约束的类型变量时，编译器会自动用 `Num` 字典解析字面量：
 
 ```ctm
-inc: <A: Type | Num(A)>(A) -> A = <A>(x) => x + 1
+inc: <A: Type | Add(A) & Num(A)>(A) -> A = <A>(x) => x + 1
 
 inc(41)        // 42: Int
 inc(2.5)       // 3.5: Float
 inc(41 as Int32) // 42: Int32
 ```
 
-只有 `Add(A)` 约束而没有 `Num(A)` 时，`A` 类型上没有可用的 `1`，`x + 1` 会报类型错误。`Nat`、`Fin`、`String` 不实现 `Num`，它们的字面量和 `Add` 语义保持不变。
+只有 `Add(A)` 约束而没有 `Num(A)` 时，`A` 类型上没有可用的 `1`，`x + 1` 会报类型错误；只有 `Num(A)` 时可以用整数字面量，但不能使用 `+`。`Nat`、`Fin`、`String` 不实现 `Num`，它们的字面量和 `Add` 语义保持不变。
 
 ## Sized、Head、Tail 与 Append
 
@@ -734,7 +738,7 @@ Float32
 Float64 = Float
 ```
 
-固定宽度整数、`Float32` 均为满足 `Unrestricted` 的内建数值类型，`Eq`、`Ord`、`Add`、`Mul`、`Neg`、`Div`、`Show` 均有对应实例。
+固定宽度整数、`Float32` 均为满足 `Unrestricted` 的内建数值类型，`Eq`、`Ord`、`Add`、`Mul`、`Neg`、`Div`、`Show` 均有对应实例；`Mod` 只在 `Int` 和固定宽度整数上提供实例，浮点类型暂不实现取模。
 
 转换函数：
 
@@ -839,6 +843,7 @@ channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A))
 | `-`    | `Neg` / `Add` | `neg(a)` / `add(a, neg(b))` |
 | `*`    | `Mul`         | `mul(a, b)`                 |
 | `/`    | `Div`         | `div(a, b)`                 |
+| `%`    | `Mod`         | `mod(a, b)`                 |
 | `==`   | `Eq`          | `eq(a, b)`                  |
 | `!=`   | `Eq`          | `!eq(a, b)`                 |
 | `<`    | `Ord`         | `less(a, b)`                |

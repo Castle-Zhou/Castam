@@ -769,6 +769,16 @@
                 (truncate left right)
                 (/ left right))
             type-descriptor))))
+      (:mod
+       (lambda (arguments term)
+         (let ((left (builtin-numeric-argument arguments 0 type-descriptor term))
+               (right (builtin-numeric-argument arguments 1 type-descriptor term)))
+           (when (zerop right)
+             (signal-runtime-error
+              :division-by-zero
+              "integer modulo by zero"
+              :term term))
+           (builtin-numeric-result (rem left right) type-descriptor))))
       (:show
        (lambda (arguments term)
          (let ((value (builtin-numeric-argument arguments 0 type-descriptor term)))
@@ -900,7 +910,7 @@
                    (getf descriptor :type-id))))
            (handler
              (cond
-               ((member op '(:eq :lt :add :mul :neg :div :show))
+               ((member op '(:eq :lt :add :mul :neg :div :mod :show))
                 (builtin-numeric-operator-handler type-descriptor op))
                ((member op '(:eq-bool :show-bool
                              :eq-string :lt-string :concat-string
