@@ -591,6 +591,39 @@
     ((surface-as-p surface)
      (append (surface-referenced-variable-names (surface-as-expression surface))
              (surface-referenced-variable-names (surface-as-type surface))))
+    ((surface-lambda-p surface)
+     (let* ((parameters (surface-lambda-parameters surface))
+            (implicit-parameters
+              (surface-lambda-implicit-parameters surface))
+            (bound
+              (append
+               (mapcan (lambda (parameter)
+                         (surface-pattern-bound-names
+                          (surface-pattern-parameter-pattern parameter)))
+                       implicit-parameters)
+               (mapcan (lambda (parameter)
+                         (surface-pattern-bound-names
+                          (surface-pattern-parameter-pattern parameter)))
+                       parameters)))
+            (referenced
+              (append
+               (mapcan (lambda (parameter)
+                         (surface-referenced-variable-names
+                          (surface-pattern-parameter-annotation parameter)))
+                       implicit-parameters)
+               (mapcan #'surface-referenced-variable-names
+                       (surface-lambda-implicit-constraints surface))
+               (mapcan (lambda (parameter)
+                         (surface-referenced-variable-names
+                          (surface-pattern-parameter-annotation parameter)))
+                       parameters)
+               (surface-referenced-variable-names
+                (surface-lambda-result-annotation surface))
+               (surface-referenced-variable-names
+                (surface-lambda-body surface)))))
+       (remove-if (lambda (name)
+                    (member name bound :test #'string=))
+                  referenced)))
     ((surface-function-type-p surface)
      (append
       (loop for parameter in (surface-function-type-implicit-parameters surface)
@@ -1548,6 +1581,27 @@
                          (unless (eq status :match)
                            (return-from match-instance-pattern status))))
               (return-from match-instance-pattern :no-match)))))
+    (when (and (sem-neutral-p pattern)
+               (or (sem-choice-type-p goal)
+                   (sem-newtype-type-p goal)))
+      (multiple-value-bind (pattern-id pattern-args pattern-ok)
+          (neutral-global-application-arguments pattern)
+        (multiple-value-bind (goal-source goal-args goal-source-p)
+            (source-type-info goal)
+          (when (and pattern-ok goal-source-p
+                     pattern-id goal-source
+                     (string= pattern-id goal-source))
+            (unless (= (length pattern-args) (length goal-args))
+              (return-from match-instance-pattern :no-match))
+            (loop for parg in pattern-args
+                  for garg in goal-args
+                  do (let ((status
+                             (match-instance-pattern
+                              state parg garg var-level-map bindings
+                              :depth (1- depth))))
+                       (unless (eq status :match)
+                         (return-from match-instance-pattern status))))
+            (return-from match-instance-pattern :match)))))
     (cond
       ((and (sem-newtype-type-p pattern) (sem-newtype-type-p goal))
        (let ((pid (sem-newtype-type-nominal-id pattern))
@@ -2228,7 +2282,7 @@
   (when (string= interface-id *unrestricted-interface-id*)
     (return-from resolve-interface-goal
       (resolve-unrestricted-goal state args context)))
-  (mapcar #'force-semantic-value args)
+  (setf args (mapcar #'force-semantic-value args))
   (when (some #'semantic-has-unsolved-meta-p args)
     (return-from resolve-interface-goal (values nil :defer)))
   (multiple-value-bind (evidence found)

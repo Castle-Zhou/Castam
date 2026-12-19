@@ -1249,7 +1249,6 @@
 
 (defun elaborate-implicit-application-infer (state context node)
   (let* ((global-env (elaboration-state-global-env state))
-         (depth (kernel-context-depth context))
          (surface-arguments
            (surface-implicit-application-arguments node))
          (argument-count (length surface-arguments)))
@@ -1261,46 +1260,62 @@
                         "implicit application requires an implicit PiGroup"
                         node
                         :actual function-type))
-      (let ((binders
-              (core-pi-group-binders (sem-pi-group-term function-type)))
-            (prior-values nil)
-            (core-arguments nil)
-            (arg-index 0))
-        (dolist (binder binders)
-          (let ((domain (instantiate-pi-domain function-type prior-values)))
-            (if (and (null (core-binder-role binder))
-                     (< arg-index argument-count))
-                (let ((argument (nth arg-index surface-arguments)))
-                  (incf arg-index)
-                  (let ((core-argument
-                          (elaborate-check state context argument domain)))
-                    (push core-argument core-arguments)
-                    (setf prior-values
-                          (append prior-values
-                                  (list (safe-elaborate-evaluate-core
-                                         core-argument context global-env))))))
-                (multiple-value-bind (meta-core meta-value)
-                    (elaborate-implicit-binder-meta
-                     state context function-type binder prior-values
-                     (surface-span node))
-                  (push meta-core core-arguments)
-                  (setf prior-values
-                        (append prior-values (list meta-value)))))))
+      (let ((cur-core core-function)
+            (cur-type function-type)
+            (arg-index 0)
+            (total-user-binders 0))
+        (loop while (pi-group-implicit-p cur-type)
+              do (let ((binders
+                         (core-pi-group-binders
+                          (sem-pi-group-term cur-type)))
+                       (prior-values nil)
+                       (core-arguments nil))
+                   (dolist (binder binders)
+                     (let ((domain
+                             (instantiate-pi-domain cur-type prior-values)))
+                       (if (and (null (core-binder-role binder))
+                                (< arg-index argument-count))
+                           (let ((argument
+                                   (nth arg-index surface-arguments)))
+                             (incf arg-index)
+                             (when (null (core-binder-role binder))
+                               (incf total-user-binders))
+                             (let ((core-argument
+                                     (elaborate-check
+                                      state context argument domain)))
+                               (push core-argument core-arguments)
+                               (setf prior-values
+                                     (append prior-values
+                                             (list
+                                              (safe-elaborate-evaluate-core
+                                               core-argument context
+                                               global-env))))))
+                           (progn
+                             (when (null (core-binder-role binder))
+                               (incf total-user-binders))
+                             (multiple-value-bind (meta-core meta-value)
+                                 (elaborate-implicit-binder-meta
+                                  state context cur-type binder
+                                  prior-values (surface-span node))
+                               (push meta-core core-arguments)
+                               (setf prior-values
+                                     (append prior-values
+                                             (list meta-value))))))))
+                   (setf cur-core
+                         (make-core-app-group
+                          :function cur-core
+                          :arguments (nreverse core-arguments)
+                          :span (surface-span node))
+                         cur-type
+                         (instantiate-pi-result cur-type prior-values))))
         (unless (= arg-index argument-count)
           (elaborate-fail
            :arity-mismatch
-           (format nil "too many implicit arguments: expected at most ~D, got ~D"
-                   (count-if (lambda (binder)
-                               (null (core-binder-role binder)))
-                             binders)
-                   argument-count)
+           (format nil
+                   "too many implicit arguments: expected at most ~D, got ~D"
+                   total-user-binders argument-count)
            node))
-        (values
-         (make-core-app-group
-          :function core-function
-          :arguments (nreverse core-arguments)
-          :span (surface-span node))
-         (instantiate-pi-result function-type prior-values))))))
+        (values cur-core cur-type)))))
 
 (defun surface-special-name-free-p (state context name)
   (and (null (nth-value 1 (elaborate-context-lookup context name)))

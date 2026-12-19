@@ -262,6 +262,111 @@
           (meta-cell-solution-core cell) value-core)
     (values t :solved)))
 
+(defun try-solve-sourced-eta-meta-pattern
+    (state cell arguments value context depth span)
+  (let* ((type-sem (force-semantic-value (meta-cell-type-semantic cell)))
+         (meta-depth (meta-cell-depth cell)))
+    (multiple-value-bind (source-id source-args)
+        (sourced-type-info (force-semantic-value value))
+      (when (and source-id
+                 source-args
+                 (sem-pi-group-p type-sem)
+                 (semantic-contains-meta-cell-p value cell))
+        (return-from try-solve-sourced-eta-meta-pattern
+          (values nil :occurs-check)))
+      (when (and source-id
+                 source-args
+                 (sem-pi-group-p type-sem))
+        (let* ((binders (core-pi-group-binders (sem-pi-group-term type-sem)))
+               (arity (length binders))
+               (source-count (length source-args))
+               (candidate-count
+                 (cond
+                   ((= arity (length arguments) source-count)
+                    source-count)
+                   ((and (= arity 1)
+                         (= (length arguments) 1)
+                         (> source-count 1))
+                    source-count)
+                   (t nil))))
+          (when candidate-count
+            (let* ((template (readback-pi-group type-sem meta-depth))
+                   (lambda-binders
+                     (core-pi-group-binders template))
+                   (positions-list
+                     (if (= source-count arity)
+                         (list (loop for index from 0 below arity
+                                     collect index))
+                         (loop for position from 0 below source-count
+                               collect (list position)))))
+              (dolist (positions positions-list)
+                (let* ((body-arguments
+                         (loop for source-arg in source-args
+                               for source-index from 0
+                               for argument-index
+                                 = (position source-index positions)
+                               collect
+                               (if argument-index
+                                   (make-core-var
+                                    :index (- arity 1 argument-index)
+                                    :span span)
+                                   (readback-value
+                                    source-arg (+ meta-depth arity)))))
+                       (body-core
+                         (make-core-app-group
+                          :function
+                          (make-core-global :id source-id :span span)
+                          :arguments body-arguments
+                          :span span))
+                       (solution-core
+                         (make-core-lam-group
+                          :binders lambda-binders
+                          :body body-core
+                          :span span))
+                       (solution-value
+                         (eval-core solution-core
+                                    (kernel-env-for-depth meta-depth)
+                                    (meta-cell-global-env cell)))
+                       (solution-type
+                         (handler-case
+                             (infer-core-term
+                              (meta-cell-global-env cell)
+                              (meta-cell-context cell)
+                              solution-core)
+                           (core-type-error () nil)
+                           (core-eval-error () nil))))
+                  (multiple-value-bind (type-ok type-reason)
+                      (if solution-type
+                          (unify-elab-types state solution-type type-sem
+                                            context depth span)
+                          (values nil :meta-type-mismatch))
+                    (declare (ignore type-reason))
+                    (when type-ok
+                      (let ((args-ok t)
+                            (args-reason nil))
+                        (loop for argument in arguments
+                              for index from 0
+                              for source-arg
+                                = (nth (nth index positions) source-args)
+                              do (multiple-value-bind (ok reason)
+                                     (unify-elab-values
+                                      state argument source-arg
+                                      context depth span)
+                                   (unless ok
+                                     (setf args-ok nil
+                                           args-reason reason)
+                                     (return))))
+                        (when args-ok
+                          (setf (meta-cell-status cell) :solved
+                                (meta-cell-solution-core cell)
+                                solution-core
+                                (meta-cell-solution-value cell)
+                                solution-value)
+                          (return-from
+                              try-solve-sourced-eta-meta-pattern
+                            (values t :solved))))))))
+              (values nil :source-argument-mismatch))))))))
+
 (defun try-solve-meta-pattern (state cell arguments value context depth span)
   (let ((type-sem (force-semantic-value (meta-cell-type-semantic cell)))
         (meta-depth (meta-cell-depth cell)))
@@ -287,7 +392,8 @@
                                        (sem-neutral-head argument))
                                       levels :test #'=)))
               (return-from try-solve-meta-pattern
-                (values nil :higher-order-unification)))
+                (try-solve-sourced-eta-meta-pattern
+                 state cell arguments value context depth span)))
             (push (sem-neutral-head-value (sem-neutral-head argument))
                   levels)))
         (setf levels (nreverse levels))
@@ -361,7 +467,13 @@
     (cond
       ((and (null left-args) (not (meta-cell-solved-p left-cell)))
        (if (and (null right-args) (not (meta-cell-solved-p right-cell)))
-           (let ((a (solve-meta-cell state left-cell right context depth span)))
+           (let ((a
+                   (if (>= (meta-cell-depth left-cell)
+                           (meta-cell-depth right-cell))
+                       (solve-meta-cell state left-cell right
+                                        context depth span)
+                       (solve-meta-cell state right-cell left
+                                        context depth span))))
              (if a
                  (values t :solved)
                  (values nil :meta-mismatch)))

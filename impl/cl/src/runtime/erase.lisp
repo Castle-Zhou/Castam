@@ -145,14 +145,14 @@
       (eq (core-effective-binder-multiplicity binder) :erased)
       (and (core-binder-type binder)
            (core-universe-p (core-binder-type binder)))
-      (and domain (sem-universe-p domain))))
+      (and domain (type-level-signature-p domain))))
 
 (defun core-field-erased-p (field &optional domain)
   (or (eq (core-field-relevance field) :erased)
       (eq (core-effective-field-multiplicity field) :erased)
       (and (core-field-type field)
            (core-universe-p (core-field-type field)))
-      (and domain (sem-universe-p domain))))
+      (and domain (type-level-signature-p domain))))
 
 (defun constructor-payload-erased-p (binder payload-type spec index)
   (or (core-binder-erased-p binder payload-type)

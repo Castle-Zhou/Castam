@@ -363,6 +363,29 @@ Zip(List) = impl {
   zipWith = <A: Type, B: Type, C: Type>(f, xs, ys) =>
     zipWithList<A, B, C>(f, xs, ys)
 }
+Functor((A: Type) => Result(A, E)) = impl <E: Type> {
+  map = <A: Type, B: Type>(f, r) => mapResult<A, B, E>(f, r)
+}
+Applicative((A: Type) => Result(A, E)) = impl <E: Type> {
+  pure = <A: Type>(x) => Ok(x)
+  ap = <A: Type, B: Type>(mf, mx) =>
+    mf |> ( (@Ok(f)) => mapResult<A, B, E>(f, mx) <| (@Err(e)) => Err(e) )
+}
+Monad((A: Type) => Result(A, E)) = impl <E: Type> {
+  flatMap = <A: Type, B: Type>(f, r) => flatMapResult<A, B, E>(f, r)
+}
+Functor((A: Type) => Vect(n, A)) = impl <n: Nat> {
+  map = <A: Type, B: Type>(f, xs) => mapVect<A, B, n>(f, xs)
+}
+Applicative((A: Type) => Vect(n, A)) = impl <n: Nat> {
+  pure = <A: Type>(x) => replicate<A>(n, x)
+  ap = <A: Type, B: Type>(fs, xs) =>
+    zipWithVect<(A) -> B, A, B, n>((f, x) => f(x), fs, xs)
+}
+Zip((A: Type) => Vect(n, A)) = impl <n: Nat> {
+  zipWith = <A: Type, B: Type, C: Type>(f, xs, ys) =>
+    zipWithVect<A, B, C, n>(f, xs, ys)
+}
 
 Sized(Vect(n, A)) = impl <n: Nat, A: Type> { length = (xs) => lengthVect<A>(xs) }
 Sized(Array(n, A)) = impl <n: Nat, A: Type> { length = (arr) => lengthArray<A>(arr) }

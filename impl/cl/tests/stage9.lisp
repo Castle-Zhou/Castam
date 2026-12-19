@@ -21,6 +21,14 @@
       (write-string source output))
     path))
 
+(defun stage9-format-source (source)
+  (let ((value (castam:run-source source)))
+    (if (castam::diagnostic-p value)
+        (list :diagnostic
+              (castam::diagnostic-code value)
+              (castam::diagnostic-message value))
+        (castam::oracle-format-value value))))
+
 (defun stage9-format-module (module source &key (import-impl t))
   (let* ((root (stage9-temp-directory))
          (header
@@ -497,3 +505,76 @@ main: () -> Vect(2, Int) = () =>
                                   (castam::diagnostic-message result))
                             (castam::oracle-format-value result))))
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
+
+(test stage9-high-order-interface-methods
+  (is (equal "Cons(2, Cons(3, Nil))"
+             (stage9-format-source
+              "main: () -> List(Int) = () => map((x: Int) => x + 1, [1, 2])")))
+  (is (equal "Cons(2, Cons(4, Nil))"
+             (stage9-format-source
+              "main: () -> List(Int) = () => map(`_ * 2`, [1, 2])")))
+  (is (equal "Some(2)"
+             (stage9-format-source
+              "main: () -> Maybe(Int) = () => map((x: Int) => x + 1, Some(1) as Maybe(Int))")))
+  (is (equal "Cons(1, Cons(1, Cons(2, Cons(2, Nil))))"
+             (stage9-format-source
+              "main: () -> List(Int) = () => flatMap((x: Int) => [x, x], [1, 2])")))
+  (is (equal "Some(2)"
+             (stage9-format-source
+              "main: () -> Maybe(Int) = () =>
+  flatMap((x: Int) => Some(x + 1) as Maybe(Int), Some(1) as Maybe(Int))")))
+  (is (equal "Cons(4, Cons(6, Nil))"
+             (stage9-format-source
+              "main: () -> List(Int) = () =>
+  zipWith((x: Int, y: Int) => x + y, [1, 2], [3, 4])")))
+  (is (equal "Cons(2, Cons(3, Nil))"
+             (stage9-format-source
+              "main: () -> List(Int) = () => map<List, Int, Int>((x) => x + 1, [1, 2])")))
+  (is (equal "Cons(1, Cons(2, Nil))"
+             (stage9-format-source
+              "main: () -> List(Int) = () => flatMap<List, Int, Int>((x) => [x], [1, 2])")))
+  (is (equal "Cons(4, Cons(6, Nil))"
+             (stage9-format-source
+              "main: () -> List(Int) = () =>
+  zipWith<List, Int, Int, Int>((x, y) => x + y, [1, 2], [3, 4])")))
+  (is (equal "Cons(2, Cons(3, Nil))"
+             (stage9-format-source
+              "main: () -> List(Int) = () => ap([`_ + 1`], [1, 2])")))
+  (is (equal "Ok(2)"
+             (stage9-format-source
+              "main: () -> Result(Int, String) = () =>
+  map((x: Int) => x + 1, Ok(1) as Result(Int, String))")))
+  (is (equal "Err(\"bad\")"
+             (stage9-format-source
+              "main: () -> Result(Int, String) = () =>
+  map((x: Int) => x + 1, Err(\"bad\") as Result(Int, String))")))
+  (is (equal "Ok(2)"
+             (stage9-format-source
+              "main: () -> Result(Int, String) = () =>
+  flatMap((x: Int) => Ok(x + 1) as Result(Int, String), Ok(1) as Result(Int, String))")))
+  (is (equal "Ok(1)"
+             (stage9-format-source
+              "main: () -> Result(Int, String) = () => pure(1)")))
+  (is (equal "Ok(2)"
+             (stage9-format-source
+              "main: () -> Result(Int, String) = () =>
+  ap(pure((x: Int) => x + 1), pure(1))")))
+  (is (equal "Cons(2, Cons(4, Cons(6, Nil)))"
+             (stage9-format-source
+              "v: Vect(3, Int) = [1, 2, 3]
+main: () -> Vect(3, Int) = () => map((x: Int) => x * 2, v)")))
+  (is (equal "Cons(4, Cons(6, Nil))"
+             (stage9-format-source
+              "main: () -> Vect(2, Int) = () =>
+  zipWith((x: Int, y: Int) => x + y, [1, 2], [3, 4])")))
+  (is (equal "Cons(1, Cons(1, Nil))"
+             (stage9-format-source
+              "main: () -> Vect(2, Int) = () => pure(1)")))
+  (is (equal "Cons(2, Cons(3, Nil))"
+             (stage9-format-source
+              "main: () -> Vect(2, Int) = () =>
+  ap(pure((x: Int) => x + 1), [1, 2])")))
+  (is (eq :no-instance
+          (elab-code
+           "f: <A: Type>(A) -> A = <A>(x) => map((y: A) => y, x)"))))
+
