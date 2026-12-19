@@ -636,6 +636,13 @@
                  'double-float)))
       (:string
        (or (surface-literal-value node) ""))
+      (:character
+       (let ((value (surface-literal-value node)))
+         (unless (characterp value)
+           (elaborate-fail :invalid-literal
+                           "character literal is malformed"
+                           node))
+         value))
       (otherwise
        (elaborate-fail :invalid-literal
                        "unsupported literal kind"

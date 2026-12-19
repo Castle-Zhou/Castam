@@ -47,6 +47,13 @@
                                :span (erased-literal-span literal)
                                :term literal))
        (make-rt-string :value value))
+      (:character
+       (unless (characterp value)
+         (signal-runtime-error :invalid-erased-term
+                               "character literal is malformed"
+                               :span (erased-literal-span literal)
+                               :term literal))
+       (make-rt-char :value value))
       (otherwise
        (signal-runtime-error :invalid-erased-term
                              (format nil "unknown literal kind ~S" kind)
@@ -83,6 +90,17 @@
                (otherwise (write-char character stream))))
     (write-char #\" stream)))
 
+(defun oracle-format-character (character)
+  (with-output-to-string (stream)
+    (write-char #\' stream)
+    (case character
+      (#\' (write-string "\\'" stream))
+      (#\\ (write-string "\\\\" stream))
+      (#\NewLine (write-string "\\n" stream))
+      (#\Tab (write-string "\\t" stream))
+      (otherwise (write-char character stream)))
+    (write-char #\' stream)))
+
 (defun oracle-format-value (value)
   (typecase value
     (rt-integer
@@ -92,6 +110,8 @@
        (format nil "~F" (rt-float-value value))))
     (rt-string
      (oracle-format-string (rt-string-value value)))
+    (rt-char
+     (oracle-format-character (rt-char-value value)))
     (rt-record
      (format nil "{~{~A~^, ~}}"
              (mapcar #'oracle-format-value (rt-record-slots value))))
@@ -575,8 +595,50 @@
          (string= suffix string
                   :start2 (- (length string) suffix-length)))))
 
-(defun oracle-char-operation-argument (arguments index term)
-  (oracle-string-argument arguments index term))
+(defun oracle-char-argument (arguments index term)
+  (rt-char-value
+   (oracle-require-kind (nth index arguments) #'rt-char-p
+                        :invalid-argument term)))
+
+(defun oracle-list-from-chars (characters)
+  (let ((result
+          (make-rt-constructor
+           :tag 1
+           :name "Nil"
+           :unique-id nil
+           :slots nil)))
+    (dolist (character (reverse characters) result)
+      (setf result
+            (make-rt-constructor
+             :tag 0
+             :name "Cons"
+             :unique-id nil
+             :slots (list (make-rt-char :value character) result))))))
+
+(defun oracle-char-list-values (value term)
+  (labels ((walk (current collected)
+             (unless (rt-constructor-p current)
+               (signal-runtime-error :invalid-argument
+                                     "expected a List of characters"
+                                     :term term :value value))
+             (cond
+               ((string= (rt-constructor-name current) "Nil")
+                (nreverse collected))
+               ((string= (rt-constructor-name current) "Cons")
+                (let ((slots (rt-constructor-slots current)))
+                  (unless (and (= 2 (length slots))
+                               (rt-char-p (first slots)))
+                    (signal-runtime-error
+                     :invalid-argument
+                     "expected a List of characters"
+                     :term term :value current))
+                  (walk (second slots)
+                        (cons (rt-char-value (first slots)) collected))))
+               (t
+                (signal-runtime-error :invalid-argument
+                                      "expected a List of characters"
+                                      :term term :value current)))))
+    (walk value nil)))
 
 (defun oracle-rt-fin (index depth term)
   (cond
@@ -797,6 +859,20 @@
              (digits (oracle-nat-value (nth 1 arguments) term)))
          (make-rt-string
           :value (oracle-format-fixed-float value digits term)))))
+    (:eq-char
+     (lambda (arguments term)
+       (oracle-rt-boolean
+        (char= (oracle-char-argument arguments 0 term)
+               (oracle-char-argument arguments 1 term)))))
+    (:lt-char
+     (lambda (arguments term)
+       (oracle-rt-boolean
+        (char< (oracle-char-argument arguments 0 term)
+               (oracle-char-argument arguments 1 term)))))
+    (:show-char
+     (lambda (arguments term)
+       (make-rt-string
+        :value (string (oracle-char-argument arguments 0 term)))))
     (otherwise
      (error "unknown builtin operator handler ~S" (getf descriptor :op)))))
 
@@ -813,7 +889,8 @@
                 (builtin-numeric-operator-handler type-descriptor op))
                ((member op '(:eq-bool :show-bool
                              :eq-string :lt-string :concat-string
-                             :format-float-fixed))
+                             :format-float-fixed
+                             :eq-char :lt-char :show-char))
                 (builtin-extra-operator-handler descriptor))
                (t
                 (builtin-conversion-handler descriptor)))))
@@ -845,19 +922,19 @@
               (string (oracle-string-argument arguments 1 term)))
          (if (and (>= index 0) (< index (length string)))
              (oracle-rt-maybe-some
-              (make-rt-string :value (string (char string index))))
+              (make-rt-char :value (char string index)))
              (oracle-rt-maybe-none))))
       ((string= name "std:String.toChars")
        (oracle-require-arguments-count arguments 1 term)
        (let ((string (oracle-string-argument arguments 0 term)))
-         (oracle-list-from-strings
+         (oracle-list-from-chars
           (loop for character across string
-                collect (string character)))))
+                collect character))))
       ((string= name "std:String.fromChars")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-string
         :value (format nil "~{~A~}"
-                       (oracle-string-list-values (nth 0 arguments) term))))
+                       (oracle-char-list-values (nth 0 arguments) term))))
       ((string= name "std:String.substring")
        (oracle-require-arguments-count arguments 3 term)
        (let* ((start (oracle-nat-value (nth 0 arguments) term))
@@ -930,36 +1007,25 @@
                            :test #'char=)))))
       ((string= name "std:Char.isDigit")
        (oracle-require-arguments-count arguments 1 term)
-       (let ((string (oracle-char-operation-argument arguments 0 term)))
-         (oracle-rt-boolean
-          (and (plusp (length string))
-               (not (null (digit-char-p (char string 0))))))))
+       (oracle-rt-boolean
+        (not (null (digit-char-p (oracle-char-argument arguments 0 term))))))
       ((string= name "std:Char.isAlpha")
        (oracle-require-arguments-count arguments 1 term)
-       (let ((string (oracle-char-operation-argument arguments 0 term)))
-         (oracle-rt-boolean
-          (and (plusp (length string))
-               (alpha-char-p (char string 0))))))
+       (oracle-rt-boolean
+        (alpha-char-p (oracle-char-argument arguments 0 term))))
       ((string= name "std:Char.isSpace")
        (oracle-require-arguments-count arguments 1 term)
-       (let ((string (oracle-char-operation-argument arguments 0 term)))
-         (oracle-rt-boolean
-          (and (plusp (length string))
-               (oracle-whitespace-character-p (char string 0))))))
+       (oracle-rt-boolean
+        (oracle-whitespace-character-p
+         (oracle-char-argument arguments 0 term))))
       ((string= name "std:Char.toUpper")
        (oracle-require-arguments-count arguments 1 term)
-       (let ((string (oracle-char-operation-argument arguments 0 term)))
-         (make-rt-string
-          :value (if (plusp (length string))
-                     (string-upcase (string (char string 0)))
-                     ""))))
+       (make-rt-char
+        :value (char-upcase (oracle-char-argument arguments 0 term))))
       ((string= name "std:Char.toLower")
        (oracle-require-arguments-count arguments 1 term)
-       (let ((string (oracle-char-operation-argument arguments 0 term)))
-         (make-rt-string
-          :value (if (plusp (length string))
-                     (string-downcase (string (char string 0)))
-                     ""))))
+       (make-rt-char
+        :value (char-downcase (oracle-char-argument arguments 0 term))))
       ((string= name "std:lengthArray")
        (oracle-require-arguments-count arguments 1 term)
        (oracle-rt-nat
@@ -1247,6 +1313,8 @@
      (= (rt-float-value left) (rt-float-value right)))
     ((and (rt-string-p left) (rt-string-p right))
      (string= (rt-string-value left) (rt-string-value right)))
+    ((and (rt-char-p left) (rt-char-p right))
+     (char= (rt-char-value left) (rt-char-value right)))
     ((and (rt-record-p left) (rt-record-p right))
      (let ((left-slots (rt-record-slots left))
            (right-slots (rt-record-slots right)))

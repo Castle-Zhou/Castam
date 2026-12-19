@@ -31,6 +31,26 @@ main: () -> String = () => pick(True)")
       (is (castam::rt-string-p value))
       (is (equal "yes" (castam::rt-string-value value))))))
 
+(test end-to-end-character-literals-and-primitive-type
+  (let ((value (castam:run-source "main: () -> Char = () => 'a'")))
+    (is (castam::rt-char-p value))
+    (is (char= #\a (castam::rt-char-value value))))
+  (let ((value (castam:run-source "main: () -> Char = () => '\\n'")))
+    (is (castam::rt-char-p value))
+    (is (char= #\NewLine (castam::rt-char-value value))))
+  (let ((result (castam:check-source
+                 "main: () -> Char = () => \"a\" as Char")))
+    (is (eq :type-mismatch (castam::diagnostic-code result))))
+  (let ((result (castam:check-source
+                 "main: () -> String = () => 'a'")))
+    (is (eq :type-mismatch (castam::diagnostic-code result))))
+  (let ((value (castam:run-source
+                "main: () -> String = () => String.fromChars(String.toChars(\"a'b\"))")))
+    (is (equal "a'b" (castam::rt-string-value value))))
+  (let ((value (castam:run-source
+                "main: () -> Bool = () => eqChar('a', 'a') && ltChar('a', 'b')")))
+    (is (eq t (end-to-end-boolean-value value)))))
+
 (test end-to-end-entry-and-module-name
   (let ((value (castam:run-source
                 "answer: () -> Int = () => 42"

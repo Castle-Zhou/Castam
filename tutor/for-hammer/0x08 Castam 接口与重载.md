@@ -200,6 +200,20 @@ pi = 3.14 // 推导为 Float
 f: Float32 = 3.14 // 检查并舍入为 binary32
 ```
 
+### 字符字面量
+
+`Char` 是内建原语类型，字符字面量用单引号包住一个字符：
+
+```ctm
+letter = 'a'
+digit = '7'
+newline = '\n'
+quote = '\''
+backslash = '\\'
+```
+
+字符字面量必须恰好包含一个字符。支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义。`Char` 不是 `newtype String`，不能用 `as` 在 `Char` 与 `String` 之间转换；需要转换时使用 `String.toChars` / `String.fromChars`，例如 `String.fromChars(['a'])`。
+
 ## 类型转换
 
 `as` 不是通用的类型转换。它只做两件事。

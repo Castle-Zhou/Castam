@@ -225,6 +225,7 @@
        (:integer (format nil "~D" (core-literal-value term)))
        (:float (format nil "~A" (core-literal-value term)))
        (:string (format nil "~S" (core-literal-value term)))
+       (:character (oracle-format-character (core-literal-value term)))
        (otherwise (format nil "~S" (core-literal-value term)))))
     ((core-equal-p term)
      (format nil "Equal(~A, ~A)"

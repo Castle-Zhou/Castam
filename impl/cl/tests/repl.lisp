@@ -44,6 +44,18 @@
     (is (search "Cons(1, Cons(2, Nil)): List(Int)" output))
     (is (search "List(Int)" output))))
 
+(test repl-character-literals
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines '("c = 'a'"
+                        "c"
+                        ":type c"
+                        "show(c)"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search "defined c" output))
+    (is (search "'a': Char" output))
+    (is (search "\"a\": String" output))))
+
 (test repl-rollback-multiline-and-reset
   (multiple-value-bind (code output error-output)
       (repl-run-lines

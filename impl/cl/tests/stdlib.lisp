@@ -270,7 +270,7 @@ export { Iface }")))
                        root "main.ctm"
                        "main: () -> String = () =>
   let @Some(c) = String.charAt(1, \"abc\") else \"?\" in
-  c as String")
+  show(c)")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
                             (list :diagnostic
@@ -561,21 +561,28 @@ main: () -> Vect(3, Int) = () => map((x: Int) => x * 2, v)")))
   (is (equal "\"abc\""
              (stdlib-format-source
               "main: () -> String = () => String.toLower(\"aBc\")")))
+  (is (equal "'a'"
+             (stdlib-format-source "main: () -> Char = () => 'a'")))
+  (is (equal "'\\n'"
+             (stdlib-format-source "main: () -> Char = () => '\\n'")))
+  (is (equal "Some('b')"
+             (stdlib-format-source
+              "main: () -> Maybe(Char) = () => String.charAt(1, \"abc\")")))
   (is (equal "True"
              (stdlib-format-source
-              "main: () -> Bool = () => Char.isDigit(\"7\" as Char)")))
+              "main: () -> Bool = () => Char.isDigit('7')")))
   (is (equal "True"
              (stdlib-format-source
-              "main: () -> Bool = () => Char.isAlpha(\"Z\" as Char)")))
+              "main: () -> Bool = () => Char.isAlpha('Z')")))
   (is (equal "True"
              (stdlib-format-source
-              "main: () -> Bool = () => Char.isSpace(\" \" as Char)")))
-  (is (equal "\"A\""
+              "main: () -> Bool = () => Char.isSpace(' ')")))
+  (is (equal "'A'"
              (stdlib-format-source
-              "main: () -> Char = () => Char.toUpper(\"a\" as Char)")))
-  (is (equal "\"a\""
+              "main: () -> Char = () => Char.toUpper('a')")))
+  (is (equal "'a'"
              (stdlib-format-source
-              "main: () -> Char = () => Char.toLower(\"A\" as Char)")))
+              "main: () -> Char = () => Char.toLower('A')")))
   (is (equal "\"42\""
              (stdlib-format-source "main: () -> String = () => show(42)")))
   (is (equal "\"True\""
@@ -584,7 +591,7 @@ main: () -> Vect(3, Int) = () => map((x: Int) => x * 2, v)")))
              (stdlib-format-source "main: () -> String = () => show(\"abc\")")))
   (is (equal "\"x\""
              (stdlib-format-source
-              "main: () -> String = () => show(\"x\" as Char)")))
+              "main: () -> String = () => show('x')")))
   (is (equal "20"
              (stdlib-format-source
               "v: Vect(3, Int) = [10, 20, 30]

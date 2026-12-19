@@ -297,6 +297,9 @@
        (cons "std:String" (definition "std:String" :oracle type-zero nil
                                       :unrestricted-p t
                                       :runtime-representation :value))
+       (cons "std:Char" (definition "std:Char" :oracle type-zero nil
+                                    :unrestricted-p t
+                                    :runtime-representation :value))
        (cons *bool-type-id* (definition *bool-type-id* :nominal type-zero bool-choice))
        (cons "std:Unit" (definition "std:Unit" :alias type-zero empty-record
                                     :unrestricted-p t))
@@ -590,6 +593,7 @@
               (:integer (integerp value))
               (:float (floatp value))
               (:string (stringp value))
+              (:character (characterp value))
               (otherwise nil))
       (kernel-error :invalid-literal
                     (format nil "~A literal has an invalid value" kind)

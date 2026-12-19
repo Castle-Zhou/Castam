@@ -83,6 +83,7 @@
   (append
    (builtin-type-name-alist)
    (list (cons "String" "std:String")
+         (cons "Char" "std:Char")
          (cons "Bool" *bool-type-id*)
          (cons "Nat" "std:Nat")
          (cons "Void" "std:Void")
@@ -106,7 +107,7 @@
 (defparameter *reserved-surface-names*
   (append
    (builtin-reserved-numeric-names)
-   (list "String" "Bool" "Nat" "Void" "Unit" "IO" "World"
+   (list "String" "Char" "Bool" "Nat" "Void" "Unit" "IO" "World"
          "OSState" "Type"
          *true-constructor-name* *false-constructor-name*
          "Z" "S" "Equal" *refl-constructor-name* "rewrite"

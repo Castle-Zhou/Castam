@@ -489,6 +489,26 @@
                (castam::surface-export-impl-path
                 (first-item "exportImpl \"src/util/color\"")))))
 
+(test character-literals
+  (let ((node (expr "'a'")))
+    (is (castam::surface-literal-p node))
+    (is (eq :character (castam::surface-literal-kind node)))
+    (is (char= #\a (castam::surface-literal-value node)))
+    (is (string= "'a'" (castam::surface-literal-lexeme node))))
+  (dolist (pair (list (cons "'\\n'" #\NewLine)
+                      (cons "'\\t'" #\Tab)
+                      (cons "'\\''" #\')
+                      (cons "'\\\\'" #\\)
+                      (cons "'\"'" #\")))
+    (is (char= (cdr pair)
+               (castam::surface-literal-value (expr (car pair))))))
+  (dolist (source (list "''"
+                        "'ab'"
+                        "'a"
+                        (concatenate 'string "'a" (string #\NewLine) "'")))
+    (signals castam::lexer-error
+      (parse-expression-raw source))))
+
 (test invalid-expressions
   (dolist (source '("x ="
                     "x =>"

@@ -146,6 +146,9 @@
          (:string
           (string= (sem-literal-value left)
                    (sem-literal-value right)))
+         (:character
+          (char= (sem-literal-value left)
+                 (sem-literal-value right)))
          (otherwise nil))))
 
 (defun %convert-meta (left right context)

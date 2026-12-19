@@ -1777,7 +1777,10 @@
   (let ((value (castam::eval-core (cv-literal :string "yes") nil nil)))
     (is (equal "yes" (castam::sem-literal-value value))))
   (let ((value (castam::eval-core (cv-literal :float 1.5) nil nil)))
-    (is (= 1.5 (castam::sem-literal-value value)))))
+    (is (= 1.5 (castam::sem-literal-value value))))
+  (let ((value (castam::eval-core (cv-literal :character #\x) nil nil)))
+    (is (eq :character (castam::sem-literal-kind value)))
+    (is (char= #\x (castam::sem-literal-value value)))))
 
 (test core-eval-bool-case-selects-branch-lazily
   (let* ((bad-branch (cv-projection (cv-record-value nil) "missing"))
@@ -1834,6 +1837,18 @@
        (castam::eval-core (cv-literal :integer 2) nil nil))
     (is (not ok))
     (is (keywordp reason)))
+  (multiple-value-bind (ok reason)
+      (castam::convert-canonical
+       (castam::eval-core (cv-literal :character #\a) nil nil)
+       (castam::eval-core (cv-literal :character #\a) nil nil))
+    (is (not (null ok)))
+    (is (eq :equal reason)))
+  (multiple-value-bind (ok reason)
+      (castam::convert-canonical
+       (castam::eval-core (cv-literal :character #\a) nil nil)
+       (castam::eval-core (cv-literal :character #\b) nil nil))
+    (is (not ok))
+    (is (eq :literal-mismatch reason)))
   (let* ((condition (cv-global-term "user:c"))
          (a (castam::eval-core
              (cv-bool-case condition

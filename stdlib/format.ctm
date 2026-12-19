@@ -6,7 +6,7 @@ digitChar: (Int) -> Char
 digitChar = (d) =>
   String.charAt(intMeasure(d), "0123456789abcdefghijklmnopqrstuvwxyz") |> (
     (@Some(c)) => c
-    <| (@None) => "0" as Char
+    <| (@None) => '0'
   )
 
 digitsAcc: (Int, Int, List(Char)) -> List(Char)

@@ -37,7 +37,7 @@ TypeUniverse: (i: Nat) -> TypeUniverse(S(i))
 
 `Float` 采用 IEEE-754 binary64；`Float64` 是 `Float` 的别名。`Float32` 采用 IEEE-754 binary32。`NaN` 的比较与相等、`+0.0` 与 `-0.0` 的行为按 IEEE-754 规则定义。如果为浮点类型提供 `Ord` 实现，需要单独定义其全序语义。
 
-`Char` 表示 Unicode 标量值，`String` 表示不可变字符串。长度、下标、切片、规范化和格式化等宿主相关细节由版本化神谕语义表定义。
+`Char` 表示 Unicode 标量值，是内建原语类型，不是 `newtype String`。字符字面量用单引号，例如 `'a'`，支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义；`String` 表示不可变字符串。两者之间通过 `String.toChars` / `String.fromChars` 转换，不能用 `as`。长度、下标、切片、规范化和格式化等宿主相关细节由版本化神谕语义表定义。
 
 ## 等式与证明
 
@@ -214,7 +214,7 @@ Hash = interface (A: Type | Eq(A)) => {
 }
 ```
 
-`Show` 为 `Int`、`Float`、`Float32`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 等提供规范十进制输出实例。`Cast` 提供总能成功的数值转换实例：`Cast(Int, Float)`、`Cast(Int, Float32)`、`Cast(Float32, Float)`、`Cast(Float, Float32)`，以及 `Int` 与各固定宽度整数之间的双向转换。数值 `Cast` 使用补 0、符号扩展和截断语义。
+`Show` 为 `Bool`、`String`、`Char`、`Int`、`Float`、`Float32`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 等提供规范输出实例；`Eq`、`Ord` 也覆盖 `Char`。`Cast` 提供总能成功的数值转换实例：`Cast(Int, Float)`、`Cast(Int, Float32)`、`Cast(Float32, Float)`、`Cast(Float, Float32)`，以及 `Int` 与各固定宽度整数之间的双向转换。数值 `Cast` 使用补 0、符号扩展和截断语义。
 
 ## Sized、Head、Tail 与 Append
 
@@ -638,7 +638,7 @@ Char.toUpper: (Char) -> Char
 Char.toLower: (Char) -> Char
 ```
 
-Char 的函数也在 `Char` 命名空间下。`@ = Char` 的用法和 `String` 一样。
+Char 的函数也在 `Char` 命名空间下。`@ = Char` 的用法和 `String` 一样。字符字面量写作 `'a'`，转义写法如 `'\n'`、`'\''`、`'\\'`。
 
 ## Nat
 

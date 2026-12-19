@@ -11,8 +11,6 @@ Fin: Nat -> Type
 Fin <- (@Z) => Void
     <| (@S(k)) => choice { FZ, FS(Fin(k)) }
 
-Char = newtype String
-
 OSWorld = World(OSState)
 
 oracle Array: (Nat, Type) -> Type
@@ -396,10 +394,10 @@ Hash(Int) = impl { hash = (x) => 0 }
 Hash(Float) = impl { hash = (x) => 0 }
 Hash(String) = impl { hash = (x) => 0 }
 Hash(Bool) = impl { hash = (x) => 0 }
-Eq(Char) = impl { eq = (x, y) => eqString((x as String), (y as String)) }
-Ord(Char) = impl { less = (x, y) => ltString((x as String), (y as String)) }
+Eq(Char) = impl { eq = (x, y) => eqChar(x, y) }
+Ord(Char) = impl { less = (x, y) => ltChar(x, y) }
 Hash(Char) = impl { hash = (x) => 0 }
-Show(Char) = impl { show = (x) => x as String }
+Show(Char) = impl { show = (x) => showChar(x) }
 Show(Int8) = impl { show = (x) => showInt8(x) }
 Show(Int16) = impl { show = (x) => showInt16(x) }
 Show(Int32) = impl { show = (x) => showInt32(x) }

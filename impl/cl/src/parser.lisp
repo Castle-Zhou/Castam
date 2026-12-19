@@ -1135,7 +1135,7 @@
   (let ((token (parser-peek parser)))
     (cond
      ((member (token-kind token)
-              '(:integer :float :string))
+              '(:integer :float :string :character))
       (parser-consume parser)
       (make-surface-literal
        :kind (token-kind token)

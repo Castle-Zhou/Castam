@@ -138,6 +138,27 @@
             (subseq (scanner-source scanner) start (scanner-index scanner))
             nil)))
 
+(defun scan-escape-character (scanner context)
+  "consume an escape sequence and return its character"
+  (let ((curr (lexer-peek scanner)))
+    (unless curr
+      (signal-lexer-error scanner "unterminated escape sequence"))
+    (when (or (char= curr #\NewLine)
+              (char= curr #\Return))
+      (signal-lexer-error scanner
+                          (format nil "newline in ~A" context)))
+    (let ((result
+            (case curr
+              ((#\" #\\ #\') curr)
+              (#\n #\NewLine)
+              (#\t #\Tab)
+              (otherwise
+               (signal-lexer-error scanner
+                                   (format nil
+                                           "unknown escape sequence \\~C" curr))))))
+      (lexer-consume scanner)
+      result)))
+
 (defun scan-string (scanner)
   "move scanner through a string"
   (let ((start (scanner-index scanner))
@@ -156,21 +177,7 @@
            (return))
           ((char= ch #\\)
            (lexer-consume scanner)
-           (let ((curr (lexer-peek scanner)))
-             (unless curr
-               (signal-lexer-error scanner "unterminated escape sequence"))
-             (when (or (char= curr #\NewLine)
-                       (char= curr #\Return))
-               (signal-lexer-error scanner "newline in string literal"))
-             (case curr
-               ((#\" #\\) (write-char curr output))
-               (#\n (write-char #\NewLine  output))
-               (#\t (write-char #\Tab      output))
-               (otherwise
-                (signal-lexer-error scanner
-                                    (format nil
-                                            "unknown escape sequence \\~C" curr))))
-             (lexer-consume scanner)))
+           (write-char (scan-escape-character scanner "string literal") output))
           (t
            (write-char ch output)
            (lexer-consume scanner)))))
@@ -179,6 +186,45 @@
                     start
                     (scanner-index scanner))
             (get-output-stream-string output))))
+
+(defun scan-character (scanner)
+  "move scanner through a character literal"
+  (let ((start (scanner-index scanner))
+        (value nil))
+    (lexer-consume scanner)
+    (let ((ch (lexer-peek scanner)))
+      (cond
+        ((null ch)
+         (signal-lexer-error scanner "unterminated character literal"))
+        ((or (char= ch #\NewLine)
+             (char= ch #\Return))
+         (signal-lexer-error scanner "newline in character literal"))
+        ((char= ch #\')
+         (signal-lexer-error scanner "empty character literal"))
+        ((char= ch #\\)
+         (lexer-consume scanner)
+         (setf value (scan-escape-character scanner "character literal")))
+        (t
+         (setf value ch)
+         (lexer-consume scanner))))
+    (let ((closing (lexer-peek scanner)))
+      (cond
+        ((null closing)
+         (signal-lexer-error scanner "unterminated character literal"))
+        ((or (char= closing #\NewLine)
+             (char= closing #\Return))
+         (signal-lexer-error scanner "newline in character literal"))
+        ((char= closing #\')
+         (lexer-consume scanner)
+         (values :character
+                 (subseq (scanner-source scanner)
+                         start
+                         (scanner-index scanner))
+                 value))
+        (t
+         (signal-lexer-error
+          scanner
+          "character literal must contain exactly one character"))))))
 
 (defparameter *punctuators*
   (sort
@@ -223,6 +269,8 @@
        (scan-number scanner))
       ((and ch (char= ch #\"))
        (scan-string scanner))
+      ((and ch (char= ch #\'))
+       (scan-character scanner))
       (t
        (scan-punctuator scanner)))))
 

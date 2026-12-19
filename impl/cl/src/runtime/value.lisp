@@ -9,6 +9,9 @@
 (defstruct rt-string
   value)
 
+(defstruct rt-char
+  value)
+
 (defstruct rt-record
   slots)
 

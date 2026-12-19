@@ -127,6 +127,15 @@
    (list :id "std:formatFloatFixed" :name "formatFloatFixed"
          :op :format-float-fixed :arity 2
          :arg-types (list "std:Float" "std:Nat")
+         :result-type "std:String")
+   (list :id "std:eqChar" :name "eqChar" :op :eq-char :arity 2
+         :arg-types (list "std:Char" "std:Char")
+         :result-type *bool-type-id*)
+   (list :id "std:ltChar" :name "ltChar" :op :lt-char :arity 2
+         :arg-types (list "std:Char" "std:Char")
+         :result-type *bool-type-id*)
+   (list :id "std:showChar" :name "showChar" :op :show-char :arity 1
+         :arg-types (list "std:Char")
          :result-type "std:String")))
 
 (defun builtin-numeric-type-descriptors ()
@@ -154,7 +163,8 @@
   (cdr (assoc kind
               '((:integer . "std:Int")
                 (:float . "std:Float")
-                (:string . "std:String"))
+                (:string . "std:String")
+                (:character . "std:Char"))
               :test #'eq)))
 
 (defun builtin-type-term (type-spec)
