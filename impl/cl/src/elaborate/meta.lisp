@@ -382,6 +382,59 @@
         (or (kernel-try-reduce-neutral-application forced) forced)
         forced)))
 
+(defun neutral-global-application-arguments (value)
+  (when (sem-neutral-p value)
+    (let ((head (sem-neutral-head value)))
+      (when (eq (sem-neutral-head-kind head) :global)
+        (let ((arguments nil)
+              (ok t))
+          (dolist (frame (sem-neutral-spine value))
+            (if (sem-neutral-app-p frame)
+                (setf arguments
+                      (append arguments
+                              (sem-neutral-app-arguments frame)))
+                (setf ok nil)))
+          (when ok
+            (values (sem-neutral-head-value head) arguments t)))))))
+
+(defun sourced-type-info (value)
+  (cond
+    ((sem-choice-type-p value)
+     (values (sem-choice-type-source-global-id value)
+             (sem-choice-type-source-args value)))
+    ((sem-newtype-type-p value)
+     (values (sem-newtype-type-source-global-id value)
+             (sem-newtype-type-source-args value)))
+    (t (values nil nil))))
+
+(defun neutral-sourced-type-matches-p (neutral sourced)
+  (multiple-value-bind (id args ok)
+      (neutral-global-application-arguments neutral)
+    (multiple-value-bind (source-id source-args)
+        (sourced-type-info sourced)
+      (and ok
+           id source-id
+           (string= id source-id)
+           (= (length args) (length source-args))))))
+
+(defun unify-neutral-sourced-type
+    (state neutral sourced context depth span)
+  (multiple-value-bind (id args ok)
+      (neutral-global-application-arguments neutral)
+    (declare (ignore ok))
+    (multiple-value-bind (source-id source-args)
+        (sourced-type-info sourced)
+      (declare (ignore source-id))
+      (loop for left-arg in args
+            for right-arg in source-args
+            do (multiple-value-bind (equal reason)
+                   (unify-elab-values
+                    state left-arg right-arg context depth span)
+                 (unless equal
+                   (return-from unify-neutral-sourced-type
+                     (values nil (or reason :source-argument-mismatch))))))
+      (values t :equal))))
+
 (defun unify-elab-values (state raw-left raw-right context depth span)
   (let ((left (elaborate-normalize-value raw-left))
         (right (elaborate-normalize-value raw-right)))
@@ -694,6 +747,18 @@
                     (unless ok
                       (return-from unify-elab-values (values nil reason)))))
          (values t :equal)))
+      ((and (sem-neutral-p left)
+            (or (sem-choice-type-p right)
+                (sem-newtype-type-p right))
+            (neutral-sourced-type-matches-p left right))
+       (unify-neutral-sourced-type
+        state left right context depth span))
+      ((and (sem-neutral-p right)
+            (or (sem-choice-type-p left)
+                (sem-newtype-type-p left))
+            (neutral-sourced-type-matches-p right left))
+       (unify-neutral-sourced-type
+        state right left context depth span))
       (t
        (multiple-value-bind (ok reason)
            (convert-canonical left right)
