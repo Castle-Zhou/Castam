@@ -102,7 +102,7 @@ os.randomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO }
 ```ctm
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
-  let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
+  let @{ w1 = world, io0 = io, args } = os.start(w0) in
   let @ = { io1 = io0 |> os.print("Hello World") } in
   w1 |> os.exit(io1)
 ```
@@ -112,7 +112,7 @@ main = (w0) =>
 ```ctm
 readHello: affine IO -> affine IO
 readHello = (io) =>
-  let @{ line, io1 @ next } = os.readLine(io) in
+  let @{ line, io1 = next } = os.readLine(io) in
   io1 |> os.print("Hello " + line)
 ```
 
@@ -215,10 +215,10 @@ ejectCard: (s: ATMState, HasCard(s)) -> affine ATMWorl(s) -> affine ATMWorl(Read
 atm: affine ATMWorl(Ready) -> affine ATMWorl(Ready)
 atm = (d0) =>
   let @ = { d1 = insertCard(d0) } in
-  let @{ pin, d2 @ next } = getPIN(d1) in
+  let @{ pin, d2 = next } = getPIN(d1) in
   d2 |> checkPIN(pin) |> (
     (@Correct(d3)) =>
-      let @{ amount, d4 @ next } = getAmount(d3) in
+      let @{ amount, d4 = next } = getAmount(d3) in
         d4 |> dispense(amount) |> ejectCard(Session, {})
     <| (@Incorrect(d3)) => d3 |> ejectCard(CardInserted, {})
   )
@@ -334,7 +334,7 @@ C = choice { Count(Int) }
 sendCount: (Actor(C), linear C, affine IO) -> affine IO
 sendCount = (a, m, io) =>
   let r = actorSend<C>(a, m, io) in
-  let @{ result = res, io = io1 } = r in
+  let @{ res = result, io1 = io } = r in
   res |> (
     (@Sent) => io1
     <| (@Closed(m1)) => let @Count(_) = m1 in io1
@@ -342,15 +342,15 @@ sendCount = (a, m, io) =>
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
-  let @{ w1 @ world, io0 @ io, args = _ } = os.start(w0) in
-  let @{ io1 @ io, actor = a, join = j } = spawn<C, C>(io0, Count(0), (sum, msg, io) =>
+  let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
+  let @{ io1 = io, a = actor, j = join } = spawn<C, C>(io0, Count(0), (sum, msg, io) =>
     let @Count(x) = sum in
     let @Count(y) = msg in
     { state = Count(x + y), io = io }) in
   let io2 = sendCount(a, Count(1), io1) in
   let io3 = sendCount(a, Count(2), io2) in
   let io4 = sendCount(a, Count(3), io3) in
-  let @{ state = st, io5 @ io } = actorJoin<C>(j, io4) in
+  let @{ st = state, io5 = io } = actorJoin<C>(j, io4) in
   let @Count(sumTotal) = st in
   let @ = { io6 = io5 |> os.print(show(sumTotal)) } in
   w1 |> os.exit(io6)

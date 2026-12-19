@@ -222,7 +222,7 @@
                  (castam::surface-named-pattern-name
                   (first-lambda-pattern node)))))
   (is (castam::surface-record-pattern-p (first-lambda-pattern (expr "(@{x, y}) => x + y"))))
-  (let* ((pattern (first-lambda-pattern (expr "(@{ value = @Some(x), next }) => x")))
+  (let* ((pattern (first-lambda-pattern (expr "(@{ @Some(x) = value, next }) => x")))
          (entries (castam::surface-record-pattern-entries pattern)))
     (is (string= "value" (castam::surface-record-pattern-entry-key (first entries))))
     (is (castam::surface-constructor-pattern-p
@@ -240,6 +240,27 @@
                  (castam::surface-variable-pattern-name
                   (castam::surface-record-pattern-entry-pattern (first entries)))))
     (is (string= "y" (castam::surface-record-pattern-entry-key (second entries)))))
+  (let* ((pattern
+           (first-lambda-pattern
+            (expr "(@{ a = x, _ = ignored, @{ z = y } = nested, whole @ Some(v) = payload, next }) => a")))
+         (entries (castam::surface-record-pattern-entries pattern)))
+    (is (= 5 (length entries)))
+    (is (string= "x" (castam::surface-record-pattern-entry-key (first entries))))
+    (is (string= "a"
+                 (castam::surface-variable-pattern-name
+                  (castam::surface-record-pattern-entry-pattern (first entries)))))
+    (is (string= "ignored" (castam::surface-record-pattern-entry-key (second entries))))
+    (is (castam::surface-wildcard-pattern-p
+         (castam::surface-record-pattern-entry-pattern (second entries))))
+    (is (string= "nested" (castam::surface-record-pattern-entry-key (third entries))))
+    (is (castam::surface-record-pattern-p
+         (castam::surface-record-pattern-entry-pattern (third entries))))
+    (is (string= "payload" (castam::surface-record-pattern-entry-key
+                            (fourth entries))))
+    (is (castam::surface-named-pattern-p
+         (castam::surface-record-pattern-entry-pattern (fourth entries))))
+    (is (string= "next" (castam::surface-record-pattern-entry-key
+                         (fifth entries)))))
   (is (castam::surface-constructor-pattern-p
        (castam::surface-pattern-binding-pattern (first-item "@Some(x) = Some(42)"))))
   (is (castam::surface-open-pattern-p
@@ -253,7 +274,7 @@
        (first-implicit-pattern (expr "<whole @ Some(x)>(_) => whole")))))
 
 (test lambda-pattern-parameters
-  (let* ((node (expr "(@{ a @ x, b = @{ y = z }, w }) => a"))
+  (let* ((node (expr "(@{ a @ x, @{ z = y } = b, w }) => a"))
          (pattern (first-lambda-pattern node))
          (entries (castam::surface-record-pattern-entries pattern)))
     (is (castam::surface-lambda-p node))
@@ -505,6 +526,7 @@
   (dolist (source '("@{x,} = value"
                     "@{x y} = value"
                     "@{a @} = value"
+                    "@{value = @Some(x)} = value"
                     "import()"
                     "exportImpl <A: Type>"))
     (signals castam::parser-error

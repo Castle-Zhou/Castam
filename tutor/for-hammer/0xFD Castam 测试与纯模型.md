@@ -169,7 +169,7 @@ report =
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
-  let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
+  let @{ w1 = world, io0 = io, args } = os.start(w0) in
   let @ = { io1 = io0 |> os.print(report(failures)) } in
   w1 |> os.exit(io1)
 

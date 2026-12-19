@@ -151,46 +151,90 @@
 
 ;;; parenthesis
 
-(defun parse-record-pattern-entry (parser)
-  "parse a record pattern entry"
-  (let ((start-token (parser-peek parser)))
-    (unless (eq (token-kind start-token) :identifier)
+(defun parse-record-pattern-field-name (parser)
+  "parse the field name on the right side of a record pattern entry"
+  (let ((field-token (parser-peek parser)))
+    (unless (eq (token-kind field-token) :identifier)
       (signal-parser-error
        parser
-       (format nil "expected a record pattern entry, got ~S"
-               (token-lexeme start-token))))
+       (format nil
+               "expected a record field name after '=', got ~S; record pattern entries use 'pattern = field'"
+               (token-lexeme field-token))))
+    (parser-consume parser)
+    (token-lexeme field-token)))
+
+(defun parse-record-pattern-entry (parser)
+  "parse a record pattern entry"
+  (let ((start-token (parser-peek parser))
+        (kind (token-kind (parser-peek parser))))
     (cond
-      ((token-punctuator-p (parser-peek parser 1) "=")
-       (let ((key-token (parser-consume parser)))
+      ((or (parser-punctuator-p parser "@")
+           (parser-keyword-p parser "_"))
+       (let ((pattern (parse-pattern-primary parser nil)))
          (parser-expect-punctuator parser "=")
-         (let ((pattern (parse-pattern parser)))
+         (let ((field (parse-record-pattern-field-name parser)))
            (make-surface-record-pattern-entry
-            :key (token-lexeme key-token)
+            :key field
             :pattern pattern
             :span (span-between start-token (parser-peek parser -1))))))
-      ((token-punctuator-p (parser-peek parser 1) "@")
-       (let ((name-token (parser-consume parser)))
-         (parser-expect-punctuator parser "@")
-         (let ((key-token (parser-peek parser)))
-           (unless (eq (token-kind key-token) :identifier)
-             (signal-parser-error
-              parser
-              "expected a key after '@'"))
-           (parser-consume parser)
+      ((and (eq kind :identifier)
+            (token-punctuator-p (parser-peek parser 1) "@"))
+       (let ((checkpoint (parser-index parser)))
+         (let ((named
+                 (handler-case
+                     (let ((candidate (parse-named-pattern parser)))
+                       (if (parser-punctuator-p parser "=")
+                           candidate
+                           (progn (setf (parser-index parser) checkpoint) nil)))
+                   (parser-error ()
+                     (setf (parser-index parser) checkpoint)
+                     nil))))
+           (if named
+               (progn
+                 (parser-expect-punctuator parser "=")
+                 (let ((field (parse-record-pattern-field-name parser)))
+                   (make-surface-record-pattern-entry
+                    :key field
+                    :pattern named
+                    :span (span-between start-token (parser-peek parser -1)))))
+               (let ((name-token (parser-consume parser)))
+                 (parser-expect-punctuator parser "@")
+                 (let ((key-token (parser-peek parser)))
+                   (unless (eq (token-kind key-token) :identifier)
+                     (signal-parser-error
+                      parser
+                      "expected a key after '@'"))
+                   (parser-consume parser)
+                   (make-surface-record-pattern-entry
+                    :key (token-lexeme key-token)
+                    :pattern (make-variable-pattern
+                              (token-lexeme name-token)
+                              (token-span name-token))
+                    :span (span-between start-token key-token))))))))
+      ((and (eq kind :identifier)
+            (token-punctuator-p (parser-peek parser 1) "="))
+       (let ((pattern-token (parser-consume parser)))
+         (parser-expect-punctuator parser "=")
+         (let ((field (parse-record-pattern-field-name parser)))
            (make-surface-record-pattern-entry
-            :key (token-lexeme key-token)
+            :key field
             :pattern (make-variable-pattern
-                      (token-lexeme name-token)
-                      (token-span name-token))
-            :span (span-between start-token key-token)))))
-      (t
+                      (token-lexeme pattern-token)
+                      (token-span pattern-token))
+            :span (span-between start-token (parser-peek parser -1))))))
+      ((eq kind :identifier)
        (parser-consume parser)
        (make-surface-record-pattern-entry
         :key (token-lexeme start-token)
         :pattern (make-variable-pattern
                   (token-lexeme start-token)
                   (token-span start-token))
-        :span (token-span start-token))))))
+        :span (token-span start-token)))
+      (t
+       (signal-parser-error
+        parser
+        (format nil "expected a record pattern entry, got ~S"
+                (token-lexeme start-token)))))))
 
 (defun parse-record-pattern (parser &optional (at-p t))
   "parse a record pattern with an optional leading at sign"

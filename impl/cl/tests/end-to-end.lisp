@@ -242,7 +242,7 @@ main: () -> Nat = () => lenIntList(Cons(1, Cons(2, Nil)))")
   (let* ((source "Maybe = choice { Some(Int), None }
 PairRec = { a: Maybe, b: Maybe }
 main: () -> Int = () =>
-  let @{ a = @Some(x), b = @None } =
+  let @{ @Some(x) = a, @None = b } =
     ({ a = Some(5), b = None } as PairRec) else 0 in x")
          (value (castam:run-source source)))
     (is (= 5 (castam::rt-integer-value value))))

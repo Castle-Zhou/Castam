@@ -238,7 +238,7 @@ x: Int = 2")))
   (is (eq :duplicate-field
           (elab-code "main: Int = let @ = { x = 1, x = 2 } in x")))
   (is (eq :duplicate-binding
-          (elab-code "main: Int = let @{ x, y = x } = { x = 1, y = 2 } in x")))
+          (elab-code "main: Int = let @{ x, x = y } = { x = 1, y = 2 } in x")))
   (is (eq :missing-definition
           (elab-code "answer: Int")))
   (is (eq :cannot-infer-lambda
@@ -605,7 +605,7 @@ dep: { A: Type, x: A, y: Int } = { A = Int, x = id(42), y = x }"))
     (is (null (bound-names "let _ = 1 in 2")))
     (is (equal '("n") (bound-names "let @Some(n) = value in n")))
     (is (equal '("x" "y")
-               (bound-names "let @{ x, b = @Some(y) } = value in x")))
+               (bound-names "let @{ x, @Some(y) = b } = value in x")))
     (is (equal '("a") (bound-names "let @{ a @ x } = value in a")))
     (is (equal '("z") (bound-names "let z@ = record in z")))
     (is (null (bound-names "let @ = record in x")))
@@ -722,7 +722,7 @@ dep: { A: Type, x: A, y: Int } = { A = Int, x = id(42), y = x }"))
   (elab-ok "main: Int = let z@ = { a = 1, b = 2 } in b")
   (elab-ok "main: Int = let @ = { a = 1, b = 2 } in b")
   (elab-ok "main: Int = let @{ a @ x } = { x = 7 } in a")
-  (elab-ok "main: Int = let @{ inner = @{ x = a } } =
+  (elab-ok "main: Int = let @{ @{ a = x } = inner } =
   { inner = { x = 5 } } in a")
   (is (eq :not-a-record
           (elab-code "main: Int = let @ = 1 in 1")))
@@ -793,9 +793,9 @@ main: () -> Int = () => x"))
           (elab-code "x: Int = 1
 @ = { x = 2, y = 3 }")))
   (is (eq :duplicate-binding
-          (elab-code "@{ x, y = x } = { x = 1, y = 2 }")))
+          (elab-code "@{ x, x = y } = { x = 1, y = 2 }")))
   (let ((program
-          (elab-ok "@{ inner = @{ x = a } } = { inner = { x = 5 } }
+          (elab-ok "@{ @{ a = x } = inner } = { inner = { x = 5 } }
 main: () -> Int = () => a")))
     (is (elab-definition program "main:a"))
     (is (null (elab-definition program "main:inner"))))
@@ -812,7 +812,7 @@ main: () -> Int = () => whole.x")))
   (elab-ok "f: ({ x: Int }) -> Int = (@{ x }: { x: Int }) => x")
   (is (eq :duplicate-binding
           (elab-code "f: ({ x: Int, y: Int }) -> Int =
-  (@{ x, y = x }) => x")))
+  (@{ x, x = y }) => x")))
   (is (eq :not-a-record
           (elab-code "f: Int -> Int = (@{ x }) => x")))
   (is (eq :not-a-choice

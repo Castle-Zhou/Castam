@@ -140,7 +140,8 @@ x: Maybe(Int) = Some(3)
 ```ctm
 (@Some(x)) => x
 (@Cons(car, cdr)) => car
-@{ x, y } = p
+(@{ @Some(x) = value, next }) => x
+@{ a = x, y } = p
 ```
 
 ### 分支和管道

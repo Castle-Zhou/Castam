@@ -92,7 +92,7 @@ main = w0 =>
      root "main.ctm"
      "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
-  let @{ world = w1, io = io0, args = _ } = os.start(w0) in
+  let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
   os.exitFailure(3, io0)(w1)")
     (unwind-protect
          (multiple-value-bind (code output error-output)

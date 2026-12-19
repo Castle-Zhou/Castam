@@ -101,18 +101,18 @@ addComb: ({ x: Int, y: Int }) -> Int =
   (point @ { x, y }) => point.x + point.y
 ```
 
-`@` 还能用于重命名键，组合字段也可以递归嵌套模式：
+组合字段也可以递归嵌套模式，并且沿用“模式在左、被匹配对象在右”的方向：
 
 ```ctm
 swap: ({ x: Int, y: Int }) -> { x: Int, y: Int } =
-  (@{ a @ x, b @ y }) => { x = b, y = a }
+  (@{ a = x, b = y }) => { x = b, y = a }
 
 firstOf: ({ value: Maybe(Int), next: Int }) -> Int =
-  (@{ value = @Some(x), next }) => x
-  <| (@{ value = @None, next }) => next
+  (@{ @Some(x) = value, next }) => x
+  <| (@{ @None = value, next }) => next
 ```
 
-组合字段写 `key = pattern` 时，字段值按 `pattern` 匹配。不写 `= pattern` 时，`key` 简写为同名变量绑定。`name @ key` 是重命名的简写。
+组合字段写 `pattern = key` 时，字段 `key` 的值按 `pattern` 匹配。省略 `= key` 时，`key` 简写为同名变量绑定（等价于 `key = key`）。`name @ key` 是重命名的简写，等价于 `name = key`，例如上面的 `swap` 也可以写成 `(@{ a @ x, b @ y })`。字段的 `pattern` 也可以是命名模式，例如 `whole @ Some(x) = value` 同时把整个字段值绑定到 `whole` 并解构出 `x`；`_ = ignored` 则忽略字段。
 
 ### 模式绑定
 
@@ -123,7 +123,7 @@ firstOf: ({ value: Maybe(Int), next: Int }) -> Int =
 @ = { x = 1, y = 2 } // x = 1, y = 2
 z@ = { a = 1, b = 2 } // z = { a = 1, b = 2 }, a = 1, b = 2
 
-let @{ a @ x, b @ y } = { x = 3, y = 4 } in
+let @{ a = x, b = y } = { x = 3, y = 4 } in
   a + b // 7
 ```
 

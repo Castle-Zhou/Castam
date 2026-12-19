@@ -910,8 +910,8 @@ export { Device, openDevice, closeDevice }")
    "import(\"device\")
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
-  let @{ world = w1, io = io0, args = _ } = os.start(w0) in
-  let @{ device = dev, io = io1 } = openDevice(\"dev\", io0) in
+  let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
+  let @{ dev = device, io1 = io } = openDevice(\"dev\", io0) in
   let io2 = closeDevice(dev, io1) in
   os.exitWithCode(0, io2)(w1)"))
 

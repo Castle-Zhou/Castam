@@ -41,7 +41,7 @@
   (format nil
           "main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
-  let @{ w1 @ world, io0 @ io, args = _ } = os.start(w0) in
+  let @{ w1 @ world, io0 @ io, _ = args } = os.start(w0) in
   ~A"
           exit-expression))
 
@@ -65,7 +65,7 @@ main = (w0) =>
   (let* ((source
            "main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
-  let @{ w1 @ world, io0 @ io, args = _ } = os.start(w0) in
+  let @{ w1 @ world, io0 @ io, _ = args } = os.start(w0) in
   let io1 = os.print(\"direct\")(io0) in
   os.exit(io1)(w1)")
          (result nil)
