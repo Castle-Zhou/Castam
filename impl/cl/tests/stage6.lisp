@@ -98,6 +98,12 @@ f: (x: linear Int) -> linear R = x => { x = x, y = x }")))
           (stage6-code "f: (x: linear Int) -> linear Int = x => let y = x in 1")))
   (is (eq :ok
           (stage6-code "f: (x: linear Int) -> linear Int = x => let y = x in y")))
+  (is (eq :ok
+          (stage6-code "R = { x: linear Int, y: Int }
+f: (r: R) -> linear Int = r => (x where r)")))
+  (is (eq :linear-unused
+          (stage6-code "R = { x: linear Int, y: Int }
+f: (r: R) -> Int = r => (y where r)")))
   (is (eq :multiplicity-conflict
           (stage6-code "pair: (a: linear Int, b: linear Int) -> linear { x: linear Int, y: linear Int } = (a, b) => { x = a, y = b }
 f: (x: linear Int) -> linear { x: linear Int, y: linear Int } = x => pair(x, x)"))))

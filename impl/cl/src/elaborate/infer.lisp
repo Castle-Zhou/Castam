@@ -3622,6 +3622,113 @@
             (elaborate-check state context else-surface expected-type))
           full-core)))))
 
+(defun where-binding-entries (node)
+  (let ((target (surface-where-target node))
+        (seen nil)
+        (result nil))
+    (unless (surface-combination-p target)
+      (elaborate-fail :unsupported-syntax
+                      "where bindings must be a combination"
+                      node))
+    (dolist (key (surface-combination-keys target))
+      (unless (surface-binding-p key)
+        (elaborate-fail :unsupported-syntax
+                        "where entries must be bindings"
+                        key))
+      (when (surface-binding-recursive-p key)
+        (elaborate-fail :unsupported-recursive-definition
+                        "recursive where bindings are not supported"
+                        key))
+      (when (surface-binding-annotation key)
+        (elaborate-fail :unsupported-field-annotation
+                        "annotated where bindings are not supported"
+                        key))
+      (let ((name (surface-binding-name key)))
+        (when (member name seen :test #'string=)
+          (elaborate-fail :duplicate-binding
+                          (format nil "duplicate where binding ~S" name)
+                          key))
+        (push name seen)
+        (push key result)))
+    (nreverse result)))
+
+(defun elaborate-where-binding-specs (state context bindings prepare)
+  (let ((cur context)
+        (specs nil))
+    (dolist (binding bindings)
+      (multiple-value-bind (core-value value-type)
+          (elaborate-infer state cur (surface-binding-value binding))
+        (let* ((name (surface-binding-name binding))
+               (type-term (readback-value
+                           value-type (kernel-context-depth cur)))
+               (relevance (if (sem-universe-p value-type)
+                              :erased
+                              :runtime))
+               (binder (make-core-binder
+                        :name name
+                        :type type-term
+                        :multiplicity :default
+                        :visibility :explicit
+                        :relevance relevance
+                        :span (surface-span binding))))
+          (push (list binding binder core-value) specs)
+          (setf cur
+                (kernel-context-extend
+                 cur name value-type
+                 :relevance relevance
+                 :span (surface-span binding))))))
+    (values (funcall prepare cur) (nreverse specs))))
+
+(defun elaborate-where-infer (state context node)
+  (ecase (surface-where-kind node)
+    (:bindings
+     (let* ((global-env (elaboration-state-global-env state))
+            (bindings (where-binding-entries node)))
+       (multiple-value-bind (body-core specs)
+           (elaborate-where-binding-specs
+            state context bindings
+            (lambda (cur)
+              (elaborate-infer state cur (surface-where-body node))))
+         (let* ((full-core (wrap-record-value-lets specs body-core))
+                (result-type
+                  (infer-core-term global-env context full-core)))
+           (values full-core result-type)))))
+    (:open
+     (let* ((span (surface-span node))
+            (let-node
+              (make-surface-let
+               :pattern (make-surface-open-pattern
+                         :name nil :span span)
+               :value (surface-where-target node)
+               :else-branch nil
+               :body (surface-where-body node)
+               :span span)))
+       (elaborate-let-infer-node state context let-node)))))
+
+(defun elaborate-where-check (state context node expected-type)
+  (ecase (surface-where-kind node)
+    (:bindings
+     (let ((bindings (where-binding-entries node)))
+       (multiple-value-bind (body-core specs)
+           (elaborate-where-binding-specs
+            state context bindings
+            (lambda (cur)
+              (elaborate-check
+               state cur (surface-where-body node) expected-type)))
+         (wrap-record-value-lets specs body-core))))
+    (:open
+     (let* ((span (surface-span node))
+            (let-node
+              (make-surface-let
+               :pattern (make-surface-open-pattern
+                         :name nil :span span)
+               :value (surface-where-target node)
+               :else-branch nil
+               :body (surface-where-body node)
+               :span span)))
+       (elaborate-let-check-node
+        state context let-node expected-type)))))
+
 (defun branch-lambda-implicit-check (branch)
   (elaborate-check-implicit
    branch
@@ -4141,8 +4248,7 @@
                       context
                       wrapped))))))
       ((surface-where-p surface)
-       (elaborate-fail :unsupported-where
-                       "where expressions are not supported in stage 2" surface))
+       (elaborate-where-infer state context surface))
       ((surface-hole-p surface)
        (elaborate-fail :unsupported-hole
                        "holes are not supported in stage 2" surface))
@@ -4258,6 +4364,8 @@
             state context surface expected-type)))
       ((surface-let-p surface)
        (elaborate-let-check-node state context surface expected-type))
+      ((surface-where-p surface)
+       (elaborate-where-check state context surface expected-type))
       ((and (surface-literal-p surface)
             (eq (surface-literal-kind surface) :integer))
        (elaborate-integer-literal-check

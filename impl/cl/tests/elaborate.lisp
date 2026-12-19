@@ -278,8 +278,6 @@ y: Int = 1"))))
   (is (not (null (elab-definition
                   (elab-ok "f: Int -> Int = _ => 1")
                   "main:f"))))
-  (is (eq :unsupported-where
-          (elab-code "x: Int = 1 where { y = 2 }")))
   (is (eq :unsupported-hole
           (elab-code "x: Int = ?")))
   (is (eq :unsupported-impossible
@@ -294,6 +292,47 @@ y: Int = 1"))))
           (elab-code "v: { x: Int, y: Int } = { x = 1, y = z }")))
   (is (eq :unsupported-namespace
           (elab-code "PIN { empty: Int = 1 }"))))
+
+(test elaborate-where-bindings
+  (is (castam::checked-program-p
+       (elab-ok "main: Int = x + y where { x = 1, y = 2 }")))
+  (is (equal "3"
+             (let ((value (castam:run-source
+                           "main: () -> Int = () => x + y where { x = 1, y = 2 }")))
+               (castam::oracle-format-value value))))
+  (is (equal "11"
+             (let ((value (castam:run-source
+                           "x: Int = 10
+main: () -> Int = () => x + 0 where { x = x + 1 }")))
+               (castam::oracle-format-value value))))
+  (is (equal "3"
+             (let ((value (castam:run-source
+                           "main: () -> Int = () => y + x where { x = 1, y = x + 1 }")))
+               (castam::oracle-format-value value))))
+  (is (eq :duplicate-binding
+          (elab-code "main: Int = x where { x = 1, x = 2 }")))
+  (is (eq :unsupported-recursive-definition
+          (elab-code "main: Int = x where { x <- 1 }")))
+  (is (eq :unsupported-field-annotation
+          (elab-code "main: Int = x where { x: Int = 1 }"))))
+
+(test elaborate-where-open
+  (is (equal "26"
+             (let ((value (castam:run-source
+                           "Person = { name: String, age: Int }
+bob: Person = { name = \"Bob\", age = 25 }
+inc: (Int) -> Int = n => n + 1
+main: () -> Int = () => inc(age) where bob")))
+               (castam::oracle-format-value value))))
+  (is (equal "25"
+             (let ((value (castam:run-source
+                           "Person = { name: String, age: Int }
+bob: Person = { name = \"Bob\", age = 25 }
+main: () -> Int = () => age where bob")))
+               (castam::oracle-format-value value))))
+  (is (eq :not-a-record
+          (elab-code "n: Int = 1
+main: Int = 1 where n"))))
 
 (test elaborate-record-value-field-references
   (let* ((program
