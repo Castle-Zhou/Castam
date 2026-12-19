@@ -1,5 +1,18 @@
 (in-package #:castam)
 
+(defun oracle-boolean-constructor (value)
+  (make-rt-constructor
+   :tag (if value
+            *true-constructor-unique-id*
+            *false-constructor-unique-id*)
+   :name (if value
+             *true-constructor-name*
+             *false-constructor-name*)
+   :unique-id (if value
+                  *true-constructor-unique-id*
+                  *false-constructor-unique-id*)
+   :slots nil))
+
 (defun oracle-literal-value (literal)
   (let ((kind (erased-literal-kind literal))
         (value (erased-literal-value literal)))
@@ -31,7 +44,7 @@
                                "boolean literal is malformed"
                                :span (erased-literal-span literal)
                                :term literal))
-       (make-rt-boolean :value value))
+       (oracle-boolean-constructor value))
       (otherwise
        (signal-runtime-error :invalid-erased-term
                              (format nil "unknown literal kind ~S" kind)
@@ -39,26 +52,22 @@
                              :term literal)))))
 
 (defun oracle-condition-boolean (value &key span term)
-  (cond
-    ((rt-boolean-p value)
-     (rt-boolean-value value))
-    ((rt-constructor-p value)
-     (let ((unique-id (rt-constructor-unique-id value)))
-       (cond
-         ((equal unique-id *true-constructor-unique-id*) t)
-         ((equal unique-id *false-constructor-unique-id*) nil)
-         (t (signal-runtime-error
-             :not-a-boolean
-             "conditional expression requires a standard Boolean value"
-             :span span
-             :term term
-             :value value)))))
-    (t
-     (signal-runtime-error :not-a-boolean
-                           "conditional expression requires a Boolean value"
-                           :span span
-                           :term term
-                           :value value))))
+  (if (rt-constructor-p value)
+      (let ((unique-id (rt-constructor-unique-id value)))
+        (cond
+          ((equal unique-id *true-constructor-unique-id*) t)
+          ((equal unique-id *false-constructor-unique-id*) nil)
+          (t (signal-runtime-error
+              :not-a-boolean
+              "conditional expression requires a standard Boolean value"
+              :span span
+              :term term
+              :value value))))
+      (signal-runtime-error :not-a-boolean
+                            "conditional expression requires a Boolean value"
+                            :span span
+                            :term term
+                            :value value)))
 
 (defun oracle-format-string (string)
   (with-output-to-string (stream)
@@ -81,10 +90,6 @@
        (format nil "~F" (rt-float-value value))))
     (rt-string
      (oracle-format-string (rt-string-value value)))
-    (rt-boolean
-     (if (rt-boolean-value value)
-         *true-constructor-name*
-         *false-constructor-name*))
     (rt-record
      (format nil "{~{~A~^, ~}}"
              (mapcar #'oracle-format-value (rt-record-slots value))))
@@ -239,8 +244,6 @@
 (defun oracle-bool-argument (arguments index term)
   (let ((value (nth index arguments)))
     (cond
-      ((rt-boolean-p value)
-       (rt-boolean-value value))
       ((rt-constructor-p value)
        (cond
          ((equal (rt-constructor-unique-id value)
@@ -263,17 +266,7 @@
         :value value)))))
 
 (defun oracle-rt-boolean (value)
-  (if value
-      (make-rt-constructor
-       :tag *true-constructor-unique-id*
-       :name *true-constructor-name*
-       :unique-id *true-constructor-unique-id*
-       :slots nil)
-      (make-rt-constructor
-       :tag *false-constructor-unique-id*
-       :name *false-constructor-name*
-       :unique-id *false-constructor-unique-id*
-       :slots nil)))
+  (oracle-boolean-constructor value))
 
 (defun oracle-require-handle (value state term)
   (unless (and (rt-handle-p value)
@@ -1137,8 +1130,6 @@
      (= (rt-float-value left) (rt-float-value right)))
     ((and (rt-string-p left) (rt-string-p right))
      (string= (rt-string-value left) (rt-string-value right)))
-    ((and (rt-boolean-p left) (rt-boolean-p right))
-     (eq (rt-boolean-value left) (rt-boolean-value right)))
     ((and (rt-record-p left) (rt-record-p right))
      (let ((left-slots (rt-record-slots left))
            (right-slots (rt-record-slots right)))
@@ -1190,7 +1181,6 @@
     ((rt-float-p value) (rt-float-value value))
     ((rt-integer-p value) (rt-integer-value value))
     ((rt-string-p value) (rt-string-value value))
-    ((rt-boolean-p value) (rt-boolean-value value))
     ((and (rt-constructor-p value)
           (or (equal (rt-constructor-unique-id value)
                      *true-constructor-unique-id*)

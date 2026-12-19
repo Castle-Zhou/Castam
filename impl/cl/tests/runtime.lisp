@@ -1,5 +1,8 @@
 (in-package #:castam-tests)
 
+(defun rt-bool (value)
+  (castam::oracle-boolean-constructor value))
+
 (defun erased-definition-of (program id)
   (find id
         (castam::erased-program-definitions program)
@@ -202,7 +205,7 @@ h: (x: affine Int) -> affine Int = x => x"))
   (let* ((int (castam::make-rt-integer :value 42))
          (float (castam::make-rt-float :value 1.5))
          (string (castam::make-rt-string :value "yes"))
-         (boolean (castam::make-rt-boolean :value t))
+         (boolean (rt-bool t))
          (record (castam::make-rt-record :slots (list int string)))
          (body (castam::make-erased-literal :kind :integer :value 1))
          (closure (castam::make-rt-closure
@@ -212,7 +215,7 @@ h: (x: affine Int) -> affine Int = x => x"))
     (is (castam::rt-integer-p int))
     (is (castam::rt-float-p float))
     (is (castam::rt-string-p string))
-    (is (castam::rt-boolean-p boolean))
+    (is (castam::rt-constructor-p boolean))
     (is (castam::rt-record-p record))
     (is (= 2 (length (castam::rt-record-slots record))))
     (is (castam::rt-closure-p closure))
@@ -258,6 +261,24 @@ h: (x: affine Int) -> affine Int = x => x"))
     (castam::runtime-error (condition)
       (castam::runtime-error-code condition))))
 
+(test runtime-boolean-values-use-constructors
+  (let* ((program (rt-program))
+         (true-value (castam::eval-erased-term (rt-lit :boolean t) program))
+         (false-value (castam::eval-erased-term (rt-lit :boolean nil) program))
+         (wrapped (castam::foreign-descriptor-wrap-result t "bool"))
+         (coerced (castam::foreign-descriptor-coerce-argument
+                   true-value "bool" nil)))
+    (is (castam::rt-constructor-p true-value))
+    (is (equal "std:True" (castam::rt-constructor-unique-id true-value)))
+    (is (castam::rt-constructor-p false-value))
+    (is (equal "std:False" (castam::rt-constructor-unique-id false-value)))
+    (is (eq t (castam::oracle-condition-boolean true-value)))
+    (is (eq nil (castam::oracle-condition-boolean false-value)))
+    (is (castam::rt-constructor-p wrapped))
+    (is (equal "std:True" (castam::rt-constructor-unique-id wrapped)))
+    (is (castam::rt-constructor-p coerced))
+    (is (eq t (castam::foreign-coerced-raw-value coerced)))))
+
 (test runtime-oracle-formats-primitive-values-and-conditions
   (is (equal "42"
              (castam::oracle-format-value
@@ -270,10 +291,10 @@ h: (x: affine Int) -> affine Int = x => x"))
               (castam::make-rt-string :value "yes"))))
   (is (equal "True"
              (castam::oracle-format-value
-              (castam::make-rt-boolean :value t))))
+              (rt-bool t))))
   (is (equal "False"
              (castam::oracle-format-value
-              (castam::make-rt-boolean :value nil))))
+              (rt-bool nil))))
   (is (equal "{}"
              (castam::oracle-format-value
               (castam::make-rt-record :slots nil))))
@@ -283,9 +304,9 @@ h: (x: affine Int) -> affine Int = x => x"))
                :slots (list (castam::make-rt-integer :value 1)
                             (castam::make-rt-string :value "x"))))))
   (is (eq t (castam::oracle-condition-boolean
-             (castam::make-rt-boolean :value t))))
+             (rt-bool t))))
   (is (eq nil (castam::oracle-condition-boolean
-               (castam::make-rt-boolean :value nil))))
+               (rt-bool nil))))
   (is (eq :not-a-boolean
           (runtime-error-code*
            (lambda ()
@@ -401,14 +422,14 @@ h: (x: affine Int) -> affine Int = x => x"))
                     (rt-lit :integer 7))
              program))))
     (is (eq nil
-            (castam::rt-boolean-value
+            (castam::oracle-condition-boolean
              (castam::eval-erased-term
               (rt-if (rt-lit :boolean nil)
                      bad
                      (rt-lit :boolean nil))
               program))))
     (is (eq t
-            (castam::rt-boolean-value
+            (castam::oracle-condition-boolean
              (castam::eval-erased-term
               (rt-if (rt-lit :boolean t)
                      (rt-lit :boolean t)

@@ -9,9 +9,6 @@
 (defstruct rt-string
   value)
 
-(defstruct rt-boolean
-  value)
-
 (defstruct rt-record
   slots)
 
