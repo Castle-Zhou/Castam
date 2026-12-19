@@ -1,29 +1,5 @@
 (in-package #:castam)
 
-(defvar *program-arguments* nil)
-(defvar *os-world-counter* 0)
-(defvar *actor-counter* 0)
-(defvar *runtime-context* nil)
-
-(define-condition runtime-error (error)
-  ((code :initarg :code :reader runtime-error-code)
-   (message :initarg :message :reader runtime-error-message)
-   (span :initarg :span :initform nil :reader runtime-error-span)
-   (term :initarg :term :initform nil :reader runtime-error-term)
-   (value :initarg :value :initform nil :reader runtime-error-value))
-  (:report (lambda (condition stream)
-             (format stream "Runtime error (~A): ~A"
-                     (runtime-error-code condition)
-                     (runtime-error-message condition)))))
-
-(defun signal-runtime-error (code message &key span term value)
-  (error 'runtime-error
-         :code code
-         :message message
-         :span span
-         :term term
-         :value value))
-
 (defun oracle-literal-value (literal)
   (let ((kind (erased-literal-kind literal))
         (value (erased-literal-value literal)))

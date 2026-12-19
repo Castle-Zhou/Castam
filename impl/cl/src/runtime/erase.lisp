@@ -63,6 +63,12 @@
   binder
   value
   body
+  span
+  (release-p nil))
+
+(defstruct erased-release
+  index
+  body
   span)
 
 (defstruct erased-constructor

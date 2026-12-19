@@ -34,6 +34,7 @@
                   :serial t
                   :components ((:file "value")
                                (:file "erase")
+                               (:file "scheduler")
                                (:file "oracle")
                                (:file "eval")))
                  (:file "driver")
