@@ -250,7 +250,7 @@ y: Int = 1"))))
 (test elaborate-unsupported-surface-forms
   (is (eq :unsupported-impl
           (elab-code "x = impl {}")))
-  (is (eq :unsupported-section
+  (is (eq :cannot-infer-lambda
           (elab-code "x = `_`")))
   (is (eq :missing-annotation
           (elab-code "f = <A>(x) => x")))
@@ -278,7 +278,7 @@ y: Int = 1"))))
   (is (not (null (elab-definition
                   (elab-ok "f: Int -> Int = _ => 1")
                   "main:f"))))
-  (is (eq :unsupported-hole
+  (is (eq :typed-hole
           (elab-code "x: Int = ?")))
   (is (eq :unsupported-impossible
           (elab-code "x: Int = impossible")))
@@ -477,6 +477,49 @@ main: Int = let @{ a @ answer, a @ other } = PIN in a")))
 PIN { answer: Int = 41 }
 @ = PIN
 answer: Int = 1"))))
+
+(test elaborate-sections
+  (is (equal "4"
+             (let ((value
+                     (castam:run-source
+                      "inc: Int -> Int = `_ + 1`
+main: () -> Int = () => inc(3)")))
+               (castam::oracle-format-value value))))
+  (is (equal "9"
+             (let ((value
+                     (castam:run-source
+                      "square: Int -> Int = `_ * _`
+main: () -> Int = () => square(3)")))
+               (castam::oracle-format-value value))))
+  (is (equal "6"
+             (let ((value
+                     (castam:run-source
+                      "apply: ((Int) -> Int, Int) -> Int = (f, x) => f(x)
+main: () -> Int = () => apply(`apply(`_ + 1`, _)`, 5)")))
+               (castam::oracle-format-value value))))
+  (is (eq :cannot-infer-lambda
+          (elab-code "x = `_ + 1`")))
+  (is (eq :arity-mismatch
+          (elab-code "f: (Int, Int) -> Int = `_`"))))
+
+(test elaborate-typed-holes
+  (let ((diagnostic (elab-diagnostic "x: Int = ?")))
+    (is (eq :typed-hole (castam::diagnostic-code diagnostic)))
+    (is (not (null (getf (castam::diagnostic-details diagnostic)
+                         :target-type)))))
+  (let ((diagnostic (elab-diagnostic "x = ?")))
+    (is (eq :typed-hole (castam::diagnostic-code diagnostic)))
+    (is (null (getf (castam::diagnostic-details diagnostic)
+                    :target-type))))
+  (let* ((diagnostic
+           (elab-diagnostic "f: (Int) -> Int = x => ?"))
+         (details (castam::diagnostic-details diagnostic))
+         (context (getf details :context)))
+    (is (eq :typed-hole (castam::diagnostic-code diagnostic)))
+    (is (not (null (getf details :target-type))))
+    (is (member "x" context
+                :key (lambda (entry) (getf entry :name))
+                :test #'string=))))
 
 (test elaborate-record-value-field-references
   (let* ((program

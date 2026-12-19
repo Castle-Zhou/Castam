@@ -4342,6 +4342,63 @@
                    (infer-core-term global-env context group-core)))
             (values group-core group-type)))))))
 
+(defun section-synthetic-lambda (node)
+  (let ((span (surface-span node)))
+    (make-surface-lambda
+     :implicit-parameters nil
+     :implicit-constraints nil
+     :parameters
+     (list
+      (make-surface-pattern-parameter
+       :pattern (make-surface-variable-pattern :name "_" :span span)
+       :annotation nil
+       :span span))
+     :result-annotation nil
+     :body (surface-section-body node)
+     :span span)))
+
+(defun elaborate-section-infer (state context node)
+  (elaborate-lambda-infer
+   state context (section-synthetic-lambda node)))
+
+(defun elaborate-section-check (state context node expected-type)
+  (elaborate-lambda-check
+   state context (section-synthetic-lambda node) expected-type))
+
+(defun typed-hole-context-details (context expected-type)
+  (let ((depth (kernel-context-depth context)))
+    (list
+     :target-type
+     (when expected-type
+       (handler-case (readback-value expected-type depth)
+         (error () nil)))
+     :context
+     (loop for binding in (kernel-context-bindings context)
+           collect (list
+                    :name (kernel-binding-name binding)
+                    :type (handler-case
+                              (readback-value
+                               (kernel-binding-type binding) depth)
+                            (error () nil)))))))
+
+(defun elaborate-hole-infer (state context node)
+  (declare (ignore state))
+  (elaborate-fail
+   :typed-hole
+   "cannot infer the type of a typed hole"
+   node
+   :details (typed-hole-context-details context nil)))
+
+(defun elaborate-hole-check
+    (state context node expected-type)
+  (declare (ignore state))
+  (elaborate-fail
+   :typed-hole
+   "typed hole cannot be completed in a checked program"
+   node
+   :expected expected-type
+   :details (typed-hole-context-details context expected-type)))
+
 (defun elaborate-infer (state context surface)
   (let ((context (ensure-kernel-context context))
         (global-env (elaboration-state-global-env state)))
@@ -4420,8 +4477,7 @@
       ((surface-mutual-p surface)
        (elaborate-mutual-infer state context surface))
       ((surface-section-p surface)
-       (elaborate-fail :unsupported-section
-                       "sections are not supported in stage 2" surface))
+       (elaborate-section-infer state context surface))
       ((surface-sequence-p surface)
        (elaborate-sequence-infer state context surface))
       ((surface-import-p surface)
@@ -4474,8 +4530,7 @@
       ((surface-where-p surface)
        (elaborate-where-infer state context surface))
       ((surface-hole-p surface)
-       (elaborate-fail :unsupported-hole
-                       "holes are not supported in stage 2" surface))
+       (elaborate-hole-infer state context surface))
       ((surface-impossible-p surface)
        (elaborate-fail :unsupported-impossible
                        "impossible is not supported in stage 2" surface))
@@ -4577,6 +4632,10 @@
                        surface))
       ((surface-lambda-p surface)
        (elaborate-lambda-check state context surface expected-type))
+      ((surface-section-p surface)
+       (elaborate-section-check state context surface expected-type))
+      ((surface-hole-p surface)
+       (elaborate-hole-check state context surface expected-type))
       ((surface-if-p surface)
        (elaborate-if-check state context surface expected-type))
       ((surface-as-p surface)
