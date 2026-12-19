@@ -365,3 +365,75 @@ oracle f = {
             (stage7-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(test stage7-osworld-entry-lifecycle
+  (let* ((source
+           "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
+main = w0 =>
+  let r = os.start(w0) in
+  let io1 = os.print(\"hello\\n\", r.io) in
+  os.exit(io1, r.world)")
+         (result nil)
+         (output
+           (with-output-to-string (out)
+             (let ((*standard-output* out))
+               (setf result (castam:run-source source))))))
+    (is (castam::rt-handle-p result))
+    (is (eq :done (castam::rt-handle-state result)))
+    (is (= 0 (castam::rt-handle-exit-code result)))
+    (is (equal (format nil "hello~%") output)))
+  (let* ((source
+           "showArgs: (List(String), affine IO) -> affine IO
+showArgs <- (@Nil, io) => io
+          <| (@Cons(s, rest), io) => showArgs(rest, os.print(s, io))
+main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
+main = w0 =>
+  let r = os.start(w0) in
+  let io1 = showArgs(r.args, r.io) in
+  os.exit(io1, r.world)")
+         (result nil)
+         (output
+           (with-output-to-string (out)
+             (let ((*standard-output* out))
+               (setf result (castam:run-source source :args '("a" "b")))))))
+    (is (castam::rt-handle-p result))
+    (is (eq :done (castam::rt-handle-state result)))
+    (is (equal "ab" output)))
+  (let* ((source
+           "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
+main = w0 =>
+  let r = os.start(w0) in
+  os.exitFailure(3, r.io, r.world)")
+         (result (castam:run-source source)))
+    (is (castam::rt-handle-p result))
+    (is (eq :done (castam::rt-handle-state result)))
+    (is (= 3 (castam::rt-handle-exit-code result))))
+  (is (eq :entry-not-zero-arity
+          (stage7-diagnostic-code
+           (castam:run-source "main: Int -> Int = x => x")))))
+
+(test stage7-os-readline-and-random
+  (let* ((input (make-string-input-stream (format nil "line~%"))))
+    (let ((*standard-input* input))
+      (let ((result (castam:run-source
+                     "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
+main = w0 =>
+  let r = os.start(w0) in
+  let line = os.readLine(r.io) in
+  let io1 = os.print(line.line, line.next) in
+  os.exit(io1, r.world)")))
+        (is (castam::rt-handle-p result))
+        (is (eq :done (castam::rt-handle-state result))))))
+  (let* ((io (castam::make-rt-io-witness))
+         (primitive (castam::lookup-oracle-primitive "std:os.randomInt"))
+         (result (castam::apply-oracle-primitive
+                  primitive
+                  (list (castam::make-rt-integer :value 1)
+                        (castam::make-rt-integer :value 5)
+                        io)
+                  nil))
+         (slots (castam::rt-record-slots result)))
+    (is (= 2 (length slots)))
+    (is (castam::rt-integer-p (first slots)))
+    (is (<= 1 (castam::rt-integer-value (first slots)) 5))
+    (is (castam::rt-io-witness-p (second slots)))))

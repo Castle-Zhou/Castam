@@ -88,7 +88,8 @@
         (cons "Void" "std:Void")
         (cons "Unit" "std:Unit")
         (cons "IO" "std:IO")
-        (cons "World" "std:World")))
+        (cons "World" "std:World")
+        (cons "OSState" "std:OSState")))
 
 (defparameter *builtin-value-names* nil)
 
@@ -109,10 +110,17 @@
     ("eqString" . "std:eqString")
     ("ltString" . "std:ltString")
     ("concatString" . "std:concatString")
-    ("eqBool" . "std:eqBool")))
+    ("eqBool" . "std:eqBool")
+    ("os.print" . "std:os.print")
+    ("os.readLine" . "std:os.readLine")
+    ("os.randomInt" . "std:os.randomInt")
+    ("os.start" . "std:os.start")
+    ("os.exit" . "std:os.exit")
+    ("os.exitFailure" . "std:os.exitFailure")))
 
 (defparameter *reserved-surface-names*
-  (list "Int" "Float" "String" "Bool" "Nat" "Void" "Unit" "IO" "World" "Type"
+  (list "Int" "Float" "String" "Bool" "Nat" "Void" "Unit" "IO" "World"
+        "OSState" "Type"
         *true-constructor-name* *false-constructor-name*
         "Z" "S" "Equal" *refl-constructor-name* "rewrite"
         "Acc" *acc-intro-constructor-name* "wfRec"))

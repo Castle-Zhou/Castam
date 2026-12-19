@@ -47,4 +47,6 @@
 
 (defstruct rt-handle
   token
-  representation)
+  representation
+  state
+  exit-code)

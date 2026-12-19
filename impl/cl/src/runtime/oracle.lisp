@@ -1,5 +1,8 @@
 (in-package #:castam)
 
+(defvar *program-arguments* nil)
+(defvar *os-world-counter* 0)
+
 (define-condition runtime-error (error)
   ((code :initarg :code :reader runtime-error-code)
    (message :initarg :message :reader runtime-error-message)
@@ -152,7 +155,13 @@
     ("std:eqString" . 2)
     ("std:ltString" . 2)
     ("std:concatString" . 2)
-    ("std:eqBool" . 2)))
+    ("std:eqBool" . 2)
+    ("std:os.print" . 2)
+    ("std:os.readLine" . 1)
+    ("std:os.randomInt" . 3)
+    ("std:os.start" . 1)
+    ("std:os.exit" . 2)
+    ("std:os.exitFailure" . 3)))
 
 (defun lookup-oracle-primitive (id)
   (let ((entry (assoc id *oracle-primitive-arities* :test #'string=)))
@@ -220,6 +229,65 @@
        :name *false-constructor-name*
        :unique-id *false-constructor-unique-id*
        :slots nil)))
+
+(defun oracle-require-handle (value state term)
+  (unless (and (rt-handle-p value)
+               (eq (rt-handle-representation value) :os-world)
+               (eq (rt-handle-state value) state))
+    (signal-runtime-error
+     :invalid-osworld-token
+     (format nil "expected OSWorld token in state ~S" state)
+     :term term
+     :value value))
+  value)
+
+(defun oracle-require-io (value term)
+  (unless (rt-io-witness-p value)
+    (signal-runtime-error
+     :invalid-io-token
+     "expected affine IO witness"
+     :term term
+     :value value))
+  value)
+
+(defun oracle-require-arguments-count (arguments count term)
+  (unless (= (length arguments) count)
+    (signal-runtime-error
+     :arity-mismatch
+     (format nil "expected ~D argument~:P, got ~D"
+             count (length arguments))
+     :term term))
+  arguments)
+
+(defun oracle-list-from-strings (strings)
+  (let ((result
+          (make-rt-constructor
+           :tag 1
+           :name "Nil"
+           :unique-id nil
+           :slots nil)))
+    (dolist (string (reverse strings) result)
+      (setf result
+            (make-rt-constructor
+             :tag 0
+             :name "Cons"
+             :unique-id nil
+             :slots (list (make-rt-string :value string) result))))))
+
+(defun oracle-next-osworld-handle (state &optional exit-code)
+  (make-rt-handle
+   :token (format nil "os-world-~D" (incf *os-world-counter*))
+   :representation :os-world
+   :state state
+   :exit-code exit-code))
+
+(defun oracle-os-argument (arguments index term)
+  (let ((value (nth index arguments)))
+    (cond
+      ((rt-io-witness-p value) value)
+      ((rt-integer-p value) (rt-integer-value value))
+      ((rt-string-p value) (rt-string-value value))
+      (t value))))
 
 (defun apply-oracle-primitive (primitive arguments term)
   (let ((name (rt-primitive-name primitive))
@@ -307,6 +375,57 @@
        (oracle-rt-boolean
         (eq (oracle-bool-argument arguments 0 term)
             (oracle-bool-argument arguments 1 term))))
+      ((string= name "std:os.print")
+       (oracle-require-arguments-count arguments 2 term)
+       (let ((string (oracle-string-argument arguments 0 term))
+             (io (oracle-require-io (nth 1 arguments) term)))
+         (write-string string *standard-output*)
+         (finish-output *standard-output*)
+         io))
+      ((string= name "std:os.readLine")
+       (oracle-require-arguments-count arguments 1 term)
+       (let ((io (oracle-require-io (nth 0 arguments) term)))
+         (make-rt-record
+          :slots (list (make-rt-string
+                        :value (or (read-line *standard-input* nil "")
+                                   ""))
+                       io))))
+      ((string= name "std:os.randomInt")
+       (oracle-require-arguments-count arguments 3 term)
+       (let* ((lo (oracle-int-argument arguments 0 term))
+              (hi (oracle-int-argument arguments 1 term))
+              (io (oracle-require-io (nth 2 arguments) term)))
+         (when (> lo hi)
+           (signal-runtime-error :invalid-argument
+                                 "randomInt lower bound exceeds upper bound"
+                                 :term term))
+         (make-rt-record
+          :slots (list (make-rt-integer
+                        :value (+ lo (random (1+ (- hi lo)))))
+                       io))))
+      ((string= name "std:os.start")
+       (oracle-require-arguments-count arguments 1 term)
+       (let ((world (oracle-require-handle (nth 0 arguments) :ready term)))
+         (declare (ignore world))
+         (make-rt-record
+          :slots (list (oracle-next-osworld-handle :running)
+                       (make-rt-io-witness)
+                       (oracle-list-from-strings *program-arguments*)))))
+      ((string= name "std:os.exit")
+       (oracle-require-arguments-count arguments 2 term)
+       (let ((io (oracle-require-io (nth 0 arguments) term))
+             (world (oracle-require-handle (nth 1 arguments)
+                                           :running term)))
+         (declare (ignore io world))
+         (oracle-next-osworld-handle :done 0)))
+      ((string= name "std:os.exitFailure")
+       (oracle-require-arguments-count arguments 3 term)
+       (let ((code (oracle-int-argument arguments 0 term))
+             (io (oracle-require-io (nth 1 arguments) term))
+             (world (oracle-require-handle (nth 2 arguments)
+                                           :running term)))
+         (declare (ignore io world))
+         (oracle-next-osworld-handle :done code)))
       (t
        (signal-runtime-error :unknown-global
                              (format nil "unknown oracle primitive ~S" name)

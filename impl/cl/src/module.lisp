@@ -245,9 +245,10 @@
     (core-syntax-error (condition)
       (core-syntax-error->diagnostic condition))))
 
-(defun run-project (root &key (module "main") (entry "main") search-roots)
+(defun run-project
+    (root &key (module "main") (entry "main") search-roots (args nil))
   (let ((checked (check-project root :module module
                                      :search-roots search-roots)))
     (if (diagnostic-p checked)
         checked
-        (run-checked-program checked module entry))))
+        (run-checked-program checked module entry :args args))))

@@ -448,17 +448,41 @@
                :span (pattern-binding-span binding)))))))
 
 (defun semantic-known-multiplicity (type inherited)
-  (if (eq inherited :erased)
-      :erased
-      (let ((leaves
-              (mc-type-leaves
-               type '(0) inherited
-               (make-hash-table :test #'equal) 0)))
-        (let ((joined (mc-join-all (mapcar #'cdr leaves))))
-          (cond
-            ((not (eq joined :default)) joined)
-            ((not (eq inherited :default)) inherited)
-            (t :default))))))
+  (let ((value (handler-case (force-semantic-value type)
+                 (core-eval-error () nil))))
+    (cond
+      ((null value)
+       (if (eq inherited :erased) :erased inherited))
+      ((sem-multiplicity-type-p value)
+       (let* ((combined
+                (mc-combine inherited
+                            (sem-multiplicity-type-multiplicity value))))
+         (if (eq combined :default)
+             (semantic-known-multiplicity
+              (sem-multiplicity-type-type value) :default)
+             combined)))
+      ((sem-newtype-type-p value)
+       (semantic-known-multiplicity
+        (sem-newtype-type-underlying value) inherited))
+      ((sem-choice-type-p value)
+       (let ((leaves
+               (mc-type-leaves
+                value '(0) inherited
+                (make-hash-table :test #'equal) 0)))
+         (let ((joined (mc-join-all (mapcar #'cdr leaves))))
+           (if (not (eq joined :default))
+               joined
+               (if (eq inherited :erased) :erased inherited)))))
+      ((sem-pi-group-p value)
+       (let ((combined
+               (mc-combine inherited
+                           (core-pi-group-outer-multiplicity
+                            (sem-pi-group-term value)))))
+         combined))
+      ((sem-record-type-p value)
+       (if (eq inherited :erased) :erased inherited))
+      (t
+       (if (eq inherited :erased) :erased inherited)))))
 
 (defun core-expression-known-multiplicity (state context core)
   (let ((global-env (elaboration-state-global-env state)))
@@ -516,7 +540,47 @@
            ((or (eq left :linear) (eq right :linear)) :linear)
            ((or (eq left :affine) (eq right :affine)) :affine)
            (t :default))))
-      (t :default))))
+      ((core-app-group-p core)
+       (let ((function-type
+               (handler-case
+                   (infer-core-term global-env context
+                                    (core-app-group-function core))
+                 (core-type-error () nil)
+                 (core-eval-error () nil))))
+         (if (and function-type (sem-pi-group-p function-type))
+             (let* ((pi-term (sem-pi-group-term function-type))
+                    (declared
+                      (core-effective-pi-result-multiplicity pi-term)))
+               (if (not (eq declared :default))
+                   declared
+                   (let* ((arguments
+                            (core-app-group-arguments core))
+                          (values
+                            (mapcar
+                             (lambda (argument)
+                               (handler-case
+                                   (kernel-evaluate-type
+                                    global-env context argument)
+                                 (core-eval-error () nil)))
+                             arguments))
+                          (result-type
+                            (when (every #'identity values)
+                              (handler-case
+                                  (instantiate-pi-result function-type values)
+                                (core-eval-error () nil)))))
+                     (if result-type
+                         (semantic-known-multiplicity result-type :default)
+                         :default))))
+             :default)))
+      (t
+       (let ((type
+               (handler-case
+                   (infer-core-term global-env context core)
+                 (core-type-error () nil)
+                 (core-eval-error () nil))))
+         (if type
+             (semantic-known-multiplicity type :default)
+             :default))))))
 
 (defun make-pattern-subject-let
     (rhs-core rhs-type inner base-depth span
@@ -2480,6 +2544,17 @@
          (key (surface-projection-key node))
          (object-surface (surface-projection-object node)))
     (when (surface-variable-p object-surface)
+      (let ((dotted
+              (format nil "~A.~A"
+                      (surface-variable-name object-surface) key)))
+        (let ((oracle-id
+                (cdr (assoc dotted *builtin-oracle-names* :test #'string=))))
+          (when oracle-id
+            (let ((core (make-core-global
+                         :id oracle-id :span (surface-span node))))
+              (return-from elaborate-projection-infer
+                (values core
+                        (infer-core-term global-env context core)))))))
       (multiple-value-bind (core type found)
           (elaborate-method-reference
            state context key (surface-variable-name object-surface))

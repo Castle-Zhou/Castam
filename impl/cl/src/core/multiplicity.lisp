@@ -929,8 +929,18 @@
     (multiple-value-bind (value-actual value-usage)
         (mc-analyze context value-term value-runtime-p binder-type)
       (when runtime-p
-        (mc-check-compatible value-actual required value-term
-                             "let value"))
+        (let ((type-leaf-join
+                (mc-join-all
+                 (mapcar #'cdr
+                         (mc-type-leaves
+                          binder-type '(0) :default
+                          (make-hash-table :test #'equal) 0)))))
+          (unless (multiplicity-compatible-p value-actual required)
+            (unless (and (eq required :default)
+                         (multiplicity-compatible-p
+                          value-actual type-leaf-join))
+              (mc-check-compatible value-actual required value-term
+                                   "let value")))))
       (let* ((inner
                (mc-context-extend
                 context

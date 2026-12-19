@@ -30,6 +30,9 @@
   value
   span)
 
+(defstruct erased-runtime-value
+  value)
+
 (defstruct erased-lam
   params
   body

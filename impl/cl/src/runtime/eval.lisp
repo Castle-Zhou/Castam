@@ -203,6 +203,8 @@
                                :term control))))))))
                 (erased-literal
                  (produce (oracle-literal-value control)))
+                (erased-runtime-value
+                 (produce (erased-runtime-value-value control)))
                 (erased-lam
                  (produce
                   (make-rt-closure

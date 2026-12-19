@@ -135,14 +135,16 @@
   (flet ((global (id)
            (make-core-global :id id))
          (definition (id kind signature body &key (unrestricted-p nil)
-                                                   (runtime-representation nil))
+                                                   (runtime-representation nil)
+                                                   (total-p t)
+                                                   (pure-p t))
            (make-core-definition
             :id id
             :kind kind
             :signature signature
             :body body
-            :total-p t
-            :pure-p t
+            :total-p total-p
+            :pure-p pure-p
             :unrestricted-p unrestricted-p
             :runtime-representation runtime-representation)))
     (let* ((type-zero (make-core-universe :level (global "std:Z")))
@@ -179,6 +181,45 @@
                :result type-zero
                :total-p nil)
               :total-p nil))
+           (osstate-specs
+             (list (make-core-constructor-spec
+                    :name "Ready" :payload-types nil
+                    :unique-id "std:OSState:ctor:Ready")
+                   (make-core-constructor-spec
+                    :name "Running" :payload-types nil
+                    :unique-id "std:OSState:ctor:Running")
+                   (make-core-constructor-spec
+                    :name "Done" :payload-types nil
+                    :unique-id "std:OSState:ctor:Done")))
+           (osstate-choice
+             (make-core-choice :constructors osstate-specs
+                               :nominal-id "std:OSState"))
+           (osstate-ready
+             (make-core-constructor
+              :owner (global "std:OSState") :name "Ready"
+              :unique-id "std:OSState:ctor:Ready" :arguments nil))
+           (osstate-running
+             (make-core-constructor
+              :owner (global "std:OSState") :name "Running"
+              :unique-id "std:OSState:ctor:Running" :arguments nil))
+           (osstate-done
+             (make-core-constructor
+              :owner (global "std:OSState") :name "Done"
+              :unique-id "std:OSState:ctor:Done" :arguments nil))
+           (osworld-type
+             (lambda (state-value)
+               (make-core-app-group
+                :function
+                (make-core-app-group
+                 :function (global "std:World")
+                 :arguments (list (global "std:OSState")))
+                :arguments (list state-value)
+                :span nil)))
+           (list-string-type
+             (make-core-app-group
+              :function (global "std:List")
+              :arguments (list (global "std:String"))))
+           (io-type (global "std:IO"))
            (empty-record (make-core-record-type :fields nil))
            (true-spec (make-core-constructor-spec
                        :name *true-constructor-name*
@@ -254,6 +295,149 @@
                                   :runtime-representation :io-witness))
        (cons "std:World" (definition "std:World" :oracle world-type nil
                                      :runtime-representation :opaque-handle))
+       (cons "std:OSState"
+             (definition "std:OSState" :nominal type-zero osstate-choice))
+       (cons "std:os.print"
+             (definition "std:os.print" :oracle
+                         (make-core-pi-group
+                          :binders (list
+                                    (make-core-binder
+                                     :name "s" :type string
+                                     :multiplicity :default
+                                     :visibility :explicit
+                                     :relevance :runtime)
+                                    (make-core-binder
+                                     :name "io" :type io-type
+                                     :multiplicity :affine
+                                     :visibility :explicit
+                                     :relevance :runtime))
+                          :result io-type
+                          :result-multiplicity :affine
+                          :total-p nil)
+                         nil :total-p nil))
+       (cons "std:os.readLine"
+             (definition "std:os.readLine" :oracle
+                         (make-core-pi-group
+                          :binders (list
+                                    (make-core-binder
+                                     :name "io" :type io-type
+                                     :multiplicity :affine
+                                     :visibility :explicit
+                                     :relevance :runtime))
+                          :result
+                          (make-core-record-type
+                           :fields
+                           (list
+                            (make-core-field :name "line" :type string
+                                             :multiplicity :default
+                                             :relevance :runtime)
+                            (make-core-field :name "next" :type io-type
+                                             :multiplicity :affine
+                                             :relevance :runtime)))
+                          :total-p nil)
+                         nil :total-p nil))
+       (cons "std:os.randomInt"
+             (definition "std:os.randomInt" :oracle
+                         (make-core-pi-group
+                          :binders (list
+                                    (make-core-binder
+                                     :name "lo" :type int
+                                     :multiplicity :default
+                                     :visibility :explicit
+                                     :relevance :runtime)
+                                    (make-core-binder
+                                     :name "hi" :type int
+                                     :multiplicity :default
+                                     :visibility :explicit
+                                     :relevance :runtime)
+                                    (make-core-binder
+                                     :name "io" :type io-type
+                                     :multiplicity :affine
+                                     :visibility :explicit
+                                     :relevance :runtime))
+                          :result
+                          (make-core-record-type
+                           :fields
+                           (list
+                            (make-core-field :name "value" :type int
+                                             :multiplicity :default
+                                             :relevance :runtime)
+                            (make-core-field :name "next" :type io-type
+                                             :multiplicity :affine
+                                             :relevance :runtime)))
+                          :total-p nil)
+                         nil :total-p nil))
+       (cons "std:os.start"
+             (definition "std:os.start" :oracle
+                         (make-core-pi-group
+                          :binders (list
+                                    (make-core-binder
+                                     :name "w"
+                                     :type (funcall osworld-type osstate-ready)
+                                     :multiplicity :affine
+                                     :visibility :explicit
+                                     :relevance :runtime))
+                          :result
+                          (make-core-record-type
+                           :fields
+                           (list
+                            (make-core-field
+                             :name "world"
+                             :type (funcall osworld-type osstate-running)
+                             :multiplicity :affine
+                             :relevance :runtime)
+                            (make-core-field :name "io" :type io-type
+                                             :multiplicity :affine
+                                             :relevance :runtime)
+                            (make-core-field :name "args"
+                                             :type list-string-type
+                                             :multiplicity :default
+                                             :relevance :runtime)))
+                          :total-p nil)
+                         nil :total-p nil))
+       (cons "std:os.exit"
+             (definition "std:os.exit" :oracle
+                         (make-core-pi-group
+                          :binders (list
+                                    (make-core-binder
+                                     :name "io" :type io-type
+                                     :multiplicity :affine
+                                     :visibility :explicit
+                                     :relevance :runtime)
+                                    (make-core-binder
+                                     :name "w"
+                                     :type (funcall osworld-type osstate-running)
+                                     :multiplicity :affine
+                                     :visibility :explicit
+                                     :relevance :runtime))
+                          :result (funcall osworld-type osstate-done)
+                          :result-multiplicity :affine
+                          :total-p nil)
+                         nil :total-p nil))
+       (cons "std:os.exitFailure"
+             (definition "std:os.exitFailure" :oracle
+                         (make-core-pi-group
+                          :binders (list
+                                    (make-core-binder
+                                     :name "code" :type int
+                                     :multiplicity :default
+                                     :visibility :explicit
+                                     :relevance :runtime)
+                                    (make-core-binder
+                                     :name "io" :type io-type
+                                     :multiplicity :affine
+                                     :visibility :explicit
+                                     :relevance :runtime)
+                                    (make-core-binder
+                                     :name "w"
+                                     :type (funcall osworld-type osstate-running)
+                                     :multiplicity :affine
+                                     :visibility :explicit
+                                     :relevance :runtime))
+                          :result (funcall osworld-type osstate-done)
+                          :result-multiplicity :affine
+                          :total-p nil)
+                         nil :total-p nil))
        (cons "std:Z" (definition "std:Z" :oracle nat nil))
        (cons "std:S" (definition "std:S" :oracle s-type nil))
        (cons "std:max" (definition "std:max" :oracle max-type nil))

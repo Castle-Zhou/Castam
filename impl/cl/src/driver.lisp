@@ -73,7 +73,50 @@
     (core-syntax-error (condition)
       (core-syntax-error->diagnostic condition))))
 
-(defun run-checked-program (checked-program module-name entry)
+(defun osworld-reference-type (state)
+  (make-core-app-group
+   :function
+   (make-core-app-group
+    :function (make-core-global :id "std:World")
+    :arguments (list (make-core-global :id "std:OSState")))
+   :arguments
+   (list (make-core-constructor
+          :owner (make-core-global :id "std:OSState")
+          :name state
+          :unique-id (format nil "std:OSState:ctor:~A" state)
+          :arguments nil))))
+
+(defun entry-type-kind (declared-type global-env)
+  (let* ((pi-term (sem-pi-group-term declared-type))
+         (binders (core-pi-group-binders pi-term)))
+    (cond
+      ((null binders) :zero)
+      ((= 1 (length binders))
+       (let* ((binder (first binders))
+              (domain (instantiate-pi-domain declared-type nil))
+              (result (instantiate-pi-result
+                       declared-type (list (make-sem-neutral-var 0))))
+              (ready-reference
+                (eval-core (osworld-reference-type "Ready") nil global-env))
+              (done-reference
+                (eval-core (osworld-reference-type "Done") nil global-env)))
+         (when (and (eq (core-effective-binder-multiplicity binder)
+                        :affine)
+                    (eq (core-effective-pi-result-multiplicity pi-term)
+                        :affine)
+                    (multiple-value-bind (ok reason)
+                        (convert-type domain ready-reference)
+                      (declare (ignore reason))
+                      ok)
+                    (multiple-value-bind (ok reason)
+                        (convert-type result done-reference)
+                      (declare (ignore reason))
+                      ok))
+           :osworld)))
+      (t nil))))
+
+(defun run-checked-program
+    (checked-program module-name entry &key (args nil))
   (let* ((global-env (checked-program-global-env checked-program))
          (entry-id (format nil "~A:~A" module-name entry))
          (definition (lookup-core-definition global-env entry-id)))
@@ -95,46 +138,68 @@
            :message (format nil "entry ~S does not have a function type"
                             entry-id)
            :details (list :entry entry-id))))
-      (unless (null
-               (core-pi-group-binders
-                (sem-pi-group-term declared-type)))
-        (return-from run-checked-program
-          (make-diagnostic
-           :phase :driver
-           :code :entry-not-zero-arity
-           :message (format nil "entry ~S must be a zero-parameter function"
-                            entry-id)
-           :details (list :entry entry-id)))))
-    (handler-case
-        (let* ((erased-program (erase-program checked-program))
-               (entry-definition
-                 (find entry-id
-                       (erased-program-definitions erased-program)
-                       :key #'erased-definition-id
-                       :test #'string=)))
-          (unless entry-definition
-            (return-from run-checked-program
-              (make-diagnostic
-               :phase :erasure
-               :code :entry-not-runtime
-               :message (format nil "entry ~S has no runtime definition"
-                                entry-id)
-               :details (list :entry entry-id))))
-          (eval-erased-term
-           (make-erased-app
-            :function (make-erased-global :id entry-id)
-            :arguments nil)
-           erased-program))
-      (erasure-error (condition)
-        (erasure-error->diagnostic condition))
-      (runtime-error (condition)
-        (runtime-error->diagnostic condition)))))
+      (let ((kind (entry-type-kind declared-type global-env)))
+        (unless kind
+          (return-from run-checked-program
+            (make-diagnostic
+             :phase :driver
+             :code :entry-not-zero-arity
+             :message
+             (format nil
+                     "entry ~S must be a zero-parameter function or an affine OSWorld entry"
+                     entry-id)
+             :details (list :entry entry-id))))
+        (handler-case
+            (let* ((erased-program (erase-program checked-program))
+                   (entry-definition
+                     (find entry-id
+                           (erased-program-definitions erased-program)
+                           :key #'erased-definition-id
+                           :test #'string=)))
+              (unless entry-definition
+                (return-from run-checked-program
+                  (make-diagnostic
+                   :phase :erasure
+                   :code :entry-not-runtime
+                   :message (format nil "entry ~S has no runtime definition"
+                                    entry-id)
+                   :details (list :entry entry-id))))
+              (let* ((entry-arguments
+                       (if (eq kind :osworld)
+                           (list
+                            (make-erased-runtime-value
+                             :value
+                             (make-rt-handle
+                              :token "os-world-0"
+                              :representation :os-world
+                              :state :ready)))
+                           nil))
+                     (value
+                       (let ((*program-arguments* args))
+                         (eval-erased-term
+                          (make-erased-app
+                           :function (make-erased-global :id entry-id)
+                           :arguments entry-arguments)
+                          erased-program))))
+                (when (eq kind :osworld)
+                  (unless (and (rt-handle-p value)
+                               (eq (rt-handle-state value) :done))
+                    (signal-runtime-error
+                     :osworld-not-done
+                     "OSWorld entry must return an OSWorld(Done) token"
+                     :value value)))
+                value))
+          (erasure-error (condition)
+            (erasure-error->diagnostic condition))
+          (runtime-error (condition)
+            (runtime-error->diagnostic condition)))))))
 
 (defun run-source (source
                    &key
                      (module-name "main")
-                     (entry "main"))
+                     (entry "main")
+                     (args nil))
   (let ((checked (check-source source :module-name module-name)))
     (if (diagnostic-p checked)
         checked
-        (run-checked-program checked module-name entry))))
+        (run-checked-program checked module-name entry :args args))))

@@ -1175,7 +1175,8 @@
    :type (apply-match-refinements (branch-column-type column)
                                   refinements)
    :value (apply-match-refinements (branch-column-value column)
-                                   refinements)))
+                                   refinements)
+   :multiplicity (branch-column-multiplicity column)))
 
 (defun branch-constructor-pattern-matches-p (pattern spec)
   (and (surface-constructor-pattern-p pattern)
