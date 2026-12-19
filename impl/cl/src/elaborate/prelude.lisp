@@ -172,6 +172,7 @@ oracle Char.toLower: (Char) -> Char
 oracle lengthArray: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
 oracle lengthVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
 oracle headVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A)
+oracle toListVect: <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
 
 oracle integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
 oracle tailVect: <A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A)
@@ -368,6 +369,7 @@ Show = interface (A: Type) => { show: (A) -> String }
 Cast = interface (A: Type, B: Type) => { cast: (A) -> B }
 Hash = interface (A: Type | Eq(A)) => { hash: (A) -> Int }
 Sized = interface (T: Type) => { length: (T) -> Nat }
+Listable = interface (T: Type, A: Type) => { toList: (T) -> List(A) }
 Head = interface (T: Type, A: Type) => { head: (T) -> Maybe(A) }
 Tail = interface (T: Type) => { tail: (T) -> Maybe(T) }
 Append = interface (T: Type) => { append: (T, T) -> T }
@@ -486,6 +488,27 @@ Zip((A: Type) => Vect(n, A)) = impl <n: Nat> {
 
 Sized(Vect(n, A)) = impl <n: Nat, A: Type> { length = (xs) => lengthVect<A>(xs) }
 Sized(Array(n, A)) = impl <n: Nat, A: Type> { length = (arr) => lengthArray<A>(arr) }
+
+Listable(List(A), A) = impl <A: Type> { toList = (xs) => xs }
+Listable(String, Char) = impl { toList = (xs) => String.toChars(xs) }
+Listable(Vect(n, A), A) = impl <n: Nat, A: Type> {
+  toList = (xs) => toListVect<A>(xs)
+}
+Listable(Array(n, A), A) = impl <n: Nat, A: Type> {
+  toList = (arr) => toListVect<A>(Array.toVect(arr))
+}
+
+foreachList: <A: Type>((A) -> affine IO -> affine IO, List(A)) -> affine IO -> affine IO
+foreachList <- <A: Type>(
+  (f, @Nil) => (io: affine IO) => io
+  <| (f, @Cons(x, xs)) => (io: affine IO) => foreachList<A>(f, xs)(f(x)(io))
+)
+
+foreach: <T: Type, A: Type | Listable(T, A)>(
+  (A) -> affine IO -> affine IO, T
+) -> affine IO -> affine IO
+foreach = <T: Type, A: Type | Listable(T, A)>(f, container) =>
+  foreachList<A>(f, toList(container))
 
 Head(List(A), A) = impl <A: Type> { head = (xs) => headList<A>(xs) }
 Head(Vect(n, A), A) = impl <n: Nat, A: Type> { head = (xs) => headVect<A>(xs) }

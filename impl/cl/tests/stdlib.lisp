@@ -833,6 +833,87 @@ main: () -> Int = () =>
 
 
 
+(defun stdlib-listable-source (source)
+  (concatenate 'string
+               "asList: <T: Type, A: Type | Listable(T, A)>(T) -> List(A)
+asList = <T: Type, A: Type | Listable(T, A)>(x) => Listable.toList<T, A>(x)
+"
+               source))
+
+(test stdlib-listable-core-and-module-instances
+  (is (equal "Cons(1, Cons(2, Nil))"
+             (stdlib-format-source
+              (stdlib-listable-source
+               "main: () -> List(Int) = () => asList([1, 2])"))))
+  (is (equal "Cons('a', Cons('b', Nil))"
+             (stdlib-format-source
+              (stdlib-listable-source
+               "main: () -> List(Char) = () => asList(\"ab\")"))))
+  (is (equal "Cons(1, Cons(2, Cons(3, Nil)))"
+             (stdlib-format-source
+              (stdlib-listable-source
+               "v: Vect(3, Int) = [1, 2, 3]
+main: () -> List(Int) = () => asList(v)"))))
+  (is (equal "Cons(4, Cons(5, Nil))"
+             (stdlib-format-source
+              (stdlib-listable-source
+               "v: Vect(2, Int) = [4, 5]
+a: Array(2, Int) = Array.fromVect(v)
+main: () -> List(Int) = () => asList(a)"))))
+  (is (equal "Cons(1, Cons(2, Cons(3, Nil)))"
+             (stdlib-format-module
+              "std/set"
+              (stdlib-listable-source
+               "main: () -> List(Int) = () => asList(fromList<Int>([3, 1, 2]))"))))
+  (is (equal "Cons({\"a\", 2}, Nil)"
+             (stdlib-format-module
+              "std/map"
+              (stdlib-listable-source
+               "m: Map(String, Int) = fromList<String, Int>([{ first = \"a\", second = 2 }])
+main: () -> List(Pair(String, Int)) = () => asList(m)"))))
+  (is (equal "Cons(1, Cons(2, Nil))"
+             (stdlib-format-module
+              "std/queue"
+              (stdlib-listable-source
+               "main: () -> List(Int) = () => asList(fromList<Int>([1, 2]))"))))
+  (is (equal "Cons(1, Cons(2, Nil))"
+             (stdlib-format-module
+              "std/deque"
+              (stdlib-listable-source
+               "main: () -> List(Int) = () => asList(fromList<Int>([1, 2]))"))))
+  (is (equal "Cons(1, Cons(2, Nil))"
+             (stdlib-format-module
+              "std/stack"
+              (stdlib-listable-source
+               "main: () -> List(Int) = () => asList(fromList<Int>([1, 2]))"))))
+  (is (equal "Cons(1, Cons(2, Nil))"
+             (stdlib-format-module
+              "std/sequence"
+              (stdlib-listable-source
+               "main: () -> List(Int) = () => asList(fromList<Int>([1, 2]))"))))
+  (is (equal "Cons(1, Cons(2, Cons(3, Nil)))"
+             (stdlib-format-module
+              "std/heap"
+              (stdlib-listable-source
+               "main: () -> List(Int) = () => asList(fromList<Int>([3, 1, 2]))"))))
+  (is (equal "Cons(3, Cons(2, Cons(1, Nil)))"
+             (stdlib-format-module
+              "std/hash-set"
+              (stdlib-listable-source
+               "main: () -> List(Int) = () => asList(fromList<Int>([1, 2, 3]))"))))
+  (is (equal "Cons({1, \"a\"}, Nil)"
+             (stdlib-format-module
+              "std/hash-map"
+              (stdlib-listable-source
+               "m: HashMap(Int, String) = fromList<Int, String>([{ first = 1, second = \"a\" }])
+main: () -> List(Pair(Int, String)) = () => asList(m)"))))
+  (is (equal "Cons(10, Cons(20, Cons(30, Nil)))"
+             (stdlib-format-module
+              "std/zipper"
+              (stdlib-listable-source
+               "main: () -> List(Int) = () =>
+  fromList<Int>(1, [10, 20, 30]) |> ( (@Some(z)) => asList(z) <| (@None) => Nil )")))))
+
 (test stdlib-qualified-core-names
   (is (castam::checked-program-p
        (castam:check-source "main: () -> std.Bool = () => True")))

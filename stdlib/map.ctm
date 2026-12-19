@@ -101,5 +101,12 @@ Sized(Map(K, V)) = impl <K: Type, V: Type> {
   length = (m) => lengthList<Pair(K, V)>(mapEntries<K, V>(m))
 }
 
+Listable(Map(K, V), Pair(K, V)) = impl <K: Type, V: Type> {
+  toList = (m) => mapEntries<K, V>(m)
+}
+
 export { Map, Dict, empty, insert, lookup, delete, member, keys, values, toList, fromList }
-exportImpl { <K: Type, V: Type> Sized(Map(K, V)) }
+exportImpl {
+  <K: Type, V: Type> Sized(Map(K, V)),
+  <K: Type, V: Type> Listable(Map(K, V), Pair(K, V))
+}

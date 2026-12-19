@@ -206,6 +206,7 @@
     ("std:lengthArray" . 1)
     ("std:lengthVect" . 1)
     ("std:headVect" . 1)
+    ("std:toListVect" . 1)
     ("std:appendVect" . 2)
     ("std:integerToFin" . 2)
     ("std:tailVect" . 1)
@@ -654,6 +655,22 @@
       :tag 0 :name "FS" :unique-id nil
       :slots (list (oracle-rt-fin (1- index) (1- depth) term))))))
 
+(defun oracle-list-from-values (values)
+  (let ((result
+          (make-rt-constructor
+           :tag 1
+           :name "Nil"
+           :unique-id nil
+           :slots nil)))
+    (loop for index from (1- (length values)) downto 0
+          do (setf result
+                   (make-rt-constructor
+                    :tag 0
+                    :name "Cons"
+                    :unique-id nil
+                    :slots (list (aref values index) result))))
+    result))
+
 (defun oracle-list-from-strings (strings)
   (let ((result
           (make-rt-constructor
@@ -1041,6 +1058,10 @@
          (if (plusp (length elements))
              (oracle-rt-maybe-some (aref elements 0))
              (oracle-rt-maybe-none))))
+      ((string= name "std:toListVect")
+       (oracle-require-arguments-count arguments 1 term)
+       (oracle-list-from-values
+        (oracle-vect-elements (nth 0 arguments) term)))
       ((string= name "std:appendVect")
        (oracle-require-arguments-count arguments 2 term)
        (let* ((left (oracle-vect-elements (nth 0 arguments) term))

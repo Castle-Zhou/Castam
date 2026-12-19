@@ -103,6 +103,24 @@ main = (w0) =>
     (is (castam::diagnostic-p result))
     (is (eq :invalid-argument (castam::diagnostic-code result)))))
 
+(test os-foreach-effectful-traversal
+  (let* ((source
+           "printItem: (Int) -> affine IO -> affine IO = x => io => os.print(show(x))(io)
+main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
+  let io1 = foreach<List(Int), Int>(printItem, [1, 2, 3])(io0) in
+  os.exit(io1)(w1)")
+         (result nil)
+         (output
+           (with-output-to-string (stream)
+             (let ((*standard-output* stream))
+               (setf result (os-run-world source))))))
+    (is (castam::rt-handle-p result))
+    (is (eq :done (castam::rt-handle-state result)))
+    (is (= 0 (castam::rt-handle-exit-code result)))
+    (is (equal "123" output))))
+
 (test os-world-alias-and-builtin-access
   (multiple-value-bind (result output)
       (os-run-project-with-output

@@ -270,6 +270,38 @@ appendList: <A: Type>(List(A), List(A)) -> List(A)
 
 `Set`、`Map`、`Sequence`、`Queue`、`Deque`、`Stack`、`Heap`、`HashSet`、`HashMap` 都有 `Sized` 实例。`Sequence`、`Queue`、`Deque`、`Stack` 也有 `Head` / `Tail` / `Append`。`Heap` 有 `Head` / `Tail`，没有 `Append`。`Set`、`Map`、`HashSet`、`HashMap` 没有 `Head` / `Tail` / `Append`。
 
+## Listable 与 foreach
+
+```ctm
+Listable = interface (T: Type, A: Type) => {
+  toList: (T) -> List(A)
+}
+```
+
+实例：
+
+```ctm
+Listable(List(A), A) = impl <A: Type> { toList = (xs) => xs }
+Listable(String, Char) = impl { toList = (s) => String.toChars(s) }
+Listable(Vect(n, A), A) = impl <n: Nat, A: Type> { toList = (xs) => toListVect(xs) }
+Listable(Array(n, A), A) = impl <n: Nat, A: Type> {
+  toList = (arr) => toListVect(Array.toVect(arr))
+}
+```
+
+可选标准库容器也都有 `Listable` 实例：`Set(A)`、`Map(K, V)`、`HashMap(K, V)`、`HashSet(A)`、`Heap(A)`、`Queue(A)`、`Deque(A)`、`Stack(A)`、`Sequence(A)` 和 `ListZipper(A)`。这些实例在各自模块里，通过 `importImpl` 导出后才能在泛型上下文中使用。具体函数：
+
+```ctm
+toListVect: <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
+
+foreachList: <A: Type>((A) -> affine IO -> affine IO, List(A)) -> affine IO -> affine IO
+foreach: <T: Type, A: Type | Listable(T, A)>(
+  (A) -> affine IO -> affine IO, T
+) -> affine IO -> affine IO
+```
+
+`foreach` 按 `toList` 的顺序依次执行回调并串接 `affine IO`；它是 `foreachList` 在 `Listable` 之上的派生函数，不属于接口方法。回调需要柯里化成 `(A) -> affine IO -> affine IO`，例如 `x => io => os.print(show(x))(io)`。
+
 ## Functor、Applicative 与 Monad
 
 ```ctm
@@ -354,10 +386,10 @@ index: <A: Type>(n: erase Nat, i: Fin(n), vec: Vect(n, A)) -> A
 replicate: <A: Type>(n: Nat, A) -> Vect(n, A)
 appendVect: <A: Type>(n: erase Nat, m: erase Nat, Vect(n, A), Vect(m, A))
   -> Vect(plus(n, m), A)
-toList: <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
+toListVect: <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
 ```
 
-`length` 见 `Sized`，`head` 见 `Head`，`map` 见 `Functor`，`zipWith` 见 `Zip`。
+`length` 见 `Sized`，`head` 见 `Head`，`map` 见 `Functor`，`zipWith` 见 `Zip`，`toList` 见 `Listable`。
 
 ```ctm
 SizedVect = (A: Type) => { n: Nat, vec: Vect(n, A) }
@@ -417,7 +449,7 @@ M = import("std/map")
 @{ Map, insert } = import("std/map")
 ```
 
-容器自己的实现也在模块里。要用 `Sized(Set(A))` 这类实例，写 `importImpl "std/set"`。实现挂在独特类型上，所以先引入模块，再 `importImpl`。
+容器自己的实现也在模块里。要用 `Sized(Set(A))`、`Listable(Set(A), A)` 这类实例，写 `importImpl "std/set"`。实现挂在独特类型上，所以先引入模块，再 `importImpl`。
 
 ### Set
 

@@ -55,10 +55,15 @@ Append(Stack(A)) = impl <A: Type> {
   append = (left, right) => append<A>(left, right)
 }
 
+Listable(Stack(A), A) = impl <A: Type> {
+  toList = (s) => stackItems<A>(s)
+}
+
 export { Stack, empty, push, pop, head, tail, append, toList, fromList }
 exportImpl {
   <A: Type> Sized(Stack(A)),
   <A: Type> Head(Stack(A), A),
   <A: Type> Tail(Stack(A)),
-  <A: Type> Append(Stack(A))
+  <A: Type> Append(Stack(A)),
+  <A: Type> Listable(Stack(A), A)
 }

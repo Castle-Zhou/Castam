@@ -92,5 +92,12 @@ Sized(Set(A)) = impl <A: Type> {
   length = (s) => lengthList<A>(setItems<A>(s))
 }
 
+Listable(Set(A), A) = impl <A: Type> {
+  toList = (s) => setItems<A>(s)
+}
+
 export { Set, empty, insert, delete, member, union, intersection, difference, toList, fromList }
-exportImpl { <A: Type> Sized(Set(A)) }
+exportImpl {
+  <A: Type> Sized(Set(A)),
+  <A: Type> Listable(Set(A), A)
+}

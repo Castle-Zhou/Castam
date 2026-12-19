@@ -92,5 +92,12 @@ Sized(HashSet(A)) = impl <A: Type> {
   length = (s) => lengthList<A>(hashSetItems<A>(s))
 }
 
+Listable(HashSet(A), A) = impl <A: Type> {
+  toList = (s) => hashSetItems<A>(s)
+}
+
 export { HashSet, empty, insert, delete, member, union, intersection, difference, toList, fromList }
-exportImpl { <A: Type> Sized(HashSet(A)) }
+exportImpl {
+  <A: Type> Sized(HashSet(A)),
+  <A: Type> Listable(HashSet(A), A)
+}

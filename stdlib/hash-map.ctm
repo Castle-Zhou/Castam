@@ -90,5 +90,12 @@ Sized(HashMap(K, V)) = impl <K: Type, V: Type> {
   length = (m) => lengthList<Pair(K, V)>(hashMapEntries<K, V>(m))
 }
 
+Listable(HashMap(K, V), Pair(K, V)) = impl <K: Type, V: Type> {
+  toList = (m) => hashMapEntries<K, V>(m)
+}
+
 export { HashMap, empty, insert, lookup, delete, member, keys, values, toList, fromList }
-exportImpl { <K: Type, V: Type> Sized(HashMap(K, V)) }
+exportImpl {
+  <K: Type, V: Type> Sized(HashMap(K, V)),
+  <K: Type, V: Type> Listable(HashMap(K, V), Pair(K, V))
+}

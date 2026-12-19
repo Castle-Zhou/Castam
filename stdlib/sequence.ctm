@@ -65,6 +65,10 @@ Append(Sequence(A)) = impl <A: Type> {
     MkSeq(appendList<A>(seqItems<A>(left), seqItems<A>(right)))
 }
 
+Listable(Sequence(A), A) = impl <A: Type> {
+  toList = (s) => seqItems<A>(s)
+}
+
 Zip(Sequence) = impl {
   zipWith = <A: Type, B: Type, C: Type>(f, left, right) =>
     MkSeq(zipWithList<A, B, C>(f, seqItems<A>(left), seqItems<B>(right)))
@@ -76,5 +80,6 @@ exportImpl {
   <A: Type> Head(Sequence(A), A),
   <A: Type> Tail(Sequence(A)),
   <A: Type> Append(Sequence(A)),
+  <A: Type> Listable(Sequence(A), A),
   Zip(Sequence)
 }

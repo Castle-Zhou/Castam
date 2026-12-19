@@ -77,10 +77,15 @@ Append(Deque(A)) = impl <A: Type> {
   append = (left, right) => append<A>(left, right)
 }
 
+Listable(Deque(A), A) = impl <A: Type> {
+  toList = (d) => dequeItems<A>(d)
+}
+
 export { Deque, empty, pushFront, pushBack, popFront, popBack, head, tail, append, toList, fromList }
 exportImpl {
   <A: Type> Sized(Deque(A)),
   <A: Type> Head(Deque(A), A),
   <A: Type> Tail(Deque(A)),
-  <A: Type> Append(Deque(A))
+  <A: Type> Append(Deque(A)),
+  <A: Type> Listable(Deque(A), A)
 }
