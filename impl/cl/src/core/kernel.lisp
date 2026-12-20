@@ -555,9 +555,13 @@
              (if (not (core-definition-pure-p definition))
                  :impure-in-type
                  :non-total-in-type)
-             (format nil
-                     "definition ~S cannot be used in a type-level computation"
-                     id)
+             (if (not (core-definition-pure-p definition))
+                 (format nil
+                         "definition ~S is not pure and cannot be used in a type-level computation"
+                         id)
+                 (format nil
+                         "definition ~S lacks a termination proof and cannot be used in a type-level computation"
+                         id))
              :span (core-term-span term)
              :term term
              :id id))))))

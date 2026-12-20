@@ -260,6 +260,65 @@ loop <- (n) => loop(n)
 badUse: Vect(loop(0), Int) -> Int
 badUse = _ => 0"))))
 
+(test dependent-total-call-closure-and-type-boundary
+  (let ((diagnostic
+          (dependent-check "
+plusBad: (Nat, Nat) -> Nat
+plusBad <- (a, b) => plusBad(a, b)
+
+appendBad: <A: Type>(n: Nat, m: Nat, Vect(n, A), Vect(m, A)) ->
+  Vect(plusBad(n, m), A)
+appendBad = (n, m, xs, ys) => xs
+")))
+    (is (eq :non-total-in-type (castam::diagnostic-code diagnostic)))
+    (is (search "plusBad" (castam::diagnostic-message diagnostic)))
+    (is (search "termination proof"
+                (castam::diagnostic-message diagnostic))))
+  (is (eq :non-total-in-type
+          (dependent-code "
+loop: Nat -> Nat
+loop <- (n) => loop(n)
+
+via: Nat -> Nat
+via = (n) => loop(n)
+
+badUse: Vect(via(0), Int) -> Int
+badUse = _ => 0")))
+  (is (eq :not-total
+          (dependent-code "
+loop: Nat -> Nat
+loop <- (n) => loop(n)
+
+direct: total (Nat -> Nat)
+direct = (n) => loop(n)")))
+  (is (eq :not-total
+          (dependent-code "
+loop: Nat -> Nat
+loop <- (n) => loop(n)
+
+via: Nat -> Nat
+via = (n) => loop(n)
+
+chain: total (Nat -> Nat)
+chain = (n) => via(n)")))
+  (is (eq :not-total
+          (dependent-code "
+loop: Nat -> Nat
+loop <- (n) => loop(n)
+
+badType: (n: Nat) -> Type
+badType = (n) => Vect(loop(n), Int)")))
+  (let* ((program
+           (dependent-ok "
+loop: Nat -> Nat
+loop <- (n) => loop(n)
+
+via: Nat -> Nat
+via = (n) => loop(n)
+"))
+         (via-def (dependent-definition program "main:via")))
+    (is (not (castam::core-definition-total-p via-def)))))
+
 (test dependent-acc-wfrec-and-measure-rec
   (is (equal "Nil"
              (dependent-format "main: () -> List(Bool) = () => natToBin(0)")))

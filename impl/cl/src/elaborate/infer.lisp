@@ -880,6 +880,10 @@
                       :actual type
                       :term core))
     (resolve-ready-constraints state)
+    (let ((*kernel-type-position-global-env*
+            (elaboration-state-global-env state))
+          (*kernel-type-position-allowed-id* *current-definition-id*))
+      (kernel-check-type-term-globals core))
     (values core
             (kernel-evaluate-type
              (elaboration-state-global-env state)
