@@ -43,6 +43,7 @@
                                (:file "scheduler")
                                (:file "oracle")
                                (:file "eval")))
+                 (:file "analysis")
                  (:file "driver")
                  (:file "ffi")
                  (:file "module")

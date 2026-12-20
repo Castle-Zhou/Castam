@@ -13,6 +13,11 @@
   items
   span)
 
+;; parser recovery placeholder
+(defstruct surface-error
+  message
+  span)
+
 ;; conbination structure
 (defstruct surface-combination
   keys
@@ -325,6 +330,8 @@
      `(:program
        ,@(mapcar #'surface-ast->s-expression
                  (surface-program-items node))))
+    (surface-error
+     `(:error ,(surface-error-message node)))
     (surface-combination
      `(:combination
        ,@(mapcar #'surface-ast->s-expression

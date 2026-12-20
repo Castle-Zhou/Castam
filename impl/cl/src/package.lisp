@@ -24,7 +24,54 @@
            #:check-file
            #:run-file
            #:check-program-in-project
+           #:analyze-source
+           #:analyze-file
+           #:analyze-project
+           #:analyze-program-in-project
+           #:analysis-result
+           #:analysis-result-p
+           #:analysis-result-module-name
+           #:analysis-result-source
+           #:analysis-result-path
+           #:analysis-result-surface
+           #:analysis-result-checked-program
+           #:analysis-result-interface
+           #:analysis-result-diagnostics
+           #:analysis-result-semantic-info
+           #:semantic-info
+           #:semantic-info-p
+           #:semantic-info-module-name
+           #:semantic-info-occurrences
+           #:semantic-info-definitions
+           #:semantic-occurrence
+           #:semantic-occurrence-p
+           #:semantic-occurrence-name
+           #:semantic-occurrence-span
+           #:semantic-occurrence-target-kind
+           #:semantic-occurrence-target-id
+           #:semantic-occurrence-type
+           #:semantic-occurrence-definition-path
+           #:semantic-occurrence-definition-span
+           #:semantic-occurrence-details
+           #:semantic-definition
+           #:semantic-definition-p
+           #:semantic-definition-name
+           #:semantic-definition-id
+           #:semantic-definition-kind
+           #:semantic-definition-signature
+           #:semantic-definition-span
+           #:semantic-definition-path
+           #:semantic-definition-documentation
+           #:source-store
+           #:make-source-store
+           #:source-store-p
+           #:source-store-put
+           #:parse-source-recovering
+           #:source-position->lsp
+           #:span->lsp-range
            #:diagnostic
+           #:diagnostic-path
+           #:condition->diagnostic
            #:diagnostic-p
            #:diagnostic-phase
            #:diagnostic-code

@@ -418,3 +418,48 @@
                     tokens)))))
     (values (coerce (nreverse tokens) 'vector)
             (nreverse (scanner-comments scanner)))))
+
+(defun tokenize-recovering (source)
+  "tokenize source, collecting lexer errors and skipping invalid input"
+  (check-type source string)
+  (let ((scanner (make-scanner
+                  :source source
+                  :length (length source)))
+        (tokens '())
+        (errors '()))
+    (loop
+      (let ((before (scanner-index scanner)))
+        (handler-case
+            (skip-trivia scanner)
+          (lexer-error (condition)
+            (push condition errors)
+            (when (= before (scanner-index scanner))
+              (lexer-consume scanner)))))
+      (let ((line (scanner-line scanner))
+            (column (scanner-column scanner)))
+        (if (null (lexer-peek scanner))
+            (progn
+              (push (make-token :kind :eof
+                                :lexeme ""
+                                :value nil
+                                :line line
+                                :column column)
+                    tokens)
+              (return))
+            (let ((before (scanner-index scanner)))
+              (handler-case
+                  (multiple-value-bind (kind lexeme value)
+                      (scan-token scanner)
+                    (push (make-token :kind kind
+                                      :lexeme lexeme
+                                      :value value
+                                      :line line
+                                      :column column)
+                          tokens))
+                (lexer-error (condition)
+                  (push condition errors)
+                  (when (= before (scanner-index scanner))
+                    (lexer-consume scanner))))))))
+    (values (coerce (nreverse tokens) 'vector)
+            (nreverse (scanner-doc-comments scanner))
+            (nreverse errors))))

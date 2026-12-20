@@ -949,50 +949,85 @@
     (multiple-value-bind (index binding)
         (elaborate-context-lookup context name)
       (when binding
-        (let ((core (make-core-var :index index :span span)))
+        (let* ((core (make-core-var :index index :span span))
+               (type (infer-core-term global-env context core)))
+          (record-semantic-occurrence
+           state :name name :span span
+           :target-kind :local :target-id index
+           :type type
+           :definition-path *diagnostic-path*
+           :definition-span (kernel-binding-span binding))
           (return-from elaborate-variable-infer
-            (values core
-                    (infer-core-term global-env context core))))))
+            (values core type)))))
     (let ((id (lookup-surface-global
                (elaboration-state-names state) name)))
       (when id
-        (let ((core (make-core-global :id id :span span)))
+        (let* ((core (make-core-global :id id :span span))
+               (type (infer-core-term global-env context core))
+               (definition (lookup-core-definition global-env id)))
+          (record-semantic-occurrence
+           state :name name :span span
+           :target-kind :global :target-id id
+           :type type
+           :definition-span (when definition
+                              (core-definition-span definition)))
           (return-from elaborate-variable-infer
-            (values core
-                    (infer-core-term global-env context core))))))
+            (values core type)))))
     (let ((unique (lookup-unique-constructor state name)))
       (when unique
         (multiple-value-bind (core type)
             (elaborate-unique-constructor-term
              state context name nil span node)
+          (record-semantic-occurrence
+           state :name name :span span
+           :target-kind :constructor
+           :target-id (unique-constructor-entry-unique-id unique)
+           :type type)
           (return-from elaborate-variable-infer (values core type)))))
     (let ((type-id (cdr (assoc name *builtin-type-names* :test #'string=))))
       (cond
         (type-id
-         (let ((core (make-core-global :id type-id :span span)))
-           (values core
-                   (infer-core-term global-env context core))))
+         (let* ((core (make-core-global :id type-id :span span))
+                (type (infer-core-term global-env context core)))
+           (record-semantic-occurrence
+            state :name name :span span
+            :target-kind :type :target-id type-id :type type)
+           (values core type)))
         ((string= name "Type")
-         (let ((core (make-core-universe
-                      :level (make-core-global :id "std:Z")
-                      :span span)))
-           (values core
-                   (infer-core-term global-env context core))))
+         (let* ((core (make-core-universe
+                       :level (make-core-global :id "std:Z")
+                       :span span))
+                (type (infer-core-term global-env context core)))
+           (record-semantic-occurrence
+            state :name name :span span
+            :target-kind :type :target-id "std:Type" :type type)
+           (values core type)))
         (t
          (let ((oracle-id
                  (cdr (assoc name *builtin-oracle-names* :test #'string=))))
            (if oracle-id
-               (let ((core (make-core-global :id oracle-id :span span)))
-                 (values core
-                         (infer-core-term global-env context core)))
+               (let* ((core (make-core-global :id oracle-id :span span))
+                      (type (infer-core-term global-env context core)))
+                 (record-semantic-occurrence
+                  state :name name :span span
+                  :target-kind :oracle :target-id oracle-id :type type)
+                 (values core type))
                (multiple-value-bind (method-core method-type found)
                    (elaborate-method-reference state context name)
                  (if found
-                     (values method-core method-type)
-                     (elaborate-fail :unknown-name
-                                     (format nil "unknown name ~S" name)
-                                     node
-                                     :details (list :name name)))))))))))
+                     (progn
+                       (record-semantic-occurrence
+                        state :name name :span span
+                        :target-kind :method :target-id name
+                        :type method-type)
+                       (values method-core method-type))
+                     (if (poisoned-name-p state name)
+                         (signal-poisoned-reference name)
+                         (elaborate-fail
+                          :unknown-name
+                          (format nil "unknown name ~S" name)
+                          node
+                          :details (list :name name))))))))))))
 
 (defun elaborate-literal-infer (state context node)
   (let ((core (make-core-literal
@@ -3467,44 +3502,13 @@
          :span (surface-span node))))))
 
 (defun call-with-elaboration-state-snapshot (state thunk)
-  (let ((meta-counter (elaboration-state-meta-counter state))
-        (metavariables (elaboration-state-metavariables state))
-        (constraints (elaboration-state-constraints state))
-        (constraint-counter (elaboration-state-constraint-counter state))
-        (meta-level-counter (elaboration-state-meta-level-counter state))
-        (pattern-counter (elaboration-state-pattern-counter state))
-        (choice-counter (elaboration-state-choice-counter state)))
+  (let ((snapshot (capture-elaboration-state state)))
     (handler-case
         (values (funcall thunk) t)
-      (castam-elaboration-error (condition)
+      ((or castam-elaboration-error core-type-error core-eval-error)
+       (condition)
         (declare (ignore condition))
-        (setf (elaboration-state-meta-counter state) meta-counter
-              (elaboration-state-metavariables state) metavariables
-              (elaboration-state-constraints state) constraints
-              (elaboration-state-constraint-counter state) constraint-counter
-              (elaboration-state-meta-level-counter state) meta-level-counter
-              (elaboration-state-pattern-counter state) pattern-counter
-              (elaboration-state-choice-counter state) choice-counter)
-        (values nil nil))
-      (core-type-error (condition)
-        (declare (ignore condition))
-        (setf (elaboration-state-meta-counter state) meta-counter
-              (elaboration-state-metavariables state) metavariables
-              (elaboration-state-constraints state) constraints
-              (elaboration-state-constraint-counter state) constraint-counter
-              (elaboration-state-meta-level-counter state) meta-level-counter
-              (elaboration-state-pattern-counter state) pattern-counter
-              (elaboration-state-choice-counter state) choice-counter)
-        (values nil nil))
-      (core-eval-error (condition)
-        (declare (ignore condition))
-        (setf (elaboration-state-meta-counter state) meta-counter
-              (elaboration-state-metavariables state) metavariables
-              (elaboration-state-constraints state) constraints
-              (elaboration-state-constraint-counter state) constraint-counter
-              (elaboration-state-meta-level-counter state) meta-level-counter
-              (elaboration-state-pattern-counter state) pattern-counter
-              (elaboration-state-choice-counter state) choice-counter)
+        (restore-elaboration-state state snapshot)
         (values nil nil)))))
 
 (defun literal-annotation-expression-p (node)
@@ -5562,6 +5566,8 @@
        (values pending checked)))
     ((surface-namespace-p item)
      (elaborate-toplevel-namespace state item pending))
+    ((surface-error-p item)
+     (values pending nil))
     (t
      (elaborate-fail :unsupported-syntax
                      "unsupported top-level item" item)))))
@@ -5685,6 +5691,7 @@
   (let ((seen-export nil))
     (dolist (item items)
       (cond
+        ((surface-error-p item) nil)
         ((or (surface-export-p item)
              (surface-export-impl-p item))
          (setf seen-export t))
@@ -5694,20 +5701,166 @@
           "export and exportImpl declarations must appear after all definitions"
           item))))))
 
-(defun elaborate-program-internal
-    (surface-program module-name
-     &key module-imports prior-definitions declarations ffi-manifest)
-  (unless (surface-program-p surface-program)
-    (elaborate-fail :invalid-program
-                    "elaborate-program requires a surface program"
-                    nil))
-  (let ((state (make-elaboration-state
-                :module-name "std"
-                :global-env (standard-core-environment)))
-        (pending nil))
-    (let ((*diagnostic-source* *prelude-source*))
-      (dolist (item (surface-program-items
-                     (parse-program-raw *prelude-source*)))
+(defun surface-choice-constructor-names (node)
+  (cond
+    ((surface-choice-p node)
+     (mapcar #'surface-constructor-name
+             (surface-choice-constructors node)))
+    ((surface-newtype-p node)
+     (surface-choice-constructor-names (surface-newtype-type node)))
+    (t nil)))
+
+(defun surface-top-level-defined-names (item)
+  (cond
+    ((surface-signature-p item)
+     (list (surface-signature-name item)))
+    ((surface-binding-p item)
+     (let* ((name (surface-binding-name item))
+            (value (surface-binding-value item)))
+       (append (list name)
+               (surface-choice-constructor-names value))))
+    ((surface-pattern-binding-p item)
+     (surface-pattern-bound-names (surface-pattern-binding-pattern item)))
+    ((surface-oracle-p item)
+     (list (surface-oracle-name item)))
+    (t nil)))
+
+(defun recover-elaboration-item
+    (state item pending diagnostics)
+  (let* ((names (surface-top-level-defined-names item))
+         (snapshot (capture-elaboration-state state))
+         (saved-pending pending)
+         (binding-item-p (surface-binding-p item)))
+    (labels ((recover (diagnostic)
+               (restore-elaboration-state state snapshot)
+               (mark-names-poisoned state names)
+               (values
+                (if binding-item-p
+                    (remove-if
+                     (lambda (entry)
+                       (member (car entry) names :test #'string=))
+                     saved-pending)
+                    saved-pending)
+                nil
+                (if diagnostic
+                    (append diagnostics (list diagnostic))
+                    diagnostics))))
+      (handler-case
+          (multiple-value-bind (new-pending definition)
+              (elaborate-toplevel-item state item pending)
+            (record-top-level-semantic-definition state item definition)
+            (unmark-names-poisoned state names)
+            (values new-pending definition diagnostics))
+        (poisoned-reference (condition)
+          (declare (ignore condition))
+          (recover nil))
+        (castam-elaboration-error (condition)
+          (recover (castam-elaboration-error-diagnostic condition)))
+        (core-type-error (condition)
+          (recover (core-type-error->diagnostic condition)))
+        (core-definition-error (condition)
+          (recover (core-definition-error->diagnostic condition)))
+        (core-eval-error (condition)
+          (recover (core-eval-error->diagnostic condition)))
+        (core-syntax-error (condition)
+          (recover (core-syntax-error->diagnostic condition)))))))
+
+(defun run-elaboration-step-recovering
+    (diagnostics thunk)
+  (handler-case
+      (values (multiple-value-list (funcall thunk)) t diagnostics)
+    (poisoned-reference (condition)
+      (declare (ignore condition))
+      (values nil nil diagnostics))
+    (castam-elaboration-error (condition)
+      (values nil nil
+              (append diagnostics
+                      (list (castam-elaboration-error-diagnostic
+                             condition)))))
+    (core-type-error (condition)
+      (values nil nil
+              (append diagnostics
+                      (list (core-type-error->diagnostic condition)))))
+    (core-definition-error (condition)
+      (values nil nil
+              (append diagnostics
+                      (list (core-definition-error->diagnostic
+                             condition)))))
+    (core-eval-error (condition)
+      (values nil nil
+              (append diagnostics
+                      (list (core-eval-error->diagnostic condition)))))
+    (core-syntax-error (condition)
+      (values nil nil
+              (append diagnostics
+                      (list (core-syntax-error->diagnostic condition)))))))
+
+(defun elaborate-export-node (state module-name export-node)
+  (when export-node
+    (multiple-value-bind (core type)
+        (elaborate-infer state (empty-kernel-context)
+                         (surface-export-value export-node))
+      (let* ((export-id (format nil "~A:$export" module-name))
+             (definition
+               (make-core-definition
+                :id export-id
+                :kind :alias
+                :signature (readback-value type 0)
+                :body core
+                :total-p t
+                :pure-p t
+                :span (surface-span export-node)))
+             (checked
+               (finalize-core-definition
+                state definition
+                (elaboration-state-global-env state))))
+        (setf (elaboration-state-global-env state)
+              (register-core-definition
+               (elaboration-state-global-env state) checked)
+              (elaboration-state-definitions state)
+              (cons checked (elaboration-state-definitions state)))
+        (values (make-core-global :id export-id)
+                type
+                (surface-export-name-id-alist
+                 state (surface-export-value export-node)))))))
+
+(defun elaborate-import-item (state item)
+  (let* ((path (if (surface-import-p item)
+                   (surface-import-path item)
+                   (surface-import-impl-path item)))
+         (interface (lookup-module-interface state path)))
+    (unless interface
+      (elaborate-fail :module-not-found
+                      (format nil "module ~S has not been loaded" path)
+                      item
+                      :details (list :path path)))
+    (when (and (surface-import-p item)
+               (null (module-interface-export-core interface)))
+      (elaborate-fail :module-no-export
+                      (format nil "module ~S has no export" path)
+                      item
+                      :details (list :path path)))
+    (merge-module-interface-into-state
+     state interface item
+     :names-p (surface-import-p item)
+     :instances-p (surface-import-impl-p item))))
+
+(defstruct prelude-snapshot
+  source
+  state
+  definitions)
+
+(defvar *prelude-snapshot-cache* nil)
+(defvar *prelude-parse-count* 0)
+
+(defun build-prelude-snapshot (source)
+  (let* ((program (parse-program-raw source))
+         (state (make-elaboration-state
+                 :module-name "std"
+                 :global-env (standard-core-environment)))
+         (pending nil))
+    (let ((*diagnostic-source* source))
+      (dolist (item (surface-program-items program))
         (if (surface-oracle-p item)
             (elaborate-module-declarations
              state "std" (list item)
@@ -5722,8 +5875,45 @@
         (elaborate-fail :missing-definition
                         "prelude has an unfinished signature"
                         nil)))
-    (let ((prelude-definitions
-            (nreverse (elaboration-state-definitions state))))
+    (make-prelude-snapshot
+     :source source
+     :state (let ((snapshot (capture-elaboration-state state)))
+              (setf (elaboration-state-snapshot-semantic-occurrences snapshot)
+                    nil
+                    (elaboration-state-snapshot-semantic-definitions snapshot)
+                    nil)
+              snapshot)
+     :definitions (nreverse (elaboration-state-definitions state)))))
+
+(defun prelude-snapshot-for-source (source)
+  (let ((entry (assoc source *prelude-snapshot-cache* :test #'string=)))
+    (if entry
+        (cdr entry)
+        (progn
+          (incf *prelude-parse-count*)
+          (let ((snapshot (build-prelude-snapshot source)))
+            (push (cons source snapshot) *prelude-snapshot-cache*)
+            snapshot)))))
+
+(defun elaborate-program-internal
+    (surface-program module-name
+     &key module-imports prior-definitions declarations ffi-manifest
+       failed-module-imports
+       (recover-p nil))
+  (unless (surface-program-p surface-program)
+    (elaborate-fail :invalid-program
+                    "elaborate-program requires a surface program"
+                    nil))
+  (let* ((prelude (prelude-snapshot-for-source *prelude-source*))
+         (state (make-elaboration-state
+                 :module-name "std"
+                 :global-env (standard-core-environment)))
+         (pending nil))
+    (restore-elaboration-state state (prelude-snapshot-state prelude))
+    (dolist (entry failed-module-imports)
+      (mark-names-poisoned state (cdr entry)))
+    (let ((prelude-definitions (prelude-snapshot-definitions prelude))
+          (diagnostics nil))
       (setf (elaboration-state-definitions state) nil
             (elaboration-state-module-name state) module-name
             (elaboration-state-module-imports state) module-imports)
@@ -5752,108 +5942,164 @@
                                 (surface-export-impl-p item)))
                           items)))
         (dolist (item import-items)
-          (let* ((path (if (surface-import-p item)
-                           (surface-import-path item)
-                           (surface-import-impl-path item)))
-                 (interface (lookup-module-interface state path)))
-            (unless interface
-              (elaborate-fail :module-not-found
-                              (format nil "module ~S has not been loaded" path)
-                              item
-                              :details (list :path path)))
-            (when (and (surface-import-p item)
-                       (null (module-interface-export-core interface)))
-              (elaborate-fail :module-no-export
-                              (format nil "module ~S has no export" path)
-                              item
-                              :details (list :path path)))
-            (merge-module-interface-into-state
-             state interface item
-             :names-p (surface-import-p item)
-             :instances-p (surface-import-impl-p item))))
-        (elaborate-module-declarations
-         state module-name declarations
-         :effectful-names
-         (when ffi-manifest
-           (funcall 'ffi-effectful-declaration-names
-                    declarations ffi-manifest)))
+          (let ((path (if (surface-import-p item)
+                          (surface-import-path item)
+                          (surface-import-impl-path item))))
+            (unless (assoc path failed-module-imports :test #'string=)
+              (if recover-p
+                  (multiple-value-bind (result ok new-diagnostics)
+                      (run-elaboration-step-recovering
+                       diagnostics
+                       (lambda () (elaborate-import-item state item)))
+                    (declare (ignore result ok))
+                    (setf diagnostics new-diagnostics))
+                  (elaborate-import-item state item)))))
+        (if recover-p
+            (multiple-value-bind (result ok new-diagnostics)
+                (run-elaboration-step-recovering
+                 diagnostics
+                 (lambda ()
+                   (elaborate-module-declarations
+                    state module-name declarations
+                    :effectful-names
+                    (when ffi-manifest
+                      (funcall 'ffi-effectful-declaration-names
+                               declarations ffi-manifest)))))
+              (declare (ignore result ok))
+              (setf diagnostics new-diagnostics))
+            (elaborate-module-declarations
+             state module-name declarations
+             :effectful-names
+             (when ffi-manifest
+               (funcall 'ffi-effectful-declaration-names
+                        declarations ffi-manifest))))
         (dolist (item body-items)
-          (multiple-value-bind (new-pending definition)
-              (elaborate-toplevel-item state item pending)
-            (declare (ignore definition))
-            (setf pending new-pending)))
+          (if recover-p
+              (multiple-value-bind (new-pending definition new-diagnostics)
+                  (recover-elaboration-item state item pending diagnostics)
+                (declare (ignore definition))
+                (setf pending new-pending
+                      diagnostics new-diagnostics))
+              (multiple-value-bind (new-pending definition)
+                  (elaborate-toplevel-item state item pending)
+                (record-top-level-semantic-definition
+                 state item definition)
+                (setf pending new-pending))))
         (when pending
-          (let* ((entry (first pending))
-                 (span (getf (cdr entry) :span)))
-            (elaborate-fail :missing-definition
-                            (format nil "signature ~S has no definition"
-                                    (car entry))
-                            nil
-                            :span span)))
-        (validate-export-placement items)
-        (when (> (length export-items) 1)
-          (elaborate-fail :duplicate-export
-                          "module may contain at most one export declaration"
-                          (second export-items)))
+          (if recover-p
+              (dolist (entry pending)
+                (unless (poisoned-name-p state (car entry))
+                  (let ((span (getf (cdr entry) :span)))
+                    (setf diagnostics
+                          (append
+                           diagnostics
+                           (list
+                            (make-diagnostic
+                             :phase :elaborate
+                             :code :missing-definition
+                             :message
+                             (format nil "signature ~S has no definition"
+                                     (car entry))
+                             :span span
+                             :source *diagnostic-source*
+                             :path *diagnostic-path*)))))))
+              (let* ((entry (first pending))
+                     (span (getf (cdr entry) :span)))
+                (elaborate-fail :missing-definition
+                                (format nil "signature ~S has no definition"
+                                        (car entry))
+                                nil
+                                :span span))))
+        (if recover-p
+            (multiple-value-bind (result ok new-diagnostics)
+                (run-elaboration-step-recovering
+                 diagnostics
+                 (lambda () (validate-export-placement items)))
+              (declare (ignore result ok))
+              (setf diagnostics new-diagnostics))
+            (validate-export-placement items))
+        (if recover-p
+            (multiple-value-bind (result ok new-diagnostics)
+                (run-elaboration-step-recovering
+                 diagnostics
+                 (lambda ()
+                   (when (> (length export-items) 1)
+                     (elaborate-fail
+                      :duplicate-export
+                      "module may contain at most one export declaration"
+                      (second export-items)))))
+              (declare (ignore result ok))
+              (setf diagnostics new-diagnostics))
+            (when (> (length export-items) 1)
+              (elaborate-fail :duplicate-export
+                              "module may contain at most one export declaration"
+                              (second export-items))))
         (let ((export-core nil)
               (export-type nil)
               (export-names nil)
               (export-node (first export-items)))
-          (when export-node
-            (multiple-value-bind (core type)
-                (elaborate-infer state (empty-kernel-context)
-                                 (surface-export-value export-node))
-              (let* ((export-id (format nil "~A:$export" module-name))
-                     (definition
-                       (make-core-definition
-                        :id export-id
-                        :kind :alias
-                        :signature (readback-value type 0)
-                        :body core
-                        :total-p t
-                        :pure-p t
-                        :span (surface-span export-node)))
-                     (checked
-                       (finalize-core-definition
-                        state definition
-                        (elaboration-state-global-env state))))
-                (setf (elaboration-state-global-env state)
-                      (register-core-definition
-                       (elaboration-state-global-env state) checked)
-                      (elaboration-state-definitions state)
-                      (cons checked (elaboration-state-definitions state)))
-                (setf export-core (make-core-global :id export-id)
-                      export-type type
-                      export-names
-                      (surface-export-name-id-alist
-                       state (surface-export-value export-node))))))
-          (let* ((checked-program
-                   (check-core-program
-                    (standard-core-environment)
-                    (nreverse (elaboration-state-definitions state))
-                    :prelude-definitions
-                    (append prelude-definitions prior-definitions)))
-                 (interface
-                   (make-module-interface
-                    :name module-name
-                    :path module-name
-                    :export-core export-core
-                    :export-type export-type
-                    :exports export-names
-                    :interfaces
-                    (module-interface-interfaces-for
-                     state module-name (mapcar #'cdr export-names))
-                    :instances
-                    (collect-exported-instances
-                     state module-name export-impl-items)
-                    :unique-constructors
-                    (module-interface-unique-constructors-for
-                     state module-name (mapcar #'cdr export-names))
-                    :namespaces
-                    (module-interface-namespaces-for
-                     state (mapcar #'cdr export-names))
-                    :ffi-manifest ffi-manifest)))
-            (values checked-program interface)))))))
+          (if recover-p
+              (let ((snapshot (capture-elaboration-state state)))
+                (multiple-value-bind (result ok new-diagnostics)
+                    (run-elaboration-step-recovering
+                     diagnostics
+                     (lambda ()
+                       (when export-node
+                         (elaborate-export-node
+                          state module-name export-node))))
+                  (setf diagnostics new-diagnostics)
+                  (if ok
+                      (when result
+                        (setf export-core (first result)
+                              export-type (second result)
+                              export-names (third result)))
+                      (restore-elaboration-state state snapshot))))
+              (when export-node
+                (multiple-value-setq (export-core export-type export-names)
+                  (elaborate-export-node state module-name export-node))))
+          (let ((finalize
+                  (lambda ()
+                    (let* ((checked-program
+                             (check-core-program
+                              (standard-core-environment)
+                              (nreverse (elaboration-state-definitions state))
+                              :prelude-definitions
+                              (append prelude-definitions prior-definitions)))
+                           (interface
+                             (make-module-interface
+                              :name module-name
+                              :path module-name
+                              :export-core export-core
+                              :export-type export-type
+                              :exports export-names
+                              :interfaces
+                              (module-interface-interfaces-for
+                               state module-name (mapcar #'cdr export-names))
+                              :instances
+                              (collect-exported-instances
+                               state module-name export-impl-items)
+                              :unique-constructors
+                              (module-interface-unique-constructors-for
+                               state module-name (mapcar #'cdr export-names))
+                              :namespaces
+                              (module-interface-namespaces-for
+                               state (mapcar #'cdr export-names))
+                              :ffi-manifest ffi-manifest)))
+                      (values checked-program interface)))))
+            (if (and recover-p diagnostics)
+                (values nil nil diagnostics state)
+                (let ((snapshot (capture-elaboration-state state)))
+                  (multiple-value-bind (result ok new-diagnostics)
+                      (run-elaboration-step-recovering
+                       diagnostics
+                       (lambda () (funcall finalize)))
+                    (setf diagnostics new-diagnostics)
+                    (if ok
+                        (values (first result) (second result)
+                                diagnostics state)
+                        (progn
+                          (restore-elaboration-state state snapshot)
+                          (values nil nil diagnostics state))))))))))))
 
 (defun elaborate-program (surface-program &key (module-name "main")
                                               module-imports
@@ -5861,12 +6107,17 @@
                                               declarations
                                               ffi-manifest)
   (handler-case
-      (elaborate-program-internal
-       surface-program module-name
-       :module-imports module-imports
-       :prior-definitions prior-definitions
-       :declarations declarations
-       :ffi-manifest ffi-manifest)
+      (multiple-value-bind (checked interface diagnostics)
+          (elaborate-program-internal
+           surface-program module-name
+           :module-imports module-imports
+           :prior-definitions prior-definitions
+           :declarations declarations
+           :ffi-manifest ffi-manifest
+           :recover-p nil)
+        (if diagnostics
+            (first diagnostics)
+            (values checked interface)))
     (castam-elaboration-error (condition)
       (castam-elaboration-error-diagnostic condition))
     (core-type-error (condition)
@@ -5877,4 +6128,36 @@
       (core-eval-error->diagnostic condition))
     (core-syntax-error (condition)
       (core-syntax-error->diagnostic condition))))
+
+(defun elaborate-program-recovering
+    (surface-program &key (module-name "main")
+                           module-imports
+                           prior-definitions
+                           declarations
+                           ffi-manifest
+                           failed-module-imports
+                           parse-diagnostics)
+  (declare (ignore parse-diagnostics))
+  (handler-case
+      (multiple-value-bind (checked interface diagnostics state)
+          (elaborate-program-internal
+           surface-program module-name
+           :module-imports module-imports
+           :prior-definitions prior-definitions
+           :declarations declarations
+           :ffi-manifest ffi-manifest
+           :failed-module-imports failed-module-imports
+           :recover-p t)
+        (let ((semantic-info
+                (make-semantic-info
+                 :module-name module-name
+                 :occurrences
+                 (reverse (elaboration-state-semantic-occurrences state))
+                 :definitions
+                 (reverse (elaboration-state-semantic-definitions state)))))
+          (values checked interface diagnostics semantic-info)))
+    (castam-elaboration-error (condition)
+      (values nil nil
+              (list (castam-elaboration-error-diagnostic condition))
+              nil))))
 

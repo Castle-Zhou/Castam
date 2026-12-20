@@ -597,15 +597,17 @@
         (parse-implicit-list parser)
       (unless (parser-punctuator-p parser "(")
         (signal-parser-error parser "expected '(' after implicit parameters"))
-      (let ((checkpoint (parser-index parser)))
+      (let ((checkpoint (parser-index parser))
+            (parameters-parsed-p nil))
         (handler-case
             (multiple-value-bind (pattern-parameters success)
                 (try-parse-pattern-parameter-list parser :allow-open-p nil)
               (if success
-                  (let ((node
-                          (parse-arrow-form-after-parameters
-                           parser pattern-parameters start-token
-                           parameters constraints)))
+                  (let ((node (progn
+                                (setf parameters-parsed-p t)
+                                (parse-arrow-form-after-parameters
+                                 parser pattern-parameters start-token
+                                 parameters constraints))))
                     (unless node
                       (signal-parser-error
                        parser
@@ -626,7 +628,8 @@
                          :span (span-between start-token
                                              (parser-peek parser -1))))))))
           (parser-error (condition)
-            (declare (ignore condition))
+            (when parameters-parsed-p
+              (error condition))
             (setf (parser-index parser) checkpoint)
             (when (parser-punctuator-p parser "(")
               (let ((body (parse-grouped-expression parser)))
@@ -1629,3 +1632,122 @@
     (attach-program-documentation
      (parse-program (make-parser :tokens tokens))
      docs)))
+
+(defun token-starts-module-item-p (tokens index)
+  (when (< index (length tokens))
+    (let ((token (aref tokens index)))
+      (cond
+           ((and (eq (token-kind token) :punctuator)
+                 (string= (token-lexeme token) "@"))
+            t)
+           ((eq (token-kind token) :identifier)
+            (let ((lexeme (token-lexeme token))
+                  (next (when (< (1+ index) (length tokens))
+                          (aref tokens (1+ index)))))
+              (or (member lexeme
+                          '("oracle" "import" "importImpl" "export"
+                            "exportImpl")
+                          :test #'string=)
+                  (and next
+                       (eq (token-kind next) :punctuator)
+                       (member (token-lexeme next)
+                               '(":" "=" "<-" "(" "{" "@")
+                               :test #'string=)))))
+           (t nil)))))
+
+(defun token-bracket-delta (token)
+  (if (and (eq (token-kind token) :punctuator)
+           (= 1 (length (token-lexeme token))))
+      (case (char (token-lexeme token) 0)
+        ((#\( #\[ #\{) 1)
+        ((#\) #\] #\}) -1)
+        (otherwise 0))
+      0))
+
+(defun bracket-depth-between (tokens start end)
+  (let ((depth 0))
+    (loop for index from start below end
+          for delta = (token-bracket-delta (aref tokens index))
+          do (setf depth (max 0 (+ depth delta))))
+    depth))
+
+(defun recover-top-level-parser (parser item-start error-line)
+  (let* ((tokens (parser-tokens parser))
+         (depth (bracket-depth-between tokens item-start
+                                       (parser-index parser))))
+    (let ((line-start-index
+            (loop for index from item-start
+                  below (length tokens)
+                  when (= (token-line (aref tokens index))
+                          error-line)
+                    return index)))
+      (when (and line-start-index
+                 (> error-line
+                    (token-line (aref tokens item-start)))
+                 (token-starts-module-item-p tokens line-start-index))
+        (setf (parser-index parser) line-start-index)
+        (return-from recover-top-level-parser nil)))
+    (loop
+      (when (parser-eof-p parser)
+        (return))
+      (let* ((index (parser-index parser))
+             (token (parser-peek parser))
+             (boundary
+               (and (> index item-start)
+                    (token-starts-module-item-p tokens index)
+                    (or (<= depth 0)
+                        (and (= 1 (token-column token))
+                             (> (token-line token) error-line))))))
+        (when boundary
+          (return)))
+      (let ((delta (token-bracket-delta (parser-peek parser))))
+        (setf depth (max 0 (+ depth delta))))
+      (parser-consume parser))))
+
+(defun parse-program-recovering (parser)
+  (let ((items '())
+        (errors '()))
+    (loop until (parser-eof-p parser)
+          do (let* ((item-start (parser-index parser))
+                    (start-token (parser-peek parser)))
+               (handler-case
+                   (progn
+                     (push (parse-module-item parser) items)
+                     (when (parser-punctuator-p parser ",")
+                       (parser-consume parser)))
+                 (parser-error (condition)
+                   (push condition errors)
+                   (let ((token (parser-error-token condition)))
+                     (push (make-surface-error
+                            :message (parser-error-message condition)
+                            :span (make-span
+                                   :start-line (token-line token)
+                                   :start-column (token-column token)
+                                   :end-line (token-line token)
+                                   :end-column (+ (token-column token)
+                                                  (max 1 (length
+                                                          (token-lexeme token))))))
+                           items))
+                   (when (= item-start (parser-index parser))
+                     (unless (parser-eof-p parser)
+                       (parser-consume parser)))
+                   (recover-top-level-parser
+                    parser item-start
+                    (token-line (parser-error-token condition)))))))
+    (values (nreverse items) (nreverse errors))))
+
+(defun parse-program-recovering-raw (source)
+  "parse source while collecting lexer and parser error conditions"
+  (multiple-value-bind (tokens docs lexer-errors)
+      (tokenize-recovering source)
+    (multiple-value-bind (items parser-errors)
+        (parse-program-recovering (make-parser :tokens tokens))
+      (let ((program
+              (make-surface-program
+               :items items
+               :span
+               (when (plusp (length tokens))
+                 (span-between (aref tokens 0)
+                               (aref tokens (1- (length tokens))))))))
+        (attach-program-documentation program docs)
+        (values program docs lexer-errors parser-errors)))))

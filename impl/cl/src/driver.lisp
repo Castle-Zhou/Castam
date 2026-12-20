@@ -1,55 +1,5 @@
 (in-package #:castam)
 
-(defun lexer-error->diagnostic (condition)
-  (let ((line (lexer-error-line condition))
-        (column (lexer-error-column condition)))
-    (make-diagnostic
-     :phase :lex
-     :code :lex-error
-     :message (lexer-error-message condition)
-     :span (make-span
-            :start-line line
-            :start-column column
-            :end-line line
-            :end-column (1+ column))
-     :source *diagnostic-source*)))
-
-(defun parser-error->diagnostic (condition)
-  (let* ((token (parser-error-token condition))
-         (line (token-line token))
-         (column (token-column token))
-         (end-column (+ column
-                         (max 1 (length (token-lexeme token))))))
-    (make-diagnostic
-     :phase :parse
-     :code :parse-error
-     :message (parser-error-message condition)
-     :span (make-span
-            :start-line line
-            :start-column column
-            :end-line line
-            :end-column end-column)
-     :source *diagnostic-source*)))
-
-(defun erasure-error->diagnostic (condition)
-  (make-diagnostic
-   :phase :erasure
-   :code (erasure-error-code condition)
-   :message (erasure-error-message condition)
-   :span (erasure-error-span condition)
-   :term (erasure-error-term condition)
-   :source *diagnostic-source*))
-
-(defun runtime-error->diagnostic (condition)
-  (make-diagnostic
-   :phase :runtime
-   :code (runtime-error-code condition)
-   :message (runtime-error-message condition)
-   :span (runtime-error-span condition)
-   :term (runtime-error-term condition)
-   :actual (runtime-error-value condition)
-   :source *diagnostic-source*))
-
 (defun source-line-text (source line)
   (when (and (stringp source) (integerp line) (plusp line))
     (let ((start 0)
@@ -91,15 +41,18 @@
             (write-char #\Space stream))))))
 
 (defun diagnostic-header-string (diagnostic)
-  (let ((span (diagnostic-span diagnostic)))
+  (let ((span (diagnostic-span diagnostic))
+        (path (diagnostic-path diagnostic)))
     (if span
-        (format nil "~(~A~)/~(~A~) at ~D:~D: ~A"
+        (format nil "~@[~A: ~]~(~A~)/~(~A~) at ~D:~D: ~A"
+                path
                 (diagnostic-phase diagnostic)
                 (diagnostic-code diagnostic)
                 (span-start-line span)
                 (span-start-column span)
                 (diagnostic-message diagnostic))
-        (format nil "~(~A~)/~(~A~): ~A"
+        (format nil "~@[~A: ~]~(~A~)/~(~A~): ~A"
+                path
                 (diagnostic-phase diagnostic)
                 (diagnostic-code diagnostic)
                 (diagnostic-message diagnostic)))))
@@ -136,32 +89,10 @@
       (core-syntax-error->diagnostic condition))))
 
 (defun check-source (source &key (module-name "main"))
-  (unless (stringp source)
-    (return-from check-source
-      (make-diagnostic
-       :phase :parse
-       :code :invalid-source
-       :message "source must be a string")))
-  (let ((*diagnostic-source* source))
-    (handler-case
-        (let* ((program (parse-program-raw source))
-               (result (elaborate-program
-                        program :module-name module-name)))
-          result)
-      (lexer-error (condition)
-        (lexer-error->diagnostic condition))
-      (parser-error (condition)
-        (parser-error->diagnostic condition))
-      (castam-elaboration-error (condition)
-        (castam-elaboration-error-diagnostic condition))
-      (core-type-error (condition)
-        (core-type-error->diagnostic condition))
-      (core-definition-error (condition)
-        (core-definition-error->diagnostic condition))
-      (core-eval-error (condition)
-        (core-eval-error->diagnostic condition))
-      (core-syntax-error (condition)
-        (core-syntax-error->diagnostic condition)))))
+  (let ((result (analyze-source source :module-name module-name)))
+    (if (analysis-result-diagnostics result)
+        (first (analysis-result-diagnostics result))
+        (analysis-result-checked-program result))))
 
 (defun osworld-reference-type (state)
   (make-core-app-group

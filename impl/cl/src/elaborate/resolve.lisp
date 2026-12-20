@@ -1,6 +1,7 @@
 (in-package #:castam)
 
 (defparameter *diagnostic-source* nil)
+(defparameter *diagnostic-path* nil)
 
 (defstruct diagnostic
   (phase :elaborate)
@@ -11,7 +12,115 @@
   actual
   term
   details
-  source)
+  source
+  path)
+
+(defstruct semantic-info
+  module-name
+  (occurrences nil)
+  (definitions nil))
+
+(defstruct semantic-occurrence
+  name
+  span
+  target-kind
+  target-id
+  type
+  definition-path
+  definition-span
+  details)
+
+(defstruct semantic-definition
+  name
+  id
+  kind
+  signature
+  span
+  path
+  documentation)
+
+(defun record-semantic-occurrence
+    (state &key name span target-kind target-id type
+           definition-path definition-span details)
+  (when state
+    (push (make-semantic-occurrence
+           :name name
+           :span span
+           :target-kind target-kind
+           :target-id target-id
+           :type type
+           :definition-path definition-path
+           :definition-span definition-span
+           :details details)
+          (elaboration-state-semantic-occurrences state))))
+
+(defun record-semantic-definition
+    (state &key name id kind signature span path documentation)
+  (when state
+    (push (make-semantic-definition
+           :name name
+           :id id
+           :kind kind
+           :signature signature
+           :span span
+           :path path
+           :documentation documentation)
+          (elaboration-state-semantic-definitions state))))
+
+(defun surface-item-documentation (item)
+  (cond
+    ((surface-binding-p item) (surface-binding-documentation item))
+    ((surface-signature-p item) (surface-signature-documentation item))
+    ((surface-pattern-binding-p item)
+     (surface-pattern-binding-documentation item))
+    (t nil)))
+
+(defun surface-item-primary-name (item)
+  (cond
+    ((surface-binding-p item) (surface-binding-name item))
+    ((surface-signature-p item) (surface-signature-name item))
+    (t nil)))
+
+(defun record-top-level-semantic-definition
+    (state item definition)
+  (when state
+    (let* ((name (surface-item-primary-name item))
+           (span (surface-span item))
+           (path *diagnostic-path*)
+           (id (cond
+                 (definition (core-definition-id definition))
+                 (name (lookup-surface-global
+                        (elaboration-state-names state) name))
+                 (t nil)))
+           (kind (if definition
+                     (core-definition-kind definition)
+                     :signature))
+           (signature (when definition
+                        (core-definition-signature definition)))
+           (documentation (surface-item-documentation item)))
+      (when name
+        (record-semantic-definition
+         state :name name :id id :kind kind :signature signature
+         :span span :path path :documentation documentation))
+      (when (surface-binding-p item)
+        (record-surface-choice-definitions
+         state (surface-binding-value item) path)))))
+
+(defun record-surface-choice-definitions (state node path)
+  (cond
+    ((surface-choice-p node)
+     (dolist (constructor (surface-choice-constructors node))
+       (let* ((name (surface-constructor-name constructor))
+              (unique (lookup-unique-constructor state name)))
+         (record-semantic-definition
+          state :name name :id (when unique
+                                 (unique-constructor-entry-unique-id unique))
+          :kind :constructor :signature nil
+          :span (surface-span constructor) :path path
+          :documentation nil))))
+    ((surface-newtype-p node)
+     (record-surface-choice-definitions
+      state (surface-newtype-type node) path))))
 
 (define-condition castam-elaboration-error (error)
   ((diagnostic
@@ -43,7 +152,8 @@
           :actual actual
           :term term
           :details details
-          :source *diagnostic-source*)))
+          :source *diagnostic-source*
+          :path *diagnostic-path*)))
 
 (defun core-type-error->diagnostic (condition)
   (make-diagnostic
@@ -56,7 +166,8 @@
    :term (core-type-error-term condition)
    :details (list :reason (core-type-error-reason condition)
                   :id (core-type-error-id condition))
-   :source *diagnostic-source*))
+   :source *diagnostic-source*
+   :path *diagnostic-path*))
 
 (defun core-definition-error->diagnostic (condition)
   (make-diagnostic
@@ -64,7 +175,8 @@
    :code :duplicate-definition
    :message (core-definition-error-message condition)
    :details (list :id (core-definition-error-id condition))
-   :source *diagnostic-source*))
+   :source *diagnostic-source*
+   :path *diagnostic-path*))
 
 (defun core-eval-error->diagnostic (condition)
   (make-diagnostic
@@ -72,14 +184,16 @@
    :code (core-eval-error-kind condition)
    :message (core-eval-error-message condition)
    :term (core-eval-error-term condition)
-   :source *diagnostic-source*))
+   :source *diagnostic-source*
+   :path *diagnostic-path*))
 
 (defun core-syntax-error->diagnostic (condition)
   (make-diagnostic
    :phase :kernel
    :code :core-syntax-error
    :message (core-syntax-error-message condition)
-   :source *diagnostic-source*))
+   :source *diagnostic-source*
+   :path *diagnostic-path*))
 
 (defun surface-span (node)
   (when node
@@ -189,7 +303,144 @@
   (impl-imports nil)
   (instance-counter 0)
   (namespaces nil)
-  (unique-constructors (initial-unique-constructors)))
+  (unique-constructors (initial-unique-constructors))
+  (poisoned-names nil)
+  (semantic-occurrences nil)
+  (semantic-definitions nil))
+
+(defstruct elaboration-state-snapshot
+  module-name
+  global-env
+  module-imports
+  names
+  definitions
+  pattern-counter
+  choice-counter
+  meta-counter
+  metavariables
+  constraints
+  constraint-counter
+  meta-level-counter
+  interfaces
+  instances
+  impl-imports
+  instance-counter
+  namespaces
+  unique-constructors
+  poisoned-names
+  semantic-occurrences
+  semantic-definitions)
+
+(defun capture-elaboration-state (state)
+  (make-elaboration-state-snapshot
+   :module-name (elaboration-state-module-name state)
+   :global-env (elaboration-state-global-env state)
+   :module-imports (elaboration-state-module-imports state)
+   :names (elaboration-state-names state)
+   :definitions (elaboration-state-definitions state)
+   :pattern-counter (elaboration-state-pattern-counter state)
+   :choice-counter (elaboration-state-choice-counter state)
+   :meta-counter (elaboration-state-meta-counter state)
+   :metavariables (elaboration-state-metavariables state)
+   :constraints (elaboration-state-constraints state)
+   :constraint-counter (elaboration-state-constraint-counter state)
+   :meta-level-counter (elaboration-state-meta-level-counter state)
+   :interfaces (elaboration-state-interfaces state)
+   :instances (elaboration-state-instances state)
+   :impl-imports (elaboration-state-impl-imports state)
+   :instance-counter (elaboration-state-instance-counter state)
+   :namespaces (elaboration-state-namespaces state)
+   :unique-constructors (elaboration-state-unique-constructors state)
+   :poisoned-names (elaboration-state-poisoned-names state)
+   :semantic-occurrences (elaboration-state-semantic-occurrences state)
+   :semantic-definitions (elaboration-state-semantic-definitions state)))
+
+(defun restore-elaboration-state (state snapshot)
+  (setf (elaboration-state-module-name state)
+        (elaboration-state-snapshot-module-name snapshot)
+        (elaboration-state-global-env state)
+        (elaboration-state-snapshot-global-env snapshot)
+        (elaboration-state-module-imports state)
+        (elaboration-state-snapshot-module-imports snapshot)
+        (elaboration-state-names state)
+        (elaboration-state-snapshot-names snapshot)
+        (elaboration-state-definitions state)
+        (elaboration-state-snapshot-definitions snapshot)
+        (elaboration-state-pattern-counter state)
+        (elaboration-state-snapshot-pattern-counter snapshot)
+        (elaboration-state-choice-counter state)
+        (elaboration-state-snapshot-choice-counter snapshot)
+        (elaboration-state-meta-counter state)
+        (elaboration-state-snapshot-meta-counter snapshot)
+        (elaboration-state-metavariables state)
+        (elaboration-state-snapshot-metavariables snapshot)
+        (elaboration-state-constraints state)
+        (elaboration-state-snapshot-constraints snapshot)
+        (elaboration-state-constraint-counter state)
+        (elaboration-state-snapshot-constraint-counter snapshot)
+        (elaboration-state-meta-level-counter state)
+        (elaboration-state-snapshot-meta-level-counter snapshot)
+        (elaboration-state-interfaces state)
+        (elaboration-state-snapshot-interfaces snapshot)
+        (elaboration-state-instances state)
+        (elaboration-state-snapshot-instances snapshot)
+        (elaboration-state-impl-imports state)
+        (elaboration-state-snapshot-impl-imports snapshot)
+        (elaboration-state-instance-counter state)
+        (elaboration-state-snapshot-instance-counter snapshot)
+        (elaboration-state-namespaces state)
+        (elaboration-state-snapshot-namespaces snapshot)
+        (elaboration-state-unique-constructors state)
+        (elaboration-state-snapshot-unique-constructors snapshot)
+        (elaboration-state-poisoned-names state)
+        (elaboration-state-snapshot-poisoned-names snapshot)
+        (elaboration-state-semantic-occurrences state)
+        (elaboration-state-snapshot-semantic-occurrences snapshot)
+        (elaboration-state-semantic-definitions state)
+        (elaboration-state-snapshot-semantic-definitions snapshot))
+  state)
+
+(define-condition poisoned-reference (error)
+  ((name
+    :initarg :name
+    :reader poisoned-reference-name))
+  (:report
+   (lambda (condition stream)
+     (format stream "reference to poisoned name ~S"
+             (poisoned-reference-name condition)))))
+
+(defun signal-poisoned-reference (name)
+  (error 'poisoned-reference :name name))
+
+(defun poisoned-name-p (state name)
+  (not (null (member name (elaboration-state-poisoned-names state)
+                     :test #'string=))))
+
+(defun mark-names-poisoned (state names)
+  (setf (elaboration-state-poisoned-names state)
+        (union names (elaboration-state-poisoned-names state)
+               :test #'string=))
+  state)
+
+(defun unmark-names-poisoned (state names)
+  (setf (elaboration-state-poisoned-names state)
+        (remove-if (lambda (name) (member name names :test #'string=))
+                   (elaboration-state-poisoned-names state)))
+  state)
+
+(defun elaboration-condition->diagnostic (condition)
+  (cond
+    ((typep condition 'castam-elaboration-error)
+     (castam-elaboration-error-diagnostic condition))
+    ((typep condition 'core-type-error)
+     (core-type-error->diagnostic condition))
+    ((typep condition 'core-definition-error)
+     (core-definition-error->diagnostic condition))
+    ((typep condition 'core-eval-error)
+     (core-eval-error->diagnostic condition))
+    ((typep condition 'core-syntax-error)
+     (core-syntax-error->diagnostic condition))
+    (t nil)))
 
 (defun lookup-unique-constructor (state name)
   (find name (elaboration-state-unique-constructors state)
