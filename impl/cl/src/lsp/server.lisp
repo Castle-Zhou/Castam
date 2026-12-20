@@ -1,0 +1,188 @@
+(in-package #:castam)
+
+(defun lsp-json-object (&rest key-values)
+  (make-json-object
+   :members
+   (loop for (key value) on key-values by #'cddr
+         collect (cons key value))))
+
+(defun lsp-json-rpc-result (id result)
+  (lsp-json-object "jsonrpc" "2.0" "id" id "result" result))
+
+(defun lsp-json-rpc-error (id code message &optional data)
+  (let ((error-object
+          (if data
+              (lsp-json-object "code" code "message" message "data" data)
+              (lsp-json-object "code" code "message" message))))
+    (lsp-json-object "jsonrpc" "2.0" "id" id "error" error-object)))
+
+(defun lsp-json-rpc-message-p (message)
+  (and (json-object-p message)
+       (equal "2.0" (json-object-get message "jsonrpc"))))
+
+(defun lsp-message-id-present-p (message)
+  (not (null (assoc "id" (json-object-members message)
+                    :test #'string=))))
+
+(defun lsp-request-id (message)
+  (let ((entry (assoc "id" (json-object-members message)
+                      :test #'string=)))
+    (if entry (cdr entry) :null)))
+
+(defun lsp-send (server message)
+  (write-lsp-message message (lsp-server-output server)))
+
+(defun lsp-log (server control &rest arguments)
+  (when (lsp-server-error-output server)
+    (apply #'format (lsp-server-error-output server) control arguments)
+    (terpri (lsp-server-error-output server))
+    (finish-output (lsp-server-error-output server))))
+
+(defun lsp-initialize-result ()
+  (lsp-json-object
+   "capabilities"
+   (lsp-json-object "textDocumentSync" 1)
+   "serverInfo"
+   (lsp-json-object "name" "castam" "version" "0.1.0")))
+
+(defun lsp-apply-initialize-params (server params)
+  (when (json-object-p params)
+    (let ((root-uri (json-object-get params "rootUri"))
+          (root-path (json-object-get params "rootPath")))
+      (cond
+        ((stringp root-uri)
+         (handler-case
+             (setf (lsp-server-root-path server)
+                   (uiop:ensure-absolute-pathname
+                    (uiop:ensure-pathname
+                     (lsp-uri-decode-path root-uri))))
+           (lsp-transport-error (condition)
+             (lsp-log server "invalid rootUri: ~A" condition))))
+        ((stringp root-path)
+         (setf (lsp-server-root-path server)
+               (uiop:ensure-absolute-pathname
+                (uiop:ensure-pathname root-path))))))))
+
+(defun lsp-handle-did-open (server params)
+  (when (json-object-p params)
+    (let ((text-document (json-object-get params "textDocument")))
+      (when (json-object-p text-document)
+        (let ((uri (json-object-get text-document "uri"))
+              (text (json-object-get text-document "text"))
+              (version (json-object-get text-document "version")))
+          (when (and (stringp uri) (stringp text))
+            (handler-case
+                (lsp-document-open server uri text
+                                   (if (integerp version) version 0))
+              (lsp-transport-error (condition)
+                (lsp-log server "cannot open ~S: ~A" uri condition)))))))))
+
+(defun lsp-handle-did-change (server params)
+  (when (json-object-p params)
+    (let* ((text-document (json-object-get params "textDocument"))
+           (changes (json-object-get params "contentChanges")))
+      (when (and (json-object-p text-document)
+                 (json-array-p changes))
+        (let* ((uri (json-object-get text-document "uri"))
+               (version (json-object-get text-document "version"))
+               (items (json-array-items changes))
+               (last-change (car (last items))))
+          (when (and (stringp uri)
+                     (json-object-p last-change)
+                     (null (assoc "range"
+                                  (json-object-members last-change)
+                                  :test #'string=)))
+            (let ((text (json-object-get last-change "text")))
+              (if (stringp text)
+                  (lsp-document-change
+                   server uri text
+                   (if (integerp version) version 0))
+                  (lsp-log server "missing text in didChange for ~S" uri)))))))))
+
+(defun lsp-handle-did-close (server params)
+  (when (json-object-p params)
+    (let ((text-document (json-object-get params "textDocument")))
+      (when (json-object-p text-document)
+        (let ((uri (json-object-get text-document "uri")))
+          (when (stringp uri)
+            (lsp-document-close server uri)))))))
+
+(defun lsp-handle-message (server message)
+  (cond
+    ((not (lsp-json-rpc-message-p message))
+     (lsp-send server
+               (lsp-json-rpc-error
+                (if (and (json-object-p message)
+                         (lsp-message-id-present-p message))
+                    (lsp-request-id message)
+                    :null)
+                -32600 "Invalid Request")))
+    (t
+     (let* ((method (json-object-get message "method"))
+            (params (json-object-get message "params"))
+            (request-p (lsp-message-id-present-p message))
+            (id (lsp-request-id message)))
+       (cond
+         ((not (stringp method))
+          (when request-p
+            (lsp-send server
+                      (lsp-json-rpc-error id -32600 "Invalid Request"))))
+         ((string= method "initialize")
+          (when request-p
+            (lsp-apply-initialize-params server params)
+            (lsp-send server
+                      (lsp-json-rpc-result id (lsp-initialize-result)))))
+         ((string= method "initialized")
+          nil)
+         ((string= method "shutdown")
+          (when request-p
+            (setf (lsp-server-shutdown-p server) t)
+            (lsp-send server (lsp-json-rpc-result id :null))))
+         ((string= method "exit")
+          (setf (lsp-server-exit-code server)
+                (if (lsp-server-shutdown-p server) 0 1)))
+         ((string= method "textDocument/didOpen")
+          (lsp-handle-did-open server params))
+         ((string= method "textDocument/didChange")
+          (lsp-handle-did-change server params))
+         ((string= method "textDocument/didClose")
+          (lsp-handle-did-close server params))
+         (request-p
+          (lsp-send server
+                    (lsp-json-rpc-error id -32601 "Method not found"))))))))
+
+(defun run-lsp-server (server)
+  (loop
+    (let ((message
+            (handler-case
+                (read-lsp-message (lsp-server-input server))
+              (json-parse-error (condition)
+                (lsp-send server
+                          (lsp-json-rpc-error
+                           :null -32700
+                           (format nil "Parse error: ~A" condition)))
+                :skip)
+              (lsp-transport-error (condition)
+                (lsp-log server "~A" condition)
+                (return-from run-lsp-server 1)))))
+      (cond
+        ((eq message :eof)
+         (return-from run-lsp-server
+           (or (lsp-server-exit-code server)
+               (if (lsp-server-shutdown-p server) 0 1))))
+        ((eq message :skip)
+         nil)
+        (t
+         (lsp-handle-message server message)
+         (when (lsp-server-exit-code server)
+           (return-from run-lsp-server
+             (lsp-server-exit-code server))))))))
+
+(defun run-lsp (&key input output error-output root-path)
+  (let ((server
+          (make-lsp-server
+           :input input
+           :output output
+           :error-output error-output
+           :root-path root-path)))
+    (run-lsp-server server)))

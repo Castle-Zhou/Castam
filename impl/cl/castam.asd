@@ -53,7 +53,8 @@
                   :serial t
                   :components ((:file "json")
                                (:file "transport")
-                               (:file "document")))
+                               (:file "document")
+                               (:file "server")))
                  (:file "main")))))
 
 (asdf:defsystem #:castam/tests
@@ -89,7 +90,8 @@
                   :serial t
                   :components ((:file "json")
                                (:file "transport")
-                               (:file "document"))))))
+                               (:file "document")
+                               (:file "server"))))))
   :perform (asdf:test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :castam-tests :run-tests)))
