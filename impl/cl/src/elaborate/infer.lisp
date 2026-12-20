@@ -6069,12 +6069,15 @@
                   (elaborate-export-node state module-name export-node))))
           (let ((finalize
                   (lambda ()
-                    (let* ((checked-program
-                             (check-core-program
-                              (standard-core-environment)
-                              (nreverse (elaboration-state-definitions state))
-                              :prelude-definitions
-                              (append prelude-definitions prior-definitions)))
+                    (let* ((user-definitions
+                             (nreverse (elaboration-state-definitions state)))
+                           (checked-program
+                             (make-checked-program
+                              :definitions user-definitions
+                              :global-env (elaboration-state-global-env state)
+                              :runtime-definitions
+                              (append prelude-definitions prior-definitions
+                                      user-definitions)))
                            (interface
                              (make-module-interface
                               :name module-name
