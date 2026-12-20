@@ -3123,6 +3123,11 @@
         (surface-lambda-parameters node)))
 
 (defun elaborate-lambda-infer (state context node &optional parameter-types)
+  (when (surface-lambda-grouped-body-p node)
+    (let ((expansion (grouped-body-lambda-expansion node)))
+      (when expansion
+        (return-from elaborate-lambda-infer
+          (elaborate-infer state context expansion)))))
   (when (or (surface-lambda-implicit-parameters node)
             (surface-lambda-implicit-constraints node))
     (return-from elaborate-lambda-infer
@@ -3257,7 +3262,42 @@
                       (kernel-env-for-depth outer-depth)
                       global-env)))))))
 
+(defun merge-lambda-implicit-parameters
+    (lambda implicit-parameters implicit-constraints)
+  (let ((copy (copy-surface-lambda lambda)))
+    (setf (surface-lambda-implicit-parameters copy)
+          (append implicit-parameters
+                  (surface-lambda-implicit-parameters copy))
+          (surface-lambda-implicit-constraints copy)
+          (append implicit-constraints
+                  (surface-lambda-implicit-constraints copy))
+          (surface-lambda-grouped-body-p copy) nil)
+    copy))
+
+(defun grouped-body-lambda-expansion (node)
+  (let ((body (surface-lambda-body node))
+        (implicit-parameters (surface-lambda-implicit-parameters node))
+        (implicit-constraints (surface-lambda-implicit-constraints node)))
+    (cond
+      ((surface-branches-p body)
+       (make-surface-branches
+        :branches
+        (mapcar (lambda (branch)
+                  (merge-lambda-implicit-parameters
+                   branch implicit-parameters implicit-constraints))
+                (surface-branches-branches body))
+        :span (surface-span body)))
+      ((surface-lambda-p body)
+       (merge-lambda-implicit-parameters
+        body implicit-parameters implicit-constraints))
+      (t nil))))
+
 (defun elaborate-lambda-check (state context node expected-type)
+  (when (surface-lambda-grouped-body-p node)
+    (let ((expansion (grouped-body-lambda-expansion node)))
+      (when expansion
+        (return-from elaborate-lambda-check
+          (elaborate-check state context expansion expected-type)))))
   (let ((implicit-parameters (surface-lambda-implicit-parameters node))
         (implicit-constraints (surface-lambda-implicit-constraints node)))
     (cond
@@ -3312,13 +3352,6 @@
          (parameters (surface-lambda-parameters node))
          (param-count (length parameters)))
     (declare (ignore global-env))
-    (when (and (null parameters)
-               (plusp (length expected-binders))
-               (or (surface-lambda-p (surface-lambda-body node))
-                   (surface-branches-p (surface-lambda-body node))))
-      (return-from elaborate-explicit-lambda-check
-        (elaborate-check state context (surface-lambda-body node)
-                         expected-type)))
     (unless (= (length expected-binders) (length parameters))
       (elaborate-fail :arity-mismatch
                       (format nil "lambda has ~D parameter~:P, expected ~D"

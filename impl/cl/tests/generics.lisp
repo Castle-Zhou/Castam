@@ -17,6 +17,30 @@
       (error "expected runtime diagnostic for ~S, got ~S" source value))
     (castam::diagnostic-code value)))
 
+(test generics-implicit-grouped-branch-syntax
+  (is (castam::checked-program-p
+       (elab-ok "f: <A: Type>(Maybe(A)) -> Maybe(A)
+f <- <A: Type>(
+  (@Some(x)) => Some(x)
+  <| (@None) => None
+)")))
+  (is (castam::checked-program-p
+       (elab-ok "f: <A: Type>(Maybe(A)) -> Maybe(A)
+f <- <A: Type>(@Some(x)) => Some(x)
+   <| <A: Type>(@None) => None")))
+  (is (eq :arity-mismatch
+          (elab-code "f: <A: Type>(Maybe(A)) -> Maybe(A)
+f <- <A: Type>() => ((@Some(x)) => Some(x) <| (@None) => None)")))
+  (is (castam::checked-program-p
+       (elab-ok "f: <A: Type>() -> (Maybe(A) -> Maybe(A))
+f <- <A: Type>() => ((@Some(x)) => Some(x) <| (@None) => None)")))
+  (is (eq :arity-mismatch
+          (elab-code "f: <A: Type>() -> (Maybe(A) -> Maybe(A))
+f <- <A: Type>(
+  (@Some(x)) => Some(x)
+  <| (@None) => None
+)"))))
+
 (test generics-implicit-parameters-and-generic-types
   (is (equal "5"
              (generics-format

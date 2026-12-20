@@ -638,7 +638,8 @@
                    :result-annotation nil
                    :body body
                    :span (span-between start-token
-                                       (parser-peek parser -1))))))
+                                       (parser-peek parser -1))
+                   :grouped-body-p t))))
             (signal-parser-error
              parser
              "implicit function heading requires '=>' or '->'")))))))

@@ -100,7 +100,8 @@
   parameters
   result-annotation
   body
-  span)
+  span
+  grouped-body-p)
 
 ;; underline function(section)
 (defstruct surface-section
