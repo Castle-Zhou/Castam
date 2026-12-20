@@ -932,6 +932,151 @@ export { double }")
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-debounce-document-changes
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server
+                  :root-path root :debounce-ms 1000))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file)))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" "x: Int = 1")))
+               (lsp-test-notification
+                "textDocument/didChange"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 2)
+                 "contentChanges"
+                 (castam::make-json-array
+                  :items
+                  (list (castam::lsp-json-object
+                         "text" "x: Int = 2")))))
+               (lsp-test-notification
+                "textDocument/didChange"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 3)
+                 "contentChanges"
+                 (castam::make-json-array
+                  :items
+                  (list (castam::lsp-json-object
+                         "text" "x: Int = \"bad\"")))))
+               (lsp-test-request 1 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((notifications
+                    (lsp-test-messages-with-method
+                     messages "textDocument/publishDiagnostics"))
+                  (versions
+                    (mapcar
+                     (lambda (notification)
+                       (castam::json-object-get
+                        (castam::json-object-get notification "params")
+                        "version"))
+                     notifications)))
+             (is (equal '(1 3) versions))
+             (let* ((last-params
+                      (castam::json-object-get
+                       (car (last notifications)) "params"))
+                    (diagnostics
+                      (castam::json-array-items
+                       (castam::json-object-get
+                        last-params "diagnostics"))))
+               (is (= 1 (length diagnostics))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-debounce-flushes-before-request
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server
+                  :root-path root :debounce-ms 1000))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file)))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" "x: Int = 1")))
+               (lsp-test-notification
+                "textDocument/didChange"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 2)
+                 "contentChanges"
+                 (castam::make-json-array
+                  :items
+                  (list (castam::lsp-json-object
+                         "text" "x: Int = \"bad\"")))))
+               (lsp-test-request
+                1 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 0 "character" 0)))
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((notifications
+                    (lsp-test-messages-with-method
+                     messages "textDocument/publishDiagnostics"))
+                  (versions
+                    (mapcar
+                     (lambda (notification)
+                       (castam::json-object-get
+                        (castam::json-object-get notification "params")
+                        "version"))
+                     notifications))
+                  (publish-position
+                    (position-if
+                     (lambda (message)
+                       (and (equal "textDocument/publishDiagnostics"
+                                   (castam::json-object-get
+                                    message "method"))
+                            (= 2 (castam::json-object-get
+                                  (castam::json-object-get
+                                   message "params")
+                                  "version"))))
+                     messages))
+                  (hover-position
+                    (position-if
+                     (lambda (message)
+                       (equal 1 (castam::json-object-get message "id")))
+                     messages)))
+             (is (equal '(1 2) versions))
+             (is (not (null publish-position)))
+             (is (not (null hover-position)))
+             (when (and publish-position hover-position)
+               (is (< publish-position hover-position)))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-workspace-definition-hover-and-completion
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))

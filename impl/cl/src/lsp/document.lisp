@@ -22,7 +22,14 @@
   (exit-code nil)
   virtual-document-path
   virtual-document-source
-  virtual-document-entries)
+  virtual-document-entries
+  (debounce-ms 0)
+  (pending-document-uris (make-hash-table :test #'equal))
+  debounce-deadline
+  (message-queue nil)
+  (message-lock (sb-thread:make-mutex :name "castam-lsp-message-lock"))
+  (message-condition (sb-thread:make-waitqueue
+                      :name "castam-lsp-message-condition")))
 
 (defun lsp-hex-digit (character)
   (cond

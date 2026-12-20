@@ -210,6 +210,42 @@
         (lsp-analyze-document-and-update server document))))
   (lsp-rebuild-workspace-from-analyses server))
 
+(defun lsp-mark-document-dirty (server uri)
+  (setf (gethash uri (lsp-server-pending-document-uris server)) t)
+  (setf (lsp-server-debounce-deadline server)
+        (+ (get-internal-real-time)
+           (round (* (/ (lsp-server-debounce-ms server) 1000.0)
+                     internal-time-units-per-second)))))
+
+(defun lsp-flush-pending-documents (server)
+  (let ((documents nil)
+        (pending (lsp-server-pending-document-uris server)))
+    (when (plusp (hash-table-count pending))
+      (maphash
+       (lambda (uri value)
+         (declare (ignore value))
+         (let ((document (lsp-document-lookup server uri)))
+           (when document
+             (push document documents))))
+       pending)
+      (clrhash pending)
+      (setf (lsp-server-debounce-deadline server) nil)
+      (when documents
+        (let ((affected nil)
+              (seen (make-hash-table :test #'equal)))
+          (dolist (document (nreverse documents))
+            (unless (gethash (lsp-document-uri document) seen)
+              (setf (gethash (lsp-document-uri document) seen) t)
+              (push document affected))
+            (dolist (dependent
+                     (lsp-document-dependents server document))
+              (unless (gethash (lsp-document-uri dependent) seen)
+                (setf (gethash (lsp-document-uri dependent) seen) t)
+                (push dependent affected))))
+          (lsp-recheck-documents server (nreverse affected)))))
+    (unless (plusp (hash-table-count pending))
+      (setf (lsp-server-debounce-deadline server) nil))))
+
 (defun lsp-text-end-position (text)
   (let ((line 0)
         (line-start 0)
@@ -2225,11 +2261,9 @@
                            server uri text
                            (if (integerp version) version 0))))
                     (when document
-                      (lsp-recheck-documents
-                       server
-                       (append
-                        (list document)
-                        (lsp-document-dependents server document)))))
+                      (lsp-mark-document-dirty server uri)
+                      (when (<= (lsp-server-debounce-ms server) 0)
+                        (lsp-flush-pending-documents server))))
                   (lsp-log server "missing text in didChange for ~S" uri)))))))))
 
 (defun lsp-handle-did-close (server params)
@@ -2242,6 +2276,8 @@
               (if document
                   (let ((dependents
                           (lsp-document-dependents server document)))
+                    (remhash uri
+                             (lsp-server-pending-document-uris server))
                     (lsp-document-close server uri)
                     (remhash uri (lsp-server-analyses server))
                     (lsp-publish-empty-diagnostics server uri)
@@ -2369,40 +2405,118 @@
           (lsp-send server
                     (lsp-json-rpc-error id -32601 "Method not found"))))))))
 
+(defun lsp-enqueue-entry (server entry)
+  (sb-thread:with-mutex ((lsp-server-message-lock server))
+    (setf (lsp-server-message-queue server)
+          (nconc (lsp-server-message-queue server)
+                 (list entry)))
+    (sb-thread:condition-broadcast
+     (lsp-server-message-condition server))))
+
+(defun lsp-start-reader-thread (server)
+  (sb-thread:make-thread
+   (lambda ()
+     (loop
+       (handler-case
+           (let ((message (read-lsp-message (lsp-server-input server))))
+             (if (eq message :eof)
+                 (progn
+                   (lsp-enqueue-entry server (list :eof))
+                   (return))
+                 (lsp-enqueue-entry server (list :message message))))
+         (json-parse-error (condition)
+           (lsp-enqueue-entry
+            server
+            (list :parse-error
+                  (format nil "Parse error: ~A" condition))))
+         (lsp-transport-error (condition)
+           (lsp-enqueue-entry
+            server (list :transport-error condition))
+           (return)))))
+   :name "castam-lsp-reader"))
+
+(defun lsp-dequeue-entry (server timeout-seconds)
+  (sb-thread:with-mutex ((lsp-server-message-lock server))
+    (let ((deadline
+            (and timeout-seconds
+                 (+ (get-internal-real-time)
+                    (round (* timeout-seconds
+                              internal-time-units-per-second))))))
+      (loop
+        (when (lsp-server-message-queue server)
+          (return (pop (lsp-server-message-queue server))))
+        (let ((remaining
+                (when deadline
+                  (max 0.0
+                       (/ (- deadline (get-internal-real-time))
+                          (float internal-time-units-per-second))))))
+          (when (and remaining (zerop remaining))
+            (return :timeout))
+          (if remaining
+              (sb-thread:condition-wait
+               (lsp-server-message-condition server)
+               (lsp-server-message-lock server)
+               :timeout remaining)
+              (sb-thread:condition-wait
+               (lsp-server-message-condition server)
+               (lsp-server-message-lock server))))))))
+
+(defun lsp-debounce-timeout (server)
+  (let ((deadline (lsp-server-debounce-deadline server)))
+    (when (and deadline
+               (plusp (hash-table-count
+                       (lsp-server-pending-document-uris server))))
+      (max 0.0
+           (/ (- deadline (get-internal-real-time))
+              (float internal-time-units-per-second))))))
+
+(defun lsp-message-did-change-p (message)
+  (and (json-object-p message)
+       (equal "textDocument/didChange"
+              (json-object-get message "method"))))
+
 (defun run-lsp-server (server)
   (unwind-protect
-       (loop
-         (let ((message
-                 (handler-case
-                     (read-lsp-message (lsp-server-input server))
-                   (json-parse-error (condition)
-                     (lsp-send server
-                               (lsp-json-rpc-error
-                                :null -32700
-                                (format nil "Parse error: ~A" condition)))
-                     :skip)
-                   (lsp-transport-error (condition)
-                     (lsp-log server "~A" condition)
-                     (return-from run-lsp-server 1)))))
-           (cond
-             ((eq message :eof)
-              (return-from run-lsp-server
-                (or (lsp-server-exit-code server)
-                    (if (lsp-server-shutdown-p server) 0 1))))
-             ((eq message :skip)
-              nil)
-             (t
-              (lsp-handle-message server message)
-              (when (lsp-server-exit-code server)
-                (return-from run-lsp-server
-                  (lsp-server-exit-code server)))))))
+       (progn
+         (lsp-start-reader-thread server)
+         (loop
+           (let ((entry
+                   (lsp-dequeue-entry
+                    server (lsp-debounce-timeout server))))
+             (cond
+               ((eq entry :timeout)
+                (lsp-flush-pending-documents server))
+               (t
+                (case (first entry)
+                  (:eof
+                   (lsp-flush-pending-documents server)
+                   (return-from run-lsp-server
+                     (or (lsp-server-exit-code server)
+                         (if (lsp-server-shutdown-p server) 0 1))))
+                  (:parse-error
+                   (lsp-send server
+                             (lsp-json-rpc-error
+                              :null -32700 (second entry))))
+                  (:transport-error
+                   (lsp-log server "~A" (second entry))
+                   (return-from run-lsp-server 1))
+                  (:message
+                   (let ((message (second entry)))
+                     (unless (lsp-message-did-change-p message)
+                       (lsp-flush-pending-documents server))
+                     (lsp-handle-message server message)
+                     (when (lsp-server-exit-code server)
+                       (return-from run-lsp-server
+                         (lsp-server-exit-code server)))))))))))
     (lsp-cleanup-virtual-document server)))
 
-(defun run-lsp (&key input output error-output root-path)
+(defun run-lsp (&key input output error-output root-path
+                       (debounce-ms 50))
   (let ((server
           (make-lsp-server
            :input input
            :output output
            :error-output error-output
-           :root-path root-path)))
+           :root-path root-path
+           :debounce-ms debounce-ms)))
     (run-lsp-server server)))
