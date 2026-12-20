@@ -181,6 +181,11 @@
                  (elaborate-binder-annotation
                   state cur annotation parameter)
                (let ((relevance (if erased :erased :runtime)))
+                 (record-parameter-occurrence
+                  state name
+                  (surface-variable-pattern-span pattern)
+                  type-semantic
+                  (surface-pattern-parameter-span parameter))
                  (push (make-core-binder
                         :name name
                         :type type-core
@@ -788,7 +793,12 @@
                      :multiplicity (stored-multiplicity multiplicity)
                      :visibility :implicit
                      :relevance relevance
-                     :span (surface-pattern-parameter-span parameter))))))))
+                     :span (surface-pattern-parameter-span parameter)))
+              (record-parameter-occurrence
+               state name
+               (surface-variable-pattern-span pattern)
+               type-semantic
+               (surface-pattern-parameter-span parameter)))))))
     (multiple-value-bind (constraint-binders constraint-context)
         (elaborate-implicit-constraint-binders
          state cur implicit-constraints node)
@@ -814,6 +824,13 @@
         (multiple-value-bind (type-core type-semantic multiplicity erased)
             (elaborate-binder-annotation state cur annotation parameter)
           (let ((relevance (if erased :erased :runtime)))
+            (when name
+              (record-parameter-occurrence
+               state name
+               (prefix-span (surface-parameter-span parameter)
+                            (length name))
+               type-semantic
+               (surface-parameter-span parameter)))
             (push (make-core-binder
                    :name name
                    :type type-core
@@ -3046,6 +3063,23 @@
       (surface-variable-pattern-name pattern)
       (format nil "$pattern-param~D" index)))
 
+(defun record-lambda-parameter-occurrences
+    (state parameter pattern plan type-semantic)
+  (if (surface-variable-pattern-p pattern)
+      (record-parameter-occurrence
+       state
+       (surface-variable-pattern-name pattern)
+       (surface-variable-pattern-span pattern)
+       type-semantic
+       (surface-pattern-parameter-span parameter))
+      (dolist (binding (pattern-plan-bindings plan))
+        (record-parameter-occurrence
+         state
+         (pattern-binding-name binding)
+         (pattern-binding-span binding)
+         (pattern-binding-type binding)
+         (pattern-binding-span binding)))))
+
 (defun extend-context-with-lambda-leading-lets (context leading-specs)
   (let ((current context))
     (dolist (spec leading-specs current)
@@ -3167,6 +3201,20 @@
                     :span (or (core-binder-span expected-binder)
                               (surface-span node)))))
             (push binder binders)
+            (when (and surface-parameter
+                       (surface-variable-pattern-p
+                        (surface-pattern-parameter-pattern
+                         surface-parameter)))
+              (let* ((pattern
+                       (surface-pattern-parameter-pattern
+                        surface-parameter))
+                     (parameter-name
+                       (surface-variable-pattern-name pattern)))
+                (record-parameter-occurrence
+                 state parameter-name
+                 (surface-variable-pattern-span pattern)
+                 domain
+                 (core-binder-span binder))))
             (setf cur
                   (kernel-context-extend
                    cur binder-name domain
@@ -3286,6 +3334,8 @@
                         (binder-name
                           (lambda-parameter-binder-name pattern index))
                         (relevance (if erased :erased :runtime)))
+                   (record-lambda-parameter-occurrences
+                    state parameter pattern plan type-semantic)
                    (setf seen
                          (check-new-pattern-binding-names
                           (ensure-lambda-pattern-irrefutable
@@ -3526,6 +3576,8 @@
                                       :erased))
                               :erased
                               :runtime)))
+                   (record-lambda-parameter-occurrences
+                    state parameter pattern plan domain)
                    (setf seen
                          (check-new-pattern-binding-names
                           (ensure-lambda-pattern-irrefutable
@@ -4021,6 +4073,7 @@
                     state context pattern value-type
                     (core-expression-known-multiplicity
                      state context core-value))))
+        (record-pattern-plan-bindings state plan pattern)
         (check-pattern-exhaustiveness plan else-surface node)
         (let* ((rhs-mult
                  (core-expression-known-multiplicity
@@ -4072,6 +4125,7 @@
                     state context pattern value-type
                     (core-expression-known-multiplicity
                      state context core-value))))
+        (record-pattern-plan-bindings state plan pattern)
         (check-pattern-exhaustiveness plan else-surface node)
         (let* ((rhs-mult
                  (core-expression-known-multiplicity
@@ -4141,6 +4195,12 @@
                         :relevance relevance
                         :span (surface-span binding))))
           (push (list binding binder core-value) specs)
+          (record-local-binding-occurrence
+           state
+           name
+           (prefix-span (surface-span binding) (length name))
+           value-type
+           (surface-span binding))
           (setf cur
                 (kernel-context-extend
                  cur name value-type
@@ -4441,6 +4501,11 @@
                 (elaborate-binder-annotation
                  state cur annotation parameter)
               (let ((relevance (if erased :erased :runtime)))
+                (record-parameter-occurrence
+                 state name
+                 (surface-variable-pattern-span pattern)
+                 type-semantic
+                 (surface-pattern-parameter-span parameter))
                 (push (make-core-binder
                        :name name
                        :type type-core
@@ -5813,7 +5878,11 @@
          (saved-pending pending)
          (binding-item-p (surface-binding-p item)))
     (labels ((recover (new-diagnostics)
-               (restore-elaboration-state state snapshot)
+               (let ((partial-occurrences
+                       (elaboration-state-semantic-occurrences state)))
+                 (restore-elaboration-state state snapshot)
+                 (setf (elaboration-state-semantic-occurrences state)
+                       partial-occurrences))
                (mark-names-poisoned state names)
                (values
                 (if binding-item-p

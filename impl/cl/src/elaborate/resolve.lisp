@@ -77,6 +77,55 @@
            :details details)
           (elaboration-state-semantic-occurrences state))))
 
+(defun record-parameter-occurrence
+    (state name span type definition-span)
+  (record-semantic-occurrence
+   state
+   :name name
+   :span span
+   :target-kind :local
+   :target-id name
+   :type type
+   :definition-path *diagnostic-path*
+   :definition-span definition-span
+   :details (list :parameter-p t)))
+
+(defun record-local-binding-occurrence
+    (state name span type definition-span)
+  (record-semantic-occurrence
+   state
+   :name name
+   :span span
+   :target-kind :local
+   :target-id name
+   :type type
+   :definition-path *diagnostic-path*
+   :definition-span definition-span
+   :details (list :local-binding-p t)))
+
+(defun span-contained-p (inner outer)
+  (and inner outer
+       (or (< (span-start-line outer) (span-start-line inner))
+           (and (= (span-start-line outer) (span-start-line inner))
+                (<= (span-start-column outer)
+                    (span-start-column inner))))
+       (or (< (span-end-line inner) (span-end-line outer))
+           (and (= (span-end-line inner) (span-end-line outer))
+                (<= (span-end-column inner)
+                    (span-end-column outer))))))
+
+(defun record-pattern-plan-bindings (state plan pattern)
+  (let ((outer (surface-span pattern)))
+    (dolist (binding (pattern-plan-bindings plan))
+      (let ((span (pattern-binding-span binding)))
+        (when (span-contained-p span outer)
+          (record-local-binding-occurrence
+           state
+           (pattern-binding-name binding)
+           span
+           (pattern-binding-type binding)
+           span))))))
+
 (defun record-semantic-definition
     (state &key name id kind signature span path documentation)
   (when state
@@ -115,9 +164,22 @@
                  (name (lookup-surface-global
                         (elaboration-state-names state) name))
                  (t nil)))
-           (kind (if definition
-                     (core-definition-kind definition)
-                     :signature))
+           (kind (cond
+                   ((and (surface-binding-p item)
+                         (surface-interface-p
+                          (surface-binding-value item)))
+                    :interface)
+                   ((and (surface-binding-p item)
+                         (surface-choice-p
+                          (surface-binding-value item)))
+                    :choice)
+                   ((and (surface-binding-p item)
+                         (surface-combination-type-p
+                          (surface-binding-value item)))
+                    :record-type)
+                   (definition
+                    (core-definition-kind definition))
+                   (t :signature)))
            (signature (when definition
                         (core-definition-signature definition)))
            (documentation (surface-item-documentation item)))
@@ -143,7 +205,13 @@
           :documentation nil))))
     ((surface-newtype-p node)
      (record-surface-choice-definitions
-      state (surface-newtype-type node) path))))
+      state (surface-newtype-type node) path))
+    ((surface-lambda-p node)
+     (record-surface-choice-definitions
+      state (surface-lambda-body node) path))
+    ((surface-branches-p node)
+     (dolist (branch (surface-branches-branches node))
+       (record-surface-choice-definitions state branch path)))))
 
 (define-condition castam-elaboration-error (error)
   ((diagnostic

@@ -8,6 +8,53 @@
          (character (- index line-start)))
     (castam::lsp-json-object "line" line "character" character)))
 
+(defun lsp-test-completion-items (source line character)
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file)))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/completion"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" line "character" character)))
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (let* ((responses
+                    (remove-if
+                     (lambda (message)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get message "method")))
+                     messages))
+                  (completion-response
+                    (find 1 responses
+                          :key (lambda (message)
+                                 (castam::json-object-get message "id"))
+                          :test #'equal)))
+             (values
+              (castam::json-array-items
+               (castam::json-object-get
+                completion-response "result"))
+              error-output)))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-module-interface-cache
   (let* ((root (cli-temp-directory))
          (main-source "import(\"util\")
@@ -302,6 +349,379 @@ main: () -> Int = () => add(one, two)"))
                (is (search "Int" hover-value)))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-semantic-tokens-parameter-binders
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "f: <A: Type, n: erase Nat>(A) -> A
+f = <A, n>(x) => x"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/semanticTokens/full"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)))
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((responses
+                    (remove-if
+                     (lambda (message)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get message "method")))
+                     messages))
+                  (token-response
+                    (find 1 responses
+                          :key (lambda (message)
+                                 (castam::json-object-get message "id"))
+                          :test #'equal))
+                  (tokens-result
+                    (castam::json-object-get token-response "result"))
+                  (data
+                    (castam::json-array-items
+                     (castam::json-object-get tokens-result "data")))
+                  (line 0)
+                  (character 0)
+                  (decoded nil))
+             (loop while data
+                   do (let* ((delta-line (pop data))
+                             (delta-character (pop data))
+                             (length (pop data))
+                             (type-index (pop data))
+                             (modifiers (pop data)))
+                        (declare (ignore modifiers))
+                        (setf line (+ line delta-line)
+                              character
+                              (if (zerop delta-line)
+                                  (+ character delta-character)
+                                  delta-character))
+                        (push (list line character length type-index)
+                              decoded)))
+             (let ((parameter-type
+                     (position "parameter"
+                               castam::*lsp-semantic-token-types*
+                               :test #'string=))
+                   (decoded (nreverse decoded)))
+               (dolist (position '((0 4) (0 13) (1 5) (1 8) (1 11)))
+                 (let ((token
+                         (find-if
+                          (lambda (token)
+                            (and (= (first token) (first position))
+                                 (= (second token) (second position))))
+                          decoded)))
+                   (is (not (null token)))
+                   (when token
+                     (is (= parameter-type (fourth token)))))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-completion-kinds-and-keywords
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "Matrix = (n: Nat, m: Nat, A: erase Type) => newtype Vect(n, Vect(m, A))
+Point = { x: Int, y: String }
+Color = choice { Red, Green }
+Box <- (A: Type) => choice { Empty, Full(A) }
+main: () -> Int = () => 1"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/completion"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 4 "character" 0)))
+               (lsp-test-request
+                2 "textDocument/completion"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 4 "character" 0)
+                 "context" (castam::lsp-json-object
+                            "triggerKind" 1)))
+               (lsp-test-request 3 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((responses
+                    (remove-if
+                     (lambda (message)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get message "method")))
+                     messages))
+                  (completion-response
+                    (find 1 responses
+                          :key (lambda (message)
+                                 (castam::json-object-get message "id"))
+                          :test #'equal))
+                  (items
+                    (castam::json-array-items
+                     (castam::json-object-get
+                      completion-response "result")))
+                  (by-label (make-hash-table :test #'equal)))
+             (dolist (item items)
+               (setf (gethash (castam::json-object-get item "label")
+                              by-label)
+                     (castam::json-object-get item "kind")))
+             (is (= 14 (gethash "newtype" by-label)))
+             (is (= 7 (gethash "Nat" by-label)))
+             (is (= 7 (gethash "Matrix" by-label)))
+             (is (= 22 (gethash "Point" by-label)))
+             (is (= 13 (gethash "Color" by-label)))
+             (is (= 4 (gethash "Red" by-label)))
+             (is (= 4 (gethash "Full" by-label)))
+             (is (= 4 (gethash "Cons" by-label)))
+             (is (= 4 (gethash "Some" by-label)))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-completion-interface-methods
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "sh = \"value\""))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/completion"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 0 "character" 2)))
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((responses
+                    (remove-if
+                     (lambda (message)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get message "method")))
+                     messages))
+                  (completion-response
+                    (find 1 responses
+                          :key (lambda (message)
+                                 (castam::json-object-get message "id"))
+                          :test #'equal))
+                  (items
+                    (castam::json-array-items
+                     (castam::json-object-get
+                      completion-response "result")))
+                  (by-label (make-hash-table :test #'equal)))
+             (dolist (item items)
+               (setf (gethash (castam::json-object-get item "label")
+                              by-label)
+                     item))
+             (let ((show-item (gethash "show" by-label))
+                   (show-interface (gethash "Show" by-label)))
+               (is (not (null show-item)))
+               (is (not (null show-interface)))
+               (when show-item
+                 (is (= 2 (castam::json-object-get show-item "kind")))
+                 (is (search "<A: Type>(A) -> String"
+                             (castam::json-object-get show-item "detail"))))
+               (when show-interface
+                 (is (= 8 (castam::json-object-get
+                           show-interface "kind")))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-completion-record-members
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "main: OSWorld(Ready) -> OSWorld(Done)
+main = w =>
+  os."))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/completion"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 2 "character" 5)))
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((responses
+                    (remove-if
+                     (lambda (message)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get message "method")))
+                     messages))
+                  (completion-response
+                    (find 1 responses
+                          :key (lambda (message)
+                                 (castam::json-object-get message "id"))
+                          :test #'equal))
+                  (items
+                    (castam::json-array-items
+                     (castam::json-object-get
+                      completion-response "result")))
+                  (by-label (make-hash-table :test #'equal)))
+             (is (= 7 (length items)))
+             (dolist (item items)
+               (setf (gethash (castam::json-object-get item "label")
+                              by-label)
+                     (castam::json-object-get item "kind")))
+             (dolist (label '("print" "readLine" "randomInt" "start"
+                              "exit" "exitWithCode" "exitFailure"))
+               (is (= 5 (gethash label by-label))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-local-completion-and-bindings
+  (let* ((source "double: Int -> Int = x => x * 2
+main: Int -> Int = double =>
+  let y = double + 1 in
+  y where { z = y }")
+         (analysis (castam::analyze-source source)))
+    (is (null (castam::analysis-result-diagnostics analysis)))
+    (let ((occurrences
+            (castam::semantic-info-occurrences
+             (castam::analysis-result-semantic-info analysis))))
+      (dolist (name '("y" "z"))
+        (is (find-if
+             (lambda (occurrence)
+               (and (string= (castam::semantic-occurrence-name occurrence)
+                             name)
+                    (getf (castam::semantic-occurrence-details occurrence)
+                          :local-binding-p)
+                    (castam::semantic-occurrence-type occurrence)))
+             occurrences))))
+    (multiple-value-bind (items error-output)
+        (lsp-test-completion-items source 3 2)
+      (is (equal "" error-output))
+      (let ((by-label (make-hash-table :test #'equal)))
+        (dolist (item items)
+          (setf (gethash (castam::json-object-get item "label")
+                         by-label)
+                item))
+        (dolist (label '("double" "y" "z"))
+          (let ((item (gethash label by-label)))
+            (is (not (null item)))
+            (when item
+              (is (= 6 (castam::json-object-get item "kind")))
+              (is (equal "Int"
+                         (castam::json-object-get item "detail"))))))
+        (is (null (gethash "x" by-label))))))
+  (let* ((line "  let @{ alpha, beta } = { alpha = 1, beta = 2 } in alpha")
+         (source (format nil "main = () =>~%~A" line)))
+    (multiple-value-bind (items error-output)
+        (lsp-test-completion-items
+         source 1 (+ (search "in " line) 3))
+      (is (equal "" error-output))
+      (let ((by-label (make-hash-table :test #'equal)))
+        (dolist (item items)
+          (setf (gethash (castam::json-object-get item "label")
+                         by-label)
+                item))
+        (dolist (label '("alpha" "beta"))
+          (let ((item (gethash label by-label)))
+            (is (not (null item)))
+            (when item
+              (is (= 6 (castam::json-object-get item "kind")))
+              (is (equal "Int"
+                         (castam::json-object-get item "detail"))))))))))
+
+(test lsp-local-record-member-completion
+  (let* ((let-line "  let r = { alpha = 1, beta = \"x\" } in r.")
+         (let-source (format nil "main = () =>~%~A" let-line)))
+    (multiple-value-bind (items error-output)
+        (lsp-test-completion-items let-source 1 (length let-line))
+      (is (equal "" error-output))
+      (is (= 2 (length items)))
+      (let ((by-label (make-hash-table :test #'equal)))
+        (dolist (item items)
+          (setf (gethash (castam::json-object-get item "label")
+                         by-label)
+                (castam::json-object-get item "kind")))
+        (is (= 5 (gethash "alpha" by-label)))
+        (is (= 5 (gethash "beta" by-label))))))
+  (let* ((param-source "Point = { alpha: Int, beta: String }
+main: (Point) -> Int = p =>
+  p."))
+    (multiple-value-bind (items error-output)
+        (lsp-test-completion-items param-source 2 4)
+      (is (equal "" error-output))
+      (is (= 2 (length items)))
+      (let ((labels
+              (mapcar (lambda (item)
+                        (castam::json-object-get item "label"))
+                      items)))
+        (is (member "alpha" labels :test #'string=))
+        (is (member "beta" labels :test #'string=)))))
+  (let* ((shadow-line "  let x = { gamma = 2 } in x.")
+         (shadow-source
+           (format nil
+                   "main = () =>~%  let x = { alpha = 1 } in~%~A"
+                   shadow-line)))
+    (multiple-value-bind (items error-output)
+        (lsp-test-completion-items shadow-source 2 (length shadow-line))
+      (is (equal "" error-output))
+      (is (= 1 (length items)))
+      (when items
+        (is (string=
+             "gamma"
+             (castam::json-object-get (first items) "label")))))))
 
 (test lsp-workspace-definition-hover-and-completion
   (let* ((root (cli-temp-directory))

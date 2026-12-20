@@ -257,6 +257,18 @@
                        "interface body must be a combination type of methods"
                        body)))))
 
+(defun interface-method-display-signature (param-binders type-core span)
+  (make-core-pi-group
+   :binders
+   (mapcar (lambda (binder)
+             (let ((copy (copy-core-binder binder)))
+               (setf (core-binder-visibility copy) :implicit)
+               copy))
+           param-binders)
+   :result type-core
+   :total-p nil
+   :span span))
+
 (defun elaborate-interface-definition (state item name surface-interface span)
   (let* ((id (format nil "~A:~A"
                      (elaboration-state-module-name state)
@@ -393,6 +405,19 @@
                      :type-core type-core
                      :span (surface-span signature))
                     methods)
+              (record-semantic-definition
+               state
+               :name method-name
+               :id nil
+               :kind :method
+               :signature
+               (interface-method-display-signature
+                param-binders type-core (surface-span signature))
+               :span (prefix-span (surface-span signature)
+                                  (length method-name))
+               :path *diagnostic-path*
+               :documentation
+               (surface-signature-documentation signature))
               (push (make-core-field
                      :name method-name
                      :type type-core

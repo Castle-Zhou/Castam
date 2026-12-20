@@ -1,5 +1,7 @@
 (in-package #:castam)
 
+(declaim (special *lsp-keywords*))
+
 (defun lsp-json-object (&rest key-values)
   (make-json-object
    :members
@@ -62,9 +64,8 @@
      "source" "castam"
      "message" (diagnostic-message diagnostic))))
 
-(defun lsp-analyze-document (server document)
-  (let* ((source (lsp-document-text document))
-         (path (lsp-document-path document))
+(defun lsp-analyze-source-for-document (server document source)
+  (let* ((path (lsp-document-path document))
          (path-string (namestring path))
          (store (lsp-server-source-store server)))
     (let ((*diagnostic-source* source)
@@ -79,6 +80,10 @@
          :source-store store
          :path path-string
          :parse-diagnostics parse-diagnostics)))))
+
+(defun lsp-analyze-document (server document)
+  (lsp-analyze-source-for-document
+   server document (lsp-document-text document)))
 
 (defun lsp-analysis-diagnostics-for-document (analysis document)
   (let ((target-key (source-path-key (lsp-document-path document))))
@@ -244,7 +249,7 @@
       ((surface-choice-p value) 10)
       ((surface-lambda-p value) 12)
       ((surface-branches-p value) 12)
-      ((surface-newtype-p value) 23)
+      ((surface-newtype-p value) 5)
       ((or (surface-combination-type-p value)
            (surface-combination-p value))
        23)
@@ -765,9 +770,497 @@
   (case (lsp-workspace-entry-kind entry)
     ((:function :recursive-function) 3)
     (:constructor 4)
-    ((:inductive :nominal) 13)
+    ((:inductive :choice) 13)
+    (:nominal 7)
     (:interface 8)
-    (otherwise 6)))
+    (:method 2)
+    (:record-type 22)
+    (otherwise
+     (if (let ((signature (lsp-workspace-entry-signature entry)))
+           (and signature (core-universe-p signature)))
+         22
+         6))))
+
+(defun lsp-prefix-match-p (prefix name)
+  (or (zerop (length prefix))
+      (and (>= (length name) (length prefix))
+           (string-equal prefix name :end2 (length prefix)))))
+
+(defstruct lsp-local-binding
+  name
+  span
+  type)
+
+(defun lsp-local-type-key (name span)
+  (list (span-start-line span)
+        (span-start-column span)
+        name))
+
+(defun lsp-occurrence-type-table (analysis)
+  (let ((table (make-hash-table :test #'equal))
+        (semantic-info (analysis-result-semantic-info analysis)))
+    (when semantic-info
+      (dolist (occurrence (semantic-info-occurrences semantic-info))
+        (let ((span (semantic-occurrence-span occurrence))
+              (name (semantic-occurrence-name occurrence))
+              (type (semantic-occurrence-type occurrence)))
+          (when (and span name type
+                     (eq (semantic-occurrence-target-kind occurrence)
+                         :local))
+            (let ((key (lsp-local-type-key name span)))
+              (unless (gethash key table)
+                (setf (gethash key table) type)))))))
+    table))
+
+(defun lsp-make-local-binding (name span type-table)
+  (when (and name span)
+    (make-lsp-local-binding
+     :name name
+     :span span
+     :type (gethash (lsp-local-type-key name span) type-table))))
+
+(defun lsp-pattern-local-bindings (pattern type-table)
+  (cond
+    ((surface-variable-pattern-p pattern)
+     (let ((binding
+             (lsp-make-local-binding
+              (surface-variable-pattern-name pattern)
+              (surface-variable-pattern-span pattern)
+              type-table)))
+       (if binding (list binding) nil)))
+    ((surface-named-pattern-p pattern)
+     (let* ((name (surface-named-pattern-name pattern))
+            (span (prefix-span (surface-named-pattern-span pattern)
+                               (length name)))
+            (binding (lsp-make-local-binding name span type-table)))
+       (append (if binding (list binding) nil)
+               (lsp-pattern-local-bindings
+                (surface-named-pattern-pattern pattern) type-table))))
+    ((surface-constructor-pattern-p pattern)
+     (loop for argument
+           in (surface-constructor-pattern-arguments pattern)
+           append (lsp-pattern-local-bindings argument type-table)))
+    ((surface-record-pattern-p pattern)
+     (loop for entry
+           in (surface-record-pattern-entries pattern)
+           append (lsp-pattern-local-bindings
+                   (surface-record-pattern-entry-pattern entry)
+                   type-table)))
+    ((surface-open-pattern-p pattern)
+     (let* ((name (surface-open-pattern-name pattern))
+            (span (and name
+                       (prefix-span (surface-open-pattern-span pattern)
+                                    (length name))))
+            (binding (lsp-make-local-binding name span type-table)))
+       (if binding (list binding) nil)))
+    (t nil)))
+
+(defun lsp-pattern-parameters-local-bindings (parameters type-table)
+  (loop for parameter in parameters
+        append (lsp-pattern-local-bindings
+                (surface-pattern-parameter-pattern parameter)
+                type-table)))
+
+(defun lsp-function-type-parameters-local-bindings (parameters type-table)
+  (let ((bindings nil))
+    (dolist (parameter parameters)
+      (let ((name (surface-parameter-name parameter)))
+        (when name
+          (let ((binding
+                  (lsp-make-local-binding
+                   name
+                   (prefix-span (surface-parameter-span parameter)
+                                (length name))
+                   type-table)))
+            (when binding (push binding bindings))))))
+    (nreverse bindings)))
+
+(defun lsp-lambda-local-bindings (lambda type-table)
+  (append
+   (lsp-pattern-parameters-local-bindings
+    (surface-lambda-implicit-parameters lambda) type-table)
+   (lsp-pattern-parameters-local-bindings
+    (surface-lambda-parameters lambda) type-table)))
+
+(defun lsp-where-binding-local-binding (binding type-table)
+  (let* ((name (surface-binding-name binding))
+         (span (prefix-span (surface-span binding) (length name))))
+    (lsp-make-local-binding name span type-table)))
+
+(declaim (ftype (function (t t t t t) t) lsp-local-env-in-node))
+
+(defun lsp-first-containing-child
+    (children env line column type-table)
+  (dolist (child children env)
+    (when (and child
+               (lsp-point-in-span-p line column (surface-span child)))
+      (return-from lsp-first-containing-child
+        (lsp-local-env-in-node child env line column type-table)))))
+
+(defun lsp-local-env-in-node (node env line column type-table)
+  (if (or (null node)
+          (not (lsp-point-in-span-p line column (surface-span node))))
+      env
+      (cond
+        ((surface-program-p node)
+         (lsp-first-containing-child
+          (surface-program-items node) env line column type-table))
+        ((surface-binding-p node)
+         (let ((value (surface-binding-value node)))
+           (if (and value
+                    (lsp-point-in-span-p line column (surface-span value)))
+               (lsp-local-env-in-node
+                value env line column type-table)
+               (lsp-first-containing-child
+                (list (surface-binding-annotation node))
+                env line column type-table))))
+        ((surface-signature-p node)
+         (lsp-first-containing-child
+          (list (surface-signature-annotation node))
+          env line column type-table))
+        ((surface-pattern-binding-p node)
+         (lsp-first-containing-child
+          (list (surface-pattern-binding-value node))
+          env line column type-table))
+        ((surface-lambda-p node)
+         (let ((bindings (lsp-lambda-local-bindings node type-table))
+               (body (surface-lambda-body node))
+               (result (surface-lambda-result-annotation node)))
+           (cond
+             ((and body
+                   (lsp-point-in-span-p line column (surface-span body)))
+              (lsp-local-env-in-node
+               body (append bindings env) line column type-table))
+             ((and result
+                   (lsp-point-in-span-p line column (surface-span result)))
+              (lsp-local-env-in-node
+               result (append bindings env) line column type-table))
+             (t env))))
+        ((surface-branches-p node)
+         (dolist (branch (surface-branches-branches node) env)
+           (when (and branch
+                      (lsp-point-in-span-p line column
+                                           (surface-span branch)))
+             (return-from lsp-local-env-in-node
+               (lsp-local-env-in-node
+                branch env line column type-table)))))
+        ((surface-function-type-p node)
+         (let ((bindings
+                 (append
+                  (lsp-pattern-parameters-local-bindings
+                   (surface-function-type-implicit-parameters node)
+                   type-table)
+                  (lsp-function-type-parameters-local-bindings
+                   (surface-function-type-parameters node)
+                   type-table))))
+           (lsp-first-containing-child
+            (append
+             (mapcar #'surface-pattern-parameter-annotation
+                     (surface-function-type-implicit-parameters node))
+             (mapcar #'surface-parameter-annotation
+                     (surface-function-type-parameters node))
+             (list (surface-function-type-result node)))
+            (append bindings env) line column type-table)))
+        ((surface-let-p node)
+         (let ((value (surface-let-value node))
+               (body (surface-let-body node))
+               (else-branch (surface-let-else-branch node)))
+           (cond
+             ((and value
+                   (lsp-point-in-span-p line column (surface-span value)))
+              (lsp-local-env-in-node
+               value env line column type-table))
+             ((and body
+                   (lsp-point-in-span-p line column (surface-span body)))
+              (let ((bindings
+                      (lsp-pattern-local-bindings
+                       (surface-let-pattern node) type-table)))
+                (lsp-local-env-in-node
+                 body (append bindings env) line column type-table)))
+             ((and else-branch
+                   (lsp-point-in-span-p
+                    line column (surface-span else-branch)))
+              (lsp-local-env-in-node
+               else-branch env line column type-table))
+             (t env))))
+        ((surface-where-p node)
+         (let ((body (surface-where-body node)))
+           (cond
+             ((and body
+                   (lsp-point-in-span-p line column (surface-span body)))
+              (if (eq (surface-where-kind node) :bindings)
+                  (let ((cur env)
+                        (target (surface-where-target node)))
+                    (dolist (key (surface-combination-keys target) cur)
+                      (when (surface-binding-p key)
+                        (let ((binding
+                                (lsp-where-binding-local-binding
+                                 key type-table)))
+                          (when binding
+                            (setf cur (cons binding cur))))))
+                    (lsp-local-env-in-node
+                     body cur line column type-table))
+                  (lsp-local-env-in-node
+                   body env line column type-table)))
+             (t
+              (if (eq (surface-where-kind node) :bindings)
+                  (let ((cur env)
+                        (target (surface-where-target node)))
+                    (dolist (key (surface-combination-keys target) cur)
+                      (when (and (surface-binding-p key)
+                                 (surface-binding-value key)
+                                 (lsp-point-in-span-p
+                                  line column
+                                  (surface-span
+                                   (surface-binding-value key))))
+                        (return-from lsp-local-env-in-node
+                          (lsp-local-env-in-node
+                           (surface-binding-value key)
+                           cur line column type-table)))
+                      (when (surface-binding-p key)
+                        (let ((binding
+                                (lsp-where-binding-local-binding
+                                 key type-table)))
+                          (when binding
+                            (setf cur (cons binding cur)))))))
+                  (lsp-first-containing-child
+                   (list (surface-where-target node))
+                   env line column type-table))))))
+        ((surface-if-p node)
+         (lsp-first-containing-child
+          (list (surface-if-condition node)
+                (surface-if-then-branch node)
+                (surface-if-else-branch node))
+          env line column type-table))
+        ((surface-application-p node)
+         (lsp-first-containing-child
+          (cons (surface-application-function node)
+                (surface-application-arguments node))
+          env line column type-table))
+        ((surface-implicit-application-p node)
+         (lsp-first-containing-child
+          (cons (surface-implicit-application-function node)
+                (surface-implicit-application-arguments node))
+          env line column type-table))
+        ((surface-infix-p node)
+         (lsp-first-containing-child
+          (list (surface-infix-left node) (surface-infix-right node))
+          env line column type-table))
+        ((surface-prefix-p node)
+         (lsp-first-containing-child
+          (list (surface-prefix-operand node))
+          env line column type-table))
+        ((surface-as-p node)
+         (lsp-first-containing-child
+          (list (surface-as-expression node) (surface-as-type node))
+          env line column type-table))
+        ((surface-projection-p node)
+         (lsp-first-containing-child
+          (list (surface-projection-object node))
+          env line column type-table))
+        ((surface-sequence-p node)
+         (lsp-first-containing-child
+          (surface-sequence-elements node)
+          env line column type-table))
+        ((surface-combination-p node)
+         (lsp-first-containing-child
+          (surface-combination-keys node)
+          env line column type-table))
+        ((surface-combination-type-p node)
+         (lsp-first-containing-child
+          (mapcar #'surface-signature-annotation
+                  (surface-combination-type-keys node))
+          env line column type-table))
+        ((surface-newtype-p node)
+         (lsp-first-containing-child
+          (list (surface-newtype-type node))
+          env line column type-table))
+        ((surface-multiplicity-p node)
+         (lsp-first-containing-child
+          (list (surface-multiplicity-type node))
+          env line column type-table))
+        ((surface-total-p node)
+         (lsp-first-containing-child
+          (list (surface-total-type node))
+          env line column type-table))
+        ((surface-choice-p node)
+         (lsp-first-containing-child
+          (loop for constructor in (surface-choice-constructors node)
+                append (surface-constructor-payload-types constructor))
+          env line column type-table))
+        ((surface-section-p node)
+         (lsp-first-containing-child
+          (list (surface-section-body node))
+          env line column type-table))
+        ((surface-interface-p node)
+         (lsp-first-containing-child
+          (list (surface-interface-body node))
+          env line column type-table))
+        ((surface-impl-p node)
+         (lsp-first-containing-child
+          (list (surface-impl-body node))
+          env line column type-table))
+        ((surface-mutual-p node)
+         (lsp-first-containing-child
+          (surface-mutual-items node)
+          env line column type-table))
+        (t env))))
+
+(defun lsp-local-bindings-at (analysis source line character)
+  (when (and analysis source (integerp line) (integerp character))
+    (let* ((type-table (lsp-occurrence-type-table analysis))
+           (surface (analysis-result-surface analysis))
+           (line1 (1+ line))
+           (column (lsp-position-to-char-column source line character)))
+      (when surface
+        (lsp-local-env-in-node
+         surface nil line1 column type-table)))))
+
+(defun lsp-member-identifier-char-p (character)
+  (and character
+       (or (alphanumericp character)
+           (char= character #\_))))
+
+(defun lsp-member-completion-context (source line character)
+  (when (and (integerp line) (integerp character))
+    (let* ((index (lsp-position-to-char-index source line character))
+           (prefix-start index))
+      (loop while (and (> prefix-start 0)
+                       (lsp-member-identifier-char-p
+                        (char source (1- prefix-start))))
+            do (decf prefix-start))
+      (when (and (> prefix-start 0)
+                 (char= (char source (1- prefix-start)) #\.))
+        (let* ((receiver-end (1- prefix-start))
+               (receiver-start receiver-end))
+          (loop while (and (> receiver-start 0)
+                           (lsp-token-char-p
+                            (char source (1- receiver-start))))
+                do (decf receiver-start))
+          (loop while (and (< receiver-start receiver-end)
+                           (char= (char source receiver-start) #\.))
+                do (incf receiver-start))
+          (let ((receiver (subseq source receiver-start receiver-end))
+                (prefix (subseq source prefix-start index))
+                (token-end index))
+            (loop while (and (< token-end (length source))
+                             (lsp-member-identifier-char-p
+                              (char source token-end)))
+                  do (incf token-end))
+            (when (and (plusp (length receiver))
+                       (lsp-member-identifier-char-p (char receiver 0)))
+              (values receiver prefix t receiver-end token-end))))))))
+
+(defun lsp-record-fields-from-core-type (type)
+  (cond
+    ((core-record-type-p type)
+     (core-record-type-fields type))
+    ((core-newtype-p type)
+     (lsp-record-fields-from-core-type
+      (core-newtype-underlying type)))
+    (t nil)))
+
+(defun lsp-record-fields-from-semantic-type (type)
+  (let ((unwrapped
+          (handler-case
+              (unwrap-semantic-newtype (force-semantic-value type))
+            (error () nil))))
+    (when (and unwrapped (sem-record-type-p unwrapped))
+      (core-record-type-fields
+       (sem-record-type-term unwrapped)))))
+
+(defun lsp-record-fields-for-receiver
+    (server analysis receiver &optional local-bindings)
+  (let* ((index (lsp-server-workspace server))
+         (dot (position #\. receiver :from-end t)))
+    (if dot
+        (let* ((base (subseq receiver 0 dot))
+               (field-name (subseq receiver (1+ dot)))
+               (base-fields (lsp-record-fields-for-receiver
+                             server analysis base local-bindings))
+               (field (find field-name base-fields
+                            :key #'core-field-name
+                            :test #'string=)))
+          (when field
+            (lsp-record-fields-from-core-type
+             (core-field-type field))))
+        (let ((local (find receiver local-bindings
+                           :key #'lsp-local-binding-name
+                           :test #'string=)))
+          (if local
+              (when (lsp-local-binding-type local)
+                (lsp-record-fields-from-semantic-type
+                 (lsp-local-binding-type local)))
+              (or (let ((entries
+                          (lsp-resolve-workspace-entries index receiver)))
+                    (loop for entry in entries
+                          for fields =
+                            (lsp-record-fields-from-core-type
+                             (lsp-workspace-entry-signature entry))
+                          when fields return fields))
+                  (let* ((semantic-info
+                           (analysis-result-semantic-info analysis))
+                         (occurrences
+                           (when semantic-info
+                             (semantic-info-occurrences semantic-info)))
+                         (fields nil))
+                    (dolist (occurrence occurrences)
+                      (when (and
+                             (string=
+                              (semantic-occurrence-name occurrence)
+                              receiver)
+                             (semantic-occurrence-type occurrence))
+                        (let ((candidate
+                                (lsp-record-fields-from-semantic-type
+                                 (semantic-occurrence-type occurrence))))
+                          (when candidate
+                            (setf fields candidate)))))
+                    fields)))))))
+
+(defun lsp-member-completion-items
+    (server document analysis receiver prefix &optional local-bindings)
+  (let ((fields (lsp-record-fields-for-receiver
+                 server analysis receiver local-bindings))
+        (module-name (lsp-document-module-name document))
+        (items nil))
+    (dolist (field fields)
+      (let ((name (core-field-name field)))
+        (when (lsp-prefix-match-p prefix name)
+          (let ((detail
+                  (lsp-format-core-signature
+                   (core-field-type field) module-name)))
+            (push (make-json-object
+                   :members
+                   (append
+                    (list (cons "label" name)
+                          (cons "kind" 5))
+                    (when detail
+                      (list (cons "detail" detail)))))
+                  items)))))
+    (make-json-array :items (nreverse items))))
+
+(defun lsp-builtin-choice-constructor-names (term)
+  (cond
+    ((core-choice-p term)
+     (mapcar #'core-constructor-spec-name
+             (core-choice-constructors term)))
+    ((core-lam-group-p term)
+     (lsp-builtin-choice-constructor-names
+      (core-lam-group-body term)))
+    (t nil)))
+
+(defun lsp-builtin-constructor-names ()
+  (let ((names nil))
+    (dolist (entry (standard-core-environment))
+      (let ((definition (cdr entry)))
+        (when (member (core-definition-kind definition)
+                      '(:inductive :nominal))
+          (dolist (name (lsp-builtin-choice-constructor-names
+                         (core-definition-body definition)))
+            (when (and name
+                       (not (member name names :test #'string=)))
+              (push name names))))))
+    (sort names #'string<)))
 
 (defun lsp-completion-result (server params)
   (multiple-value-bind (uri line character)
@@ -776,52 +1269,114 @@
                          (lsp-document-lookup server uri))))
       (if (null document)
           (make-json-array :items nil)
-          (let* ((source (lsp-document-text document))
-                 (prefix
-                   (if (and (integerp line) (integerp character))
-                       (lsp-identifier-prefix-before-position
-                        source line character)
-                       ""))
-                 (index (lsp-server-workspace server))
-                 (names (lsp-workspace-all-names index))
-                 (items nil))
-            (dolist (name names)
-              (when (or (zerop (length prefix))
-                        (and (>= (length name) (length prefix))
-                             (string-equal prefix name
-                                           :end2 (length prefix))))
-                (let* ((entries (lsp-workspace-entries index name))
-                       (entry (first entries))
-                       (signature
-                         (when (and entry
-                                    (lsp-workspace-entry-signature entry))
-                           (lsp-format-core-signature
-                            (lsp-workspace-entry-signature entry)
-                            (lsp-document-module-name document))))
-                       (members
-                         (list (cons "label" name)
-                               (cons "kind"
-                                     (if entry
-                                         (lsp-completion-kind entry)
-                                         6)))))
-                  (when signature
-                    (setf members
-                          (append members
-                                  (list (cons "detail" signature)))))
-                  (when (and entry
-                             (lsp-workspace-entry-documentation entry)
-                             (plusp (length
-                                     (lsp-workspace-entry-documentation
-                                      entry))))
-                    (setf members
-                          (append
-                           members
-                           (list
-                            (cons "documentation"
-                                  (lsp-workspace-entry-documentation
-                                   entry))))))
-                  (push (make-json-object :members members) items))))
-            (make-json-array :items (nreverse items)))))))
+          (let ((source (lsp-document-text document)))
+            (multiple-value-bind
+                  (receiver member-prefix member-p dot-index token-end)
+                (lsp-member-completion-context source line character)
+              (if member-p
+                  (let* ((probe-source
+                           (concatenate
+                            'string
+                            (subseq source 0 dot-index)
+                            (subseq source token-end)))
+                         (probe-analysis
+                           (lsp-analyze-source-for-document
+                            server document probe-source))
+                         (probe-cursor-source
+                           (subseq probe-source 0 dot-index))
+                         (local-bindings
+                           (multiple-value-bind (probe-line probe-character)
+                               (lsp-text-end-position probe-cursor-source)
+                             (lsp-local-bindings-at
+                              probe-analysis probe-source
+                              probe-line probe-character))))
+                    (lsp-member-completion-items
+                     server document probe-analysis receiver member-prefix
+                     local-bindings))
+                  (let* ((prefix
+                           (if (and (integerp line) (integerp character))
+                               (lsp-identifier-prefix-before-position
+                                source line character)
+                               ""))
+                         (analysis
+                           (or (gethash uri (lsp-server-analyses server))
+                               (lsp-analyze-document server document)))
+                         (local-bindings
+                           (lsp-local-bindings-at
+                            analysis source line character))
+                         (module-name
+                           (lsp-document-module-name document))
+                         (index (lsp-server-workspace server))
+                         (names (lsp-workspace-all-names index))
+                         (seen (make-hash-table :test #'equal))
+                         (candidates nil))
+                    (labels ((add-candidate
+                                 (name kind &key detail documentation)
+                               (when (and (not (gethash name seen))
+                                          (lsp-prefix-match-p prefix name))
+                                 (setf (gethash name seen) t)
+                                 (let ((members
+                                         (list (cons "label" name)
+                                               (cons "kind" kind))))
+                                   (when detail
+                                     (setf members
+                                           (append members
+                                                   (list
+                                                    (cons "detail" detail)))))
+                                   (when (and documentation
+                                              (plusp (length documentation)))
+                                     (setf members
+                                           (append
+                                            members
+                                            (list
+                                             (cons "documentation"
+                                                   documentation)))))
+                                   (push (cons name
+                                               (make-json-object
+                                                :members members))
+                                         candidates)))))
+                      (dolist (binding local-bindings)
+                        (let ((type (lsp-local-binding-type binding)))
+                          (add-candidate
+                           (lsp-local-binding-name binding)
+                           6
+                           :detail (when type
+                                     (lsp-format-semantic-type
+                                      type module-name)))))
+                      (dolist (name names)
+                        (let* ((entries
+                                 (lsp-workspace-entries index name))
+                               (entry (first entries))
+                               (signature
+                                 (when (and entry
+                                            (lsp-workspace-entry-signature
+                                             entry))
+                                   (lsp-format-core-signature
+                                    (lsp-workspace-entry-signature entry)
+                                    (lsp-document-module-name document))))
+                               (documentation
+                                 (when entry
+                                   (lsp-workspace-entry-documentation
+                                    entry))))
+                          (add-candidate
+                           name
+                           (if entry (lsp-completion-kind entry) 6)
+                           :detail signature
+                           :documentation documentation)))
+                      (dolist (keyword *lsp-keywords*)
+                        (add-candidate keyword 14))
+                      (dolist (builtin *builtin-type-names*)
+                        (add-candidate (car builtin) 7
+                                       :detail "builtin type"))
+                      (dolist
+                          (constructor (lsp-builtin-constructor-names))
+                        (add-candidate constructor 4
+                                       :detail "builtin constructor")))
+                    (make-json-array
+                     :items
+                     (mapcar #'cdr
+                             (sort candidates #'string<
+                                   :key #'car)))))))))))
 
 (defun lsp-source-for-path (server path)
   (or (let ((uri (handler-case (lsp-file-uri path)
@@ -1259,30 +1814,35 @@
 
 (defun lsp-occurrence-semantic-token-type (server occurrence)
   (let ((kind (semantic-occurrence-target-kind occurrence))
-        (target-id (semantic-occurrence-target-id occurrence)))
-    (case kind
-      (:local (lsp-token-type-index "variable"))
-      (:field (lsp-token-type-index "property"))
-      (:constructor (lsp-token-type-index "constructor"))
-      (:method (lsp-token-type-index "method"))
-      (:type (lsp-token-type-index "type"))
-      (:oracle (lsp-token-type-index "function"))
-      (:global
-       (let* ((index (lsp-server-workspace server))
-              (entry
-                (and (stringp target-id)
-                     (first (lsp-workspace-entries-for-id
-                             index target-id)))))
-         (if entry
-             (case (lsp-workspace-entry-kind entry)
-               (:constructor (lsp-token-type-index "constructor"))
-               ((:inductive :nominal) (lsp-token-type-index "type"))
-               (:interface (lsp-token-type-index "interface"))
-               ((:function :recursive-function)
-                (lsp-token-type-index "function"))
-               (otherwise (lsp-token-type-index "variable")))
-             (lsp-token-type-index "variable"))))
-      (otherwise (lsp-token-type-index "variable")))))
+        (target-id (semantic-occurrence-target-id occurrence))
+        (details (semantic-occurrence-details occurrence)))
+    (if (and (listp details) (getf details :parameter-p))
+        (lsp-token-type-index "parameter")
+        (case kind
+          (:local (lsp-token-type-index "variable"))
+          (:field (lsp-token-type-index "property"))
+          (:constructor (lsp-token-type-index "constructor"))
+          (:method (lsp-token-type-index "method"))
+          (:type (lsp-token-type-index "type"))
+          (:oracle (lsp-token-type-index "function"))
+          (:global
+           (let* ((index (lsp-server-workspace server))
+                  (entry
+                    (and (stringp target-id)
+                         (first (lsp-workspace-entries-for-id
+                                 index target-id)))))
+             (if entry
+                 (case (lsp-workspace-entry-kind entry)
+                   (:constructor (lsp-token-type-index "constructor"))
+                   ((:inductive :nominal :choice :record-type)
+                    (lsp-token-type-index "type"))
+                   (:interface (lsp-token-type-index "interface"))
+                   (:method (lsp-token-type-index "method"))
+                   ((:function :recursive-function)
+                    (lsp-token-type-index "function"))
+                   (otherwise (lsp-token-type-index "variable")))
+                 (lsp-token-type-index "variable"))))
+          (otherwise (lsp-token-type-index "variable"))))))
 
 (defun lsp-workspace-token-type-index (server name)
   (let* ((index (lsp-server-workspace server))
@@ -1292,8 +1852,10 @@
     (if entry
         (case (lsp-workspace-entry-kind entry)
           (:constructor (lsp-token-type-index "constructor"))
-          ((:inductive :nominal) (lsp-token-type-index "type"))
+          ((:inductive :nominal :choice :record-type)
+           (lsp-token-type-index "type"))
           (:interface (lsp-token-type-index "interface"))
+          (:method (lsp-token-type-index "method"))
           ((:function :recursive-function)
            (lsp-token-type-index "function"))
           (otherwise (lsp-token-type-index "variable")))
