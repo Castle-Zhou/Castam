@@ -203,6 +203,12 @@ main: () -> Int = () => add(one, two)"))
                 (castam::lsp-json-object
                  "textDocument"
                  (castam::lsp-json-object "uri" uri)))
+               (lsp-test-request
+                4 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "1")))
                (lsp-test-request 3 "shutdown")
                (lsp-test-notification "exit")))
            (declare (ignore code))
@@ -284,7 +290,16 @@ main: () -> Int = () => add(one, two)"))
                               decoded))
                  (is (find-if (lambda (token)
                                 (= operator-type (fourth token)))
-                              decoded))))))
+                              decoded))))
+             (let* ((hover-result
+                      (castam::json-object-get
+                       (funcall by-id 4) "result"))
+                    (hover-value
+                      (castam::json-object-get
+                       (castam::json-object-get hover-result "contents")
+                       "value")))
+               (is (search "1" hover-value))
+               (is (search "Int" hover-value)))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 

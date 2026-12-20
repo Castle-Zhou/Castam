@@ -1035,14 +1035,20 @@
                           :details (list :name name))))))))))))
 
 (defun elaborate-literal-infer (state context node)
-  (let ((core (make-core-literal
-               :kind (surface-literal-kind node)
-               :value (elaborate-parse-literal-value node)
-               :span (surface-span node))))
-    (values core
-            (infer-core-term
-             (elaboration-state-global-env state)
-             context core))))
+  (let* ((core (make-core-literal
+                :kind (surface-literal-kind node)
+                :value (elaborate-parse-literal-value node)
+                :span (surface-span node)))
+         (type (infer-core-term
+                (elaboration-state-global-env state)
+                context core)))
+    (record-semantic-occurrence
+     state :name (surface-literal-lexeme node)
+     :span (surface-span node)
+     :target-kind :literal
+     :target-id (surface-literal-kind node)
+     :type type)
+    (values core type)))
 
 (defun record-value-bindings (node)
   (let ((seen nil)
@@ -4764,6 +4770,13 @@
 
 (defun elaborate-check (state context surface expected-type)
   (let ((context (ensure-kernel-context context)))
+    (when (surface-literal-p surface)
+      (record-semantic-occurrence
+       state :name (surface-literal-lexeme surface)
+       :span (surface-span surface)
+       :target-kind :literal
+       :target-id (surface-literal-kind surface)
+       :type expected-type))
     (cond
       ((and (surface-infix-p surface)
             (string= (surface-infix-operator surface) "|>"))

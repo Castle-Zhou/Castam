@@ -985,7 +985,9 @@
                  (occurrence
                    (lsp-target-at-position
                     server analysis source line character)))
-            (if (null occurrence)
+            (if (or (null occurrence)
+                    (eq (semantic-occurrence-target-kind occurrence)
+                        :literal))
                 :null
                 (let* ((context (and (json-object-p params)
                                      (json-object-get params "context")))
@@ -1024,7 +1026,9 @@
                  (occurrence
                    (lsp-target-at-position
                     server analysis source line character)))
-            (if (null occurrence)
+            (if (or (null occurrence)
+                    (eq (semantic-occurrence-target-kind occurrence)
+                        :literal))
                 :null
                 (let ((span (semantic-occurrence-span occurrence)))
                   (if span
@@ -1063,7 +1067,9 @@
                  (occurrence
                    (lsp-target-at-position
                     server analysis source line character)))
-            (if (null occurrence)
+            (if (or (null occurrence)
+                    (eq (semantic-occurrence-target-kind occurrence)
+                        :literal))
                 :null
                 (let ((records
                         (lsp-target-occurrence-records
