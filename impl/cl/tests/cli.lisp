@@ -53,6 +53,8 @@
            (is (search "type mismatch" error-output))
            (is (search (format nil " |~Cmain: () -> Int = () => \"bad\"~%"
                                #\Tab)
+                       error-output))
+           (is (search (format nil "  expected: Int~%  actual:   String~%")
                        error-output)))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
   (let* ((root (cli-temp-directory)))

@@ -57,6 +57,34 @@
                 (diagnostic-code diagnostic)
                 (diagnostic-message diagnostic)))))
 
+(declaim (ftype (function (t) t) repl-core-term-doc)
+         (ftype (function (t integer) string) render-fmt-doc))
+
+(defun diagnostic-readback-term (value)
+  (loop for depth from 0 below 64
+        do (let ((term (handler-case (readback-value value depth)
+                         (error () nil))))
+             (when term (return term)))))
+
+(defun diagnostic-value-string (value)
+  (unless (null value)
+    (typecase value
+      (integer (format nil "~D" value))
+      (keyword (string-downcase (symbol-name value)))
+      (string value)
+      (character (format nil "~S" value))
+      (t
+       (let ((term (diagnostic-readback-term value)))
+         (cond
+           (term
+            (render-fmt-doc (repl-core-term-doc term) 100000))
+           (t
+            (handler-case (oracle-format-value value)
+              (error ()
+                (let ((*print-level* 4)
+                      (*print-length* 16))
+                  (format nil "~S" value)))))))))))
+
 (defun write-diagnostic-report (diagnostic stream)
   (write-line (diagnostic-header-string diagnostic) stream)
   (let ((span (diagnostic-span diagnostic))
@@ -68,6 +96,15 @@
           (format stream " |~C~A^~%" #\Tab
                   (diagnostic-caret-prefix
                    line-text (span-start-column span)))))))
+  (let ((expected (diagnostic-value-string (diagnostic-expected diagnostic)))
+        (actual (diagnostic-value-string (diagnostic-actual diagnostic))))
+    (cond
+      ((and expected actual)
+       (format stream "  expected: ~A~%  actual:   ~A~%" expected actual))
+      (expected
+       (format stream "  expected: ~A~%" expected))
+      (actual
+       (format stream "  actual:   ~A~%" actual))))
   (finish-output stream))
 
 (defun check-program (program &key (module-name "main"))

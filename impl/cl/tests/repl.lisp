@@ -196,7 +196,26 @@
     (is (equal "" output))
     (is (search "elaborate/type-mismatch at 1:" error-output))
     (is (search (format nil " |~Cbad: Int = \"no\"~%" #\Tab) error-output))
-    (is (search (format nil " |~C           ^~%" #\Tab) error-output))))
+    (is (search (format nil " |~C           ^~%" #\Tab) error-output))
+    (is (search (format nil "  expected: Int~%  actual:   String~%")
+                error-output))))
+
+(test repl-diagnostic-expected-actual-display
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       '("v: Vect(2, Int) = [1, 2]"
+         "w: Vect(3, Int) = v"
+         ":quit"))
+    (is (= 0 code))
+    (is (search "defined v" output))
+    (is (search "elaborate/type-mismatch" error-output))
+    (is (search (format nil
+                        "  expected: Vect(S(S(S(Z))), Int)~%  actual:   Vect(S(S(Z)), Int)~%")
+                error-output)))
+  (let ((term (castam::make-core-meta :cell (castam::make-meta-cell :id 1))))
+    (is (equal "?"
+               (castam::repl-format-doc-string
+                (castam::repl-core-term-doc term))))))
 
 (test repl-function-and-universe-type-display
   (multiple-value-bind (code output error-output)

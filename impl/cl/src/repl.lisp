@@ -331,6 +331,8 @@
              (repl-core-term-doc (core-equal-right term))))))
     ((core-refl-p term)
      (ftext "Refl"))
+    ((core-meta-p term)
+     (ftext "?"))
     ((core-acc-p term)
      (fconcat
       (ftext "Acc")
