@@ -382,7 +382,10 @@ main: () -> Int = () => 1"))
                               "documentFormattingProvider")))
                (is (eq :true (castam::json-object-get
                               capabilities
-                              "documentSymbolProvider"))))
+                              "documentSymbolProvider")))
+               (is (eq :true (castam::json-object-get
+                              capabilities
+                              "inlayHintProvider"))))
              (is (= 2 (castam::json-object-get shutdown-response "id")))
              (is (eq :null (castam::json-object-get
                             shutdown-response "result"))))

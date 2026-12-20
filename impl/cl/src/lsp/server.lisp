@@ -2054,6 +2054,162 @@
                             :test #'string=)))
     (or position 8)))
 
+(defun lsp-position<= (line1 character1 line2 character2)
+  (or (< line1 line2)
+      (and (= line1 line2)
+           (<= character1 character2))))
+
+(defun lsp-span-equal-p (left right)
+  (and left right
+       (= (span-start-line left) (span-start-line right))
+       (= (span-start-column left) (span-start-column right))
+       (= (span-end-line left) (span-end-line right))
+       (= (span-end-column left) (span-end-column right))))
+
+(defun lsp-inlay-declaration-occurrence-p (occurrence)
+  (let ((details (semantic-occurrence-details occurrence))
+        (span (semantic-occurrence-span occurrence))
+        (definition-span (semantic-occurrence-definition-span occurrence)))
+    (and span
+         (semantic-occurrence-type occurrence)
+         (or (and (listp details)
+                  (or (getf details :parameter-p)
+                      (getf details :local-binding-p)))
+             (and (eq (semantic-occurrence-target-kind occurrence) :local)
+                  (stringp (semantic-occurrence-target-id occurrence))
+                  (lsp-span-equal-p span definition-span))))))
+
+(defun lsp-span-end-lsp-position (source span)
+  (multiple-value-bind (start-line start-character end-line end-character)
+      (span->lsp-range source span)
+    (declare (ignore start-line start-character))
+    (values end-line end-character)))
+
+(defun lsp-binding-annotated-p (source span)
+  (multiple-value-bind (end-line end-character)
+      (lsp-span-end-lsp-position source span)
+    (let ((index (lsp-position-to-char-index
+                  source end-line end-character)))
+      (loop while (and (< index (length source))
+                       (member (char source index) '(#\Space #\Tab)))
+            do (incf index))
+      (and (< index (length source))
+           (char= (char source index) #\:)))))
+
+(defun lsp-inlay-single-line (text)
+  (let ((output (make-string-output-stream))
+        (space-p nil))
+    (loop for character across text
+          do (if (member character '(#\Space #\Tab #\NewLine #\Return))
+                 (unless space-p
+                   (write-char #\Space output)
+                   (setf space-p t))
+                 (progn
+                   (write-char character output)
+                   (setf space-p nil))))
+    (string-trim " " (get-output-stream-string output))))
+
+(defun lsp-inlay-range (params)
+  (let* ((range (and (json-object-p params)
+                     (json-object-get params "range")))
+         (start (and (json-object-p range)
+                     (json-object-get range "start")))
+         (end (and (json-object-p range)
+                   (json-object-get range "end"))))
+    (when (and (json-object-p start) (json-object-p end))
+      (let ((start-line (json-object-get start "line"))
+            (start-character (json-object-get start "character"))
+            (end-line (json-object-get end "line"))
+            (end-character (json-object-get end "character")))
+        (when (and (integerp start-line)
+                   (integerp start-character)
+                   (integerp end-line)
+                   (integerp end-character)
+                   (>= start-line 0)
+                   (>= start-character 0)
+                   (>= end-line 0)
+                   (>= end-character 0)
+                   (lsp-position<= start-line start-character
+                                   end-line end-character))
+          (values start-line start-character
+                  end-line end-character t))))))
+
+(defun lsp-inlay-hints-result (server params)
+  (multiple-value-bind
+        (start-line start-character end-line end-character valid-p)
+      (lsp-inlay-range params)
+    (if (not valid-p)
+        (make-json-array :items nil)
+        (let* ((text-document
+                 (and (json-object-p params)
+                      (json-object-get params "textDocument")))
+               (uri (and (json-object-p text-document)
+                         (json-object-get text-document "uri")))
+               (document (and (stringp uri)
+                              (lsp-document-lookup server uri))))
+          (if (null document)
+              (make-json-array :items nil)
+              (let* ((source (lsp-document-text document))
+                     (analysis
+                       (or (gethash uri (lsp-server-analyses server))
+                           (lsp-analyze-document server document)))
+                     (semantic-info
+                       (analysis-result-semantic-info analysis))
+                     (occurrences
+                       (when semantic-info
+                         (semantic-info-occurrences semantic-info)))
+                     (module-name (lsp-document-module-name document))
+                     (seen (make-hash-table :test #'equal))
+                     (items nil))
+                (dolist (occurrence occurrences)
+                  (when (lsp-inlay-declaration-occurrence-p occurrence)
+                    (let ((span (semantic-occurrence-span occurrence)))
+                      (multiple-value-bind (hint-line hint-character)
+                          (lsp-span-end-lsp-position source span)
+                        (when (and
+                               (lsp-position<= start-line start-character
+                                               hint-line hint-character)
+                               (lsp-position<= hint-line hint-character
+                                               end-line end-character)
+                               (not (lsp-binding-annotated-p source span)))
+                          (let* ((type
+                                   (lsp-format-semantic-type
+                                    (semantic-occurrence-type occurrence)
+                                    module-name))
+                                 (type-text
+                                   (and type
+                                        (lsp-inlay-single-line type))))
+                            (when (and type-text
+                                       (plusp (length type-text)))
+                              (let ((key (list hint-line hint-character
+                                               type-text)))
+                                (unless (gethash key seen)
+                                  (setf (gethash key seen) t)
+                                  (push
+                                   (list
+                                    hint-line hint-character
+                                    (lsp-json-object
+                                     "position"
+                                     (lsp-json-object
+                                      "line" hint-line
+                                      "character" hint-character)
+                                     "label" (format nil ": ~A" type-text)
+                                     "kind" 1
+                                     "paddingLeft" :false
+                                     "paddingRight" :false))
+                                   items))))))))))
+                (make-json-array
+                 :items
+                 (mapcar
+                  #'third
+                  (sort items
+                        (lambda (left right)
+                          (let ((left-line (first left))
+                                (right-line (first right)))
+                            (if (= left-line right-line)
+                                (< (second left) (second right))
+                                (< left-line right-line)))))))))))))
+
 (defun lsp-occurrence-semantic-token-type (server occurrence)
   (let ((kind (semantic-occurrence-target-kind occurrence))
         (target-id (semantic-occurrence-target-id occurrence))
@@ -2213,6 +2369,7 @@
     "documentFormattingProvider" :true
     "documentSymbolProvider" :true
     "workspaceSymbolProvider" :true
+    "inlayHintProvider" :true
     "hoverProvider" :true
     "definitionProvider" :true
     "referencesProvider" :true
@@ -2448,6 +2605,11 @@
             (lsp-send server
                       (lsp-json-rpc-result
                        id (lsp-workspace-symbols-result server params)))))
+         ((string= method "textDocument/inlayHint")
+          (when request-p
+            (lsp-send server
+                      (lsp-json-rpc-result
+                       id (lsp-inlay-hints-result server params)))))
          ((string= method "textDocument/definition")
           (when request-p
             (lsp-send server

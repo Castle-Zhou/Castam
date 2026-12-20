@@ -1187,6 +1187,103 @@ export { double }")
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-inlay-hints
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "inc: Int -> Int = x =>
+  let y = x + 1 in
+  y where { z = x }
+annotated = (x: Int) => x"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/inlayHint"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "range"
+                 (castam::lsp-json-object
+                  "start" (castam::lsp-json-object
+                           "line" 0 "character" 0)
+                  "end" (castam::lsp-json-object
+                         "line" 4 "character" 0))))
+               (lsp-test-request
+                2 "textDocument/inlayHint"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "range"
+                 (castam::lsp-json-object
+                  "start" (castam::lsp-json-object
+                           "line" 1 "character" 0)
+                  "end" (castam::lsp-json-object
+                         "line" 1 "character" 30))))
+               (lsp-test-request
+                3 "textDocument/inlayHint"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)))
+               (lsp-test-request 4 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((responses
+                    (remove-if
+                     (lambda (message)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get message "method")))
+                     messages))
+                  (result-for
+                    (lambda (id)
+                      (castam::json-array-items
+                       (castam::json-object-get
+                        (find id responses
+                              :key (lambda (message)
+                                     (castam::json-object-get
+                                      message "id"))
+                              :test #'equal)
+                        "result"))))
+                  (hints (funcall result-for 1))
+                  (filtered (funcall result-for 2))
+                  (missing-range (funcall result-for 3)))
+             (is (= 3 (length hints)))
+             (is (equal '(0 1 2)
+                        (mapcar
+                         (lambda (hint)
+                           (castam::json-object-get
+                            (castam::json-object-get hint "position")
+                            "line"))
+                         hints)))
+             (dolist (hint hints)
+               (is (equal ": Int"
+                          (castam::json-object-get hint "label")))
+               (is (= 1 (castam::json-object-get hint "kind"))))
+             (is (= 1 (length filtered)))
+             (when filtered
+               (is (equal ": Int"
+                          (castam::json-object-get
+                           (first filtered) "label")))
+               (is (= 1 (castam::json-object-get
+                         (castam::json-object-get
+                          (first filtered) "position")
+                         "line"))))
+             (is (null missing-range))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-workspace-definition-hover-and-completion
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))
