@@ -209,6 +209,10 @@
         source)
   store)
 
+(defun source-store-remove (store path)
+  (remhash (source-path-key path) (source-store-overlay store))
+  store)
+
 (defun source-store-overlay-read (store path)
   (when store
     (multiple-value-bind (value found-p)

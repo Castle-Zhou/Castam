@@ -66,6 +66,7 @@
            #:make-source-store
            #:source-store-p
            #:source-store-put
+           #:source-store-remove
            #:parse-source-recovering
            #:source-position->lsp
            #:span->lsp-range
