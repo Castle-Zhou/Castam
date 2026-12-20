@@ -1079,11 +1079,18 @@
                        (values method-core method-type))
                      (if (poisoned-name-p state name)
                          (signal-poisoned-reference name)
-                         (elaborate-fail
-                          :unknown-name
-                          (format nil "unknown name ~S" name)
-                          node
-                          :details (list :name name))))))))))))
+                         (let ((suggestions
+                                 (unknown-name-suggestions
+                                  state context name)))
+                           (elaborate-fail
+                            :unknown-name
+                            (if suggestions
+                                (format nil "unknown name ~S (did you mean ~S?)"
+                                        name (first suggestions))
+                                (format nil "unknown name ~S" name))
+                            node
+                            :details (list :name name
+                                           :suggestions suggestions)))))))))))))
 
 (defun elaborate-literal-infer (state context node)
   (let* ((core (make-core-literal

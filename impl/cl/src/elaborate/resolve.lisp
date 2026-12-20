@@ -565,6 +565,98 @@
         :key #'unique-constructor-entry-name
         :test #'string=))
 
+(defun name-edit-distance (left right)
+  (let* ((left-length (length left))
+         (right-length (length right))
+         (table (make-array (list (1+ left-length) (1+ right-length))
+                            :initial-element 0)))
+    (dotimes (index (1+ left-length))
+      (setf (aref table index 0) index))
+    (dotimes (index (1+ right-length))
+      (setf (aref table 0 index) index))
+    (loop for left-index from 1 to left-length
+          do (loop for right-index from 1 to right-length
+                   do (let* ((left-char (char left (1- left-index)))
+                             (right-char (char right (1- right-index)))
+                             (cost (if (char-equal left-char right-char) 0 1))
+                             (value
+                               (min (1+ (aref table (1- left-index)
+                                              right-index))
+                                    (1+ (aref table left-index
+                                              (1- right-index)))
+                                    (+ (aref table (1- left-index)
+                                             (1- right-index))
+                                       cost))))
+                        (when (and (> left-index 1)
+                                   (> right-index 1)
+                                   (char-equal left-char
+                                               (char right (- right-index 2)))
+                                   (char-equal (char left (- left-index 2))
+                                               right-char))
+                          (setf value
+                                (min value
+                                     (+ (aref table (- left-index 2)
+                                              (- right-index 2))
+                                        1))))
+                        (setf (aref table left-index right-index)
+                              value))))
+    (aref table left-length right-length)))
+
+(defun name-suggestion-distance-limit (name)
+  (max 1 (min 3 (floor (length name) 3))))
+
+(defun name-suggestion-less-p (left right)
+  (let ((left-distance (first left))
+        (right-distance (first right))
+        (left-rank (second left))
+        (right-rank (second right))
+        (left-length (third left))
+        (right-length (third right)))
+    (or (< left-distance right-distance)
+        (and (= left-distance right-distance)
+             (or (< left-rank right-rank)
+                 (and (= left-rank right-rank)
+                      (or (< left-length right-length)
+                          (and (= left-length right-length)
+                               (string< (fourth left) (fourth right))))))))))
+
+(defun unknown-name-suggestions (state context name &key (limit 3))
+  (when (>= (length name) 2)
+    (let ((seen (make-hash-table :test #'equal))
+          (candidates nil))
+      (labels ((add-candidate (candidate rank)
+                 (when (and candidate
+                            (stringp candidate)
+                            (plusp (length candidate))
+                            (not (string= candidate name))
+                            (not (char= (char candidate 0) #\$))
+                            (not (gethash candidate seen)))
+                   (setf (gethash candidate seen) t)
+                   (push (cons candidate rank) candidates))))
+        (dolist (binding (kernel-context-bindings context))
+          (add-candidate (kernel-binding-name binding) 0))
+        (dolist (entry (elaboration-state-names state))
+          (add-candidate (car entry) 1))
+        (dolist (entry *builtin-type-names*)
+          (add-candidate (car entry) 2))
+        (dolist (entry *builtin-oracle-names*)
+          (add-candidate (car entry) 2))
+        (dolist (interface (elaboration-state-interfaces state))
+          (dolist (method (funcall 'interface-info-methods interface))
+            (add-candidate (funcall 'interface-method-name method) 1)))
+        (dolist (entry (elaboration-state-unique-constructors state))
+          (add-candidate (unique-constructor-entry-name entry) 2)))
+      (let* ((distance-limit (name-suggestion-distance-limit name))
+             (scored
+               (loop for (candidate . rank) in candidates
+                     for distance = (name-edit-distance name candidate)
+                     when (<= distance distance-limit)
+                       collect (list distance rank
+                                     (length candidate) candidate))))
+        (mapcar #'fourth
+                (subseq (sort scored #'name-suggestion-less-p)
+                        0 (min limit (length scored))))))))
+
 (defun register-unique-constructor (state name choice-id unique-id)
   (when (lookup-unique-constructor state name)
     (elaborate-fail :duplicate-constructor

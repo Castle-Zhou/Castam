@@ -638,6 +638,48 @@ dep: { A: Type, x: A, y: Int } = { A = Int, x = id(42), y = x }"))
     (is (eq :unknown-name (castam::diagnostic-code diagnostic)))
     (is (castam::diagnostic-span diagnostic))))
 
+(test elaborate-unknown-name-suggestions
+  (let ((diagnostic
+          (elab-diagnostic
+           "main: () -> Int = () => let value = 1 in valu")))
+    (is (eq :unknown-name (castam::diagnostic-code diagnostic)))
+    (is (search "did you mean \"value\""
+                (castam::diagnostic-message diagnostic)))
+    (is (member "value"
+                (getf (castam::diagnostic-details diagnostic)
+                      :suggestions)
+                :test #'string=)))
+  (let ((diagnostic
+          (elab-diagnostic
+           "counter: Int = 1
+main: () -> Int = () => countr")))
+    (is (eq :unknown-name (castam::diagnostic-code diagnostic)))
+    (is (member "counter"
+                (getf (castam::diagnostic-details diagnostic)
+                      :suggestions)
+                :test #'string=)))
+  (let ((diagnostic
+          (elab-diagnostic "main: () -> Innt = () => 1")))
+    (is (eq :unknown-name (castam::diagnostic-code diagnostic)))
+    (is (member "Int"
+                (getf (castam::diagnostic-details diagnostic)
+                      :suggestions)
+                :test #'string=)))
+  (let ((diagnostic
+          (elab-diagnostic "main: () -> String = () => shwo(1)")))
+    (is (eq :unknown-name (castam::diagnostic-code diagnostic)))
+    (is (member "show"
+                (getf (castam::diagnostic-details diagnostic)
+                      :suggestions)
+                :test #'string=)))
+  (let ((diagnostic
+          (elab-diagnostic "main: () -> Int = () => zzzzzzzzzzzz")))
+    (is (eq :unknown-name (castam::diagnostic-code diagnostic)))
+    (is (equal "unknown name \"zzzzzzzzzzzz\""
+               (castam::diagnostic-message diagnostic)))
+    (is (null (getf (castam::diagnostic-details diagnostic)
+                    :suggestions)))))
+
 (test surface-pattern-bound-names-structural
   (flet ((bound-names (source)
            (let ((node (parse-expression-raw source)))
