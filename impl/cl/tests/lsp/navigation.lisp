@@ -8,6 +8,55 @@
          (character (- index line-start)))
     (castam::lsp-json-object "line" line "character" character)))
 
+(test lsp-module-interface-cache
+  (let* ((root (cli-temp-directory))
+         (main-source "import(\"util\")
+main: () -> Int = () => double(21)")
+         (util-source "double: Int -> Int = x => x * 2
+export { double }"))
+    (unwind-protect
+         (progn
+           (cli-write-file root "util.ctm" util-source)
+           (multiple-value-bind (program parse-diagnostics)
+               (castam::parse-source-recovering main-source)
+             (declare (ignore parse-diagnostics))
+             (let ((castam::*module-analysis-cache*
+                     (make-hash-table :test #'equal))
+                   (castam::*module-analysis-cache-hits* 0)
+                   (castam::*module-analysis-cache-misses* 0))
+               (let ((castam::*diagnostic-source* main-source))
+                 (let ((first
+                         (castam::analyze-program-in-project
+                          program "main" root
+                          :path (namestring
+                                 (merge-pathnames "main.ctm" root)))))
+                   (is (null (castam:analysis-result-diagnostics first)))
+                   (is (= 1 castam::*module-analysis-cache-misses*))
+                   (is (= 0 castam::*module-analysis-cache-hits*)))
+                 (let ((second
+                         (castam::analyze-program-in-project
+                          program "main" root
+                          :path (namestring
+                                 (merge-pathnames "main.ctm" root)))))
+                   (is (null (castam:analysis-result-diagnostics second)))
+                   (is (= 1 castam::*module-analysis-cache-misses*))
+                   (is (= 1 castam::*module-analysis-cache-hits*))))
+               (cli-write-file
+                root "util.ctm"
+                "double: Int -> String = x => \"bad\"
+export { double }")
+               (let ((castam::*diagnostic-source* main-source))
+                 (let ((third
+                         (castam::analyze-program-in-project
+                          program "main" root
+                          :path (namestring
+                                 (merge-pathnames "main.ctm" root)))))
+                   (is (= 2 castam::*module-analysis-cache-misses*))
+                   (is (plusp (length
+                               (castam:analysis-result-diagnostics third)))))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-workspace-definition-hover-and-completion
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))

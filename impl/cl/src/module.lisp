@@ -283,6 +283,87 @@
         (pushnew name names :test #'string=)))
     names))
 
+(defstruct module-analysis-cache-entry
+  key
+  diagnostics
+  interface
+  definitions
+  semantic-info
+  oracle-bindings)
+
+(defvar *module-analysis-cache* (make-hash-table :test #'equal))
+(defvar *module-analysis-cache-hits* 0)
+(defvar *module-analysis-cache-misses* 0)
+
+(defun module-analysis-fingerprint (source fingerprints)
+  (let ((path (module-source-path source)))
+    (list (module-source-name source)
+          (when path (source-path-key path))
+          (module-source-source source)
+          (mapcar (lambda (dependency)
+                    (gethash dependency fingerprints))
+                  (surface-module-dependencies
+                   (module-source-surface source)))
+          (format nil "~S" (module-source-declarations source))
+          (format nil "~S" (module-source-ffi-manifest source)))))
+
+(defun elaborate-module-cached
+    (source imports prior-definitions failed-imports fingerprint
+     &key (use-cache-p t))
+  (let* ((name (module-source-name source))
+         (path (module-source-path source))
+         (cache-key (cons name (when path (source-path-key path))))
+         (entry (and use-cache-p
+                     (gethash cache-key *module-analysis-cache*))))
+    (if (and entry
+             (equal fingerprint (module-analysis-cache-entry-key entry)))
+        (progn
+          (incf *module-analysis-cache-hits*)
+          (values nil
+                  (module-analysis-cache-entry-interface entry)
+                  (module-analysis-cache-entry-diagnostics entry)
+                  (module-analysis-cache-entry-semantic-info entry)
+                  (module-analysis-cache-entry-definitions entry)
+                  (module-analysis-cache-entry-oracle-bindings entry)))
+        (progn
+          (incf *module-analysis-cache-misses*)
+          (let ((*diagnostic-source* (module-source-source source))
+                (*diagnostic-path* (and path (namestring path))))
+            (multiple-value-bind (checked interface diagnostics semantic-info)
+                (elaborate-program-recovering
+                 (module-source-surface source)
+                 :module-name name
+                 :module-imports imports
+                 :prior-definitions prior-definitions
+                 :declarations (module-source-declarations source)
+                 :ffi-manifest (module-source-ffi-manifest source)
+                 :failed-module-imports failed-imports)
+              (let ((definitions
+                      (when checked
+                        (remove-if
+                         (lambda (definition)
+                           (module-prefix-p
+                            (core-definition-id definition) "std"))
+                         (checked-program-runtime-definitions checked))))
+                    (oracle-bindings
+                      (module-oracle-bindings
+                       name
+                       (module-source-declarations source)
+                       (module-source-ffi-manifest source))))
+                (when (and use-cache-p
+                           (null diagnostics)
+                           (null failed-imports))
+                  (setf (gethash cache-key *module-analysis-cache*)
+                        (make-module-analysis-cache-entry
+                         :key fingerprint
+                         :diagnostics nil
+                         :interface interface
+                         :definitions definitions
+                         :semantic-info semantic-info
+                         :oracle-bindings oracle-bindings)))
+                (values checked interface diagnostics semantic-info
+                        definitions oracle-bindings))))))))
+
 (defun analyze-project-internal (root module-name search-roots)
   (handler-case
       (let* ((roots (or search-roots (list root)))
@@ -292,6 +373,8 @@
              (interfaces (make-hash-table :test #'equal))
              (oracle-bindings nil)
              (diagnostics nil)
+             (fingerprints (make-hash-table :test #'equal))
+             (module-infos nil)
              (failed-modules (make-hash-table :test #'equal))
              (failed-module-names (make-hash-table :test #'equal))
              (final-checked nil)
@@ -310,7 +393,10 @@
                          when (gethash dependency failed-modules)
                            collect (cons dependency
                                          (gethash dependency
-                                                  failed-module-names)))))
+                                                  failed-module-names))))
+                 (fingerprint
+                   (module-analysis-fingerprint source fingerprints)))
+            (setf (gethash name fingerprints) fingerprint)
             (if parse-diagnostics
                 (progn
                   (setf diagnostics
@@ -324,21 +410,22 @@
                                         (gethash dependency interfaces)))
                                 dependencies)))
                   (multiple-value-bind
-                        (checked interface module-diagnostics semantic-info)
-                      (let ((*diagnostic-source*
-                              (module-source-source source))
-                            (*diagnostic-path*
-                              (namestring source-path)))
-                        (elaborate-program-recovering
-                         (module-source-surface source)
-                         :module-name name
-                         :module-imports imports
-                         :prior-definitions prior-definitions
-                         :declarations
-                         (module-source-declarations source)
-                         :ffi-manifest
-                         (module-source-ffi-manifest source)
-                         :failed-module-imports failed-imports))
+                        (checked interface module-diagnostics semantic-info
+                         definitions module-oracle-bindings)
+                      (elaborate-module-cached
+                       source imports prior-definitions failed-imports
+                       fingerprint
+                       :use-cache-p (not (string= name module-name)))
+                    (when semantic-info
+                      (push (make-workspace-module-info
+                             :name name
+                             :path source-path
+                             :source (module-source-source source)
+                             :semantic-info semantic-info
+                             :interface
+                             (unless (or module-diagnostics failed-imports)
+                               interface))
+                            module-infos))
                     (setf diagnostics
                           (append diagnostics module-diagnostics))
                     (if (or module-diagnostics failed-imports)
@@ -354,21 +441,10 @@
                                   final-interface interface
                                   final-semantic-info semantic-info))
                           (setf (gethash name interfaces) interface
-                                prior-definitions
-                                (remove-if
-                                 (lambda (definition)
-                                   (module-prefix-p
-                                    (core-definition-id definition)
-                                    "std"))
-                                 (checked-program-runtime-definitions
-                                  checked))
+                                prior-definitions definitions
                                 oracle-bindings
-                                (append
-                                 oracle-bindings
-                                 (module-oracle-bindings
-                                  name
-                                  (module-source-declarations source)
-                                  (module-source-ffi-manifest source)))))))))))
+                                (append oracle-bindings
+                                        module-oracle-bindings)))))))))
         (when final-checked
           (setf (checked-program-oracles final-checked) oracle-bindings))
         (let* ((target
@@ -386,7 +462,8 @@
            :diagnostics normalized
            :semantic-info
            (or final-semantic-info
-               (make-semantic-info :module-name module-name)))))
+               (make-semantic-info :module-name module-name))
+           :workspace-modules (nreverse module-infos))))
     (error (condition)
       (let ((diagnostic (condition->diagnostic condition)))
         (if diagnostic
@@ -1022,6 +1099,7 @@
                             (interfaces (make-hash-table :test #'equal))
                             (oracle-bindings nil)
                             (diagnostics nil)
+                            (fingerprints (make-hash-table :test #'equal))
                             (module-infos nil)
                             (failed-modules
                               (make-hash-table :test #'equal))
@@ -1041,7 +1119,11 @@
                                            collect
                                            (cons dependency
                                                  (gethash dependency
-                                                          failed-module-names)))))
+                                                          failed-module-names))))
+                                 (fingerprint
+                                   (module-analysis-fingerprint
+                                    source fingerprints)))
+                            (setf (gethash name fingerprints) fingerprint)
                             (if parse-diagnostics
                                 (progn
                                   (setf diagnostics
@@ -1059,23 +1141,11 @@
                                          deps)))
                                   (multiple-value-bind
                                         (checked interface module-diagnostics
-                                         semantic-info)
-                                      (let ((*diagnostic-source*
-                                              (module-source-source source))
-                                            (*diagnostic-path*
-                                              (namestring source-path)))
-                                        (elaborate-program-recovering
-                                         (module-source-surface source)
-                                         :module-name name
-                                         :module-imports imports
-                                         :prior-definitions prior-definitions
-                                         :declarations
-                                         (module-source-declarations source)
-                                         :ffi-manifest
-                                         (module-source-ffi-manifest
-                                          source)
-                                         :failed-module-imports
-                                         failed-imports))
+                                         semantic-info definitions
+                                         module-oracle-bindings)
+                                      (elaborate-module-cached
+                                       source imports prior-definitions
+                                       failed-imports fingerprint)
                                     (when semantic-info
                                       (push
                                        (make-workspace-module-info
@@ -1100,22 +1170,11 @@
                                                source))
                                         (setf
                                          (gethash name interfaces) interface
-                                         prior-definitions
-                                         (remove-if
-                                          (lambda (definition)
-                                            (module-prefix-p
-                                             (core-definition-id definition)
-                                             "std"))
-                                          (checked-program-runtime-definitions
-                                           checked))
+                                         prior-definitions definitions
                                          oracle-bindings
                                          (append
                                           oracle-bindings
-                                          (module-oracle-bindings
-                                           name
-                                           (module-source-declarations source)
-                                           (module-source-ffi-manifest
-                                            source))))))))))
+                                          module-oracle-bindings))))))))
                         (let* ((imports
                                  (mapcar
                                   (lambda (dependency)
