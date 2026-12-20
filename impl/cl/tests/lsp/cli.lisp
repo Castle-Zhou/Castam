@@ -68,10 +68,28 @@
                    until (eq message :eof)
                    do (push message responses)))
            (setf responses (nreverse responses))
-           (is (= 2 (length responses)))
-           (is (= 1 (castam::json-object-get (first responses) "id")))
-           (is (= 2 (castam::json-object-get (second responses) "id")))
-           (is (eq :null (castam::json-object-get
-                          (second responses) "result"))))
+           (let ((notifications
+                   (lsp-test-messages-with-method
+                    responses "textDocument/publishDiagnostics"))
+                 (rpc-responses
+                   (remove-if
+                    (lambda (message)
+                      (equal "textDocument/publishDiagnostics"
+                             (castam::json-object-get message "method")))
+                    responses)))
+             (is (= 1 (length notifications)))
+             (let ((params
+                     (castam::json-object-get
+                      (first notifications) "params")))
+               (is (null (castam::json-array-items
+                          (castam::json-object-get
+                           params "diagnostics")))))
+             (is (= 2 (length rpc-responses)))
+             (is (= 1 (castam::json-object-get
+                       (first rpc-responses) "id")))
+             (is (= 2 (castam::json-object-get
+                       (second rpc-responses) "id")))
+             (is (eq :null (castam::json-object-get
+                            (second rpc-responses) "result")))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))

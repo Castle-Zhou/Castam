@@ -970,7 +970,8 @@
      (or semantic-info (make-semantic-info :module-name module-name)))))
 
 (defun analyze-program-in-project
-    (program module-name root &key search-roots source-store path)
+    (program module-name root &key search-roots source-store path
+                                        parse-diagnostics)
   (let ((*source-store* source-store))
     (handler-case
         (let ((dependencies (surface-module-dependencies program)))
@@ -980,7 +981,8 @@
                     (elaborate-program-recovering
                      program :module-name module-name))
                 (make-analysis-from-elaboration
-                 program module-name path checked interface diagnostics
+                 program module-name path checked interface
+                 (append parse-diagnostics diagnostics)
                  semantic-info))
               (let* ((base-root
                        (uiop:ensure-directory-pathname
@@ -992,7 +994,8 @@
                      (config (load-project-config base-root)))
                 (if (diagnostic-p config)
                     (make-analysis-from-elaboration
-                     program module-name path nil nil (list config) nil)
+                     program module-name path nil nil
+                     (append parse-diagnostics (list config)) nil)
                     (let* ((effective-roots
                              (or search-roots
                                  (project-config-search-roots config)))
@@ -1110,6 +1113,7 @@
                                :failed-module-imports failed-imports)
                             (let ((all
                                     (append diagnostics
+                                            parse-diagnostics
                                             module-diagnostics)))
                               (unless (or all failed-imports)
                                 (setf (checked-program-oracles checked)
@@ -1121,7 +1125,8 @@
         (let ((diagnostic (condition->diagnostic condition)))
           (if diagnostic
               (make-analysis-from-elaboration
-               program module-name path nil nil (list diagnostic) nil)
+               program module-name path nil nil
+               (append parse-diagnostics (list diagnostic)) nil)
               (error condition)))))))
 
 (defun check-program-in-project (program module-name root &key search-roots)

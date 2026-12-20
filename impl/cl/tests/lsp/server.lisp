@@ -53,6 +53,93 @@
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(defun lsp-test-messages-with-method (messages method)
+  (remove-if-not
+   (lambda (message)
+     (and (castam::json-object-p message)
+          (equal method (castam::json-object-get message "method"))))
+   messages))
+
+(test lsp-server-publishes-diagnostics-and-clears
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "src/main.ctm" root))
+         (uri (castam::lsp-file-uri file)))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" "x: Int = \"bad\"
+y: Bool = 1")))
+               (lsp-test-notification
+                "textDocument/didChange"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 2)
+                 "contentChanges"
+                 (castam::make-json-array
+                  :items
+                  (list (castam::lsp-json-object
+                         "text" "x: Int = 1")))))
+               (lsp-test-notification
+                "textDocument/didClose"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)))
+               (lsp-test-request 1 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let ((notifications
+                   (lsp-test-messages-with-method
+                    messages "textDocument/publishDiagnostics")))
+             (is (= 3 (length notifications)))
+             (let* ((first-params
+                      (castam::json-object-get
+                       (first notifications) "params"))
+                    (first-diagnostics
+                      (castam::json-array-items
+                       (castam::json-object-get
+                        first-params "diagnostics")))
+                    (second-params
+                      (castam::json-object-get
+                       (second notifications) "params"))
+                    (third-params
+                      (castam::json-object-get
+                       (third notifications) "params")))
+               (is (equal uri (castam::json-object-get first-params "uri")))
+               (is (= 1 (castam::json-object-get first-params "version")))
+               (is (= 2 (length first-diagnostics)))
+               (let ((diagnostic (first first-diagnostics)))
+                 (is (equal "castam"
+                            (castam::json-object-get diagnostic "source")))
+                 (is (equal "type-mismatch"
+                            (castam::json-object-get diagnostic "code")))
+                 (let* ((range (castam::json-object-get diagnostic "range"))
+                        (start (castam::json-object-get range "start")))
+                   (is (= 0 (castam::json-object-get start "line")))
+                   (is (= 9 (castam::json-object-get start "character")))))
+               (is (= 2 (castam::json-object-get second-params "version")))
+               (is (null (castam::json-array-items
+                          (castam::json-object-get
+                           second-params "diagnostics"))))
+               (is (equal uri (castam::json-object-get third-params "uri")))
+               (is (null (castam::json-array-items
+                          (castam::json-object-get
+                           third-params "diagnostics")))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-server-lifecycle
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server))

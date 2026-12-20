@@ -38,6 +38,104 @@
     (terpri (lsp-server-error-output server))
     (finish-output (lsp-server-error-output server))))
 
+(defun lsp-range-object (source span)
+  (multiple-value-bind (start-line start-character end-line end-character)
+      (if span
+          (span->lsp-range source span)
+          (values 0 0 0 0))
+    (lsp-json-object
+     "start" (lsp-json-object "line" start-line
+                               "character" start-character)
+     "end" (lsp-json-object "line" end-line
+                             "character" end-character))))
+
+(defun lsp-diagnostic-object (source diagnostic)
+  (let* ((code (diagnostic-code diagnostic))
+         (code-string
+           (if code
+               (string-downcase (symbol-name code))
+               "error")))
+    (lsp-json-object
+     "range" (lsp-range-object source (diagnostic-span diagnostic))
+     "severity" 1
+     "code" code-string
+     "source" "castam"
+     "message" (diagnostic-message diagnostic))))
+
+(defun lsp-analyze-document (server document)
+  (let* ((source (lsp-document-text document))
+         (path (lsp-document-path document))
+         (path-string (namestring path))
+         (store (lsp-server-source-store server)))
+    (let ((*diagnostic-source* source)
+          (*diagnostic-path* path-string)
+          (*source-store* store))
+      (multiple-value-bind (surface parse-diagnostics)
+          (parse-source-recovering source)
+        (analyze-program-in-project
+         surface
+         (lsp-document-module-name document)
+         (lsp-document-project-root document)
+         :source-store store
+         :path path-string
+         :parse-diagnostics parse-diagnostics)))))
+
+(defun lsp-document-diagnostics (server document)
+  (let ((analysis (lsp-analyze-document server document))
+        (target-key (source-path-key (lsp-document-path document))))
+    (remove-if-not
+     (lambda (diagnostic)
+       (let ((path (diagnostic-path diagnostic)))
+         (and (stringp path)
+              (string= target-key (source-path-key path)))))
+     (analysis-result-diagnostics analysis))))
+
+(defun lsp-publish-document-diagnostics (server document)
+  (let* ((version (lsp-document-version document))
+         (diagnostics
+           (mapcar
+            (lambda (diagnostic)
+              (lsp-diagnostic-object
+               (lsp-document-text document) diagnostic))
+            (lsp-document-diagnostics server document))))
+    (when (and (eq document
+                   (lsp-document-lookup
+                    server (lsp-document-uri document)))
+               (= version (lsp-document-version document)))
+      (lsp-send
+       server
+       (lsp-json-object
+        "jsonrpc" "2.0"
+        "method" "textDocument/publishDiagnostics"
+        "params"
+        (lsp-json-object
+         "uri" (lsp-document-uri document)
+         "version" version
+         "diagnostics" (make-json-array :items diagnostics)))))))
+
+(defun lsp-publish-empty-diagnostics (server uri)
+  (lsp-send
+   server
+   (lsp-json-object
+    "jsonrpc" "2.0"
+    "method" "textDocument/publishDiagnostics"
+    "params"
+    (lsp-json-object
+     "uri" uri
+     "diagnostics" (make-json-array :items nil)))))
+
+(defun lsp-open-documents (server)
+  (let ((documents nil))
+    (maphash (lambda (uri document)
+               (declare (ignore uri))
+               (push document documents))
+             (lsp-server-documents server))
+    (nreverse documents)))
+
+(defun lsp-publish-all-open-diagnostics (server)
+  (dolist (document (lsp-open-documents server))
+    (lsp-publish-document-diagnostics server document)))
+
 (defun lsp-initialize-result ()
   (lsp-json-object
    "capabilities"
@@ -72,8 +170,10 @@
               (version (json-object-get text-document "version")))
           (when (and (stringp uri) (stringp text))
             (handler-case
-                (lsp-document-open server uri text
-                                   (if (integerp version) version 0))
+                (progn
+                  (lsp-document-open server uri text
+                                     (if (integerp version) version 0))
+                  (lsp-publish-all-open-diagnostics server))
               (lsp-transport-error (condition)
                 (lsp-log server "cannot open ~S: ~A" uri condition)))))))))
 
@@ -94,9 +194,11 @@
                                   :test #'string=)))
             (let ((text (json-object-get last-change "text")))
               (if (stringp text)
-                  (lsp-document-change
-                   server uri text
-                   (if (integerp version) version 0))
+                  (progn
+                    (lsp-document-change
+                     server uri text
+                     (if (integerp version) version 0))
+                    (lsp-publish-all-open-diagnostics server))
                   (lsp-log server "missing text in didChange for ~S" uri)))))))))
 
 (defun lsp-handle-did-close (server params)
@@ -105,7 +207,9 @@
       (when (json-object-p text-document)
         (let ((uri (json-object-get text-document "uri")))
           (when (stringp uri)
-            (lsp-document-close server uri)))))))
+            (lsp-document-close server uri)
+            (lsp-publish-empty-diagnostics server uri)
+            (lsp-publish-all-open-diagnostics server)))))))
 
 (defun lsp-handle-message (server message)
   (cond
