@@ -756,13 +756,20 @@
          (method-names (mapcar #'car method-bindings))
          (declared-method-names
            (mapcar #'interface-method-name
-                   (interface-info-methods interface))))
-    (dolist (name declared-method-names)
-      (unless (member name method-names :test #'string=)
-        (elaborate-fail
-         :missing-method
-         (format nil "instance does not implement method ~S" name)
-         implementation)))
+                   (interface-info-methods interface)))
+         (missing-methods
+           (remove-if
+            (lambda (name)
+              (member name method-names :test #'string=))
+            declared-method-names)))
+    (when missing-methods
+      (elaborate-fail
+       :missing-method
+       (format nil "instance does not implement method ~S"
+               (first missing-methods))
+       implementation
+       :details (list :interface (interface-info-name interface)
+                      :methods missing-methods)))
     (dolist (name method-names)
       (unless (member name declared-method-names :test #'string=)
         (elaborate-fail

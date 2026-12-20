@@ -522,6 +522,32 @@ main: () -> Int = () => apply(`apply(`_ + 1`, _)`, 5)")))
   (is (eq :arity-mismatch
           (elab-code "f: (Int, Int) -> Int = `_`"))))
 
+(test elaborate-diagnostic-details-for-code-actions
+  (let ((diagnostic (elab-diagnostic "foo: Int -> Int")))
+    (is (eq :missing-definition (castam::diagnostic-code diagnostic)))
+    (is (equal "foo"
+               (getf (castam::diagnostic-details diagnostic) :name))))
+  (let ((diagnostic
+          (elab-diagnostic
+           "LocalSized = interface (A: Type) => { size: (A) -> Int }
+LocalSized(Int) = impl {}")))
+    (is (eq :missing-method (castam::diagnostic-code diagnostic)))
+    (is (equal "LocalSized"
+               (getf (castam::diagnostic-details diagnostic) :interface)))
+    (is (equal '("size")
+               (getf (castam::diagnostic-details diagnostic) :methods))))
+  (let ((diagnostic
+          (elab-diagnostic
+           "point: { x: Int, y: Int } = { x = 1 }")))
+    (is (eq :record-field-mismatch
+            (castam::diagnostic-code diagnostic)))
+    (is (equal '("x" "y")
+               (getf (castam::diagnostic-details diagnostic)
+                     :expected-fields)))
+    (is (equal '("x")
+               (getf (castam::diagnostic-details diagnostic)
+                     :actual-fields)))))
+
 (test elaborate-typed-holes
   (let ((diagnostic (elab-diagnostic "x: Int = ?")))
     (is (eq :typed-hole (castam::diagnostic-code diagnostic)))

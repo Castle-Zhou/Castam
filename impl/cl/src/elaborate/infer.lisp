@@ -1289,7 +1289,12 @@
       (elaborate-fail :record-field-mismatch
                       "record value field count does not match record type"
                       node
-                      :expected expected-type))
+                      :expected expected-type
+                      :details
+                      (list :expected-fields
+                            (mapcar #'core-field-name expected-fields)
+                            :actual-fields
+                            (mapcar #'surface-binding-name bindings))))
     (loop for binding in bindings
           for field in expected-fields
           do (unless (equal (surface-binding-name binding)
@@ -4600,7 +4605,8 @@
       (unless (member name binding-names :test #'string=)
         (elaborate-fail :missing-definition
                         (format nil "signature ~S has no mutual definition" name)
-                        node)))
+                        node
+                        :details (list :name name))))
     (let* ((entries
              (loop for binding in bindings
                    collect
@@ -6195,6 +6201,7 @@
                              (format nil "signature ~S has no definition"
                                      (car entry))
                              :span span
+                             :details (list :name (car entry))
                              :source *diagnostic-source*
                              :path *diagnostic-path*)))))))
               (let* ((entry (first pending))
@@ -6203,7 +6210,8 @@
                                 (format nil "signature ~S has no definition"
                                         (car entry))
                                 nil
-                                :span span))))
+                                :span span
+                                :details (list :name (car entry))))))
         (if recover-p
             (multiple-value-bind (result ok new-diagnostics)
                 (run-elaboration-step-recovering
