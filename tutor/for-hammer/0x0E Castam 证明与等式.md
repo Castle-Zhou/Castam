@@ -51,7 +51,7 @@ plusZLeft = (m) => Refl
 ```ctm
 plus: (Nat, Nat) -> Nat
 plus <- (@Z, b) => b
-     <| (@S(a), b) => S(plus(a, b))
+  <| (@S(a), b) => S(plus(a, b))
 ```
 
 可以发现，从定义上看，`plus(Z, m)` 会被归约成 `m`。目标从 `Equal(plus(Z, m), m)` 变成 `Equal(m, m)`，`Refl` 正好能构造。这里的归约发生在类型检查时，不是运行时。
@@ -68,7 +68,7 @@ plusZRight: (n: Nat) -> erase Equal(plus(n, Z), n)
 
 ```ctm
 plusZRight <- (@Z) => Refl
-           <| (@S(n)) => ?
+  <| (@S(n)) => ?
 ```
 
 `plus(Z, Z)` 归约成 `Z`，目标是 `Equal(Z, Z)`，那直接就是 `Refl`。
@@ -105,7 +105,7 @@ cong: <A: Type, B: Type, x: A, y: A>(
 
 ```ctm
 plusZRight <- (@Z) => Refl
-           <| (@S(k)) => cong(S, plusZRight(k))
+  <| (@S(k)) => cong(S, plusZRight(k))
 ```
 
 `cong(S, plusZRight(k))` 把 `plusZRight(k)` 的两边套上 `S`，得到 `Equal(S(plus(k, Z)), S(k))`，由刚刚我们的推演，这正好就是目标。
@@ -117,7 +117,7 @@ plusZRight <- (@Z) => Refl
 ```ctm
 plusS: (n: Nat, m: Nat) -> erase Equal(plus(n, S(m)), S(plus(n, m)))
 plusS <- (@Z, m) => Refl
-      <| (@S(k), m) => cong(S, plusS(k, m))
+  <| (@S(k), m) => cong(S, plusS(k, m))
 ```
 
 当 `n = Z` 时，`plus(Z, S(m))` 展开成 `S(m)`，右边的 `S(plus(Z, m))` 也是 `S(m)`，两边一样，`Refl` 就行。
@@ -185,9 +185,9 @@ rewrite: <A: Type, x: A, y: A, P: A -> Type>(
 ```ctm
 plusComm: (n: Nat, m: Nat) -> erase Equal(plus(n, m), plus(m, n))
 plusComm <- (@Z, m) => sym(plusZRight(m))
-         <| (@S(k), m) =>
-              rewrite(plusComm(k, m),
-                rewrite(plusS(m, k), Refl))
+  <| (@S(k), m) =>
+    rewrite(plusComm(k, m),
+      rewrite(plusS(m, k), Refl))
 ```
 
 先看 `n = Z`。目标是 `Equal(plus(Z, m), plus(m, Z))`。`plus(Z, m)` 展开成 `m`，所以目标就是 `Equal(m, plus(m, Z))`。`plusZRight(m)` 说的是 `Equal(plus(m, Z), m)`，`sym` 把它反过来，正好是这个目标。
@@ -304,13 +304,13 @@ noSS = <k, j>(c, p) => c(sInjective(p))
 ```ctm
 decEqNat: (n: Nat, m: Nat) -> Dec(Equal(n, m))
 decEqNat <- (@Z, Z) => Yes(Refl)
-         <| (@Z, S(k)) => No(noZS(k))
-         <| (@S(k), Z) => No(noSZ(k))
-         <| (@S(k), S(j)) =>
-              decEqNat(k, j) |> (
-                (@Yes(p)) => Yes(cong(S, p))
-                <| (@No(c)) => No(noSS(c))
-              )
+  <| (@Z, S(k)) => No(noZS(k))
+  <| (@S(k), Z) => No(noSZ(k))
+  <| (@S(k), S(j)) =>
+    decEqNat(k, j) |> (
+      (@Yes(p)) => Yes(cong(S, p))
+      <| (@No(c)) => No(noSS(c))
+    )
 ```
 
 `Z` / `Z` 直接 `Yes(Refl)`。`Z` / `S(k)` 和 `S(k)` / `Z` 用 `noZS` / `noSZ`。`S(k)` / `S(j)` 先递归判定 `k` 和 `j`。`Yes(p)` 时用 `cong(S, p)` 得到 `Equal(S(k), S(j))` 的证明。`No(c)` 时用 `noSS(c)` 得到反证。

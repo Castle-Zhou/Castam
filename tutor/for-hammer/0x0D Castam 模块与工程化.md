@@ -30,8 +30,8 @@ Eq(Color) = impl {
 
 describe: Color -> String
 describe = (@Red) => "Red"
-        <| (@Green) => "Green"
-        <| (@Blue) => "Blue"
+  <| (@Green) => "Green"
+  <| (@Blue) => "Blue"
 
 Show(Color) = impl {
   show = describe
@@ -172,7 +172,7 @@ export {
 ```ctm
 totalPlus: total ((Nat, Nat) -> Nat)
 totalPlus <- (@Z, b) => b
-          <| (@S(a), b) => S(totalPlus(a, b))
+  <| (@S(a), b) => S(totalPlus(a, b))
 ```
 
 局部辅助函数和明显的结构递归通常可以省略标注。公共 API 如果希望调用者稳定地依赖 total 保证，可以显式写出。只在运行时使用、允许不终止的函数则保持普通函数类型。
@@ -302,7 +302,7 @@ castam fmt [--check] <file.ctm | directory>...
 
 格式化的基本规则：
 
-- 使用 2 空格缩进、LF 换行，去掉行尾空白，文件末尾保留一个换行，按 80 列折行
+- 使用 2 空格缩进、LF 换行，去掉行尾空白，文件末尾保留一个空行，按 80 列折行
 - 顶层声明之间空一行，签名和紧随其后的同名定义相邻
 - 分支链的 `<|` 统一缩进 2 格，分支体换行后相对分支行再缩进 2 格
 - 非空 `impl` 块始终多行展开，空 `impl {}` 保持单行

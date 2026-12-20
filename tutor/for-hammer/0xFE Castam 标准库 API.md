@@ -401,7 +401,7 @@ zipWithVect: <A: Type, B: Type, C: Type, n: erase Nat>(
 ```ctm
 Vect: (Nat, Type) -> Type
 Vect <- (@Z, A) => choice { Nil }
-     <| (@S(k), A) => choice { Cons(A, Vect(k, A)) }
+  <| (@S(k), A) => choice { Cons(A, Vect(k, A)) }
 
 tailVect: <A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A)
 index: <A: Type>(n: erase Nat, i: Fin(n), vec: Vect(n, A)) -> A
@@ -424,7 +424,7 @@ getSizedVect: <A: Type>(sv: SizedVect(A), i: Fin(sv.n)) -> A
 ```ctm
 Fin: Nat -> Type
 Fin <- (@Z) => Void
-    <| (@S(k)) => choice { FZ, FS(Fin(k)) }
+  <| (@S(k)) => choice { FZ, FS(Fin(k)) }
 
 integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
 ```

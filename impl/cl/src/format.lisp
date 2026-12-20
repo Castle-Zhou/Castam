@@ -1050,7 +1050,7 @@
         (setf doc (fconcat doc (fhardline)))
         (setf first-p nil))
       (setf doc (fconcat doc (fmt-comment-doc comment))))
-    (let ((text (render-fmt-doc (fconcat doc (fhardline))
+    (let ((text (render-fmt-doc (fconcat doc (fhardline) (fhardline))
                                 *format-line-width*)))
       (if (zerop (length (string-left-trim '(#\Newline) text)))
           ""

@@ -24,7 +24,7 @@ Vect(0, Int) // 空
 ```ctm
 Vect: (Nat, Type) -> Type
 Vect <- (@Z, A) => choice { Nil }
-     <| (@S(k), A) => choice { Cons(A, Vect(k, A)) }
+  <| (@S(k), A) => choice { Cons(A, Vect(k, A)) }
 ```
 
 这是一个递归定义，在结构更小的 `k` 上递归，所以递归能够终止。它让长度为 0 的向量只能取 `Nil`，而非空向量只能取 `Cons`，且 `Cons` 的尾部长度比原向量少 1。
@@ -47,7 +47,7 @@ vec2: Vect(2, Int) = Cons(4, Nil) // 类型错误，长度不匹配
 ```ctm
 Fin: Nat -> Type
 Fin <- (@Z) => Void
-    <| (@S(k)) => choice { FZ, FS(Fin(k)) }
+  <| (@S(k)) => choice { FZ, FS(Fin(k)) }
 ```
 
 `Fin(Z)` 就是 `Void`，没有构造子，也没有值。`Fin(S(k))` 有两个构造子：`FZ` 和 `FS(Fin(k))`，所以 `Fin(S(k))` 能够递归地表示小于 `S(k)` 的自然数：
@@ -159,7 +159,7 @@ PowerSource = choice { Petrol, Pedal }
 
 Vehicle: PowerSource -> Type
 Vehicle = @Pedal => choice { Bicycle }
-       <| @Petrol => choice { Car(Nat), Bus(Nat) }
+  <| @Petrol => choice { Car(Nat), Bus(Nat) }
 ```
 
 `Vehicle(Pedal)` 只有 `Bicycle`，`Vehicle(Petrol)` 有 `Car` 和 `Bus`。`refuel` 只处理 `Vehicle(Petrol)`：
@@ -167,7 +167,7 @@ Vehicle = @Pedal => choice { Bicycle }
 ```ctm
 refuel: Vehicle(Petrol) -> Vehicle(Petrol)
 refuel = @Car(_) => Car(100)
-      <| @Bus(_) => Bus(200)
+  <| @Bus(_) => Bus(200)
 ```
 
 `wheels` 则把索引细化到分支里：
@@ -175,8 +175,8 @@ refuel = @Car(_) => Car(100)
 ```ctm
 wheels: (p: PowerSource, Vehicle(p)) -> Nat
 wheels = (@Pedal, @Bicycle) => 2
-      <| (@Petrol, @Car(_)) => 4
-      <| (@Petrol, @Bus(_)) => 4
+  <| (@Petrol, @Car(_)) => 4
+  <| (@Petrol, @Bus(_)) => 4
 ```
 
 `(@Pedal, @Bicycle)` 里 `p` 是 `Pedal`，`Bicycle` 的类型是 `Vehicle(Pedal)`。`(@Petrol, ...)` 里 `p` 是 `Petrol`。这就是索引细化，即模式匹配反过来约束索引。

@@ -53,7 +53,7 @@ IntList <- choice { Nil, Cons(Int, IntList) }
 ```ctm
 plus: (Nat, Nat) -> Nat
 plus <- (@Z, b) => b
-     <| (@S(a), b) => S(plus(a, b))
+  <| (@S(a), b) => S(plus(a, b))
 
 plus(Z, S(Z))       // S(Z)
 plus(S(Z), S(Z))    // S(S(Z))
@@ -63,14 +63,14 @@ plus(S(S(Z)), S(Z)) // S(S(S(Z)))
 ```ctm
 length: IntList -> Nat
 length <- (@Nil) => Z
-       <| (@Cons(_, cdr)) => S(length(cdr))
+  <| (@Cons(_, cdr)) => S(length(cdr))
 
 length(Nil)                   // Z
 length(Cons(1, Cons(2, Nil))) // S(S(Z))
 
 sum: IntList -> Int
 sum <- (@Nil) => 0
-    <| (@Cons(car, cdr)) => car + sum(cdr)
+  <| (@Cons(car, cdr)) => car + sum(cdr)
 
 sum(Nil)                   // 0
 sum(Cons(1, Cons(2, Nil))) // 3
@@ -116,11 +116,11 @@ totalLoop <- (n) => totalLoop(n) // 错误：无法确认 totalLoop 会正常返
 mutual {
   even: (Nat) -> Bool
   even <- (@Z) => True
-       <| (@S(k)) => odd(k)
+    <| (@S(k)) => odd(k)
 
   odd: (Nat) -> Bool
   odd <- (@Z) => False
-      <| (@S(k)) => even(k)
+    <| (@S(k)) => even(k)
 }
 ```
 

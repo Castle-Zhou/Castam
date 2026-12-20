@@ -201,8 +201,8 @@ dispense: Nat -> affine ATMWorl(Session) -> affine ATMWorl(Session)
 ```ctm
 HasCard: (s: ATMState) -> Type
 HasCard = @Ready => Void
-       <| @CardInserted => Unit
-       <| @Session => Unit
+  <| @CardInserted => Unit
+  <| @Session => Unit
 
 ejectCard: (s: ATMState, HasCard(s)) -> affine ATMWorl(s) -> affine ATMWorl(Ready)
 ```
@@ -256,7 +256,7 @@ DoorState = choice { Closed, Open }
 
 PureWorld: DoorState -> Type
 PureWorld <- (@Closed) => choice { PureClosed(List(String)) }
-          <| (@Open) => choice { PureOpen(List(String)) }
+  <| (@Open) => choice { PureOpen(List(String)) }
 
 pureInitial: affine PureWorld(Closed) = PureClosed(Nil)
 
