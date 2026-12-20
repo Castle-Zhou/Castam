@@ -526,6 +526,40 @@
                (semantic-known-multiplicity
                 field-type (core-effective-field-multiplicity field))
                :default))))
+      ((core-let-p core)
+       (let* ((binder (core-let-binder core))
+              (value-mult
+                (core-expression-known-multiplicity
+                 state context (core-let-value core)))
+              (binder-type
+                (handler-case
+                    (eval-core (core-binder-type binder)
+                               (kernel-env-for-context context)
+                               global-env)
+                  (core-eval-error () nil))))
+         (if (null binder-type)
+             :default
+             (let* ((effective-mult
+                      (if (eq value-mult :erased)
+                          :erased
+                          (core-effective-binder-multiplicity binder)))
+                    (inner-context
+                      (kernel-context-extend
+                       context
+                       (core-binder-name binder)
+                       binder-type
+                       :multiplicity
+                       (if (eq effective-mult :erased)
+                           :default
+                           effective-mult)
+                       :visibility (core-binder-visibility binder)
+                       :relevance
+                       (if (eq effective-mult :erased)
+                           :erased
+                           (core-binder-relevance binder))
+                       :span (core-binder-span binder))))
+               (core-expression-known-multiplicity
+                state inner-context (core-let-body core))))))
       ((core-app-group-p core)
        (let ((function-type
                (handler-case
@@ -3310,11 +3344,16 @@
                      (body-type
                        (progn
                          (resolve-ready-constraints state)
-                         (infer-core-term global-env cur wrapped-body))))
+                         (infer-core-term global-env cur wrapped-body)))
+                     (known-multiplicity
+                       (core-expression-known-multiplicity
+                        state cur wrapped-body)))
                 (values wrapped-body
                         (readback-value
                          body-type (kernel-context-depth cur))
-                        :default)))
+                        (if (eq known-multiplicity :erased)
+                            :default
+                            known-multiplicity))))
         (let* ((pi-term (make-core-pi-group
                          :binders binders
                          :result result-core

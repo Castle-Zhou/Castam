@@ -391,7 +391,7 @@
                (repl-run-lines '(":run") :project-root root)
              (is (= 0 code))
              (is (equal "" error-output))
-             (is (search "99" output)))
+             (is (search "99: Int" output)))
            (multiple-value-bind (code output error-output)
                (repl-run-lines
                 '("main: () -> Int = () => 5"
@@ -455,6 +455,20 @@ export { inc }" stream))
              (is (= 0 code))
              (is (search "module/module-not-found" error-output))))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test repl-with-world-type-and-annotation
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       '(":with-world (w: affine OSWorld(Ready)) => let @{ io } = os.start(w) in os.randomInt(1, 100, io)"
+         ":with-world w => let @{ io } = os.start(w) in os.randomInt(1, 100, io)"
+         ":with-world (w: affine OSWorld(Ready)) => let @{ io } = os.start(w) in os.randomInt(1, 100, io).next"
+         ":quit"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search "}: { value: Int, next: affine IO }" output))
+    (is (search "#<io>: affine IO" output))
+    (is (= 2 (castam-tests::analysis-count-message
+              "}: { value: Int, next: affine IO }" output)))))
 
 (test repl-with-world-command
   (multiple-value-bind (code output error-output)

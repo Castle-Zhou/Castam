@@ -938,7 +938,20 @@
                  (core-syntax-error->diagnostic condition)
                  (repl-session-error-output session)))))))))
 
-(defun repl-write-run-result (session result)
+(defun repl-write-typed-result (session value type multiplicity)
+  (let* ((type-core (readback-value type 0))
+         (type-doc (repl-annotated-type-doc type-core multiplicity)))
+    (repl-write-line
+     (repl-session-output session)
+     "~A"
+     (repl-format-doc-string
+      (fconcat
+       (repl-format-typed-value-doc value type)
+       (ftext ": ")
+       type-doc)))))
+
+(defun repl-write-run-result
+    (session result &key result-type result-multiplicity)
   (cond
     ((diagnostic-p result)
      (repl-print-diagnostic result (repl-session-error-output session)))
@@ -947,13 +960,47 @@
          (repl-write-line (repl-session-output session)
                           "exited with code ~D"
                           (or (rt-handle-exit-code result) 0))
+         (if result-type
+             (repl-write-typed-result
+              session result result-type (or result-multiplicity :default))
+             (repl-write-line (repl-session-output session)
+                              "~A"
+                              (oracle-format-value result)))))
+    (t
+     (if result-type
+         (repl-write-typed-result
+          session result result-type (or result-multiplicity :default))
          (repl-write-line (repl-session-output session)
                           "~A"
-                          (oracle-format-value result))))
+                          (oracle-format-value result))))))
+
+(defun repl-result-type-info (declared-type)
+  (cond
+    ((null declared-type)
+     (values nil nil))
+    ((sem-pi-group-p declared-type)
+     (let* ((pi-term (sem-pi-group-term declared-type))
+            (binders (core-pi-group-binders pi-term)))
+       (when (null binders)
+         (values (instantiate-pi-result declared-type nil)
+                 (core-effective-pi-result-multiplicity pi-term)))))
     (t
-     (repl-write-line (repl-session-output session)
-                      "~A"
-                      (oracle-format-value result)))))
+     (values declared-type :default))))
+
+(defun repl-project-result-type-info (root)
+  (let ((config (handler-case (load-project-config root)
+                  (error () nil))))
+    (unless (or (null config) (diagnostic-p config))
+      (let* ((module-name (or (project-config-main-module config) "main"))
+             (entry (or (project-config-entry config)
+                        (unless (project-config-manifest-p config) "main")))
+             (analysis (analyze-project root :module module-name))
+             (checked (analysis-result-checked-program analysis)))
+        (when checked
+          (multiple-value-bind (declared-type function-term diagnostic)
+              (resolve-entry-target checked module-name entry)
+            (declare (ignore function-term diagnostic))
+            (repl-result-type-info declared-type)))))))
 
 (defun repl-with-world-entry-type-p (type global-env)
   (and type
@@ -971,8 +1018,28 @@
                 (declare (ignore reason))
                 ok)))))
 
+(defun repl-annotate-with-world-expression (expression)
+  (if (and (surface-lambda-p expression)
+           (= 1 (length (surface-lambda-parameters expression)))
+           (null (surface-lambda-implicit-parameters expression))
+           (null (surface-lambda-implicit-constraints expression))
+           (null (surface-pattern-parameter-annotation
+                  (first (surface-lambda-parameters expression)))))
+      (let ((copy (copy-surface-lambda expression)))
+        (setf (surface-lambda-parameters copy)
+              (list
+               (let ((parameter
+                       (copy-surface-pattern-parameter
+                        (first (surface-lambda-parameters expression)))))
+                 (setf (surface-pattern-parameter-annotation parameter)
+                       (parse-expression-raw "affine OSWorld(Ready)"))
+                 parameter)))
+        copy)
+      expression))
+
 (defun repl-run-with-world-expression (session expression &optional source)
-  (let ((*diagnostic-source* source))
+  (let ((*diagnostic-source* source)
+        (expression (repl-annotate-with-world-expression expression)))
     (multiple-value-bind (result name)
         (repl-check-expression session expression source)
       (if (repl-print-analysis-diagnostics result session)
@@ -1024,7 +1091,15 @@
                                  :arguments (list argument))
                                 erased-program
                                 nil)))
-                        (repl-write-run-result session value))))
+                        (if (and (rt-handle-p value)
+                                 (eq (rt-handle-state value) :done))
+                            (repl-write-run-result session value)
+                            (repl-write-typed-result
+                             session value
+                             (instantiate-pi-result
+                              type (list (make-sem-neutral-var 0)))
+                             (core-effective-pi-result-multiplicity
+                              (sem-pi-group-term type)))))))
               (erasure-error (condition)
                 (repl-print-diagnostic
                  (erasure-error->diagnostic condition)
@@ -1121,14 +1196,32 @@
                          (repl-analysis-checked-program analysis))
                        (result
                         (run-checked-program checked module-name "main"
-                                             :args arguments)))
+                                             :args arguments))
+                       (result-type nil)
+                       (result-multiplicity nil)
+                       (project-fallback-p nil))
                   (when (and (diagnostic-p result)
                              (eq (diagnostic-code result) :entry-not-found)
                              (repl-session-project-root session))
                     (setf result
                           (run-project (repl-session-project-root session)
-                                       :args arguments)))
-                  (repl-write-run-result session result))))))))
+                                       :args arguments)
+                          project-fallback-p t))
+                  (when (not (diagnostic-p result))
+                    (if project-fallback-p
+                        (multiple-value-setq (result-type result-multiplicity)
+                          (repl-project-result-type-info
+                           (repl-session-project-root session)))
+                        (multiple-value-bind
+                              (declared-type function-term diagnostic)
+                            (resolve-entry-target checked module-name "main")
+                          (declare (ignore function-term diagnostic))
+                          (multiple-value-setq (result-type result-multiplicity)
+                            (repl-result-type-info declared-type)))))
+                  (repl-write-run-result
+                   session result
+                   :result-type result-type
+                   :result-multiplicity result-multiplicity))))))))
 
 (defun repl-resolve-path (session path)
   (let ((pathname (pathname path)))
