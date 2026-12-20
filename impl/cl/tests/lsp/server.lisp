@@ -399,7 +399,17 @@ main: () -> Int = () => 1"))
                              (castam::json-array-items
                               (castam::json-object-get
                                code-actions "codeActionKinds"))
-                             :test #'string=))))
+                             :test #'string=))
+                 (dolist (kind '("refactor.extract"
+                                 "refactor.inline"
+                                 "refactor.rewrite"
+                                 "source.organizeImports"
+                                 "source.fixAll"))
+                   (is (member kind
+                               (castam::json-array-items
+                                (castam::json-object-get
+                                 code-actions "codeActionKinds"))
+                               :test #'string=)))))
              (is (= 2 (castam::json-object-get shutdown-response "id")))
              (is (eq :null (castam::json-object-get
                             shutdown-response "result"))))

@@ -2322,6 +2322,8 @@
      (list (surface-interface-body node)))
     ((surface-impl-p node)
      (list (surface-impl-body node)))
+    ((surface-instance-binding-p node)
+     (list (surface-instance-binding-implementation node)))
     ((surface-mutual-p node)
      (surface-mutual-items node))
     ((surface-namespace-p node)
@@ -2383,69 +2385,455 @@
     (when (json-array-p only)
       (remove-if-not #'stringp (json-array-items only)))))
 
-(defun lsp-code-action-edit (uri source span new-text)
-  (lsp-json-object
-   "changes"
-   (make-json-object
-    :members
-    (list (cons uri
-                (make-json-array
-                 :items
-                 (list (lsp-json-object
-                        "range" (lsp-range-object source span)
-                        "newText" new-text))))))))
+(defun lsp-action-spec (title kind uri edits &key diagnostic preferred-p)
+  (list :title title
+        :kind kind
+        :uri uri
+        :edits edits
+        :diagnostic diagnostic
+        :preferred-p preferred-p))
 
-(defun lsp-code-action-object
-    (title kind uri source span new-text &key diagnostic preferred-p)
-  (let ((members
-          (append
-           (list (cons "title" title)
-                 (cons "kind" kind)
-                 (cons "edit" (lsp-code-action-edit
-                               uri source span new-text)))
-           (when diagnostic
-             (list (cons "diagnostics"
-                         (make-json-array
-                          :items (list (lsp-diagnostic-object
-                                        source diagnostic))))))
-           (when preferred-p
-             (list (cons "isPreferred" :true))))))
+(defun lsp-action-spec->json (spec source)
+  (let* ((uri (getf spec :uri))
+         (edits (getf spec :edits))
+         (changes
+           (make-json-object
+            :members
+            (list
+             (cons uri
+                   (make-json-array
+                    :items
+                    (mapcar
+                     (lambda (edit)
+                       (lsp-json-object
+                        "range" (lsp-range-object source (car edit))
+                        "newText" (cdr edit)))
+                     edits))))))
+         (members
+           (append
+            (list (cons "title" (getf spec :title))
+                  (cons "kind" (getf spec :kind))
+                  (cons "edit"
+                        (lsp-json-object "changes" changes)))
+            (when (getf spec :diagnostic)
+              (list (cons "diagnostics"
+                          (make-json-array
+                           :items
+                           (list (lsp-diagnostic-object
+                                  source (getf spec :diagnostic)))))))
+            (when (getf spec :preferred-p)
+              (list (cons "isPreferred" :true))))))
     (make-json-object :members members)))
 
-(defun lsp-unknown-name-code-actions
-    (document analysis source uri only start-line start-character
-     end-line end-character)
-  (when (lsp-code-action-kind-allowed-p "quickfix" only)
-    (let ((actions nil))
-      (dolist (diagnostic
-               (lsp-analysis-diagnostics-for-document analysis document))
-        (when (and (eq (diagnostic-code diagnostic) :unknown-name)
-                   (lsp-span-overlaps-range-p
-                    source (diagnostic-span diagnostic)
-                    start-line start-character end-line end-character))
-          (let ((suggestions
-                  (getf (diagnostic-details diagnostic) :suggestions)))
-            (loop for suggestion in suggestions
-                  for index from 0
-                  do (when (stringp suggestion)
-                       (push
-                        (lsp-code-action-object
-                         (format nil "Replace with ~S" suggestion)
-                         "quickfix" uri source
-                         (diagnostic-span diagnostic)
-                         suggestion
-                         :diagnostic diagnostic
-                         :preferred-p (zerop index))
-                        actions))))))
-      (nreverse actions))))
+(defun lsp-index->source-position (source index)
+  (let ((line 1)
+        (column 1))
+    (loop for position from 0 below (min index (length source))
+          for character = (char source position)
+          do (cond
+               ((char= character #\NewLine)
+                (incf line)
+                (setf column 1))
+               ((char= character #\Return) nil)
+               (t (incf column))))
+    (values line column)))
 
-(defun lsp-merge-as-code-actions
+(defun lsp-zero-span-at-index (source index)
+  (multiple-value-bind (line column)
+      (lsp-index->source-position source index)
+    (make-span :start-line line :start-column column
+               :end-line line :end-column column)))
+
+(defun lsp-span-start-index (source span)
+  (multiple-value-bind (line character end-line end-character)
+      (span->lsp-range source span)
+    (declare (ignore end-line end-character))
+    (lsp-position-to-char-index source line character)))
+
+(defun lsp-span-end-index (source span)
+  (multiple-value-bind (line character end-line end-character)
+      (span->lsp-range source span)
+    (declare (ignore line character))
+    (lsp-position-to-char-index source end-line end-character)))
+
+(defun lsp-closing-brace-index (source span)
+  (let ((index (min (1- (length source))
+                    (1- (lsp-span-end-index source span)))))
+    (loop while (and (>= index 0)
+                     (not (char= (char source index) #\})))
+          do (decf index))
+    (when (>= index 0) index)))
+
+(defun lsp-collect-surface-nodes
+    (node source start-line start-character end-line end-character predicate)
+  (let ((results nil))
+    (labels ((walk (current)
+               (when (and current
+                          (lsp-span-overlaps-range-p
+                           source (surface-span current)
+                           start-line start-character
+                           end-line end-character))
+                 (when (and predicate (funcall predicate current))
+                   (push current results))
+                 (dolist (child (lsp-surface-child-nodes current))
+                   (walk child)))))
+      (walk node)
+      (nreverse results))))
+
+(defun lsp-unique-local-name (analysis base)
+  (let ((used (make-hash-table :test #'equal)))
+    (let ((info (analysis-result-semantic-info analysis)))
+      (when info
+        (dolist (occurrence (semantic-info-occurrences info))
+          (let ((name (semantic-occurrence-name occurrence)))
+            (when (stringp name)
+              (setf (gethash name used) t))))))
+    (let ((index 0))
+      (loop
+        (let ((candidate
+                (if (zerop index)
+                    base
+                    (format nil "~A~D" base index))))
+          (unless (gethash candidate used)
+            (return candidate))
+          (incf index))))))
+
+(defun lsp-action-specs-for-insertion
+    (title kind uri source span text &key diagnostic preferred-p)
+  (lsp-action-spec
+   title kind uri
+   (list (cons (lsp-zero-span-at-index
+                source (lsp-span-end-index source span))
+               text))
+   :diagnostic diagnostic
+   :preferred-p preferred-p))
+
+(defun lsp-diagnostic-suggestions (diagnostic)
+  (let ((suggestions
+          (getf (diagnostic-details diagnostic) :suggestions)))
+    (when (listp suggestions)
+      suggestions)))
+
+(defun lsp-unknown-name-quickfix-specs
+    (server document analysis source uri diagnostic)
+  (let ((name (getf (diagnostic-details diagnostic) :name))
+        (specs nil))
+    (loop for suggestion in (lsp-diagnostic-suggestions diagnostic)
+          for index from 0
+          do (when (stringp suggestion)
+               (push
+                (lsp-action-spec
+                 (format nil "Replace with ~S" suggestion)
+                 "quickfix" uri
+                 (list (cons (diagnostic-span diagnostic) suggestion))
+                 :diagnostic diagnostic
+                 :preferred-p (zerop index))
+                specs)))
+    (when (stringp name)
+      (let ((index (lsp-server-workspace server))
+            (current (lsp-document-module-name document))
+            (matches nil))
+        (when index
+          (maphash
+           (lambda (module-name info)
+             (let ((interface (workspace-module-info-interface info)))
+               (when (and interface
+                          (not (string= module-name current))
+                          (not (string= module-name "std"))
+                          (assoc name
+                                 (module-interface-exports interface)
+                                 :test #'string=))
+                 (push module-name matches))))
+           (lsp-workspace-index-modules index)))
+        (when (= 1 (length matches))
+          (let* ((module-name (first matches))
+                 (insert-index
+                   (let* ((program (analysis-result-surface analysis))
+                          (imports
+                            (when (and program
+                                       (surface-program-p program))
+                              (remove-if-not
+                               #'surface-import-p
+                               (surface-program-items program)))))
+                     (if imports
+                         (lsp-span-end-index
+                          source
+                          (surface-span
+                           (car (last imports))))
+                         0)))
+                 (text
+                   (if (zerop insert-index)
+                       (format nil "import(~S)~%" module-name)
+                       (format nil "~%import(~S)" module-name))))
+            (push
+             (lsp-action-spec
+              (format nil "Import ~S from ~S" name module-name)
+              "quickfix" uri
+              (list (cons (lsp-zero-span-at-index
+                           source insert-index)
+                          text))
+              :diagnostic diagnostic)
+             specs)))))
+    (nreverse specs)))
+
+(defun lsp-missing-definition-quickfix-specs
+    (analysis source uri diagnostic)
+  (let* ((name (getf (diagnostic-details diagnostic) :name))
+         (program (analysis-result-surface analysis))
+         (signature
+           (when (and (stringp name) program
+                      (surface-program-p program))
+             (find-if
+              (lambda (item)
+                (and (surface-signature-p item)
+                     (string= (surface-signature-name item) name)))
+              (surface-program-items program)))))
+    (when (and name signature)
+      (list
+       (lsp-action-spec
+        (format nil "Add definition for ~S" name)
+        "quickfix" uri
+        (list
+         (cons
+          (lsp-zero-span-at-index
+           source (lsp-span-end-index source (surface-span signature)))
+          (format nil "~%~A = ?" name)))
+        :diagnostic diagnostic)))))
+
+(defun lsp-non-exhaustive-quickfix-specs
+    (analysis source uri diagnostic)
+  (let* ((program (analysis-result-surface analysis))
+         (span (diagnostic-span diagnostic)))
+    (when (and program span)
+      (multiple-value-bind
+            (start-line start-character end-line end-character)
+          (span->lsp-range source span)
+        (let ((let-node
+                (find-if
+                 #'surface-let-p
+                 (lsp-collect-surface-nodes
+                  program source start-line start-character
+                  end-line end-character #'surface-let-p))))
+          (when let-node
+            (let ((value (surface-let-value let-node)))
+              (when value
+                (list
+                 (lsp-action-specs-for-insertion
+                  "Add else branch" "quickfix" uri source
+                  (surface-span value) " else ?"
+                  :diagnostic diagnostic))))))))))
+
+(defun lsp-missing-method-quickfix-specs
+    (analysis source uri diagnostic)
+  (let* ((program (analysis-result-surface analysis))
+         (span (diagnostic-span diagnostic))
+         (methods (getf (diagnostic-details diagnostic) :methods)))
+    (when (and program span methods)
+      (multiple-value-bind
+            (start-line start-character end-line end-character)
+          (span->lsp-range source span)
+        (let ((impl-node
+                (find-if
+                 #'surface-impl-p
+                 (lsp-collect-surface-nodes
+                  program source start-line start-character
+                  end-line end-character #'surface-impl-p))))
+          (when impl-node
+            (let* ((body (surface-impl-body impl-node))
+                   (brace-index
+                     (and (surface-combination-p body)
+                          (lsp-closing-brace-index
+                           source (surface-span body))))
+                   (existing
+                     (and (surface-combination-p body)
+                          (surface-combination-keys body))))
+              (when brace-index
+                (let* ((method-text
+                         (format nil "~{~A = ?~^, ~}" methods))
+                       (insert-text
+                         (if existing
+                             (format nil ", ~A " method-text)
+                             (format nil " ~A " method-text))))
+                  (list
+                   (lsp-action-spec
+                    (format nil "Add ~D missing method~:P"
+                            (length methods))
+                    "quickfix" uri
+                    (list (cons (lsp-zero-span-at-index
+                                 source brace-index)
+                                insert-text))
+                    :diagnostic diagnostic)))))))))))
+
+(defun lsp-record-field-quickfix-specs
+    (analysis source uri diagnostic)
+  (let ((expected (diagnostic-expected diagnostic))
+        (program (analysis-result-surface analysis))
+        (span (diagnostic-span diagnostic)))
+    (when (and expected (sem-record-type-p expected)
+               program span)
+      (multiple-value-bind
+            (start-line start-character end-line end-character)
+          (span->lsp-range source span)
+        (let* ((node
+                 (find-if
+                  #'surface-combination-p
+                  (lsp-collect-surface-nodes
+                   program source start-line start-character
+                   end-line end-character #'surface-combination-p)))
+               (existing
+                 (mapcar #'surface-binding-name
+                         (surface-combination-keys node)))
+               (expected-fields
+                 (mapcar #'core-field-name
+                         (core-record-type-fields
+                          (sem-record-type-term expected))))
+               (missing
+                 (remove-if
+                  (lambda (name)
+                    (member name existing :test #'string=))
+                  expected-fields))
+               (brace-index
+                 (and node
+                      (lsp-closing-brace-index
+                       source (surface-span node)))))
+          (when (and brace-index missing)
+            (let* ((field-text
+                     (format nil "~{~A = ?~^, ~}" missing))
+                   (insert-text
+                     (if existing
+                         (format nil ", ~A " field-text)
+                         (format nil " ~A " field-text))))
+              (list
+               (lsp-action-spec
+                (format nil "Add missing field~P: ~{~A~^, ~}"
+                        (length missing) missing)
+                "quickfix" uri
+                (list (cons (lsp-zero-span-at-index
+                             source brace-index)
+                            insert-text))
+                :diagnostic diagnostic)))))))))
+
+(defun lsp-typed-hole-quickfix-specs
+    (analysis source uri diagnostic)
+  (declare (ignore analysis))
+  (let ((expected (diagnostic-expected diagnostic))
+        (span (diagnostic-span diagnostic)))
+    (when expected
+      (let ((expected
+              (unwrap-semantic-newtype
+               (force-semantic-value expected))))
+        (when (sem-choice-type-p expected)
+          (let ((specs (sem-choice-constructor-specs expected)))
+            (when (= 1 (length specs))
+              (let* ((spec (first specs))
+                     (name (core-constructor-spec-name spec))
+                     (payload-count
+                       (length (core-constructor-spec-payload-types spec)))
+                     (text
+                       (if (zerop payload-count)
+                           name
+                           (format nil "~A(~{~A~^, ~})"
+                                   name
+                                   (make-list payload-count
+                                              :initial-element "?")))))
+                (list
+                 (lsp-action-spec
+                  (format nil "Fill typed hole with ~A" name)
+                  "quickfix" uri
+                  (list (cons span text))
+                  :diagnostic diagnostic))))))))))
+
+(defun lsp-collect-project-module-names (root)
+  (let ((names nil))
+    (labels ((walk (directory prefix)
+               (when (uiop:directory-exists-p directory)
+                 (dolist (file (uiop:directory-files directory))
+                   (let* ((name (file-namestring file))
+                          (name-length (length name)))
+                     (when (and (>= name-length 4)
+                                (string= ".ctm" name
+                                         :start2 (- name-length 4))
+                                (not (and (>= name-length 8)
+                                          (string= ".d.ctm" name
+                                                   :start2 (- name-length 8))))
+                                (not (and (>= name-length 8)
+                                          (string= ".ffi.ctm" name
+                                                   :start2 (- name-length 8)))))
+                       (pushnew
+                        (concatenate
+                         'string prefix
+                         (subseq name 0 (- name-length 4)))
+                        names :test #'string=))))
+                 (dolist (subdirectory (uiop:subdirectories directory))
+                   (let ((name (file-namestring subdirectory)))
+                     (unless (and (plusp (length name))
+                                  (char= (char name 0) #\.))
+                       (walk subdirectory
+                             (concatenate 'string prefix name))))))))
+      (when root
+        (walk (uiop:ensure-directory-pathname root) "")))
+    (sort names #'string<)))
+
+(defun lsp-module-path-quickfix-specs
+    (document analysis source uri diagnostic)
+  (let* ((path (getf (diagnostic-details diagnostic) :path))
+         (program (analysis-result-surface analysis))
+         (span (diagnostic-span diagnostic))
+         (modules
+           (lsp-collect-project-module-names
+            (lsp-document-project-root document)))
+         (best nil))
+    (when (and (stringp path) modules)
+      (let* ((distance-limit
+               (name-suggestion-distance-limit path))
+             (scored
+               (loop for module in modules
+                     for distance = (name-edit-distance path module)
+                     when (<= distance distance-limit)
+                       collect (list distance module))))
+        (when scored
+          (setf best
+                (second
+                 (first (sort scored
+                              (lambda (left right)
+                                (or (< (first left) (first right))
+                                    (and (= (first left) (first right))
+                                         (string< (second left)
+                                                  (second right))))))))))))
+    (when best
+      (multiple-value-bind
+            (start-line start-character end-line end-character)
+          (span->lsp-range source span)
+        (let ((import-node
+                (find-if
+                 (lambda (node)
+                   (or (surface-import-p node)
+                       (surface-import-impl-p node)))
+                 (lsp-collect-surface-nodes
+                  program source start-line start-character
+                  end-line end-character
+                  (lambda (node)
+                    (or (surface-import-p node)
+                        (surface-import-impl-p node)))))))
+          (when import-node
+            (let ((text
+                    (if (surface-import-p import-node)
+                        (format nil "import(~S)" best)
+                        (format nil "importImpl ~S" best))))
+              (list
+               (lsp-action-spec
+                (format nil "Change module path to ~S" best)
+                "quickfix" uri
+                (list (cons (surface-span import-node) text))
+                :diagnostic diagnostic)))))))))
+
+(defun lsp-merge-as-refactor-specs
     (analysis source uri only start-line start-character
      end-line end-character)
   (when (lsp-code-action-kind-allowed-p "refactor" only)
     (let ((surface (analysis-result-surface analysis))
           (seen (make-hash-table :test #'equal))
-          (actions nil))
+          (specs nil))
       (when surface
         (dolist (outer (lsp-collect-nested-as-nodes
                         surface source
@@ -2460,12 +2848,1124 @@
                 (unless (gethash key seen)
                   (setf (gethash key seen) t)
                   (push
-                   (lsp-code-action-object
+                   (lsp-action-spec
                     "Merge nested as conversions"
+                    "refactor" uri
+                    (list (cons span
+                                (lsp-merge-as-new-text source outer))))
+                   specs)))))))
+      (nreverse specs))))
+
+;;; Refactor actions
+
+(defun lsp-expression-node-p (node)
+  (or (surface-variable-p node)
+      (surface-literal-p node)
+      (surface-application-p node)
+      (surface-implicit-application-p node)
+      (surface-projection-p node)
+      (surface-prefix-p node)
+      (surface-infix-p node)
+      (surface-as-p node)
+      (surface-if-p node)
+      (surface-sequence-p node)
+      (surface-let-p node)
+      (surface-where-p node)
+      (surface-lambda-p node)
+      (surface-branches-p node)
+      (surface-combination-p node)
+      (surface-hole-p node)
+      (surface-section-p node)
+      (surface-impossible-p node)))
+
+(defun lsp-expression-child-nodes (node)
+  (cond
+    ((surface-lambda-p node)
+     (remove nil (list (surface-lambda-body node))))
+    ((surface-application-p node)
+     (remove nil (cons (surface-application-function node)
+                       (surface-application-arguments node))))
+    ((surface-implicit-application-p node)
+     (remove nil (cons (surface-implicit-application-function node)
+                       (surface-implicit-application-arguments node))))
+    ((surface-projection-p node)
+     (remove nil (list (surface-projection-object node))))
+    ((surface-prefix-p node)
+     (remove nil (list (surface-prefix-operand node))))
+    ((surface-infix-p node)
+     (remove nil (list (surface-infix-left node)
+                       (surface-infix-right node))))
+    ((surface-as-p node)
+     (remove nil (list (surface-as-expression node))))
+    ((surface-if-p node)
+     (remove nil (list (surface-if-condition node)
+                       (surface-if-then-branch node)
+                       (surface-if-else-branch node))))
+    ((surface-sequence-p node)
+     (remove nil (surface-sequence-elements node)))
+    ((surface-let-p node)
+     (remove nil (list (surface-let-value node)
+                       (surface-let-else-branch node)
+                       (surface-let-body node))))
+    ((surface-where-p node)
+     (remove nil
+             (append (when (eq (surface-where-kind node) :open)
+                       (list (surface-where-target node)))
+                     (list (surface-where-body node)))))
+    ((surface-branches-p node)
+     (remove nil (surface-branches-branches node)))
+    ((surface-section-p node)
+     (remove nil (list (surface-section-body node))))
+    ((surface-combination-p node)
+     (loop for key in (surface-combination-keys node)
+           when (surface-binding-p key)
+             collect (surface-binding-value key)
+           when (surface-pattern-binding-p key)
+             collect (surface-pattern-binding-value key)))
+    (t nil)))
+
+(defun lsp-walk-program-expression-roots (program function)
+  (labels ((walk-item (item)
+             (cond
+               ((surface-binding-p item)
+                (funcall function (surface-binding-value item)))
+               ((surface-pattern-binding-p item)
+                (funcall function (surface-pattern-binding-value item)))
+               ((surface-mutual-p item)
+                (dolist (child (surface-mutual-items item))
+                  (walk-item child)))
+               ((surface-impl-p item)
+                (funcall function (surface-impl-body item)))
+               (t nil))))
+    (when program
+      (dolist (item (surface-program-items program))
+        (walk-item item)))))
+
+(defun lsp-expression-index (program)
+  (let ((nodes nil)
+        (parents (make-hash-table :test #'eq)))
+    (labels ((walk (node parent)
+               (when (and node (lsp-expression-node-p node))
+                 (setf (gethash node parents) parent)
+                 (push node nodes)
+                 (dolist (child (lsp-expression-child-nodes node))
+                   (walk child node)))))
+      (lsp-walk-program-expression-roots
+       program (lambda (root) (walk root nil))))
+    (values (nreverse nodes) parents)))
+
+(defun lsp-span-char-length (source span)
+  (when span
+    (- (lsp-span-end-index source span)
+       (lsp-span-start-index source span))))
+
+(defun lsp-node-contains-indices-p (node source start-index end-index)
+  (let ((span (surface-span node)))
+    (and span
+         (<= (lsp-span-start-index source span) start-index)
+         (<= end-index (lsp-span-end-index source span)))))
+
+(defun lsp-selection-index-range
+    (source start-line start-character end-line end-character)
+  (let ((start-index
+          (lsp-position-to-char-index source start-line start-character))
+        (end-index
+          (lsp-position-to-char-index source end-line end-character)))
+    (values (min start-index end-index)
+            (max start-index end-index))))
+
+(defun lsp-smallest-expression-containing-range
+    (nodes source start-index end-index)
+  (let ((best nil)
+        (best-size nil))
+    (dolist (node nodes)
+      (when (lsp-node-contains-indices-p
+             node source start-index end-index)
+        (let ((size (lsp-span-char-length source (surface-span node))))
+          (when (or (null best) (< size best-size))
+            (setf best node
+                  best-size size)))))
+    best))
+
+(defun lsp-occurrence-at-exact-span (analysis span)
+  (let ((semantic-info (analysis-result-semantic-info analysis)))
+    (when (and semantic-info span)
+      (find-if (lambda (occurrence)
+                 (lsp-span-equal-p
+                  (semantic-occurrence-span occurrence) span))
+               (semantic-info-occurrences semantic-info)))))
+
+(defun lsp-span-source-text-safe (source span)
+  (when span
+    (handler-case (lsp-span-source-text source span)
+      (error () nil))))
+
+(defun lsp-type-expression-needs-parens-p (node)
+  (or (surface-function-type-p node)
+      (surface-multiplicity-p node)
+      (surface-total-p node)
+      (surface-newtype-p node)))
+
+(defun lsp-atomic-value-node-p (node)
+  (or (surface-variable-p node)
+      (surface-literal-p node)
+      (surface-application-p node)
+      (surface-implicit-application-p node)
+      (surface-projection-p node)
+      (surface-sequence-p node)
+      (surface-combination-p node)))
+
+(defun lsp-value-text-for-inline (source node)
+  (let ((text (lsp-span-source-text-safe source (surface-span node))))
+    (if (and text (not (lsp-atomic-value-node-p node)))
+        (format nil "(~A)" text)
+        text)))
+
+(defun lsp-local-usage-occurrences
+    (analysis name declaration-span definition-span)
+  (let ((semantic-info (analysis-result-semantic-info analysis))
+        (result nil))
+    (when semantic-info
+      (dolist (occurrence (semantic-info-occurrences semantic-info))
+        (when (and (eq (semantic-occurrence-target-kind occurrence) :local)
+                   (string= (semantic-occurrence-name occurrence) name)
+                   (integerp (semantic-occurrence-target-id occurrence))
+                   (semantic-occurrence-definition-span occurrence)
+                   (lsp-span-equal-p
+                    (semantic-occurrence-definition-span occurrence)
+                    definition-span)
+                   (not (lsp-span-equal-p
+                         (semantic-occurrence-span occurrence)
+                         declaration-span)))
+          (push occurrence result))))
+    (nreverse result)))
+
+(defun lsp-occurrences-inside-span (analysis span)
+  (let ((semantic-info (analysis-result-semantic-info analysis))
+        (result nil))
+    (when (and semantic-info span)
+      (dolist (occurrence (semantic-info-occurrences semantic-info))
+        (when (span-contained-p (semantic-occurrence-span occurrence) span)
+          (push occurrence result))))
+    (nreverse result)))
+
+(defun lsp-occurrence-free-names-in-span (analysis span)
+  (let ((names nil))
+    (dolist (occurrence (lsp-occurrences-inside-span analysis span))
+      (let ((target-kind (semantic-occurrence-target-kind occurrence))
+            (name (semantic-occurrence-name occurrence)))
+        (when (and (stringp name)
+                   (member target-kind
+                           '(:local :global :oracle :method
+                             :constructor :type :field))
+                   (not (and (semantic-occurrence-definition-span occurrence)
+                             (span-contained-p
+                              (semantic-occurrence-definition-span occurrence)
+                              span))))
+          (pushnew name names :test #'string=))))
+    names))
+
+(defun lsp-declaration-occurrence-in-body-p
+    (analysis body-span before-index source name)
+  (some
+   (lambda (occurrence)
+     (let ((details (semantic-occurrence-details occurrence))
+           (occurrence-span (semantic-occurrence-span occurrence)))
+       (and (string= (semantic-occurrence-name occurrence) name)
+            (eq (semantic-occurrence-target-kind occurrence) :local)
+            (listp details)
+            (or (getf details :parameter-p)
+                (getf details :local-binding-p))
+            (span-contained-p occurrence-span body-span)
+            (< (lsp-span-start-index source occurrence-span)
+               before-index))))
+   (let ((semantic-info (analysis-result-semantic-info analysis)))
+     (when semantic-info
+       (semantic-info-occurrences semantic-info)))))
+
+(defun lsp-usage-path-strict-p (body usage-span)
+  (labels ((strict (node)
+             (when node
+               (cond
+                 ((lsp-span-equal-p (surface-span node) usage-span)
+                  t)
+                 ((not (span-contained-p usage-span (surface-span node)))
+                  nil)
+                 ((or (surface-application-p node)
+                      (surface-implicit-application-p node)
+                      (surface-projection-p node)
+                      (surface-prefix-p node)
+                      (surface-infix-p node)
+                      (surface-as-p node)
+                      (surface-sequence-p node)
+                      (surface-combination-p node))
+                  (some #'strict
+                        (lsp-expression-child-nodes node)))
+                 (t nil)))))
+    (strict body)))
+
+(defun lsp-value-capture-safe-p
+    (analysis source value-span body-span usage-span)
+  (let ((free-names
+          (lsp-occurrence-free-names-in-span analysis value-span))
+        (usage-start
+          (lsp-span-start-index source usage-span)))
+    (every
+     (lambda (name)
+       (not (lsp-declaration-occurrence-in-body-p
+             analysis body-span usage-start source name)))
+     free-names)))
+
+(defun lsp-collect-expression-nodes-from-analysis (analysis)
+  (let ((program (analysis-result-surface analysis)))
+    (when program
+      (multiple-value-bind (nodes parents)
+          (lsp-expression-index program)
+        (declare (ignore parents))
+        nodes))))
+
+(defun lsp-annotate-parameter-refactor-specs
+    (analysis source uri start-line start-character end-line end-character)
+  (let ((nodes (lsp-collect-expression-nodes-from-analysis analysis))
+        (module-name (analysis-result-module-name analysis))
+        (specs nil))
+    (dolist (node nodes)
+      (when (surface-lambda-p node)
+        (dolist (parameter (surface-lambda-parameters node))
+          (let ((pattern (surface-pattern-parameter-pattern parameter))
+                (annotation (surface-pattern-parameter-annotation parameter)))
+            (when (and (surface-variable-pattern-p pattern)
+                       (null annotation)
+                       (lsp-span-overlaps-range-p
+                        source (surface-variable-pattern-span pattern)
+                        start-line start-character end-line end-character))
+              (let* ((span (surface-variable-pattern-span pattern))
+                     (occurrence (lsp-occurrence-at-exact-span analysis span))
+                     (type (and occurrence
+                                (semantic-occurrence-type occurrence)))
+                     (type-text
+                       (and type
+                            (lsp-format-semantic-type type module-name)))
+                     (type-text (and type-text
+                                     (lsp-inlay-single-line type-text))))
+                (when (and type-text (plusp (length type-text)))
+                  (push
+                   (lsp-action-specs-for-insertion
+                    (format nil "Annotate parameter ~S"
+                            (surface-variable-pattern-name pattern))
                     "refactor" uri source span
-                    (lsp-merge-as-new-text source outer))
-                   actions)))))))
-      (nreverse actions))))
+                    (format nil ": ~A" type-text))
+                   specs))))))))
+    (nreverse specs)))
+
+(defun lsp-top-level-item-names (program)
+  (let ((names nil))
+    (when program
+      (dolist (item (surface-program-items program))
+        (cond
+          ((surface-binding-p item)
+           (pushnew (surface-binding-name item) names :test #'string=))
+          ((surface-signature-p item)
+           (pushnew (surface-signature-name item) names :test #'string=))
+          ((surface-oracle-p item)
+           (pushnew (surface-oracle-name item) names :test #'string=)))))
+    names))
+
+(defun lsp-add-signature-refactor-specs
+    (analysis source uri start-line start-character end-line end-character)
+  (let* ((program (analysis-result-surface analysis))
+         (items (when program (surface-program-items program)))
+         (module-name (analysis-result-module-name analysis))
+         (semantic-info (analysis-result-semantic-info analysis))
+         (definitions (when semantic-info
+                        (semantic-info-definitions semantic-info)))
+         (existing-names
+           (let ((names nil))
+             (dolist (item items)
+               (cond
+                 ((surface-signature-p item)
+                  (pushnew (surface-signature-name item)
+                           names :test #'string=))
+                 ((and (surface-binding-p item)
+                       (surface-binding-annotation item))
+                  (pushnew (surface-binding-name item)
+                           names :test #'string=))))
+             names))
+         (specs nil))
+    (dolist (item items)
+      (when (and (surface-binding-p item)
+                 (null (surface-binding-annotation item))
+                 (not (member (surface-binding-name item)
+                              existing-names :test #'string=))
+                 (lsp-span-overlaps-range-p
+                  source (surface-span item)
+                  start-line start-character end-line end-character))
+        (let* ((name (surface-binding-name item))
+               (definition
+                 (find-if
+                  (lambda (candidate)
+                    (and (string= (semantic-definition-name candidate) name)
+                         (lsp-span-equal-p
+                          (semantic-definition-span candidate)
+                          (surface-span item))
+                         (member (semantic-definition-kind candidate)
+                                 '(:alias :function
+                                   :recursive-function :oracle))))
+                  definitions))
+               (signature (and definition
+                               (semantic-definition-signature definition)))
+               (signature-text
+                 (and signature
+                      (lsp-format-core-signature
+                       signature module-name)))
+               (signature-text
+                 (and signature-text
+                      (lsp-inlay-single-line signature-text))))
+          (when (and signature-text
+                     (plusp (length signature-text)))
+            (let* ((span (surface-span item))
+                   (line-start
+                     (source-line-start-index
+                      source (span-start-line span))))
+              (when line-start
+                (push
+                 (lsp-action-spec
+                  (format nil "Add type signature for ~S" name)
+                  "refactor" uri
+                  (list
+                   (cons (lsp-zero-span-at-index source line-start)
+                         (format nil "~A: ~A~%" name signature-text))))
+                 specs)))))))
+    (nreverse specs)))
+
+(defun lsp-choice-constructor-specs-for-type (type)
+  (let ((value
+          (handler-case (force-semantic-value type)
+            (error () nil))))
+    (when value
+      (let ((value (unwrap-semantic-newtype value)))
+        (when (sem-choice-type-p value)
+          (sem-choice-constructor-specs value))))))
+
+(defun lsp-parameter-occurrence-used-in-span-p
+    (analysis parameter-occurrence span)
+  (let ((semantic-info (analysis-result-semantic-info analysis)))
+    (when semantic-info
+      (some
+       (lambda (occurrence)
+         (and (eq (semantic-occurrence-target-kind occurrence) :local)
+              (integerp (semantic-occurrence-target-id occurrence))
+              (string= (semantic-occurrence-name occurrence)
+                       (semantic-occurrence-name parameter-occurrence))
+              (semantic-occurrence-definition-span occurrence)
+              (lsp-span-equal-p
+               (semantic-occurrence-definition-span occurrence)
+               (semantic-occurrence-definition-span
+                parameter-occurrence))
+              (span-contained-p
+               (semantic-occurrence-span occurrence) span)))
+       (semantic-info-occurrences semantic-info)))))
+
+(defun lsp-case-split-pattern-text (spec)
+  (let ((name (core-constructor-spec-name spec))
+        (payload-count
+          (length (core-constructor-spec-payload-types spec))))
+    (if (zerop payload-count)
+        (format nil "(@~A)" name)
+        (format nil "(@~A(~{~A~^, ~}))"
+                name
+                (make-list payload-count :initial-element "_")))))
+
+(defun lsp-case-split-refactor-specs
+    (analysis source uri start-line start-character end-line end-character)
+  (let ((nodes (lsp-collect-expression-nodes-from-analysis analysis))
+        (specs nil))
+    (dolist (node nodes)
+      (when (and (surface-lambda-p node)
+                 (null (surface-lambda-implicit-parameters node))
+                 (null (surface-lambda-implicit-constraints node))
+                 (null (surface-lambda-result-annotation node))
+                 (= 1 (length (surface-lambda-parameters node))))
+        (let* ((parameter (first (surface-lambda-parameters node)))
+               (pattern (surface-pattern-parameter-pattern parameter)))
+          (when (and (surface-variable-pattern-p pattern)
+                     (lsp-span-overlaps-range-p
+                      source (surface-variable-pattern-span pattern)
+                      start-line start-character
+                      end-line end-character))
+            (let* ((occurrence
+                     (lsp-occurrence-at-exact-span
+                      analysis (surface-variable-pattern-span pattern)))
+                   (constructor-specs
+                     (and occurrence
+                          (semantic-occurrence-type occurrence)
+                          (lsp-choice-constructor-specs-for-type
+                           (semantic-occurrence-type occurrence)))))
+              (when constructor-specs
+                (let* ((body (surface-lambda-body node))
+                       (body-span (surface-span body))
+                       (used-p
+                         (lsp-parameter-occurrence-used-in-span-p
+                          analysis occurrence body-span))
+                       (body-text
+                         (if used-p
+                             "?"
+                             (or (lsp-span-source-text-safe source body-span)
+                                 "?")))
+                       (patterns
+                         (mapcar #'lsp-case-split-pattern-text
+                                 constructor-specs))
+                       (text
+                         (with-output-to-string (out)
+                           (loop for branch-pattern in patterns
+                                 for index from 0
+                                 do (when (plusp index)
+                                      (write-string "<| " out))
+                                    (format out "~A => ~A"
+                                            branch-pattern body-text)
+                                    (unless (= index
+                                               (1- (length patterns)))
+                                      (terpri out))))))
+                  (push
+                   (lsp-action-spec
+                    (format nil "Case split on ~S"
+                            (surface-variable-pattern-name pattern))
+                    "refactor" uri
+                    (list (cons (surface-span node) text)))
+                   specs))))))))
+    (nreverse specs)))
+
+(defun lsp-extract-let-refactor-specs
+    (analysis source uri start-line start-character end-line end-character)
+  (let ((program (analysis-result-surface analysis)))
+    (when program
+      (multiple-value-bind (start-index end-index)
+          (lsp-selection-index-range
+           source start-line start-character end-line end-character)
+        (multiple-value-bind (nodes parents)
+            (lsp-expression-index program)
+          (let* ((candidate
+                   (lsp-smallest-expression-containing-range
+                    nodes source start-index end-index))
+                 (parent (and candidate (gethash candidate parents))))
+            (when (and parent
+                       (not (or (surface-lambda-p parent)
+                                (surface-let-p parent)
+                                (surface-where-p parent)
+                                (surface-branches-p parent)
+                                (surface-combination-p parent))))
+              (let* ((name (lsp-unique-local-name analysis "extracted"))
+                     (source-span (surface-span candidate))
+                     (candidate-text
+                       (lsp-span-source-text-safe source source-span))
+                     (candidate-start
+                       (lsp-span-start-index source source-span))
+                     (candidate-end
+                       (lsp-span-end-index source source-span))
+                     (parent-span (surface-span parent))
+                     (parent-start
+                       (lsp-span-start-index source parent-span))
+                     (parent-end
+                       (lsp-span-end-index source parent-span))
+                     (parent-text
+                       (format nil "~A~A~A"
+                               (subseq source parent-start candidate-start)
+                               name
+                               (subseq source candidate-end parent-end)))
+                     (let-text
+                       (format nil "(let ~A = ~A in ~A)"
+                               name candidate-text parent-text))
+                     (where-text
+                       (format nil "(~A where { ~A = ~A })"
+                               parent-text name candidate-text)))
+                (list
+                 (lsp-action-spec
+                  "Extract expression to let binding"
+                  "refactor.extract" uri
+                  (list (cons parent-span let-text)))
+                 (lsp-action-spec
+                  "Extract expression to where binding"
+                  "refactor.extract" uri
+                  (list (cons parent-span where-text))))))))))))
+
+(defun lsp-inline-binding-spec
+    (analysis source uri name name-span declaration-span definition-span
+     value body replace-span)
+  (let* ((declaration (lsp-occurrence-at-exact-span analysis name-span))
+         (usages
+           (and declaration definition-span
+                (lsp-local-usage-occurrences
+                 analysis name declaration-span definition-span)))
+         (body-span (surface-span body))
+         (usages
+           (remove-if-not
+            (lambda (occurrence)
+              (span-contained-p (semantic-occurrence-span occurrence)
+                                body-span))
+            usages)))
+    (when (and declaration definition-span
+               (= 1 (length usages))
+               (lsp-usage-path-strict-p
+                body (semantic-occurrence-span (first usages)))
+               (lsp-value-capture-safe-p
+                analysis source (surface-span value) body-span
+                (semantic-occurrence-span (first usages))))
+      (let* ((usage-span (semantic-occurrence-span (first usages)))
+             (value-text (lsp-value-text-for-inline source value))
+             (body-start (lsp-span-start-index source body-span))
+             (body-end (lsp-span-end-index source body-span))
+             (usage-start (lsp-span-start-index source usage-span))
+             (usage-end (lsp-span-end-index source usage-span))
+             (new-body
+               (format nil "~A~A~A"
+                       (subseq source body-start usage-start)
+                       value-text
+                       (subseq source usage-end body-end))))
+        (list
+         (lsp-action-spec
+          (format nil "Inline binding ~S" name)
+          "refactor.inline" uri
+          (list (cons replace-span new-body))))))))
+
+(defun lsp-inline-let-refactor-specs
+    (analysis source uri start-line start-character end-line end-character)
+  (let ((specs nil))
+    (dolist (node (lsp-collect-expression-nodes-from-analysis analysis))
+      (cond
+        ((and (surface-let-p node)
+              (null (surface-let-else-branch node))
+              (surface-variable-pattern-p (surface-let-pattern node)))
+         (let* ((pattern (surface-let-pattern node))
+                (pattern-span (surface-variable-pattern-span pattern)))
+           (when (lsp-span-overlaps-range-p
+                  source pattern-span
+                  start-line start-character end-line end-character)
+             (let ((spec
+                     (lsp-inline-binding-spec
+                      analysis source uri
+                      (surface-variable-pattern-name pattern)
+                      pattern-span pattern-span pattern-span
+                      (surface-let-value node)
+                      (surface-let-body node)
+                      (surface-span node))))
+               (when spec
+                 (setf specs (append specs spec)))))))
+        ((surface-where-p node)
+         (when (eq (surface-where-kind node) :bindings)
+           (let ((target (surface-where-target node)))
+             (when (and (surface-combination-p target)
+                        (= 1 (length (surface-combination-keys target)))
+                        (surface-binding-p
+                         (first (surface-combination-keys target))))
+               (let* ((binding (first (surface-combination-keys target)))
+                      (name (surface-binding-name binding))
+                      (name-span (prefix-span (surface-span binding)
+                                              (length name))))
+                 (when (and (null (surface-binding-annotation binding))
+                            (not (surface-binding-recursive-p binding))
+                            (lsp-span-overlaps-range-p
+                             source name-span
+                             start-line start-character
+                             end-line end-character))
+                   (let ((spec
+                           (lsp-inline-binding-spec
+                            analysis source uri name name-span
+                            name-span (surface-span binding)
+                            (surface-binding-value binding)
+                            (surface-where-body node)
+                            (surface-span node))))
+                     (when spec
+                       (setf specs (append specs spec))))))))))))
+    specs))
+
+(defun lsp-unique-global-name (analysis base)
+  (let ((used (make-hash-table :test #'equal)))
+    (let ((semantic-info (analysis-result-semantic-info analysis)))
+      (when semantic-info
+        (dolist (occurrence (semantic-info-occurrences semantic-info))
+          (let ((name (semantic-occurrence-name occurrence)))
+            (when (stringp name)
+              (setf (gethash name used) t))))
+        (dolist (definition (semantic-info-definitions semantic-info))
+          (let ((name (semantic-definition-name definition)))
+            (when (stringp name)
+              (setf (gethash name used) t))))))
+    (dolist (name (lsp-top-level-item-names
+                   (analysis-result-surface analysis)))
+      (setf (gethash name used) t))
+    (let ((index 0))
+      (loop
+        (let ((candidate
+                (if (zerop index)
+                    base
+                    (format nil "~A~D" base index))))
+          (unless (gethash candidate used)
+            (return candidate))
+          (incf index))))))
+
+(defun lsp-lambda-free-local-p (analysis lambda-span)
+  (let ((semantic-info (analysis-result-semantic-info analysis)))
+    (when semantic-info
+      (some
+       (lambda (occurrence)
+         (and (eq (semantic-occurrence-target-kind occurrence) :local)
+              (semantic-occurrence-definition-span occurrence)
+              (not (span-contained-p
+                    (semantic-occurrence-definition-span occurrence)
+                    lambda-span))
+              (span-contained-p (semantic-occurrence-span occurrence)
+                                lambda-span)))
+       (semantic-info-occurrences semantic-info)))))
+
+(defun lsp-extract-lambda-refactor-specs
+    (analysis source uri start-line start-character end-line end-character)
+  (let ((program (analysis-result-surface analysis)))
+    (when program
+      (multiple-value-bind (start-index end-index)
+          (lsp-selection-index-range
+           source start-line start-character end-line end-character)
+        (let* ((nodes (lsp-collect-expression-nodes-from-analysis analysis))
+               (items (surface-program-items program))
+               (export-item
+                 (find-if
+                  (lambda (item)
+                    (or (surface-export-p item)
+                        (surface-export-impl-p item)))
+                  items))
+               (specs nil))
+          (dolist (node nodes)
+            (when (and (surface-lambda-p node)
+                       (>= (length (surface-lambda-parameters node)) 1)
+                       (null (surface-lambda-implicit-parameters node))
+                       (null (surface-lambda-implicit-constraints node))
+                       (null (surface-lambda-result-annotation node))
+                       (lsp-node-contains-indices-p
+                        node source start-index end-index))
+              (let ((parameters (surface-lambda-parameters node)))
+                (when (and
+                       (every
+                        (lambda (parameter)
+                          (and (surface-variable-pattern-p
+                                (surface-pattern-parameter-pattern
+                                 parameter))
+                               (surface-pattern-parameter-annotation
+                                parameter)))
+                        parameters)
+                       (not (lsp-lambda-free-local-p
+                             analysis (surface-span node))))
+                  (let* ((name
+                           (lsp-unique-global-name analysis "extracted"))
+                         (lambda-text
+                           (lsp-span-source-text-safe
+                            source (surface-span node)))
+                         (insert-index
+                           (if export-item
+                               (or (source-line-start-index
+                                    source
+                                    (span-start-line
+                                     (surface-span export-item)))
+                                   0)
+                               (length source)))
+                         (prefix
+                           (if export-item
+                               ""
+                               (if (and (plusp (length source))
+                                        (not (char= (char source (1- (length source)))
+                                                    #\NewLine)))
+                                   (string #\NewLine)
+                                   "")))
+                         (insert-text
+                           (format nil "~A~A = ~A~%~%"
+                                   prefix name lambda-text)))
+                    (push
+                     (lsp-action-spec
+                      (format nil "Extract lambda to top-level function ~S"
+                              name)
+                      "refactor.extract" uri
+                      (list
+                       (cons (lsp-zero-span-at-index
+                              source insert-index)
+                             insert-text)
+                       (cons (surface-span node) name)))
+                     specs))))))
+          (nreverse specs))))))
+
+(defun lsp-pipe-needs-parens-p (parent)
+  (and parent
+       (or (surface-application-p parent)
+           (surface-implicit-application-p parent)
+           (surface-infix-p parent)
+           (surface-prefix-p parent)
+           (surface-projection-p parent)
+           (surface-as-p parent)
+           (surface-section-p parent)
+           (surface-combination-p parent))))
+
+(defun lsp-pipeline-refactor-specs
+    (analysis source uri start-line start-character end-line end-character)
+  (let ((program (analysis-result-surface analysis)))
+    (when program
+      (multiple-value-bind (nodes parents)
+          (lsp-expression-index program)
+        (let ((specs nil))
+          (dolist (node nodes)
+            (when (lsp-span-overlaps-range-p
+                   source (surface-span node)
+                   start-line start-character end-line end-character)
+              (cond
+                ((and (surface-infix-p node)
+                      (string= (surface-infix-operator node) "|>"))
+                 (let* ((left (surface-infix-left node))
+                        (right (surface-infix-right node))
+                        (left-text
+                          (lsp-span-source-text-safe
+                           source (surface-span left)))
+                        (right-text
+                          (lsp-span-source-text-safe
+                           source (surface-span right)))
+                        (function-text
+                          (if (or (surface-variable-p right)
+                                  (surface-application-p right)
+                                  (surface-implicit-application-p right)
+                                  (surface-projection-p right))
+                              right-text
+                              (format nil "(~A)" right-text)))
+                        (text
+                          (format nil "~A(~A)"
+                                  function-text left-text)))
+                   (push
+                    (lsp-action-spec
+                     "Convert pipeline to curried application"
+                     "refactor.rewrite" uri
+                     (list (cons (surface-span node) text)))
+                    specs)))
+                ((and (surface-application-p node)
+                      (= 1 (length (surface-application-arguments node)))
+                      (surface-application-p
+                       (surface-application-function node)))
+                 (let* ((function (surface-application-function node))
+                        (argument (first
+                                   (surface-application-arguments node)))
+                        (argument-text
+                          (lsp-span-source-text-safe
+                           source (surface-span argument)))
+                        (function-text
+                          (lsp-span-source-text-safe
+                           source (surface-span function)))
+                        (parent (gethash node parents))
+                        (text
+                          (if (lsp-pipe-needs-parens-p parent)
+                              (format nil "(~A |> ~A)"
+                                      argument-text function-text)
+                              (format nil "~A |> ~A"
+                                      argument-text function-text))))
+                   (push
+                    (lsp-action-spec
+                     "Convert curried application to pipeline"
+                     "refactor.rewrite" uri
+                     (list (cons (surface-span node) text)))
+                    specs))))))
+          (nreverse specs))))))
+
+(defun lsp-newtype-helper-refactor-specs
+    (analysis source uri start-line start-character end-line end-character)
+  (let* ((program (analysis-result-surface analysis))
+         (items (when program (surface-program-items program)))
+         (existing-names (lsp-top-level-item-names program))
+         (semantic-info (analysis-result-semantic-info analysis))
+         (definitions (when semantic-info
+                        (semantic-info-definitions semantic-info)))
+         (specs nil))
+    (dolist (item items)
+      (when (and (surface-binding-p item)
+                 (surface-newtype-p (surface-binding-value item))
+                 (null (surface-binding-annotation item))
+                 (lsp-span-overlaps-range-p
+                  source (surface-span item)
+                  start-line start-character end-line end-character))
+        (let* ((name (surface-binding-name item))
+               (newtype (surface-binding-value item))
+               (underlying (surface-newtype-type newtype))
+               (underlying-text
+                 (lsp-span-source-text-safe
+                  source (surface-span underlying)))
+               (wrap-name (format nil "wrap~A" name))
+               (unwrap-name (format nil "unwrap~A" name))
+               (collision
+                 (or (member wrap-name existing-names :test #'string=)
+                     (member unwrap-name existing-names :test #'string=)
+                     (some (lambda (definition)
+                             (member
+                              (semantic-definition-name definition)
+                              (list wrap-name unwrap-name)
+                              :test #'string=))
+                           definitions))))
+          (when (and underlying-text (not collision))
+            (let ((wrap-type-name
+                    (if (lsp-type-expression-needs-parens-p underlying)
+                        (format nil "(~A)" underlying-text)
+                        underlying-text))
+                  (unwrap-result-type
+                    (if (lsp-type-expression-needs-parens-p underlying)
+                        (format nil "(~A)" underlying-text)
+                        underlying-text)))
+              (let* ((text
+                       (with-output-to-string (out)
+                         (format out "~%~%~A: ~A -> ~A = value => value as ~A~%~A: ~A -> ~A = value => value as ~A"
+                                 wrap-name wrap-type-name name name
+                                 unwrap-name name unwrap-result-type
+                                 unwrap-result-type)))
+                     (insert-index
+                       (lsp-span-end-index
+                        source (surface-span item))))
+                (push
+                 (lsp-action-spec
+                  (format nil "Generate newtype helpers for ~A" name)
+                  "refactor" uri
+                  (list (cons (lsp-zero-span-at-index
+                               source insert-index)
+                              text)))
+                 specs)))))))
+    (nreverse specs)))
+
+;;; Source actions
+
+(defun lsp-whitespace-string-p (string)
+  (every (lambda (character)
+           (member character '(#\Space #\Tab #\NewLine #\Return)))
+         string))
+
+(defun lsp-module-interface-simple-p (interface)
+  (and interface
+       (null (module-interface-instances interface))
+       (null (module-interface-interfaces interface))
+       (null (module-interface-unique-constructors interface))
+       (null (module-interface-namespaces interface))))
+
+(defun lsp-import-unused-p (index module-name interface analysis)
+  (let ((semantic-info (analysis-result-semantic-info analysis))
+        (used-ids (make-hash-table :test #'equal))
+        (used-names (make-hash-table :test #'equal))
+        (other-export-names (make-hash-table :test #'equal)))
+    (when semantic-info
+      (dolist (occurrence (semantic-info-occurrences semantic-info))
+        (let ((id (semantic-occurrence-target-id occurrence))
+              (name (semantic-occurrence-name occurrence))
+              (kind (semantic-occurrence-target-kind occurrence)))
+          (when (and (stringp id) (plusp (length id)))
+            (setf (gethash id used-ids) t))
+          (when (and (stringp name)
+                     (member kind
+                             '(:global :type :oracle :method
+                               :constructor :field)))
+            (setf (gethash name used-names) t)))))
+    (when index
+      (maphash
+       (lambda (name info)
+         (when (and (not (string= name module-name))
+                    (not (string= name "std")))
+           (let ((other-interface
+                   (workspace-module-info-interface info)))
+             (when other-interface
+               (dolist (export (module-interface-exports other-interface))
+                 (when (stringp (car export))
+                   (setf (gethash (car export)
+                                  other-export-names)
+                         t)))))))
+       (lsp-workspace-index-modules index)))
+    (let ((exports (module-interface-exports interface)))
+      (and (not (some (lambda (export)
+                        (let ((name (car export))
+                              (id (cdr export)))
+                          (or (and (stringp id)
+                                   (gethash id used-ids))
+                              (and (stringp name)
+                                   (gethash name used-names))
+                              (and (stringp name)
+                                   (gethash name other-export-names)))))
+                      exports))
+           t))))
+
+(defun lsp-organize-imports-action-spec
+    (server document analysis source uri)
+  (declare (ignore document))
+  (let* ((program (analysis-result-surface analysis))
+         (items (when program (surface-program-items program)))
+         (imports (remove-if-not #'surface-import-p items))
+         (index (lsp-server-workspace server)))
+    (when (and imports items)
+      (let* ((first-import (first imports))
+             (last-import (car (last imports)))
+             (first-index (position first-import items :test #'eq))
+             (last-index (position last-import items :test #'eq))
+             (block-items (subseq items first-index (1+ last-index)))
+             (block-ok
+               (and (every #'surface-import-p block-items)
+                    (loop for left in block-items
+                          for right in (cdr block-items)
+                          for left-end = (lsp-span-end-index
+                                          source (surface-span left))
+                          for right-start = (lsp-span-start-index
+                                            source (surface-span right))
+                          always (and left-end right-start
+                                      (<= left-end right-start)
+                                      (lsp-whitespace-string-p
+                                       (subseq source
+                                               left-end right-start)))))))
+        (when block-ok
+          (let ((seen (make-hash-table :test #'equal))
+                (kept nil)
+                (changed-p nil))
+            (dolist (import imports)
+              (let* ((path (surface-import-path import))
+                     (duplicate (gethash path seen))
+                     (module-info
+                       (and index
+                            (gethash path
+                                     (lsp-workspace-index-modules index))))
+                     (interface
+                       (and module-info
+                            (workspace-module-info-interface module-info)))
+                     (unused
+                       (and module-info
+                            (lsp-module-interface-simple-p interface)
+                            (lsp-import-unused-p
+                             index path interface analysis))))
+                (unless duplicate
+                  (setf (gethash path seen) t))
+                (cond
+                  (duplicate
+                   (setf changed-p t))
+                  (unused
+                   (setf changed-p t))
+                  (t
+                   (push path kept)))))
+            (setf kept (nreverse kept))
+            (let* ((sorted
+                     (sort (copy-list kept) #'string<))
+                   (sorted-changed-p
+                     (not (equal sorted kept))))
+              (when (or changed-p sorted-changed-p)
+                (let* ((first-span (surface-span first-import))
+                       (last-span (surface-span last-import))
+                       (block-span
+                         (make-span
+                          :start-line (span-start-line first-span)
+                          :start-column (span-start-column first-span)
+                          :end-line (span-end-line last-span)
+                          :end-column (span-end-column last-span)))
+                       (new-text
+                         (with-output-to-string (out)
+                           (loop for path in sorted
+                                 for position from 0
+                                 do (when (plusp position)
+                                      (terpri out))
+                                    (format out "import(~S)" path)))))
+                  (lsp-action-spec
+                   "Organize imports"
+                   "source.organizeImports" uri
+                   (list (cons block-span new-text))))))))))))
+
+(defun lsp-fix-all-action-spec
+    (server document analysis source uri)
+  (let ((edits nil))
+    (dolist (diagnostic
+             (lsp-analysis-diagnostics-for-document analysis document))
+      (dolist (spec (lsp-quickfix-specs-for-diagnostic
+                     server document analysis source uri diagnostic))
+        (dolist (edit (getf spec :edits))
+          (setf edits (append edits (list edit))))))
+    (let* ((scored
+             (loop for edit in edits
+                   for index from 0
+                   collect (list (lsp-span-start-index source (car edit))
+                                 (lsp-span-end-index source (car edit))
+                                 index
+                                 edit)))
+           (sorted
+             (sort scored
+                   (lambda (left right)
+                     (cond
+                       ((/= (first left) (first right))
+                        (< (first left) (first right)))
+                       ((/= (second left) (second right))
+                        (< (second left) (second right)))
+                       (t
+                        (< (third left) (third right)))))))
+           (accepted nil)
+           (last-start nil)
+           (last-end nil))
+      (dolist (entry sorted)
+        (let ((start (first entry))
+              (end (second entry))
+              (edit (fourth entry)))
+          (when (and start end
+                     (or (null last-end)
+                         (not (or (< start last-end)
+                                  (and (= start last-end)
+                                       (or (= last-start last-end)
+                                           (= start end)))))))
+            (push edit accepted)
+            (setf last-start start
+                  last-end end))))
+      (setf accepted (nreverse accepted))
+      (when accepted
+        (lsp-action-spec
+         "Fix all quick fixes"
+         "source.fixAll" uri
+         accepted)))))
+
+(defun lsp-source-action-specs (server document analysis source uri)
+  (remove-if
+   #'null
+   (list
+    (lsp-organize-imports-action-spec
+     server document analysis source uri)
+    (lsp-fix-all-action-spec
+     server document analysis source uri))))
+
+(defun lsp-quickfix-specs-for-diagnostic
+    (server document analysis source uri diagnostic)
+  (case (diagnostic-code diagnostic)
+    (:unknown-name
+     (lsp-unknown-name-quickfix-specs
+      server document analysis source uri diagnostic))
+    (:missing-definition
+     (lsp-missing-definition-quickfix-specs
+      analysis source uri diagnostic))
+    (:non-exhaustive-pattern
+     (lsp-non-exhaustive-quickfix-specs
+      analysis source uri diagnostic))
+    (:missing-method
+     (lsp-missing-method-quickfix-specs
+      analysis source uri diagnostic))
+    (:record-field-mismatch
+     (lsp-record-field-quickfix-specs
+      analysis source uri diagnostic))
+    (:module-not-found
+     (lsp-module-path-quickfix-specs
+      document analysis source uri diagnostic))
+    (:typed-hole
+     (lsp-typed-hole-quickfix-specs
+      analysis source uri diagnostic))
+    (otherwise nil)))
+
+(defun lsp-collect-quickfix-specs
+    (server document analysis source uri only start-line start-character
+     end-line end-character)
+  (when (lsp-code-action-kind-allowed-p "quickfix" only)
+    (let ((specs nil))
+      (dolist (diagnostic
+               (lsp-analysis-diagnostics-for-document analysis document))
+        (when (lsp-span-overlaps-range-p
+               source (diagnostic-span diagnostic)
+               start-line start-character end-line end-character)
+          (dolist (spec (lsp-quickfix-specs-for-diagnostic
+                         server document analysis source uri diagnostic))
+            (when (lsp-code-action-kind-allowed-p
+                   (getf spec :kind) only)
+              (push spec specs)))))
+      (nreverse specs))))
 
 (defun lsp-code-actions-result (server params)
   (let* ((text-document (and (json-object-p params)
@@ -2485,16 +3985,59 @@
                      (analysis
                        (or (gethash uri (lsp-server-analyses server))
                            (lsp-analyze-document server document)))
-                     (only (lsp-code-action-only-kinds params)))
+                     (only (lsp-code-action-only-kinds params))
+                     (specs
+                       (remove-if-not
+                        (lambda (spec)
+                          (lsp-code-action-kind-allowed-p
+                           (getf spec :kind) only))
+                        (append
+                         (lsp-collect-quickfix-specs
+                          server document analysis source uri only
+                          start-line start-character end-line end-character)
+                         (lsp-merge-as-refactor-specs
+                          analysis source uri only
+                          start-line start-character
+                          end-line end-character)
+                         (lsp-annotate-parameter-refactor-specs
+                          analysis source uri
+                          start-line start-character
+                          end-line end-character)
+                         (lsp-add-signature-refactor-specs
+                          analysis source uri
+                          start-line start-character
+                          end-line end-character)
+                         (lsp-case-split-refactor-specs
+                          analysis source uri
+                          start-line start-character
+                          end-line end-character)
+                         (lsp-extract-let-refactor-specs
+                          analysis source uri
+                          start-line start-character
+                          end-line end-character)
+                         (lsp-inline-let-refactor-specs
+                          analysis source uri
+                          start-line start-character
+                          end-line end-character)
+                         (lsp-extract-lambda-refactor-specs
+                          analysis source uri
+                          start-line start-character
+                          end-line end-character)
+                         (lsp-pipeline-refactor-specs
+                          analysis source uri
+                          start-line start-character
+                          end-line end-character)
+                         (lsp-newtype-helper-refactor-specs
+                          analysis source uri
+                          start-line start-character
+                          end-line end-character)
+                         (lsp-source-action-specs
+                          server document analysis source uri)))))
                 (make-json-array
                  :items
-                 (append
-                  (lsp-unknown-name-code-actions
-                   document analysis source uri only
-                   start-line start-character end-line end-character)
-                  (lsp-merge-as-code-actions
-                   analysis source uri only
-                   start-line start-character end-line end-character)))))))))
+                 (mapcar (lambda (spec)
+                           (lsp-action-spec->json spec source))
+                         specs))))))))
 
 (defun lsp-occurrence-semantic-token-type (server occurrence)
   (let ((kind (semantic-occurrence-target-kind occurrence))
@@ -2658,7 +4201,11 @@
     "codeActionProvider"
     (lsp-json-object
      "codeActionKinds"
-     (make-json-array :items (list "quickfix" "refactor")))
+     (make-json-array
+      :items
+      (list "quickfix" "refactor" "refactor.extract"
+            "refactor.inline" "refactor.rewrite"
+            "source.organizeImports" "source.fixAll")))
     "inlayHintProvider" :true
     "hoverProvider" :true
     "definitionProvider" :true

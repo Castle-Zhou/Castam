@@ -1556,3 +1556,498 @@ export { double }"))
                             (first locations) "uri"))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+
+(defun lsp-test-source-position (source needle &optional (offset 0))
+  (let* ((index (+ (search needle source) offset))
+         (before (subseq source 0 index))
+         (line (count #\NewLine before))
+         (line-start (1+ (or (position #\NewLine before :from-end t) -1))))
+    (values line (- index line-start))))
+
+(defun lsp-test-code-action-request
+    (id uri line start-character end-line end-character only)
+  (lsp-test-request
+   id "textDocument/codeAction"
+   (castam::lsp-json-object
+    "textDocument" (castam::lsp-json-object "uri" uri)
+    "range"
+    (castam::lsp-json-object
+     "start" (castam::lsp-json-object
+              "line" line "character" start-character)
+     "end" (castam::lsp-json-object
+            "line" end-line "character" end-character))
+    "context"
+    (castam::lsp-json-object
+     "only"
+     (castam::make-json-array
+      :items (if (listp only) only (list only)))))))
+
+(defun lsp-test-code-action-source-request
+    (id uri source start-needle end-needle only
+     &optional (start-offset 0) (end-offset 0))
+  (multiple-value-bind (start-line start-character)
+      (lsp-test-source-position source start-needle start-offset)
+    (multiple-value-bind (end-line end-character)
+        (lsp-test-source-position source end-needle end-offset)
+      (lsp-test-code-action-request
+       id uri start-line start-character end-line end-character only))))
+
+(defun lsp-test-code-action-result (messages id)
+  (let* ((response
+           (find id messages
+                 :key (lambda (message)
+                        (castam::json-object-get message "id"))
+                 :test #'equal))
+         (result (castam::json-object-get response "result")))
+    (and (castam::json-array-p result)
+         (castam::json-array-items result))))
+
+(defun lsp-test-code-action-edits (action uri)
+  (let* ((edit (castam::json-object-get action "edit"))
+         (changes (castam::json-object-get edit "changes"))
+         (edits (cdr (assoc uri
+                            (castam::json-object-members changes)
+                            :test #'string=))))
+    (mapcar
+     (lambda (item)
+       (list (castam::json-object-get item "newText")
+             (castam::json-object-get
+              (castam::json-object-get item "range") "start")
+             (castam::json-object-get
+              (castam::json-object-get item "range") "end")))
+     (castam::json-array-items edits))))
+
+(defun lsp-test-action-by-title (actions needle)
+  (find-if
+   (lambda (action)
+     (let ((title (castam::json-object-get action "title")))
+       (and (stringp title) (search needle title))))
+   actions))
+
+(defun lsp-test-open-message (uri source)
+  (lsp-test-notification
+   "textDocument/didOpen"
+   (castam::lsp-json-object
+    "textDocument"
+    (castam::lsp-json-object
+     "uri" uri "version" 1 "text" source))))
+
+(defun lsp-test-initialize-request (root)
+  (lsp-test-request
+   100 "initialize"
+   (castam::lsp-json-object
+    "rootUri" (castam::lsp-file-uri (namestring root)))))
+
+(test lsp-code-actions-quickfix-details
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "foo: Int -> Int
+LocalSized = interface (A: Type) => { size: (A) -> Int }
+LocalSized(Int) = impl {}
+Maybe = choice { Some(Int), None }
+partial: Int = let @Some(n) = (Some(1) as Maybe) in n
+Color = choice { Red }
+c: Color = ?
+point: { x: Int, y: Int } = { x = 1 }"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-initialize-request root)
+               (lsp-test-open-message uri source)
+               (lsp-test-code-action-request 1 uri 0 0 0 20 "quickfix")
+               (lsp-test-code-action-request 2 uri 2 0 2 40 "quickfix")
+               (lsp-test-code-action-request 3 uri 4 0 4 60 "quickfix")
+               (lsp-test-code-action-request 4 uri 6 0 6 20 "quickfix")
+               (lsp-test-code-action-request 5 uri 7 0 7 40 "quickfix")
+               (lsp-test-request 999 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((actions (lsp-test-code-action-result messages 1))
+                  (action (lsp-test-action-by-title
+                           actions "Add definition")))
+             (is (= 1 (length actions)))
+             (is (not (null action)))
+             (is (equal "quickfix"
+                        (castam::json-object-get action "kind")))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 1 (length edits)))
+               (is (search "foo = ?" (first (first edits))))
+               (is (= 0 (castam::json-object-get
+                         (second (first edits)) "line")))))
+           (let* ((actions (lsp-test-code-action-result messages 2))
+                  (action (lsp-test-action-by-title
+                           actions "missing method")))
+             (is (= 1 (length actions)))
+             (is (not (null action)))
+             (is (equal "quickfix"
+                        (castam::json-object-get action "kind")))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 1 (length edits)))
+               (is (search "size = ?" (first (first edits))))
+               (is (= 2 (castam::json-object-get
+                         (second (first edits)) "line")))))
+           (let* ((actions (lsp-test-code-action-result messages 3))
+                  (action (lsp-test-action-by-title
+                           actions "Add else branch")))
+             (is (= 1 (length actions)))
+             (is (not (null action)))
+             (is (equal "quickfix"
+                        (castam::json-object-get action "kind")))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 1 (length edits)))
+               (is (equal " else ?" (first (first edits))))))
+           (let* ((actions (lsp-test-code-action-result messages 4))
+                  (action (lsp-test-action-by-title
+                           actions "Fill typed hole")))
+             (is (= 1 (length actions)))
+             (is (not (null action)))
+             (is (equal "quickfix"
+                        (castam::json-object-get action "kind")))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 1 (length edits)))
+               (is (equal "Red" (first (first edits))))))
+           (let* ((actions (lsp-test-code-action-result messages 5))
+                  (action (lsp-test-action-by-title
+                           actions "Add missing field")))
+             (is (= 1 (length actions)))
+             (is (not (null action)))
+             (is (equal "quickfix"
+                        (castam::json-object-get action "kind")))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 1 (length edits)))
+               (is (search "y = ?" (first (first edits)))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-code-actions-module-path-and-unknown-import
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (main-file (merge-pathnames "main.ctm" root))
+         (main-uri (castam::lsp-file-uri main-file))
+         (source "import(\"utilx\")
+main: Int = 1"))
+    (cli-write-file root "util.ctm" "double: Int -> Int = x => x * 2
+export { double }")
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-initialize-request root)
+               (lsp-test-open-message main-uri source)
+               (lsp-test-code-action-request 1 main-uri 0 0 0 20 "quickfix")
+               (lsp-test-request 999 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((actions (lsp-test-code-action-result messages 1))
+                  (action (lsp-test-action-by-title
+                           actions "Change module path")))
+             (is (not (null action)))
+             (is (equal "quickfix"
+                        (castam::json-object-get action "kind")))
+             (let ((edits (lsp-test-code-action-edits action main-uri)))
+               (is (= 1 (length edits)))
+               (is (equal "import(\"util\")" (first (first edits))))
+               (is (= 0 (castam::json-object-get
+                         (second (first edits)) "line"))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore)))
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (util-file (merge-pathnames "util.ctm" root))
+         (main-file (merge-pathnames "main.ctm" root))
+         (util-uri (castam::lsp-file-uri util-file))
+         (main-uri (castam::lsp-file-uri main-file))
+         (util-source "double: Int -> Int = x => x * 2
+export { double }")
+         (main-source "main: Int = double(21)"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-initialize-request root)
+               (lsp-test-open-message util-uri util-source)
+               (lsp-test-open-message main-uri main-source)
+               (lsp-test-code-action-request 1 main-uri 0 0 0 22 "quickfix")
+               (lsp-test-request 999 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((actions (lsp-test-code-action-result messages 1))
+                  (action (lsp-test-action-by-title
+                           actions "Import \"double\"")))
+             (is (= 1 (length actions)))
+             (is (not (null action)))
+             (is (equal "quickfix"
+                        (castam::json-object-get action "kind")))
+             (let ((edits (lsp-test-code-action-edits action main-uri)))
+               (is (= 1 (length edits)))
+               (is (equal (format nil "import(~S)~%" "util")
+                          (first (first edits)))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-code-actions-refactors
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "Name = newtype String
+id: Int -> Int = (x) => x
+anon = (y: Int) => y + 1
+data: Type -> Type
+data <- (A: Type) => choice { Some(A), None }
+match: data(Int) -> Int = x => 1
+main: Int = 1 + (2 * 3)
+inlineable: Int = let value = 41 + 1 in value + 1
+whereInline: Int = base where { base = 41 + 1 }
+plus2: Int -> Int -> Int = a => b => a + b
+piped: Int = 1 |> plus2(2)
+curried: Int = (plus2(2))(1)"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-initialize-request root)
+               (lsp-test-open-message uri source)
+               (lsp-test-code-action-source-request
+                1 uri source "(x) =>" "(x) =>" '("refactor") 1 1)
+               (lsp-test-code-action-source-request
+                2 uri source "anon = (y" "anon = (y" '("refactor"))
+               (lsp-test-code-action-source-request
+                3 uri source "x => 1" "x => 1" '("refactor"))
+               (lsp-test-code-action-source-request
+                4 uri source "2 * 3" "2 * 3" '("refactor.extract") 0 5)
+               (lsp-test-code-action-source-request
+                5 uri source "let value =" "let value ="
+                '("refactor.inline") 4 4)
+               (lsp-test-code-action-source-request
+                6 uri source "base = 41" "base = 41" '("refactor.inline"))
+               (lsp-test-code-action-source-request
+                7 uri source "(y: Int) => y + 1" "(y: Int) => y + 1"
+                '("refactor.extract") 0 (length "(y: Int) => y + 1"))
+               (lsp-test-code-action-source-request
+                8 uri source "1 |> plus2(2)" "1 |> plus2(2)"
+                '("refactor.rewrite"))
+               (lsp-test-code-action-source-request
+                9 uri source "(plus2(2))(1)" "(plus2(2))(1)"
+                '("refactor.rewrite"))
+               (lsp-test-code-action-source-request
+                10 uri source "Name = newtype" "Name = newtype"
+                '("refactor"))
+               (lsp-test-code-action-source-request
+                11 uri source "2 * 3" "2 * 3" '("refactor.inline") 0 5)
+               (lsp-test-request 999 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((actions (lsp-test-code-action-result messages 1))
+                  (action (lsp-test-action-by-title
+                           actions "Annotate parameter")))
+             (is (= 1 (length actions)))
+             (is (equal "refactor"
+                        (castam::json-object-get action "kind")))
+             (is (equal ": Int"
+                        (first (first (lsp-test-code-action-edits action uri))))))
+           (let* ((actions (lsp-test-code-action-result messages 2))
+                  (action (lsp-test-action-by-title
+                           actions "Add type signature")))
+             (is (= 1 (length actions)))
+             (is (equal "refactor"
+                        (castam::json-object-get action "kind")))
+             (is (search "anon:"
+                         (first (first (lsp-test-code-action-edits action uri))))))
+           (let* ((actions (lsp-test-code-action-result messages 3))
+                  (action (lsp-test-action-by-title actions "Case split on")))
+             (is (not (null action)))
+             (is (equal "refactor"
+                        (castam::json-object-get action "kind")))
+             (is (search "(@Some(_)) => 1"
+                         (first (first (lsp-test-code-action-edits action uri)))))
+             (is (search "<| (@None) => 1"
+                         (first (first (lsp-test-code-action-edits action uri))))))
+           (let* ((actions (lsp-test-code-action-result messages 4))
+                  (let-action (lsp-test-action-by-title actions "to let binding"))
+                  (where-action
+                    (lsp-test-action-by-title actions "to where binding")))
+             (is (= 2 (length actions)))
+             (is (equal "refactor.extract"
+                        (castam::json-object-get let-action "kind")))
+             (is (search "let extracted = 2 * 3"
+                         (first (first (lsp-test-code-action-edits
+                                        let-action uri)))))
+             (is (search "where { extracted = 2 * 3 }"
+                         (first (first (lsp-test-code-action-edits
+                                        where-action uri))))))
+           (let* ((actions (lsp-test-code-action-result messages 5))
+                  (action (lsp-test-action-by-title actions "Inline binding")))
+             (is (= 1 (length actions)))
+             (is (equal "refactor.inline"
+                        (castam::json-object-get action "kind")))
+             (is (equal "(41 + 1) + 1"
+                        (first (first (lsp-test-code-action-edits action uri))))))
+           (let* ((actions (lsp-test-code-action-result messages 6))
+                  (action (lsp-test-action-by-title actions "Inline binding")))
+             (is (= 1 (length actions)))
+             (is (equal "(41 + 1)"
+                        (first (first (lsp-test-code-action-edits action uri))))))
+           (let* ((actions (lsp-test-code-action-result messages 7))
+                  (action (lsp-test-action-by-title actions "Extract lambda")))
+             (is (= 1 (length actions)))
+             (is (equal "refactor.extract"
+                        (castam::json-object-get action "kind")))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 2 (length edits)))
+               (is (some (lambda (edit)
+                           (search "extracted = (y: Int) => y + 1"
+                                   (first edit)))
+                         edits))
+               (is (some (lambda (edit)
+                           (equal "extracted" (first edit)))
+                         edits))))
+           (let* ((actions (lsp-test-code-action-result messages 8))
+                  (action (lsp-test-action-by-title
+                           actions "Convert pipeline")))
+             (is (= 1 (length actions)))
+             (is (equal "refactor.rewrite"
+                        (castam::json-object-get action "kind")))
+             (is (equal "plus2(2)(1)"
+                        (first (first (lsp-test-code-action-edits action uri))))))
+           (let* ((actions (lsp-test-code-action-result messages 9))
+                  (action (lsp-test-action-by-title
+                           actions "Convert curried application")))
+             (is (= 1 (length actions)))
+             (is (equal "refactor.rewrite"
+                        (castam::json-object-get action "kind")))
+             (is (equal "1 |> plus2(2)"
+                        (first (first (lsp-test-code-action-edits action uri))))))
+           (let* ((actions (lsp-test-code-action-result messages 10))
+                  (action (lsp-test-action-by-title
+                           actions "Generate newtype helpers")))
+             (is (= 1 (length actions)))
+             (is (equal "refactor"
+                        (castam::json-object-get action "kind")))
+             (let ((new-text
+                     (first (first (lsp-test-code-action-edits action uri)))))
+               (is (search "wrapName: String -> Name" new-text))
+               (is (search "unwrapName: Name -> String" new-text))))
+           (is (null (lsp-test-code-action-result messages 11))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-code-actions-source
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "import(\"util\")
+import(\"alpha\")
+import(\"beta\")
+main: Int = double(21) + triple(1)"))
+    (cli-write-file root "util.ctm" "double: Int -> Int = x => x * 2
+export { double }")
+    (cli-write-file root "alpha.ctm" "unused: Int = 1
+export { unused }")
+    (cli-write-file root "beta.ctm" "triple: Int -> Int = x => x * 3
+export { triple }")
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-initialize-request root)
+               (lsp-test-open-message uri source)
+               (lsp-test-code-action-request
+                1 uri 0 0 0 0 "source.organizeImports")
+               (lsp-test-code-action-request
+                2 uri 0 0 0 0 "source.fixAll")
+               (lsp-test-request 999 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((actions (lsp-test-code-action-result messages 1))
+                  (action (lsp-test-action-by-title actions "Organize imports")))
+             (is (= 1 (length actions)))
+             (is (equal "source.organizeImports"
+                        (castam::json-object-get action "kind")))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 1 (length edits)))
+               (is (equal (format nil "import(~S)~%import(~S)"
+                                  "beta" "util")
+                          (first (first edits))))
+               (is (= 0 (castam::json-object-get
+                         (second (first edits)) "line")))))
+           (is (null (lsp-test-code-action-result messages 2))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore)))
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "// keep this comment
+import(\"util\")
+// between imports
+import(\"beta\")
+main: Int = double(21) + triple(1)"))
+    (cli-write-file root "util.ctm" "double: Int -> Int = x => x * 2
+export { double }")
+    (cli-write-file root "beta.ctm" "triple: Int -> Int = x => x * 3
+export { triple }")
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-initialize-request root)
+               (lsp-test-open-message uri source)
+               (lsp-test-code-action-request
+                1 uri 2 0 2 0 "source.organizeImports")
+               (lsp-test-request 999 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (is (null (lsp-test-code-action-result messages 1))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore)))
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "value: Int = 1
+values: Int = 2
+first: Int = valu
+second: Int = valuess"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-initialize-request root)
+               (lsp-test-open-message uri source)
+               (lsp-test-code-action-request 1 uri 0 0 0 0 "source.fixAll")
+               (lsp-test-request 999 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((actions (lsp-test-code-action-result messages 1))
+                  (action (first actions)))
+             (is (= 1 (length actions)))
+             (is (equal "source.fixAll"
+                        (castam::json-object-get action "kind")))
+             (is (equal "Fix all quick fixes"
+                        (castam::json-object-get action "title")))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 2 (length edits)))
+               (is (equal "value" (first (first edits))))
+               (is (equal "values" (first (second edits)))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
