@@ -956,7 +956,7 @@
 
 (defun make-analysis-from-elaboration
     (program module-name root-path checked interface diagnostics semantic-info
-     &key source)
+     &key source workspace-modules)
   (let ((normalized (normalize-diagnostics diagnostics)))
     (make-analysis-result
      :module-name module-name
@@ -967,7 +967,8 @@
      :interface (unless normalized interface)
      :diagnostics normalized
      :semantic-info
-     (or semantic-info (make-semantic-info :module-name module-name)))))
+     (or semantic-info (make-semantic-info :module-name module-name))
+     :workspace-modules workspace-modules)))
 
 (defun analyze-program-in-project
     (program module-name root &key search-roots source-store path
@@ -980,10 +981,22 @@
                   (let ((*diagnostic-path* path))
                     (elaborate-program-recovering
                      program :module-name module-name))
-                (make-analysis-from-elaboration
-                 program module-name path checked interface
-                 (append parse-diagnostics diagnostics)
-                 semantic-info))
+                (let* ((all-diagnostics
+                         (append parse-diagnostics diagnostics))
+                       (semantic-info
+                         (or semantic-info
+                             (make-semantic-info :module-name module-name))))
+                  (make-analysis-from-elaboration
+                   program module-name path checked interface
+                   all-diagnostics semantic-info
+                   :workspace-modules
+                   (list
+                    (make-workspace-module-info
+                     :name module-name
+                     :path path
+                     :source (or *diagnostic-source* "")
+                     :semantic-info semantic-info
+                     :interface (unless all-diagnostics interface))))))
               (let* ((base-root
                        (uiop:ensure-directory-pathname
                         (or root (uiop:getcwd))))
@@ -1009,6 +1022,7 @@
                             (interfaces (make-hash-table :test #'equal))
                             (oracle-bindings nil)
                             (diagnostics nil)
+                            (module-infos nil)
                             (failed-modules
                               (make-hash-table :test #'equal))
                             (failed-module-names
@@ -1044,7 +1058,8 @@
                                                           interfaces)))
                                          deps)))
                                   (multiple-value-bind
-                                        (checked interface module-diagnostics)
+                                        (checked interface module-diagnostics
+                                         semantic-info)
                                       (let ((*diagnostic-source*
                                               (module-source-source source))
                                             (*diagnostic-path*
@@ -1061,6 +1076,18 @@
                                           source)
                                          :failed-module-imports
                                          failed-imports))
+                                    (when semantic-info
+                                      (push
+                                       (make-workspace-module-info
+                                        :name name
+                                        :path source-path
+                                        :source (module-source-source source)
+                                        :semantic-info semantic-info
+                                        :interface
+                                        (unless (or module-diagnostics
+                                                    failed-imports)
+                                          interface))
+                                       module-infos))
                                     (setf diagnostics
                                           (append diagnostics
                                                   module-diagnostics))
@@ -1111,16 +1138,34 @@
                                :module-imports imports
                                :prior-definitions prior-definitions
                                :failed-module-imports failed-imports)
-                            (let ((all
-                                    (append diagnostics
-                                            parse-diagnostics
-                                            module-diagnostics)))
+                            (let* ((all
+                                     (append diagnostics
+                                             parse-diagnostics
+                                             module-diagnostics))
+                                   (semantic-info
+                                     (or semantic-info
+                                         (make-semantic-info
+                                          :module-name module-name)))
+                                   (workspace-modules
+                                     (append
+                                      (nreverse module-infos)
+                                      (list
+                                       (make-workspace-module-info
+                                        :name module-name
+                                        :path path
+                                        :source
+                                        (or *diagnostic-source* "")
+                                        :semantic-info semantic-info
+                                        :interface
+                                        (unless (or all failed-imports)
+                                          interface))))))
                               (unless (or all failed-imports)
                                 (setf (checked-program-oracles checked)
                                       oracle-bindings))
                               (make-analysis-from-elaboration
                                program module-name path checked interface
-                               all semantic-info))))))))))
+                               all semantic-info
+                               :workspace-modules workspace-modules))))))))))
       (error (condition)
         (let ((diagnostic (condition->diagnostic condition)))
           (if diagnostic

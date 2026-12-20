@@ -14,6 +14,8 @@
   error-output
   (source-store (make-source-store))
   (documents (make-hash-table :test #'equal))
+  (analyses (make-hash-table :test #'equal))
+  (workspace nil)
   root-path
   (shutdown-p nil)
   (exit-code nil))

@@ -129,6 +129,13 @@
 
 ;;;; Analysis result and semantic information
 
+(defstruct workspace-module-info
+  name
+  path
+  source
+  semantic-info
+  interface)
+
 (defstruct analysis-result
   module-name
   source
@@ -137,7 +144,8 @@
   checked-program
   interface
   diagnostics
-  semantic-info)
+  semantic-info
+  (workspace-modules nil))
 
 (defun parse-source-recovering (source)
   (multiple-value-bind (program docs lexer-errors parser-errors)
@@ -178,17 +186,25 @@
         (let ((diagnostics
                 (normalize-diagnostics
                  (append parse-diagnostics elaboration-diagnostics))))
-          (make-analysis-result
-           :module-name module-name
-           :source source
-           :path path
-           :surface surface
-           :checked-program (unless diagnostics checked)
-           :interface (unless diagnostics interface)
-           :diagnostics diagnostics
-           :semantic-info
-           (or semantic-info
-               (make-semantic-info :module-name module-name))))))))
+          (let ((semantic-info
+                  (or semantic-info
+                      (make-semantic-info :module-name module-name))))
+            (make-analysis-result
+             :module-name module-name
+             :source source
+             :path path
+             :surface surface
+             :checked-program (unless diagnostics checked)
+             :interface (unless diagnostics interface)
+             :diagnostics diagnostics
+             :semantic-info semantic-info
+             :workspace-modules
+             (list (make-workspace-module-info
+                    :name module-name
+                    :path path
+                    :source source
+                    :semantic-info semantic-info
+                    :interface (unless diagnostics interface))))))))))
 
 ;;;; Source store with in-memory overlay
 

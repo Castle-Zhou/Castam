@@ -54,6 +54,7 @@
                   :components ((:file "json")
                                (:file "transport")
                                (:file "document")
+                               (:file "workspace")
                                (:file "server")))
                  (:file "main")))))
 
@@ -92,6 +93,7 @@
                                (:file "transport")
                                (:file "document")
                                (:file "server")
+                               (:file "navigation")
                                (:file "cli"))))))
   :perform (asdf:test-op (operation component)
              (declare (ignore operation component))

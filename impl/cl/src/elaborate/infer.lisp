@@ -5858,7 +5858,8 @@
 (defstruct prelude-snapshot
   source
   state
-  definitions)
+  definitions
+  semantic-info)
 
 (defvar *prelude-snapshot-cache* nil)
 (defvar *prelude-parse-count* 0)
@@ -5869,31 +5870,46 @@
                  :module-name "std"
                  :global-env (standard-core-environment)))
          (pending nil))
-    (let ((*diagnostic-source* source))
+    (let ((*diagnostic-source* source)
+          (*diagnostic-path* (namestring (prelude-source-pathname))))
       (dolist (item (surface-program-items program))
         (if (surface-oracle-p item)
-            (elaborate-module-declarations
-             state "std" (list item)
-             :total-functions-p t
-             :effectful-names *prelude-effect-oracle-names*
-             :unrestricted-names *prelude-unrestricted-oracle-names*)
+            (progn
+              (elaborate-module-declarations
+               state "std" (list item)
+               :total-functions-p t
+               :effectful-names *prelude-effect-oracle-names*
+               :unrestricted-names *prelude-unrestricted-oracle-names*)
+              (record-top-level-semantic-definition state item nil))
             (multiple-value-bind (new-pending definition)
                 (elaborate-toplevel-item state item pending)
-              (declare (ignore definition))
+              (record-top-level-semantic-definition
+               state item definition)
               (setf pending new-pending))))
       (when pending
         (elaborate-fail :missing-definition
                         "prelude has an unfinished signature"
                         nil)))
-    (make-prelude-snapshot
-     :source source
-     :state (let ((snapshot (capture-elaboration-state state)))
-              (setf (elaboration-state-snapshot-semantic-occurrences snapshot)
-                    nil
-                    (elaboration-state-snapshot-semantic-definitions snapshot)
-                    nil)
-              snapshot)
-     :definitions (nreverse (elaboration-state-definitions state)))))
+    (let* ((semantic-info
+             (make-semantic-info
+              :module-name "std"
+              :occurrences nil
+              :definitions
+              (reverse (elaboration-state-semantic-definitions state))))
+           (snapshot (capture-elaboration-state state)))
+      (setf (elaboration-state-snapshot-semantic-occurrences snapshot)
+            nil
+            (elaboration-state-snapshot-semantic-definitions snapshot)
+            nil)
+      (make-prelude-snapshot
+       :source source
+       :state snapshot
+       :definitions (nreverse (elaboration-state-definitions state))
+       :semantic-info semantic-info))))
+
+(defun current-prelude-semantic-info ()
+  (prelude-snapshot-semantic-info
+   (prelude-snapshot-for-source *prelude-source*)))
 
 (defun prelude-snapshot-for-source (source)
   (let ((entry (assoc source *prelude-snapshot-cache* :test #'string=)))

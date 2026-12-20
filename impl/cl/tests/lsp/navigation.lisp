@@ -1,0 +1,130 @@
+(in-package #:castam-tests)
+
+(defun lsp-test-position-of (source needle)
+  (let* ((index (search needle source))
+         (before (subseq source 0 index))
+         (line (count #\NewLine before))
+         (line-start (1+ (or (position #\NewLine before :from-end t) -1)))
+         (character (- index line-start)))
+    (castam::lsp-json-object "line" line "character" character)))
+
+(test lsp-workspace-definition-hover-and-completion
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (util-file (merge-pathnames "util.ctm" root))
+         (main-file (merge-pathnames "main.ctm" root))
+         (util-uri (castam::lsp-file-uri util-file))
+         (main-uri (castam::lsp-file-uri main-file))
+         (main-source "import(\"util\")
+main: () -> List(Int) = () => Cons(double(21), Nil)")
+         (util-source "/** double value */
+double: Int -> Int = x => x * 2
+export { double }"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-request
+                1 "initialize"
+                (castam::lsp-json-object
+                 "rootUri" (castam::lsp-file-uri (namestring root))))
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" util-uri
+                  "version" 1
+                  "text" util-source)))
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" main-uri
+                  "version" 1
+                  "text" main-source)))
+               (lsp-test-request
+                2 "textDocument/definition"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" main-uri)
+                 "position" (lsp-test-position-of main-source "double")))
+               (lsp-test-request
+                3 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" main-uri)
+                 "position" (lsp-test-position-of main-source "double")))
+               (lsp-test-request
+                4 "textDocument/completion"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" main-uri)
+                 "position" (castam::lsp-json-object
+                             "line" 0 "character" 0)))
+               (lsp-test-request
+                5 "textDocument/definition"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" main-uri)
+                 "position" (lsp-test-position-of main-source "List")))
+               (lsp-test-request 6 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((responses
+                    (remove-if
+                     (lambda (message)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get message "method")))
+                     messages))
+                  (by-id
+                    (lambda (id)
+                      (find id responses
+                            :key (lambda (message)
+                                   (castam::json-object-get message "id"))
+                            :test #'equal))))
+             (let* ((definition-result
+                      (castam::json-object-get
+                       (funcall by-id 2) "result"))
+                    (locations (castam::json-array-items definition-result))
+                    (location (first locations)))
+               (is (= 1 (length locations)))
+               (is (equal util-uri
+                          (castam::json-object-get location "uri")))
+               (let ((start (castam::json-object-get
+                             (castam::json-object-get location "range")
+                             "start")))
+                 (is (= 1 (castam::json-object-get start "line")))))
+             (let* ((hover-result
+                      (castam::json-object-get
+                       (funcall by-id 3) "result"))
+                    (value (castam::json-object-get
+                            (castam::json-object-get
+                             hover-result "contents")
+                            "value")))
+               (is (search "double" value))
+               (is (search "Int" value))
+               (is (search "double value" value)))
+             (let* ((completion-result
+                      (castam::json-object-get
+                       (funcall by-id 4) "result"))
+                    (labels
+                      (mapcar
+                       (lambda (item)
+                         (castam::json-object-get item "label"))
+                       (castam::json-array-items completion-result))))
+               (is (member "double" labels :test #'string=))
+               (is (member "List" labels :test #'string=)))
+             (let* ((prelude-result
+                      (castam::json-object-get
+                       (funcall by-id 5) "result"))
+                    (locations (castam::json-array-items prelude-result)))
+               (is (plusp (length locations)))
+               (is (search "prelude.ctm"
+                           (castam::json-object-get
+                            (first locations) "uri"))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
