@@ -392,18 +392,39 @@
 
 (defun repl-parse-program-source (source)
   (let ((*diagnostic-source* source))
-    (handler-case
-        (values (parse-program-raw source) nil)
-      (lexer-error (condition)
-        (values nil (lexer-error->diagnostic condition)))
-      (parser-error (condition)
-        (values nil (parser-error->diagnostic condition))))))
+    (multiple-value-bind (program diagnostics)
+        (parse-source-recovering source)
+      (if diagnostics
+          (values nil diagnostics)
+          (values program nil)))))
 
 (defun repl-check-session-program (session program)
-  (check-program-in-project
+  (analyze-program-in-project
    program
    (repl-session-module-name session)
    (or (repl-session-project-root session) (uiop:getcwd))))
+
+(defun repl-print-analysis-diagnostics (result session)
+  (let ((diagnostics
+          (cond
+            ((analysis-result-p result)
+             (analysis-result-diagnostics result))
+            ((diagnostic-p result)
+             (list result))
+            (t nil))))
+    (when diagnostics
+      (dolist (diagnostic diagnostics)
+        (repl-print-diagnostic
+         diagnostic (repl-session-error-output session)))
+      t)))
+
+(defun repl-analysis-checked-program (result)
+  (cond
+    ((analysis-result-p result)
+     (analysis-result-checked-program result))
+    ((diagnostic-p result)
+     nil)
+    (t result)))
 
 (defun repl-identifier-char-p (character)
   (or (alphanumericp character)
@@ -697,19 +718,20 @@
   (let* ((name (format nil "__repl_expr_~D"
                        (incf (repl-session-counter session))))
          (program (repl-expression-program session expression name))
-         (checked
+         (result
            (if source
                (let ((*diagnostic-source* source))
                  (repl-check-session-program session program))
                (repl-check-session-program session program))))
-    (values checked name)))
+    (values result name)))
 
 (defun repl-print-expression-type (session expression &optional source)
-  (multiple-value-bind (checked name)
+  (multiple-value-bind (result name)
       (repl-check-expression session expression source)
-    (if (diagnostic-p checked)
-        (repl-print-diagnostic checked (repl-session-error-output session))
-        (let ((id (format nil "~A:~A"
+    (if (repl-print-analysis-diagnostics result session)
+        nil
+        (let ((checked (repl-analysis-checked-program result))
+              (id (format nil "~A:~A"
                           (repl-session-module-name session) name)))
           (repl-write-line (repl-session-output session)
                            "~A"
@@ -718,11 +740,12 @@
 
 (defun repl-evaluate-expression (session expression &optional source)
   (let ((*diagnostic-source* source))
-    (multiple-value-bind (checked name)
+    (multiple-value-bind (result name)
         (repl-check-expression session expression source)
-      (if (diagnostic-p checked)
-          (repl-print-diagnostic checked (repl-session-error-output session))
-          (let* ((module-name (repl-session-module-name session))
+      (if (repl-print-analysis-diagnostics result session)
+          nil
+          (let* ((checked (repl-analysis-checked-program result))
+                 (module-name (repl-session-module-name session))
                  (id (format nil "~A:~A" module-name name))
                  (type-value (repl-definition-type-value checked id))
                  (type-doc
@@ -811,11 +834,12 @@
 
 (defun repl-run-with-world-expression (session expression &optional source)
   (let ((*diagnostic-source* source))
-    (multiple-value-bind (checked name)
+    (multiple-value-bind (result name)
         (repl-check-expression session expression source)
-      (if (diagnostic-p checked)
-          (repl-print-diagnostic checked (repl-session-error-output session))
-          (let* ((module-name (repl-session-module-name session))
+      (if (repl-print-analysis-diagnostics result session)
+          nil
+          (let* ((checked (repl-analysis-checked-program result))
+                 (module-name (repl-session-module-name session))
                  (id (format nil "~A:~A" module-name name))
                  (definition
                    (find id (checked-program-definitions checked)
@@ -892,22 +916,20 @@
     (setf (repl-session-entries session)
           (append old-entries
                   (list (make-repl-entry :kind :interactive :source source))))
-    (multiple-value-bind (full-program parse-diagnostic)
+    (multiple-value-bind (full-program parse-diagnostics)
         (repl-parse-program-source (repl-session-source session))
-      (if parse-diagnostic
+      (if parse-diagnostics
           (progn
             (setf (repl-session-entries session) old-entries)
-            (repl-print-diagnostic parse-diagnostic
-                                   (repl-session-error-output session)))
+            (dolist (diagnostic parse-diagnostics)
+              (repl-print-diagnostic diagnostic
+                                     (repl-session-error-output session))))
           (let ((result
                   (let ((*diagnostic-source*
                           (repl-session-source session)))
                     (repl-check-session-program session full-program))))
-            (if (diagnostic-p result)
-                (progn
-                  (setf (repl-session-entries session) old-entries)
-                  (repl-print-diagnostic result
-                                         (repl-session-error-output session)))
+            (if (repl-print-analysis-diagnostics result session)
+                (setf (repl-session-entries session) old-entries)
                 (let ((names (repl-defined-names program)))
                   (if names
                       (repl-write-line (repl-session-output session)
@@ -944,19 +966,21 @@
 
 (defun repl-run-session (session arguments)
   (let ((module-name (repl-session-module-name session)))
-    (multiple-value-bind (program parse-diagnostic)
+    (multiple-value-bind (program parse-diagnostics)
         (repl-parse-program-source (repl-session-source session))
-      (if parse-diagnostic
-          (repl-print-diagnostic parse-diagnostic
-                                 (repl-session-error-output session))
-          (let ((checked
+      (if parse-diagnostics
+          (dolist (diagnostic parse-diagnostics)
+            (repl-print-diagnostic diagnostic
+                                   (repl-session-error-output session)))
+          (let ((analysis
                   (let ((*diagnostic-source*
                           (repl-session-source session)))
                     (repl-check-session-program session program))))
-            (if (diagnostic-p checked)
-                (repl-print-diagnostic checked
-                                       (repl-session-error-output session))
-                (let ((result
+            (if (repl-print-analysis-diagnostics analysis session)
+                nil
+                (let* ((checked
+                         (repl-analysis-checked-program analysis))
+                       (result
                         (run-checked-program checked module-name "main"
                                              :args arguments)))
                   (when (and (diagnostic-p result)
@@ -988,22 +1012,20 @@
                        :source source)))
           (setf (repl-session-entries session)
                 (append old-entries (list entry)))
-          (multiple-value-bind (full-program parse-diagnostic)
+          (multiple-value-bind (full-program parse-diagnostics)
               (repl-parse-program-source (repl-session-source session))
-            (if parse-diagnostic
+            (if parse-diagnostics
                 (progn
                   (setf (repl-session-entries session) old-entries)
-                  (repl-print-diagnostic parse-diagnostic
-                                         (repl-session-error-output session)))
+                  (dolist (diagnostic parse-diagnostics)
+                    (repl-print-diagnostic
+                     diagnostic (repl-session-error-output session))))
                 (let ((result
                         (let ((*diagnostic-source*
                                 (repl-session-source session)))
                           (repl-check-session-program session full-program))))
-                  (if (diagnostic-p result)
-                      (progn
-                        (setf (repl-session-entries session) old-entries)
-                        (repl-print-diagnostic result
-                                               (repl-session-error-output session)))
+                  (if (repl-print-analysis-diagnostics result session)
+                      (setf (repl-session-entries session) old-entries)
                       (repl-write-line (repl-session-output session)
                                        "loaded ~A" path))))))
       (error (condition)
@@ -1031,22 +1053,20 @@
                          "cannot reload: ~A" failed)
         (let ((new-entries (nreverse new-entries)))
           (setf (repl-session-entries session) new-entries)
-          (multiple-value-bind (full-program parse-diagnostic)
+          (multiple-value-bind (full-program parse-diagnostics)
               (repl-parse-program-source (repl-session-source session))
-            (if parse-diagnostic
+            (if parse-diagnostics
                 (progn
                   (setf (repl-session-entries session) old-entries)
-                  (repl-print-diagnostic parse-diagnostic
-                                         (repl-session-error-output session)))
+                  (dolist (diagnostic parse-diagnostics)
+                    (repl-print-diagnostic
+                     diagnostic (repl-session-error-output session))))
                 (let ((result
                         (let ((*diagnostic-source*
                                 (repl-session-source session)))
                           (repl-check-session-program session full-program))))
-                  (if (diagnostic-p result)
-                      (progn
-                        (setf (repl-session-entries session) old-entries)
-                        (repl-print-diagnostic result
-                                               (repl-session-error-output session)))
+                  (if (repl-print-analysis-diagnostics result session)
+                      (setf (repl-session-entries session) old-entries)
                       (repl-write-line (repl-session-output session)
                                        "reloaded")))))))))
 

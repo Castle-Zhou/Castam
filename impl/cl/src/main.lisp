@@ -155,14 +155,25 @@
      0)))
 
 (defun cli-check-result-code (result output error-output)
-  (if (diagnostic-p result)
-      (progn
-        (cli-write-diagnostic result error-output)
-        1)
-      (progn
-        (write-line "ok" output)
-        (finish-output output)
-        0)))
+  (cond
+    ((analysis-result-p result)
+     (let ((diagnostics (analysis-result-diagnostics result)))
+       (if diagnostics
+           (progn
+             (dolist (diagnostic diagnostics)
+               (cli-write-diagnostic diagnostic error-output))
+             1)
+           (progn
+             (write-line "ok" output)
+             (finish-output output)
+             0))))
+    ((diagnostic-p result)
+     (cli-write-diagnostic result error-output)
+     1)
+    (t
+     (write-line "ok" output)
+     (finish-output output)
+     0)))
 
 (defun run-cli-command (command arguments &key (output *standard-output*)
                                               (error-output *error-output*))
@@ -239,9 +250,9 @@
                                error-output)
                    (finish-output error-output)
                    (return-from run-cli-command 2))
-                 (cli-check-result-code (check-file root)
+                 (cli-check-result-code (analyze-file root)
                                         output error-output))
-               (cli-check-result-code (check-project root :module module)
+               (cli-check-result-code (analyze-project root :module module)
                                       output error-output)))))
       ((string= command "fmt")
        (let ((check-p nil)
