@@ -49,6 +49,9 @@
                  (:file "module")
                  (:file "format")
                  (:file "repl")
+                 (:module "lsp"
+                  :serial t
+                  :components ((:file "json")))
                  (:file "main")))))
 
 (asdf:defsystem #:castam/tests
@@ -79,7 +82,10 @@
                  (:file "runtime")
                  (:file "runtime-interface")
                  (:file "end-to-end")
-                 (:file "analysis"))))
+                 (:file "analysis")
+                 (:module "lsp"
+                  :serial t
+                  :components ((:file "json"))))))
   :perform (asdf:test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :castam-tests :run-tests)))
