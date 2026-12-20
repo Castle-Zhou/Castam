@@ -1,6 +1,7 @@
 (in-package #:castam)
 
 (declaim (special *lsp-keywords*))
+(declaim (ftype (function (t) t) lsp-builtin-workspace-entries))
 
 (defun lsp-json-object (&rest key-values)
   (make-json-object
@@ -156,7 +157,9 @@
         (push analysis analyses)
         (lsp-send-document-diagnostics server document diagnostics)))
     (setf (lsp-server-workspace server)
-          (lsp-workspace-rebuild (nreverse analyses)))))
+          (lsp-workspace-rebuild
+           (nreverse analyses)
+           :fallback-entries (lsp-builtin-workspace-entries server)))))
 
 (defun lsp-text-end-position (text)
   (let ((line 0)
@@ -593,6 +596,124 @@
         (repl-format-doc-string (repl-core-term-doc signature)))
     (error () nil)))
 
+(defvar *lsp-virtual-document-counter* 0)
+
+(defun lsp-builtin-declarations ()
+  (let ((environment (standard-core-environment))
+        (seen (make-hash-table :test #'equal))
+        (types nil)
+        (oracles nil))
+    (flet ((add-declaration (name id kind)
+             (unless (gethash name seen)
+               (setf (gethash name seen) t)
+               (let* ((definition (lookup-core-definition environment id))
+                      (signature
+                        (and definition
+                             (core-definition-signature definition)))
+                      (formatted
+                        (and signature
+                             (lsp-format-core-signature
+                              signature "builtin")))
+                      (display
+                        (or formatted
+                            (cond
+                              ((string= name "Type")
+                               "TypeUniverse(1)")
+                              ((eq kind :builtin-type) "Type")
+                              (t "?")))))
+                 (list :name name
+                       :id id
+                       :kind kind
+                       :signature signature
+                       :display display)))))
+      (let ((declaration
+              (add-declaration "Type" "std:Type" :builtin-type)))
+        (when declaration (push declaration types)))
+      (dolist (entry *builtin-type-names*)
+        (unless (string= (car entry) "Type")
+          (let ((declaration
+                  (add-declaration (car entry) (cdr entry)
+                                   :builtin-type)))
+            (when declaration (push declaration types)))))
+      (dolist (entry *builtin-oracle-names*)
+        (let ((declaration
+                (add-declaration (car entry) (cdr entry) :oracle)))
+          (when declaration (push declaration oracles))))
+      (append
+       (sort types #'string<
+             :key (lambda (declaration)
+                    (getf declaration :name)))
+       (sort oracles #'string<
+             :key (lambda (declaration)
+                    (getf declaration :name)))))))
+
+(defun lsp-virtual-document-pathname ()
+  (let ((directory
+          (merge-pathnames
+           (format nil "castam-lsp-~D-~D/"
+                   (sb-posix:getpid)
+                   (incf *lsp-virtual-document-counter*))
+           (uiop:temporary-directory))))
+    (merge-pathnames "builtins.ctm" directory)))
+
+(defun lsp-ensure-virtual-document (server)
+  (or (lsp-server-virtual-document-entries server)
+      (let* ((path (lsp-virtual-document-pathname))
+             (declarations (lsp-builtin-declarations))
+             (line 2)
+             (lines (list "// Castam builtin declarations (read-only)"))
+             (specs nil))
+        (dolist (declaration declarations)
+          (let* ((name (getf declaration :name))
+                 (span
+                   (make-span
+                    :start-line line
+                    :start-column 1
+                    :end-line line
+                    :end-column (1+ (length name)))))
+            (push (append declaration (list :span span)) specs)
+            (push (format nil "~A : ~A"
+                          name (getf declaration :display))
+                  lines)
+            (incf line)))
+        (let* ((specs (nreverse specs))
+               (source (format nil "~{~A~%~}" (nreverse lines)))
+               (entries
+                 (mapcar
+                  (lambda (spec)
+                    (make-lsp-workspace-entry
+                     :name (getf spec :name)
+                     :id (getf spec :id)
+                     :kind (getf spec :kind)
+                     :signature (getf spec :signature)
+                     :path path
+                     :span (getf spec :span)
+                     :source source
+                     :module-name "builtin"))
+                  specs)))
+          (ensure-directories-exist path)
+          (with-open-file (stream path
+                                  :direction :output
+                                  :if-exists :supersede
+                                  :if-does-not-exist :create
+                                  :external-format :utf-8)
+            (write-string source stream))
+          (setf (lsp-server-virtual-document-path server) path
+                (lsp-server-virtual-document-source server) source
+                (lsp-server-virtual-document-entries server) entries)
+          entries))))
+
+(defun lsp-builtin-workspace-entries (server)
+  (lsp-ensure-virtual-document server))
+
+(defun lsp-cleanup-virtual-document (server)
+  (let ((path (lsp-server-virtual-document-path server)))
+    (when path
+      (ignore-errors (delete-file path))
+      (setf (lsp-server-virtual-document-path server) nil
+            (lsp-server-virtual-document-source server) nil
+            (lsp-server-virtual-document-entries server) nil))))
+
 (defun lsp-params-document-and-position (params)
   (let* ((text-document
            (and (json-object-p params)
@@ -774,6 +895,8 @@
     (:nominal 7)
     (:interface 8)
     (:method 2)
+    (:builtin-type 7)
+    (:oracle 3)
     (:record-type 22)
     (otherwise
      (if (let ((signature (lsp-workspace-entry-signature entry)))
@@ -1834,11 +1957,12 @@
              (if entry
                  (case (lsp-workspace-entry-kind entry)
                    (:constructor (lsp-token-type-index "constructor"))
-                   ((:inductive :nominal :choice :record-type)
+                   ((:inductive :nominal :choice :record-type
+                     :builtin-type)
                     (lsp-token-type-index "type"))
                    (:interface (lsp-token-type-index "interface"))
                    (:method (lsp-token-type-index "method"))
-                   ((:function :recursive-function)
+                   ((:function :recursive-function :oracle)
                     (lsp-token-type-index "function"))
                    (otherwise (lsp-token-type-index "variable")))
                  (lsp-token-type-index "variable"))))
@@ -1852,11 +1976,11 @@
     (if entry
         (case (lsp-workspace-entry-kind entry)
           (:constructor (lsp-token-type-index "constructor"))
-          ((:inductive :nominal :choice :record-type)
+          ((:inductive :nominal :choice :record-type :builtin-type)
            (lsp-token-type-index "type"))
           (:interface (lsp-token-type-index "interface"))
           (:method (lsp-token-type-index "method"))
-          ((:function :recursive-function)
+          ((:function :recursive-function :oracle)
            (lsp-token-type-index "function"))
           (otherwise (lsp-token-type-index "variable")))
         (lsp-token-type-index "variable"))))
@@ -2179,31 +2303,33 @@
                     (lsp-json-rpc-error id -32601 "Method not found"))))))))
 
 (defun run-lsp-server (server)
-  (loop
-    (let ((message
-            (handler-case
-                (read-lsp-message (lsp-server-input server))
-              (json-parse-error (condition)
-                (lsp-send server
-                          (lsp-json-rpc-error
-                           :null -32700
-                           (format nil "Parse error: ~A" condition)))
-                :skip)
-              (lsp-transport-error (condition)
-                (lsp-log server "~A" condition)
-                (return-from run-lsp-server 1)))))
-      (cond
-        ((eq message :eof)
-         (return-from run-lsp-server
-           (or (lsp-server-exit-code server)
-               (if (lsp-server-shutdown-p server) 0 1))))
-        ((eq message :skip)
-         nil)
-        (t
-         (lsp-handle-message server message)
-         (when (lsp-server-exit-code server)
-           (return-from run-lsp-server
-             (lsp-server-exit-code server))))))))
+  (unwind-protect
+       (loop
+         (let ((message
+                 (handler-case
+                     (read-lsp-message (lsp-server-input server))
+                   (json-parse-error (condition)
+                     (lsp-send server
+                               (lsp-json-rpc-error
+                                :null -32700
+                                (format nil "Parse error: ~A" condition)))
+                     :skip)
+                   (lsp-transport-error (condition)
+                     (lsp-log server "~A" condition)
+                     (return-from run-lsp-server 1)))))
+           (cond
+             ((eq message :eof)
+              (return-from run-lsp-server
+                (or (lsp-server-exit-code server)
+                    (if (lsp-server-shutdown-p server) 0 1))))
+             ((eq message :skip)
+              nil)
+             (t
+              (lsp-handle-message server message)
+              (when (lsp-server-exit-code server)
+                (return-from run-lsp-server
+                  (lsp-server-exit-code server)))))))
+    (lsp-cleanup-virtual-document server)))
 
 (defun run-lsp (&key input output error-output root-path)
   (let ((server

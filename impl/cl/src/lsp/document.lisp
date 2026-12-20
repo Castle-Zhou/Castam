@@ -19,7 +19,10 @@
   (cancelled-requests (make-hash-table :test #'equal))
   root-path
   (shutdown-p nil)
-  (exit-code nil))
+  (exit-code nil)
+  virtual-document-path
+  virtual-document-source
+  virtual-document-entries)
 
 (defun lsp-hex-digit (character)
   (cond

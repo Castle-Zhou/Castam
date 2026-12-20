@@ -116,9 +116,11 @@
        :semantic-info semantic-info
        :interface nil))))
 
-(defun lsp-workspace-rebuild (analysis-results)
+(defun lsp-workspace-rebuild (analysis-results &key fallback-entries)
   (let ((index (make-lsp-workspace-index))
         (prelude (lsp-prelude-module-info)))
+    (dolist (entry fallback-entries)
+      (lsp-workspace-register-entry index entry))
     (when prelude
       (lsp-workspace-add-module-info index prelude))
     (dolist (result analysis-results)

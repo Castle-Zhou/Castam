@@ -723,6 +723,96 @@ main: (Point) -> Int = p =>
              "gamma"
              (castam::json-object-get (first items) "label")))))))
 
+(test lsp-builtin-virtual-declarations
+  (let* ((server (castam::make-lsp-server))
+         (entries (castam::lsp-ensure-virtual-document server))
+         (path (castam::lsp-server-virtual-document-path server))
+         (source (castam::lsp-server-virtual-document-source server)))
+    (unwind-protect
+         (progn
+           (is (probe-file path))
+           (is (search "Int :" source))
+           (is (search "Maybe :" source))
+           (is (search "os.print :" source))
+           (dolist (name '("Int" "Maybe" "os.print" "Type"))
+             (let ((entry
+                     (find name entries
+                           :key #'castam::lsp-workspace-entry-name
+                           :test #'string=)))
+               (is (not (null entry)))
+               (when entry
+                 (is (not (null
+                           (castam::lsp-workspace-entry-span entry))))
+                 (is (equal "builtin"
+                            (castam::lsp-workspace-entry-module-name
+                             entry)))))))
+      (castam::lsp-cleanup-virtual-document server)
+      (is (not (probe-file path))))))
+
+(test lsp-builtin-definition-jumps-to-virtual-document
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "main: () -> Maybe(Int) = () => None"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/definition"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "Maybe")))
+               (lsp-test-request
+                2 "textDocument/definition"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "Int")))
+               (lsp-test-request 3 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let ((responses
+                   (remove-if
+                    (lambda (message)
+                      (equal "textDocument/publishDiagnostics"
+                             (castam::json-object-get message "method")))
+                    messages)))
+             (dolist (id '(1 2))
+               (let* ((response
+                        (find id responses
+                              :key (lambda (message)
+                                     (castam::json-object-get
+                                      message "id"))
+                              :test #'equal))
+                      (locations
+                        (castam::json-array-items
+                         (castam::json-object-get response "result")))
+                      (location (first locations)))
+                 (is (= 1 (length locations)))
+                 (is (search "builtins.ctm"
+                             (castam::json-object-get location "uri")))
+                 (let* ((range
+                          (castam::json-object-get location "range"))
+                        (start
+                          (castam::json-object-get range "start")))
+                   (is (plusp
+                        (castam::json-object-get start "line"))))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-workspace-definition-hover-and-completion
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))
