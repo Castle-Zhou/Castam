@@ -39,7 +39,7 @@ export { main = main }"))))
 
 (test format-branch-alignment
   (is (equal "rows = (@Nil) => Nil
-    <| (@Cons(x, xs)) => Cons(x, xs)
+  <| (@Cons(x, xs)) => Cons(x, xs)
 
 f <- (@Z) => Z
   <| (@S(k)) => S(k)
@@ -48,13 +48,222 @@ f <- (@Z) => Z
 <| (@Cons(x, xs)) => Cons(x, xs)
 f <- (@Z) => Z
 <| (@S(k)) => S(k)")))
-  (is (equal "g = (x) =>
+  (is (equal "eval <- (@Lit(n)) => Ok(n)
+  <| (@Negate(e)) =>
+    eval(e) |> (
+      (@Err(message)) => Err(message)
+      <| (@Ok(value)) => Ok(-value)
+    )
+"
+             (format-ok "eval <- (@Lit(n)) => Ok(n)
+     <| (@Negate(e)) =>
+       eval(e) |> (
+         (@Err(message)) => Err(message)
+         <| (@Ok(value)) => Ok(-value)
+       )")))
+  (is (equal "g = x =>
   x |> (
     (@None) => None
     <| (@Some(y)) => Some(y)
   )
 "
-             (format-ok "g = (x) => x |> ( (@None) => None <| (@Some(y)) => Some(y) )"))))
+             (format-ok "g = (x) => x |> ( (@None) => None <| (@Some(y)) => Some(y) )")))
+  (is (equal "open = w => w |> ((@PureClosed(log)) => PureOpen(Cons(\"open\", log)))
+"
+             (format-ok "open = w => w |> ( (@PureClosed(log)) => PureOpen(Cons(\"open\", log)) )"))))
+
+(test format-implicit-grouped-branches
+  (let ((source "valueOf <- <A: Type>(
+  (@FTVal(x)) => Some(x)
+  <| (@FTNode2(_, _)) => None
+  <| (@FTNode3(_, _, _)) => None
+)
+"))
+    (let ((formatted (format-ok source)))
+      (is (equal source formatted))
+      (is (format-source-ast-equal-p source))
+      (is (string= formatted (format-ok formatted)))))
+  (let* ((source "f <- <A: Type>() => ((@Some(x)) => Some(x) <| (@None) => None)")
+         (formatted (format-ok source)))
+    (is (search "<A: Type>() =>" formatted))
+    (is (format-source-ast-equal-p source))
+    (is (string= formatted (format-ok formatted)))))
+
+(test format-impl-blocks-and-width
+  (is (equal "Eq(Entry) = impl {
+  eq = (a, b) => a.dist == b.dist
+}
+
+Empty = impl {}
+"
+             (format-ok "Eq(Entry) = impl { eq = (a, b) => a.dist == b.dist }
+Empty = impl {}")))
+  (is (equal "Ord(Entry) = impl {
+  less = (a, b) =>
+    if a.dist == b.dist then a.vertex < b.vertex else a.dist < b.dist
+}
+"
+             (format-ok "Ord(Entry) = impl { less = (a, b) => if a.dist == b.dist then a.vertex < b.vertex else a.dist < b.dist }"))))
+
+(test format-branch-body-parentheses
+  (let ((source "rows = (n, rows) =>
+  rows |> (
+    (@Cons(row, rest)) => (if n == 0 then row else rowAt(n - 1, rest))
+    <| (@Nil) => Nil
+  )
+
+f <- (@Z) => (let x = 1 in x)
+   <| (@S(k)) => k"))
+    (let ((formatted (format-ok source)))
+      (is (search "(if n == 0 then row else rowAt(n - 1, rest))" formatted))
+      (is (search "(let x = 1 in" formatted))
+      (is (format-source-ast-equal-p source))
+      (is (string= formatted (format-ok formatted)))))
+  (let ((source "items <- <A: Type>(
+  (@Nil) => Nil
+  <| (@Cons(x, xs)) => xs
+)"))
+    (let ((formatted (format-ok source)))
+      (is (format-source-ast-equal-p source))
+      (is (string= formatted (format-ok formatted))))))
+
+(test format-function-type-and-pattern-parentheses
+  (is (equal "id: Int -> Int = x => x
+
+apply: (Int -> Int) -> Int = f => f(1)
+
+named: (x: Int) -> Int = x => x
+
+two: (Int, Int) -> Int = (a, b) => a + b
+
+main: affine OSWorld(Ready) -> affine OSWorld(Done) = w => w
+"
+             (format-ok "id: (Int) -> Int = x => x
+apply: (Int -> Int) -> Int = f => f(1)
+named: (x: Int) -> Int = x => x
+two: (Int, Int) -> Int = (a, b) => a + b
+main: (affine OSWorld(Ready)) -> affine OSWorld(Done) = w => w")))
+  (let ((formatted (format-ok "p = (@Some(x)) => x
+q = (whole @ { x, y }) => whole
+r = (whole @ Some(x)) => whole")))
+    (is (search "p = (@Some(x)) => x" formatted))
+    (is (search "q = (whole @ { x, y }) => whole" formatted))
+    (is (search "r = (whole @ Some(x)) => whole" formatted))
+    (is (format-source-ast-equal-p "p = (@Some(x)) => x
+q = (whole @ { x, y }) => whole
+r = (whole @ Some(x)) => whole")))
+  (is (equal "dequeItems: <A: Type>(Deque(A)) -> List(A)
+"
+             (format-ok "dequeItems: <A: Type>(Deque(A)) -> List(A)")))
+  (is (equal "annotated = (x: Int) => x
+
+wildcard = _ => False
+
+implicit = <A: Type>(x) => x
+"
+             (format-ok "annotated = (x: Int) => x
+wildcard = _ => False
+implicit = <A: Type>(x) => x"))))
+
+(test format-choice-layout
+  (is (equal "Digit = choice {
+  One,
+  Two,
+  Three
+}
+"
+             (format-ok "Digit = choice { One, Two, Three }")))
+  (is (equal "Pair = choice { Yes, No }
+"
+             (format-ok "Pair = choice { Yes, No }")))
+  (is (equal "f = x => choice {
+  A,
+  B,
+  C
+}
+"
+             (format-ok "f = (x) => choice { A, B, C }")))
+  (is (format-source-ast-equal-p
+       "Digit = choice { One, Two, Three }")))
+
+(test format-comment-block-spacing
+  (is (equal "// file comment
+
+x: Int = 1
+"
+             (format-ok "// file comment
+
+x: Int = 1")))
+  (is (equal "// attached
+x: Int = 2
+"
+             (format-ok "// attached
+x: Int = 2"))))
+
+(test format-export-combinations
+  (is (equal "export {
+  name = \"hello\",
+  root = \".\",
+  main = \"src/main.ctm\",
+  entry = \"main\"
+}
+"
+             (format-ok "export { name = \"hello\", root = \".\", main = \"src/main.ctm\", entry = \"main\" }")))
+  (is (equal "export { main }
+"
+             (format-ok "export { main = main }")))
+  (is (equal "export { Color, describe }
+"
+             (format-ok "export { Color, describe }")))
+  (is (equal "r = { x = 1, y = 2, z = 3 }
+"
+             (format-ok "r = { x = 1, y = 2, z = 3 }")))
+  (is (equal "export {
+  name = \"hello\",
+  root = \".\"
+}
+
+exportImpl { Sized(String) }
+"
+             (format-ok "export {
+  name = \"hello\",
+  root = \".\"
+}
+exportImpl { Sized(String) }")))
+  (is (equal "export { main }
+exportImpl { Sized(String) }
+"
+             (format-ok "export { main }
+exportImpl { Sized(String) }"))))
+
+(test format-lambda-hugs-delimited-bodies
+  (is (equal "main: () -> List(Result(Int, String)) = () => [
+  eval(Plus(Lit(40), Lit(2))),
+  eval(Times(Plus(Lit(3), Lit(4)), Negate(Lit(6)))),
+  eval(Divide(Lit(9), Lit(0)))
+]
+"
+             (format-ok "main: () -> List(Result(Int, String)) = () => [eval(Plus(Lit(40), Lit(2))), eval(Times(Plus(Lit(3), Lit(4)), Negate(Lit(6)))), eval(Divide(Lit(9), Lit(0)))]")))
+  (is (equal "main = () => [1, 2, 3]
+"
+             (format-ok "main = () => [1, 2, 3]")))
+  (is (format-source-ast-equal-p
+       "main: () -> List(Result(Int, String)) = () => [eval(Plus(Lit(40), Lit(2))), eval(Times(Plus(Lit(3), Lit(4)), Negate(Lit(6)))), eval(Divide(Lit(9), Lit(0)))]")))
+
+(test format-if-layout
+  (is (equal "x = if b then 1 else 2
+"
+             (format-ok "x = if b then 1 else 2")))
+  (is (equal "f = if y == 0 then
+  Nil
+else [repeat(x, \"/ \\\\_\"), repeat(x, \"\\\\_/ \"), hexagons(x, y - 1)]
+"
+             (format-ok "f = if y == 0 then Nil else [repeat(x, \"/ \\\\_\"), repeat(x, \"\\\\_/ \"), hexagons(x, y - 1)]")))
+  (let ((source "x = (c) => if c then { aaaaaaaaaa = 1, bbbbbbbbbb = 2, cccccccccc = 3, dddddddddd = 4 } else { eeeeeeeeee = 5, ffffffffff = 6, gggggggggg = 7 }"))
+    (let ((formatted (format-ok source)))
+      (is (search "} else {" formatted))
+      (is (format-source-ast-equal-p source))
+      (is (string= formatted (format-ok formatted))))))
 
 (test format-expressions-and-delimiters
   (let ((source "Choice = choice { A, B(Int, String) }
@@ -66,13 +275,13 @@ g = (x) => { a = x, b = x + 1 }"))
 
 Rec = { x: Int, y: String }
 
-f: (Int) -> Int = (x) =>
+f: Int -> Int = x =>
   let y = x + 1 in
   if y > 0 then y else -y
 
 arr: List(Int) = [1, 2, 3]
 
-g = (x) => { a = x, b = x + 1 }
+g = x => { a = x, b = x + 1 }
 "
                (format-ok source)))
     (is (format-source-ast-equal-p source))
@@ -104,7 +313,7 @@ y = [
   2
 ]
 
-f = (x) =>
+f = x =>
   // inner
   x + 1
 "

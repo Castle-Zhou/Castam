@@ -103,7 +103,7 @@
              (is (equal "" output))
              (is (search "parse/parse-error" error-output)))
            (is (equal "x = " (castam::cli-read-file-string bad)))
-           (is (equal (format nil "f = (x) => x + 1~%")
+           (is (equal (format nil "f = x => x + 1~%")
                       (castam::cli-read-file-string sub)))
            (is (equal "target = \"native\""
                       (castam::cli-read-file-string ffi))))
