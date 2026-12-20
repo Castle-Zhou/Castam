@@ -2208,7 +2208,8 @@
   (lsp-json-object
    "capabilities"
    (lsp-json-object
-    "textDocumentSync" 1
+    "textDocumentSync"
+    (lsp-json-object "openClose" :true "change" 2)
     "documentFormattingProvider" :true
     "documentSymbolProvider" :true
     "workspaceSymbolProvider" :true
@@ -2274,6 +2275,61 @@
               (lsp-transport-error (condition)
                 (lsp-log server "cannot open ~S: ~A" uri condition)))))))))
 
+(defun lsp-change-range-position (range key)
+  (let ((position (and (json-object-p range)
+                       (json-object-get range key))))
+    (when (json-object-p position)
+      (let ((line (json-object-get position "line"))
+            (character (json-object-get position "character")))
+        (when (and (integerp line) (integerp character)
+                   (>= line 0) (>= character 0))
+          (values line character t))))))
+
+(defun lsp-apply-text-change (source change)
+  (let ((text (and (json-object-p change)
+                   (json-object-get change "text"))))
+    (unless (stringp text)
+      (return-from lsp-apply-text-change (values nil nil)))
+    (let ((range-entry
+            (and (json-object-p change)
+                 (assoc "range" (json-object-members change)
+                        :test #'string=))))
+      (if (null range-entry)
+          (values text t)
+          (let ((range (cdr range-entry)))
+            (unless (json-object-p range)
+              (return-from lsp-apply-text-change (values nil nil)))
+            (multiple-value-bind (start-line start-character start-valid)
+                (lsp-change-range-position range "start")
+              (multiple-value-bind (end-line end-character end-valid)
+                  (lsp-change-range-position range "end")
+                (unless (and start-valid end-valid)
+                  (return-from lsp-apply-text-change (values nil nil)))
+                (let ((start-index
+                        (lsp-position-to-char-index
+                         source start-line start-character))
+                      (end-index
+                        (lsp-position-to-char-index
+                         source end-line end-character)))
+                  (when (> start-index end-index)
+                    (return-from lsp-apply-text-change (values nil nil)))
+                  (values
+                   (concatenate 'string
+                                (subseq source 0 start-index)
+                                text
+                                (subseq source end-index))
+                   t)))))))))
+
+(defun lsp-apply-content-changes (source changes)
+  (let ((text source))
+    (dolist (change changes)
+      (multiple-value-bind (new-text ok)
+          (lsp-apply-text-change text change)
+        (unless ok
+          (return-from lsp-apply-content-changes (values nil nil)))
+        (setf text new-text)))
+    (values text t)))
+
 (defun lsp-handle-did-change (server params)
   (when (json-object-p params)
     (let* ((text-document (json-object-get params "textDocument"))
@@ -2282,24 +2338,23 @@
                  (json-array-p changes))
         (let* ((uri (json-object-get text-document "uri"))
                (version (json-object-get text-document "version"))
-               (items (json-array-items changes))
-               (last-change (car (last items))))
-          (when (and (stringp uri)
-                     (json-object-p last-change)
-                     (null (assoc "range"
-                                  (json-object-members last-change)
-                                  :test #'string=)))
-            (let ((text (json-object-get last-change "text")))
-              (if (stringp text)
-                  (let ((document
-                          (lsp-document-change
-                           server uri text
-                           (if (integerp version) version 0))))
-                    (when document
-                      (lsp-mark-document-dirty server uri)
-                      (when (<= (lsp-server-debounce-ms server) 0)
-                        (lsp-flush-pending-documents server))))
-                  (lsp-log server "missing text in didChange for ~S" uri)))))))))
+               (document (and (stringp uri)
+                              (lsp-document-lookup server uri))))
+          (when document
+            (multiple-value-bind (text ok)
+                (lsp-apply-content-changes
+                 (lsp-document-text document)
+                 (json-array-items changes))
+              (if ok
+                  (progn
+                    (lsp-document-change
+                     server uri text
+                     (if (integerp version) version 0))
+                    (lsp-mark-document-dirty server uri)
+                    (when (<= (lsp-server-debounce-ms server) 0)
+                      (lsp-flush-pending-documents server)))
+                  (lsp-log server
+                           "invalid content changes for ~S" uri)))))))))
 
 (defun lsp-handle-did-close (server params)
   (when (json-object-p params)

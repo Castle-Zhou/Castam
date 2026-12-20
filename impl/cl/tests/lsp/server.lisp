@@ -372,8 +372,11 @@ main: () -> Int = () => 1"))
                       (castam::json-object-get
                        initialize-response "result")
                       "capabilities")))
-               (is (= 1 (castam::json-object-get
-                         capabilities "textDocumentSync")))
+               (let ((sync
+                       (castam::json-object-get
+                        capabilities "textDocumentSync")))
+                 (is (eq :true (castam::json-object-get sync "openClose")))
+                 (is (= 2 (castam::json-object-get sync "change"))))
                (is (eq :true (castam::json-object-get
                               capabilities
                               "documentFormattingProvider")))
@@ -483,7 +486,126 @@ main: () -> Int = () => 1"))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
-(test lsp-server-did-close-and-range-ignored
+(test lsp-server-incremental-text-sync
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "src/main.ctm" root))
+         (uri (castam::lsp-file-uri file)))
+    (unwind-protect
+         (multiple-value-bind (code responses error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" (format nil "abc~%def~%x = \"😀\""))))
+               (lsp-test-notification
+                "textDocument/didChange"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 2)
+                 "contentChanges"
+                 (castam::make-json-array
+                  :items
+                  (list
+                   (castam::lsp-json-object
+                    "range"
+                    (castam::lsp-json-object
+                     "start" (castam::lsp-json-object
+                              "line" 0 "character" 0)
+                     "end" (castam::lsp-json-object
+                            "line" 0 "character" 1))
+                    "text" "A")
+                   (castam::lsp-json-object
+                    "range"
+                    (castam::lsp-json-object
+                     "start" (castam::lsp-json-object
+                              "line" 1 "character" 0)
+                     "end" (castam::lsp-json-object
+                            "line" 1 "character" 2))
+                    "text" "XY")
+                   (castam::lsp-json-object
+                    "range"
+                    (castam::lsp-json-object
+                     "start" (castam::lsp-json-object
+                              "line" 2 "character" 5)
+                     "end" (castam::lsp-json-object
+                            "line" 2 "character" 7))
+                    "text" "😀😀")))))
+               (lsp-test-request 1 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore responses))
+           (is (= 0 code))
+           (is (equal "" error-output))
+           (let ((document (castam::lsp-document-lookup server uri)))
+             (is (not (null document)))
+             (is (= 2 (castam::lsp-document-version document)))
+             (is (equal (format nil "Abc~%XYf~%x = \"😀😀\"")
+                        (castam::lsp-document-text document)))
+             (multiple-value-bind (source found-p)
+                 (castam::source-store-overlay-read
+                  (castam::lsp-server-source-store server) file)
+               (is (not (null found-p)))
+               (is (equal (format nil "Abc~%XYf~%x = \"😀😀\"")
+                          source)))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore)))
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "src/main.ctm" root))
+         (uri (castam::lsp-file-uri file)))
+    (unwind-protect
+         (multiple-value-bind (code responses error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" "x: Int = 1")))
+               (lsp-test-notification
+                "textDocument/didChange"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 2)
+                 "contentChanges"
+                 (castam::make-json-array
+                  :items
+                  (list
+                   (castam::lsp-json-object
+                    "range"
+                    (castam::lsp-json-object
+                     "start" (castam::lsp-json-object
+                              "line" 0 "character" 5)
+                     "end" (castam::lsp-json-object
+                            "line" 0 "character" 2))
+                    "text" "bad")))))
+               (lsp-test-request 1 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore responses))
+           (is (= 0 code))
+           (is (search "invalid content changes" error-output))
+           (let ((document (castam::lsp-document-lookup server uri)))
+             (is (= 1 (castam::lsp-document-version document)))
+             (is (equal "x: Int = 1"
+                        (castam::lsp-document-text document)))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-server-did-close-and-invalid-range
   (let* ((root (cli-temp-directory))
          (file (merge-pathnames "src/main.ctm" root))
          (uri (castam::lsp-file-uri file)))
@@ -519,7 +641,7 @@ main: () -> Int = () => 1"))
                    (lsp-test-notification "exit")))
                (declare (ignore responses))
                (is (= 0 code))
-               (is (equal "" error-output))
+               (is (search "invalid content changes" error-output))
                (let ((document (castam::lsp-document-lookup server uri)))
                  (is (not (null document)))
                  (is (= 1 (castam::lsp-document-version document)))
