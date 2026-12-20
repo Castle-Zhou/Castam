@@ -170,6 +170,124 @@ main: () -> Int = () => twice(value)"))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-server-signature-help-and-semantic-tokens
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "add: (Int, Int) -> Int = (a, b) => a + b
+one: Int = 1
+two: Int = 2
+main: () -> Int = () => add(one, two)"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/signatureHelp"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "two)")))
+               (lsp-test-request
+                2 "textDocument/semanticTokens/full"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)))
+               (lsp-test-request 3 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((responses
+                    (remove-if
+                     (lambda (message)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get message "method")))
+                     messages))
+                  (by-id
+                    (lambda (id)
+                      (find id responses
+                            :key (lambda (message)
+                                   (castam::json-object-get message "id"))
+                            :test #'equal))))
+             (let* ((signature-result
+                      (castam::json-object-get
+                       (funcall by-id 1) "result"))
+                    (signatures
+                      (castam::json-array-items
+                       (castam::json-object-get
+                        signature-result "signatures")))
+                    (signature (first signatures))
+                    (parameters
+                      (castam::json-array-items
+                       (castam::json-object-get
+                        signature "parameters"))))
+               (is (= 1 (length signatures)))
+               (is (search "add" (castam::json-object-get
+                                  signature "label")))
+               (is (= 2 (length parameters)))
+               (is (= 1 (castam::json-object-get
+                         signature-result "activeParameter"))))
+             (let* ((tokens-result
+                      (castam::json-object-get
+                       (funcall by-id 2) "result"))
+                    (data (castam::json-array-items
+                           (castam::json-object-get
+                            tokens-result "data")))
+                    (line 0)
+                    (character 0)
+                    (decoded nil))
+               (is (zerop (mod (length data) 5)))
+               (loop while data
+                     do (let* ((delta-line (pop data))
+                               (delta-character (pop data))
+                               (length (pop data))
+                               (type-index (pop data))
+                               (modifiers (pop data)))
+                          (declare (ignore modifiers))
+                          (setf line (+ line delta-line)
+                                character
+                                (if (zerop delta-line)
+                                    (+ character delta-character)
+                                    delta-character))
+                          (push (list line character length type-index)
+                                decoded)))
+               (let ((decoded (nreverse decoded))
+                     (function-type
+                       (position "function"
+                                 castam::*lsp-semantic-token-types*
+                                 :test #'string=))
+                     (number-type
+                       (position "number"
+                                 castam::*lsp-semantic-token-types*
+                                 :test #'string=))
+                     (operator-type
+                       (position "operator"
+                                 castam::*lsp-semantic-token-types*
+                                 :test #'string=)))
+                 (is (find-if (lambda (token)
+                                (and (= 0 (first token))
+                                     (= 0 (second token))
+                                     (= function-type (fourth token))))
+                              decoded))
+                 (is (find-if (lambda (token)
+                                (= number-type (fourth token)))
+                              decoded))
+                 (is (find-if (lambda (token)
+                                (= operator-type (fourth token)))
+                              decoded))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-workspace-definition-hover-and-completion
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))

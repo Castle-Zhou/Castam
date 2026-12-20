@@ -1103,6 +1103,296 @@
                               :items (nreverse (cdr entry)))))
                      (nreverse changes)))))))))))
 
+(defun lsp-call-context-at-position (source line character)
+  (let* ((cursor-line (1+ line))
+         (cursor-column
+           (lsp-position-to-char-column source line character))
+         (cursor-index
+           (lsp-position-to-char-index source line character))
+         (stack nil)
+         (previous-token nil))
+    (multiple-value-bind (tokens docs errors)
+        (tokenize-recovering source)
+      (declare (ignore docs errors))
+      (loop for token across tokens
+            do (let ((token-line (token-line token))
+                     (token-column (token-column token))
+                     (lexeme (token-lexeme token)))
+                 (when (or (< token-line cursor-line)
+                           (and (= token-line cursor-line)
+                                (<= token-column cursor-column)
+                                (<= (+ (source-line-start-index
+                                        source token-line)
+                                       (1- token-column)
+                                       (length lexeme))
+                                    cursor-index)))
+                   (cond
+                     ((and (eq (token-kind token) :punctuator)
+                           (string= lexeme "("))
+                      (let ((callee
+                              (when (and previous-token
+                                         (eq (token-kind previous-token)
+                                             :identifier))
+                                (token-lexeme previous-token))))
+                        (push (cons callee 0) stack)))
+                     ((and (eq (token-kind token) :punctuator)
+                           (string= lexeme ","))
+                      (when stack
+                        (incf (cdr (car stack)))))
+                     ((and (eq (token-kind token) :punctuator)
+                           (string= lexeme ")"))
+                      (when stack
+                        (pop stack))))
+                   (setf previous-token token)))))
+    (let ((frame (first stack)))
+      (when frame
+        (values (car frame) (cdr frame))))))
+
+(defun lsp-signature-help-parameters (signature module-name)
+  (when (core-pi-group-p signature)
+    (loop for binder in (core-pi-group-binders signature)
+          when (and (eq (core-binder-visibility binder) :explicit)
+                    (not (member (core-binder-role binder)
+                                 '(:dictionary :proof))))
+            collect
+            (let* ((name (core-binder-name binder))
+                   (type-text
+                     (lsp-format-core-signature
+                      (core-binder-type binder) module-name)))
+              (if (and name (plusp (length name)))
+                  (if type-text
+                      (format nil "~A: ~A" name type-text)
+                      name)
+                  (or type-text "?"))))))
+
+(defun lsp-signature-help-result (server params)
+  (multiple-value-bind (uri line character)
+      (lsp-params-document-and-position params)
+    (let ((document (and (stringp uri)
+                         (lsp-document-lookup server uri))))
+      (if (or (null document)
+              (not (integerp line))
+              (not (integerp character)))
+          :null
+          (let ((source (lsp-document-text document)))
+            (multiple-value-bind (callee active-parameter)
+                (lsp-call-context-at-position source line character)
+              (if (null callee)
+                  :null
+                  (let* ((index (lsp-server-workspace server))
+                         (entries
+                           (lsp-resolve-workspace-entries index callee))
+                         (entry
+                           (find-if
+                            (lambda (candidate)
+                              (let ((signature
+                                      (lsp-workspace-entry-signature
+                                       candidate)))
+                                (and signature
+                                     (core-pi-group-p signature))))
+                            entries)))
+                    (if (null entry)
+                        :null
+                        (let* ((signature
+                                 (lsp-workspace-entry-signature entry))
+                               (module-name
+                                 (lsp-document-module-name document))
+                               (parameters
+                                 (lsp-signature-help-parameters
+                                  signature module-name))
+                               (label
+                                 (or (lsp-format-core-signature
+                                      signature module-name)
+                                     callee))
+                               (active
+                                 (if parameters
+                                     (max 0
+                                          (min active-parameter
+                                               (1- (length parameters))))
+                                     0)))
+                          (lsp-json-object
+                           "signatures"
+                           (make-json-array
+                            :items
+                            (list
+                             (lsp-json-object
+                              "label"
+                              (format nil "~A: ~A" callee label)
+                              "parameters"
+                              (make-json-array
+                               :items
+                               (mapcar
+                                (lambda (parameter)
+                                  (lsp-json-object
+                                   "label" parameter))
+                                parameters)))))
+                           "activeSignature" 0
+                           "activeParameter" active)))))))))))
+
+(defparameter *lsp-semantic-token-types*
+  '("namespace" "type" "class" "enum" "interface" "struct"
+    "typeParameter" "parameter" "variable" "property"
+    "enumMember" "event" "function" "method" "macro"
+    "keyword" "modifier" "comment" "string" "number"
+    "operator" "constructor"))
+
+(defparameter *lsp-keywords*
+  '("import" "importImpl" "export" "exportImpl" "oracle"
+    "interface" "impl" "choice" "newtype" "total" "mutual"
+    "where" "let" "in" "if" "then" "else" "affine" "linear"
+    "erase" "as" "module"))
+
+(defparameter *lsp-operator-lexemes*
+  '("->" "<-" "=>" "|>" "<|" "==" "!=" "<=" ">=" "&&" "||"
+    "+" "-" "*" "/" "%" "=" "<" ">"))
+
+(defun lsp-token-type-index (name)
+  (let ((position (position name *lsp-semantic-token-types*
+                            :test #'string=)))
+    (or position 8)))
+
+(defun lsp-occurrence-semantic-token-type (server occurrence)
+  (let ((kind (semantic-occurrence-target-kind occurrence))
+        (target-id (semantic-occurrence-target-id occurrence)))
+    (case kind
+      (:local (lsp-token-type-index "variable"))
+      (:field (lsp-token-type-index "property"))
+      (:constructor (lsp-token-type-index "constructor"))
+      (:method (lsp-token-type-index "method"))
+      (:type (lsp-token-type-index "type"))
+      (:oracle (lsp-token-type-index "function"))
+      (:global
+       (let* ((index (lsp-server-workspace server))
+              (entry
+                (and (stringp target-id)
+                     (first (lsp-workspace-entries-for-id
+                             index target-id)))))
+         (if entry
+             (case (lsp-workspace-entry-kind entry)
+               (:constructor (lsp-token-type-index "constructor"))
+               ((:inductive :nominal) (lsp-token-type-index "type"))
+               (:interface (lsp-token-type-index "interface"))
+               ((:function :recursive-function)
+                (lsp-token-type-index "function"))
+               (otherwise (lsp-token-type-index "variable")))
+             (lsp-token-type-index "variable"))))
+      (otherwise (lsp-token-type-index "variable")))))
+
+(defun lsp-workspace-token-type-index (server name)
+  (let* ((index (lsp-server-workspace server))
+         (entries (and index
+                       (lsp-resolve-workspace-entries index name)))
+         (entry (first entries)))
+    (if entry
+        (case (lsp-workspace-entry-kind entry)
+          (:constructor (lsp-token-type-index "constructor"))
+          ((:inductive :nominal) (lsp-token-type-index "type"))
+          (:interface (lsp-token-type-index "interface"))
+          ((:function :recursive-function)
+           (lsp-token-type-index "function"))
+          (otherwise (lsp-token-type-index "variable")))
+        (lsp-token-type-index "variable"))))
+
+(defun lsp-char-column-to-utf16 (source line column)
+  (let ((line-start (source-line-start-index source line)))
+    (if line-start
+        (utf16-string-width
+         (subseq source line-start
+                 (+ line-start (max 0 (1- column)))))
+        (max 0 (1- column)))))
+
+(defun lsp-semantic-tokens-result (server params)
+  (let* ((text-document
+           (and (json-object-p params)
+                (json-object-get params "textDocument")))
+         (uri (and (json-object-p text-document)
+                   (json-object-get text-document "uri")))
+         (document (and (stringp uri)
+                        (lsp-document-lookup server uri))))
+    (if (null document)
+        (lsp-json-object "data" (make-json-array :items nil))
+        (let* ((source (lsp-document-text document))
+               (analysis
+                 (or (gethash uri (lsp-server-analyses server))
+                     (lsp-analyze-document server document)))
+               (semantic-info (analysis-result-semantic-info analysis))
+               (occurrences (when semantic-info
+                              (semantic-info-occurrences semantic-info)))
+               (occurrence-map (make-hash-table :test #'equal))
+               (data nil)
+               (previous-line 0)
+               (previous-character 0))
+          (dolist (occurrence occurrences)
+            (let ((span (semantic-occurrence-span occurrence)))
+              (when span
+                (setf (gethash
+                       (list (span-start-line span)
+                             (span-start-column span))
+                       occurrence-map)
+                      occurrence))))
+          (multiple-value-bind (tokens docs errors)
+              (tokenize-recovering source)
+            (declare (ignore docs errors))
+            (loop for token across tokens
+                  do (let ((kind (token-kind token))
+                           (lexeme (token-lexeme token)))
+                       (when (and (not (eq kind :eof))
+                                  (plusp (length lexeme))
+                                  (not (find #\NewLine lexeme))
+                                  (not (find #\Return lexeme)))
+                         (let* ((line (token-line token))
+                                (column (token-column token))
+                                (type-index
+                                  (cond
+                                    ((member kind '(:string :character))
+                                     (lsp-token-type-index "string"))
+                                    ((member kind '(:integer :float))
+                                     (lsp-token-type-index "number"))
+                                    ((eq kind :identifier)
+                                     (let ((occurrence
+                                             (gethash (list line column)
+                                                      occurrence-map)))
+                                       (cond
+                                         (occurrence
+                                          (lsp-occurrence-semantic-token-type
+                                           server occurrence))
+                                         ((member lexeme *lsp-keywords*
+                                                  :test #'string=)
+                                          (lsp-token-type-index "keyword"))
+                                         ((assoc lexeme *builtin-type-names*
+                                                 :test #'string=)
+                                          (lsp-token-type-index "type"))
+                                         (t (lsp-workspace-token-type-index
+                                             server lexeme)))))
+                                    ((eq kind :punctuator)
+                                     (if (member lexeme
+                                                 *lsp-operator-lexemes*
+                                                 :test #'string=)
+                                         (lsp-token-type-index "operator")
+                                         nil))
+                                    (t nil))))
+                           (when type-index
+                             (let* ((line0 (1- line))
+                                    (character
+                                      (lsp-char-column-to-utf16
+                                       source line column))
+                                    (length (utf16-string-width lexeme))
+                                    (delta-line (- line0 previous-line))
+                                    (delta-character
+                                      (if (zerop delta-line)
+                                          (- character previous-character)
+                                          character)))
+                               (push delta-line data)
+                               (push delta-character data)
+                               (push length data)
+                               (push type-index data)
+                               (push 0 data)
+                               (setf previous-line line0
+                                     previous-character character))))))))
+          (lsp-json-object
+           "data"
+           (make-json-array :items (nreverse data)))))))
+
 (defun lsp-initialize-result ()
   (lsp-json-object
    "capabilities"
@@ -1114,6 +1404,19 @@
     "definitionProvider" :true
     "referencesProvider" :true
     "renameProvider" (lsp-json-object "prepareProvider" :true)
+    "signatureHelpProvider"
+    (lsp-json-object "triggerCharacters"
+                     (make-json-array :items (list "(" ",")))
+    "semanticTokensProvider"
+    (lsp-json-object
+     "legend"
+     (lsp-json-object
+      "tokenTypes"
+      (make-json-array
+       :items (copy-list *lsp-semantic-token-types*))
+      "tokenModifiers"
+      (make-json-array :items nil))
+     "full" :true)
     "completionProvider"
     (lsp-json-object "triggerCharacters"
                      (make-json-array :items (list "."))))
@@ -1276,6 +1579,16 @@
                              id -32602 "Invalid identifier"))
                   (lsp-send server
                             (lsp-json-rpc-result id result))))))
+         ((string= method "textDocument/signatureHelp")
+          (when request-p
+            (lsp-send server
+                      (lsp-json-rpc-result
+                       id (lsp-signature-help-result server params)))))
+         ((string= method "textDocument/semanticTokens/full")
+          (when request-p
+            (lsp-send server
+                      (lsp-json-rpc-result
+                       id (lsp-semantic-tokens-result server params)))))
          (request-p
           (lsp-send server
                     (lsp-json-rpc-error id -32601 "Method not found"))))))))
