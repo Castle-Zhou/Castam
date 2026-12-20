@@ -3656,39 +3656,55 @@
                 (semantic-primitive-type-id target-type))
                (literal-annotation-expression-p expression))
       (return-from elaborate-as-core
-        (elaborate-check state context expression target-type))))
-  (multiple-value-bind (core ok)
-      (call-with-elaboration-state-snapshot
-       state
-       (lambda ()
-         (elaborate-check
-          state context (surface-as-expression node) target-type)))
-    (if ok
-        core
-        (multiple-value-bind (source-core source-type)
-            (elaborate-infer state context (surface-as-expression node))
-          (unless (or (sem-newtype-type-p source-type)
-                      (sem-newtype-type-p target-type))
-            (elaborate-fail
-             :type-mismatch
-             "as can only convert between types with the same newtype representation"
-             node
-             :expected target-type
-             :actual source-type))
-          (multiple-value-bind (same reason)
-              (semantic-same-representation-p source-type target-type)
-            (unless same
-              (elaborate-fail
-               :type-mismatch
-               "as conversion changes the concrete representation"
-               node
-               :expected target-type
-               :actual source-type
-               :details (list :reason reason))))
-          (make-core-coerce
-           :term source-core
-           :type target-core
-           :span (surface-span node))))))
+        (elaborate-check state context expression target-type)))
+    (multiple-value-bind (core ok)
+        (call-with-elaboration-state-snapshot
+         state
+         (lambda ()
+           (elaborate-check
+            state context expression target-type)))
+      (when ok
+        (return-from elaborate-as-core core)))
+    (let* ((forced-target (force-semantic-value target-type))
+           (underlying-type
+             (when (sem-newtype-type-p forced-target)
+               (unwrap-semantic-newtype forced-target))))
+      (when underlying-type
+        (multiple-value-bind (underlying-core underlying-ok)
+            (call-with-elaboration-state-snapshot
+             state
+             (lambda ()
+               (elaborate-check state context expression underlying-type)))
+          (when underlying-ok
+            (return-from elaborate-as-core
+              (make-core-coerce
+               :term underlying-core
+               :type target-core
+               :span (surface-span node)))))))
+    (multiple-value-bind (source-core source-type)
+        (elaborate-infer state context expression)
+      (unless (or (sem-newtype-type-p source-type)
+                  (sem-newtype-type-p target-type))
+        (elaborate-fail
+         :type-mismatch
+         "as can only convert between types with the same newtype representation"
+         node
+         :expected target-type
+         :actual source-type))
+      (multiple-value-bind (same reason)
+          (semantic-same-representation-p source-type target-type)
+        (unless same
+          (elaborate-fail
+           :type-mismatch
+           "as conversion changes the concrete representation"
+           node
+           :expected target-type
+           :actual source-type
+           :details (list :reason reason))))
+      (make-core-coerce
+       :term source-core
+       :type target-core
+       :span (surface-span node)))))
 
 (defun elaborate-as-infer (state context node)
   (multiple-value-bind (type-core type-semantic)

@@ -464,6 +464,14 @@ f: A -> B = x => x")))
            "A = newtype choice { One }
 B = newtype choice { Two }
 f: B -> A = x => x as A")))
+  (is (equal "[[1, 2], [3, 4]]"
+             (generics-format
+              "Matrix = (n: Nat, m: Nat, A: Type) => newtype Vect(n, Vect(m, A))
+main: () -> Matrix(2, 2, Int) = () => [[1, 2], [3, 4]] as Matrix(2, 2, Int)")))
+  (is (eq :type-mismatch
+          (elab-code
+           "Matrix = (n: Nat, m: Nat, A: Type) => newtype Vect(n, Vect(m, A))
+main = [[1, 2], [3, 4]] as Matrix(2, 3, Int)")))
   (let* ((program (elab-ok "PIN = newtype String
 v: PIN = \"abc\" as PIN"))
          (erased (castam::erase-program program))
