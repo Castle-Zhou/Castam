@@ -136,10 +136,67 @@
   (dolist (document (lsp-open-documents server))
     (lsp-publish-document-diagnostics server document)))
 
+(defun lsp-text-end-position (text)
+  (let ((line 0)
+        (line-start 0)
+        (index 0)
+        (length (length text)))
+    (loop while (< index length)
+          do (let ((character (char text index)))
+               (cond
+                 ((char= character #\NewLine)
+                  (incf line)
+                  (incf index)
+                  (setf line-start index))
+                 ((char= character #\Return)
+                  (incf index)
+                  (when (and (< index length)
+                             (char= (char text index) #\NewLine))
+                    (incf index))
+                  (incf line)
+                  (setf line-start index))
+                 (t (incf index)))))
+    (values line
+            (utf16-string-width (subseq text line-start length)))))
+
+(defun lsp-formatting-result (server params)
+  (let* ((text-document
+           (and (json-object-p params)
+                (json-object-get params "textDocument")))
+         (uri (and (json-object-p text-document)
+                   (json-object-get text-document "uri")))
+         (document (and (stringp uri)
+                        (lsp-document-lookup server uri))))
+    (if (null document)
+        (make-json-array :items nil)
+        (let ((source (lsp-document-text document))
+              (formatted (format-source (lsp-document-text document))))
+          (cond
+            ((diagnostic-p formatted)
+             (make-json-array :items nil))
+            ((string= source formatted)
+             (make-json-array :items nil))
+            (t
+             (multiple-value-bind (end-line end-character)
+                 (lsp-text-end-position source)
+               (make-json-array
+                :items
+                (list
+                 (lsp-json-object
+                  "range"
+                  (lsp-json-object
+                   "start" (lsp-json-object "line" 0 "character" 0)
+                   "end" (lsp-json-object
+                          "line" end-line
+                          "character" end-character))
+                  "newText" formatted))))))))))
+
 (defun lsp-initialize-result ()
   (lsp-json-object
    "capabilities"
-   (lsp-json-object "textDocumentSync" 1)
+   (lsp-json-object
+    "textDocumentSync" 1
+    "documentFormattingProvider" :true)
    "serverInfo"
    (lsp-json-object "name" "castam" "version" "0.1.0")))
 
@@ -251,6 +308,11 @@
           (lsp-handle-did-change server params))
          ((string= method "textDocument/didClose")
           (lsp-handle-did-close server params))
+         ((string= method "textDocument/formatting")
+          (when request-p
+            (lsp-send server
+                      (lsp-json-rpc-result
+                       id (lsp-formatting-result server params)))))
          (request-p
           (lsp-send server
                     (lsp-json-rpc-error id -32601 "Method not found"))))))))

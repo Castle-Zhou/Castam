@@ -140,6 +140,78 @@ y: Bool = 1")))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-server-formatting
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "src/main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "a: Int = 1
+b=2"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request 1 "textDocument/formatting"
+                                 (castam::lsp-json-object
+                                  "textDocument"
+                                  (castam::lsp-json-object "uri" uri)))
+               (lsp-test-notification
+                "textDocument/didChange"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 2)
+                 "contentChanges"
+                 (castam::make-json-array
+                  :items
+                  (list (castam::lsp-json-object "text" "x = ")))))
+               (lsp-test-request 2 "textDocument/formatting"
+                                 (castam::lsp-json-object
+                                  "textDocument"
+                                  (castam::lsp-json-object "uri" uri)))
+               (lsp-test-request 3 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let ((responses
+                   (remove-if
+                    (lambda (message)
+                      (equal "textDocument/publishDiagnostics"
+                             (castam::json-object-get message "method")))
+                    messages)))
+             (is (= 3 (length responses)))
+             (let* ((first-result
+                      (castam::json-object-get
+                       (first responses) "result"))
+                    (edits (castam::json-array-items first-result))
+                    (edit (first edits)))
+               (is (= 1 (length edits)))
+               (is (equal (castam:format-source source)
+                          (castam::json-object-get edit "newText")))
+               (let ((range (castam::json-object-get edit "range")))
+                 (let ((start (castam::json-object-get range "start"))
+                       (end (castam::json-object-get range "end")))
+                   (is (= 0 (castam::json-object-get start "line")))
+                   (is (= 0 (castam::json-object-get start "character")))
+                   (is (= 1 (castam::json-object-get end "line")))
+                   (is (= 3 (castam::json-object-get end "character"))))))
+             (let ((second-result
+                     (castam::json-object-get
+                      (second responses) "result")))
+               (is (null (castam::json-array-items second-result))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-server-lifecycle
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server))
@@ -167,7 +239,10 @@ y: Bool = 1")))
                        initialize-response "result")
                       "capabilities")))
                (is (= 1 (castam::json-object-get
-                         capabilities "textDocumentSync"))))
+                         capabilities "textDocumentSync")))
+               (is (eq :true (castam::json-object-get
+                              capabilities
+                              "documentFormattingProvider"))))
              (is (= 2 (castam::json-object-get shutdown-response "id")))
              (is (eq :null (castam::json-object-get
                             shutdown-response "result"))))
