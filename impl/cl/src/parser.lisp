@@ -1287,10 +1287,10 @@
       (unless (eq (token-kind path-token) :string)
         (signal-parser-error parser "expected a module path string"))
       (parser-consume parser)
-      (parser-expect-punctuator parser ")")
-      (make-surface-import
-       :path (token-value path-token)
-       :span (span-between start-token path-token)))))
+      (let ((end-token (parser-expect-punctuator parser ")")))
+        (make-surface-import
+         :path (token-value path-token)
+         :span (span-between start-token end-token))))))
 
 (defun parse-import-impl (parser)
   "parse an importImpl declaration"

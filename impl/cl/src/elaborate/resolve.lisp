@@ -389,7 +389,8 @@
           :message message
           :span span
           :details details
-          :source *diagnostic-source*)))
+          :source *diagnostic-source*
+          :path *diagnostic-path*)))
 
 (defparameter *prelude-effect-oracle-names*
   '("spawn" "actorSend" "actorStop" "actorJoin"

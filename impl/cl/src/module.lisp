@@ -197,7 +197,20 @@
   (collect-import-paths-from-sexpr
    (surface-ast->s-expression surface)))
 
-(defun visit-module-source (search-roots module-path table order stack)
+(defun surface-import-node-for-path (surface path)
+  (when surface
+    (find-if
+     (lambda (item)
+       (cond
+         ((surface-import-p item)
+          (string= path (surface-import-path item)))
+         ((surface-import-impl-p item)
+          (string= path (surface-import-impl-path item)))
+         (t nil)))
+     (surface-program-items surface))))
+
+(defun visit-module-source
+    (search-roots module-path table order stack &optional import-node)
   (let ((status (gethash module-path table)))
     (cond
       ((eq status :loading)
@@ -209,7 +222,9 @@
       ((eq status :done)
        order)
       (t
-       (let* ((node (make-surface-import :path module-path :span nil)))
+       (let* ((node
+                (or import-node
+                    (make-surface-import :path module-path :span nil))))
          (multiple-value-bind (path declaration binding)
              (resolve-module-source-path search-roots module-path node)
            (let* ((source (read-source-file path))
@@ -260,7 +275,9 @@
                    (setf order
                          (visit-module-source
                           search-roots dependency table order
-                          (cons module-path stack))))
+                          (cons module-path stack)
+                          (surface-import-node-for-path
+                           surface dependency))))
                  (setf (gethash module-path table) :done)
                  (nconc
                   order
@@ -1091,10 +1108,13 @@
                                  (project-config-search-roots config)))
                            (table (make-hash-table :test #'equal))
                            (order nil))
-                      (dolist (dependency dependencies)
-                        (setf order
-                              (visit-module-source
-                               effective-roots dependency table order nil)))
+                      (let ((*diagnostic-path* path))
+                        (dolist (dependency dependencies)
+                          (setf order
+                                (visit-module-source
+                                 effective-roots dependency table order nil
+                                 (surface-import-node-for-path
+                                  program dependency)))))
                       (let ((prior-definitions nil)
                             (interfaces (make-hash-table :test #'equal))
                             (oracle-bindings nil)
