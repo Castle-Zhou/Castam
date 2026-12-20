@@ -212,6 +212,96 @@ b=2"))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-server-document-symbols
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "src/main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "/** doc */
+Eq = interface (A: Type) => {
+  eq: (A, A) -> Bool
+}
+
+Color = choice { Red, Green, Blue }
+
+double: Int -> Int
+double = x => x * 2
+
+main: () -> Int = () => 1"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request 1 "textDocument/documentSymbol"
+                                 (castam::lsp-json-object
+                                  "textDocument"
+                                  (castam::lsp-json-object "uri" uri)))
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let ((responses
+                   (remove-if
+                    (lambda (message)
+                      (equal "textDocument/publishDiagnostics"
+                             (castam::json-object-get message "method")))
+                    messages)))
+             (let* ((result
+                      (castam::json-object-get
+                       (first responses) "result"))
+                    (symbols (castam::json-array-items result))
+                    (names (mapcar
+                            (lambda (symbol)
+                              (castam::json-object-get symbol "name"))
+                            symbols)))
+               (is (equal '("Eq" "Color" "double" "main") names))
+               (let* ((eq-symbol (first symbols))
+                      (eq-children
+                        (castam::json-array-items
+                         (castam::json-object-get eq-symbol "children")))
+                      (color-symbol (second symbols))
+                      (color-children
+                        (castam::json-array-items
+                         (castam::json-object-get color-symbol "children")))
+                      (double-symbol (third symbols)))
+                 (is (= 11 (castam::json-object-get eq-symbol "kind")))
+                 (is (= 1 (length eq-children)))
+                 (is (equal "eq"
+                            (castam::json-object-get
+                             (first eq-children) "name")))
+                 (is (= 6 (castam::json-object-get
+                           (first eq-children) "kind")))
+                 (is (= 10 (castam::json-object-get color-symbol "kind")))
+                 (is (equal '("Red" "Green" "Blue")
+                            (mapcar
+                             (lambda (symbol)
+                               (castam::json-object-get symbol "name"))
+                             color-children)))
+                 (is (= 12 (castam::json-object-get double-symbol "kind")))
+                 (let ((range (castam::json-object-get double-symbol "range"))
+                       (selection
+                         (castam::json-object-get
+                          double-symbol "selectionRange")))
+                   (is (> (castam::json-object-get
+                           (castam::json-object-get range "end") "line")
+                          (castam::json-object-get
+                           (castam::json-object-get range "start") "line")))
+                   (is (= (castam::json-object-get
+                           (castam::json-object-get range "end") "line")
+                          (castam::json-object-get
+                           (castam::json-object-get selection "end") "line"))))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-server-lifecycle
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server))
@@ -242,7 +332,10 @@ b=2"))
                          capabilities "textDocumentSync")))
                (is (eq :true (castam::json-object-get
                               capabilities
-                              "documentFormattingProvider"))))
+                              "documentFormattingProvider")))
+               (is (eq :true (castam::json-object-get
+                              capabilities
+                              "documentSymbolProvider"))))
              (is (= 2 (castam::json-object-get shutdown-response "id")))
              (is (eq :null (castam::json-object-get
                             shutdown-response "result"))))

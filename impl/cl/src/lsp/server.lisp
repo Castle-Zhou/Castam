@@ -191,12 +191,237 @@
                           "character" end-character))
                   "newText" formatted))))))))))
 
+(defun lsp-symbol-object (name kind source span &optional children selection-span)
+  (let ((members
+          (list (cons "name" name)
+                (cons "kind" kind)
+                (cons "range" (lsp-range-object source span))
+                (cons "selectionRange"
+                      (lsp-range-object source (or selection-span span))))))
+    (when children
+      (setf members
+            (append members
+                    (list (cons "children"
+                                (make-json-array :items children))))))
+    (make-json-object :members members)))
+
+(defun lsp-merge-spans (start-span end-span)
+  (make-span
+   :start-line (span-start-line start-span)
+   :start-column (span-start-column start-span)
+   :end-line (span-end-line end-span)
+   :end-column (span-end-column end-span)))
+
+(defun lsp-function-type-p (node)
+  (cond
+    ((surface-function-type-p node) t)
+    ((surface-total-p node) (lsp-function-type-p (surface-total-type node)))
+    ((surface-multiplicity-p node)
+     (lsp-function-type-p (surface-multiplicity-type node)))
+    (t nil)))
+
+(defun lsp-binding-symbol-kind (binding annotation)
+  (let ((value (surface-binding-value binding)))
+    (cond
+      ((surface-interface-p value) 11)
+      ((surface-choice-p value) 10)
+      ((surface-lambda-p value) 12)
+      ((surface-branches-p value) 12)
+      ((surface-newtype-p value) 23)
+      ((or (surface-combination-type-p value)
+           (surface-combination-p value))
+       23)
+      ((or (lsp-function-type-p annotation)
+           (lsp-function-type-p value))
+       12)
+      (t 13))))
+
+(defun lsp-surface-display (node)
+  (cond
+    ((surface-variable-p node) (surface-variable-name node))
+    ((surface-literal-p node) (surface-literal-lexeme node))
+    ((surface-projection-p node)
+     (format nil "~A.~A"
+             (lsp-surface-display (surface-projection-object node))
+             (surface-projection-key node)))
+    ((surface-application-p node)
+     (format nil "~A(~{~A~^, ~})"
+             (lsp-surface-display (surface-application-function node))
+             (mapcar #'lsp-surface-display
+                     (surface-application-arguments node))))
+    ((surface-implicit-application-p node)
+     (format nil "~A<~{~A~^, ~}>"
+             (lsp-surface-display
+              (surface-implicit-application-function node))
+             (mapcar #'lsp-surface-display
+                     (surface-implicit-application-arguments node))))
+    ((surface-prefix-p node)
+     (format nil "~A~A"
+             (surface-prefix-operator node)
+             (lsp-surface-display (surface-prefix-operand node))))
+    (t "?")))
+
+(defun lsp-constructor-symbols (choice source)
+  (mapcar
+   (lambda (constructor)
+     (lsp-symbol-object
+      (surface-constructor-name constructor)
+      22 source (surface-constructor-span constructor)))
+   (surface-choice-constructors choice)))
+
+(defun lsp-interface-method-symbols (interface source)
+  (let ((body (surface-interface-body interface))
+        (symbols nil))
+    (flet ((add-signature (signature)
+             (push (lsp-symbol-object
+                    (surface-signature-name signature)
+                    6 source (surface-signature-span signature))
+                   symbols)))
+      (cond
+        ((surface-combination-type-p body)
+         (dolist (key (surface-combination-type-keys body))
+           (cond
+             ((surface-signature-p key) (add-signature key))
+             ((surface-binding-p key)
+              (push (lsp-symbol-object
+                     (surface-binding-name key) 6 source
+                     (surface-binding-span key))
+                    symbols)))))
+        ((surface-combination-p body)
+         (dolist (key (surface-combination-keys body))
+           (cond
+             ((surface-signature-p key) (add-signature key))
+             ((surface-binding-p key)
+              (push (lsp-symbol-object
+                     (surface-binding-name key) 6 source
+                     (surface-binding-span key))
+                    symbols)))))))
+    (nreverse symbols)))
+
+(defun lsp-binding-symbol-children (binding source annotation)
+  (let ((value (surface-binding-value binding)))
+    (cond
+      ((surface-choice-p value)
+       (lsp-constructor-symbols value source))
+      ((surface-interface-p value)
+       (lsp-interface-method-symbols value source))
+      ((surface-namespace-p value)
+       nil)
+      (t nil))))
+
+(defun lsp-binding-symbol (binding source &optional signature)
+  (let* ((annotation
+           (or (surface-binding-annotation binding)
+               (when signature
+                 (surface-signature-annotation signature))))
+         (span
+           (if signature
+               (lsp-merge-spans (surface-signature-span signature)
+                                (surface-binding-span binding))
+               (surface-binding-span binding)))
+         (selection-span (surface-binding-span binding))
+         (kind (lsp-binding-symbol-kind binding annotation))
+         (children
+           (lsp-binding-symbol-children binding source annotation)))
+    (lsp-symbol-object
+     (surface-binding-name binding) kind source span children
+     selection-span)))
+
+(defun lsp-symbols-for-item (item source)
+  (cond
+    ((surface-binding-p item)
+     (list (lsp-binding-symbol item source)))
+    ((surface-signature-p item)
+     (list (lsp-symbol-object
+            (surface-signature-name item)
+            (if (lsp-function-type-p
+                 (surface-signature-annotation item))
+                12 13)
+            source (surface-signature-span item))))
+    ((surface-pattern-binding-p item)
+     (mapcar
+      (lambda (name)
+        (lsp-symbol-object name 13 source
+                           (surface-pattern-binding-span item)))
+      (surface-pattern-bound-names
+       (surface-pattern-binding-pattern item))))
+    ((surface-instance-binding-p item)
+     (list (lsp-symbol-object
+            (lsp-surface-display (surface-instance-binding-head item))
+            13 source (surface-instance-binding-span item))))
+    ((surface-namespace-p item)
+     (list (lsp-symbol-object
+            (lsp-surface-display (surface-namespace-target item))
+            3 source (surface-namespace-span item))))
+    ((surface-oracle-p item)
+     (list (lsp-symbol-object
+            (surface-oracle-name item)
+            (if (lsp-function-type-p (surface-oracle-annotation item))
+                12 13)
+            source (surface-oracle-span item))))
+    (t nil)))
+
+(defun lsp-symbols-for-items (items source)
+  (let ((result nil)
+        (remaining items))
+    (loop while remaining
+          do (let ((item (pop remaining)))
+               (cond
+                 ((surface-error-p item) nil)
+                 ((surface-signature-p item)
+                  (let ((next (first remaining)))
+                    (if (and next
+                             (surface-binding-p next)
+                             (string= (surface-signature-name item)
+                                      (surface-binding-name next)))
+                        (progn
+                          (pop remaining)
+                          (push (lsp-binding-symbol next source item)
+                                result))
+                        (push (lsp-symbol-object
+                               (surface-signature-name item)
+                               (if (lsp-function-type-p
+                                    (surface-signature-annotation item))
+                                   12 13)
+                               source (surface-signature-span item))
+                              result))))
+                 ((surface-mutual-p item)
+                  (dolist (symbol
+                           (lsp-symbols-for-items
+                            (surface-mutual-items item) source))
+                    (push symbol result)))
+                 (t
+                  (dolist (symbol (lsp-symbols-for-item item source))
+                    (push symbol result))))))
+    (nreverse result)))
+
+(defun lsp-document-symbols-result (server params)
+  (let* ((text-document
+           (and (json-object-p params)
+                (json-object-get params "textDocument")))
+         (uri (and (json-object-p text-document)
+                   (json-object-get text-document "uri")))
+         (document (and (stringp uri)
+                        (lsp-document-lookup server uri))))
+    (if (null document)
+        (make-json-array :items nil)
+        (let* ((source (lsp-document-text document))
+               (*diagnostic-source* source))
+          (multiple-value-bind (program diagnostics)
+              (parse-source-recovering source)
+            (declare (ignore diagnostics))
+            (make-json-array
+             :items
+             (lsp-symbols-for-items
+              (surface-program-items program) source)))))))
+
 (defun lsp-initialize-result ()
   (lsp-json-object
    "capabilities"
    (lsp-json-object
     "textDocumentSync" 1
-    "documentFormattingProvider" :true)
+    "documentFormattingProvider" :true
+    "documentSymbolProvider" :true)
    "serverInfo"
    (lsp-json-object "name" "castam" "version" "0.1.0")))
 
@@ -313,6 +538,11 @@
             (lsp-send server
                       (lsp-json-rpc-result
                        id (lsp-formatting-result server params)))))
+         ((string= method "textDocument/documentSymbol")
+          (when request-p
+            (lsp-send server
+                      (lsp-json-rpc-result
+                       id (lsp-document-symbols-result server params)))))
          (request-p
           (lsp-send server
                     (lsp-json-rpc-error id -32601 "Method not found"))))))))
