@@ -102,7 +102,7 @@ badNat: Nat = -1
           (dependent-code "
 badFinNeg: Fin(3) = -1
 ")))
-  (is (equal "Cons(1, Cons(2, Nil))"
+  (is (equal "[1, 2]"
              (dependent-format "
 main: () -> Vect(2, Int) = () => [1, 2]")))
   (is (equal "True"
@@ -176,7 +176,7 @@ badRefine = (x, y, @Refl) => Refl
           (dependent-code "
 badImpossible: Bool -> Bool = (@True) => impossible
 ")))
-  (is (equal "S(S(S(S(S(Z)))))"
+  (is (equal "5"
              (dependent-format "
 useProof: (a: Nat, b: Nat, erase Equal(plus(a, b), plus(b, a))) -> Nat
 useProof = (a, b, _) => plus(a, b)
@@ -320,19 +320,19 @@ via = (n) => loop(n)
     (is (not (castam::core-definition-total-p via-def)))))
 
 (test dependent-acc-wfrec-and-measure-rec
-  (is (equal "Nil"
+  (is (equal "[]"
              (dependent-format "main: () -> List(Bool) = () => natToBin(0)")))
-  (is (equal "Cons(True, Nil)"
+  (is (equal "[True]"
              (dependent-format "main: () -> List(Bool) = () => natToBin(1)")))
-  (is (equal "Cons(False, Cons(True, Nil))"
+  (is (equal "[False, True]"
              (dependent-format "main: () -> List(Bool) = () => natToBin(2)")))
-  (is (equal "Cons(False, Cons(False, Cons(True, Nil)))"
+  (is (equal "[False, False, True]"
              (dependent-format "main: () -> List(Bool) = () => natToBin(4)")))
   (let ((program (dependent-ok "")))
     (dolist (id '("std:wfNatLess" "std:wfMeasure" "std:measureRec"
                   "std:wfPred" "main:natToBin" "std:accPullback" "std:accPlus"))
       (is (dependent-total-p program id))))
-  (is (equal "S(S(S(Z)))"
+  (is (equal "3"
              (dependent-format "
 countdown: total (Nat -> Nat) =
   wfRec(wfPred, (x: Nat, rec: (y: Nat, erase Equal(S(y), x)) -> Nat) =>
@@ -426,11 +426,11 @@ main: () -> Nat = () => countdown(3)")))
   (is (equal "False"
              (dependent-format
               "main: () -> Bool = () => decLess(2, 2) |> ( (@Yes(_)) => True <| (@No(_)) => False )")))
-  (is (equal "S(S(S(Z)))"
+  (is (equal "3"
              (dependent-format "main: () -> Nat = () => intMeasure(3)")))
-  (is (equal "Z"
+  (is (equal "0"
              (dependent-format "main: () -> Nat = () => intMeasure(0)")))
-  (is (equal "Z"
+  (is (equal "0"
              (dependent-format "main: () -> Nat = () => intMeasure(-2)")))
   (is (equal "True"
              (dependent-format

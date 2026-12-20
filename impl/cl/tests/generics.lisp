@@ -62,7 +62,7 @@ mapMaybeLocal =
   (f, @None) => None
   <| (f, @Some(x)) => Some(f(x))
 main: () -> Maybe(Int) = () => mapMaybeLocal((x: Int) => x, Some(3))")))
-  (is (equal "Cons(2, Cons(4, Nil))"
+  (is (equal "[2, 4]"
              (generics-format
               "mapListLocal: <A: Type, B: Type>((A) -> B, List(A)) -> List(B)
 mapListLocal <- (f, @Nil) => Nil
@@ -394,15 +394,15 @@ main: () -> Int = () => ({ x = 1, y = 2 } + { x = 3, y = 4 }).x")))
            "main: () -> Int = () => 1 / 0"))))
 
 (test generics-sequence-literals-and-list
-  (is (equal "Cons(1, Cons(2, Cons(3, Nil)))"
+  (is (equal "[1, 2, 3]"
              (generics-format "main: () -> List(Int) = () => [1, 2, 3]")))
-  (is (equal "Nil"
+  (is (equal "[]"
              (generics-format "main: () -> List(Int) = () => []")))
-  (is (equal "Cons(1, Cons(2, Nil))"
+  (is (equal "[1, 2]"
              (generics-format
               "items = [1, 2]
 main: () -> List(Int) = () => items")))
-  (is (equal "Cons(1.0, Cons(2.0, Nil))"
+  (is (equal "[1.0, 2.0]"
              (generics-format "main: () -> List(Float) = () => [1, 2]")))
   (is (eq :cannot-infer-empty-sequence
           (elab-code "x = []")))
@@ -488,7 +488,7 @@ main: () -> Int = () => forward(3)")))
              (generics-format
               "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
 main: () -> Int = () => useU(3)")))
-  (is (equal "Cons(1, Cons(2, Nil))"
+  (is (equal "[1, 2]"
              (generics-format
               "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
 main: () -> List(Int) = () => useU([1, 2])")))

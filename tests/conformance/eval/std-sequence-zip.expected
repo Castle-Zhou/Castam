@@ -1,2 +1,2 @@
 mode = project
-value = Cons(11, Cons(22, Nil))
+value = [11, 22]

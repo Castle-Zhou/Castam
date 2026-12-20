@@ -81,7 +81,7 @@ main: () -> Int = () => (answer where PIN) + PIN.answer - 40")
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
 
 (test stdlib-std-set-and-list-core
-  (is (equal "S(S(S(Z)))"
+  (is (equal "3"
              (stdlib-format-module
               "std/set"
               "main: () -> Nat = () =>
@@ -112,16 +112,16 @@ main: () -> Int = () => (answer where PIN) + PIN.answer - 40")
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
 
 (test stdlib-core-sort
-  (is (equal "Cons(1, Cons(2, Cons(3, Cons(3, Cons(5, Cons(7, Cons(9, Nil)))))))"
+  (is (equal "[1, 2, 3, 3, 5, 7, 9]"
              (stdlib-format-source
               "main: () -> List(Int) = () => sort<Int>([5, 3, 9, 1, 3, 7, 2])")))
-  (is (equal "Cons(\"a\", Cons(\"a\", Cons(\"b\", Cons(\"c\", Nil))))"
+  (is (equal "[\"a\", \"a\", \"b\", \"c\"]"
              (stdlib-format-source
               "main: () -> List(String) = () => sort<String>([\"b\", \"a\", \"c\", \"a\"])")))
-  (is (equal "Cons(9, Cons(7, Cons(5, Cons(3, Cons(3, Cons(2, Cons(1, Nil)))))))"
+  (is (equal "[9, 7, 5, 3, 3, 2, 1]"
              (stdlib-format-source
               "main: () -> List(Int) = () => sortBy<Int>((x, y) => x > y, [5, 3, 9, 1, 3, 7, 2])")))
-  (is (equal "Cons(2, Cons(1, Nil))"
+  (is (equal "[2, 1]"
              (stdlib-format-source
               "main: () -> List(Int) = () =>
   mapList<Pair(Int, Int), Int>((p) => p.first,
@@ -166,7 +166,7 @@ main: () -> Int = () => (answer where PIN) + PIN.answer - 40")
               "main: () -> Int = () =>
   let h = fromList<Int>([3, 1, 2]) in
   let @Some(v) = head<Int>(h) else 0 in v")))
-  (is (equal "S(S(Z))"
+  (is (equal "2"
              (stdlib-format-module
               "std/hash-set"
               "main: () -> Nat = () =>
@@ -303,12 +303,12 @@ export { Iface }")))
                                   (castam::diagnostic-message result))
                             (castam::oracle-format-value result))))
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
-  (is (equal "S(S(S(Z)))"
+  (is (equal "3"
              (stdlib-format-module
               "std/set"
               "main: () -> Nat = () => lengthString(\"abc\")"
               :import-impl nil)))
-  (is (equal "S(S(S(Z)))"
+  (is (equal "3"
              (let ((root (stdlib-temp-directory)))
                (unwind-protect
                     (progn
@@ -371,7 +371,7 @@ main: () -> Maybe(Int) = () => headVect(v)")
                                   (castam::diagnostic-message result))
                             (castam::oracle-format-value result))))
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
-  (is (equal "Cons(7, Cons(7, Nil))"
+  (is (equal "[7, 7]"
              (let ((root (stdlib-temp-directory)))
                (unwind-protect
                     (progn
@@ -388,7 +388,7 @@ main: () -> Maybe(Int) = () => headVect(v)")
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
 
 (test stdlib-vect-operations
-  (is (equal "Cons(2, Cons(4, Cons(6, Nil)))"
+  (is (equal "[2, 4, 6]"
              (let ((root (stdlib-temp-directory)))
                (unwind-protect
                     (progn
@@ -404,7 +404,7 @@ main: () -> Vect(3, Int) = () =>
                                   (castam::diagnostic-message result))
                             (castam::oracle-format-value result))))
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
-  (is (equal "Cons(2, Cons(3, Nil))"
+  (is (equal "[2, 3]"
              (let ((root (stdlib-temp-directory)))
                (unwind-protect
                     (progn
@@ -420,7 +420,7 @@ main: () -> Vect(2, Int) = () =>
                                   (castam::diagnostic-message result))
                             (castam::oracle-format-value result))))
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
-  (is (equal "Cons(11, Cons(22, Nil))"
+  (is (equal "[11, 22]"
              (let ((root (stdlib-temp-directory)))
                (unwind-protect
                     (progn
@@ -469,7 +469,7 @@ main: () -> Vect(2, Int) = () =>
                                   (castam::diagnostic-message result))
                             (castam::oracle-format-value result))))
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
-  (is (equal "S(S(Z))"
+  (is (equal "2"
              (let ((root (stdlib-temp-directory)))
                (unwind-protect
                     (progn
@@ -487,37 +487,37 @@ main: () -> Vect(2, Int) = () =>
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
 
 (test stdlib-high-order-interface-methods
-  (is (equal "Cons(2, Cons(3, Nil))"
+  (is (equal "[2, 3]"
              (stdlib-format-source
               "main: () -> List(Int) = () => map((x: Int) => x + 1, [1, 2])")))
-  (is (equal "Cons(2, Cons(4, Nil))"
+  (is (equal "[2, 4]"
              (stdlib-format-source
               "main: () -> List(Int) = () => map(`_ * 2`, [1, 2])")))
   (is (equal "Some(2)"
              (stdlib-format-source
               "main: () -> Maybe(Int) = () => map((x: Int) => x + 1, Some(1) as Maybe(Int))")))
-  (is (equal "Cons(1, Cons(1, Cons(2, Cons(2, Nil))))"
+  (is (equal "[1, 1, 2, 2]"
              (stdlib-format-source
               "main: () -> List(Int) = () => flatMap((x: Int) => [x, x], [1, 2])")))
   (is (equal "Some(2)"
              (stdlib-format-source
               "main: () -> Maybe(Int) = () =>
   flatMap((x: Int) => Some(x + 1) as Maybe(Int), Some(1) as Maybe(Int))")))
-  (is (equal "Cons(4, Cons(6, Nil))"
+  (is (equal "[4, 6]"
              (stdlib-format-source
               "main: () -> List(Int) = () =>
   zipWith((x: Int, y: Int) => x + y, [1, 2], [3, 4])")))
-  (is (equal "Cons(2, Cons(3, Nil))"
+  (is (equal "[2, 3]"
              (stdlib-format-source
               "main: () -> List(Int) = () => map<List, Int, Int>((x) => x + 1, [1, 2])")))
-  (is (equal "Cons(1, Cons(2, Nil))"
+  (is (equal "[1, 2]"
              (stdlib-format-source
               "main: () -> List(Int) = () => flatMap<List, Int, Int>((x) => [x], [1, 2])")))
-  (is (equal "Cons(4, Cons(6, Nil))"
+  (is (equal "[4, 6]"
              (stdlib-format-source
               "main: () -> List(Int) = () =>
   zipWith<List, Int, Int, Int>((x, y) => x + y, [1, 2], [3, 4])")))
-  (is (equal "Cons(2, Cons(3, Nil))"
+  (is (equal "[2, 3]"
              (stdlib-format-source
               "main: () -> List(Int) = () => ap([`_ + 1`], [1, 2])")))
   (is (equal "Ok(2)"
@@ -539,18 +539,18 @@ main: () -> Vect(2, Int) = () =>
              (stdlib-format-source
               "main: () -> Result(Int, String) = () =>
   ap(pure((x: Int) => x + 1), pure(1))")))
-  (is (equal "Cons(2, Cons(4, Cons(6, Nil)))"
+  (is (equal "[2, 4, 6]"
              (stdlib-format-source
               "v: Vect(3, Int) = [1, 2, 3]
 main: () -> Vect(3, Int) = () => map((x: Int) => x * 2, v)")))
-  (is (equal "Cons(4, Cons(6, Nil))"
+  (is (equal "[4, 6]"
              (stdlib-format-source
               "main: () -> Vect(2, Int) = () =>
   zipWith((x: Int, y: Int) => x + y, [1, 2], [3, 4])")))
-  (is (equal "Cons(1, Cons(1, Nil))"
+  (is (equal "[1, 1]"
              (stdlib-format-source
               "main: () -> Vect(2, Int) = () => pure(1)")))
-  (is (equal "Cons(2, Cons(3, Nil))"
+  (is (equal "[2, 3]"
              (stdlib-format-source
               "main: () -> Vect(2, Int) = () =>
   ap(pure((x: Int) => x + 1), [1, 2])")))
@@ -559,7 +559,7 @@ main: () -> Vect(3, Int) = () => map((x: Int) => x * 2, v)")))
            "f: <A: Type>(A) -> A = <A>(x) => map((y: A) => y, x)"))))
 
 (test stdlib-string-char-and-show-apis
-  (is (equal "Cons(\"a\", Cons(\"b\", Cons(\"c\", Nil)))"
+  (is (equal "[\"a\", \"b\", \"c\"]"
              (stdlib-format-source
               "main: () -> List(String) = () => String.split(\"a,b,c\", \",\")")))
   (is (equal "\"a-b-c\""
@@ -689,7 +689,7 @@ main: () -> Int = () =>
               "std/zipper"
               "main: () -> Int = () =>
   TreeZipper.down(TreeZipper.fromTree(leaf<Int>())) |> ( (@Some(_)) => 0 <| (@None) => 7 )")))
-  (is (equal "Cons(10, Cons(99, Cons(30, Nil)))"
+  (is (equal "[10, 99, 30]"
              (stdlib-format-module
               "std/zipper"
               "main: () -> List(Int) = () =>
@@ -699,7 +699,7 @@ main: () -> Int = () =>
   )"))))
 
 (test stdlib-container-exports-and-instances
-  (is (equal "S(S(Z))"
+  (is (equal "2"
              (stdlib-format-module
               "std/set"
               "main: () -> Nat = () =>
@@ -711,7 +711,7 @@ main: () -> Int = () =>
               "main: () -> Bool = () =>
   let s = union<Int>(fromList<Int>([1, 2]), fromList<Int>([2, 3])) in
   member<Int>(3, s) == True")))
-  (is (equal "Cons(42, Nil)"
+  (is (equal "[42]"
              (stdlib-format-module
               "std/map"
               "main: () -> List(Int) = () =>
@@ -725,46 +725,46 @@ main: () -> Int = () =>
               "d: Dict(Int, Int) = insert<Int, Int>(1, 7, empty<Int, Int>())
 main: () -> Int = () =>
   toList<Int, Int>(d) |> ( (@Cons(p, _)) => p.second <| (@Nil) => 0 )")))
-  (is (equal "Cons(3, Cons(1, Cons(2, Nil)))"
+  (is (equal "[3, 1, 2]"
              (stdlib-format-module
               "std/sequence"
               "main: () -> List(Int) = () =>
   let s = snoc<Int>(cons<Int>(1, empty<Int>()), 2) in
   let s2 = cons<Int>(3, s) in
   toList<Int>(s2)")))
-  (is (equal "Cons(1, Cons(2, Nil))"
+  (is (equal "[1, 2]"
              (stdlib-format-module
               "std/sequence"
               "main: () -> List(Int) = () =>
   let s = fromList<Int>([1, 2, 3]) in
   let parts = splitAt<Int>(2, s) in
   toList<Int>(parts.left)")))
-  (is (equal "Cons(11, Cons(22, Nil))"
+  (is (equal "[11, 22]"
              (stdlib-format-module
               "std/sequence"
               "main: () -> List(Int) = () =>
   let a = fromList<Int>([1, 2]) in
   let b = fromList<Int>([10, 20]) in
   toList<Int>(Zip.zipWith<Sequence, Int, Int, Int>((x, y) => x + y, a, b))")))
-  (is (equal "S(S(Z))"
+  (is (equal "2"
              (stdlib-format-module
               "std/sequence"
               "main: () -> Nat = () =>
   let s = cons<Int>(1, cons<Int>(2, empty<Int>())) in
   length(s)")))
-  (is (equal "Cons(1, Cons(2, Nil))"
+  (is (equal "[1, 2]"
              (stdlib-format-module
               "std/queue"
               "main: () -> List(Int) = () =>
   let q = append<Int>(push<Int>(1, empty<Int>()), push<Int>(2, empty<Int>())) in
   toList<Int>(q)")))
-  (is (equal "Cons(1, Cons(2, Nil))"
+  (is (equal "[1, 2]"
              (stdlib-format-module
               "std/queue"
               "main: () -> List(Int) = () =>
   let q = push<Int>(2, push<Int>(1, fromList<Int>([0]))) in
   tail<Int>(q) |> ( (@Some(q2)) => toList<Int>(q2) <| (@None) => Nil )")))
-  (is (equal "Cons(2, Cons(3, Nil))"
+  (is (equal "[2, 3]"
              (stdlib-format-module
               "std/deque"
               "main: () -> List(Int) = () =>
@@ -780,7 +780,7 @@ main: () -> Int = () =>
               "main: () -> Int = () =>
   let d = pushFront<Int>(1, pushBack<Int>(2, empty<Int>())) in
   popBack<Int>(d) |> ( (@Some(p)) => p.value <| (@None) => 0 )")))
-  (is (equal "Cons(3, Cons(2, Cons(1, Nil)))"
+  (is (equal "[3, 2, 1]"
              (stdlib-format-module
               "std/stack"
               "main: () -> List(Int) = () =>
@@ -799,13 +799,13 @@ main: () -> Int = () =>
   let h = merge<Int>(insert<Int>(3, empty<Int>()), insert<Int>(1, empty<Int>())) in
   let @Some(v) = head<Int>(h) else 0 in
   v")))
-  (is (equal "Cons(2, Cons(3, Nil))"
+  (is (equal "[2, 3]"
              (stdlib-format-module
               "std/heap"
               "main: () -> List(Int) = () =>
   let h = fromList<Int>([3, 1, 2]) in
   tail<Int>(h) |> ( (@Some(t)) => toList<Int>(t) <| (@None) => Nil )")))
-  (is (equal "Cons(3, Cons(2, Nil))"
+  (is (equal "[3, 2]"
              (stdlib-format-module
               "std/hash-set"
               "main: () -> List(Int) = () =>
@@ -820,19 +820,19 @@ main: () -> Int = () =>
   let m2 = delete<Int, Int>(1, insert<Int, Int>(2, 9, m)) in
   let @Some(v) = lookup<Int, Int>(2, m2) else 0 in
   if member<Int, Int>(1, m2) then 99 else v")))
-  (is (equal "Cons(1, Cons(2, Nil))"
+  (is (equal "[1, 2]"
              (stdlib-format-module
               "std/hash-map"
               "main: () -> List(Int) = () =>
   let m = fromList<Int, Int>([{ first = 2, second = 20 }, { first = 1, second = 10 }]) in
   keys<Int, Int>(m)")))
-  (is (equal "S(S(Z))"
+  (is (equal "2"
              (stdlib-format-module
               "std/hash-map"
               "main: () -> Nat = () =>
   let m = fromList<Int, Int>([{ first = 1, second = 10 }, { first = 2, second = 20 }]) in
   length(m)")))
-  (is (equal "Cons(2, Cons(3, Cons(1, Nil)))"
+  (is (equal "[2, 3, 1]"
              (stdlib-format-module
               "std/sequence"
               "main: () -> List(Int) = () =>
@@ -840,7 +840,7 @@ main: () -> Int = () =>
   let @Some(h) = head<Sequence(Int), Int>(s) else Nil in
   let @Some(t) = tail<Sequence(Int)>(s) else Nil in
   toList<Int>(append<Sequence(Int)>(t, fromList<Int>([h])))")))
-  (is (equal "Cons(2, Cons(1, Nil))"
+  (is (equal "[2, 1]"
              (stdlib-format-module
               "std/queue"
               "main: () -> List(Int) = () =>
@@ -848,7 +848,7 @@ main: () -> Int = () =>
   let @Some(h) = Head.head<Queue(Int), Int>(q) else Nil in
   let @Some(t) = Tail.tail<Queue(Int)>(q) else Nil in
   toList<Int>(Append.append<Queue(Int)>(t, push<Int>(h, empty<Int>())))")))
-  (is (equal "Cons(99, Cons(10, Cons(20, Nil)))"
+  (is (equal "[99, 10, 20]"
              (stdlib-format-module
               "std/stack"
               "main: () -> List(Int) = () =>
@@ -866,73 +866,73 @@ asList = <T: Type, A: Type | Listable(T, A)>(x) => Listable.toList<T, A>(x)
                source))
 
 (test stdlib-listable-core-and-module-instances
-  (is (equal "Cons(1, Cons(2, Nil))"
+  (is (equal "[1, 2]"
              (stdlib-format-source
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList([1, 2])"))))
-  (is (equal "Cons('a', Cons('b', Nil))"
+  (is (equal "['a', 'b']"
              (stdlib-format-source
               (stdlib-listable-source
                "main: () -> List(Char) = () => asList(\"ab\")"))))
-  (is (equal "Cons(1, Cons(2, Cons(3, Nil)))"
+  (is (equal "[1, 2, 3]"
              (stdlib-format-source
               (stdlib-listable-source
                "v: Vect(3, Int) = [1, 2, 3]
 main: () -> List(Int) = () => asList(v)"))))
-  (is (equal "Cons(4, Cons(5, Nil))"
+  (is (equal "[4, 5]"
              (stdlib-format-source
               (stdlib-listable-source
                "v: Vect(2, Int) = [4, 5]
 a: Array(2, Int) = Array.fromVect(v)
 main: () -> List(Int) = () => asList(a)"))))
-  (is (equal "Cons(1, Cons(2, Cons(3, Nil)))"
+  (is (equal "[1, 2, 3]"
              (stdlib-format-module
               "std/set"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([3, 1, 2]))"))))
-  (is (equal "Cons({\"a\", 2}, Nil)"
+  (is (equal "[{\"a\", 2}]"
              (stdlib-format-module
               "std/map"
               (stdlib-listable-source
                "m: Map(String, Int) = fromList<String, Int>([{ first = \"a\", second = 2 }])
 main: () -> List(Pair(String, Int)) = () => asList(m)"))))
-  (is (equal "Cons(1, Cons(2, Nil))"
+  (is (equal "[1, 2]"
              (stdlib-format-module
               "std/queue"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([1, 2]))"))))
-  (is (equal "Cons(1, Cons(2, Nil))"
+  (is (equal "[1, 2]"
              (stdlib-format-module
               "std/deque"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([1, 2]))"))))
-  (is (equal "Cons(1, Cons(2, Nil))"
+  (is (equal "[1, 2]"
              (stdlib-format-module
               "std/stack"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([1, 2]))"))))
-  (is (equal "Cons(1, Cons(2, Nil))"
+  (is (equal "[1, 2]"
              (stdlib-format-module
               "std/sequence"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([1, 2]))"))))
-  (is (equal "Cons(1, Cons(2, Cons(3, Nil)))"
+  (is (equal "[1, 2, 3]"
              (stdlib-format-module
               "std/heap"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([3, 1, 2]))"))))
-  (is (equal "Cons(3, Cons(2, Cons(1, Nil)))"
+  (is (equal "[3, 2, 1]"
              (stdlib-format-module
               "std/hash-set"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([1, 2, 3]))"))))
-  (is (equal "Cons({1, \"a\"}, Nil)"
+  (is (equal "[{1, \"a\"}]"
              (stdlib-format-module
               "std/hash-map"
               (stdlib-listable-source
                "m: HashMap(Int, String) = fromList<Int, String>([{ first = 1, second = \"a\" }])
 main: () -> List(Pair(Int, String)) = () => asList(m)"))))
-  (is (equal "Cons(10, Cons(20, Cons(30, Nil)))"
+  (is (equal "[10, 20, 30]"
              (stdlib-format-module
               "std/zipper"
               (stdlib-listable-source
@@ -940,7 +940,7 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
   fromList<Int>(1, [10, 20, 30]) |> ( (@Some(z)) => asList(z) <| (@None) => Nil )")))))
 
 (test stdlib-finger-tree
-  (is (equal "Cons(0, Cons(1, Cons(2, Cons(3, Cons(4, Cons(6, Nil))))))"
+  (is (equal "[0, 1, 2, 3, 4, 6]"
              (stdlib-format-module
               "std/finger-tree"
               "main: () -> List(Int) = () =>
@@ -958,13 +958,13 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
               "std/finger-tree"
               "main: () -> Maybe(Int) = () => index<Int>(4, fromList<Int>([10, 20, 30, 40]))"
               :import-impl nil)))
-  (is (equal "S(S(S(S(S(Z)))))"
+  (is (equal "5"
              (stdlib-format-module
               "std/finger-tree"
               "main: () -> Nat = () =>
   length<Int>(append<Int>(fromList<Int>([1, 2]), fromList<Int>([3, 4, 5])))"
               :import-impl nil)))
-  (is (equal "Cons(1, Cons(2, Cons(3, Cons(4, Cons(5, Nil)))))"
+  (is (equal "[1, 2, 3, 4, 5]"
              (stdlib-format-module
               "std/finger-tree"
               "main: () -> List(Int) = () =>
@@ -979,14 +979,14 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
               "main: () -> Int = () =>
   let s = append<Sequence(Int)>(fromList<Int>([1, 2, 3, 4]), fromList<Int>([5, 6])) in
   index<Int>(2, s) |> ( (@Some(x)) => x <| (@None) => 0 )")))
-  (is (equal "Cons(1, Cons(2, Cons(3, Cons(4, Nil))))"
+  (is (equal "[1, 2, 3, 4]"
              (stdlib-format-module
               "std/sequence"
               "main: () -> List(Int) = () =>
   let s = fromList<Int>([1, 2, 3, 4, 5]) in
   let parts = splitAt<Int>(4, s) in
   toList<Int>(parts.left)")))
-  (is (equal "Cons(2, Cons(4, Cons(5, Nil)))"
+  (is (equal "[2, 4, 5]"
              (stdlib-format-module
               "std/heap"
               "main: () -> List(Int) = () =>
@@ -996,7 +996,7 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
 (test stdlib-qualified-core-names
   (is (castam::checked-program-p
        (castam:check-source "main: () -> std.Bool = () => True")))
-  (is (equal "Cons(2, Cons(3, Nil))"
+  (is (equal "[2, 3]"
              (castam::oracle-format-value
               (castam:run-source
                "main: () -> List(Int) = () =>

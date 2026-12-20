@@ -263,6 +263,70 @@
                          (core-effective-field-multiplicity field))))
          :inner-space t))))
 
+(defun repl-core-head-global-id (term)
+  (cond
+    ((core-app-group-p term)
+     (let ((function (core-app-group-function term)))
+       (and (core-global-p function) (core-global-id function))))
+    ((core-global-p term) (core-global-id term))
+    (t nil)))
+
+(defun repl-core-nat-integer (term)
+  (when (core-constructor-p term)
+    (let ((unique-id (core-constructor-unique-id term))
+          (arguments (core-constructor-arguments term)))
+      (cond
+        ((equal unique-id "std:Nat:ctor:Z") 0)
+        ((and (equal unique-id "std:Nat:ctor:S")
+              (= 1 (length arguments)))
+         (let ((inner (repl-core-nat-integer (first arguments))))
+           (and inner (1+ inner))))
+        (t nil)))))
+
+(defun repl-core-fin-integer (term)
+  (when (core-constructor-p term)
+    (let* ((owner (core-constructor-owner term))
+           (owner-id (repl-core-head-global-id owner))
+           (name (core-constructor-name term))
+           (arguments (core-constructor-arguments term)))
+      (when (and owner-id (string= owner-id "std:Fin"))
+        (cond
+          ((and (string= name "FZ") (null arguments)) 0)
+          ((and (string= name "FS") (= 1 (length arguments)))
+           (let ((inner (repl-core-fin-integer (first arguments))))
+             (and inner (1+ inner))))
+          (t nil))))))
+
+(defun repl-core-sequence-family (term)
+  (when (core-constructor-p term)
+    (let ((id (repl-core-head-global-id (core-constructor-owner term))))
+      (when (member id '("std:List" "std:Vect") :test #'string=)
+        id))))
+
+(defun repl-core-sequence-elements (term)
+  (let ((family (repl-core-sequence-family term))
+        (current term)
+        (elements nil)
+        (count 0))
+    (unless family
+      (return-from repl-core-sequence-elements (values nil nil)))
+    (loop
+      (unless (and (core-constructor-p current)
+                   (equal (repl-core-sequence-family current) family))
+        (return (values nil nil)))
+      (let ((name (core-constructor-name current))
+            (arguments (core-constructor-arguments current)))
+        (cond
+          ((and (string= name "Nil") (null arguments))
+           (return (values (nreverse elements) t)))
+          ((and (string= name "Cons") (= 2 (length arguments)))
+           (when (>= count 100000)
+             (return (values nil nil)))
+           (incf count)
+           (push (first arguments) elements)
+           (setf current (second arguments)))
+          (t (return (values nil nil))))))))
+
 (defun repl-core-term-doc (term)
   (cond
     ((core-global-p term)
@@ -299,15 +363,33 @@
          "(" ")"
          (mapcar #'repl-core-term-doc (core-app-group-arguments term))))))
     ((core-constructor-p term)
-     (let ((name (core-constructor-name term))
-           (arguments (core-constructor-arguments term)))
-       (if (null arguments)
-           (ftext name)
-           (fconcat
-            (ftext name)
-            (repl-doc-delimited
-             "(" ")"
-             (mapcar #'repl-core-term-doc arguments))))))
+     (let ((nat (repl-core-nat-integer term)))
+       (cond
+         (nat
+          (ftext (format nil "~D" nat)))
+         (t
+          (let ((fin (repl-core-fin-integer term)))
+            (cond
+              (fin
+               (ftext (format nil "~D" fin)))
+              (t
+               (multiple-value-bind (elements ok)
+                   (repl-core-sequence-elements term)
+                 (cond
+                   (ok
+                    (repl-doc-delimited
+                     "[" "]"
+                     (mapcar #'repl-core-term-doc elements)))
+                   (t
+                    (let ((name (core-constructor-name term))
+                          (arguments (core-constructor-arguments term)))
+                      (if (null arguments)
+                          (ftext name)
+                          (fconcat
+                           (ftext name)
+                           (repl-doc-delimited
+                            "(" ")"
+                            (mapcar #'repl-core-term-doc arguments)))))))))))))))
     ((core-choice-p term)
      (repl-choice-doc term))
     ((core-record-type-p term)
@@ -657,6 +739,23 @@
                         element element-type (1+ depth))))
         (ftext (oracle-format-value value)))))
 
+(defun repl-fin-choice-type-p (type)
+  (and (sem-choice-type-p type)
+       (equal "std:Fin" (sem-choice-type-source-global-id type))))
+
+(defun repl-sequence-choice-type-p (type)
+  (and (sem-choice-type-p type)
+       (member (sem-choice-type-source-global-id type)
+               '("std:List" "std:Vect")
+               :test #'string=)))
+
+(defun repl-sequence-element-type (type)
+  (let ((spec (find "Cons" (sem-choice-constructor-specs type)
+                    :key #'core-constructor-spec-name
+                    :test #'string=)))
+    (when spec
+      (first (eval-choice-payload-types type spec)))))
+
 (defun repl-format-typed-constructor-doc (value type depth)
   (let* ((specs (sem-choice-constructor-specs type))
          (unique-id (rt-constructor-unique-id value))
@@ -695,11 +794,36 @@
                 (handler-case (unwrap-semantic-newtype semantic-type)
                   (error () semantic-type))))
           (cond
+            ((and (rt-constructor-p value)
+                  (rt-nat-integer value))
+             (ftext (format nil "~D" (rt-nat-integer value))))
+            ((and (rt-constructor-p value)
+                  (repl-fin-choice-type-p unwrapped)
+                  (rt-fin-integer value))
+             (ftext (format nil "~D" (rt-fin-integer value))))
             ((and (rt-record-p value) (sem-record-type-p unwrapped))
              (repl-format-typed-record-doc value unwrapped depth))
             ((and (rt-array-p value)
                   (repl-array-element-type unwrapped))
              (repl-format-typed-array-doc value unwrapped depth))
+            ((and (rt-constructor-p value)
+                  (repl-sequence-choice-type-p unwrapped))
+             (multiple-value-bind (elements ok)
+                 (rt-list-elements value)
+               (if (not ok)
+                   (ftext (oracle-format-value value))
+                   (if (null elements)
+                       (ftext "[]")
+                       (let ((element-type
+                               (repl-sequence-element-type unwrapped)))
+                         (if (null element-type)
+                             (ftext (oracle-format-value value))
+                             (repl-doc-delimited
+                              "[" "]"
+                              (loop for element in elements
+                                    collect
+                                    (repl-format-typed-value-doc
+                                     element element-type (1+ depth))))))))))
             ((and (rt-constructor-p value)
                   (sem-choice-type-p unwrapped))
              (repl-format-typed-constructor-doc value unwrapped depth))

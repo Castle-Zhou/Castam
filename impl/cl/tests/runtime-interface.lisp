@@ -216,7 +216,7 @@
       (is (eq :os-world (castam::rt-handle-representation running-world)))
       (is (eq :running (castam::rt-handle-state running-world)))
       (is (castam::rt-io-witness-p io1))
-      (is (equal "Cons(\"arg1\", Nil)"
+      (is (equal "[\"arg1\"]"
                  (castam::oracle-format-value args)))
       (let* ((result nil)
              (printed

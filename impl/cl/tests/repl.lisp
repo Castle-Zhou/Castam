@@ -178,7 +178,7 @@
     (is (search "defined x" output))
     (is (search "42: Int" output))
     (is (search "defined f" output))
-    (is (search "Cons(1, Cons(2, Nil)): List(Int)" output))
+    (is (search "[1, 2]: List(Int)" output))
     (is (search "List(Int)" output))))
 
 (test repl-diagnostic-source-snippet
@@ -210,12 +210,30 @@
     (is (search "defined v" output))
     (is (search "elaborate/type-mismatch" error-output))
     (is (search (format nil
-                        "  expected: Vect(S(S(S(Z))), Int)~%  actual:   Vect(S(S(Z)), Int)~%")
+                        "  expected: Vect(3, Int)~%  actual:   Vect(2, Int)~%")
                 error-output)))
   (let ((term (castam::make-core-meta :cell (castam::make-meta-cell :id 1))))
     (is (equal "?1"
                (castam::repl-format-doc-string
                 (castam::repl-core-term-doc term))))))
+
+(test repl-numeric-and-sequence-value-display
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       '("S(S(S(Z)))"
+         "2 as Fin(3)"
+         "0 as Fin(3)"
+         "[1, 2, 3]"
+         "v: Vect(3, Int) = [10, 20, 30]"
+         "v"
+         ":quit"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search "3: Nat" output))
+    (is (search "2: Fin(3)" output))
+    (is (search "0: Fin(3)" output))
+    (is (search "[1, 2, 3]: List(Int)" output))
+    (is (search "[10, 20, 30]: Vect(3, Int)" output))))
 
 (test repl-typed-hole-goals-and-context
   (multiple-value-bind (code output error-output)

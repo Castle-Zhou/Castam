@@ -257,14 +257,14 @@ plusLocal <- (@Z, b) => b
 main: () -> Nat = () => plusLocal(S(Z), S(S(Z)))")
          (value (castam:run-source source)))
     (is (castam::rt-constructor-p value))
-    (is (equal "S(S(S(Z)))" (castam::oracle-format-value value))))
+    (is (equal "3" (castam::oracle-format-value value))))
   (let* ((source "IntList <- choice { Nil, Cons(Int, IntList) }
 lenIntList: IntList -> Nat
 lenIntList <- (@Nil) => Z
             <| (@Cons(_, cdr)) => S(lenIntList(cdr))
 main: () -> Nat = () => lenIntList(Cons(1, Cons(2, Nil)))")
          (value (castam:run-source source)))
-    (is (equal "S(S(Z))" (castam::oracle-format-value value))))
+    (is (equal "2" (castam::oracle-format-value value))))
   (let* ((source "Maybe = choice { Some(Int), None }
 PairRec = { a: Maybe, b: Maybe }
 main: () -> Int = () =>

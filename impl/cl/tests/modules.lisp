@@ -467,7 +467,7 @@ main: () -> Int = () => Array.at(1, updated) + Array.at(1, arr)")))
              (modules-format
               "arr: Array(3, Int) = [1, 2, 3]
 main: () -> Array(3, Int) = () => Array.modify(1, 9, arr)")))
-  (is (equal "Cons(4, Cons(5, Cons(6, Nil)))"
+  (is (equal "[4, 5, 6]"
              (modules-format
               "vec: Vect(3, Int) = [4, 5, 6]
 arr: Array(3, Int) = Array.fromVect(vec)
@@ -1069,7 +1069,7 @@ main: () -> Maybe(Int) = () => head<Int>(empty<Int>())"))
                          (castam::diagnostic-message result))
                    (castam::oracle-format-value result))))))
     (is (equal "None" (funcall format-result "projected")))
-    (is (equal "Cons(1, Cons(2, Nil))" (funcall format-result "inserted")))
+    (is (equal "[1, 2]" (funcall format-result "inserted")))
     (is (equal "Some(1)" (funcall format-result "fromlist")))
     (is (equal "None" (funcall format-result "destructured")))
     (is (equal "None" (funcall format-result "opened")))

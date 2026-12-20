@@ -93,6 +93,49 @@
 (defun oracle-format-character (character)
   (format-character-literal character))
 
+(defun rt-nat-integer (value)
+  (when (rt-constructor-p value)
+    (let ((unique-id (rt-constructor-unique-id value))
+          (slots (rt-constructor-slots value)))
+      (cond
+        ((equal unique-id "std:Nat:ctor:Z") 0)
+        ((and (equal unique-id "std:Nat:ctor:S")
+              (= 1 (length slots)))
+         (let ((inner (rt-nat-integer (first slots))))
+           (and inner (1+ inner))))
+        (t nil)))))
+
+(defun rt-fin-integer (value)
+  (when (rt-constructor-p value)
+    (let ((name (rt-constructor-name value))
+          (slots (rt-constructor-slots value)))
+      (cond
+        ((and (string= name "FZ") (null slots)) 0)
+        ((and (string= name "FS") (= 1 (length slots)))
+         (let ((inner (rt-fin-integer (first slots))))
+           (and inner (1+ inner))))
+        (t nil)))))
+
+(defun rt-list-elements (value)
+  (let ((current value)
+        (elements nil)
+        (count 0))
+    (loop
+      (unless (rt-constructor-p current)
+        (return (values nil nil)))
+      (let ((name (rt-constructor-name current))
+            (slots (rt-constructor-slots current)))
+        (cond
+          ((and (string= name "Nil") (null slots))
+           (return (values (nreverse elements) t)))
+          ((and (string= name "Cons") (= 2 (length slots)))
+           (when (>= count 100000)
+             (return (values nil nil)))
+           (incf count)
+           (push (first slots) elements)
+           (setf current (second slots)))
+          (t (return (values nil nil))))))))
+
 (defun cl-format-value (value)
   (typecase value
     (rt-integer
@@ -122,18 +165,36 @@
     (rt-receiver
      "#<receiver>")
     (rt-constructor
-     (let ((unique-id (rt-constructor-unique-id value))
-           (name (rt-constructor-name value))
-           (slots (rt-constructor-slots value)))
+     (let ((nat-value (rt-nat-integer value)))
        (cond
-         ((equal unique-id *true-constructor-unique-id*)
-          *true-constructor-name*)
-         ((equal unique-id *false-constructor-unique-id*)
-          *false-constructor-name*)
-         ((null slots) name)
-         (t (format nil "~A(~{~A~^, ~})"
-                    name
-                    (mapcar #'cl-format-value slots))))))
+         (nat-value
+          (format nil "~D" nat-value))
+         (t
+          (let ((fin-value (rt-fin-integer value)))
+            (cond
+              (fin-value
+               (format nil "~D" fin-value))
+              (t
+               (let ((unique-id (rt-constructor-unique-id value))
+                     (name (rt-constructor-name value))
+                     (slots (rt-constructor-slots value)))
+                 (cond
+                   ((equal unique-id *true-constructor-unique-id*)
+                    *true-constructor-name*)
+                   ((equal unique-id *false-constructor-unique-id*)
+                    *false-constructor-name*)
+                   (t
+                    (multiple-value-bind (elements ok)
+                        (rt-list-elements value)
+                      (cond
+                        (ok
+                         (format nil "[~{~A~^, ~}]"
+                                 (mapcar #'cl-format-value elements)))
+                        ((null slots) name)
+                        (t (format nil "~A(~{~A~^, ~})"
+                                   name
+                                   (mapcar #'cl-format-value
+                                           slots)))))))))))))))
     (rt-closure
      "#<function>")
     (rt-wf-rec

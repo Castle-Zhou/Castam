@@ -398,9 +398,9 @@ main: () -> Nat = () => add(2, 3)")
                   :arguments nil)
                  erased)))
     (is (castam::rt-constructor-p value))
-    (is (equal "S(S(S(S(S(Z)))))"
+    (is (equal "5"
                (castam::oracle-format-value value)))
-    (is (equal "S(S(S(S(S(Z)))))"
+    (is (equal "5"
                (castam::oracle-format-value
                 (castam:run-source source))))))
 

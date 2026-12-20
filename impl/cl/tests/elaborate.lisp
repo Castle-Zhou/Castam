@@ -362,7 +362,7 @@ PIN {
 }
 main: () -> Int = () => PIN.double(21)")))
                (castam::oracle-format-value value))))
-  (is (equal "S(S(Z))"
+  (is (equal "2"
              (let ((value
                      (castam:run-source
                       "PIN = newtype String
@@ -459,7 +459,7 @@ PIN { answer: Int = 41 }
 @{ result @ answer } = PIN
 main: () -> Int = () => result")))
                (castam::oracle-format-value value))))
-  (is (equal "S(S(S(Z)))"
+  (is (equal "3"
              (let ((value
                      (castam:run-source
                       "main: () -> Nat = () => (length(\"abc\") where String)")))
