@@ -146,20 +146,69 @@
              (lsp-server-documents server))
     (nreverse documents)))
 
-(defun lsp-publish-all-open-diagnostics (server)
+(defun lsp-diagnostic-identities (diagnostics)
+  (mapcar #'diagnostic-identity-key diagnostics))
+
+(defun lsp-analyze-document-and-update (server document)
+  (let* ((uri (lsp-document-uri document))
+         (old-analysis (gethash uri (lsp-server-analyses server)))
+         (old-diagnostics
+           (when old-analysis
+             (lsp-analysis-diagnostics-for-document
+              old-analysis document)))
+         (analysis (lsp-analyze-document server document))
+         (new-diagnostics
+           (lsp-analysis-diagnostics-for-document analysis document)))
+    (setf (gethash uri (lsp-server-analyses server)) analysis)
+    (unless (and old-analysis
+                 (equal (lsp-diagnostic-identities old-diagnostics)
+                        (lsp-diagnostic-identities new-diagnostics)))
+      (lsp-send-document-diagnostics server document new-diagnostics))
+    analysis))
+
+(defun lsp-document-dependents (server document)
+  (let ((path-key (source-path-key (lsp-document-path document)))
+        (uri (lsp-document-uri document))
+        (dependents nil))
+    (dolist (other (lsp-open-documents server))
+      (unless (string= (lsp-document-uri other) uri)
+        (let ((analysis
+                (gethash (lsp-document-uri other)
+                         (lsp-server-analyses server))))
+          (when (and analysis
+                     (some
+                      (lambda (info)
+                        (let ((path (workspace-module-info-path info)))
+                          (and path
+                               (string= (source-path-key path)
+                                        path-key))))
+                      (analysis-result-workspace-modules analysis)))
+            (push other dependents)))))
+    (nreverse dependents)))
+
+(defun lsp-rebuild-workspace-from-analyses (server)
   (let ((analyses nil))
-    (dolist (document (lsp-open-documents server))
-      (let* ((uri (lsp-document-uri document))
-             (analysis (lsp-analyze-document server document))
-             (diagnostics
-               (lsp-analysis-diagnostics-for-document analysis document)))
-        (setf (gethash uri (lsp-server-analyses server)) analysis)
-        (push analysis analyses)
-        (lsp-send-document-diagnostics server document diagnostics)))
+    (maphash (lambda (uri analysis)
+               (declare (ignore uri))
+               (push analysis analyses))
+             (lsp-server-analyses server))
     (setf (lsp-server-workspace server)
           (lsp-workspace-rebuild
-           (nreverse analyses)
+           (sort analyses
+                 #'string<
+                 :key (lambda (analysis)
+                        (let ((path (analysis-result-path analysis)))
+                          (if path (namestring path) ""))))
            :fallback-entries (lsp-builtin-workspace-entries server)))))
+
+(defun lsp-recheck-documents (server documents)
+  (let ((seen (make-hash-table :test #'equal)))
+    (dolist (document documents)
+      (when (and document
+                 (not (gethash (lsp-document-uri document) seen)))
+        (setf (gethash (lsp-document-uri document) seen) t)
+        (lsp-analyze-document-and-update server document))))
+  (lsp-rebuild-workspace-from-analyses server))
 
 (defun lsp-text-end-position (text)
   (let ((line 0)
@@ -2142,10 +2191,15 @@
               (version (json-object-get text-document "version")))
           (when (and (stringp uri) (stringp text))
             (handler-case
-                (progn
-                  (lsp-document-open server uri text
-                                     (if (integerp version) version 0))
-                  (lsp-publish-all-open-diagnostics server))
+                (let* ((document
+                         (lsp-document-open
+                          server uri text
+                          (if (integerp version) version 0)))
+                       (affected
+                         (append
+                          (list document)
+                          (lsp-document-dependents server document))))
+                  (lsp-recheck-documents server affected))
               (lsp-transport-error (condition)
                 (lsp-log server "cannot open ~S: ~A" uri condition)))))))))
 
@@ -2166,11 +2220,16 @@
                                   :test #'string=)))
             (let ((text (json-object-get last-change "text")))
               (if (stringp text)
-                  (progn
-                    (lsp-document-change
-                     server uri text
-                     (if (integerp version) version 0))
-                    (lsp-publish-all-open-diagnostics server))
+                  (let ((document
+                          (lsp-document-change
+                           server uri text
+                           (if (integerp version) version 0))))
+                    (when document
+                      (lsp-recheck-documents
+                       server
+                       (append
+                        (list document)
+                        (lsp-document-dependents server document)))))
                   (lsp-log server "missing text in didChange for ~S" uri)))))))))
 
 (defun lsp-handle-did-close (server params)
@@ -2179,9 +2238,17 @@
       (when (json-object-p text-document)
         (let ((uri (json-object-get text-document "uri")))
           (when (stringp uri)
-            (lsp-document-close server uri)
-            (lsp-publish-empty-diagnostics server uri)
-            (lsp-publish-all-open-diagnostics server)))))))
+            (let ((document (lsp-document-lookup server uri)))
+              (if document
+                  (let ((dependents
+                          (lsp-document-dependents server document)))
+                    (lsp-document-close server uri)
+                    (remhash uri (lsp-server-analyses server))
+                    (lsp-publish-empty-diagnostics server uri)
+                    (if dependents
+                        (lsp-recheck-documents server dependents)
+                        (lsp-rebuild-workspace-from-analyses server)))
+                  (lsp-publish-empty-diagnostics server uri)))))))))
 
 (defun lsp-cancel-request (server id)
   (setf (gethash id (lsp-server-cancelled-requests server)) t)

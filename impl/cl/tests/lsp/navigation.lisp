@@ -813,6 +813,125 @@ main: (Point) -> Int = p =>
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-incremental-document-recheck
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (util-file (merge-pathnames "util.ctm" root))
+         (main-file (merge-pathnames "main.ctm" root))
+         (other-file (merge-pathnames "other.ctm" root))
+         (util-uri (castam::lsp-file-uri util-file))
+         (main-uri (castam::lsp-file-uri main-file))
+         (other-uri (castam::lsp-file-uri other-file))
+         (util-v1 "double: Int -> Int = x => x * 2
+export { double }")
+         (main-v1 "import(\"util\")
+main: () -> Int = () => double(21)")
+         (other-v1 "value: Int = 1")
+         (util-v2 "double: String -> String = x => x
+export { double }")
+         (other-v2 "value: Int = \"bad\""))
+    (unwind-protect
+         (progn
+           (cli-write-file root "util.ctm" util-v1)
+           (cli-write-file root "main.ctm" main-v1)
+           (cli-write-file root "other.ctm" other-v1)
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-notification
+                  "textDocument/didOpen"
+                  (castam::lsp-json-object
+                   "textDocument"
+                   (castam::lsp-json-object
+                    "uri" util-uri "version" 1 "text" util-v1)))
+                 (lsp-test-notification
+                  "textDocument/didOpen"
+                  (castam::lsp-json-object
+                   "textDocument"
+                   (castam::lsp-json-object
+                    "uri" main-uri "version" 1 "text" main-v1)))
+                 (lsp-test-notification
+                  "textDocument/didOpen"
+                  (castam::lsp-json-object
+                   "textDocument"
+                   (castam::lsp-json-object
+                    "uri" other-uri "version" 1 "text" other-v1)))
+                 (lsp-test-notification
+                  "textDocument/didChange"
+                  (castam::lsp-json-object
+                   "textDocument"
+                   (castam::lsp-json-object
+                    "uri" util-uri "version" 2)
+                   "contentChanges"
+                   (castam::make-json-array
+                    :items
+                    (list (castam::lsp-json-object
+                           "text" util-v2)))))
+                 (lsp-test-notification
+                  "textDocument/didChange"
+                  (castam::lsp-json-object
+                   "textDocument"
+                   (castam::lsp-json-object
+                    "uri" other-uri "version" 2)
+                   "contentChanges"
+                   (castam::make-json-array
+                    :items
+                    (list (castam::lsp-json-object
+                           "text" other-v2)))))
+                 (lsp-test-request 1 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (let ((notifications
+                     (lsp-test-messages-with-method
+                      messages "textDocument/publishDiagnostics"))
+                   (seen nil))
+               (dolist (notification notifications)
+                 (let* ((params
+                          (castam::json-object-get
+                           notification "params"))
+                        (uri (castam::json-object-get params "uri"))
+                        (version
+                          (castam::json-object-get params "version"))
+                        (diagnostics
+                          (castam::json-array-items
+                           (castam::json-object-get
+                            params "diagnostics"))))
+                   (push (list uri version (length diagnostics))
+                         seen)))
+               (setf seen (nreverse seen))
+               (labels ((count-uri (uri)
+                          (count-if
+                           (lambda (entry)
+                             (equal (first entry) uri))
+                           seen))
+                        (published-version-p (uri version)
+                          (find-if
+                           (lambda (entry)
+                             (and (equal (first entry) uri)
+                                  (= (second entry) version)))
+                           seen)))
+                 ;; 打开三份文档各发布一次
+                 (is (published-version-p util-uri 1))
+                 (is (published-version-p main-uri 1))
+                 (is (published-version-p other-uri 1))
+                 ;; util 签名变化后依赖它的 main 重查并报告新诊断，
+                 ;; util 自身诊断未变不重复发布
+                 (is (not (published-version-p util-uri 2)))
+                 (is (find-if
+                      (lambda (entry)
+                        (and (equal (first entry) main-uri)
+                             (plusp (third entry))))
+                      seen))
+                 ;; other 独立变化只影响自己
+                 (is (published-version-p other-uri 2))
+                 (is (= 1 (count-uri util-uri)))
+                 (is (= 2 (count-uri main-uri)))
+                 (is (= 2 (count-uri other-uri)))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-workspace-definition-hover-and-completion
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))
