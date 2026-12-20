@@ -799,6 +799,40 @@
             (lsp-server-virtual-document-source server) nil
             (lsp-server-virtual-document-entries server) nil))))
 
+(defun lsp-workspace-symbol-kind (entry)
+  (case (lsp-workspace-entry-kind entry)
+    ((:function :recursive-function :oracle) 12)
+    (:constructor 22)
+    ((:inductive :choice) 10)
+    (:interface 11)
+    (:method 6)
+    (:record-type 23)
+    ((:nominal :builtin-type :type) 5)
+    (otherwise 13)))
+
+(defun lsp-workspace-symbols-result (server params)
+  (let ((query (and (json-object-p params)
+                    (json-object-get params "query"))))
+    (if (not (stringp query))
+        (make-json-array :items nil)
+        (let ((index (lsp-server-workspace server))
+              (normalized (string-downcase query))
+              (items nil))
+          (when index
+            (dolist (name (lsp-workspace-all-names index))
+              (when (search normalized (string-downcase name))
+                (let* ((entry (first (lsp-workspace-entries index name)))
+                       (location
+                         (and entry
+                              (lsp-entry-location-object server entry))))
+                  (when location
+                    (push (lsp-json-object
+                           "name" name
+                           "kind" (lsp-workspace-symbol-kind entry)
+                           "location" location)
+                          items))))))
+          (make-json-array :items (nreverse items))))))
+
 (defun lsp-params-document-and-position (params)
   (let* ((text-document
            (and (json-object-p params)
@@ -2177,6 +2211,7 @@
     "textDocumentSync" 1
     "documentFormattingProvider" :true
     "documentSymbolProvider" :true
+    "workspaceSymbolProvider" :true
     "hoverProvider" :true
     "definitionProvider" :true
     "referencesProvider" :true
@@ -2353,6 +2388,11 @@
             (lsp-send server
                       (lsp-json-rpc-result
                        id (lsp-document-symbols-result server params)))))
+         ((string= method "workspace/symbol")
+          (when request-p
+            (lsp-send server
+                      (lsp-json-rpc-result
+                       id (lsp-workspace-symbols-result server params)))))
          ((string= method "textDocument/definition")
           (when request-p
             (lsp-send server

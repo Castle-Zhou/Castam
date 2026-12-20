@@ -813,6 +813,116 @@ main: (Point) -> Int = p =>
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-workspace-symbol-query
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "foo: Int -> Int = x => x
+Color = choice { Red, Blue }
+Point = { a: Int }"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-request
+                1 "initialize"
+                (castam::lsp-json-object
+                 "rootUri"
+                 (castam::lsp-file-uri (namestring root))))
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                2 "workspace/symbol"
+                (castam::lsp-json-object "query" "Point"))
+               (lsp-test-request
+                3 "workspace/symbol"
+                (castam::lsp-json-object "query" "red"))
+               (lsp-test-request
+                4 "workspace/symbol"
+                (castam::lsp-json-object "query" "foo"))
+               (lsp-test-request 5 "workspace/symbol"
+                                 (castam::lsp-json-object "query" ""))
+               (lsp-test-request 6 "workspace/symbol" :null)
+               (lsp-test-request 7 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((responses
+                    (remove-if
+                     (lambda (message)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get message "method")))
+                     messages)))
+             (labels ((result-for (id)
+                        (find id responses
+                              :key (lambda (message)
+                                     (castam::json-object-get
+                                      message "id"))
+                              :test #'equal)))
+               (let* ((initialize
+                        (castam::json-object-get
+                         (result-for 1) "result"))
+                      (capabilities
+                        (castam::json-object-get
+                         initialize "capabilities")))
+                 (is (eq :true
+                         (castam::json-object-get
+                          capabilities "workspaceSymbolProvider"))))
+               (let* ((items
+                        (castam::json-array-items
+                         (castam::json-object-get
+                          (result-for 2) "result")))
+                      (item (first items)))
+                 (is (= 1 (length items)))
+                 (is (equal "Point"
+                            (castam::json-object-get item "name")))
+                 (is (= 23 (castam::json-object-get item "kind")))
+                 (is (search "main.ctm"
+                             (castam::json-object-get
+                              (castam::json-object-get item "location")
+                              "uri"))))
+               (let* ((items
+                        (castam::json-array-items
+                         (castam::json-object-get
+                          (result-for 3) "result")))
+                      (item
+                        (find-if
+                         (lambda (item)
+                           (equal "Red"
+                                  (castam::json-object-get item "name")))
+                         items)))
+                 (is (not (null item)))
+                 (when item
+                   (is (= 22 (castam::json-object-get item "kind")))))
+               (let* ((items
+                        (castam::json-array-items
+                         (castam::json-object-get
+                          (result-for 4) "result")))
+                      (item (first items)))
+                 (is (= 1 (length items)))
+                 (is (equal "foo"
+                            (castam::json-object-get item "name")))
+                 (is (= 12 (castam::json-object-get item "kind"))))
+               (is (plusp
+                    (length
+                     (castam::json-array-items
+                      (castam::json-object-get
+                       (result-for 5) "result")))))
+               (is (null
+                    (castam::json-array-items
+                     (castam::json-object-get
+                      (result-for 6) "result")))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-incremental-document-recheck
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))
