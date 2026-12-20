@@ -15,6 +15,7 @@
   history)
 
 (defparameter *repl-format-module-name* "main")
+(defvar *repl-binder-scope* nil)
 
 (defun repl-trim (string)
   (string-trim '(#\Space #\Tab #\Return #\Newline) string))
@@ -120,73 +121,101 @@
   (fconcat (ftext (repl-multiplicity-prefix multiplicity))
            (repl-core-term-doc term)))
 
+(defun repl-binder-anonymous-p (binder)
+  (let ((name (core-binder-name binder)))
+    (or (null name)
+        (zerop (length name))
+        (char= (char name 0) #\$))))
+
 (defun repl-binder-doc (binder)
   (let* ((name (core-binder-name binder))
          (type (core-binder-type binder))
-         (multiplicity (core-effective-binder-multiplicity binder))
-         (anonymous-p (or (null name)
-                          (zerop (length name))
-                          (char= (char name 0) #\$))))
-    (if anonymous-p
+         (multiplicity
+           (if (eq (core-binder-visibility binder) :implicit)
+               (core-binder-multiplicity binder)
+               (core-effective-binder-multiplicity binder))))
+    (if (repl-binder-anonymous-p binder)
         (repl-annotated-type-doc type multiplicity)
         (fconcat (ftext name) (ftext ": ")
                  (repl-annotated-type-doc type multiplicity)))))
 
-(defun repl-pi-group-doc (term)
-  (let* ((binders (remove-if
-                   (lambda (binder)
-                     (member (core-binder-role binder)
-                             '(:dictionary :proof)))
-                   (core-pi-group-binders term)))
-         (implicit
-           (remove-if-not
-            (lambda (binder)
-              (eq (core-binder-visibility binder) :implicit))
-            binders))
-         (explicit
-           (remove-if-not
-            (lambda (binder)
-              (eq (core-binder-visibility binder) :explicit))
-            binders))
-         (prefix
-           (if implicit
-               (fconcat
-                (ftext "<")
-                (fjoin (ftext ", ")
-                       (mapcar #'repl-binder-doc implicit))
-                (ftext "> "))
-               (fempty)))
-         (explicit-text
-           (cond
-             ((null explicit) (ftext "() ->"))
-             ((and (= 1 (length explicit))
-                   (let ((name (core-binder-name (first explicit))))
-                     (or (null name)
-                         (zerop (length name))
-                         (char= (char name 0) #\$))))
-              (fconcat (repl-binder-doc (first explicit))
-                       (ftext " ->")))
-             (t
-              (fconcat
-               (ftext "(")
-               (fjoin (ftext ", ")
-                      (mapcar #'repl-binder-doc explicit))
-               (ftext ") ->")))))
-         (result
-           (repl-annotated-type-doc
-            (core-pi-group-result term)
-            (core-effective-pi-result-multiplicity term)))
-         (outer-multiplicity (core-pi-group-multiplicity term))
-         (body
-           (fgroup
-            (fconcat prefix explicit-text
-                     (fnest 2 (fconcat (fline) result))))))
-    (if (eq outer-multiplicity :default)
-        body
-        (fconcat (ftext (repl-multiplicity-prefix outer-multiplicity))
-                 (ftext "(")
-                 body
-                 (ftext ")")))))
+(defun repl-pi-group-doc (term &key force-explicit-parens)
+  (let* ((all-binders (core-pi-group-binders term))
+         (implicit-docs nil)
+         (explicit-docs nil)
+         (implicit-binders nil)
+         (explicit-binders nil)
+         (scope *repl-binder-scope*))
+    (dolist (binder all-binders)
+      (when (not (member (core-binder-role binder)
+                         '(:dictionary :proof)))
+        (let ((doc (let ((*repl-binder-scope* scope))
+                     (repl-binder-doc binder))))
+          (if (eq (core-binder-visibility binder) :implicit)
+              (progn
+                (push doc implicit-docs)
+                (push binder implicit-binders))
+              (progn
+                (push doc explicit-docs)
+                (push binder explicit-binders)))))
+      (setf scope
+            (cons (unless (repl-binder-anonymous-p binder)
+                    (core-binder-name binder))
+                  scope)))
+    (setf implicit-docs (nreverse implicit-docs)
+          explicit-docs (nreverse explicit-docs)
+          implicit-binders (nreverse implicit-binders)
+          explicit-binders (nreverse explicit-binders))
+    (let* ((result-term (core-pi-group-result term))
+           (merge-p (and implicit-docs
+                         (null explicit-docs)
+                         (core-pi-group-p result-term)))
+           (prefix
+             (if implicit-docs
+                 (fconcat
+                  (ftext "<")
+                  (fjoin (ftext ", ") implicit-docs)
+                  (ftext ">"))
+                 (fempty)))
+           (result-doc
+             (let ((*repl-binder-scope* scope))
+               (if merge-p
+                   (repl-pi-group-doc result-term
+                                      :force-explicit-parens t)
+                   (repl-annotated-type-doc
+                    result-term
+                    (core-effective-pi-result-multiplicity term)))))
+           (outer-multiplicity (core-pi-group-multiplicity term))
+           (body
+             (if merge-p
+                 (fgroup (fconcat prefix result-doc))
+                 (let ((explicit-text
+                         (cond
+                           ((null explicit-docs)
+                            (ftext "() ->"))
+                           ((and (not force-explicit-parens)
+                                 (null implicit-docs)
+                                 (= 1 (length explicit-binders))
+                                 (repl-binder-anonymous-p
+                                  (first explicit-binders)))
+                            (fconcat (first explicit-docs)
+                                     (ftext " ->")))
+                           (t
+                            (fconcat
+                             (ftext "(")
+                             (fjoin (ftext ", ") explicit-docs)
+                             (ftext ") ->"))))))
+                   (fgroup
+                    (fconcat prefix explicit-text
+                             (fnest 2
+                                    (fconcat (fline)
+                                             result-doc))))))))
+      (if (eq outer-multiplicity :default)
+          body
+          (fconcat (ftext (repl-multiplicity-prefix outer-multiplicity))
+                   (ftext "(")
+                   body
+                   (ftext ")"))))))
 
 (defun repl-choice-doc (term)
   (let ((constructors (core-choice-constructors term)))
@@ -239,7 +268,11 @@
                      (repl-core-term-doc level-term)
                      (ftext ")"))))))
     ((core-var-p term)
-     (ftext (format nil "_~D" (core-var-index term))))
+     (let* ((index (core-var-index term))
+            (name (nth index *repl-binder-scope*)))
+       (if (and name (plusp (length name)))
+           (ftext name)
+           (ftext (format nil "_~D" index)))))
     ((core-pi-group-p term)
      (repl-pi-group-doc term))
     ((core-lam-group-p term)
@@ -309,7 +342,7 @@
      (ftext (format nil "~S" (core-term->s-expression term))))))
 
 (defun repl-format-doc-string (doc)
-  (render-fmt-doc doc 100))
+  (render-fmt-doc doc *format-line-width*))
 
 (defun repl-read-source-file (path)
   (with-open-file (stream path
