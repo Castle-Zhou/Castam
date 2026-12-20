@@ -385,7 +385,21 @@ main: () -> Int = () => 1"))
                               "documentSymbolProvider")))
                (is (eq :true (castam::json-object-get
                               capabilities
-                              "inlayHintProvider"))))
+                              "inlayHintProvider")))
+               (let ((code-actions
+                       (castam::json-object-get
+                        capabilities "codeActionProvider")))
+                 (is (not (null code-actions)))
+                 (is (member "quickfix"
+                             (castam::json-array-items
+                              (castam::json-object-get
+                               code-actions "codeActionKinds"))
+                             :test #'string=))
+                 (is (member "refactor"
+                             (castam::json-array-items
+                              (castam::json-object-get
+                               code-actions "codeActionKinds"))
+                             :test #'string=))))
              (is (= 2 (castam::json-object-get shutdown-response "id")))
              (is (eq :null (castam::json-object-get
                             shutdown-response "result"))))

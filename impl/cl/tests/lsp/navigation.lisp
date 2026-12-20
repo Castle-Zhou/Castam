@@ -1284,6 +1284,158 @@ annotated = (x: Int) => x"))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-code-actions
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "PIN = newtype String
+PIN2 = newtype PIN
+main: () -> PIN2 = () => \"abc\" as PIN as PIN2
+bad: Int = let value = 1 in valu"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-request
+                1 "initialize"
+                (castam::lsp-json-object
+                 "rootUri"
+                 (castam::lsp-file-uri (namestring root))))
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                2 "textDocument/codeAction"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "range"
+                 (castam::lsp-json-object
+                  "start" (castam::lsp-json-object
+                           "line" 3 "character" 0)
+                  "end" (castam::lsp-json-object
+                         "line" 3 "character" 50))
+                 "context"
+                 (castam::lsp-json-object
+                  "only"
+                  (castam::make-json-array
+                   :items (list "quickfix")))))
+               (lsp-test-request
+                3 "textDocument/codeAction"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "range"
+                 (castam::lsp-json-object
+                  "start" (castam::lsp-json-object
+                           "line" 2 "character" 0)
+                  "end" (castam::lsp-json-object
+                         "line" 2 "character" 60))
+                 "context"
+                 (castam::lsp-json-object
+                  "only"
+                  (castam::make-json-array
+                   :items (list "refactor")))))
+               (lsp-test-request
+                4 "textDocument/codeAction"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "range"
+                 (castam::lsp-json-object
+                  "start" (castam::lsp-json-object
+                           "line" 2 "character" 0)
+                  "end" (castam::lsp-json-object
+                         "line" 2 "character" 60))
+                 "context"
+                 (castam::lsp-json-object
+                  "only"
+                  (castam::make-json-array
+                   :items (list "quickfix")))))
+               (lsp-test-request
+                5 "textDocument/codeAction"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "range"
+                 (castam::lsp-json-object
+                  "start" (castam::lsp-json-object
+                           "line" 3 "character" 0)
+                  "end" (castam::lsp-json-object
+                         "line" 3 "character" 50))
+                 "context"
+                 (castam::lsp-json-object
+                  "only"
+                  (castam::make-json-array
+                   :items (list "refactor")))))
+               (lsp-test-request 6 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((responses
+                    (remove-if
+                     (lambda (message)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get message "method")))
+                     messages))
+                  (result-for
+                    (lambda (id)
+                      (castam::json-array-items
+                       (castam::json-object-get
+                        (find id responses
+                              :key (lambda (message)
+                                     (castam::json-object-get
+                                      message "id"))
+                              :test #'equal)
+                        "result"))))
+                  (first-edit
+                    (lambda (action)
+                      (let* ((edit (castam::json-object-get action "edit"))
+                             (changes
+                               (castam::json-object-get edit "changes"))
+                             (edits
+                               (cdr (assoc uri
+                                           (castam::json-object-members
+                                            changes)
+                                           :test #'string=))))
+                        (first (castam::json-array-items edits))))))
+             (let* ((quickfixes (funcall result-for 2))
+                    (quickfix (first quickfixes)))
+               (is (= 1 (length quickfixes)))
+               (is (equal "quickfix"
+                          (castam::json-object-get quickfix "kind")))
+               (is (equal "Replace with \"value\""
+                          (castam::json-object-get quickfix "title")))
+               (let ((edit (funcall first-edit quickfix)))
+                 (is (equal "value"
+                            (castam::json-object-get edit "newText")))
+                 (is (= 3 (castam::json-object-get
+                           (castam::json-object-get
+                            (castam::json-object-get edit "range")
+                            "start")
+                           "line")))))
+             (let* ((refactors (funcall result-for 3))
+                    (refactor (first refactors)))
+               (is (= 1 (length refactors)))
+               (is (equal "refactor"
+                          (castam::json-object-get refactor "kind")))
+               (is (equal "Merge nested as conversions"
+                          (castam::json-object-get refactor "title")))
+               (let ((edit (funcall first-edit refactor)))
+                 (is (equal "\"abc\" as PIN2"
+                            (castam::json-object-get edit "newText")))))
+             (is (null (funcall result-for 4)))
+             (is (null (funcall result-for 5)))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-workspace-definition-hover-and-completion
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))

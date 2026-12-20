@@ -2109,7 +2109,7 @@
                    (setf space-p nil))))
     (string-trim " " (get-output-stream-string output))))
 
-(defun lsp-inlay-range (params)
+(defun lsp-request-range (params)
   (let* ((range (and (json-object-p params)
                      (json-object-get params "range")))
          (start (and (json-object-p range)
@@ -2137,7 +2137,7 @@
 (defun lsp-inlay-hints-result (server params)
   (multiple-value-bind
         (start-line start-character end-line end-character valid-p)
-      (lsp-inlay-range params)
+      (lsp-request-range params)
     (if (not valid-p)
         (make-json-array :items nil)
         (let* ((text-document
@@ -2209,6 +2209,292 @@
                             (if (= left-line right-line)
                                 (< (second left) (second right))
                                 (< left-line right-line)))))))))))))
+
+(defun lsp-ranges-overlap-p
+    (left-start-line left-start-character left-end-line left-end-character
+     right-start-line right-start-character right-end-line right-end-character)
+  (and (lsp-position<= left-start-line left-start-character
+                       right-end-line right-end-character)
+       (lsp-position<= right-start-line right-start-character
+                       left-end-line left-end-character)))
+
+(defun lsp-span-overlaps-range-p
+    (source span start-line start-character end-line end-character)
+  (when span
+    (multiple-value-bind
+          (span-start-line span-start-character
+           span-end-line span-end-character)
+        (span->lsp-range source span)
+      (lsp-ranges-overlap-p
+       span-start-line span-start-character
+       span-end-line span-end-character
+       start-line start-character end-line end-character))))
+
+(defun lsp-span-source-text (source span)
+  (multiple-value-bind (start-line start-character end-line end-character)
+      (span->lsp-range source span)
+    (let ((start (lsp-position-to-char-index
+                  source start-line start-character))
+          (end (lsp-position-to-char-index
+                source end-line end-character)))
+      (subseq source (min start end) (max start end)))))
+
+(defun lsp-surface-child-nodes (node)
+  (cond
+    ((surface-program-p node)
+     (surface-program-items node))
+    ((surface-binding-p node)
+     (list (surface-binding-value node)
+           (surface-binding-annotation node)))
+    ((surface-signature-p node)
+     (list (surface-signature-annotation node)))
+    ((surface-pattern-binding-p node)
+     (list (surface-pattern-binding-value node)))
+    ((surface-lambda-p node)
+     (append
+      (list (surface-lambda-result-annotation node)
+            (surface-lambda-body node))
+      (loop for parameter in (surface-lambda-implicit-parameters node)
+            append (list (surface-pattern-parameter-pattern parameter)
+                         (surface-pattern-parameter-annotation parameter)))
+      (loop for parameter in (surface-lambda-parameters node)
+            append (list (surface-pattern-parameter-pattern parameter)
+                         (surface-pattern-parameter-annotation parameter)))))
+    ((surface-branches-p node)
+     (surface-branches-branches node))
+    ((surface-function-type-p node)
+     (append
+      (loop for parameter
+            in (surface-function-type-implicit-parameters node)
+            append (list (surface-pattern-parameter-pattern parameter)
+                         (surface-pattern-parameter-annotation parameter)))
+      (loop for parameter in (surface-function-type-parameters node)
+            append (list (surface-parameter-annotation parameter)))
+      (list (surface-function-type-result node))))
+    ((surface-pattern-parameter-p node)
+     (list (surface-pattern-parameter-annotation node)))
+    ((surface-parameter-p node)
+     (list (surface-parameter-annotation node)))
+    ((surface-application-p node)
+     (cons (surface-application-function node)
+           (surface-application-arguments node)))
+    ((surface-implicit-application-p node)
+     (cons (surface-implicit-application-function node)
+           (surface-implicit-application-arguments node)))
+    ((surface-projection-p node)
+     (list (surface-projection-object node)))
+    ((surface-prefix-p node)
+     (list (surface-prefix-operand node)))
+    ((surface-infix-p node)
+     (list (surface-infix-left node) (surface-infix-right node)))
+    ((surface-as-p node)
+     (list (surface-as-expression node) (surface-as-type node)))
+    ((surface-if-p node)
+     (list (surface-if-condition node)
+           (surface-if-then-branch node)
+           (surface-if-else-branch node)))
+    ((surface-sequence-p node)
+     (surface-sequence-elements node))
+    ((surface-let-p node)
+     (list (surface-let-value node)
+           (surface-let-else-branch node)
+           (surface-let-body node)))
+    ((surface-where-p node)
+     (list (surface-where-target node) (surface-where-body node)))
+    ((surface-multiplicity-p node)
+     (list (surface-multiplicity-type node)))
+    ((surface-total-p node)
+     (list (surface-total-type node)))
+    ((surface-section-p node)
+     (list (surface-section-body node)))
+    ((surface-combination-p node)
+     (surface-combination-keys node))
+    ((surface-combination-type-p node)
+     (surface-combination-type-keys node))
+    ((surface-newtype-p node)
+     (list (surface-newtype-type node)))
+    ((surface-choice-p node)
+     (loop for constructor in (surface-choice-constructors node)
+           append (surface-constructor-payload-types constructor)))
+    ((surface-constructor-p node)
+     (surface-constructor-payload-types node))
+    ((surface-interface-p node)
+     (list (surface-interface-body node)))
+    ((surface-impl-p node)
+     (list (surface-impl-body node)))
+    ((surface-mutual-p node)
+     (surface-mutual-items node))
+    ((surface-namespace-p node)
+     (list (surface-namespace-target node)
+           (surface-namespace-body node)))
+    (t nil)))
+
+(defun lsp-collect-nested-as-nodes
+    (node source start-line start-character end-line end-character)
+  (let ((results nil))
+    (labels ((walk (current)
+               (when (and current
+                          (lsp-span-overlaps-range-p
+                           source (surface-span current)
+                           start-line start-character
+                           end-line end-character))
+                 (when (and (surface-as-p current)
+                            (surface-as-p
+                             (surface-as-expression current)))
+                   (push current results))
+                 (dolist (child (lsp-surface-child-nodes current))
+                   (walk child)))))
+      (walk node)
+      (nreverse results))))
+
+(defun lsp-as-base-needs-parens-p (node)
+  (not (or (surface-variable-p node)
+           (surface-literal-p node)
+           (surface-application-p node)
+           (surface-implicit-application-p node)
+           (surface-projection-p node)
+           (surface-sequence-p node)
+           (surface-combination-p node))))
+
+(defun lsp-merge-as-new-text (source outer)
+  (let* ((inner (surface-as-expression outer))
+         (base (surface-as-expression inner))
+         (target (surface-as-type outer))
+         (base-text (lsp-span-source-text source (surface-span base)))
+         (target-text (lsp-span-source-text source (surface-span target))))
+    (if (lsp-as-base-needs-parens-p base)
+        (format nil "(~A) as ~A" base-text target-text)
+        (format nil "~A as ~A" base-text target-text))))
+
+(defun lsp-code-action-kind-allowed-p (kind only)
+  (or (null only)
+      (some (lambda (requested)
+              (or (string= kind requested)
+                  (and (> (length kind) (length requested))
+                       (string= requested kind :end2 (length requested))
+                       (char= (char kind (length requested)) #\.))))
+            only)))
+
+(defun lsp-code-action-only-kinds (params)
+  (let* ((context (and (json-object-p params)
+                       (json-object-get params "context")))
+         (only (and (json-object-p context)
+                    (json-object-get context "only"))))
+    (when (json-array-p only)
+      (remove-if-not #'stringp (json-array-items only)))))
+
+(defun lsp-code-action-edit (uri source span new-text)
+  (lsp-json-object
+   "changes"
+   (make-json-object
+    :members
+    (list (cons uri
+                (make-json-array
+                 :items
+                 (list (lsp-json-object
+                        "range" (lsp-range-object source span)
+                        "newText" new-text))))))))
+
+(defun lsp-code-action-object
+    (title kind uri source span new-text &key diagnostic preferred-p)
+  (let ((members
+          (append
+           (list (cons "title" title)
+                 (cons "kind" kind)
+                 (cons "edit" (lsp-code-action-edit
+                               uri source span new-text)))
+           (when diagnostic
+             (list (cons "diagnostics"
+                         (make-json-array
+                          :items (list (lsp-diagnostic-object
+                                        source diagnostic))))))
+           (when preferred-p
+             (list (cons "isPreferred" :true))))))
+    (make-json-object :members members)))
+
+(defun lsp-unknown-name-code-actions
+    (document analysis source uri only start-line start-character
+     end-line end-character)
+  (when (lsp-code-action-kind-allowed-p "quickfix" only)
+    (let ((actions nil))
+      (dolist (diagnostic
+               (lsp-analysis-diagnostics-for-document analysis document))
+        (when (and (eq (diagnostic-code diagnostic) :unknown-name)
+                   (lsp-span-overlaps-range-p
+                    source (diagnostic-span diagnostic)
+                    start-line start-character end-line end-character))
+          (let ((suggestions
+                  (getf (diagnostic-details diagnostic) :suggestions)))
+            (loop for suggestion in suggestions
+                  for index from 0
+                  do (when (stringp suggestion)
+                       (push
+                        (lsp-code-action-object
+                         (format nil "Replace with ~S" suggestion)
+                         "quickfix" uri source
+                         (diagnostic-span diagnostic)
+                         suggestion
+                         :diagnostic diagnostic
+                         :preferred-p (zerop index))
+                        actions))))))
+      (nreverse actions))))
+
+(defun lsp-merge-as-code-actions
+    (analysis source uri only start-line start-character
+     end-line end-character)
+  (when (lsp-code-action-kind-allowed-p "refactor" only)
+    (let ((surface (analysis-result-surface analysis))
+          (seen (make-hash-table :test #'equal))
+          (actions nil))
+      (when surface
+        (dolist (outer (lsp-collect-nested-as-nodes
+                        surface source
+                        start-line start-character
+                        end-line end-character))
+          (let ((span (surface-span outer)))
+            (when span
+              (let ((key (list (span-start-line span)
+                               (span-start-column span)
+                               (span-end-line span)
+                               (span-end-column span))))
+                (unless (gethash key seen)
+                  (setf (gethash key seen) t)
+                  (push
+                   (lsp-code-action-object
+                    "Merge nested as conversions"
+                    "refactor" uri source span
+                    (lsp-merge-as-new-text source outer))
+                   actions)))))))
+      (nreverse actions))))
+
+(defun lsp-code-actions-result (server params)
+  (let* ((text-document (and (json-object-p params)
+                             (json-object-get params "textDocument")))
+         (uri (and (json-object-p text-document)
+                   (json-object-get text-document "uri")))
+         (document (and (stringp uri)
+                        (lsp-document-lookup server uri))))
+    (if (null document)
+        (make-json-array :items nil)
+        (multiple-value-bind
+              (start-line start-character end-line end-character valid-p)
+            (lsp-request-range params)
+          (if (not valid-p)
+              (make-json-array :items nil)
+              (let* ((source (lsp-document-text document))
+                     (analysis
+                       (or (gethash uri (lsp-server-analyses server))
+                           (lsp-analyze-document server document)))
+                     (only (lsp-code-action-only-kinds params)))
+                (make-json-array
+                 :items
+                 (append
+                  (lsp-unknown-name-code-actions
+                   document analysis source uri only
+                   start-line start-character end-line end-character)
+                  (lsp-merge-as-code-actions
+                   analysis source uri only
+                   start-line start-character end-line end-character)))))))))
 
 (defun lsp-occurrence-semantic-token-type (server occurrence)
   (let ((kind (semantic-occurrence-target-kind occurrence))
@@ -2369,6 +2655,10 @@
     "documentFormattingProvider" :true
     "documentSymbolProvider" :true
     "workspaceSymbolProvider" :true
+    "codeActionProvider"
+    (lsp-json-object
+     "codeActionKinds"
+     (make-json-array :items (list "quickfix" "refactor")))
     "inlayHintProvider" :true
     "hoverProvider" :true
     "definitionProvider" :true
@@ -2610,6 +2900,11 @@
             (lsp-send server
                       (lsp-json-rpc-result
                        id (lsp-inlay-hints-result server params)))))
+         ((string= method "textDocument/codeAction")
+          (when request-p
+            (lsp-send server
+                      (lsp-json-rpc-result
+                       id (lsp-code-actions-result server params)))))
          ((string= method "textDocument/definition")
           (when request-p
             (lsp-send server
