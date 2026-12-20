@@ -1491,6 +1491,17 @@
             (lsp-publish-empty-diagnostics server uri)
             (lsp-publish-all-open-diagnostics server)))))))
 
+(defun lsp-cancel-request (server id)
+  (setf (gethash id (lsp-server-cancelled-requests server)) t)
+  id)
+
+(defun lsp-handle-cancel-request (server params)
+  (when (json-object-p params)
+    (let ((entry (assoc "id" (json-object-members params)
+                        :test #'string=)))
+      (when entry
+        (lsp-cancel-request server (cdr entry))))))
+
 (defun lsp-handle-message (server message)
   (cond
     ((not (lsp-json-rpc-message-p message))
@@ -1507,10 +1518,16 @@
             (request-p (lsp-message-id-present-p message))
             (id (lsp-request-id message)))
        (cond
+         ((and request-p
+               (gethash id (lsp-server-cancelled-requests server)))
+          (remhash id (lsp-server-cancelled-requests server))
+          nil)
          ((not (stringp method))
           (when request-p
             (lsp-send server
                       (lsp-json-rpc-error id -32600 "Invalid Request"))))
+         ((string= method "$/cancelRequest")
+          (lsp-handle-cancel-request server params))
          ((string= method "initialize")
           (when request-p
             (lsp-apply-initialize-params server params)

@@ -302,6 +302,50 @@ main: () -> Int = () => 1"))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-server-cancel-request
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file)))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" "x: Int = 1")))
+               (lsp-test-notification
+                "$/cancelRequest"
+                (castam::lsp-json-object "id" 4))
+               (lsp-test-request
+                4 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 0 "character" 0)))
+               (lsp-test-request 5 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let ((responses
+                   (remove-if
+                    (lambda (message)
+                      (equal "textDocument/publishDiagnostics"
+                             (castam::json-object-get message "method")))
+                    messages)))
+             (is (= 1 (length responses)))
+             (is (= 5 (castam::json-object-get
+                       (first responses) "id")))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-server-lifecycle
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server))

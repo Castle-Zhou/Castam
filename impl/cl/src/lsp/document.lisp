@@ -16,6 +16,7 @@
   (documents (make-hash-table :test #'equal))
   (analyses (make-hash-table :test #'equal))
   (workspace nil)
+  (cancelled-requests (make-hash-table :test #'equal))
   root-path
   (shutdown-p nil)
   (exit-code nil))
