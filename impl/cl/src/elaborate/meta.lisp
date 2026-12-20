@@ -1048,8 +1048,111 @@
        :details (list :reason reason))))
   t)
 
+(defun core-term-meta-cells (term)
+  (let* ((cells nil)
+         (*core-meta-transform*
+          (lambda (meta depth)
+            (declare (ignore depth))
+            (pushnew (core-meta-cell meta) cells :test #'eq)
+            meta)))
+    (core-walk term (lambda (var depth) (declare (ignore depth)) var) 0)
+    cells))
+
+(defun interface-constraint-display-name (interface-id)
+  (if (stringp interface-id)
+      (let ((colon (position #\: interface-id :from-end t)))
+        (if colon (subseq interface-id (1+ colon)) interface-id))
+      (format nil "~A" interface-id)))
+
+(defun hole-type-constraints (hole constraints)
+  (let* ((context (elab-hole-context hole))
+         (expected (elab-hole-expected-type hole))
+         (depth (kernel-context-depth context))
+         (target-core (when expected
+                        (handler-case (readback-value expected depth)
+                          (error () nil))))
+         (cells (when target-core (core-term-meta-cells target-core)))
+         (result nil))
+    (when cells
+      (dolist (constraint constraints (nreverse result))
+        (when (eq (elab-constraint-kind constraint) :interface)
+          (let* ((payload (elab-constraint-payload constraint))
+                 (interface-id (getf payload :interface-id))
+                 (arguments (getf payload :arguments))
+                 (argument-depth (or (getf payload :depth) 0)))
+            (when (some (lambda (cell)
+                          (some (lambda (argument)
+                                  (semantic-contains-meta-cell-p
+                                   argument cell))
+                                arguments))
+                        cells)
+              (let ((argument-cores
+                      (mapcar (lambda (argument)
+                                (handler-case
+                                    (readback-value argument argument-depth)
+                                  (error () nil)))
+                              arguments)))
+                (when (every #'identity argument-cores)
+                  (push (list :interface
+                              (interface-constraint-display-name
+                               interface-id)
+                              :arguments argument-cores)
+                        result))))))))))
+
+(defun elab-hole-diagnostic (hole pending-constraints)
+  (let* ((cell (elab-hole-meta-cell hole))
+         (expected (elab-hole-expected-type hole))
+         (context (elab-hole-context hole))
+         (name (elab-hole-name hole))
+         (infer-p (null expected))
+         (constraints (hole-type-constraints hole pending-constraints)))
+    (make-diagnostic
+     :phase :elaborate
+     :code :typed-hole
+     :message (cond
+                ((and infer-p (null name))
+                 "cannot infer the type of a typed hole")
+                (infer-p
+                 (format nil "cannot infer the type of typed hole ?~A" name))
+                ((null name)
+                 "typed hole cannot be completed in a checked program")
+                (t
+                 (format nil
+                         "typed hole ?~A cannot be completed in a checked program"
+                         name)))
+     :span (elab-hole-span hole)
+     :expected expected
+     :details (append (list :meta-id (meta-cell-id cell))
+                      (when name (list :hole-name name))
+                      (typed-hole-context-details context expected)
+                      (when constraints
+                        (list :constraints constraints)))
+     :source *diagnostic-source*
+     :path *diagnostic-path*)))
+
+(defun report-elaboration-holes (state)
+  (let ((holes (reverse (elaboration-state-holes state)))
+        (constraints (elaboration-state-constraints state)))
+    (when holes
+      (let ((diagnostics
+              (mapcar (lambda (hole)
+                        (elab-hole-diagnostic hole constraints))
+                      holes)))
+        (setf (elaboration-state-holes state) nil)
+        (if (= 1 (length diagnostics))
+            (error 'castam-elaboration-error
+                   :diagnostic (first diagnostics))
+            (error 'castam-multiple-diagnostics-error
+                   :diagnostic (first diagnostics)
+                   :diagnostics diagnostics))))))
+
 (defun finalize-core-definition (state definition &optional global-env)
-  (solve-pending-constraints state)
+  (handler-case (solve-pending-constraints state)
+    (castam-elaboration-error (condition)
+      (if (elaboration-state-holes state)
+          (report-elaboration-holes state)
+          (error condition))))
+  (report-elaboration-holes state)
   (let ((zonked (zonk-core-definition state definition)))
     (check-core-definition
      (or global-env (elaboration-state-global-env state))

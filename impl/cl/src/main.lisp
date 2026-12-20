@@ -160,8 +160,10 @@
      (let ((diagnostics (analysis-result-diagnostics result)))
        (if diagnostics
            (progn
-             (dolist (diagnostic diagnostics)
-               (cli-write-diagnostic diagnostic error-output))
+             (call-with-diagnostic-display-context
+              (lambda ()
+                (dolist (diagnostic diagnostics)
+                  (cli-write-diagnostic diagnostic error-output))))
              1)
            (progn
              (write-line "ok" output)

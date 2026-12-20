@@ -213,9 +213,52 @@
                         "  expected: Vect(S(S(S(Z))), Int)~%  actual:   Vect(S(S(Z)), Int)~%")
                 error-output)))
   (let ((term (castam::make-core-meta :cell (castam::make-meta-cell :id 1))))
-    (is (equal "?"
+    (is (equal "?1"
                (castam::repl-format-doc-string
                 (castam::repl-core-term-doc term))))))
+
+(test repl-typed-hole-goals-and-context
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines '("x = map(?, [1, 2, 3])" ":quit"))
+    (is (= 0 code))
+    (is (not (search "defined x" output)))
+    (is (search "elaborate/typed-hole" error-output))
+    (is (search "expected: Int -> ?1" error-output))
+    (is (not (search "expected: ? -> ?" error-output))))
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines '("x: List(Int) = map(?, [1, 2, 3])" ":quit"))
+    (is (= 0 code))
+    (is (search "elaborate/typed-hole" error-output))
+    (is (search "expected: Int -> Int" error-output)))
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines '("f: (Int) -> Int = x => ?" ":quit"))
+    (is (= 0 code))
+    (is (search "elaborate/typed-hole" error-output))
+    (is (search (format nil "  context:~%    x: Int~%") error-output)))
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines '("f: Int -> Int = x => ?todo" ":quit"))
+    (is (= 0 code))
+    (is (search "typed hole ?todo cannot be completed" error-output))
+    (is (search (format nil "  context:~%    x: Int~%") error-output)))
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       '("map((x: Int) => if x == 0 then False else True, ?)"
+         ":quit"))
+    (is (= 0 code))
+    (is (search "expected: ?1(Int)" error-output)))
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines '("x = map(?foo, ?bar)" ":quit"))
+    (is (= 0 code))
+    (is (search "typed hole ?foo" error-output))
+    (is (search "expected: ?1 -> ?2" error-output))
+    (is (search (format nil "  metas:~%    ?1: Type~%    ?2: Type~%")
+                error-output))
+    (is (search "typed hole ?bar" error-output))
+    (is (search "expected: ?3(?1)" error-output))
+    (is (search (format nil "  constraints:~%    Functor(?3)~%")
+                error-output))
+    (is (search (format nil "    ?3: (A: erase Type) -> Type~%")
+                error-output))))
 
 (test repl-function-and-universe-type-display
   (multiple-value-bind (code output error-output)

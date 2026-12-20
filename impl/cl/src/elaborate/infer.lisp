@@ -872,7 +872,8 @@
 (defun elaborate-surface-type (state context surface)
   (multiple-value-bind (core type)
       (elaborate-infer state context surface)
-    (unless (sem-universe-p type)
+    (unless (or (sem-universe-p type)
+                (sem-meta-p (force-semantic-value type)))
       (elaborate-fail :not-a-type
                       "expression is not a type"
                       surface
@@ -4533,39 +4534,39 @@
   (elaborate-lambda-check
    state context (section-synthetic-lambda node) expected-type))
 
-(defun typed-hole-context-details (context expected-type)
-  (let ((depth (kernel-context-depth context)))
-    (list
-     :target-type
-     (when expected-type
-       (handler-case (readback-value expected-type depth)
-         (error () nil)))
-     :context
-     (loop for binding in (kernel-context-bindings context)
-           collect (list
-                    :name (kernel-binding-name binding)
-                    :type (handler-case
-                              (readback-value
-                               (kernel-binding-type binding) depth)
-                            (error () nil)))))))
-
 (defun elaborate-hole-infer (state context node)
-  (declare (ignore state))
-  (elaborate-fail
-   :typed-hole
-   "cannot infer the type of a typed hole"
-   node
-   :details (typed-hole-context-details context nil)))
+  (let* ((span (surface-span node))
+         (global-env (elaboration-state-global-env state))
+         (type-core (make-core-universe
+                     :level (make-core-global :id "std:Z" :span span)
+                     :span span))
+         (type-semantic (eval-core type-core nil global-env))
+         (type-meta-core
+           (fresh-elab-meta state type-semantic context span :hole-type))
+         (type-meta-cell (core-meta-cell type-meta-core))
+         (type-meta-value (meta-semantic-value type-meta-cell span))
+         (core (fresh-elab-meta state type-meta-value context span :typed-hole))
+         (cell (core-meta-cell core)))
+    (push (make-elab-hole :meta-cell cell
+                          :expected-type nil
+                          :context context
+                          :span span
+                          :name (surface-hole-name node))
+          (elaboration-state-holes state))
+    (values core type-meta-value)))
 
 (defun elaborate-hole-check
     (state context node expected-type)
-  (declare (ignore state))
-  (elaborate-fail
-   :typed-hole
-   "typed hole cannot be completed in a checked program"
-   node
-   :expected expected-type
-   :details (typed-hole-context-details context expected-type)))
+  (let* ((span (surface-span node))
+         (core (fresh-elab-meta state expected-type context span :typed-hole))
+         (cell (core-meta-cell core)))
+    (push (make-elab-hole :meta-cell cell
+                          :expected-type expected-type
+                          :context context
+                          :span span
+                          :name (surface-hole-name node))
+          (elaboration-state-holes state))
+    core))
 
 (defun elaborate-infer (state context surface)
   (let ((context (ensure-kernel-context context))
@@ -5735,7 +5736,7 @@
          (snapshot (capture-elaboration-state state))
          (saved-pending pending)
          (binding-item-p (surface-binding-p item)))
-    (labels ((recover (diagnostic)
+    (labels ((recover (new-diagnostics)
                (restore-elaboration-state state snapshot)
                (mark-names-poisoned state names)
                (values
@@ -5746,9 +5747,7 @@
                      saved-pending)
                     saved-pending)
                 nil
-                (if diagnostic
-                    (append diagnostics (list diagnostic))
-                    diagnostics))))
+                (append diagnostics new-diagnostics))))
       (handler-case
           (multiple-value-bind (new-pending definition)
               (elaborate-toplevel-item state item pending)
@@ -5758,16 +5757,18 @@
         (poisoned-reference (condition)
           (declare (ignore condition))
           (recover nil))
+        (castam-multiple-diagnostics-error (condition)
+          (recover (castam-multiple-diagnostics-error-diagnostics condition)))
         (castam-elaboration-error (condition)
-          (recover (castam-elaboration-error-diagnostic condition)))
+          (recover (list (castam-elaboration-error-diagnostic condition))))
         (core-type-error (condition)
-          (recover (core-type-error->diagnostic condition)))
+          (recover (list (core-type-error->diagnostic condition))))
         (core-definition-error (condition)
-          (recover (core-definition-error->diagnostic condition)))
+          (recover (list (core-definition-error->diagnostic condition))))
         (core-eval-error (condition)
-          (recover (core-eval-error->diagnostic condition)))
+          (recover (list (core-eval-error->diagnostic condition))))
         (core-syntax-error (condition)
-          (recover (core-syntax-error->diagnostic condition)))))))
+          (recover (list (core-syntax-error->diagnostic condition))))))))
 
 (defun run-elaboration-step-recovering
     (diagnostics thunk)
@@ -5776,6 +5777,11 @@
     (poisoned-reference (condition)
       (declare (ignore condition))
       (values nil nil diagnostics))
+    (castam-multiple-diagnostics-error (condition)
+      (values nil nil
+              (append diagnostics
+                      (castam-multiple-diagnostics-error-diagnostics
+                       condition))))
     (castam-elaboration-error (condition)
       (values nil nil
               (append diagnostics

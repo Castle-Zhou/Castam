@@ -539,7 +539,29 @@ main: () -> Int = () => apply(`apply(`_ + 1`, _)`, 5)")))
     (is (not (null (getf details :target-type))))
     (is (member "x" context
                 :key (lambda (entry) (getf entry :name))
-                :test #'string=))))
+                :test #'string=)))
+  (let* ((diagnostic
+           (elab-diagnostic "x: List(Int) = map(?, [1, 2, 3])"))
+         (target (getf (castam::diagnostic-details diagnostic)
+                       :target-type)))
+    (is (eq :typed-hole (castam::diagnostic-code diagnostic)))
+    (is (equal "Int -> Int"
+               (castam::render-fmt-doc
+                (castam::repl-core-term-doc target) 100000))))
+  (let ((diagnostics
+          (castam:analysis-result-diagnostics
+           (castam:analyze-source
+            "x: { a: Int, b: Int } = { a = ?, b = ? }"))))
+    (is (= 2 (length diagnostics)))
+    (is (every (lambda (diagnostic)
+                 (eq :typed-hole (castam::diagnostic-code diagnostic)))
+               diagnostics)))
+  (let* ((diagnostic (elab-diagnostic "x: Int = ?todo"))
+         (details (castam::diagnostic-details diagnostic)))
+    (is (eq :typed-hole (castam::diagnostic-code diagnostic)))
+    (is (equal "todo" (getf details :hole-name)))
+    (is (search "?todo"
+                (castam::diagnostic-message diagnostic)))))
 
 (test elaborate-record-value-field-references
   (let* ((program

@@ -58,7 +58,11 @@
                 (diagnostic-message diagnostic)))))
 
 (declaim (ftype (function (t) t) repl-core-term-doc)
-         (ftype (function (t integer) string) render-fmt-doc))
+         (ftype (function (t) integer) repl-meta-display-label)
+         (ftype (function (t integer) string) render-fmt-doc)
+         (special *repl-binder-scope*)
+         (special *meta-display-table*)
+         (special *meta-display-counter*))
 
 (defun diagnostic-readback-term (value)
   (loop for depth from 0 below 64
@@ -85,6 +89,117 @@
                       (*print-length* 16))
                   (format nil "~S" value)))))))))))
 
+(defun call-with-diagnostic-display-context (function)
+  (let ((*meta-display-table* (make-hash-table :test #'eq))
+        (*meta-display-counter* 0))
+    (funcall function)))
+
+(defun diagnostic-meta-cells-of-term (term)
+  (when term (core-term-meta-cells term)))
+
+(defun diagnostic-meta-cells-of-value (value)
+  (when value
+    (let ((term (diagnostic-readback-term value)))
+      (when term (core-term-meta-cells term)))))
+
+(defun write-diagnostic-meta-types (stream cells)
+  (let ((pending
+          (sort (remove-duplicates cells :test #'eq)
+                (lambda (left right)
+                  (< (or (gethash left *meta-display-table*) 0)
+                     (or (gethash right *meta-display-table*) 0)))))
+        (seen (make-hash-table :test #'eq)))
+    (when pending
+      (format stream "  metas:~%")
+      (loop while pending
+            do (let ((cell (pop pending)))
+                 (unless (gethash cell seen)
+                   (setf (gethash cell seen) t)
+                   (let* ((id (repl-meta-display-label cell))
+                          (context (meta-cell-context cell))
+                          (type-term
+                            (handler-case
+                                (readback-value
+                                 (meta-cell-type-semantic cell)
+                                 (or (meta-cell-depth cell) 0))
+                              (error () (meta-cell-type-core cell))))
+                          (*repl-binder-scope*
+                            (mapcar #'kernel-binding-name
+                                    (kernel-context-bindings context)))
+                          (type-text
+                            (if type-term
+                                (render-fmt-doc
+                                 (repl-core-term-doc type-term) 100000)
+                                "?")))
+                     (format stream "    ?~D: ~A~%" id type-text)
+                     (dolist (new-cell (diagnostic-meta-cells-of-term type-term))
+                       (unless (or (gethash new-cell seen)
+                                   (member new-cell pending :test #'eq))
+                         (setf pending
+                               (append pending (list new-cell))))))))))))
+
+(defun write-diagnostic-details (diagnostic stream)
+  (let* ((details (diagnostic-details diagnostic))
+         (context (and (eq (diagnostic-code diagnostic) :typed-hole)
+                       (getf details :context)))
+         (*repl-binder-scope*
+           (mapcar (lambda (entry) (getf entry :name)) context))
+         (target-core (and (eq (diagnostic-code diagnostic) :typed-hole)
+                           (getf details :target-type)))
+         (expected
+           (if target-core
+               (render-fmt-doc (repl-core-term-doc target-core) 100000)
+               (diagnostic-value-string (diagnostic-expected diagnostic))))
+         (actual (diagnostic-value-string (diagnostic-actual diagnostic)))
+         (referenced-cells nil))
+    (flet ((record-term (term)
+             (dolist (cell (diagnostic-meta-cells-of-term term))
+               (pushnew cell referenced-cells :test #'eq))))
+      (if target-core
+          (record-term target-core)
+          (dolist (cell (diagnostic-meta-cells-of-value
+                         (diagnostic-expected diagnostic)))
+            (pushnew cell referenced-cells :test #'eq)))
+      (dolist (cell (diagnostic-meta-cells-of-value
+                     (diagnostic-actual diagnostic)))
+        (pushnew cell referenced-cells :test #'eq))
+      (cond
+        ((and expected actual)
+         (format stream "  expected: ~A~%  actual:   ~A~%" expected actual))
+        (expected
+         (format stream "  expected: ~A~%" expected))
+        (actual
+         (format stream "  actual:   ~A~%" actual)))
+      (when context
+        (format stream "  context:~%")
+        (dolist (entry context)
+          (let ((name (getf entry :name))
+                (type-term (getf entry :type)))
+            (record-term type-term)
+            (format stream "    ~A: ~A~%"
+                    (or name "_")
+                    (if type-term
+                        (render-fmt-doc (repl-core-term-doc type-term) 100000)
+                        "?")))))
+      (let ((constraints (getf details :constraints)))
+        (when constraints
+          (format stream "  constraints:~%")
+          (dolist (constraint constraints)
+            (let* ((interface (getf constraint :interface))
+                   (arguments (getf constraint :arguments))
+                   (rendered
+                     (mapcar (lambda (argument)
+                               (record-term argument)
+                               (render-fmt-doc
+                                (repl-core-term-doc argument) 100000))
+                             arguments)))
+              (format stream "    ~A~A~%"
+                      interface
+                      (if arguments
+                          (format nil "(~{~A~^, ~})" rendered)
+                          ""))))))
+      (write-diagnostic-meta-types stream referenced-cells))))
+
 (defun write-diagnostic-report (diagnostic stream)
   (write-line (diagnostic-header-string diagnostic) stream)
   (let ((span (diagnostic-span diagnostic))
@@ -96,15 +211,11 @@
           (format stream " |~C~A^~%" #\Tab
                   (diagnostic-caret-prefix
                    line-text (span-start-column span)))))))
-  (let ((expected (diagnostic-value-string (diagnostic-expected diagnostic)))
-        (actual (diagnostic-value-string (diagnostic-actual diagnostic))))
-    (cond
-      ((and expected actual)
-       (format stream "  expected: ~A~%  actual:   ~A~%" expected actual))
-      (expected
-       (format stream "  expected: ~A~%" expected))
-      (actual
-       (format stream "  actual:   ~A~%" actual))))
+  (if *meta-display-table*
+      (write-diagnostic-details diagnostic stream)
+      (let ((*meta-display-table* (make-hash-table :test #'eq))
+            (*meta-display-counter* 0))
+        (write-diagnostic-details diagnostic stream)))
   (finish-output stream))
 
 (defun check-program (program &key (module-name "main"))

@@ -416,7 +416,12 @@
     (is (eq :open (castam::surface-where-kind node)))
     (is (string= "PIN" (castam::surface-variable-name
                         (castam::surface-where-target node)))))
-  (is (castam::surface-hole-p (expr "?")))
+  (let ((hole (expr "?")))
+    (is (castam::surface-hole-p hole))
+    (is (null (castam::surface-hole-name hole))))
+  (let ((hole (expr "?todo")))
+    (is (castam::surface-hole-p hole))
+    (is (string= "todo" (castam::surface-hole-name hole))))
   (is (castam::surface-impossible-p
        (castam::surface-lambda-body (expr "(@Refl) => impossible")))))
 

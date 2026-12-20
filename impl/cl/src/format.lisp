@@ -730,7 +730,10 @@
      (ftext (surface-variable-name node)))
     (surface-literal
      (ftext (surface-literal-lexeme node)))
-    (surface-hole (ftext "?"))
+    (surface-hole
+     (ftext (if (surface-hole-name node)
+                (format nil "?~A" (surface-hole-name node))
+                "?")))
     (surface-impossible (ftext "impossible"))
     (surface-section
      (fconcat (ftext "`") (fmt-node (surface-section-body node) 0) (ftext "`")))

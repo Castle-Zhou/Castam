@@ -15,6 +15,13 @@
   source
   path)
 
+(defstruct elab-hole
+  meta-cell
+  expected-type
+  context
+  span
+  name)
+
 (defstruct semantic-info
   module-name
   (occurrences nil)
@@ -132,6 +139,28 @@
                (format stream "~A: ~A"
                        (diagnostic-code diagnostic)
                        (diagnostic-message diagnostic))))))
+
+(define-condition castam-multiple-diagnostics-error
+    (castam-elaboration-error)
+  ((diagnostics
+    :initarg :diagnostics
+    :reader castam-multiple-diagnostics-error-diagnostics)))
+
+(defun typed-hole-context-details (context expected-type)
+  (let ((depth (kernel-context-depth context)))
+    (list
+     :target-type
+     (when expected-type
+       (handler-case (readback-value expected-type depth)
+         (error () nil)))
+     :context
+     (loop for binding in (kernel-context-bindings context)
+           collect (list
+                    :name (kernel-binding-name binding)
+                    :type (handler-case
+                              (readback-value
+                               (kernel-binding-type binding) depth)
+                            (error () nil)))))))
 
 (defun elaboration-error (code message
                           &key
@@ -295,6 +324,7 @@
   (choice-counter 0)
   (meta-counter 0)
   (metavariables nil)
+  (holes nil)
   (constraints nil)
   (constraint-counter 0)
   (meta-level-counter 1000000)
@@ -318,6 +348,7 @@
   choice-counter
   meta-counter
   metavariables
+  holes
   constraints
   constraint-counter
   meta-level-counter
@@ -342,6 +373,7 @@
    :choice-counter (elaboration-state-choice-counter state)
    :meta-counter (elaboration-state-meta-counter state)
    :metavariables (elaboration-state-metavariables state)
+   :holes (elaboration-state-holes state)
    :constraints (elaboration-state-constraints state)
    :constraint-counter (elaboration-state-constraint-counter state)
    :meta-level-counter (elaboration-state-meta-level-counter state)
@@ -374,6 +406,8 @@
         (elaboration-state-snapshot-meta-counter snapshot)
         (elaboration-state-metavariables state)
         (elaboration-state-snapshot-metavariables snapshot)
+        (elaboration-state-holes state)
+        (elaboration-state-snapshot-holes snapshot)
         (elaboration-state-constraints state)
         (elaboration-state-snapshot-constraints snapshot)
         (elaboration-state-constraint-counter state)

@@ -1089,9 +1089,19 @@
        :span (span-between start-token (parser-peek parser -1))))))
 
 (defun parse-hole (parser)
-  "parse a hole"
-  (let ((token (parser-expect-punctuator parser "?")))
-    (make-surface-hole :span (token-span token))))
+  "parse an anonymous or named hole"
+  (let* ((token (parser-expect-punctuator parser "?"))
+         (next (parser-peek parser))
+         (adjacent-identifier-p
+           (and (eq (token-kind next) :identifier)
+                (= (token-line next) (token-line token))
+                (= (token-column next) (+ (token-column token) 1)))))
+    (if adjacent-identifier-p
+        (let ((name-token (parser-consume parser)))
+          (make-surface-hole
+           :name (token-lexeme name-token)
+           :span (span-between token name-token)))
+        (make-surface-hole :name nil :span (token-span token)))))
 
 (defun parse-impossible (parser)
   "parse an impossible branch"

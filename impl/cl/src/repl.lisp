@@ -16,6 +16,15 @@
 
 (defparameter *repl-format-module-name* "main")
 (defvar *repl-binder-scope* nil)
+(defvar *meta-display-table* nil)
+(defvar *meta-display-counter* 0)
+
+(defun repl-meta-display-label (cell)
+  (if *meta-display-table*
+      (or (gethash cell *meta-display-table*)
+          (setf (gethash cell *meta-display-table*)
+                (incf *meta-display-counter*)))
+      (meta-cell-id cell)))
 
 (defun repl-trim (string)
   (string-trim '(#\Space #\Tab #\Return #\Newline) string))
@@ -332,7 +341,9 @@
     ((core-refl-p term)
      (ftext "Refl"))
     ((core-meta-p term)
-     (ftext "?"))
+     (ftext (format nil "?~D"
+                    (repl-meta-display-label
+                     (core-meta-cell term)))))
     ((core-acc-p term)
      (fconcat
       (ftext "Acc")
@@ -415,9 +426,11 @@
              (list result))
             (t nil))))
     (when diagnostics
-      (dolist (diagnostic diagnostics)
-        (repl-print-diagnostic
-         diagnostic (repl-session-error-output session)))
+      (call-with-diagnostic-display-context
+       (lambda ()
+         (dolist (diagnostic diagnostics)
+           (repl-print-diagnostic
+            diagnostic (repl-session-error-output session)))))
       t)))
 
 (defun repl-analysis-checked-program (result)

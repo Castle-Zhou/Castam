@@ -344,7 +344,8 @@ Eq(Color) = impl {
                    "PI = 3.14159
 pair: { x: Int, y: Int } = { x = 1, y = 2 }
 nested = ({ x = 1, y = pair }).y
-holes = ?"))
+holes = ?
+named = ?todo"))
     (let ((formatted (format-ok source)))
       (is (format-source-ast-equal-p source))
       (is (string= formatted (format-ok formatted))))))

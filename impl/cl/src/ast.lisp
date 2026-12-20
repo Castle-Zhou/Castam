@@ -237,6 +237,7 @@
 
 ;; hole
 (defstruct surface-hole
+  name
   span)
 
 ;; impossible branch
@@ -522,7 +523,9 @@
        ,(surface-ast->s-expression (surface-where-target node))
        ,(surface-ast->s-expression (surface-where-body node))))
     (surface-hole
-     '(:hole))
+     (if (surface-hole-name node)
+         `(:hole ,(surface-hole-name node))
+         '(:hole)))
     (surface-impossible
      '(:impossible))
     ;; modules
