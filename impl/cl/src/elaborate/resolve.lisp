@@ -46,6 +46,22 @@
   path
   documentation)
 
+(defun prefix-span (span length &optional (start-offset 0))
+  (when span
+    (make-span
+     :start-line (span-start-line span)
+     :start-column (+ (span-start-column span) start-offset)
+     :end-line (span-start-line span)
+     :end-column (+ (span-start-column span) start-offset length))))
+
+(defun suffix-span (span length)
+  (when span
+    (make-span
+     :start-line (span-end-line span)
+     :start-column (max 1 (- (span-end-column span) length))
+     :end-line (span-end-line span)
+     :end-column (span-end-column span))))
+
 (defun record-semantic-occurrence
     (state &key name span target-kind target-id type
            definition-path definition-span details)

@@ -422,6 +422,12 @@
                         (format nil "choice has no constructor ~S" name)
                         pattern
                         :details (list :name name)))
+      (record-semantic-occurrence
+       state :name name
+       :span (prefix-span (surface-span pattern) (length name) 1)
+       :target-kind :constructor
+       :target-id (core-constructor-spec-unique-id spec)
+       :type choice-type)
       (let* ((payload-types (eval-choice-payload-types choice-type spec))
              (arguments (surface-constructor-pattern-arguments pattern)))
         (unless (= (length payload-types) (length arguments))
@@ -611,6 +617,12 @@
      (let* ((name (surface-variable-pattern-name pattern))
             (span (surface-variable-pattern-span pattern)))
        (ensure-unique-match-binding name bindings pattern)
+       (record-semantic-occurrence
+        state :name name :span span
+        :target-kind :local :target-id name
+        :type subject-type
+        :definition-path *diagnostic-path*
+        :definition-span span)
        (let ((binding (make-pattern-binding
                        :name name
                        :type subject-type
@@ -625,6 +637,13 @@
      (let* ((name (surface-named-pattern-name pattern))
             (span (surface-named-pattern-span pattern)))
        (ensure-unique-match-binding name bindings pattern)
+       (record-semantic-occurrence
+        state :name name
+        :span (prefix-span span (length name))
+        :target-kind :local :target-id name
+        :type subject-type
+        :definition-path *diagnostic-path*
+        :definition-span (prefix-span span (length name)))
        (let ((binding (make-pattern-binding
                        :name name
                        :type subject-type
@@ -656,6 +675,11 @@
                              :details (list :field key)))
            (multiple-value-bind (field-type field-value)
                (pattern-record-field-info record-type subject-value key)
+             (record-semantic-occurrence
+              state :name key
+              :span (prefix-span (surface-span entry) (length key))
+              :target-kind :field :target-id key
+              :type field-type)
              (push (list (surface-record-pattern-entry-pattern entry)
                          (make-core-projection
                           :object subject-core
@@ -678,6 +702,14 @@
             (whole-name (surface-open-pattern-name pattern)))
        (when whole-name
          (ensure-unique-match-binding whole-name bindings pattern)
+         (let ((span (prefix-span (surface-open-pattern-span pattern)
+                                  (length whole-name))))
+           (record-semantic-occurrence
+            state :name whole-name :span span
+            :target-kind :local :target-id whole-name
+            :type subject-type
+            :definition-path *diagnostic-path*
+            :definition-span span))
          (push (make-pattern-binding
                 :name whole-name
                 :type subject-type

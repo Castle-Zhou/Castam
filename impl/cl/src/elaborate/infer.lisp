@@ -2655,11 +2655,16 @@
              (oracle-id (or named-id
                             (and (not object-bound) builtin-id))))
         (when oracle-id
-          (let ((core (make-core-global
-                       :id oracle-id :span (surface-span node))))
+          (let* ((core (make-core-global
+                        :id oracle-id :span (surface-span node)))
+                 (type (infer-core-term global-env context core)))
+            (record-semantic-occurrence
+             state :name key
+             :span (suffix-span (surface-span node) (length key))
+             :target-kind :oracle :target-id oracle-id
+             :type type)
             (return-from elaborate-projection-infer
-              (values core
-                      (infer-core-term global-env context core))))))
+              (values core type)))))
       (when (and (string= (surface-variable-name object-surface) "std")
                  (null (elaborate-context-lookup context "std"))
                  (null (lookup-surface-global
@@ -2670,15 +2675,25 @@
                     (cdr (assoc key *builtin-type-names* :test #'string=))
                     (cdr (assoc key *builtin-oracle-names* :test #'string=)))))
           (when target
-            (let ((core (make-core-global :id target
-                                          :span (surface-span node))))
+            (let* ((core (make-core-global :id target
+                                           :span (surface-span node)))
+                   (type (infer-core-term global-env context core)))
+              (record-semantic-occurrence
+               state :name key
+               :span (suffix-span (surface-span node) (length key))
+               :target-kind :global :target-id target
+               :type type)
               (return-from elaborate-projection-infer
-                (values core
-                        (infer-core-term global-env context core)))))))
+                (values core type))))))
       (multiple-value-bind (core type found)
           (elaborate-method-reference
            state context key (surface-variable-name object-surface))
         (when found
+          (record-semantic-occurrence
+           state :name key
+           :span (suffix-span (surface-span node) (length key))
+           :target-kind :method :target-id key
+           :type type)
           (return-from elaborate-projection-infer
             (values core type)))))
     (multiple-value-bind (core-object raw-object-type)
@@ -2703,20 +2718,29 @@
         (let ((object-value
                 (safe-elaborate-evaluate-core
                  core-object context global-env))
-              (prior-values nil))
-          (loop for field in (subseq fields 0 index)
+              (prior-values nil)
+              (field (nth index fields)))
+          (loop for prior-field in (subseq fields 0 index)
                 do (setf prior-values
                          (append prior-values
                                  (list (project-semantic-record
                                         object-value
-                                        (core-field-name field))))))
-          (values
-           (make-core-projection
-            :object core-object
-            :key key
-            :span (surface-span node))
-           (instantiate-record-field-type
-            object-type index prior-values))))))))
+                                        (core-field-name prior-field))))))
+          (let ((field-type
+                  (instantiate-record-field-type
+                   object-type index prior-values)))
+            (record-semantic-occurrence
+             state :name key
+             :span (suffix-span (surface-span node) (length key))
+             :target-kind :field :target-id key
+             :type field-type
+             :definition-span (core-field-span field))
+            (values
+             (make-core-projection
+              :object core-object
+              :key key
+              :span (surface-span node))
+             field-type))))))))
 
 (defun surface-method-projection (interface-name method-name span)
   (make-surface-projection

@@ -823,6 +823,286 @@
                   (push (make-json-object :members members) items))))
             (make-json-array :items (nreverse items)))))))
 
+(defun lsp-source-for-path (server path)
+  (or (let ((uri (handler-case (lsp-file-uri path)
+                   (error () nil))))
+        (when (stringp uri)
+          (let ((document (lsp-document-lookup server uri)))
+            (when document
+              (lsp-document-text document)))))
+      (multiple-value-bind (source found-p)
+          (source-store-overlay-read
+           (lsp-server-source-store server) path)
+        (if found-p
+            source
+            (handler-case (read-source-file path)
+              (error () nil))))))
+
+(defun lsp-span-key (span)
+  (list (span-start-line span)
+        (span-start-column span)
+        (span-end-line span)
+        (span-end-column span)))
+
+(defun lsp-occurrence-definition-key (occurrence)
+  (let ((path (semantic-occurrence-definition-path occurrence))
+        (span (semantic-occurrence-definition-span occurrence)))
+    (when (and path span)
+      (list (source-path-key path) (lsp-span-key span)))))
+
+(defun lsp-entry->occurrence (entry)
+  (let ((kind (lsp-workspace-entry-kind entry)))
+    (make-semantic-occurrence
+     :name (lsp-workspace-entry-name entry)
+     :span (lsp-workspace-entry-span entry)
+     :target-kind
+     (cond
+       ((eq kind :constructor) :constructor)
+       ((eq kind :field) :field)
+       (t :global))
+     :target-id (lsp-workspace-entry-id entry)
+     :type nil
+     :definition-path (lsp-workspace-entry-path entry)
+     :definition-span (lsp-workspace-entry-span entry))))
+
+(defun lsp-target-at-position (server analysis source line character)
+  (or (lsp-document-occurrence-at analysis source line character)
+      (let* ((name (lsp-identifier-under-position source line character))
+             (index (lsp-server-workspace server))
+             (entries (and name
+                           (lsp-resolve-workspace-entries index name))))
+        (when entries
+          (lsp-entry->occurrence (first entries))))))
+
+(defun lsp-occurrence-matches-p (candidate target)
+  (let ((candidate-key (lsp-occurrence-definition-key candidate))
+        (target-key (lsp-occurrence-definition-key target)))
+    (if (and candidate-key target-key)
+        (equal candidate-key target-key)
+        (and (eq (semantic-occurrence-target-kind candidate)
+                 (semantic-occurrence-target-kind target))
+             (equal (semantic-occurrence-target-id candidate)
+                    (semantic-occurrence-target-id target))
+             (equal (semantic-occurrence-name candidate)
+                    (semantic-occurrence-name target))))))
+
+(defun lsp-occurrence-sources (server)
+  (let ((sources nil)
+        (seen (make-hash-table :test #'equal)))
+    (maphash
+     (lambda (uri analysis)
+       (let ((document (lsp-document-lookup server uri)))
+         (when document
+           (let ((path (lsp-document-path document)))
+             (push (list :path path
+                         :source (lsp-document-text document)
+                         :occurrences
+                         (let ((info (analysis-result-semantic-info
+                                      analysis)))
+                           (when info
+                             (semantic-info-occurrences info))))
+                   sources)
+             (setf (gethash (source-path-key path) seen) t)))))
+     (lsp-server-analyses server))
+    (when (lsp-server-workspace server)
+      (maphash
+       (lambda (name info)
+         (declare (ignore name))
+         (let ((path (workspace-module-info-path info)))
+           (when (and path
+                      (not (gethash (source-path-key path) seen)))
+             (let ((semantic-info
+                     (workspace-module-info-semantic-info info)))
+               (when semantic-info
+                 (push (list :path path
+                             :source (workspace-module-info-source info)
+                             :occurrences
+                             (semantic-info-occurrences semantic-info))
+                       sources)
+                 (setf (gethash (source-path-key path) seen) t))))))
+       (lsp-workspace-index-modules (lsp-server-workspace server))))
+    (nreverse sources)))
+
+(defun lsp-target-occurrence-records (server target include-declaration)
+  (let ((records nil)
+        (seen (make-hash-table :test #'equal))
+        (index (lsp-server-workspace server)))
+    (labels ((add-record (path source span)
+               (when (and path span)
+                 (let ((key (cons (source-path-key path)
+                                  (lsp-span-key span))))
+                   (unless (gethash key seen)
+                     (setf (gethash key seen) t)
+                     (push (list :path path
+                                 :source source
+                                 :span span)
+                           records))))))
+      (dolist (source (lsp-occurrence-sources server))
+        (dolist (occurrence (getf source :occurrences))
+          (when (lsp-occurrence-matches-p occurrence target)
+            (add-record (getf source :path)
+                        (getf source :source)
+                        (semantic-occurrence-span occurrence)))))
+      (when include-declaration
+        (let ((definition-key (lsp-occurrence-definition-key target)))
+          (if definition-key
+              (let* ((path (semantic-occurrence-definition-path target))
+                     (span (semantic-occurrence-definition-span target)))
+                (add-record path (lsp-source-for-path server path) span))
+              (let* ((target-id (semantic-occurrence-target-id target))
+                     (name (semantic-occurrence-name target))
+                     (entries
+                       (or (and (stringp target-id)
+                                (lsp-workspace-entries-for-id
+                                 index target-id))
+                           (lsp-resolve-workspace-entries index name))))
+                (dolist (entry entries)
+                  (add-record
+                   (lsp-workspace-entry-path entry)
+                   (lsp-entry-source-text server entry)
+                   (lsp-workspace-entry-span entry)))))))
+      (nreverse records))))
+
+(defun lsp-record-location-object (server record)
+  (let ((source (or (getf record :source)
+                    (lsp-source-for-path server (getf record :path)))))
+    (lsp-location-object server (getf record :path) source
+                         (getf record :span))))
+
+(defun lsp-references-result (server params)
+  (multiple-value-bind (uri line character)
+      (lsp-params-document-and-position params)
+    (let ((document (and (stringp uri)
+                         (lsp-document-lookup server uri))))
+      (if (or (null document)
+              (not (integerp line))
+              (not (integerp character)))
+          :null
+          (let* ((source (lsp-document-text document))
+                 (analysis
+                   (or (gethash uri (lsp-server-analyses server))
+                       (lsp-analyze-document server document)))
+                 (occurrence
+                   (lsp-target-at-position
+                    server analysis source line character)))
+            (if (null occurrence)
+                :null
+                (let* ((context (and (json-object-p params)
+                                     (json-object-get params "context")))
+                       (include-declaration
+                         (not (and (json-object-p context)
+                                   (eq :false
+                                       (json-object-get
+                                        context "includeDeclaration")))))
+                       (records
+                         (lsp-target-occurrence-records
+                          server occurrence include-declaration))
+                       (locations
+                         (remove nil
+                                 (mapcar
+                                  (lambda (record)
+                                    (lsp-record-location-object
+                                     server record))
+                                  records))))
+                  (if locations
+                      (make-json-array :items locations)
+                      :null))))))))
+
+(defun lsp-prepare-rename-result (server params)
+  (multiple-value-bind (uri line character)
+      (lsp-params-document-and-position params)
+    (let ((document (and (stringp uri)
+                         (lsp-document-lookup server uri))))
+      (if (or (null document)
+              (not (integerp line))
+              (not (integerp character)))
+          :null
+          (let* ((source (lsp-document-text document))
+                 (analysis
+                   (or (gethash uri (lsp-server-analyses server))
+                       (lsp-analyze-document server document)))
+                 (occurrence
+                   (lsp-target-at-position
+                    server analysis source line character)))
+            (if (null occurrence)
+                :null
+                (let ((span (semantic-occurrence-span occurrence)))
+                  (if span
+                      (lsp-json-object
+                       "range" (lsp-range-object source span)
+                       "placeholder"
+                       (semantic-occurrence-name occurrence))
+                      :null))))))))
+
+(defun lsp-valid-identifier-p (string)
+  (and (stringp string)
+       (plusp (length string))
+       (let ((first (char string 0)))
+         (or (alpha-char-p first)
+             (char= first #\_)))
+       (loop for character across string
+             always (or (alphanumericp character)
+                        (char= character #\_)))))
+
+(defun lsp-rename-result (server params)
+  (multiple-value-bind (uri line character)
+      (lsp-params-document-and-position params)
+    (let ((document (and (stringp uri)
+                         (lsp-document-lookup server uri)))
+          (new-name (and (json-object-p params)
+                         (json-object-get params "newName"))))
+      (if (or (null document)
+              (not (integerp line))
+              (not (integerp character))
+              (not (lsp-valid-identifier-p new-name)))
+          :null
+          (let* ((source (lsp-document-text document))
+                 (analysis
+                   (or (gethash uri (lsp-server-analyses server))
+                       (lsp-analyze-document server document)))
+                 (occurrence
+                   (lsp-target-at-position
+                    server analysis source line character)))
+            (if (null occurrence)
+                :null
+                (let ((records
+                        (lsp-target-occurrence-records
+                         server occurrence t))
+                      (changes nil))
+                  (dolist (record records)
+                    (let* ((path (getf record :path))
+                           (uri-key (lsp-file-uri path))
+                           (source-text
+                             (or (getf record :source)
+                                 (lsp-source-for-path server path)))
+                           (range
+                             (and source-text
+                                  (lsp-range-object
+                                   source-text (getf record :span)))))
+                      (when range
+                        (let ((entry
+                                (assoc uri-key changes
+                                       :test #'string=)))
+                          (unless entry
+                            (setf entry (cons uri-key nil)
+                                  changes (cons entry changes)))
+                          (setf (cdr entry)
+                                (cons
+                                 (lsp-json-object
+                                  "range" range
+                                  "newText" new-name)
+                                 (cdr entry)))))))
+                  (lsp-json-object
+                   "changes"
+                   (make-json-object
+                    :members
+                    (mapcar
+                     (lambda (entry)
+                       (cons (car entry)
+                             (make-json-array
+                              :items (nreverse (cdr entry)))))
+                     (nreverse changes)))))))))))
+
 (defun lsp-initialize-result ()
   (lsp-json-object
    "capabilities"
@@ -832,6 +1112,8 @@
     "documentSymbolProvider" :true
     "hoverProvider" :true
     "definitionProvider" :true
+    "referencesProvider" :true
+    "renameProvider" (lsp-json-object "prepareProvider" :true)
     "completionProvider"
     (lsp-json-object "triggerCharacters"
                      (make-json-array :items (list "."))))
@@ -971,6 +1253,29 @@
             (lsp-send server
                       (lsp-json-rpc-result
                        id (lsp-completion-result server params)))))
+         ((string= method "textDocument/references")
+          (when request-p
+            (lsp-send server
+                      (lsp-json-rpc-result
+                       id (lsp-references-result server params)))))
+         ((string= method "textDocument/prepareRename")
+          (when request-p
+            (lsp-send server
+                      (lsp-json-rpc-result
+                       id (lsp-prepare-rename-result server params)))))
+         ((string= method "textDocument/rename")
+          (when request-p
+            (let* ((new-name
+                     (and (json-object-p params)
+                          (json-object-get params "newName")))
+                   (result (lsp-rename-result server params)))
+              (if (and (stringp new-name)
+                       (not (lsp-valid-identifier-p new-name)))
+                  (lsp-send server
+                            (lsp-json-rpc-error
+                             id -32602 "Invalid identifier"))
+                  (lsp-send server
+                            (lsp-json-rpc-result id result))))))
          (request-p
           (lsp-send server
                     (lsp-json-rpc-error id -32601 "Method not found"))))))))

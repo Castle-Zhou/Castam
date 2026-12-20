@@ -57,6 +57,119 @@ export { double }")
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-workspace-references-and-rename
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "value: Int = 1
+twice: Int -> Int = x => x + x
+main: () -> Int = () => twice(value)"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/references"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "value")
+                 "context" (castam::lsp-json-object
+                            "includeDeclaration" :true)))
+               (lsp-test-request
+                2 "textDocument/prepareRename"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "value")))
+               (lsp-test-request
+                3 "textDocument/rename"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "value")
+                 "newName" "amount"))
+               (lsp-test-request
+                4 "textDocument/rename"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "x + x")
+                 "newName" "y"))
+               (lsp-test-request
+                5 "textDocument/rename"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "value")
+                 "newName" "1bad"))
+               (lsp-test-request 6 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((responses
+                    (remove-if
+                     (lambda (message)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get message "method")))
+                     messages))
+                  (by-id
+                    (lambda (id)
+                      (find id responses
+                            :key (lambda (message)
+                                   (castam::json-object-get message "id"))
+                            :test #'equal)))
+                  (references
+                    (castam::json-array-items
+                     (castam::json-object-get
+                      (funcall by-id 1) "result")))
+                  (prepare
+                    (castam::json-object-get
+                     (funcall by-id 2) "result"))
+                  (global-edit
+                    (castam::json-object-get
+                     (funcall by-id 3) "result"))
+                  (local-edit
+                    (castam::json-object-get
+                     (funcall by-id 4) "result"))
+                  (invalid-response
+                    (funcall by-id 5)))
+             (is (= 2 (length references)))
+             (is (equal "value"
+                        (castam::json-object-get prepare "placeholder")))
+             (let ((changes
+                     (castam::json-object-get global-edit "changes")))
+               (is (not (null changes)))
+               (is (= 2 (length
+                         (castam::json-array-items
+                          (cdr (assoc uri
+                                      (castam::json-object-members changes)
+                                      :test #'string=)))))))
+             (let ((changes
+                     (castam::json-object-get local-edit "changes")))
+               (is (not (null changes)))
+               (is (= 3 (length
+                         (castam::json-array-items
+                          (cdr (assoc uri
+                                      (castam::json-object-members changes)
+                                      :test #'string=)))))))
+             (is (= -32602
+                    (castam::json-object-get
+                     (castam::json-object-get invalid-response "error")
+                     "code")))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-workspace-definition-hover-and-completion
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))
