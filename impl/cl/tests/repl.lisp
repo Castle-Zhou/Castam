@@ -44,6 +44,23 @@
   (is (not (castam::repl-delimiters-open-p "/* comment */")))
   (is (not (castam::repl-delimiters-open-p "/** doc */"))))
 
+(test repl-help-and-command-aliases
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines '(":help" ":q"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search ":help, :h" output))
+    (is (search (format nil ":quit, :exit, :q      exit the REPL~%")
+                output))
+    (is (search (format nil "Shift+Enter / Ctrl-J  insert a new line without submitting~%")
+                output)))
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines '(":h" ":exit"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search (format nil ":with-world <expr>    run expression with a fresh OSWorld(Ready)~%")
+                output))))
+
 (test repl-comment-record-and-os-display
   (multiple-value-bind (code output error-output)
       (repl-run-lines
