@@ -1147,3 +1147,23 @@ f: Maybe -> Int =
     (is (string= "None"
                  (castam::core-case-alternative-constructor-name
                   (second alternatives))))))
+
+(test elaborate-branch-match-application-check
+  (is (equal "42"
+             (let ((value
+                     (castam:run-source
+                      "Maybe = choice { Some(Int), None }
+f: Maybe -> Int = x =>
+  ((@Some(value)) => value
+   <| (@None) => 0)(x)
+main: () -> Int = () => f(Some(42) as Maybe)")))
+               (castam::oracle-format-value value))))
+  (is (equal "0"
+             (let ((value
+                     (castam:run-source
+                      "Maybe = choice { Some(Int), None }
+f: Maybe -> Int = x =>
+  ((@Some(value)) => value
+   <| (@None) => 0)(x)
+main: () -> Int = () => f(None as Maybe)")))
+               (castam::oracle-format-value value)))))

@@ -1018,28 +1018,44 @@
                 (declare (ignore reason))
                 ok)))))
 
-(defun repl-annotate-with-world-expression (expression)
-  (if (and (surface-lambda-p expression)
+(defun repl-with-world-applied-expression-p (expression)
+  (or (surface-section-p expression)
+      (and (surface-lambda-p expression)
            (= 1 (length (surface-lambda-parameters expression)))
            (null (surface-lambda-implicit-parameters expression))
            (null (surface-lambda-implicit-constraints expression))
-           (null (surface-pattern-parameter-annotation
-                  (first (surface-lambda-parameters expression)))))
-      (let ((copy (copy-surface-lambda expression)))
-        (setf (surface-lambda-parameters copy)
-              (list
-               (let ((parameter
-                       (copy-surface-pattern-parameter
-                        (first (surface-lambda-parameters expression)))))
-                 (setf (surface-pattern-parameter-annotation parameter)
-                       (parse-expression-raw "affine OSWorld(Ready)"))
-                 parameter)))
-        copy)
-      expression))
+           (let ((parameter
+                   (first (surface-lambda-parameters expression))))
+             (and (null (surface-pattern-parameter-annotation parameter))
+                  (surface-variable-pattern-p
+                   (surface-pattern-parameter-pattern parameter)))))))
+
+(defun repl-with-world-applied-expression (expression)
+  (if (not (repl-with-world-applied-expression-p expression))
+      expression
+      (let* ((span (surface-span expression))
+             (parameter-name "__with_world_world")
+             (parameter
+               (make-surface-pattern-parameter
+                :pattern (make-surface-variable-pattern
+                          :name parameter-name :span span)
+                :annotation (parse-expression-raw "affine OSWorld(Ready)")
+                :span span)))
+        (make-surface-lambda
+         :implicit-parameters nil
+         :implicit-constraints nil
+         :parameters (list parameter)
+         :result-annotation nil
+         :body (make-surface-application
+                :function expression
+                :arguments (list (make-surface-variable
+                                  :name parameter-name :span span))
+                :span span)
+         :span span))))
 
 (defun repl-run-with-world-expression (session expression &optional source)
   (let ((*diagnostic-source* source)
-        (expression (repl-annotate-with-world-expression expression)))
+        (expression (repl-with-world-applied-expression expression)))
     (multiple-value-bind (result name)
         (repl-check-expression session expression source)
       (if (repl-print-analysis-diagnostics result session)

@@ -2051,3 +2051,62 @@ second: Int = valuess"))
                (is (equal "values" (first (second edits)))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+
+(test lsp-code-actions-pipeline-branch-match
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "Maybe = choice { Some(Int), None }
+f: Maybe -> Int = x => x |> (
+    (@Some(value)) => value
+    <| (@None) => 0
+  )"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-initialize-request root)
+               (lsp-test-open-message uri source)
+               (lsp-test-code-action-source-request
+                1 uri source "x |> (" "x |> (" '("refactor.rewrite"))
+               (lsp-test-request 999 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((actions (lsp-test-code-action-result messages 1))
+                  (action (lsp-test-action-by-title
+                           actions "Convert pipeline")))
+             (is (= 1 (length actions)))
+             (is (equal "refactor.rewrite"
+                        (castam::json-object-get action "kind")))
+             (let* ((edits (lsp-test-code-action-edits action uri))
+                    (new-text (first (first edits)))
+                    (start (second (first edits)))
+                    (end (third (first edits)))
+                    (start-index
+                      (castam::lsp-position-to-char-index
+                       source
+                       (castam::json-object-get start "line")
+                       (castam::json-object-get start "character")))
+                    (end-index
+                      (castam::lsp-position-to-char-index
+                       source
+                       (castam::json-object-get end "line")
+                       (castam::json-object-get end "character")))
+                    (converted
+                      (concatenate 'string
+                                   (subseq source 0 start-index)
+                                   new-text
+                                   (subseq source end-index)))
+                    (analysis
+                      (castam:analyze-source
+                       converted :module-name "main"
+                       :path "/tmp/main.ctm")))
+               (is (search "((@Some(value)) => value" new-text))
+               (is (search ")(x)" new-text))
+               (is (null (castam::analysis-result-diagnostics analysis))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))

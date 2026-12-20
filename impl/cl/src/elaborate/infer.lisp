@@ -2491,20 +2491,40 @@
                       (surface-lambda-parameters lambda)))
       lambda)))
 
-(defun elaborate-direct-lambda-application
-    (state context node lambda arguments)
-  (let* ((global-env (elaboration-state-global-env state))
-         (argument-cores nil)
-         (argument-types nil))
+(defun elaborate-application-arguments (state context arguments)
+  (let ((cores nil)
+        (types nil)
+        (multiplicities nil))
     (dolist (argument arguments)
       (multiple-value-bind (core type)
           (elaborate-infer state context argument)
-        (push core argument-cores)
-        (push type argument-types)))
-    (setf argument-cores (nreverse argument-cores)
-          argument-types (nreverse argument-types))
+        (push core cores)
+        (push type types)
+        (push (core-expression-known-multiplicity state context core)
+              multiplicities)))
+    (values (nreverse cores)
+            (nreverse types)
+            (nreverse multiplicities))))
+
+(defun direct-parameter-type-specs (argument-types argument-multiplicities)
+  (loop for type in argument-types
+        for index from 0
+        for multiplicity = (or (nth index argument-multiplicities)
+                               :default)
+        collect (list :type type
+                      :multiplicity multiplicity
+                      :erased (or (eq multiplicity :erased)
+                                  (sem-universe-p type)))))
+
+(defun elaborate-direct-lambda-application
+    (state context node lambda argument-cores argument-types
+     argument-multiplicities)
+  (let* ((global-env (elaboration-state-global-env state))
+         (parameter-types
+           (direct-parameter-type-specs
+            argument-types argument-multiplicities)))
     (multiple-value-bind (lambda-core function-type)
-        (elaborate-lambda-infer state context lambda argument-types)
+        (elaborate-lambda-infer state context lambda parameter-types)
       (resolve-ready-constraints state)
       (let* ((argument-values
                (mapcar (lambda (core)
@@ -2512,23 +2532,107 @@
                           core context global-env))
                        argument-cores))
              (result-type
-               (instantiate-pi-result function-type argument-values)))
-        (values
-         (make-core-app-group
-          :function lambda-core
-          :arguments argument-cores
-          :span (surface-span node))
-         result-type)))))
+               (instantiate-pi-result function-type argument-values))
+             (core
+               (if (and (= 1 (length argument-cores))
+                        (= 1 (length (core-lam-group-binders lambda-core))))
+                   (make-core-let
+                    :binder (first (core-lam-group-binders lambda-core))
+                    :value (first argument-cores)
+                    :body (core-lam-group-body lambda-core)
+                    :span (surface-span node))
+                   (make-core-app-group
+                    :function lambda-core
+                    :arguments argument-cores
+                    :span (surface-span node)))))
+        (values core result-type)))))
+
+(defun surface-pipe-match-branches (right)
+  (cond
+    ((surface-branches-p right)
+     (surface-branches-branches right))
+    ((surface-lambda-p right)
+     (list right))
+    (t nil)))
+
+(defun direct-application-branch-branches
+    (function-surface arguments expected-type)
+  (and expected-type
+       (= 1 (length arguments))
+       (or (surface-branches-p function-surface)
+           (and (surface-lambda-p function-surface)
+                (lambda-pattern-parameters-contain-constructor-p
+                 function-surface)
+                (null (surface-lambda-implicit-parameters
+                       function-surface))
+                (null (surface-lambda-implicit-constraints
+                       function-surface))))
+       (let ((branches
+               (surface-pipe-match-branches function-surface)))
+         (and branches
+              (every
+               (lambda (branch)
+                 (= 1 (length (surface-lambda-parameters branch))))
+               branches)
+              branches))))
+
+(defun elaborate-branch-match-check
+    (state context subject-core subject-type branches span expected-type)
+  (let* ((global-env (elaboration-state-global-env state))
+         (depth (kernel-context-depth context)))
+    (dolist (branch branches)
+      (unless (= 1 (length (surface-lambda-parameters branch)))
+        (elaborate-fail
+         :arity-mismatch
+         "match branches must take one pattern"
+         branch)))
+    (let* ((rows (branch-pattern-matrix-rows branches 1))
+           (subject-value
+             (handler-case
+                 (kernel-evaluate-type global-env context subject-core)
+               (core-eval-error ()
+                 (make-sem-neutral-var depth)))))
+      (unless (branch-patterns-covered-p
+               state (list subject-type) (list subject-value)
+               rows depth)
+        (setf *definition-coverage-complete-p* nil))
+      (compile-branch-decision-tree
+       state context
+       (list (list nil subject-core subject-type subject-value
+                   (core-expression-known-multiplicity
+                    state context subject-core)))
+       expected-type branches span))))
+
+(defun elaborate-direct-branch-match-application
+    (state context node branches subject-core subject-type expected-type)
+  (values
+   (elaborate-branch-match-check
+    state context subject-core subject-type
+    branches (surface-span node) expected-type)
+   expected-type))
 
 (defun elaborate-application-infer (state context node &optional expected-type)
   (let* ((function-surface (surface-application-function node))
-         (arguments (surface-application-arguments node)))
-    (let ((direct-lambda
-            (direct-lambda-application-lambda state context node)))
-      (when direct-lambda
-        (return-from elaborate-application-infer
-          (elaborate-direct-lambda-application
-           state context node direct-lambda arguments))))
+         (arguments (surface-application-arguments node))
+         (direct-lambda
+           (direct-lambda-application-lambda state context node))
+         (match-branches
+           (and (null direct-lambda)
+                (direct-application-branch-branches
+                 function-surface arguments expected-type))))
+    (when (or direct-lambda match-branches)
+      (multiple-value-bind (argument-cores argument-types argument-multiplicities)
+          (elaborate-application-arguments state context arguments)
+        (if direct-lambda
+            (return-from elaborate-application-infer
+              (elaborate-direct-lambda-application
+               state context node direct-lambda
+               argument-cores argument-types argument-multiplicities))
+            (return-from elaborate-application-infer
+              (elaborate-direct-branch-match-application
+               state context node match-branches
+               (first argument-cores) (first argument-types)
+               expected-type)))))
     (when (surface-variable-p function-surface)
       (let ((name (surface-variable-name function-surface)))
         (when (surface-special-name-free-p state context name)
@@ -2852,47 +2956,17 @@
                        (format nil "operator ~S is not supported" operator)
                        node)))))
 
-(defun surface-pipe-match-branches (right)
-  (cond
-    ((surface-branches-p right)
-     (surface-branches-branches right))
-    ((surface-lambda-p right)
-     (list right))
-    (t nil)))
-
 (defun elaborate-pipe-check (state context node expected-type)
   (let* ((left (surface-infix-left node))
          (right (surface-infix-right node))
          (span (surface-span node))
-         (global-env (elaboration-state-global-env state))
-         (depth (kernel-context-depth context))
          (match-branches (surface-pipe-match-branches right)))
     (multiple-value-bind (left-core left-type)
         (elaborate-infer state context left)
       (if match-branches
-          (progn
-            (dolist (branch match-branches)
-              (unless (= 1 (length (surface-lambda-parameters branch)))
-                (elaborate-fail
-                 :arity-mismatch
-                 "pipe match branches must take one pattern"
-                 branch)))
-            (let* ((rows (branch-pattern-matrix-rows match-branches 1))
-                   (subject-value
-                     (handler-case
-                         (kernel-evaluate-type global-env context left-core)
-                       (core-eval-error ()
-                         (make-sem-neutral-var depth)))))
-              (unless (branch-patterns-covered-p
-                       state (list left-type) (list subject-value)
-                       rows depth)
-                (setf *definition-coverage-complete-p* nil))
-              (compile-branch-decision-tree
-               state context
-               (list (list nil left-core left-type subject-value
-                           (core-expression-known-multiplicity
-                            state context left-core)))
-               expected-type match-branches span)))
+          (elaborate-branch-match-check
+           state context left-core left-type
+           match-branches span expected-type)
           (elaborate-check
            state context
            (make-surface-application
@@ -3325,12 +3399,27 @@
                       (elaborate-binder-annotation
                        state cur annotation parameter))
                      (provided-type
-                      (values
-                       (readback-value
-                        provided-type (kernel-context-depth cur))
-                       provided-type
-                       :default
-                       (sem-universe-p provided-type)))
+                      (let* ((spec-p
+                               (and (consp provided-type)
+                                    (getf provided-type :type)))
+                             (type (if spec-p
+                                       (getf provided-type :type)
+                                       provided-type))
+                             (multiplicity
+                               (if spec-p
+                                   (getf provided-type :multiplicity :default)
+                                   :default))
+                             (erased
+                               (if spec-p
+                                   (getf provided-type :erased
+                                         (sem-universe-p type))
+                                   (sem-universe-p type))))
+                        (values
+                         (readback-value
+                          type (kernel-context-depth cur))
+                         type
+                         multiplicity
+                         erased)))
                      (t
                       (elaborate-fail
                        :cannot-infer-lambda

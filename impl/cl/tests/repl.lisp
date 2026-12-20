@@ -470,6 +470,17 @@ export { inc }" stream))
     (is (= 2 (castam-tests::analysis-count-message
               "}: { value: Int, next: affine IO }" output)))))
 
+(test repl-with-world-direct-argument-inference
+  (multiple-value-bind (code output error-output)
+      (repl-run-lines
+       '(":with-world w => let @{ io } = os.start(w) in os.randomInt(1, 100, io).next"
+         ":with-world `7`"
+         ":quit"))
+    (is (= 0 code))
+    (is (equal "" error-output))
+    (is (search "#<io>: affine IO" output))
+    (is (search "7: Int" output))))
+
 (test repl-with-world-command
   (multiple-value-bind (code output error-output)
       (repl-run-lines
