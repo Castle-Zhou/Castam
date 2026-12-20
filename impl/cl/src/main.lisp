@@ -9,6 +9,7 @@
   (write-line "  castam test [project-root | file.ctm] [--module NAME]" stream)
   (write-line "  castam repl [project-root] [--module NAME]" stream)
   (write-line "  castam fmt [--check] <file.ctm | directory>..." stream)
+  (write-line "  castam lsp" stream)
   (write-line "  castam --help" stream)
   (finish-output stream))
 
@@ -178,7 +179,8 @@
      0)))
 
 (defun run-cli-command (command arguments &key (output *standard-output*)
-                                              (error-output *error-output*))
+                                              (error-output *error-output*)
+                                              lsp-input lsp-output)
   (let ((*standard-output* output)
         (*error-output* error-output))
     (cond
@@ -256,6 +258,31 @@
                                         output error-output))
                (cli-check-result-code (analyze-project root :module module)
                                       output error-output)))))
+      ((string= command "lsp")
+       (when arguments
+         (write-line "lsp does not accept arguments" error-output)
+         (finish-output error-output)
+         (return-from run-cli-command 2))
+       (let* ((provided-p (and lsp-input lsp-output))
+              (input (or lsp-input
+                         (sb-sys:make-fd-stream
+                          0 :input t
+                            :element-type '(unsigned-byte 8)
+                            :buffering :full)))
+              (protocol-output
+                (or lsp-output
+                    (sb-sys:make-fd-stream
+                     1 :output t
+                       :element-type '(unsigned-byte 8)
+                       :buffering :full))))
+         (unwind-protect
+              (run-lsp :input input
+                       :output protocol-output
+                       :error-output error-output)
+           (unless provided-p
+             (ignore-errors (finish-output protocol-output))
+             (ignore-errors (close input))
+             (ignore-errors (close protocol-output))))))
       ((string= command "fmt")
        (let ((check-p nil)
              (paths nil)
@@ -308,11 +335,13 @@
        2))))
 
 (defun run-cli (arguments &key (output *standard-output*)
-                              (error-output *error-output*))
+                              (error-output *error-output*)
+                              lsp-input lsp-output)
   (if (null arguments)
       (progn (cli-usage output) 2)
       (run-cli-command (first arguments) (rest arguments)
-                       :output output :error-output error-output)))
+                       :output output :error-output error-output
+                       :lsp-input lsp-input :lsp-output lsp-output)))
 
 (defun main ()
   (uiop:quit
