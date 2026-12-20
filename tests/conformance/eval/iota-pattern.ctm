@@ -1,3 +1,6 @@
 C = choice { Zero, Box(Int) }
-unbox: (C) -> Int = (@Zero) => 0 <| (@Box(n)) => n
+
+unbox: C -> Int = (@Zero) => 0
+  <| (@Box(n)) => n
+
 main: () -> Int = () => unbox(Box(7))

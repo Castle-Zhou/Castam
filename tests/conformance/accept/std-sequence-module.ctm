@@ -1,3 +1,4 @@
 import("std/sequence")
 importImpl "std/sequence"
+
 main: () -> Sequence(Int) = () => cons<Int>(1, empty<Int>())

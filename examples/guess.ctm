@@ -1,5 +1,5 @@
 parseBound: List(String) -> Maybe(Int)
-parseBound = (args) =>
+parseBound = args =>
   args |> (
     (@Nil) => Some(100)
     <| (@Cons(s, _)) =>
@@ -14,8 +14,7 @@ game <- (answer, io) =>
   let @{ line, io1 = next } = os.readLine(io) in
   let @ = { parsed = Int.parse(line) } in
   parsed |> (
-    (@None) =>
-      game(answer, io1 |> os.print("Please enter an integer.\n"))
+    (@None) => game(answer, io1 |> os.print("Please enter an integer.\n"))
     <| (@Some(guess)) =>
       if guess == answer then
         io1 |> os.print("You win!\n")
@@ -26,17 +25,19 @@ game <- (answer, io) =>
   )
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
-main = (w0) =>
+main = w0 =>
   let @{ w1 = world, io0 = io, args } = os.start(w0) in
   let @ = { bound = parseBound(args) } in
   bound |> (
     (@None) =>
       (let @ = { io1 = io0 |> os.print("Usage: guess [positive-max]\n") } in
-       w1 |> os.exitFailure(1, io1))
+      w1 |> os.exitFailure(1, io1))
     <| (@Some(limit)) =>
-      (let @ = {
-         io1 = io0 |> os.print("Guess a number between 1 and " + show(limit) + ".\n")
-       } in
-       let @{ answer = value, io2 = next } = os.randomInt(1, limit, io1) in
-       w1 |> os.exit(game(answer, io2)))
+      let @ = {
+        io1 = io0 |> os.print(
+          "Guess a number between 1 and " + show(limit) + ".\n"
+        )
+      } in
+      let @{ answer = value, io2 = next } = os.randomInt(1, limit, io1) in
+      w1 |> os.exit(game(answer, io2))
   )

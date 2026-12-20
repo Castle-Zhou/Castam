@@ -1,27 +1,29 @@
 ListZipper: (A: Type) -> Type
 ListZipper <- (A: Type) => choice { MkListZipper(List(A), A, List(A)) }
 
-zipperParts: <A: Type>(ListZipper(A)) -> { left: List(A), focus: A, right: List(A) }
+zipperParts: <A: Type>(ListZipper(A)) ->
+  { left: List(A), focus: A, right: List(A) }
 zipperParts <- <A: Type>(
-  (@MkListZipper(left, focus, right)) =>
-    { left = left, focus = focus, right = right }
+  (@MkListZipper(left, focus, right)) => {
+    left = left,
+    focus = focus,
+    right = right
+  }
 )
 
 fromListAt: <A: Type>(Nat, List(A), List(A)) -> Maybe(ListZipper(A))
 fromListAt <- <A: Type>(
   (@Z, @Nil, _) => None
-  <| (@Z, @Cons(x, xs), rev) =>
-    Some(MkListZipper(reverse<A>(rev), x, xs))
+  <| (@Z, @Cons(x, xs), rev) => Some(MkListZipper(reverse<A>(rev), x, xs))
   <| (@S(k), @Nil, _) => None
-  <| (@S(k), @Cons(x, xs), rev) =>
-    fromListAt<A>(k, xs, Cons(x, rev))
+  <| (@S(k), @Cons(x, xs), rev) => fromListAt<A>(k, xs, Cons(x, rev))
 )
 
 fromList: <A: Type>(Nat, List(A)) -> Maybe(ListZipper(A))
 fromList = <A: Type>(n, xs) => fromListAt<A>(n, xs, Nil)
 
 focus: <A: Type>(ListZipper(A)) -> A
-focus = <A: Type>(z) => (zipperParts<A>(z)).focus
+focus = <A: Type>(z) => zipperParts<A>(z).focus
 
 left: <A: Type>(ListZipper(A)) -> Maybe(ListZipper(A))
 left = <A: Type>(z) =>
@@ -71,80 +73,89 @@ TreeZipper: (A: Type) -> Type
 TreeZipper <- (A: Type) => choice { MkTreeZipper(Tree(A), TreePath(A)) }
 
 TreeZipper {
-  fromTree: <A: Type>(Tree(A)) -> TreeZipper(A)
-  fromTree = <A: Type>(tree) => MkTreeZipper(tree, AtRoot)
-
-  focus: <A: Type>(TreeZipper(A)) -> Tree(A)
-  focus = <A: Type>(z) => z |> ( (@MkTreeZipper(tree, _)) => tree )
-
-  update: <A: Type>(Tree(A), TreeZipper(A)) -> TreeZipper(A)
+  fromTree: <A: Type>(Tree(A)) -> TreeZipper(A),
+  fromTree = <A: Type>(tree) => MkTreeZipper(tree, AtRoot),
+  focus: <A: Type>(TreeZipper(A)) -> Tree(A),
+  focus = <A: Type>(z) => z |> ((@MkTreeZipper(tree, _)) => tree),
+  update: <A: Type>(Tree(A), TreeZipper(A)) -> TreeZipper(A),
   update = <A: Type>(tree, z) =>
-    z |> ( (@MkTreeZipper(_, path)) => MkTreeZipper(tree, path) )
-
-  down: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
+    z |> ((@MkTreeZipper(_, path)) => MkTreeZipper(tree, path)),
+  down: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A)),
   down = <A: Type>(z) =>
-    z |> ( (@MkTreeZipper(tree, path)) =>
-      tree |> (
-        (@Leaf) => None
-        <| (@Node(left, value, right)) =>
-          Some(MkTreeZipper(left, WentLeft(right, value, path)))
-      )
-    )
-
-  up: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
+    z |> (
+      (@MkTreeZipper(tree, path)) =>
+        tree |> (
+          (@Leaf) => None
+          <| (@Node(left, value, right)) =>
+            Some(MkTreeZipper(left, WentLeft(right, value, path)))
+        )
+    ),
+  up: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A)),
   up = <A: Type>(z) =>
-    z |> ( (@MkTreeZipper(tree, path)) =>
-      path |> (
-        (@AtRoot) => None
-        <| (@WentLeft(right, value, rest)) =>
-          Some(MkTreeZipper(Node(tree, value, right), rest))
-        <| (@WentRight(left, value, rest)) =>
-          Some(MkTreeZipper(Node(left, value, tree), rest))
-      )
-    )
-
-  left: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
+    z |> (
+      (@MkTreeZipper(tree, path)) =>
+        path |> (
+          (@AtRoot) => None
+          <| (@WentLeft(right, value, rest)) =>
+            Some(MkTreeZipper(Node(tree, value, right), rest))
+          <| (@WentRight(left, value, rest)) =>
+            Some(MkTreeZipper(Node(left, value, tree), rest))
+        )
+    ),
+  left: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A)),
   left = <A: Type>(z) =>
-    z |> ( (@MkTreeZipper(tree, path)) =>
-      path |> (
-        (@AtRoot) => None
-        <| (@WentLeft(_, _, _)) => None
-        <| (@WentRight(left, value, rest)) =>
-          Some(MkTreeZipper(left, WentLeft(tree, value, rest)))
-      )
-    )
-
-  right: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
+    z |> (
+      (@MkTreeZipper(tree, path)) =>
+        path |> (
+          (@AtRoot) => None
+          <| (@WentLeft(_, _, _)) => None
+          <| (@WentRight(left, value, rest)) =>
+            Some(MkTreeZipper(left, WentLeft(tree, value, rest)))
+        )
+    ),
+  right: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A)),
   right = <A: Type>(z) =>
-    z |> ( (@MkTreeZipper(tree, path)) =>
-      path |> (
-        (@AtRoot) => None
-        <| (@WentLeft(right, value, rest)) =>
-          Some(MkTreeZipper(right, WentRight(tree, value, rest)))
-        <| (@WentRight(_, _, _)) => None
-      )
-    )
-
-  toTree: <A: Type>(TreeZipper(A)) -> Tree(A)
+    z |> (
+      (@MkTreeZipper(tree, path)) =>
+        path |> (
+          (@AtRoot) => None
+          <| (@WentLeft(right, value, rest)) =>
+            Some(MkTreeZipper(right, WentRight(tree, value, rest)))
+          <| (@WentRight(_, _, _)) => None
+        )
+    ),
+  toTree: <A: Type>(TreeZipper(A)) -> Tree(A),
   toTree <- <A: Type>(z) =>
-    z |> ( (@MkTreeZipper(tree, path)) =>
-      path |> (
-        (@AtRoot) => tree
-        <| (@WentLeft(right, value, rest)) =>
-          toTree<A>(MkTreeZipper(Node(tree, value, right), rest))
-        <| (@WentRight(left, value, rest)) =>
-          toTree<A>(MkTreeZipper(Node(left, value, tree), rest))
-      )
+    z |> (
+      (@MkTreeZipper(tree, path)) =>
+        path |> (
+          (@AtRoot) => tree
+          <| (@WentLeft(right, value, rest)) =>
+            toTree<A>(MkTreeZipper(Node(tree, value, right), rest))
+          <| (@WentRight(left, value, rest)) =>
+            toTree<A>(MkTreeZipper(Node(left, value, tree), rest))
+        )
     )
 }
 
 Listable(ListZipper(A), A) = impl <A: Type> {
-  toList = (z) =>
+  toList = z =>
     let parts = zipperParts<A>(z) in
     appendList<A>(reverse<A>(parts.left), Cons(parts.focus, parts.right))
 }
 
-export { ListZipper, fromList, focus, left, right, update, toList, Tree, TreeZipper, leaf, node }
-exportImpl {
-  <A: Type> Listable(ListZipper(A), A)
+export {
+  ListZipper,
+  fromList,
+  focus,
+  left,
+  right,
+  update,
+  toList,
+  Tree,
+  TreeZipper,
+  leaf,
+  node
 }
+
+exportImpl { <A: Type> Listable(ListZipper(A), A) }

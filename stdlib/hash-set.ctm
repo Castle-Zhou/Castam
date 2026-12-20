@@ -9,8 +9,7 @@ hashSetItems <- <A: Type>(
 memberList: <A: Type | Hash(A)>(A, List(A)) -> Bool
 memberList <- <A: Type | Hash(A)>(
   (x, @Nil) => False
-  <| (x, @Cons(y, ys)) =>
-    if eq(x, y) then True else memberList<A>(x, ys)
+  <| (x, @Cons(y, ys)) => if eq(x, y) then True else memberList<A>(x, ys)
 )
 
 insertList: <A: Type | Hash(A)>(A, List(A)) -> List(A)
@@ -23,8 +22,7 @@ insertList <- <A: Type | Hash(A)>(
 deleteList: <A: Type | Hash(A)>(A, List(A)) -> List(A)
 deleteList <- <A: Type | Hash(A)>(
   (x, @Nil) => Nil
-  <| (x, @Cons(y, ys)) =>
-    if eq(x, y) then ys else Cons(y, deleteList<A>(x, ys))
+  <| (x, @Cons(y, ys)) => if eq(x, y) then ys else Cons(y, deleteList<A>(x, ys))
 )
 
 unionList: <A: Type | Hash(A)>(List(A), List(A)) -> List(A)
@@ -37,16 +35,20 @@ intersectionList: <A: Type | Hash(A)>(List(A), List(A)) -> List(A)
 intersectionList <- <A: Type | Hash(A)>(
   (@Nil, _) => Nil
   <| (@Cons(x, xs), ys) =>
-    if memberList<A>(x, ys) then Cons(x, intersectionList<A>(xs, ys))
-    else intersectionList<A>(xs, ys)
+    if memberList<A>(x, ys) then
+      Cons(x, intersectionList<A>(xs, ys))
+    else
+      intersectionList<A>(xs, ys)
 )
 
 differenceList: <A: Type | Hash(A)>(List(A), List(A)) -> List(A)
 differenceList <- <A: Type | Hash(A)>(
   (@Nil, _) => Nil
   <| (@Cons(x, xs), ys) =>
-    if memberList<A>(x, ys) then differenceList<A>(xs, ys)
-    else Cons(x, differenceList<A>(xs, ys))
+    if memberList<A>(x, ys) then
+      differenceList<A>(xs, ys)
+    else
+      Cons(x, differenceList<A>(xs, ys))
 )
 
 fromListList: <A: Type | Hash(A)>(List(A)) -> List(A)
@@ -59,16 +61,13 @@ empty: <A: Type | Hash(A)>() -> HashSet(A)
 empty = <A: Type>() => MkHashSet(Nil)
 
 insert: <A: Type | Hash(A)>(A, HashSet(A)) -> HashSet(A)
-insert = <A: Type>(x, s) =>
-  MkHashSet(insertList<A>(x, hashSetItems<A>(s)))
+insert = <A: Type>(x, s) => MkHashSet(insertList<A>(x, hashSetItems<A>(s)))
 
 delete: <A: Type | Hash(A)>(A, HashSet(A)) -> HashSet(A)
-delete = <A: Type>(x, s) =>
-  MkHashSet(deleteList<A>(x, hashSetItems<A>(s)))
+delete = <A: Type>(x, s) => MkHashSet(deleteList<A>(x, hashSetItems<A>(s)))
 
 member: <A: Type | Hash(A)>(A, HashSet(A)) -> Bool
-member = <A: Type>(x, s) =>
-  memberList<A>(x, hashSetItems<A>(s))
+member = <A: Type>(x, s) => memberList<A>(x, hashSetItems<A>(s))
 
 union: <A: Type | Hash(A)>(HashSet(A), HashSet(A)) -> HashSet(A)
 union = <A: Type>(left, right) =>
@@ -89,15 +88,24 @@ fromList: <A: Type | Hash(A)>(List(A)) -> HashSet(A)
 fromList = <A: Type>(xs) => MkHashSet(fromListList<A>(xs))
 
 Sized(HashSet(A)) = impl <A: Type> {
-  length = (s) => lengthList<A>(hashSetItems<A>(s))
+  length = s => lengthList<A>(hashSetItems<A>(s))
 }
 
 Listable(HashSet(A), A) = impl <A: Type> {
-  toList = (s) => hashSetItems<A>(s)
+  toList = s => hashSetItems<A>(s)
 }
 
-export { HashSet, empty, insert, delete, member, union, intersection, difference, toList, fromList }
-exportImpl {
-  <A: Type> Sized(HashSet(A)),
-  <A: Type> Listable(HashSet(A), A)
+export {
+  HashSet,
+  empty,
+  insert,
+  delete,
+  member,
+  union,
+  intersection,
+  difference,
+  toList,
+  fromList
 }
+
+exportImpl { <A: Type> Sized(HashSet(A)), <A: Type> Listable(HashSet(A), A) }

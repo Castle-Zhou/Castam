@@ -6,16 +6,22 @@ sendCount = (a, m, io) =>
   let @{ res = result, io1 = io } = r in
   res |> (
     (@Sent) => io1
-    <| (@Closed(m1)) => let @Count(_) = m1 in io1
+    <| (@Closed(m1)) =>
+      let @Count(_) = m1 in
+      io1
   )
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
-main = (w0) =>
+main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  let @{ io1 = io, a = actor, j = join } = spawn<C, C>(io0, Count(0), (sum, msg, io) =>
-    let @Count(x) = sum in
-    let @Count(y) = msg in
-    { state = Count(x + y), io = io }) in
+  let @{ io1 = io, a = actor, j = join } = spawn<C, C>(
+    io0,
+    Count(0),
+    (sum, msg, io) =>
+      let @Count(x) = sum in
+      let @Count(y) = msg in
+      { state = Count(x + y), io = io }
+  ) in
   let io2 = sendCount(a, Count(1), io1) in
   let io3 = sendCount(a, Count(2), io2) in
   let io4 = sendCount(a, Count(3), io3) in

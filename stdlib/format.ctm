@@ -1,9 +1,9 @@
-natToInt: (Nat) -> Int
+natToInt: Nat -> Int
 natToInt <- (@Z) => 0
-         <| (@S(k)) => 1 + natToInt(k)
+  <| (@S(k)) => 1 + natToInt(k)
 
-digitChar: (Int) -> Char
-digitChar = (d) =>
+digitChar: Int -> Char
+digitChar = d =>
   String.charAt(intMeasure(d), "0123456789abcdefghijklmnopqrstuvwxyz") |> (
     (@Some(c)) => c
     <| (@None) => '0'
@@ -14,8 +14,11 @@ digitsAcc <- (n, base, acc) =>
   if n < base then
     Cons(digitChar(n), acc)
   else
-    digitsAcc(divInt(n, base), base,
-              Cons(digitChar(n - divInt(n, base) * base), acc))
+    digitsAcc(
+      divInt(n, base),
+      base,
+      Cons(digitChar(n - divInt(n, base) * base), acc)
+    )
 
 digits: (Int, Int) -> List(Char)
 digits = (n, base) => digitsAcc(n, base, Nil)
@@ -23,22 +26,24 @@ digits = (n, base) => digitsAcc(n, base, Nil)
 showIntBase: (Int, Nat) -> Maybe(String)
 showIntBase = (value, base) =>
   let b = natToInt(base) in
-  if b < 2 then None
-  else if b > 36 then None
+  if b < 2 then
+    None
+  else if b > 36 then
+    None
   else if value < 0 then
     Some("-" + String.fromChars(digits(-value, b)))
   else
     Some(String.fromChars(digits(value, b)))
 
-showIntHex: (Int) -> String
-showIntHex = (value) =>
+showIntHex: Int -> String
+showIntHex = value =>
   showIntBase(value, 16) |> (
     (@Some(s)) => s
     <| (@None) => ""
   )
 
-showIntBinary: (Int) -> String
-showIntBinary = (value) =>
+showIntBinary: Int -> String
+showIntBinary = value =>
   showIntBase(value, 2) |> (
     (@Some(s)) => s
     <| (@None) => ""

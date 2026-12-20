@@ -22,25 +22,32 @@ mergeSorted <- <A: Type | Ord(A)>(
   (@Nil, ys) => ys
   <| (xs, @Nil) => xs
   <| (@Cons(x, xs), @Cons(y, ys)) =>
-       if less(x, y) then Cons(x, mergeSorted<A>(xs, Cons(y, ys)))
-       else Cons(y, mergeSorted<A>(Cons(x, xs), ys))
+    if less(x, y) then
+      Cons(x, mergeSorted<A>(xs, Cons(y, ys)))
+    else
+      Cons(y, mergeSorted<A>(Cons(x, xs), ys))
 )
 
 merge: <A: Type | Ord(A)>(Heap(A), Heap(A)) -> Heap(A)
 merge = <A: Type>(left, right) =>
-  MkHeap(FT.fromList<A>(
-    mergeSorted<A>(FT.toList<A>(heapTree<A>(left)),
-                   FT.toList<A>(heapTree<A>(right)))))
+  MkHeap(
+    FT.fromList<A>(
+      mergeSorted<A>(
+        FT.toList<A>(heapTree<A>(left)),
+        FT.toList<A>(heapTree<A>(right))
+      )
+    )
+  )
 
 head: <A: Type>(Heap(A)) -> Maybe(A)
 head = <A: Type>(h) => FT.head<A>(heapTree<A>(h))
 
 tail: <A: Type>(Heap(A)) -> Maybe(Heap(A))
 tail = <A: Type>(h) =>
-  (FT.tail<A>(heapTree<A>(h)) |> (
+  FT.tail<A>(heapTree<A>(h)) |> (
     (@Some(tree)) => Some(MkHeap(tree))
     <| (@None) => None
-  ))
+  )
 
 toList: <A: Type | Ord(A)>(Heap(A)) -> List(A)
 toList = <A: Type>(h) => FT.toList<A>(heapTree<A>(h))
@@ -49,22 +56,33 @@ fromList: <A: Type | Ord(A)>(List(A)) -> Heap(A)
 fromList = <A: Type>(xs) => MkHeap(FT.fromList<A>(sort<A>(xs)))
 
 Sized(Heap(A)) = impl <A: Type> {
-  length = (h) => FT.length<A>(heapTree<A>(h))
+  length = h => FT.length<A>(heapTree<A>(h))
 }
 
 Head(Heap(A), A) = impl <A: Type> {
-  head = (h) => head<A>(h)
+  head = h => head<A>(h)
 }
 
 Tail(Heap(A)) = impl <A: Type> {
-  tail = (h) => tail<A>(h)
+  tail = h => tail<A>(h)
 }
 
 Listable(Heap(A), A) = impl <A: Type> {
-  toList = (h) => FT.toList<A>(heapTree<A>(h))
+  toList = h => FT.toList<A>(heapTree<A>(h))
 }
 
-export { Heap, PriorityQueue, empty, insert, merge, head, tail, toList, fromList }
+export {
+  Heap,
+  PriorityQueue,
+  empty,
+  insert,
+  merge,
+  head,
+  tail,
+  toList,
+  fromList
+}
+
 exportImpl {
   <A: Type> Sized(Heap(A)),
   <A: Type> Head(Heap(A), A),

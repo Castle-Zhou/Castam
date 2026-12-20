@@ -1,7 +1,13 @@
 Point = { x: Int, y: Int }
-same: (Point) -> Point = p => { x = p.x, y = p.y }
+
+same: Point -> Point = p => { x = p.x, y = p.y }
+
 id: <A: Type>(A) -> A = <A>(v) => v
-f: (Int) -> Int = x => x + 1
-g: (Int) -> Int = x => f(x)
+
+f: Int -> Int = x => x + 1
+
+g: Int -> Int = x => f(x)
+
 etaProof: Equal(f, g) = Refl
+
 main: () -> Bool = () => g(1) == 2

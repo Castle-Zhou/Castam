@@ -8,39 +8,38 @@ Expr <- choice {
 
 eval: Expr -> Result(Int, String)
 eval <- (@Lit(n)) => Ok(n)
-     <| (@Negate(e)) =>
-          eval(e) |> (
-            (@Err(message)) => Err(message)
-            <| (@Ok(value)) => Ok(-value)
-          )
-     <| (@Plus(left, right)) =>
-          eval(left) |> (
-            (@Err(message)) => Err(message)
-            <| (@Ok(a)) =>
-              eval(right) |> (
-                (@Err(message)) => Err(message)
-                <| (@Ok(b)) => Ok(a + b)
-              )
-          )
-     <| (@Times(left, right)) =>
-          eval(left) |> (
-            (@Err(message)) => Err(message)
-            <| (@Ok(a)) =>
-              eval(right) |> (
-                (@Err(message)) => Err(message)
-                <| (@Ok(b)) => Ok(a * b)
-              )
-          )
-     <| (@Divide(left, right)) =>
-          eval(left) |> (
-            (@Err(message)) => Err(message)
-            <| (@Ok(a)) =>
-              eval(right) |> (
-                (@Err(message)) => Err(message)
-                <| (@Ok(b)) =>
-                     if b == 0 then Err("division by zero") else Ok(a / b)
-              )
-          )
+  <| (@Negate(e)) =>
+    eval(e) |> (
+      (@Err(message)) => Err(message)
+      <| (@Ok(value)) => Ok(-value)
+    )
+  <| (@Plus(left, right)) =>
+    eval(left) |> (
+      (@Err(message)) => Err(message)
+      <| (@Ok(a)) =>
+        eval(right) |> (
+          (@Err(message)) => Err(message)
+          <| (@Ok(b)) => Ok(a + b)
+        )
+    )
+  <| (@Times(left, right)) =>
+    eval(left) |> (
+      (@Err(message)) => Err(message)
+      <| (@Ok(a)) =>
+        eval(right) |> (
+          (@Err(message)) => Err(message)
+          <| (@Ok(b)) => Ok(a * b)
+        )
+    )
+  <| (@Divide(left, right)) =>
+    eval(left) |> (
+      (@Err(message)) => Err(message)
+      <| (@Ok(a)) =>
+        eval(right) |> (
+          (@Err(message)) => Err(message)
+          <| (@Ok(b)) => if b == 0 then Err("division by zero") else Ok(a / b)
+        )
+    )
 
 main: () -> List(Result(Int, String)) = () => [
   eval(Plus(Lit(40), Lit(2))),

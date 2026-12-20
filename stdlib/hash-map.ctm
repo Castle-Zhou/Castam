@@ -6,20 +6,22 @@ hashMapEntries <- <K: Type, V: Type>(
   (@MkHashMap(entries)) => entries
 )
 
-insertList: <K: Type, V: Type | Hash(K)>(K, V, List(Pair(K, V))) -> List(Pair(K, V))
+insertList: <K: Type, V: Type | Hash(K)>(K, V, List(Pair(K, V))) ->
+  List(Pair(K, V))
 insertList <- <K: Type, V: Type | Hash(K)>(
   (k, v, @Nil) => Cons({ first = k, second = v }, Nil)
   <| (k, v, @Cons(p, rest)) =>
-    if eq(k, p.first) then Cons({ first = k, second = v }, rest)
-    else Cons(p, insertList<K, V>(k, v, rest))
+    if eq(k, p.first) then
+      Cons({ first = k, second = v }, rest)
+    else
+      Cons(p, insertList<K, V>(k, v, rest))
 )
 
 lookupList: <K: Type, V: Type | Hash(K)>(K, List(Pair(K, V))) -> Maybe(V)
 lookupList <- <K: Type, V: Type | Hash(K)>(
   (k, @Nil) => None
   <| (k, @Cons(p, rest)) =>
-    if eq(k, p.first) then Some(p.second)
-    else lookupList<K, V>(k, rest)
+    if eq(k, p.first) then Some(p.second) else lookupList<K, V>(k, rest)
 )
 
 memberList: <K: Type, V: Type | Hash(K)>(K, List(Pair(K, V))) -> Bool
@@ -29,7 +31,8 @@ memberList <- <K: Type, V: Type | Hash(K)>(
     if eq(k, p.first) then True else memberList<K, V>(k, rest)
 )
 
-deleteList: <K: Type, V: Type | Hash(K)>(K, List(Pair(K, V))) -> List(Pair(K, V))
+deleteList: <K: Type, V: Type | Hash(K)>(K, List(Pair(K, V))) ->
+  List(Pair(K, V))
 deleteList <- <K: Type, V: Type | Hash(K)>(
   (k, @Nil) => Nil
   <| (k, @Cons(p, rest)) =>
@@ -87,14 +90,26 @@ fromList: <K: Type, V: Type | Hash(K)>(List(Pair(K, V))) -> HashMap(K, V)
 fromList = <K: Type, V: Type>(pairs) => MkHashMap(fromListList<K, V>(pairs))
 
 Sized(HashMap(K, V)) = impl <K: Type, V: Type> {
-  length = (m) => lengthList<Pair(K, V)>(hashMapEntries<K, V>(m))
+  length = m => lengthList<Pair(K, V)>(hashMapEntries<K, V>(m))
 }
 
 Listable(HashMap(K, V), Pair(K, V)) = impl <K: Type, V: Type> {
-  toList = (m) => hashMapEntries<K, V>(m)
+  toList = m => hashMapEntries<K, V>(m)
 }
 
-export { HashMap, empty, insert, lookup, delete, member, keys, values, toList, fromList }
+export {
+  HashMap,
+  empty,
+  insert,
+  lookup,
+  delete,
+  member,
+  keys,
+  values,
+  toList,
+  fromList
+}
+
 exportImpl {
   <K: Type, V: Type> Sized(HashMap(K, V)),
   <K: Type, V: Type> Listable(HashMap(K, V), Pair(K, V))

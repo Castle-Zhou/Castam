@@ -1,2 +1,3 @@
 R = { tok: linear Int, n: Int }
+
 use: (r: R) -> linear Int = r => r.tok

@@ -1,1 +1,1 @@
-Bad <- choice { MkBad((Bad) -> Int) }
+Bad <- choice { MkBad(Bad -> Int) }

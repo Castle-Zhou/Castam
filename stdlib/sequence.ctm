@@ -22,11 +22,11 @@ snoc = <A: Type>(s, x) => MkSeq(FT.snoc<A>(seqTree<A>(s), x))
 index: <A: Type>(Nat, Sequence(A)) -> Maybe(A)
 index = <A: Type>(n, s) => FT.index<A>(n, seqTree<A>(s))
 
-splitAt: <A: Type>(Nat, Sequence(A))
-  -> { left: Sequence(A), right: Sequence(A) }
+splitAt: <A: Type>(Nat, Sequence(A)) ->
+  { left: Sequence(A), right: Sequence(A) }
 splitAt = <A: Type>(n, s) =>
-  (let parts = FT.splitAt<A>(n, seqTree<A>(s)) in
-   { left = MkSeq(parts.left), right = MkSeq(parts.right) })
+  let parts = FT.splitAt<A>(n, seqTree<A>(s)) in
+  { left = MkSeq(parts.left), right = MkSeq(parts.right) }
 
 toList: <A: Type>(Sequence(A)) -> List(A)
 toList = <A: Type>(s) => FT.toList<A>(seqTree<A>(s))
@@ -36,21 +36,21 @@ fromList = <A: Type>(xs) => MkSeq(FT.fromList<A>(xs))
 
 tailSeq: <A: Type>(Sequence(A)) -> Maybe(Sequence(A))
 tailSeq = <A: Type>(s) =>
-  (FT.tail<A>(seqTree<A>(s)) |> (
+  FT.tail<A>(seqTree<A>(s)) |> (
     (@Some(tree)) => Some(MkSeq(tree))
     <| (@None) => None
-  ))
+  )
 
 Sized(Sequence(A)) = impl <A: Type> {
-  length = (s) => FT.length<A>(seqTree<A>(s))
+  length = s => FT.length<A>(seqTree<A>(s))
 }
 
 Head(Sequence(A), A) = impl <A: Type> {
-  head = (s) => FT.head<A>(seqTree<A>(s))
+  head = s => FT.head<A>(seqTree<A>(s))
 }
 
 Tail(Sequence(A)) = impl <A: Type> {
-  tail = (s) => tailSeq<A>(s)
+  tail = s => tailSeq<A>(s)
 }
 
 Append(Sequence(A)) = impl <A: Type> {
@@ -59,15 +59,20 @@ Append(Sequence(A)) = impl <A: Type> {
 }
 
 Listable(Sequence(A), A) = impl <A: Type> {
-  toList = (s) => FT.toList<A>(seqTree<A>(s))
+  toList = s => FT.toList<A>(seqTree<A>(s))
 }
 
 Zip(Sequence) = impl {
   zipWith = <A: Type, B: Type, C: Type>(f, left, right) =>
-    MkSeq(FT.fromList<C>(
-      zipWithList<A, B, C>(f,
-        FT.toList<A>(seqTree<A>(left)),
-        FT.toList<B>(seqTree<B>(right)))))
+    MkSeq(
+      FT.fromList<C>(
+        zipWithList<A, B, C>(
+          f,
+          FT.toList<A>(seqTree<A>(left)),
+          FT.toList<B>(seqTree<B>(right))
+        )
+      )
+    )
 }
 
 export { Sequence, Seq, empty, cons, snoc, index, splitAt, toList, fromList }

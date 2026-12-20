@@ -8,40 +8,48 @@ mapEntries <- <K: Type, V: Type>(
   (@MkMap(entries)) => entries
 )
 
-insertList: <K: Type, V: Type | Ord(K)>(K, V, List(Pair(K, V))) -> List(Pair(K, V))
+insertList: <K: Type, V: Type | Ord(K)>(K, V, List(Pair(K, V))) ->
+  List(Pair(K, V))
 insertList <- <K: Type, V: Type | Ord(K)>(
   (k, v, @Nil) => Cons({ first = k, second = v }, Nil)
   <| (k, v, @Cons(p, rest)) =>
-    if eq(k, p.first) then Cons({ first = k, second = v }, rest)
-    else if less(k, p.first) then Cons({ first = k, second = v }, Cons(p, rest))
-    else Cons(p, insertList<K, V>(k, v, rest))
+    if eq(k, p.first) then
+      Cons({ first = k, second = v }, rest)
+    else if less(k, p.first) then
+      Cons({ first = k, second = v }, Cons(p, rest))
+    else
+      Cons(p, insertList<K, V>(k, v, rest))
 )
 
 lookupList: <K: Type, V: Type | Ord(K)>(K, List(Pair(K, V))) -> Maybe(V)
 lookupList <- <K: Type, V: Type | Ord(K)>(
   (k, @Nil) => None
   <| (k, @Cons(p, rest)) =>
-    if eq(k, p.first) then Some(p.second)
-    else if less(k, p.first) then None
-    else lookupList<K, V>(k, rest)
+    if eq(k, p.first) then
+      Some(p.second)
+    else if less(k, p.first) then None else lookupList<K, V>(k, rest)
 )
 
 memberListMap: <K: Type, V: Type | Ord(K)>(K, List(Pair(K, V))) -> Bool
 memberListMap <- <K: Type, V: Type | Ord(K)>(
   (k, @Nil) => False
   <| (k, @Cons(p, rest)) =>
-    if eq(k, p.first) then True
-    else if less(k, p.first) then False
-    else memberListMap<K, V>(k, rest)
+    if eq(k, p.first) then
+      True
+    else if less(k, p.first) then False else memberListMap<K, V>(k, rest)
 )
 
-deleteListMap: <K: Type, V: Type | Ord(K)>(K, List(Pair(K, V))) -> List(Pair(K, V))
+deleteListMap: <K: Type, V: Type | Ord(K)>(K, List(Pair(K, V))) ->
+  List(Pair(K, V))
 deleteListMap <- <K: Type, V: Type | Ord(K)>(
   (k, @Nil) => Nil
   <| (k, @Cons(p, rest)) =>
-    if eq(k, p.first) then rest
-    else if less(k, p.first) then Cons(p, rest)
-    else Cons(p, deleteListMap<K, V>(k, rest))
+    if eq(k, p.first) then
+      rest
+    else if less(k, p.first) then
+      Cons(p, rest)
+    else
+      Cons(p, deleteListMap<K, V>(k, rest))
 )
 
 keysList: <K: Type, V: Type | Ord(K)>(List(Pair(K, V))) -> List(K)
@@ -71,41 +79,49 @@ insert = <K: Type, V: Type>(k, v, m) =>
   MkMap(insertList<K, V>(k, v, mapEntries<K, V>(m)))
 
 lookup: <K: Type, V: Type | Ord(K)>(K, Map(K, V)) -> Maybe(V)
-lookup = <K: Type, V: Type>(k, m) =>
-  lookupList<K, V>(k, mapEntries<K, V>(m))
+lookup = <K: Type, V: Type>(k, m) => lookupList<K, V>(k, mapEntries<K, V>(m))
 
 delete: <K: Type, V: Type | Ord(K)>(K, Map(K, V)) -> Map(K, V)
 delete = <K: Type, V: Type>(k, m) =>
   MkMap(deleteListMap<K, V>(k, mapEntries<K, V>(m)))
 
 member: <K: Type, V: Type | Ord(K)>(K, Map(K, V)) -> Bool
-member = <K: Type, V: Type>(k, m) =>
-  memberListMap<K, V>(k, mapEntries<K, V>(m))
+member = <K: Type, V: Type>(k, m) => memberListMap<K, V>(k, mapEntries<K, V>(m))
 
 keys: <K: Type, V: Type | Ord(K)>(Map(K, V)) -> List(K)
-keys = <K: Type, V: Type>(m) =>
-  keysList<K, V>(mapEntries<K, V>(m))
+keys = <K: Type, V: Type>(m) => keysList<K, V>(mapEntries<K, V>(m))
 
 values: <K: Type, V: Type | Ord(K)>(Map(K, V)) -> List(V)
-values = <K: Type, V: Type>(m) =>
-  valuesList<K, V>(mapEntries<K, V>(m))
+values = <K: Type, V: Type>(m) => valuesList<K, V>(mapEntries<K, V>(m))
 
 toList: <K: Type, V: Type | Ord(K)>(Map(K, V)) -> List(Pair(K, V))
 toList = <K: Type, V: Type>(m) => mapEntries<K, V>(m)
 
 fromList: <K: Type, V: Type | Ord(K)>(List(Pair(K, V))) -> Map(K, V)
-fromList = <K: Type, V: Type>(pairs) =>
-  MkMap(fromListMap<K, V>(pairs))
+fromList = <K: Type, V: Type>(pairs) => MkMap(fromListMap<K, V>(pairs))
 
 Sized(Map(K, V)) = impl <K: Type, V: Type> {
-  length = (m) => lengthList<Pair(K, V)>(mapEntries<K, V>(m))
+  length = m => lengthList<Pair(K, V)>(mapEntries<K, V>(m))
 }
 
 Listable(Map(K, V), Pair(K, V)) = impl <K: Type, V: Type> {
-  toList = (m) => mapEntries<K, V>(m)
+  toList = m => mapEntries<K, V>(m)
 }
 
-export { Map, Dict, empty, insert, lookup, delete, member, keys, values, toList, fromList }
+export {
+  Map,
+  Dict,
+  empty,
+  insert,
+  lookup,
+  delete,
+  member,
+  keys,
+  values,
+  toList,
+  fromList
+}
+
 exportImpl {
   <K: Type, V: Type> Sized(Map(K, V)),
   <K: Type, V: Type> Listable(Map(K, V), Pair(K, V))

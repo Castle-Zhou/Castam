@@ -1,2 +1,3 @@
 useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
+
 bad: <A: Type>(A) -> A = <A>(x) => useU(x)

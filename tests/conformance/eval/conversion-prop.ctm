@@ -1,2 +1,3 @@
 p: Equal(plus(1, 1), 2) = Refl
+
 main: () -> Bool = () => True

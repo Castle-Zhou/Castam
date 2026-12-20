@@ -1,2 +1,3 @@
 id: <A: Type>(A) -> A = <A>(x) => x
+
 n: Int = id(42)

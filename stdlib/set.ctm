@@ -10,27 +10,30 @@ insertList: <A: Type | Ord(A)>(A, List(A)) -> List(A)
 insertList <- <A: Type | Ord(A)>(
   (x, @Nil) => Cons(x, Nil)
   <| (x, @Cons(y, ys)) =>
-    if eq(x, y) then Cons(x, ys)
-    else if less(x, y) then Cons(x, Cons(y, ys))
-    else Cons(y, insertList<A>(x, ys))
+    if eq(x, y) then
+      Cons(x, ys)
+    else if less(x, y) then
+      Cons(x, Cons(y, ys))
+    else
+      Cons(y, insertList<A>(x, ys))
 )
 
 deleteList: <A: Type | Ord(A)>(A, List(A)) -> List(A)
 deleteList <- <A: Type | Ord(A)>(
   (x, @Nil) => Nil
   <| (x, @Cons(y, ys)) =>
-    if eq(x, y) then ys
-    else if less(x, y) then Cons(y, ys)
-    else Cons(y, deleteList<A>(x, ys))
+    if eq(x, y) then
+      ys
+    else if less(x, y) then Cons(y, ys) else Cons(y, deleteList<A>(x, ys))
 )
 
 memberList: <A: Type | Ord(A)>(A, List(A)) -> Bool
 memberList <- <A: Type | Ord(A)>(
   (x, @Nil) => False
   <| (x, @Cons(y, ys)) =>
-    if eq(x, y) then True
-    else if less(x, y) then False
-    else memberList<A>(x, ys)
+    if eq(x, y) then
+      True
+    else if less(x, y) then False else memberList<A>(x, ys)
 )
 
 unionList: <A: Type | Ord(A)>(List(A), List(A)) -> List(A)
@@ -43,16 +46,20 @@ intersectionList: <A: Type | Ord(A)>(List(A), List(A)) -> List(A)
 intersectionList <- <A: Type | Ord(A)>(
   (@Nil, _) => Nil
   <| (@Cons(x, xs), ys) =>
-    if memberList<A>(x, ys) then Cons(x, intersectionList<A>(xs, ys))
-    else intersectionList<A>(xs, ys)
+    if memberList<A>(x, ys) then
+      Cons(x, intersectionList<A>(xs, ys))
+    else
+      intersectionList<A>(xs, ys)
 )
 
 differenceList: <A: Type | Ord(A)>(List(A), List(A)) -> List(A)
 differenceList <- <A: Type | Ord(A)>(
   (@Nil, _) => Nil
   <| (@Cons(x, xs), ys) =>
-    if memberList<A>(x, ys) then differenceList<A>(xs, ys)
-    else Cons(x, differenceList<A>(xs, ys))
+    if memberList<A>(x, ys) then
+      differenceList<A>(xs, ys)
+    else
+      Cons(x, differenceList<A>(xs, ys))
 )
 
 empty: <A: Type | Ord(A)>() -> Set(A)
@@ -68,13 +75,16 @@ member: <A: Type | Ord(A)>(A, Set(A)) -> Bool
 member = <A: Type>(x, s) => memberList<A>(x, setItems<A>(s))
 
 union: <A: Type | Ord(A)>(Set(A), Set(A)) -> Set(A)
-union = <A: Type>(left, right) => MkSet(unionList<A>(setItems<A>(left), setItems<A>(right)))
+union = <A: Type>(left, right) =>
+  MkSet(unionList<A>(setItems<A>(left), setItems<A>(right)))
 
 intersection: <A: Type | Ord(A)>(Set(A), Set(A)) -> Set(A)
-intersection = <A: Type>(left, right) => MkSet(intersectionList<A>(setItems<A>(left), setItems<A>(right)))
+intersection = <A: Type>(left, right) =>
+  MkSet(intersectionList<A>(setItems<A>(left), setItems<A>(right)))
 
 difference: <A: Type | Ord(A)>(Set(A), Set(A)) -> Set(A)
-difference = <A: Type>(left, right) => MkSet(differenceList<A>(setItems<A>(left), setItems<A>(right)))
+difference = <A: Type>(left, right) =>
+  MkSet(differenceList<A>(setItems<A>(left), setItems<A>(right)))
 
 toList: <A: Type | Ord(A)>(Set(A)) -> List(A)
 toList = <A: Type>(s) => setItems<A>(s)
@@ -89,15 +99,24 @@ fromList: <A: Type | Ord(A)>(List(A)) -> Set(A)
 fromList = <A: Type>(xs) => MkSet(fromListList<A>(xs))
 
 Sized(Set(A)) = impl <A: Type> {
-  length = (s) => lengthList<A>(setItems<A>(s))
+  length = s => lengthList<A>(setItems<A>(s))
 }
 
 Listable(Set(A), A) = impl <A: Type> {
-  toList = (s) => setItems<A>(s)
+  toList = s => setItems<A>(s)
 }
 
-export { Set, empty, insert, delete, member, union, intersection, difference, toList, fromList }
-exportImpl {
-  <A: Type> Sized(Set(A)),
-  <A: Type> Listable(Set(A), A)
+export {
+  Set,
+  empty,
+  insert,
+  delete,
+  member,
+  union,
+  intersection,
+  difference,
+  toList,
+  fromList
 }
+
+exportImpl { <A: Type> Sized(Set(A)), <A: Type> Listable(Set(A), A) }

@@ -1,5 +1,9 @@
 C = choice { A, B(Int) }
-f: (C) -> Int = (@A) => 0 <| (@B(n)) => n
+
+f: C -> Int = (@A) => 0
+  <| (@B(n)) => n
+
 reflOnly: (x: Int, Equal(x, x)) -> Equal(x, x) = (x, @Refl) => Refl
+
 impossibleBranch: (x: Nat, Equal(S(x), Z)) -> Void
-impossibleBranch = (x, p) => p |> (@Refl) => impossible
+impossibleBranch = (x, p) => p |> ((@Refl) => impossible)

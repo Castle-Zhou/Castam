@@ -15,8 +15,7 @@ push = <A: Type>(x, s) => MkStack(Cons(x, stackItems<A>(s)))
 pop: <A: Type>(Stack(A)) -> Maybe({ value: A, next: Stack(A) })
 pop <- <A: Type>(
   (@MkStack(@Nil)) => None
-  <| (@MkStack(@Cons(x, xs))) =>
-    Some({ value = x, next = MkStack(xs) })
+  <| (@MkStack(@Cons(x, xs))) => Some({ value = x, next = MkStack(xs) })
 )
 
 head: <A: Type>(Stack(A)) -> Maybe(A)
@@ -40,15 +39,15 @@ fromList: <A: Type>(List(A)) -> Stack(A)
 fromList = <A: Type>(xs) => MkStack(xs)
 
 Sized(Stack(A)) = impl <A: Type> {
-  length = (s) => lengthList<A>(stackItems<A>(s))
+  length = s => lengthList<A>(stackItems<A>(s))
 }
 
 Head(Stack(A), A) = impl <A: Type> {
-  head = (s) => head<A>(s)
+  head = s => head<A>(s)
 }
 
 Tail(Stack(A)) = impl <A: Type> {
-  tail = (s) => tail<A>(s)
+  tail = s => tail<A>(s)
 }
 
 Append(Stack(A)) = impl <A: Type> {
@@ -56,7 +55,7 @@ Append(Stack(A)) = impl <A: Type> {
 }
 
 Listable(Stack(A), A) = impl <A: Type> {
-  toList = (s) => stackItems<A>(s)
+  toList = s => stackItems<A>(s)
 }
 
 export { Stack, empty, push, pop, head, tail, append, toList, fromList }

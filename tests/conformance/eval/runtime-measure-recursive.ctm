@@ -4,8 +4,8 @@ factorialTotal = measureRec(
   (n, rec) =>
     decPositive(n) |> (
       (@No(_)) => 1
-      <| (@Yes(p)) =>
-        n * rec(n - 1, intMeasureStep(n, p))
+      <| (@Yes(p)) => n * rec(n - 1, intMeasureStep(n, p))
     )
 )
+
 main: () -> Int = () => factorialTotal(5)

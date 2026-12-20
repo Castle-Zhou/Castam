@@ -10,8 +10,7 @@ empty: <A: Type>() -> Queue(A)
 empty = <A: Type>() => MkQueue(Nil)
 
 push: <A: Type>(A, Queue(A)) -> Queue(A)
-push = <A: Type>(x, q) =>
-  MkQueue(appendList<A>(queueItems<A>(q), Cons(x, Nil)))
+push = <A: Type>(x, q) => MkQueue(appendList<A>(queueItems<A>(q), Cons(x, Nil)))
 
 head: <A: Type>(Queue(A)) -> Maybe(A)
 head = <A: Type>(q) => headList<A>(queueItems<A>(q))
@@ -34,15 +33,15 @@ fromList: <A: Type>(List(A)) -> Queue(A)
 fromList = <A: Type>(xs) => MkQueue(xs)
 
 Sized(Queue(A)) = impl <A: Type> {
-  length = (q) => lengthList<A>(queueItems<A>(q))
+  length = q => lengthList<A>(queueItems<A>(q))
 }
 
 Head(Queue(A), A) = impl <A: Type> {
-  head = (q) => head<A>(q)
+  head = q => head<A>(q)
 }
 
 Tail(Queue(A)) = impl <A: Type> {
-  tail = (q) => tail<A>(q)
+  tail = q => tail<A>(q)
 }
 
 Append(Queue(A)) = impl <A: Type> {
@@ -50,7 +49,7 @@ Append(Queue(A)) = impl <A: Type> {
 }
 
 Listable(Queue(A), A) = impl <A: Type> {
-  toList = (q) => queueItems<A>(q)
+  toList = q => queueItems<A>(q)
 }
 
 export { Queue, empty, push, head, tail, append, toList, fromList }

@@ -30,8 +30,7 @@ pushBack = <A: Type>(x, d) =>
 popFront: <A: Type>(Deque(A)) -> Maybe({ value: A, next: Deque(A) })
 popFront <- <A: Type>(
   (@MkDeque(@Nil)) => None
-  <| (@MkDeque(@Cons(x, xs))) =>
-    Some({ value = x, next = MkDeque(xs) })
+  <| (@MkDeque(@Cons(x, xs))) => Some({ value = x, next = MkDeque(xs) })
 )
 
 popBack: <A: Type>(Deque(A)) -> Maybe({ value: A, next: Deque(A) })
@@ -62,15 +61,15 @@ fromList: <A: Type>(List(A)) -> Deque(A)
 fromList = <A: Type>(xs) => MkDeque(xs)
 
 Sized(Deque(A)) = impl <A: Type> {
-  length = (d) => lengthList<A>(dequeItems<A>(d))
+  length = d => lengthList<A>(dequeItems<A>(d))
 }
 
 Head(Deque(A), A) = impl <A: Type> {
-  head = (d) => head<A>(d)
+  head = d => head<A>(d)
 }
 
 Tail(Deque(A)) = impl <A: Type> {
-  tail = (d) => tail<A>(d)
+  tail = d => tail<A>(d)
 }
 
 Append(Deque(A)) = impl <A: Type> {
@@ -78,10 +77,23 @@ Append(Deque(A)) = impl <A: Type> {
 }
 
 Listable(Deque(A), A) = impl <A: Type> {
-  toList = (d) => dequeItems<A>(d)
+  toList = d => dequeItems<A>(d)
 }
 
-export { Deque, empty, pushFront, pushBack, popFront, popBack, head, tail, append, toList, fromList }
+export {
+  Deque,
+  empty,
+  pushFront,
+  pushBack,
+  popFront,
+  popBack,
+  head,
+  tail,
+  append,
+  toList,
+  fromList
+}
+
 exportImpl {
   <A: Type> Sized(Deque(A)),
   <A: Type> Head(Deque(A), A),

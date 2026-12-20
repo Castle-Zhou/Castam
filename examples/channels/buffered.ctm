@@ -1,5 +1,5 @@
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
-main = (w0) =>
+main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
   let @{ tx0 = tx, rx0 = rx, io1 = io } = channel<Int>(2, io0) in
   let s1 = channelSend<Int>(io1, tx0, 40) in

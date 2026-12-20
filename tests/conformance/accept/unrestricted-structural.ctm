@@ -1,2 +1,3 @@
 useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
+
 ok: List(Int) = useU([1, 2])
