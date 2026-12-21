@@ -4152,6 +4152,44 @@
     (lsp-fix-all-action-spec
      server document analysis source uri))))
 
+(defun lsp-diagnostic-definition-name (diagnostic)
+  (let ((id (getf (diagnostic-details diagnostic) :id)))
+    (when (stringp id)
+      (let ((colon (position #\: id :from-end t)))
+        (if colon (subseq id (1+ colon)) id)))))
+
+(defun lsp-missing-total-quickfix-specs
+    (analysis source uri diagnostic)
+  (let* ((name (lsp-diagnostic-definition-name diagnostic))
+         (program (analysis-result-surface analysis)))
+    (when (and name program (surface-program-p program))
+      (flet ((item-annotation (item)
+               (cond
+                 ((surface-signature-p item)
+                  (when (string= name (surface-signature-name item))
+                    (surface-signature-annotation item)))
+                 ((surface-binding-p item)
+                  (when (string= name (surface-binding-name item))
+                    (surface-binding-annotation item)))
+                 (t nil))))
+        (let ((annotation
+                (some #'item-annotation
+                      (surface-program-items program))))
+          (when (and annotation
+                     (not (surface-total-p annotation))
+                     (surface-span annotation))
+            (let* ((span (surface-span annotation))
+                   (start (lsp-span-start-index source span))
+                   (end (lsp-span-end-index source span))
+                   (text (subseq source start end)))
+              (list
+               (lsp-action-spec
+                (format nil "Annotate ~S as total" name)
+                "quickfix" uri
+                (list (cons span
+                            (format nil "total (~A)" text)))
+                :diagnostic diagnostic)))))))))
+
 (defun lsp-quickfix-specs-for-diagnostic
     (server document analysis source uri diagnostic)
   (case (diagnostic-code diagnostic)
@@ -4175,6 +4213,9 @@
       document analysis source uri diagnostic))
     (:typed-hole
      (lsp-typed-hole-quickfix-specs
+      analysis source uri diagnostic))
+    (:non-total-in-type
+     (lsp-missing-total-quickfix-specs
       analysis source uri diagnostic))
     (otherwise nil)))
 

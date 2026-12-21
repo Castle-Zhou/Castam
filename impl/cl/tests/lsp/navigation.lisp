@@ -2562,3 +2562,42 @@ String: Type"))
              (is (plusp (length locations)))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-code-actions-missing-total
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source
+           "loop: Nat -> Nat
+loop <- (n) => loop(n)
+badUse: Vect(loop(0), Int) -> Int
+badUse = _ => 0"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-initialize-request root)
+               (lsp-test-open-message uri source)
+               (lsp-test-code-action-request
+                1 uri 2 0 2 40 "quickfix")
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((actions (lsp-test-code-action-result messages 1))
+                  (action
+                    (lsp-test-action-by-title actions "Annotate")))
+             (is (not (null action)))
+             (when action
+               (is (equal "quickfix"
+                          (castam::json-object-get action "kind")))
+               (let ((edits (lsp-test-code-action-edits action uri)))
+                 (is (= 1 (length edits)))
+                 (is (equal "total (Nat -> Nat)"
+                            (first (first edits))))
+                 (is (= 0 (castam::json-object-get
+                           (second (first edits)) "line")))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
