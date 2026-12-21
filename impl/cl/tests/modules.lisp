@@ -340,6 +340,104 @@ oracle Device: Type")))
         (is (eq :duplicate-oracle
                 (castam::diagnostic-code (first diagnostics))))))))
 
+(test modules-paired-declaration-overlay
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "shape.d.ctm"
+                        "ShapeShow = interface (A: Type) => { show: (A) -> String }
+Shape = choice { Circle(Int), Rect(Int, Int) }
+area: (Shape) -> Int
+label: (Shape) -> String")
+    (modules-write-file root "shape.ctm"
+                        "area = (@Circle(r)) => r * r
+  <| (@Rect(w, h)) => w * h
+label = (@Circle(r)) => \"circle\"
+  <| (@Rect(w, h)) => \"rect\"
+ShapeShow(Shape) = impl {
+  show = (@Circle(r)) => \"/\"
+    <| (@Rect(w, h)) => \"[]\"
+}
+export { Shape, ShapeShow, area, label }
+exportImpl { ShapeShow(Shape) }")
+    (modules-write-file root "app.ctm"
+                        "import(\"shape\")
+importImpl \"shape\"
+main: () -> Int = () => area(Circle(3)) + area(Rect(2, 4))")
+    (let ((checked (castam:check-project root :module "shape"))
+          (value (castam:run-project root :module "app")))
+      (is (castam::checked-program-p checked))
+      (is (castam::rt-integer-p value))
+      (is (= 17 (castam::rt-integer-value value))))
+    (uiop:delete-directory-tree root :validate t
+                                :if-does-not-exist :ignore))
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "util.ctm"
+                        "Color = choice { Red, Green }
+export { Color }")
+    (modules-write-file root "palette.d.ctm"
+                        "import(\"util\")
+favorite: (Color) -> Color")
+    (modules-write-file root "palette.ctm"
+                        "favorite = c => c
+export { favorite }")
+    (is (castam::checked-program-p
+         (castam:check-project root :module "palette")))
+    (uiop:delete-directory-tree root :validate t
+                                :if-does-not-exist :ignore))
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.d.ctm" "f: (Int) -> Int")
+    (modules-write-file root "bad.ctm" "x: Int = 1")
+    (let ((result (castam:check-project root :module "bad")))
+      (is (eq :missing-definition (modules-diagnostic-code result)))
+      (is (search "bad.d.ctm" (castam::diagnostic-path result))))
+    (uiop:delete-directory-tree root :validate t
+                                :if-does-not-exist :ignore))
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.d.ctm" "f: (Int) -> Int")
+    (modules-write-file root "bad.ctm"
+                        "f: (Int) -> Int = x => x
+export { f }")
+    (is (eq :duplicate-definition
+            (modules-diagnostic-code
+             (castam:check-project root :module "bad"))))
+    (uiop:delete-directory-tree root :validate t
+                                :if-does-not-exist :ignore))
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.d.ctm" "f: (Int) -> Int = x => x")
+    (modules-write-file root "bad.ctm" "main: () -> Int = () => 1")
+    (let ((result (castam:check-project root :module "bad")))
+      (is (eq :invalid-declaration (modules-diagnostic-code result)))
+      (is (search "bad.d.ctm" (castam::diagnostic-path result))))
+    (uiop:delete-directory-tree root :validate t
+                                :if-does-not-exist :ignore)))
+
+(test modules-declaration-cache-fingerprint
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "lib.d.ctm" "f: (Int) -> Int")
+    (modules-write-file root "lib.ctm"
+                        "f = x => x + 1
+export { f }")
+    (modules-write-file root "main.ctm"
+                        "import(\"lib\")
+main: () -> Int = () => f(1)")
+    (let ((castam::*module-analysis-cache*
+            (make-hash-table :test #'equal))
+          (castam::*module-analysis-cache-hits* 0)
+          (castam::*module-analysis-cache-misses* 0))
+      (castam:analyze-project root :module "main")
+      (is (= 2 castam::*module-analysis-cache-misses*))
+      (castam:analyze-project root :module "main")
+      (is (= 1 castam::*module-analysis-cache-hits*))
+      (modules-write-file root "lib.d.ctm"
+                          "Point = { x: Int }
+f: (Int) -> Int")
+      (setf castam::*module-analysis-cache-misses* 0
+            castam::*module-analysis-cache-hits* 0)
+      (castam:analyze-project root :module "main")
+      (is (= 2 castam::*module-analysis-cache-misses*))
+      (is (= 0 castam::*module-analysis-cache-hits*)))
+    (uiop:delete-directory-tree root :validate t
+                                :if-does-not-exist :ignore)))
+
 (test modules-ffi-validation-errors
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "bad.d.ctm"

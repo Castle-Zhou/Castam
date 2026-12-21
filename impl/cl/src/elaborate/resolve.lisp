@@ -2,6 +2,7 @@
 
 (defparameter *diagnostic-source* nil)
 (defparameter *diagnostic-path* nil)
+(defvar *record-signature-definition-id-p* nil)
 
 (defstruct diagnostic
   (phase :elaborate)
@@ -161,6 +162,12 @@
            (path *diagnostic-path*)
            (id (cond
                  (definition (core-definition-id definition))
+                 ((and name
+                       (surface-signature-p item)
+                       *record-signature-definition-id-p*)
+                  (format nil "~A:~A"
+                          (elaboration-state-module-name state)
+                          name))
                  (name (lookup-surface-global
                         (elaboration-state-names state) name))
                  (t nil)))

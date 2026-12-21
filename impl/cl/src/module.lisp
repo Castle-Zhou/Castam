@@ -6,6 +6,11 @@
   surface
   dependencies
   (declarations nil)
+  (declaration-path nil)
+  (declaration-source nil)
+  (declaration-surface nil)
+  (declaration-diagnostics nil)
+  (declaration-standalone-p nil)
   (ffi-manifest nil)
   (source nil)
   (parse-diagnostics nil))
@@ -209,6 +214,48 @@
          (t nil)))
      (surface-program-items surface))))
 
+(defun merge-module-dependencies
+    (declaration-dependencies implementation-dependencies)
+  (append declaration-dependencies
+          (remove-if
+           (lambda (dependency)
+             (member dependency declaration-dependencies
+                     :test #'string=))
+           implementation-dependencies)))
+
+(defun parse-declaration-file-source (declaration)
+  (let* ((source (read-source-file declaration))
+         (*diagnostic-source* source)
+         (*diagnostic-path* (namestring declaration)))
+    (multiple-value-bind (surface parse-diagnostics)
+        (parse-source-recovering source)
+      (multiple-value-bind (declarations validation-diagnostics)
+          (validate-declaration-items
+           (surface-program-items surface)
+           :allow-exports nil)
+        (values source
+                surface
+                declarations
+                (normalize-diagnostics
+                 (append parse-diagnostics
+                         validation-diagnostics)))))))
+
+(defun visit-module-dependency
+    (search-roots dependency table order stack
+     implementation-surface declaration-surface
+     declaration-source declaration-path)
+  (let ((node (surface-import-node-for-path
+               implementation-surface dependency)))
+    (if node
+        (visit-module-source
+         search-roots dependency table order stack node)
+        (let ((*diagnostic-source* declaration-source)
+              (*diagnostic-path* declaration-path))
+          (visit-module-source
+           search-roots dependency table order stack
+           (surface-import-node-for-path
+            declaration-surface dependency))))))
+
 (defun visit-module-source
     (search-roots module-path table order stack &optional import-node)
   (let ((status (gethash module-path table)))
@@ -232,70 +279,84 @@
                   (*diagnostic-path* (namestring path)))
              (multiple-value-bind (surface parse-diagnostics)
                  (parse-source-recovering source)
-               (let* ((dependencies
-                        (surface-module-dependencies surface))
-                      (declaration-source
-                        (when declaration
-                          (read-source-file declaration)))
-                      (declarations
-                        (when declaration-source
-                          (let ((*diagnostic-source*
-                                  declaration-source)
-                                (*diagnostic-path*
-                                  (namestring declaration)))
-                            (parse-with-diagnostic-source
-                             declaration-source
-                             (lambda ()
-                               (parse-declaration-overlay-source
-                                declaration-source))))))
-                      (ffi-manifest
-                        (cond
-                          ((and declarations (not binding))
-                           (module-fail
-                            :missing-ffi-binding
-                            "declaration overlay has no FFI binding manifest"
-                            :details (list :path module-path)))
-                          (binding
-                           (let* ((binding-source
-                                    (read-source-file binding))
-                                  (*diagnostic-source* binding-source)
-                                  (*diagnostic-path* (namestring binding))
-                                  (manifest
-                                    (parse-with-diagnostic-source
-                                     binding-source
-                                     (lambda ()
-                                       (parse-ffi-manifest-source
-                                        binding-source)))))
-                             (validate-ffi-manifest
-                              manifest declarations
-                              (namestring binding))))
-                          (t nil))))
-                 (setf (gethash module-path table) :loading)
-                 (dolist (dependency dependencies)
-                   (setf order
-                         (visit-module-source
-                          search-roots dependency table order
-                          (cons module-path stack)
-                          (surface-import-node-for-path
-                           surface dependency))))
-                 (setf (gethash module-path table) :done)
-                 (nconc
-                  order
-                  (list
-                   (make-module-source
-                    :name module-path
-                    :path path
-                    :surface surface
-                    :dependencies dependencies
-                    :declarations declarations
-                    :ffi-manifest ffi-manifest
-                    :source source
-                    :parse-diagnostics parse-diagnostics))))))))))))
+               (multiple-value-bind
+                     (declaration-source declaration-surface
+                      declarations declaration-diagnostics)
+                   (if declaration
+                       (parse-declaration-file-source declaration)
+                       (values nil nil nil nil))
+                 (let* ((implementation-dependencies
+                          (surface-module-dependencies surface))
+                        (declaration-dependencies
+                          (when declaration-surface
+                            (surface-module-dependencies
+                             declaration-surface)))
+                        (dependencies
+                          (merge-module-dependencies
+                           declaration-dependencies
+                           implementation-dependencies))
+                        (oracle-declarations
+                          (remove-if-not #'surface-oracle-p
+                                         declarations))
+                        (ffi-manifest
+                          (cond
+                            ((and oracle-declarations (not binding))
+                             (module-fail
+                              :missing-ffi-binding
+                              "declaration overlay has no FFI binding manifest"
+                              :details (list :path module-path)))
+                            (binding
+                             (let* ((binding-source
+                                      (read-source-file binding))
+                                    (*diagnostic-source* binding-source)
+                                    (*diagnostic-path* (namestring binding))
+                                    (manifest
+                                      (parse-with-diagnostic-source
+                                       binding-source
+                                       (lambda ()
+                                         (parse-ffi-manifest-source
+                                          binding-source)))))
+                               (when declaration
+                                 (validate-ffi-manifest
+                                  manifest declarations
+                                  (namestring binding)))))
+                            (t nil))))
+                   (setf (gethash module-path table) :loading)
+                   (dolist (dependency dependencies)
+                     (setf order
+                           (visit-module-dependency
+                            search-roots dependency table order
+                            (cons module-path stack)
+                            surface declaration-surface
+                            declaration-source
+                            (when declaration
+                              (namestring declaration)))))
+                   (setf (gethash module-path table) :done)
+                   (nconc
+                    order
+                    (list
+                     (make-module-source
+                      :name module-path
+                      :path path
+                      :surface surface
+                      :dependencies dependencies
+                      :declarations declarations
+                      :declaration-path
+                      (when declaration (namestring declaration))
+                      :declaration-source declaration-source
+                      :declaration-surface declaration-surface
+                      :declaration-diagnostics declaration-diagnostics
+                      :ffi-manifest ffi-manifest
+                      :source source
+                      :parse-diagnostics parse-diagnostics)))))))))))))
 
 (defun module-source-defined-names (source)
   (let ((names nil))
     (dolist (item (surface-program-items
                    (module-source-surface source)))
+      (dolist (name (surface-top-level-defined-names item))
+        (pushnew name names :test #'string=)))
+    (dolist (item (module-source-declarations source))
       (dolist (name (surface-top-level-defined-names item))
         (pushnew name names :test #'string=)))
     names))
@@ -319,8 +380,10 @@
           (module-source-source source)
           (mapcar (lambda (dependency)
                     (gethash dependency fingerprints))
-                  (surface-module-dependencies
-                   (module-source-surface source)))
+                  (module-source-dependencies source))
+          (module-source-declaration-path source)
+          (module-source-declaration-source source)
+          (module-source-declaration-standalone-p source)
           (format nil "~S" (module-source-declarations source))
           (format nil "~S" (module-source-ffi-manifest source)))))
 
@@ -353,22 +416,32 @@
                  :module-imports imports
                  :prior-definitions prior-definitions
                  :declarations (module-source-declarations source)
+                 :declaration-source
+                 (module-source-declaration-source source)
+                 :declaration-path
+                 (module-source-declaration-path source)
+                 :declaration-standalone-p
+                 (module-source-declaration-standalone-p source)
                  :ffi-manifest (module-source-ffi-manifest source)
                  :failed-module-imports failed-imports)
-              (let ((definitions
-                      (when checked
-                        (remove-if
-                         (lambda (definition)
-                           (module-prefix-p
-                            (core-definition-id definition) "std"))
-                         (checked-program-runtime-definitions checked))))
-                    (oracle-bindings
-                      (module-oracle-bindings
-                       name
-                       (module-source-declarations source)
-                       (module-source-ffi-manifest source))))
+              (let* ((all-diagnostics
+                       (append
+                        (module-source-declaration-diagnostics source)
+                        diagnostics))
+                     (definitions
+                       (when checked
+                         (remove-if
+                          (lambda (definition)
+                            (module-prefix-p
+                             (core-definition-id definition) "std"))
+                          (checked-program-runtime-definitions checked))))
+                     (oracle-bindings
+                       (module-oracle-bindings
+                        name
+                        (module-source-declarations source)
+                        (module-source-ffi-manifest source))))
                 (when (and use-cache-p
-                           (null diagnostics)
+                           (null all-diagnostics)
                            (null failed-imports))
                   (setf (gethash cache-key *module-analysis-cache*)
                         (make-module-analysis-cache-entry
@@ -378,7 +451,7 @@
                          :definitions definitions
                          :semantic-info semantic-info
                          :oracle-bindings oracle-bindings)))
-                (values checked interface diagnostics semantic-info
+                (values checked interface all-diagnostics semantic-info
                         definitions oracle-bindings))))))))
 
 (defun analyze-project-internal (root module-name search-roots)
@@ -403,8 +476,7 @@
                  (parse-diagnostics
                    (module-source-parse-diagnostics source))
                  (dependencies
-                   (surface-module-dependencies
-                    (module-source-surface source)))
+                   (module-source-dependencies source))
                  (failed-imports
                    (loop for dependency in dependencies
                          when (gethash dependency failed-modules)
@@ -1064,187 +1136,246 @@
      (or semantic-info (make-semantic-info :module-name module-name))
      :workspace-modules workspace-modules)))
 
+(defun module-declaration-sibling-path (path)
+  (when path
+    (let ((name (namestring path)))
+      (when (and (>= (length name) 4)
+                 (string= ".ctm" name :start2 (- (length name) 4))
+                 (not (and (>= (length name) 6)
+                           (string= ".d.ctm" name
+                                    :start2 (- (length name) 6))))
+                 (not (and (>= (length name) 8)
+                           (string= ".ffi.ctm" name
+                                    :start2 (- (length name) 8)))))
+        (concatenate 'string
+                     (subseq name 0 (- (length name) 4))
+                     ".d.ctm")))))
+
+(defun read-project-declaration-overlay (path)
+  (let ((declaration-path (module-declaration-sibling-path path)))
+    (when (and declaration-path (source-exists-p declaration-path))
+      (let* ((source (read-source-file declaration-path))
+             (*diagnostic-source* source)
+             (*diagnostic-path* declaration-path))
+        (multiple-value-bind (surface parse-diagnostics)
+            (parse-source-recovering source)
+          (multiple-value-bind (declarations validation-diagnostics)
+              (validate-declaration-items
+               (surface-program-items surface)
+               :allow-exports nil)
+            (values source
+                    surface
+                    declarations
+                    (normalize-diagnostics
+                     (append parse-diagnostics
+                             validation-diagnostics))
+                    declaration-path)))))))
+
 (defun analyze-program-in-project
     (program module-name root &key search-roots source-store path
                                         parse-diagnostics)
   (let ((*source-store* source-store))
     (handler-case
-        (let ((dependencies (surface-module-dependencies program)))
-          (if (null dependencies)
-              (multiple-value-bind (checked interface diagnostics semantic-info)
-                  (let ((*diagnostic-path* path))
-                    (elaborate-program-recovering
-                     program :module-name module-name))
-                (let* ((all-diagnostics
-                         (append parse-diagnostics diagnostics))
-                       (semantic-info
-                         (or semantic-info
-                             (make-semantic-info :module-name module-name))))
-                  (make-analysis-from-elaboration
-                   program module-name path checked interface
-                   all-diagnostics semantic-info
-                   :workspace-modules
-                   (list
-                    (make-workspace-module-info
-                     :name module-name
-                     :path path
-                     :source (or *diagnostic-source* "")
-                     :semantic-info semantic-info
-                     :interface (unless all-diagnostics interface))))))
-              (let* ((base-root
-                       (uiop:ensure-directory-pathname
-                        (or root (uiop:getcwd))))
-                     (base-root
-                       (if (uiop:absolute-pathname-p base-root)
-                           base-root
-                           (merge-pathnames base-root (uiop:getcwd))))
-                     (config (load-project-config base-root)))
-                (if (diagnostic-p config)
+        (multiple-value-bind
+              (declaration-source declaration-surface declarations
+               declaration-diagnostics declaration-path)
+            (read-project-declaration-overlay path)
+          (let* ((declaration-dependencies
+                   (when declaration-surface
+                     (surface-module-dependencies declaration-surface)))
+                 (implementation-dependencies
+                   (surface-module-dependencies program))
+                 (dependencies
+                   (merge-module-dependencies
+                    declaration-dependencies
+                    implementation-dependencies)))
+            (if (null dependencies)
+                (multiple-value-bind (checked interface diagnostics semantic-info)
+                    (let ((*diagnostic-path* path))
+                      (elaborate-program-recovering
+                       program
+                       :module-name module-name
+                       :declarations declarations
+                       :declaration-source declaration-source
+                       :declaration-path declaration-path))
+                  (let* ((all-diagnostics
+                           (append parse-diagnostics
+                                   declaration-diagnostics
+                                   diagnostics))
+                         (semantic-info
+                           (or semantic-info
+                               (make-semantic-info :module-name module-name))))
                     (make-analysis-from-elaboration
-                     program module-name path nil nil
-                     (append parse-diagnostics (list config)) nil)
-                    (let* ((effective-roots
-                             (or search-roots
-                                 (project-config-search-roots config)))
-                           (table (make-hash-table :test #'equal))
-                           (order nil))
-                      (let ((*diagnostic-path* path))
-                        (dolist (dependency dependencies)
-                          (setf order
-                                (visit-module-source
-                                 effective-roots dependency table order nil
-                                 (surface-import-node-for-path
-                                  program dependency)))))
-                      (let ((prior-definitions nil)
-                            (interfaces (make-hash-table :test #'equal))
-                            (oracle-bindings nil)
-                            (diagnostics nil)
-                            (fingerprints (make-hash-table :test #'equal))
-                            (module-infos nil)
-                            (failed-modules
-                              (make-hash-table :test #'equal))
-                            (failed-module-names
-                              (make-hash-table :test #'equal)))
-                        (dolist (source order)
-                          (let* ((name (module-source-name source))
-                                 (source-path (module-source-path source))
-                                 (parse-diagnostics
-                                   (module-source-parse-diagnostics source))
-                                 (deps
-                                   (surface-module-dependencies
-                                    (module-source-surface source)))
+                     program module-name path checked interface
+                     all-diagnostics semantic-info
+                     :workspace-modules
+                     (list
+                      (make-workspace-module-info
+                       :name module-name
+                       :path path
+                       :source (or *diagnostic-source* "")
+                       :semantic-info semantic-info
+                       :interface (unless all-diagnostics interface))))))
+                (let* ((base-root
+                         (uiop:ensure-directory-pathname
+                          (or root (uiop:getcwd))))
+                       (base-root
+                         (if (uiop:absolute-pathname-p base-root)
+                             base-root
+                             (merge-pathnames base-root (uiop:getcwd))))
+                       (config (load-project-config base-root)))
+                  (if (diagnostic-p config)
+                      (make-analysis-from-elaboration
+                       program module-name path nil nil
+                       (append parse-diagnostics
+                               declaration-diagnostics
+                               (list config))
+                       nil)
+                      (let* ((effective-roots
+                               (or search-roots
+                                   (project-config-search-roots config)))
+                             (table (make-hash-table :test #'equal))
+                             (order nil))
+                        (let ((*diagnostic-path* path))
+                          (dolist (dependency dependencies)
+                            (setf order
+                                  (visit-module-dependency
+                                   effective-roots dependency table order nil
+                                   program declaration-surface
+                                   declaration-source declaration-path))))
+                        (let ((prior-definitions nil)
+                              (interfaces (make-hash-table :test #'equal))
+                              (oracle-bindings nil)
+                              (diagnostics nil)
+                              (fingerprints (make-hash-table :test #'equal))
+                              (module-infos nil)
+                              (failed-modules
+                                (make-hash-table :test #'equal))
+                              (failed-module-names
+                                (make-hash-table :test #'equal)))
+                          (dolist (source order)
+                            (let* ((name (module-source-name source))
+                                   (source-path (module-source-path source))
+                                   (parse-diagnostics
+                                     (module-source-parse-diagnostics source))
+                                   (deps
+                                     (module-source-dependencies source))
+                                   (failed-imports
+                                     (loop for dependency in deps
+                                           when (gethash dependency failed-modules)
+                                             collect
+                                             (cons dependency
+                                                   (gethash dependency
+                                                            failed-module-names))))
+                                   (fingerprint
+                                     (module-analysis-fingerprint
+                                      source fingerprints)))
+                              (setf (gethash name fingerprints) fingerprint)
+                              (if parse-diagnostics
+                                  (progn
+                                    (setf diagnostics
+                                          (append diagnostics
+                                                  parse-diagnostics))
+                                    (setf (gethash name failed-modules) t
+                                          (gethash name failed-module-names)
+                                          (module-source-defined-names source)))
+                                  (let ((imports
+                                          (mapcar
+                                           (lambda (dependency)
+                                             (cons dependency
+                                                   (gethash dependency
+                                                            interfaces)))
+                                           deps)))
+                                    (multiple-value-bind
+                                          (checked interface module-diagnostics
+                                           semantic-info definitions
+                                           module-oracle-bindings)
+                                        (elaborate-module-cached
+                                         source imports prior-definitions
+                                         failed-imports fingerprint)
+                                      (when semantic-info
+                                        (push
+                                         (make-workspace-module-info
+                                          :name name
+                                          :path source-path
+                                          :source (module-source-source source)
+                                          :semantic-info semantic-info
+                                          :interface
+                                          (unless (or module-diagnostics
+                                                      failed-imports)
+                                            interface))
+                                         module-infos))
+                                      (setf diagnostics
+                                            (append diagnostics
+                                                    module-diagnostics))
+                                      (if (or module-diagnostics
+                                              failed-imports)
+                                          (setf (gethash name failed-modules)
+                                                t
+                                                (gethash name failed-module-names)
+                                                (module-source-defined-names
+                                                 source))
+                                          (setf
+                                           (gethash name interfaces) interface
+                                           prior-definitions definitions
+                                           oracle-bindings
+                                           (append
+                                            oracle-bindings
+                                            module-oracle-bindings))))))))
+                          (let* ((imports
+                                   (mapcar
+                                    (lambda (dependency)
+                                      (cons dependency
+                                            (gethash dependency interfaces)))
+                                    dependencies))
                                  (failed-imports
-                                   (loop for dependency in deps
+                                   (loop for dependency in dependencies
                                          when (gethash dependency failed-modules)
                                            collect
                                            (cons dependency
                                                  (gethash dependency
-                                                          failed-module-names))))
-                                 (fingerprint
-                                   (module-analysis-fingerprint
-                                    source fingerprints)))
-                            (setf (gethash name fingerprints) fingerprint)
-                            (if parse-diagnostics
-                                (progn
-                                  (setf diagnostics
-                                        (append diagnostics
-                                                parse-diagnostics))
-                                  (setf (gethash name failed-modules) t
-                                        (gethash name failed-module-names)
-                                        (module-source-defined-names source)))
-                                (let ((imports
-                                        (mapcar
-                                         (lambda (dependency)
-                                           (cons dependency
-                                                 (gethash dependency
-                                                          interfaces)))
-                                         deps)))
-                                  (multiple-value-bind
-                                        (checked interface module-diagnostics
-                                         semantic-info definitions
-                                         module-oracle-bindings)
-                                      (elaborate-module-cached
-                                       source imports prior-definitions
-                                       failed-imports fingerprint)
-                                    (when semantic-info
-                                      (push
-                                       (make-workspace-module-info
-                                        :name name
-                                        :path source-path
-                                        :source (module-source-source source)
-                                        :semantic-info semantic-info
-                                        :interface
-                                        (unless (or module-diagnostics
-                                                    failed-imports)
-                                          interface))
-                                       module-infos))
-                                    (setf diagnostics
-                                          (append diagnostics
-                                                  module-diagnostics))
-                                    (if (or module-diagnostics
-                                            failed-imports)
-                                        (setf (gethash name failed-modules)
-                                              t
-                                              (gethash name failed-module-names)
-                                              (module-source-defined-names
-                                               source))
-                                        (setf
-                                         (gethash name interfaces) interface
-                                         prior-definitions definitions
-                                         oracle-bindings
-                                         (append
-                                          oracle-bindings
-                                          module-oracle-bindings))))))))
-                        (let* ((imports
-                                 (mapcar
-                                  (lambda (dependency)
-                                    (cons dependency
-                                          (gethash dependency interfaces)))
-                                  dependencies))
-                               (failed-imports
-                                 (loop for dependency in dependencies
-                                       when (gethash dependency failed-modules)
-                                         collect
-                                         (cons dependency
-                                               (gethash dependency
-                                                        failed-module-names)))))
-                          (multiple-value-bind
-                                (checked interface module-diagnostics
-                                 semantic-info)
-                              (elaborate-program-recovering
-                               program
-                               :module-name module-name
-                               :module-imports imports
-                               :prior-definitions prior-definitions
-                               :failed-module-imports failed-imports)
-                            (let* ((all
-                                     (append diagnostics
-                                             parse-diagnostics
-                                             module-diagnostics))
-                                   (semantic-info
-                                     (or semantic-info
-                                         (make-semantic-info
-                                          :module-name module-name)))
-                                   (workspace-modules
-                                     (append
-                                      (nreverse module-infos)
-                                      (list
-                                       (make-workspace-module-info
-                                        :name module-name
-                                        :path path
-                                        :source
-                                        (or *diagnostic-source* "")
-                                        :semantic-info semantic-info
-                                        :interface
-                                        (unless (or all failed-imports)
-                                          interface))))))
-                              (unless (or all failed-imports)
-                                (setf (checked-program-oracles checked)
-                                      oracle-bindings))
-                              (make-analysis-from-elaboration
-                               program module-name path checked interface
-                               all semantic-info
-                               :workspace-modules workspace-modules))))))))))
+                                                          failed-module-names)))))
+                            (multiple-value-bind
+                                  (checked interface module-diagnostics
+                                   semantic-info)
+                                (elaborate-program-recovering
+                                 program
+                                 :module-name module-name
+                                 :module-imports imports
+                                 :prior-definitions prior-definitions
+                                 :declarations declarations
+                                 :declaration-source declaration-source
+                                 :declaration-path declaration-path
+                                 :failed-module-imports failed-imports)
+                              (let* ((all
+                                       (append diagnostics
+                                               parse-diagnostics
+                                               declaration-diagnostics
+                                               module-diagnostics))
+                                     (semantic-info
+                                       (or semantic-info
+                                           (make-semantic-info
+                                            :module-name module-name)))
+                                     (workspace-modules
+                                       (append
+                                        (nreverse module-infos)
+                                        (list
+                                         (make-workspace-module-info
+                                          :name module-name
+                                          :path path
+                                          :source
+                                          (or *diagnostic-source* "")
+                                          :semantic-info semantic-info
+                                          :interface
+                                          (unless (or all failed-imports)
+                                            interface))))))
+                                (unless (or all failed-imports)
+                                  (setf (checked-program-oracles checked)
+                                        oracle-bindings))
+                                (make-analysis-from-elaboration
+                                 program module-name path checked interface
+                                 all semantic-info
+                                 :workspace-modules workspace-modules)))))))))))
       (error (condition)
         (let ((diagnostic (condition->diagnostic condition)))
           (if diagnostic

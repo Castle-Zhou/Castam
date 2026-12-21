@@ -5562,7 +5562,9 @@
                                (list :signature adjusted
                                      :erased erased-p
                                      :multiplicity (stored-multiplicity multiplicity)
-                                     :span (surface-signature-span item)))
+                                     :span (surface-signature-span item)
+                                     :source *diagnostic-source*
+                                     :path *diagnostic-path*))
                          pending)
                    nil)))))
     ((surface-binding-p item)
@@ -5909,6 +5911,37 @@
       (core-multiplicity-type core)))
     (t nil)))
 
+(defun elaborate-declaration-toplevel-item (state item pending)
+  (multiple-value-bind (new-pending definition)
+      (elaborate-toplevel-item state item pending)
+    (when (and (surface-binding-p item)
+               definition
+               (not (core-signature-ends-in-universe-p
+                     (core-definition-signature definition))))
+      (elaborate-fail
+       :invalid-declaration
+       (format nil "declaration binding ~S must be type-level"
+               (surface-binding-name item))
+       item
+       :details (list :name (surface-binding-name item)
+                      :kind :runtime-definition)))
+    (values new-pending definition)))
+
+(defun pending-signature-diagnostic (entry)
+  (let* ((details (cdr entry))
+         (span (getf details :span))
+         (source (getf details :source))
+         (path (getf details :path)))
+    (make-diagnostic
+     :phase :elaborate
+     :code :missing-definition
+     :message
+     (format nil "signature ~S has no definition" (car entry))
+     :span span
+     :details (list :name (car entry))
+     :source (or source *diagnostic-source*)
+     :path (or path *diagnostic-path*))))
+
 (defun elaborate-module-declarations
     (state module-name declarations
      &key (total-functions-p nil)
@@ -5965,6 +5998,48 @@
                 (elaboration-state-definitions state)
                 (cons checked (elaboration-state-definitions state))))))))
 
+(defun elaborate-declaration-item
+    (state module-name item pending diagnostics
+     declaration-source declaration-path effectful-names recover-p)
+  (let ((*diagnostic-source*
+          (or declaration-source *diagnostic-source*))
+        (*diagnostic-path*
+          (or declaration-path *diagnostic-path*))
+        (*record-signature-definition-id-p* t))
+    (cond
+      ((surface-oracle-p item)
+       (flet ((run ()
+                (elaborate-module-declarations
+                 state module-name (list item)
+                 :effectful-names effectful-names)
+                (record-top-level-semantic-definition state item nil)))
+         (if recover-p
+             (multiple-value-bind (result ok new-diagnostics)
+                 (run-elaboration-step-recovering
+                  diagnostics (lambda () (run) nil))
+               (declare (ignore result ok))
+               (values pending new-diagnostics))
+             (progn
+               (run)
+               (values pending diagnostics)))))
+      ((or (surface-signature-p item)
+           (surface-binding-p item))
+       (if recover-p
+           (multiple-value-bind (new-pending definition new-diagnostics)
+               (recover-elaboration-item
+                state item pending diagnostics
+                :item-elaborator #'elaborate-declaration-toplevel-item)
+             (declare (ignore definition))
+             (values new-pending new-diagnostics))
+           (multiple-value-bind (new-pending definition)
+               (elaborate-declaration-toplevel-item
+                state item pending)
+             (record-top-level-semantic-definition
+              state item definition)
+             (values new-pending diagnostics))))
+      (t
+       (values pending diagnostics)))))
+
 (defun validate-export-placement (items)
   (let ((seen-export nil))
     (dolist (item items)
@@ -6004,7 +6079,7 @@
     (t nil)))
 
 (defun recover-elaboration-item
-    (state item pending diagnostics)
+    (state item pending diagnostics &key (item-elaborator #'elaborate-toplevel-item))
   (let* ((names (surface-top-level-defined-names item))
          (snapshot (capture-elaboration-state state))
          (saved-pending pending)
@@ -6027,7 +6102,7 @@
                 (append diagnostics new-diagnostics))))
       (handler-case
           (multiple-value-bind (new-pending definition)
-              (elaborate-toplevel-item state item pending)
+              (funcall item-elaborator state item pending)
             (record-top-level-semantic-definition state item definition)
             (unmark-names-poisoned state names)
             (values new-pending definition diagnostics))
@@ -6259,6 +6334,7 @@
 (defun elaborate-program-internal
     (surface-program module-name
      &key module-imports prior-definitions declarations ffi-manifest
+       declaration-source declaration-path declaration-standalone-p
        failed-module-imports
        (recover-p nil))
   (unless (surface-program-p surface-program)
@@ -6285,27 +6361,71 @@
           (setf (elaboration-state-global-env state)
                 (register-core-definition
                  (elaboration-state-global-env state) definition))))
-      (let* ((items (surface-program-items surface-program))
-             (import-items
-               (remove-if-not (lambda (item)
-                                (or (surface-import-p item)
-                                    (surface-import-impl-p item)))
-                              items))
+      (let* ((implementation-items (surface-program-items surface-program))
+             (declaration-items (or declarations nil))
+             (export-source-items
+               (if declaration-standalone-p
+                   declaration-items
+                   implementation-items))
+             (import-entries
+               (let ((seen (make-hash-table :test #'equal))
+                     (entries nil))
+                 (flet ((add (items declaration-p)
+                          (dolist (item items)
+                            (when (or (surface-import-p item)
+                                      (surface-import-impl-p item))
+                              (let* ((path
+                                       (if (surface-import-p item)
+                                           (surface-import-path item)
+                                           (surface-import-impl-path item)))
+                                     (key (list
+                                           (if (surface-import-p item)
+                                               :import
+                                               :import-impl)
+                                           path)))
+                                (unless (gethash key seen)
+                                  (setf (gethash key seen) t)
+                                  (push (list item declaration-p)
+                                        entries)))))))
+                   (add declaration-items t)
+                   (add implementation-items nil))
+                 (nreverse entries)))
              (export-items
-               (remove-if-not #'surface-export-p items))
+               (remove-if-not #'surface-export-p export-source-items))
              (export-impl-items
-               (remove-if-not #'surface-export-impl-p items))
-             (body-items
+               (remove-if-not #'surface-export-impl-p export-source-items))
+             (implementation-body-items
                (remove-if (lambda (item)
                             (or (surface-import-p item)
                                 (surface-import-impl-p item)
                                 (surface-export-p item)
                                 (surface-export-impl-p item)))
-                          items)))
-        (dolist (item import-items)
-          (let ((path (if (surface-import-p item)
-                          (surface-import-path item)
-                          (surface-import-impl-path item))))
+                          implementation-items))
+             (declaration-body-items
+               (remove-if (lambda (item)
+                            (or (surface-import-p item)
+                                (surface-import-impl-p item)
+                                (surface-export-p item)
+                                (surface-export-impl-p item)))
+                          declaration-items))
+             (effectful-names
+               (when ffi-manifest
+                 (funcall 'ffi-effectful-declaration-names
+                          declaration-items ffi-manifest))))
+        (dolist (entry import-entries)
+          (let* ((item (first entry))
+                 (declaration-p (second entry))
+                 (*diagnostic-source*
+                   (if declaration-p
+                       (or declaration-source *diagnostic-source*)
+                       *diagnostic-source*))
+                 (*diagnostic-path*
+                   (if declaration-p
+                       (or declaration-path *diagnostic-path*)
+                       *diagnostic-path*))
+                 (path (if (surface-import-p item)
+                           (surface-import-path item)
+                           (surface-import-impl-path item))))
             (unless (assoc path failed-module-imports :test #'string=)
               (if recover-p
                   (multiple-value-bind (result ok new-diagnostics)
@@ -6315,26 +6435,41 @@
                     (declare (ignore result ok))
                     (setf diagnostics new-diagnostics))
                   (elaborate-import-item state item)))))
-        (if recover-p
-            (multiple-value-bind (result ok new-diagnostics)
-                (run-elaboration-step-recovering
-                 diagnostics
-                 (lambda ()
-                   (elaborate-module-declarations
-                    state module-name declarations
-                    :effectful-names
-                    (when ffi-manifest
-                      (funcall 'ffi-effectful-declaration-names
-                               declarations ffi-manifest)))))
-              (declare (ignore result ok))
-              (setf diagnostics new-diagnostics))
-            (elaborate-module-declarations
-             state module-name declarations
-             :effectful-names
-             (when ffi-manifest
-               (funcall 'ffi-effectful-declaration-names
-                        declarations ffi-manifest))))
-        (dolist (item body-items)
+        (let* ((oracle-items
+                 (remove-if-not #'surface-oracle-p
+                                declaration-body-items))
+               (opaque-oracle-items
+                 (remove-if-not
+                  (lambda (item)
+                    (surface-oracle-annotation-ends-in-universe-p
+                     (surface-oracle-annotation item)))
+                  oracle-items))
+               (oracle-function-items
+                 (remove-if
+                  (lambda (item)
+                    (surface-oracle-annotation-ends-in-universe-p
+                     (surface-oracle-annotation item)))
+                  oracle-items))
+               (type-items
+                 (remove-if-not #'surface-binding-p
+                                declaration-body-items))
+               (signature-items
+                 (remove-if-not #'surface-signature-p
+                                declaration-body-items))
+               (ordered-declaration-items
+                 (append opaque-oracle-items
+                         type-items
+                         oracle-function-items
+                         signature-items)))
+          (dolist (item ordered-declaration-items)
+            (multiple-value-bind (new-pending new-diagnostics)
+                (elaborate-declaration-item
+                 state module-name item pending diagnostics
+                 declaration-source declaration-path
+                 effectful-names recover-p)
+              (setf pending new-pending
+                    diagnostics new-diagnostics))))
+        (dolist (item implementation-body-items)
           (if recover-p
               (multiple-value-bind (new-pending definition new-diagnostics)
                   (recover-elaboration-item state item pending diagnostics)
@@ -6346,41 +6481,27 @@
                 (record-top-level-semantic-definition
                  state item definition)
                 (setf pending new-pending))))
-        (when pending
-          (if recover-p
-              (dolist (entry pending)
-                (unless (poisoned-name-p state (car entry))
-                  (let ((span (getf (cdr entry) :span)))
+        (unless declaration-standalone-p
+          (when pending
+            (if recover-p
+                (dolist (entry pending)
+                  (unless (poisoned-name-p state (car entry))
                     (setf diagnostics
-                          (append
-                           diagnostics
-                           (list
-                            (make-diagnostic
-                             :phase :elaborate
-                             :code :missing-definition
-                             :message
-                             (format nil "signature ~S has no definition"
-                                     (car entry))
-                             :span span
-                             :details (list :name (car entry))
-                             :source *diagnostic-source*
-                             :path *diagnostic-path*)))))))
-              (let* ((entry (first pending))
-                     (span (getf (cdr entry) :span)))
-                (elaborate-fail :missing-definition
-                                (format nil "signature ~S has no definition"
-                                        (car entry))
-                                nil
-                                :span span
-                                :details (list :name (car entry))))))
+                          (append diagnostics
+                                  (list
+                                   (pending-signature-diagnostic entry))))))
+                (error 'castam-elaboration-error
+                       :diagnostic
+                       (pending-signature-diagnostic
+                        (first pending))))))
         (if recover-p
             (multiple-value-bind (result ok new-diagnostics)
                 (run-elaboration-step-recovering
                  diagnostics
-                 (lambda () (validate-export-placement items)))
+                 (lambda () (validate-export-placement export-source-items)))
               (declare (ignore result ok))
               (setf diagnostics new-diagnostics))
-            (validate-export-placement items))
+            (validate-export-placement export-source-items))
         (if recover-p
             (multiple-value-bind (result ok new-diagnostics)
                 (run-elaboration-step-recovering
@@ -6471,6 +6592,9 @@
                                               module-imports
                                               prior-definitions
                                               declarations
+                                              declaration-source
+                                              declaration-path
+                                              declaration-standalone-p
                                               ffi-manifest)
   (handler-case
       (multiple-value-bind (checked interface diagnostics)
@@ -6479,6 +6603,9 @@
            :module-imports module-imports
            :prior-definitions prior-definitions
            :declarations declarations
+           :declaration-source declaration-source
+           :declaration-path declaration-path
+           :declaration-standalone-p declaration-standalone-p
            :ffi-manifest ffi-manifest
            :recover-p nil)
         (if diagnostics
@@ -6500,6 +6627,9 @@
                            module-imports
                            prior-definitions
                            declarations
+                           declaration-source
+                           declaration-path
+                           declaration-standalone-p
                            ffi-manifest
                            failed-module-imports
                            parse-diagnostics)
@@ -6511,6 +6641,9 @@
            :module-imports module-imports
            :prior-definitions prior-definitions
            :declarations declarations
+           :declaration-source declaration-source
+           :declaration-path declaration-path
+           :declaration-standalone-p declaration-standalone-p
            :ffi-manifest ffi-manifest
            :failed-module-imports failed-module-imports
            :recover-p t)
