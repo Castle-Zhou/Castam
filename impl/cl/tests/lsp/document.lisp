@@ -16,6 +16,44 @@
     (signals castam::lsp-transport-error
       (castam::lsp-uri-decode-path "http://example.com/a"))))
 
+(test lsp-document-nearest-project-root
+  (let* ((root (cli-temp-directory))
+         (project (merge-pathnames "examples/hello/" root))
+         (file (merge-pathnames "src/main.ctm" project))
+         (uri (castam::lsp-file-uri file))
+         (server (castam::make-lsp-server :root-path root)))
+    (unwind-protect
+         (progn
+           (cli-write-file project "project.ctm"
+                           "export {
+  name = \"hello\",
+  root = \".\",
+  main = \"src/main.ctm\",
+  entry = \"main\"
+}")
+           (let ((document
+                   (castam::lsp-document-open server uri "main: Int = 1" 1)))
+             (is (equal "src/main"
+                        (castam::lsp-document-module-name document)))
+             (is (string= (namestring project)
+                          (namestring
+                           (castam::lsp-document-project-root document)))))
+           (let* ((math-file (merge-pathnames "examples/ffi/math/main.ctm" root))
+                  (math-uri (castam::lsp-file-uri math-file))
+                  (document
+                    (castam::lsp-document-open server math-uri "x: Int = 1" 1)))
+             (is (equal "examples/ffi/math/main"
+                        (castam::lsp-document-module-name document))))
+           (let* ((math-file
+                    (merge-pathnames "examples/ffi/math/math.ffi.ctm" root))
+                  (math-uri (castam::lsp-file-uri math-file))
+                  (document
+                    (castam::lsp-document-open server math-uri "target = \"native\"" 1)))
+             (is (equal "examples/ffi/math/math"
+                        (castam::lsp-document-module-name document)))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-document-store-and-overlay
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server))

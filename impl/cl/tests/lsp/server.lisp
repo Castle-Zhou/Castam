@@ -632,6 +632,137 @@ main: () -> Int = () => 1"))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-server-ffi-manifest-and-relative-import
+  (let* ((root (cli-temp-directory))
+         (example (merge-pathnames "examples/ffi/math/" root))
+         (main-file (merge-pathnames "main.ctm" example))
+         (ffi-file (merge-pathnames "math.ffi.ctm" example))
+         (main-uri (castam::lsp-file-uri main-file))
+         (ffi-uri (castam::lsp-file-uri ffi-file))
+         (server (castam::make-lsp-server :root-path root))
+         (main-source
+           "import(\"math\")
+
+main: () -> Float = () => sqrt(16.0)")
+         (ffi-source
+           "target = \"native\"
+libraries = {
+  libm = { name = \"m\", mode = \"dynamic\", search = [] }
+}
+oracle cSqrt = {
+  library = \"libm\",
+  symbol = \"sqrt\",
+  abi = \"c\",
+  purity = \"pure\",
+  args = [\"f64\"],
+  result = \"f64\",
+  failure = \"none\"
+}")
+         (bad-ffi-source
+           "target = \"native\"
+libraries = {
+  libm = { name = \"m\", mode = \"dynamic\", search = [1] }
+}
+oracle cSqrt = {
+  library = \"libm\",
+  symbol = \"sqrt\",
+  abi = \"c\",
+  purity = \"pure\",
+  args = [\"f64\"],
+  result = \"f64\",
+  failure = \"none\"
+}"))
+    (unwind-protect
+         (progn
+           (cli-write-file example "math.ctm"
+                           "sqrt: Float -> Float = x => cSqrt(x)
+export { sqrt }")
+           (cli-write-file example "math.d.ctm"
+                           "oracle cSqrt: Float -> Float")
+           (cli-write-file example "math.ffi.ctm" ffi-source)
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-notification
+                  "textDocument/didOpen"
+                  (castam::lsp-json-object
+                   "textDocument"
+                   (castam::lsp-json-object
+                    "uri" main-uri
+                    "version" 1
+                    "text" main-source)))
+                 (lsp-test-notification
+                  "textDocument/didOpen"
+                  (castam::lsp-json-object
+                   "textDocument"
+                   (castam::lsp-json-object
+                    "uri" ffi-uri
+                    "version" 1
+                    "text" ffi-source)))
+                 (lsp-test-notification
+                  "textDocument/didChange"
+                  (castam::lsp-json-object
+                   "textDocument"
+                   (castam::lsp-json-object
+                    "uri" ffi-uri
+                    "version" 2)
+                   "contentChanges"
+                   (castam::make-json-array
+                    :items
+                    (list (castam::lsp-json-object
+                           "text" bad-ffi-source)))))
+                 (lsp-test-request 1 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (let* ((notifications
+                      (lsp-test-messages-with-method
+                       messages "textDocument/publishDiagnostics"))
+                    (main-params
+                      (castam::json-object-get
+                       (find main-uri notifications
+                             :key (lambda (message)
+                                    (castam::json-object-get
+                                     (castam::json-object-get
+                                      message "params")
+                                     "uri"))
+                             :test #'equal)
+                       "params"))
+                    (ffi-notifications
+                      (remove-if-not
+                       (lambda (message)
+                         (equal ffi-uri
+                                (castam::json-object-get
+                                 (castam::json-object-get
+                                  message "params")
+                                 "uri")))
+                       notifications)))
+               (is (= 3 (length notifications)))
+               (is (null (castam::json-array-items
+                          (castam::json-object-get
+                           main-params "diagnostics"))))
+               (is (= 2 (length ffi-notifications)))
+               (is (null (castam::json-array-items
+                          (castam::json-object-get
+                           (castam::json-object-get
+                            (first ffi-notifications) "params")
+                           "diagnostics"))))
+               (let* ((last-params
+                        (castam::json-object-get
+                         (second ffi-notifications) "params"))
+                      (diagnostics
+                        (castam::json-array-items
+                         (castam::json-object-get
+                          last-params "diagnostics"))))
+                 (is (= 2 (castam::json-object-get last-params "version")))
+                 (is (= 1 (length diagnostics)))
+                 (is (equal "parse-error"
+                            (castam::json-object-get
+                             (first diagnostics) "code")))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-server-did-close-and-invalid-range
   (let* ((root (cli-temp-directory))
          (file (merge-pathnames "src/main.ctm" root))

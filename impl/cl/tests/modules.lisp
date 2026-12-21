@@ -533,6 +533,34 @@ oracle f = {
   purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
 }"))))
 
+(test modules-ffi-manifest-field-types
+  (is (castam::ffi-manifest-p
+       (castam::parse-ffi-manifest-source
+        "libraries = {
+  libm = { name = \"m\", mode = \"dynamic\", search = [] }
+}")))
+  (is (castam::ffi-manifest-p
+       (castam::parse-ffi-manifest-source
+        "libraries = {
+  libm = { name = \"m\", mode = \"dynamic\", search = [\"lib\"] }
+}")))
+  (signals castam::parser-error
+    (castam::parse-ffi-manifest-source
+     "libraries = {
+  libm = { name = \"m\", mode = \"dynamic\", search = [1] }
+}"))
+  (signals castam::parser-error
+    (castam::parse-ffi-manifest-source
+     "libraries = {
+  libm = { name = \"m\", mode = \"dynamic\", search = \"lib\" }
+}"))
+  (signals castam::parser-error
+    (castam::parse-ffi-manifest-source
+     "oracle f = {
+  library = \"lib\", symbol = \"f\", abi = \"c\",
+  purity = \"pure\", args = \"i64\", result = \"i64\", failure = \"none\"
+}")))
+
 (test modules-ffi-validation-errors
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "bad.d.ctm"

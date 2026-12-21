@@ -11,6 +11,78 @@
   (libraries nil)
   (oracles nil))
 
+(defstruct ffi-schema
+  kind
+  element
+  fields
+  additional)
+
+(defun ffi-schema (kind &key element fields additional)
+  (make-ffi-schema :kind kind
+                   :element element
+                   :fields fields
+                   :additional additional))
+
+(defparameter *ffi-any-schema* (ffi-schema :any))
+(defparameter *ffi-string-schema* (ffi-schema :string))
+(defparameter *ffi-descriptor-schema* (ffi-schema :descriptor))
+(defparameter *ffi-string-list-schema*
+  (ffi-schema :array :element *ffi-string-schema*))
+(defparameter *ffi-descriptor-list-schema*
+  (ffi-schema :array :element *ffi-descriptor-schema*))
+(defparameter *ffi-library-schema*
+  (ffi-schema
+   :object
+   :fields (list (cons "name" *ffi-string-schema*)
+                 (cons "mode" *ffi-string-schema*)
+                 (cons "search" *ffi-string-list-schema*))
+   :additional *ffi-any-schema*))
+(defparameter *ffi-libraries-schema*
+  (ffi-schema :object :additional *ffi-library-schema*))
+(defparameter *ffi-handle-descriptor-schema*
+  (ffi-schema
+   :object
+   :fields (list (cons "handle" *ffi-string-schema*))
+   :additional *ffi-any-schema*))
+(defparameter *ffi-oracle-schema*
+  (ffi-schema
+   :object
+   :fields (list (cons "library" *ffi-string-schema*)
+                 (cons "symbol" *ffi-string-schema*)
+                 (cons "abi" *ffi-string-schema*)
+                 (cons "purity" *ffi-string-schema*)
+                 (cons "args" *ffi-descriptor-list-schema*)
+                 (cons "result" *ffi-descriptor-schema*)
+                 (cons "failure" *ffi-string-schema*)
+                 (cons "representation" *ffi-string-schema*)
+                 (cons "table" *ffi-string-schema*)
+                 (cons "cleanup" *ffi-string-schema*))
+   :additional *ffi-any-schema*))
+
+(defun ffi-schema-description (schema)
+  (case (ffi-schema-kind schema)
+    (:string "a string")
+    (:integer "an integer")
+    (:number "a number")
+    (:array "an array")
+    (:object "an object")
+    (:descriptor "a descriptor")
+    (t "a value")))
+
+(defun ffi-schema-field (schema key)
+  (when (and schema (eq (ffi-schema-kind schema) :object))
+    (let ((entry (assoc key (ffi-schema-fields schema) :test #'string=)))
+      (if entry
+          (cdr entry)
+          (ffi-schema-additional schema)))))
+
+(defun ffi-signal-schema-error (parser schema)
+  (signal-parser-error
+   parser
+   (format nil "expected ~A, got ~S"
+           (ffi-schema-description schema)
+           (token-lexeme (parser-peek parser)))))
+
 (defun ffi-object-get (object key)
   (when (ffi-object-p object)
     (cdr (assoc key (ffi-object-entries object) :test #'string=))))
@@ -38,25 +110,47 @@
                         (token-lexeme (parser-consume parser))))))
       result)))
 
-(defun parse-ffi-value (parser)
-  (let ((token (parser-peek parser)))
+(defun parse-ffi-value (parser &optional schema)
+  (let ((token (parser-peek parser))
+        (kind (when schema (ffi-schema-kind schema))))
     (cond
       ((eq (token-kind token) :string)
+       (unless (or (null schema)
+                   (member kind '(:any :string :descriptor)))
+         (ffi-signal-schema-error parser schema))
        (parser-consume parser)
        (token-value token))
       ((member (token-kind token) '(:integer :float))
+       (unless (or (null schema)
+                   (member kind '(:any :integer :number)))
+         (ffi-signal-schema-error parser schema))
        (parser-consume parser)
        (parse-integer (token-lexeme token)))
       ((parser-punctuator-p parser "{")
-       (parse-ffi-object parser))
+       (unless (or (null schema)
+                   (member kind '(:any :object :descriptor)))
+         (ffi-signal-schema-error parser schema))
+       (parse-ffi-object
+        parser
+        (cond
+          ((null schema) nil)
+          ((eq kind :object) schema)
+          ((eq kind :descriptor) *ffi-handle-descriptor-schema*)
+          (t nil))))
       ((parser-punctuator-p parser "[")
-       (parse-ffi-array parser))
+       (unless (or (null schema)
+                   (member kind '(:any :array)))
+         (ffi-signal-schema-error parser schema))
+       (parse-ffi-array
+        parser
+        (when (and schema (eq kind :array))
+          (ffi-schema-element schema))))
       (t
        (signal-parser-error
         parser
         (format nil "expected an FFI value, got ~S" (token-lexeme token)))))))
 
-(defun parse-ffi-object (parser)
+(defun parse-ffi-object (parser &optional schema)
   (parser-expect-punctuator parser "{")
   (let ((entries nil)
         (seen nil))
@@ -64,7 +158,8 @@
           do (let* ((key (ffi-symbol parser))
                     (value (progn
                              (parser-expect-punctuator parser "=")
-                             (parse-ffi-value parser))))
+                             (parse-ffi-value
+                              parser (ffi-schema-field schema key)))))
                (when (member key seen :test #'string=)
                  (signal-parser-error
                   parser
@@ -76,11 +171,11 @@
     (parser-expect-punctuator parser "}")
     (make-ffi-object :entries (nreverse entries))))
 
-(defun parse-ffi-array (parser)
+(defun parse-ffi-array (parser &optional element-schema)
   (parser-expect-punctuator parser "[")
   (let ((items nil))
     (loop until (parser-punctuator-p parser "]")
-          do (push (parse-ffi-value parser) items)
+          do (push (parse-ffi-value parser element-schema) items)
              (when (parser-punctuator-p parser ",")
                (parser-consume parser)))
     (parser-expect-punctuator parser "]")
@@ -97,13 +192,15 @@
                (cond
                  ((string= keyword "target")
                   (parser-expect-punctuator parser "=")
-                  (let ((value (parse-ffi-value parser)))
+                  (let ((value (parse-ffi-value parser
+                                                *ffi-string-schema*)))
                     (unless (stringp value)
                       (signal-parser-error parser "target must be a string"))
                     (setf target value)))
                  ((string= keyword "libraries")
                   (parser-expect-punctuator parser "=")
-                  (let ((value (parse-ffi-value parser)))
+                  (let ((value (parse-ffi-value parser
+                                                *ffi-libraries-schema*)))
                     (unless (ffi-object-p value)
                       (signal-parser-error parser "libraries must be an object"))
                     (setf libraries value)))
@@ -111,7 +208,8 @@
                   (let* ((name (ffi-symbol parser))
                          (value (progn
                                   (parser-expect-punctuator parser "=")
-                                  (parse-ffi-value parser))))
+                                  (parse-ffi-value parser
+                                                   *ffi-oracle-schema*))))
                     (unless (ffi-object-p value)
                       (signal-parser-error parser "oracle binding must be an object"))
                     (when (member name seen-oracles :test #'string=)

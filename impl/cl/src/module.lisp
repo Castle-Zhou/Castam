@@ -1228,6 +1228,27 @@
                              validation-diagnostics))
                     declaration-path)))))))
 
+(defun source-path-directory-root (path)
+  (when path
+    (handler-case
+        (root-directory-string
+         (uiop:pathname-directory-pathname
+          (uiop:ensure-absolute-pathname
+           (uiop:ensure-pathname path))))
+      (error () nil))))
+
+(defun project-config-analysis-search-roots
+    (config path search-roots)
+  (or search-roots
+      (let ((roots (project-config-search-roots config)))
+        (if (project-config-manifest-p config)
+            roots
+            (let ((directory (source-path-directory-root path)))
+              (if (and directory
+                       (not (member directory roots :test #'string=)))
+                  (cons directory roots)
+                  roots))))))
+
 (defun analyze-program-in-project
     (program module-name root &key search-roots source-store path
                                         parse-diagnostics)
@@ -1289,8 +1310,8 @@
                                (list config))
                        nil)
                       (let* ((effective-roots
-                               (or search-roots
-                                   (project-config-search-roots config)))
+                               (project-config-analysis-search-roots
+                                config path search-roots))
                              (table (make-hash-table :test #'equal))
                              (order nil))
                         (let ((*diagnostic-path* path))

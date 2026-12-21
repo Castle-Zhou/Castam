@@ -105,6 +105,13 @@
       (and (>= length 6)
            (string= ".d.ctm" name :start2 (- length 6))))))
 
+(defun lsp-ffi-manifest-document-path-p (path)
+  (when path
+    (let* ((name (file-namestring path))
+           (length (length name)))
+      (and (>= length 8)
+           (string= ".ffi.ctm" name :start2 (- length 8))))))
+
 (defun lsp-restrict-semantic-info-for-path (semantic-info path)
   (when semantic-info
     (let ((path-key (source-path-key path)))
@@ -172,6 +179,30 @@
       path)
      :workspace-modules (analysis-result-workspace-modules analysis))))
 
+(defun lsp-analyze-ffi-manifest-document (server document source)
+  (let* ((path (lsp-document-path document))
+         (path-string (namestring path))
+         (*diagnostic-source* source)
+         (*diagnostic-path* path-string)
+         (*source-store* (lsp-server-source-store server))
+         (analysis
+           (analyze-project
+            (lsp-document-project-root document)
+            :module (lsp-document-module-name document)
+            :source-store (lsp-server-source-store server))))
+    (make-analysis-result
+     :module-name (analysis-result-module-name analysis)
+     :source source
+     :path path-string
+     :surface (make-surface-program :items nil :span nil)
+     :checked-program nil
+     :interface nil
+     :diagnostics (analysis-result-diagnostics analysis)
+     :semantic-info
+     (make-semantic-info
+      :module-name (analysis-result-module-name analysis))
+     :workspace-modules (analysis-result-workspace-modules analysis))))
+
 (defun lsp-analyze-source-for-document (server document source)
   (let* ((path (lsp-document-path document))
          (path-string (namestring path))
@@ -185,6 +216,8 @@
        (lsp-analyze-virtual-document server source path-string))
       ((lsp-declaration-document-path-p path)
        (lsp-analyze-declaration-document server document source))
+      ((lsp-ffi-manifest-document-path-p path)
+       (lsp-analyze-ffi-manifest-document server document source))
       (t
        (let ((*diagnostic-source* source)
              (*diagnostic-path* path-string)
