@@ -149,10 +149,13 @@
 
 ;;;; Comment attachment
 
-(defvar *fmt-leading-comments* nil)
-(defvar *fmt-trailing-comments* nil)
-(defvar *fmt-tail-comments* nil)
-(defvar *fmt-comment-presence-cache* nil)
+(defstruct fmt-state
+  (leading (make-hash-table :test #'eq))
+  (trailing (make-hash-table :test #'eq))
+  (tail nil)
+  (comment-cache (make-hash-table :test #'eq)))
+
+(defvar *fmt-state* (make-fmt-state))
 
 (defun fmt-pos<= (line1 column1 line2 column2)
   (or (< line1 line2)
@@ -196,7 +199,7 @@
       (walk program)
       (nreverse nodes))))
 
-(defun fmt-attach-comments (program comments)
+(defun fmt-attach-comments (program comments &optional (state *fmt-state*))
   (let ((nodes (fmt-collect-nodes program))
         (leading (make-hash-table :test #'eq))
         (trailing (make-hash-table :test #'eq))
@@ -255,10 +258,10 @@
                          (list (list comment nil)))))
           (t
            (push comment tail)))))
-    (setf *fmt-leading-comments* leading
-          *fmt-trailing-comments* trailing
-          *fmt-tail-comments* (nreverse tail)
-          *fmt-comment-presence-cache* (make-hash-table :test #'eq))))
+    (setf (fmt-state-leading state) leading
+          (fmt-state-trailing state) trailing
+          (fmt-state-tail state) (nreverse tail)
+          (fmt-state-comment-cache state) (make-hash-table :test #'eq))))
 
 (defun fmt-split-string-lines (string)
   (let ((lines nil)
@@ -304,7 +307,7 @@
                collect (ftext (fmt-strip-comment-indent line indent-count)))))))
 
 (defun fmt-leading-doc (node)
-  (let ((comments (gethash node *fmt-leading-comments*)))
+  (let ((comments (gethash node (fmt-state-leading *fmt-state*))))
     (if (null comments)
         (fempty)
         (let* ((last-comment (car (last comments)))
@@ -318,7 +321,7 @@
              (fhardline)))))))
 
 (defun fmt-trailing-doc (node)
-  (let ((entries (gethash node *fmt-trailing-comments*)))
+  (let ((entries (gethash node (fmt-state-trailing *fmt-state*))))
     (if (null entries)
         (fempty)
         (fconcat
@@ -330,33 +333,40 @@
                            (fconcat (fhardline) (fmt-comment-doc comment))))))))
 
 (defun fmt-subtree-has-comment-p (node)
-  (multiple-value-bind (cached found-p)
-      (gethash node *fmt-comment-presence-cache*)
-    (if found-p
-        cached
-        (labels ((value-has-comment-p (value)
-                   (cond
-                     ((null value) nil)
-                     ((typep value 'span) nil)
-                     ((typep value 'structure-object)
-                      (or (not (null (gethash value *fmt-leading-comments*)))
-                          (not (null (gethash value *fmt-trailing-comments*)))
-                          (when (not (typep value 'surface-program))
-                            (loop for slot in (sb-mop:class-slots (class-of value))
-                                  for name = (sb-mop:slot-definition-name slot)
-                                  when (and (slot-boundp value name)
-                                            (value-has-comment-p
-                                             (slot-value value name)))
-                                    return t))))
-                     ((consp value)
-                      (some #'value-has-comment-p value))
-                     ((vectorp value)
-                      (loop for item across value
-                            thereis (value-has-comment-p item)))
-                     (t nil))))
-          (let ((result (value-has-comment-p node)))
-            (setf (gethash node *fmt-comment-presence-cache*) result)
-            result)))))
+  (let ((cache (fmt-state-comment-cache *fmt-state*)))
+    (multiple-value-bind (cached found-p)
+        (gethash node cache)
+      (if found-p
+          cached
+          (labels ((value-has-comment-p (value)
+                     (cond
+                       ((null value) nil)
+                       ((typep value 'span) nil)
+                       ((typep value 'structure-object)
+                        (or (not (null
+                                  (gethash value
+                                           (fmt-state-leading *fmt-state*))))
+                            (not (null
+                                  (gethash value
+                                           (fmt-state-trailing *fmt-state*))))
+                            (when (not (typep value 'surface-program))
+                              (loop for slot in
+                                    (sb-mop:class-slots (class-of value))
+                                    for name =
+                                      (sb-mop:slot-definition-name slot)
+                                    when (and (slot-boundp value name)
+                                              (value-has-comment-p
+                                               (slot-value value name)))
+                                      return t))))
+                       ((consp value)
+                        (some #'value-has-comment-p value))
+                       ((vectorp value)
+                        (loop for item across value
+                              thereis (value-has-comment-p item)))
+                       (t nil))))
+            (let ((result (value-has-comment-p node)))
+              (setf (gethash node cache) result)
+              result))))))
 
 (defun fmt-comment-wrap (node doc)
   (fconcat (fmt-leading-doc node)
@@ -375,34 +385,52 @@
     ((member operator '("*" "/" "%") :test #'string=) 60)
     (t 50)))
 
+(defparameter *fmt-node-precedence-table*
+  '((surface-branches . 5)
+    (surface-where . 5)
+    (surface-lambda . 10)
+    (surface-function-type . 20)
+    (surface-if . 0)
+    (surface-do . 0)
+    (surface-let . 0)
+    (surface-infix . nil)
+    (surface-prefix . 70)
+    (surface-as . 70)
+    (surface-multiplicity . 70)
+    (surface-total . 70)
+    (surface-projection . 80)
+    (surface-application . 80)
+    (surface-implicit-application . 80)
+    (t . 100)))
+
+(defstruct fmt-render-context
+  (non-last-p nil))
+
 (defun fmt-node-precedence (node)
-  (etypecase node
-    (surface-branches 5)
-    (surface-where 5)
-    (surface-lambda 10)
-    (surface-function-type 20)
-    (surface-if 0)
-    (surface-do 0)
-    (surface-let 0)
-    (surface-infix (fmt-infix-precedence (surface-infix-operator node)))
-    (surface-prefix 70)
-    (surface-as 70)
-    (surface-multiplicity 70)
-    (surface-total 70)
-    (surface-projection 80)
-    (surface-application 80)
-    (surface-implicit-application 80)
-    (t 100)))
+  (loop for (type . precedence) in *fmt-node-precedence-table*
+        when (typep node type)
+          return (if precedence
+                     precedence
+                     (fmt-infix-precedence
+                      (surface-infix-operator node)))))
+
+(defun fmt-node-core (node min-precedence context)
+  (let ((doc (fmt-render node (or context (make-fmt-render-context)))))
+    (if (< (fmt-node-precedence node) min-precedence)
+        (fconcat (ftext "(") doc (ftext ")"))
+        doc)))
+
+(defun fmt-item-doc (node core &key prefix suffix)
+  (fconcat (fmt-leading-doc node)
+           (or prefix (fempty))
+           core
+           (or suffix (fempty))
+           (fmt-trailing-doc node)))
 
 (defun fmt-node (node &optional (min-precedence 0))
-  (let* ((doc (fmt-render node))
-         (wrapped (if (< (fmt-node-precedence node) min-precedence)
-                      (fconcat (ftext "(") doc (ftext ")"))
-                      doc)))
-    (fmt-comment-wrap node wrapped)))
-
-(defun fmt-node-text (node &optional (min-precedence 0))
-  (render-fmt-doc (fmt-node node min-precedence) 100000))
+  (fmt-item-doc
+   node
+   (fmt-node-core node min-precedence nil)))
 
 (defun fmt-string-literal (string)
   (with-output-to-string (stream)
@@ -434,83 +462,80 @@
                          constraints))))
        (ftext ">"))))
 
-(defun fmt-brace-list (items &key prefix render-fn)
-  (let ((body
-          (if (null items)
-              (ftext "{}")
-              (fgroup
-               (fconcat
-                (ftext "{")
-                (fnest 2 (fconcat (fline)
-                                  (fmt-comma-list items render-fn)))
-                (fline)
-                (ftext "}"))))))
-    (if prefix
-        (fconcat (ftext prefix) body)
-        body)))
+(defun fmt-doc-breaks-p (doc)
+  (not (null
+        (position #\Newline
+                  (render-fmt-doc doc *format-line-width*)))))
 
-(defun fmt-multiline-brace-list (items &key render-fn)
-  (if (null items)
-      (ftext "{}")
-      (fconcat
-       (ftext "{")
-       (fnest 2 (fconcat (fhardline)
-                         (fmt-comma-list items render-fn)))
-       (fhardline)
-       (ftext "}"))))
-
-(defun fmt-bracket-list (items)
-  (if (null items)
-      (ftext "[]")
-      (fgroup
-       (fconcat
-        (ftext "[")
-        (fnest 2 (fconcat (fsoftline) (fmt-comma-list items)))
-        (fsoftline)
-        (ftext "]")))))
-
-(defun fmt-paren-list (items)
-  (if (null items)
-      (ftext "()")
-      (fgroup
-       (fconcat
-        (ftext "(")
-        (fnest 2 (fconcat (fsoftline) (fmt-comma-list items)))
-        (fsoftline)
-        (ftext ")")))))
-
-(defun fmt-angle-list (items)
-  (if (null items)
-      (ftext "<>")
-      (fgroup
-       (fconcat
-        (ftext "<")
-        (fmt-comma-list items)
-        (ftext ">")))))
-
-(defun fmt-comma-list (nodes &optional (render-fn nil))
-  (let* ((render-fn (or render-fn (lambda (node) (fmt-render node))))
-         (has-comments (some #'fmt-subtree-has-comment-p nodes))
-         (separator (if has-comments (fhardline) (fline)))
-         (last-index (1- (length nodes)))
+(defun fmt-delimited-items-doc (items render-core separator)
+  (let* ((comment-p (some #'fmt-subtree-has-comment-p items))
+         (line-separator (if comment-p (fhardline) (fline)))
          (result (fempty)))
-    (loop for node in nodes
-          for index from 0
-          do (let ((leading (fmt-leading-doc node))
-                   (core (funcall render-fn node))
-                   (trailing (fmt-trailing-doc node))
-                   (last-p (= index last-index)))
-               (setf result
-                     (fconcat result
-                              leading
-                              core
-                              (unless last-p (ftext ","))
-                              trailing
-                              (unless last-p separator)))))
+    (loop for tail on items
+          for item = (first tail)
+          for last-p = (null (rest tail))
+          do (setf result
+                   (fconcat
+                    result
+                    (fmt-item-doc
+                     item
+                     (funcall render-core item)
+                     :suffix (unless last-p (ftext separator)))
+                    (unless last-p line-separator))))
     result))
 
-(defun fmt-doc-flat-string (doc)
-  (render-fmt-doc (fgroup doc) 100000))
+(defun fmt-delimited-doc (open close items
+                          &key (padding :space) (layout :fit)
+                               (separator ",") render-core)
+  (let ((render-core
+          (or render-core
+              (lambda (node)
+                (fmt-node-core node 0 nil)))))
+    (if (null items)
+        (fconcat (ftext open) (ftext close))
+        (let* ((expand-p (eq layout :expand))
+               (edge (ecase padding
+                       (:space (if expand-p (fhardline) (fline)))
+                       (:tight (if expand-p (fhardline) (fsoftline)))
+                       (:none nil)))
+               (content
+                 (fmt-delimited-items-doc items render-core separator))
+               (doc
+                 (if (eq padding :none)
+                     (fconcat (ftext open) content (ftext close))
+                     (fconcat
+                      (ftext open)
+                      (fnest 2 (fconcat edge content))
+                      edge
+                      (ftext close)))))
+          (if expand-p doc (fgroup doc))))))
+
+(defun fmt-block-doc (open close body &key (indent 2))
+  (fconcat open
+           (fnest indent (fconcat (fhardline) body))
+           (fhardline)
+           (ftext close)))
+
+(defun fmt-prefix-body-doc (head body
+                            &key (style :fit) (indent 2)
+                                 force-break-p (group t))
+  (let ((doc
+          (ecase style
+            (:inline
+             (fconcat head (ftext " ") body))
+            (:break
+             (fconcat head
+                      (fnest indent (fconcat (fhardline) body))))
+            (:fit
+             (fconcat head
+                      (fnest indent
+                             (fconcat (if force-break-p
+                                          (fhardline)
+                                          (fline))
+                                      body)))))))
+    (if (and group (eq style :fit))
+        (fgroup doc)
+        doc)))
 
 ;;;; AST rendering
 
@@ -527,20 +552,13 @@
       (surface-combination-p body)
       (surface-choice-p body)))
 
-(defun fmt-lambda-head-body-doc (head body &key non-last)
-  (let ((body-doc (fmt-lambda-body-doc body :non-last non-last)))
-    (if (fmt-hug-body-p body)
-        (fconcat head (ftext " ") body-doc)
-        (fconcat head
-                 (fnest 2 (fconcat (fline) body-doc))))))
+(defun fmt-body-style (body)
+  (if (fmt-hug-body-p body) :inline :fit))
 
 (defun fmt-grouped-body-lambda-doc (node implicit)
-  (fconcat implicit
-           (ftext "(")
-           (fnest 2 (fconcat (fhardline)
-                             (fmt-node (surface-lambda-body node) 0)))
-           (fhardline)
-           (ftext ")")))
+  (fmt-block-doc (fconcat implicit (ftext "("))
+                 ")"
+                 (fmt-node (surface-lambda-body node) 0)))
 
 (defun fmt-parameter-bare-doc (parameter)
   (typecase parameter
@@ -559,7 +577,9 @@
                          (not implicit-p)
                          (null result-annotation))
                 (fmt-parameter-bare-doc (first parameters)))))
-    (if bare bare (fmt-paren-list parameters))))
+    (if bare
+        bare
+        (fmt-delimited-doc "(" ")" parameters :padding :tight))))
 
 (defun fmt-lambda-parameters-doc (node)
   (fmt-parameter-list-doc
@@ -568,13 +588,35 @@
                    (surface-lambda-implicit-constraints node))
    :result-annotation (surface-lambda-result-annotation node)))
 
-(defun fmt-branch-lambda-doc (branch &key non-last)
+(defun fmt-branch-chain-core (branches &key (layout :fit))
+  (let* ((comment-p (some #'fmt-subtree-has-comment-p branches))
+         (separator (if (or (eq layout :expand) comment-p)
+                        (fhardline)
+                        (fline)))
+         (result (fempty)))
+    (loop for tail on branches
+          for branch = (first tail)
+          for first-p = t then nil
+          for non-last-p = (not (null (rest tail)))
+          do (setf result
+                   (fconcat
+                    result
+                    (unless first-p separator)
+                    (fmt-item-doc
+                     branch
+                     (fmt-node-core
+                      branch 0
+                      (make-fmt-render-context
+                       :non-last-p non-last-p))
+                     :prefix (unless first-p (ftext "<| "))))))
+    result))
+
+(defun fmt-lambda-doc (node context)
   (let* ((implicit (fmt-implicit-header
-                    (surface-lambda-implicit-parameters branch)
-                    (surface-lambda-implicit-constraints branch)))
-         (parameters
-           (fmt-lambda-parameters-doc branch))
-         (result-annotation (surface-lambda-result-annotation branch))
+                    (surface-lambda-implicit-parameters node)
+                    (surface-lambda-implicit-constraints node)))
+         (parameters (fmt-lambda-parameters-doc node))
+         (result-annotation (surface-lambda-result-annotation node))
          (head
            (fconcat
             implicit
@@ -582,60 +624,17 @@
             (when result-annotation
               (fconcat (ftext " -> ")
                        (fmt-node result-annotation 0)))
-            (ftext " =>"))))
-    (if (surface-lambda-grouped-body-p branch)
-        (fmt-grouped-body-lambda-doc branch implicit)
-        (fgroup
-         (fmt-lambda-head-body-doc
-          head
-          (surface-lambda-body branch)
-          :non-last non-last)))))
-
-(defun fmt-branches-chain-doc (branches)
-  (if (null branches)
-      (fempty)
-      (fconcat
-       (fmt-branch-lambda-doc (first branches)
-                              :non-last (not (null (rest branches))))
-       (loop for tail on (rest branches)
-             for branch = (first tail)
-             collect (fconcat
-                      (fhardline)
-                      (ftext "<| ")
-                      (fmt-branch-lambda-doc
-                       branch
-                       :non-last (not (null (rest tail)))))))))
-
-(defun fmt-branches-binding-doc (prefix value branch-indent)
-  (let* ((branches (surface-branches-branches value))
-         (rest-p (not (null (rest branches))))
-         (comment-p (fmt-subtree-has-comment-p value))
-         (separator (if comment-p (fhardline) (fline))))
-    (if (null branches)
-        (fconcat prefix (fmt-leading-doc value) (fmt-trailing-doc value))
-        (fgroup
-         (fconcat
-          prefix
-          (fmt-leading-doc value)
-          (fnest branch-indent
-            (fconcat
-             separator
-             (fmt-branch-lambda-doc (first branches)
-                                    :non-last rest-p)
-             (if rest-p
-                 (fconcat
-                  (fmt-trailing-doc value)
-                  (loop for tail on (rest branches)
-                        for branch = (first tail)
-                        collect (fconcat
-                                 separator
-                                 (fmt-leading-doc branch)
-                                 (ftext "<| ")
-                                 (fmt-branch-lambda-doc
-                                  branch
-                                  :non-last (not (null (rest tail))))
-                                 (fmt-trailing-doc branch))))
-                 (fmt-trailing-doc value)))))))))
+            (ftext " =>")))
+         (body (surface-lambda-body node)))
+    (if (surface-lambda-grouped-body-p node)
+        (fmt-grouped-body-lambda-doc node implicit)
+        (fmt-prefix-body-doc
+         head
+         (fmt-lambda-body-doc
+          body
+          :non-last (fmt-render-context-non-last-p context))
+         :style (fmt-body-style body)
+         :indent 2))))
 
 (defun fmt-binding-doc (node)
   (let* ((name (surface-binding-name node))
@@ -647,18 +646,28 @@
                             (ftext ": ")
                             (fmt-node annotation 0))
                    (ftext name)))
-         (branch-indent 2)
          (prefix (fconcat head (ftext (format nil " ~A" operator)))))
     (if (surface-branches-p value)
-        (fmt-branches-binding-doc prefix value branch-indent)
-        (fconcat prefix (ftext " ") (fmt-node value 0)))))
+        (fmt-prefix-body-doc
+         prefix
+         (fconcat
+          (fmt-leading-doc value)
+          (fmt-branch-chain-core
+           (surface-branches-branches value)
+           :layout :fit)
+          (fmt-trailing-doc value))
+         :style :fit
+         :indent 2
+         :force-break-p (fmt-subtree-has-comment-p value))
+        (fmt-prefix-body-doc
+         prefix (fmt-node value 0) :style :inline))))
 
 (defun fmt-constructor-pattern-body (node)
   (fconcat
    (ftext (surface-constructor-pattern-name node))
    (let ((arguments (surface-constructor-pattern-arguments node)))
      (when arguments
-       (fmt-paren-list arguments)))))
+       (fmt-delimited-doc "(" ")" arguments :padding :tight)))))
 
 (defun fmt-export-shorthand-p (key)
   (and (surface-binding-p key)
@@ -671,14 +680,16 @@
 (defun fmt-export-combination-render-fn (key)
   (if (fmt-export-shorthand-p key)
       (ftext (surface-binding-name key))
-      (fmt-render key)))
+      (fmt-node-core key 0 nil)))
 
 (defun fmt-export-combination-doc (value)
   (let* ((keys (surface-combination-keys value))
-         (render-fn #'fmt-export-combination-render-fn))
-    (if (every #'fmt-export-shorthand-p keys)
-        (fmt-brace-list keys :render-fn render-fn)
-        (fmt-multiline-brace-list keys :render-fn render-fn))))
+         (expanded-p (notevery #'fmt-export-shorthand-p keys)))
+    (fmt-delimited-doc
+     "{" "}" keys
+     :padding :space
+     :layout (if expanded-p :expand :fit)
+     :render-core #'fmt-export-combination-render-fn)))
 
 (defun fmt-export-multiline-p (node)
   (and (surface-export-p node)
@@ -686,20 +697,12 @@
          (and (surface-combination-p value)
               (or (notevery #'fmt-export-shorthand-p
                             (surface-combination-keys value))
-                  (not (null
-                        (position
-                         #\Newline
-                         (render-fmt-doc
-                          (fconcat (ftext "export ")
-                                   (fmt-export-combination-doc value))
-                          *format-line-width*)))))))))
+                  (fmt-doc-breaks-p
+                   (fconcat (ftext "export ")
+                            (fmt-export-combination-doc value))))))))
 
-(defun fmt-render (node)
+(defun fmt-render (node &optional (context (make-fmt-render-context)))
   (etypecase node
-    (surface-program
-     (let ((items (surface-program-items node)))
-       (fjoin (fconcat (fhardline) (fhardline))
-              (mapcar (lambda (item) (fmt-node item 0)) items))))
     (surface-variable-pattern (ftext (surface-variable-pattern-name node)))
     (surface-wildcard-pattern (ftext "_"))
     (surface-constructor-pattern
@@ -713,15 +716,17 @@
       (let ((pattern (surface-named-pattern-pattern node)))
         (cond
           ((surface-record-pattern-p pattern)
-           (fmt-brace-list (surface-record-pattern-entries pattern)))
+           (fmt-delimited-doc "{" "}" (surface-record-pattern-entries pattern)
+                              :padding :space))
           ((surface-constructor-pattern-p pattern)
            (fmt-constructor-pattern-body pattern))
           (t (fmt-node pattern 80))))))
     (surface-record-pattern
      (fconcat
       (ftext "@")
-      (fmt-brace-list
-       (surface-record-pattern-entries node))))
+      (fmt-delimited-doc "{" "}"
+                         (surface-record-pattern-entries node)
+                         :padding :space)))
     (surface-record-pattern-entry
      (let ((pattern-node (surface-record-pattern-entry-pattern node))
            (key (surface-record-pattern-entry-key node)))
@@ -754,11 +759,15 @@
     (surface-application
      (fconcat
       (fmt-node (surface-application-function node) 80)
-      (fmt-paren-list (surface-application-arguments node))))
+      (fmt-delimited-doc "(" ")"
+                         (surface-application-arguments node)
+                         :padding :tight)))
     (surface-implicit-application
      (fconcat
       (fmt-node (surface-implicit-application-function node) 80)
-      (fmt-angle-list (surface-implicit-application-arguments node))))
+      (fmt-delimited-doc "<" ">"
+                         (surface-implicit-application-arguments node)
+                         :padding :none)))
     (surface-prefix
      (fconcat
       (ftext (surface-prefix-operator node))
@@ -771,15 +780,12 @@
        (cond
          ((and (string= operator "|>")
                (surface-branches-p right))
-          (fconcat
-           (fmt-node left precedence)
-           (ftext " |> (")
-           (fnest 2
-                  (fconcat
-                   (fhardline)
-                   (fmt-branches-chain-doc (surface-branches-branches right))))
-           (fhardline)
-           (ftext ")")))
+          (fmt-block-doc
+           (fconcat (fmt-node left precedence) (ftext " |> ("))
+           ")"
+           (fmt-branch-chain-core
+            (surface-branches-branches right)
+            :layout :expand)))
          ((and (string= operator "|>")
                (surface-lambda-p right))
           (fgroup
@@ -789,7 +795,7 @@
             (fnest 2
                    (fconcat
                     (fsoftline)
-                    (fmt-branch-lambda-doc right)))
+                    (fmt-node right 0)))
             (fsoftline)
             (ftext ")"))))
          (t
@@ -807,14 +813,12 @@
             (then-node (surface-if-then-branch node))
             (else-node (surface-if-else-branch node))
             (then-doc
-              (fconcat
-               (ftext "if ")
-               condition
-               (ftext " then")
-               (if (fmt-hug-body-p then-node)
-                   (fconcat (ftext " ") (fmt-node then-node 0))
-                   (fnest 2 (fconcat (fline)
-                                     (fmt-node then-node 0))))))
+              (fmt-prefix-body-doc
+               (fconcat (ftext "if ") condition (ftext " then"))
+               (fmt-node then-node 0)
+               :style (fmt-body-style then-node)
+               :indent 2
+               :group nil))
             (separator (if (fmt-hug-body-p then-node)
                            (ftext " ")
                            (fline)))
@@ -823,32 +827,16 @@
                 ((surface-if-p else-node)
                  (fconcat (ftext "else ")
                           (fmt-node else-node 0)))
-                ((fmt-hug-body-p else-node)
-                 (fconcat (ftext "else ")
-                          (fmt-node else-node 0)))
                 (t
-                 (fconcat (ftext "else")
-                          (fnest 2 (fconcat (fline)
-                                            (fmt-node else-node 0))))))))
+                 (fmt-prefix-body-doc
+                  (ftext "else")
+                  (fmt-node else-node 0)
+                  :style (fmt-body-style else-node)
+                  :indent 2
+                  :group nil)))))
        (fgroup (fconcat then-doc separator else-doc))))
     (surface-lambda
-     (let ((implicit (fmt-implicit-header
-                      (surface-lambda-implicit-parameters node)
-                      (surface-lambda-implicit-constraints node)))
-           (parameters (fmt-lambda-parameters-doc node))
-           (result-annotation (surface-lambda-result-annotation node)))
-       (if (surface-lambda-grouped-body-p node)
-           (fmt-grouped-body-lambda-doc node implicit)
-           (fgroup
-            (fmt-lambda-head-body-doc
-             (fconcat
-              implicit
-              parameters
-              (when result-annotation
-                (fconcat (ftext " -> ")
-                         (fmt-node result-annotation 0)))
-              (ftext " =>"))
-             (surface-lambda-body node))))))
+     (fmt-lambda-doc node context))
     (surface-function-type
      (let* ((implicit (fmt-implicit-header
                        (surface-function-type-implicit-parameters node)
@@ -859,10 +847,11 @@
                :implicit-p (or (surface-function-type-implicit-parameters node)
                                (surface-function-type-implicit-constraints node))))
             (result (fmt-node (surface-function-type-result node) 0)))
-       (fgroup
-        (fconcat implicit parameter-doc
-                 (ftext " ->")
-                 (fnest 2 (fconcat (fline) result))))))
+       (fmt-prefix-body-doc
+        (fconcat implicit parameter-doc (ftext " ->"))
+        result
+        :style :fit
+        :indent 2)))
     (surface-pattern-parameter
      (let ((annotation (surface-pattern-parameter-annotation node)))
        (if annotation
@@ -877,45 +866,46 @@
            (fconcat (ftext name) (ftext ": ") (fmt-node annotation 0))
            (fmt-node annotation 0))))
     (surface-do
-     (fconcat
-      (ftext "do (")
-      (fjoin (ftext ", ")
-             (mapcar (lambda (token)
-                       (ftext (surface-do-token-name token)))
-                     (surface-do-tokens node)))
-      (ftext ") {")
-      (fnest 2 (fconcat (fhardline)
-                        (fmt-node (surface-do-body node) 0)))
-      (fhardline)
-      (ftext "}")))
+     (fmt-block-doc
+      (fconcat
+       (ftext "do (")
+       (fjoin (ftext ", ")
+              (mapcar (lambda (token)
+                        (ftext (surface-do-token-name token)))
+                      (surface-do-tokens node)))
+       (ftext ") {"))
+      "}"
+      (fmt-node (surface-do-body node) 0)))
     (surface-let
-     (let ((pattern (fmt-node (surface-let-pattern node) 0))
-           (value (fmt-node (surface-let-value node) 0))
-           (else-branch (surface-let-else-branch node))
-           (body (fmt-node (surface-let-body node) 0)))
-       (fconcat
-        (ftext (if (surface-let-threaded-p node) "let! " "let "))
-        pattern
-        (ftext " = ")
-        value
-        (when else-branch
-          (fconcat
-           (ftext (if (surface-let-else-handler-p node)
-                      " else! "
-                      " else "))
-           (fmt-node else-branch 0)))
-        (ftext " in")
-        (fhardline)
-        body)))
+     (let* ((pattern (fmt-node (surface-let-pattern node) 0))
+            (value (fmt-node (surface-let-value node) 0))
+            (else-branch (surface-let-else-branch node))
+            (body (fmt-node (surface-let-body node) 0))
+            (head
+              (fconcat
+               (ftext (if (surface-let-threaded-p node) "let! " "let "))
+               pattern
+               (ftext " = ")
+               value
+               (when else-branch
+                 (fconcat
+                  (ftext (if (surface-let-else-handler-p node)
+                             " else! "
+                             " else "))
+                  (fmt-node else-branch 0)))
+               (ftext " in"))))
+       (fmt-prefix-body-doc head body :style :break :indent 0)))
     (surface-where
      (fconcat
       (fmt-node (surface-where-body node) 0)
       (ftext " where ")
       (fmt-node (surface-where-target node) 0)))
     (surface-pattern-binding
-     (fconcat (fmt-node (surface-pattern-binding-pattern node) 0)
-              (ftext " = ")
-              (fmt-node (surface-pattern-binding-value node) 0)))
+     (fmt-prefix-body-doc
+      (fconcat (fmt-node (surface-pattern-binding-pattern node) 0)
+               (ftext " ="))
+      (fmt-node (surface-pattern-binding-value node) 0)
+      :style :inline))
     (surface-binding
      (fmt-binding-doc node))
     (surface-signature
@@ -946,7 +936,8 @@
                   (ftext (fmt-string-literal (surface-export-impl-path node))))
          (fconcat
           (ftext "exportImpl ")
-          (fmt-brace-list (surface-export-impl-items node)))))
+          (fmt-delimited-doc "{" "}" (surface-export-impl-items node)
+                             :padding :space))))
     (surface-export-instance
      (let* ((header (fmt-implicit-header
                      (surface-export-instance-implicit-parameters node)
@@ -958,16 +949,20 @@
                   (ftext " "))
                 head)))
     (surface-instance-binding
-     (fconcat (fmt-node (surface-instance-binding-head node) 0)
-              (ftext " = ")
-              (fmt-node (surface-instance-binding-implementation node) 0)))
+     (fmt-prefix-body-doc
+      (fconcat (fmt-node (surface-instance-binding-head node) 0)
+               (ftext " ="))
+      (fmt-node (surface-instance-binding-implementation node) 0)
+      :style :inline))
     (surface-namespace
      (fconcat (fmt-node (surface-namespace-target node) 0)
               (ftext " ")
               (fmt-node (surface-namespace-body node) 0)))
     (surface-mutual
-     (fconcat (ftext "mutual ")
-              (fmt-brace-list (surface-mutual-items node))))
+     (fconcat
+      (ftext "mutual ")
+      (fmt-delimited-doc "{" "}" (surface-mutual-items node)
+                         :padding :space)))
     (surface-interface
      (let* ((parameters (surface-interface-parameters node))
             (constraints (surface-interface-constraints node)))
@@ -993,13 +988,18 @@
                 (if (surface-combination-p body)
                     (fmt-comment-wrap
                      body
-                     (fmt-multiline-brace-list
-                      (surface-combination-keys body)))
+                     (fmt-delimited-doc
+                      "{" "}"
+                      (surface-combination-keys body)
+                      :padding :space
+                      :layout :expand))
                     (fmt-node body 0)))))
     (surface-combination
-     (fmt-brace-list (surface-combination-keys node)))
+     (fmt-delimited-doc "{" "}" (surface-combination-keys node)
+                        :padding :space))
     (surface-combination-type
-     (fmt-brace-list (surface-combination-type-keys node)))
+     (fmt-delimited-doc "{" "}" (surface-combination-type-keys node)
+                        :padding :space))
     (surface-newtype
      (fconcat (ftext "newtype ") (fmt-node (surface-newtype-type node) 80)))
     (surface-total
@@ -1012,9 +1012,10 @@
      (let ((constructors (surface-choice-constructors node)))
        (fconcat
         (ftext "choice ")
-        (if (>= (length constructors) 3)
-            (fmt-multiline-brace-list constructors)
-            (fmt-brace-list constructors)))))
+        (fmt-delimited-doc
+         "{" "}" constructors
+         :padding :space
+         :layout (if (>= (length constructors) 3) :expand :fit)))))
     (surface-constructor
      (fconcat
       (when (surface-constructor-unique-p node)
@@ -1022,11 +1023,13 @@
       (ftext (surface-constructor-name node))
       (let ((payloads (surface-constructor-payload-types node)))
         (when payloads
-          (fmt-paren-list payloads)))))
+          (fmt-delimited-doc "(" ")" payloads :padding :tight)))))
     (surface-sequence
-     (fmt-bracket-list (surface-sequence-elements node)))
+     (fmt-delimited-doc "[" "]" (surface-sequence-elements node)
+                        :padding :tight))
     (surface-branches
-     (fmt-branches-chain-doc (surface-branches-branches node)))))
+     (fmt-branch-chain-core (surface-branches-branches node)
+                            :layout :expand))))
 
 (defun fmt-program-item-group (item)
   (cond
@@ -1038,45 +1041,61 @@
      :export)
     (t nil)))
 
-(defun fmt-format-program (program comments)
-  (setf *fmt-leading-comments* (make-hash-table :test #'eq)
-        *fmt-trailing-comments* (make-hash-table :test #'eq)
-        *fmt-tail-comments* nil
-        *fmt-comment-presence-cache* (make-hash-table :test #'eq))
-  (fmt-attach-comments program comments)
-  (let* ((items (surface-program-items program))
-         (doc (fempty))
-         (first-p t)
-         (previous nil))
-    (dolist (item items)
-      (let* ((signature-pair-p
-               (and previous
-                    (surface-signature-p previous)
-                    (surface-binding-p item)
-                    (string= (surface-signature-name previous)
-                             (surface-binding-name item))))
-             (previous-group (and previous (fmt-program-item-group previous)))
-             (current-group (fmt-program-item-group item))
-             (same-group-p
-               (and previous-group
-                    current-group
-                    (eq previous-group current-group)
-                    (not (and (surface-export-impl-p item)
-                              (fmt-export-multiline-p previous))))))
-        (unless first-p
-          (setf doc (fconcat doc (fhardline)
-                             (unless (or signature-pair-p same-group-p)
-                               (fhardline)))))
-        (setf first-p nil
-              doc (fconcat doc (fmt-node item 0))
-              previous item)))
-    (dolist (comment *fmt-tail-comments*)
+(defun fmt-program-signature-pair-p (previous current)
+  (and (surface-signature-p previous)
+       (surface-binding-p current)
+       (string= (surface-signature-name previous)
+                (surface-binding-name current))))
+
+(defun fmt-program-same-group-p (previous current)
+  (let ((previous-group (fmt-program-item-group previous))
+        (current-group (fmt-program-item-group current)))
+    (and previous-group
+         current-group
+         (eq previous-group current-group)
+         (not (and (surface-export-impl-p current)
+                   (fmt-export-multiline-p previous))))))
+
+(defun fmt-program-adjacent-p (previous current)
+  (or (fmt-program-signature-pair-p previous current)
+      (fmt-program-same-group-p previous current)))
+
+(defun fmt-program-separator-doc (previous current)
+  (if (fmt-program-adjacent-p previous current)
+      (fhardline)
+      (fconcat (fhardline) (fhardline))))
+
+(defun fmt-stack-doc (items &key render separator)
+  (let ((doc (fempty))
+        (previous nil)
+        (first-p t))
+    (dolist (item items doc)
       (unless first-p
-        (setf doc (fconcat doc (fhardline)))
-        (setf first-p nil))
-      (setf doc (fconcat doc (fmt-comment-doc comment))))
-    (let ((text (render-fmt-doc (fconcat doc (fhardline))
-                                *format-line-width*)))
+        (setf doc (fconcat doc (funcall separator previous item))))
+      (setf doc (fconcat doc (funcall render item))
+            previous item
+            first-p nil))))
+
+(defun fmt-program-doc (program)
+  (let* ((items (surface-program-items program))
+         (doc
+           (fmt-stack-doc
+            items
+            :render (lambda (item) (fmt-node item 0))
+            :separator #'fmt-program-separator-doc))
+         (first-p (null items)))
+    (dolist (comment (fmt-state-tail *fmt-state*) doc)
+      (unless first-p
+        (setf doc (fconcat doc (fhardline))))
+      (setf doc (fconcat doc (fmt-comment-doc comment))
+            first-p nil))))
+
+(defun fmt-format-program (program comments)
+  (let ((*fmt-state* (make-fmt-state)))
+    (fmt-attach-comments program comments *fmt-state*)
+    (let ((text (render-fmt-doc
+                 (fconcat (fmt-program-doc program) (fhardline))
+                 *format-line-width*)))
       (if (zerop (length (string-left-trim '(#\Newline) text)))
           ""
           text))))

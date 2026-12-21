@@ -368,6 +368,18 @@ named = ?todo"))
     (let ((formatted (format-ok source)))
       (is (string= formatted (format-ok formatted))))))
 
+(test format-branch-chain-comments
+  (let ((source "f = (@A) => 1 // tail
+  <| (@B) => 2"))
+    (is (equal "f =
+  (@A) => 1 // tail
+  <| (@B) => 2
+"
+               (format-ok source)))
+    (is (format-source-ast-equal-p source))
+    (let ((formatted (format-ok source)))
+      (is (string= formatted (format-ok formatted))))))
+
 (test format-let-else-handler-and-refutable-let-bang
   (let ((source "main: affine IO -> affine IO = io => do (io) { let! @Line(text) = os.readLine else! ((@Eof) => os.print(\"eof\") <| (@Failed(err)) => os.print(\"failed\")) in os.print(text) }"))
     (is (format-source-ast-equal-p source))
