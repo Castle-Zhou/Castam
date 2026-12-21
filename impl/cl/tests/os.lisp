@@ -96,12 +96,24 @@ main = (w0) =>
           (os-run-world
            (os-world-exit-source
             "w1 |> os.exitFailure(3, io0)")))))
-  (let ((result
+  (is (= 255
+         (castam::rt-handle-exit-code
           (os-run-world
            (os-world-exit-source
-            "w1 |> os.exitFailure(0, io0)"))))
-    (is (castam::diagnostic-p result))
-    (is (eq :invalid-argument (castam::diagnostic-code result)))))
+            "w1 |> os.exitWithCode(255, io0)")))))
+  (is (= 255
+         (castam::rt-handle-exit-code
+          (os-run-world
+           (os-world-exit-source
+            "w1 |> os.exitFailure(255, io0)")))))
+  (dolist (source '("w1 |> os.exitFailure(0, io0)"
+                    "w1 |> os.exitFailure(-1, io0)"
+                    "w1 |> os.exitFailure(256, io0)"
+                    "w1 |> os.exitWithCode(-1, io0)"
+                    "w1 |> os.exitWithCode(256, io0)"))
+    (let ((result (os-run-world (os-world-exit-source source))))
+      (is (castam::diagnostic-p result))
+      (is (eq :invalid-argument (castam::diagnostic-code result))))))
 
 (test os-foreach-effectful-traversal
   (let* ((source

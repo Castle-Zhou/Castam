@@ -145,3 +145,31 @@ main = w0 =>
            (is (equal "" output))
            (is (equal "" error-output)))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test cli-runtime-error-exit-code
+  (let* ((root (cli-temp-directory)))
+    (cli-write-file root "main.ctm"
+                    "main: () -> Int = () => 1 / 0")
+    (unwind-protect
+         (multiple-value-bind (code output error-output)
+             (cli-run-command (list "run" (namestring root)))
+           (is (= 70 code))
+           (is (equal "" output))
+           (is (search "runtime/division-by-zero" error-output)))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore)))
+  (let* ((root (cli-temp-directory)))
+    (cli-write-file
+     root "main.ctm"
+     "main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
+  w1 |> os.exitWithCode(256, io0)")
+    (unwind-protect
+         (multiple-value-bind (code output error-output)
+             (cli-run-command (list "run" (namestring root)))
+           (is (= 70 code))
+           (is (equal "" output))
+           (is (search "runtime/invalid-argument" error-output)))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))

@@ -145,7 +145,9 @@
   (cond
     ((diagnostic-p result)
      (cli-write-diagnostic result error-output)
-     1)
+     (if (eq (diagnostic-phase result) :runtime)
+         70
+         1))
     ((rt-handle-p result)
      (if (eq (rt-handle-state result) :done)
          (or (rt-handle-exit-code result) 0)

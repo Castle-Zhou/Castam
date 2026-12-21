@@ -1800,6 +1800,11 @@
              (world (oracle-require-handle (nth 2 arguments)
                                            :running term)))
          (declare (ignore io world))
+         (unless (<= 0 code 255)
+           (signal-runtime-error
+            :invalid-argument
+            "exitWithCode requires an exit code between 0 and 255"
+            :term term :value code))
          (oracle-next-osworld-handle :done code)))
       ((string= name "std:osExitFailure")
        (oracle-require-arguments-count arguments 3 term)
@@ -1808,10 +1813,11 @@
              (world (oracle-require-handle (nth 2 arguments)
                                            :running term)))
          (declare (ignore io world))
-         (when (zerop code)
-           (signal-runtime-error :invalid-argument
-                                 "exitFailure requires a non-zero exit code"
-                                 :term term :value code))
+         (unless (<= 1 code 255)
+           (signal-runtime-error
+            :invalid-argument
+            "exitFailure requires an exit code between 1 and 255"
+            :term term :value code))
          (oracle-next-osworld-handle :done code)))
       ((string= name "std:Array.fromVect")
        (oracle-require-arguments-count arguments 1 term)
