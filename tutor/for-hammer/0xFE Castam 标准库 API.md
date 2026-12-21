@@ -6,6 +6,14 @@
 
 核心与内建神谕的签名同时汇总在编辑器的只读虚拟声明文档 `builtins.d.ctm` 中，供 hover、跳转和语义高亮使用。该虚拟文档不是可导入模块，也不会发布诊断。
 
+## 失败约定
+
+预期内的缺席用 `Maybe(A)`，例如 `Int.parse`、`String.charAt` 和 `Array.getAt`。调用方可以恢复并只需要展示原因时用 `Result(A, String)`。需要按失败类别分支处理的公开接口使用具名错误类型或领域 `choice`。
+
+运行时错误只用于前置条件违反、内部不变量破坏或不可恢复的宿主故障。运行时错误会终止程序，语言不提供捕获和栈展开。标准库公开函数如果可能触发运行时错误，必须在契约中写明触发条件和错误码。`total` 函数不能调用可能触发运行时错误的操作，除非前置条件已经由类型或契约保证。
+
+契约级运行时错误码包括 `:division-by-zero`、`:invalid-argument`、`:pattern-match-failure`、`:recursive-value-cycle`、`:array-index-out-of-range`、`:invalid-osworld-token`、`:invalid-io-token`、`:invalid-join-token`、`:scheduler-deadlock`、`:osworld-not-done`，以及 `:ffi-value-out-of-range`、`:ffi-handle-mismatch`、`:ffi-effect-token-mismatch`、`:missing-effect-adapter`、`:unknown-foreign-symbol`、`:foreign-call-failed`。错误消息文案不是稳定接口。内部不变量错误码不属于公开契约。
+
 ## 基础类型
 
 ```ctm
@@ -33,11 +41,11 @@ TypeUniverse: (i: Nat) -> TypeUniverse(S(i))
 
 `A: TypeUniverse(i)` 且 `i ≤ j` 时，也有 `A: TypeUniverse(j)`。低层类型可以直接用于更高层。
 
-`Int` 是任意精度整数，没有溢出。`Add`、`Mul`、`Neg` 在 `Int` 上是 total。可能失败的操作（例如除法、取模除零、`Int.parse`）必须通过 `Maybe`、`Result` 或 `choice` 返回失败，或者明确声明为运行时错误。
+`Int` 是任意精度整数，没有溢出。`Add`、`Mul`、`Neg` 在 `Int` 上是 total。`Int.parse` 解析失败返回 `None`，除零报 `:division-by-zero` 运行时错误。
 
 固定宽度整数 `Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 采用二进制补码表示；`Add`、`Mul`、`Neg` 溢出时按位宽回绕，`Div` 除零报运行时错误、有符号除法向零截断，`Mod` 与 `Div` 配套且余数符号跟随被除数，除数为 0 时同样报运行时错误。显式数值转换为 total：目标 `UIntN` 取低 N 位（补 0），目标 `IntN` 取低 N 位后按补码解释（符号扩展或截断）。字面量在编译期做范围检查。
 
-`Float` 采用 IEEE-754 binary64；`Float64` 是 `Float` 的别名。`Float32` 采用 IEEE-754 binary32。`NaN` 的比较与相等、`+0.0` 与 `-0.0` 的行为按 IEEE-754 规则定义。如果为浮点类型提供 `Ord` 实现，需要单独定义其全序语义。
+`Float` 采用 IEEE-754 binary64；`Float64` 是 `Float` 的别名。`Float32` 采用 IEEE-754 binary32。浮点除零按 IEEE-754 返回带符号无穷或 NaN，不报运行时错误。`NaN` 的比较与相等、`+0.0` 与 `-0.0` 的行为按 IEEE-754 规则定义。如果为浮点类型提供 `Ord` 实现，需要单独定义其全序语义。
 
 `Char` 表示 Unicode 标量值，是内建原语类型，不是 `newtype String`。字符字面量用单引号，例如 `'a'`，支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义；`String` 表示不可变字符串。两者之间通过 `String.toChars` / `String.fromChars` 转换，不能用 `as`。长度、下标、切片、规范化和格式化等宿主相关细节由版本化神谕语义表定义。
 
