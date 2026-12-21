@@ -216,6 +216,10 @@
      "#<io>")
     (rt-handle
      (format nil "#<handle ~A>" (or (rt-handle-token value) "?")))
+    (rt-reader
+     "#<reader>")
+    (rt-writer
+     "#<writer>")
     (t
      (signal-runtime-error :invalid-runtime-value
                            "cannot format unknown runtime value"
@@ -229,6 +233,27 @@
     ("std:osExit" . 2)
     ("std:osExitWithCode" . 3)
     ("std:osExitFailure" . 3)
+    ("std:osStdin" . 1)
+    ("std:osStdout" . 1)
+    ("std:osStderr" . 1)
+    ("std:osOpenRead" . 2)
+    ("std:osOpenWrite" . 2)
+    ("std:osOpenAppend" . 2)
+    ("std:osReadFile" . 2)
+    ("std:osWriteFile" . 3)
+    ("std:osAppendFile" . 3)
+    ("std:osExists" . 2)
+    ("std:osListDir" . 2)
+    ("std:osGetEnv" . 2)
+    ("std:osCurrentTimeMillis" . 1)
+    ("std:osPrintErr" . 2)
+    ("std:Reader.readLine" . 2)
+    ("std:Reader.readAll" . 2)
+    ("std:Reader.close" . 2)
+    ("std:Writer.writeString" . 3)
+    ("std:Writer.writeLine" . 3)
+    ("std:Writer.flush" . 2)
+    ("std:Writer.close" . 2)
     ("std:Array.fromVect" . 1)
     ("std:Array.toVect" . 1)
     ("std:Array.at" . 2)
@@ -449,6 +474,29 @@
 (defun oracle-rt-maybe-some (value)
   (make-rt-constructor
    :tag 1 :name "Some" :unique-id nil :slots (list value)))
+
+(defun oracle-rt-io-error (name message)
+  (let ((tag (position name
+                       '("InvalidPath" "IoFailure" "NotFound" "PermissionDenied")
+                       :test #'string=)))
+    (unless tag
+      (error "unknown IOError constructor ~S" name))
+    (make-rt-constructor
+     :tag tag :name name :unique-id nil
+     :slots (list (make-rt-string :value message)))))
+
+(defun oracle-rt-readline-eof ()
+  (make-rt-constructor
+   :tag 0 :name "Eof" :unique-id nil :slots nil))
+
+(defun oracle-rt-readline-failed (io-error)
+  (make-rt-constructor
+   :tag 1 :name "Failed" :unique-id nil :slots (list io-error)))
+
+(defun oracle-rt-readline-line (line)
+  (make-rt-constructor
+   :tag 2 :name "Line" :unique-id nil
+   :slots (list (make-rt-string :value line))))
 
 (defparameter *oracle-seed-mask* #xFFFFFFFFFFFFFFFF)
 
@@ -1016,6 +1064,474 @@
 
 (initialize-builtin-primitive-handlers)
 
+(defun oracle-require-reader (value term)
+  (unless (and (rt-reader-p value)
+               (not (rt-reader-closed value)))
+    (signal-runtime-error
+     :invalid-argument
+     "expected an open Reader"
+     :term term :value value))
+  value)
+
+(defun oracle-require-writer (value term)
+  (unless (and (rt-writer-p value)
+               (not (rt-writer-closed value)))
+    (signal-runtime-error
+     :invalid-argument
+     "expected an open Writer"
+     :term term :value value))
+  value)
+
+(defun oracle-rt-result-ok (value)
+  (oracle-rt-choice-result "Ok" 1 (list value)))
+
+(defun oracle-rt-result-err (io-error)
+  (oracle-rt-choice-result "Err" 0 (list io-error)))
+
+(defun oracle-rt-unit-value ()
+  (make-rt-record :slots nil))
+
+(defun oracle-io-error-from-condition (condition)
+  (let ((message (princ-to-string condition)))
+    (cond
+      ((typep condition 'sb-ext:file-does-not-exist)
+       (oracle-rt-io-error "NotFound" message))
+      ((search "permission denied" message :test #'char-equal)
+       (oracle-rt-io-error "PermissionDenied" message))
+      (t
+       (oracle-rt-io-error "IoFailure" message)))))
+
+(defun oracle-parse-pathname (path)
+  (cond
+    ((zerop (length path))
+     (values nil (oracle-rt-io-error "InvalidPath" "empty path")))
+    ((find (code-char 0) path)
+     (values nil (oracle-rt-io-error "InvalidPath" "path contains NUL")))
+    (t
+     (handler-case
+         (values (parse-namestring path) nil)
+       (error (condition)
+         (values nil
+                 (oracle-rt-io-error
+                  "InvalidPath" (princ-to-string condition))))))))
+
+(defun oracle-strip-line-cr (line)
+  (if (and (plusp (length line))
+           (char= (char line (1- (length line))) #\Return))
+      (subseq line 0 (1- (length line)))
+      line))
+
+(defun oracle-read-line-result (stream)
+  (handler-case
+      (let ((line (read-line stream nil nil)))
+        (if (null line)
+            (oracle-rt-readline-eof)
+            (oracle-rt-readline-line (oracle-strip-line-cr line))))
+    (error (condition)
+      (oracle-rt-readline-failed
+       (oracle-io-error-from-condition condition)))))
+
+(defun oracle-read-all-string (stream)
+  (let ((eof (make-symbol "EOF")))
+    (with-output-to-string (out)
+      (loop for character = (read-char stream nil eof)
+            until (eq character eof)
+            do (write-char character out)))))
+
+(defun oracle-open-reader-stream (pathname)
+  (make-rt-reader
+   :stream (open pathname
+                 :direction :input
+                 :external-format :utf-8)))
+
+(defun oracle-open-writer-stream (pathname append-p)
+  (make-rt-writer
+   :stream (open pathname
+                 :direction :output
+                 :if-exists (if append-p :append :supersede)
+                 :if-does-not-exist :create
+                 :external-format :utf-8)))
+
+(defun oracle-rt-open-reader-opened (reader)
+  (oracle-rt-choice-result "OpenedReader" 1 (list reader)))
+
+(defun oracle-rt-open-reader-failed (io-error)
+  (oracle-rt-choice-result "OpenReaderFailed" 0 (list io-error)))
+
+(defun oracle-rt-open-writer-opened (writer)
+  (oracle-rt-choice-result "OpenedWriter" 1 (list writer)))
+
+(defun oracle-rt-open-writer-failed (io-error)
+  (oracle-rt-choice-result "OpenWriterFailed" 0 (list io-error)))
+
+(defun oracle-open-reader-result (path)
+  (multiple-value-bind (pathname error) (oracle-parse-pathname path)
+    (if error
+        (oracle-rt-open-reader-failed error)
+        (handler-case
+            (oracle-rt-open-reader-opened
+             (oracle-open-reader-stream pathname))
+          (error (condition)
+            (oracle-rt-open-reader-failed
+             (oracle-io-error-from-condition condition)))))))
+
+(defun oracle-open-writer-result (path append-p)
+  (multiple-value-bind (pathname error) (oracle-parse-pathname path)
+    (if error
+        (oracle-rt-open-writer-failed error)
+        (handler-case
+            (oracle-rt-open-writer-opened
+             (oracle-open-writer-stream pathname append-p))
+          (error (condition)
+            (oracle-rt-open-writer-failed
+             (oracle-io-error-from-condition condition)))))))
+
+(defun oracle-close-reader-result (reader)
+  (if (rt-reader-standard-p reader)
+      (progn
+        (setf (rt-reader-closed reader) t)
+        (oracle-rt-result-ok (oracle-rt-unit-value)))
+      (handler-case
+          (progn
+            (unless (rt-reader-closed reader)
+              (close (rt-reader-stream reader))
+              (setf (rt-reader-closed reader) t))
+            (oracle-rt-result-ok (oracle-rt-unit-value)))
+        (error (condition)
+          (setf (rt-reader-closed reader) t)
+          (oracle-rt-result-err
+           (oracle-io-error-from-condition condition))))))
+
+(defun oracle-close-writer-result (writer)
+  (if (rt-writer-standard-p writer)
+      (progn
+        (setf (rt-writer-closed writer) t)
+        (oracle-rt-result-ok (oracle-rt-unit-value)))
+      (handler-case
+          (progn
+            (unless (rt-writer-closed writer)
+              (finish-output (rt-writer-stream writer))
+              (close (rt-writer-stream writer))
+              (setf (rt-writer-closed writer) t))
+            (oracle-rt-result-ok (oracle-rt-unit-value)))
+        (error (condition)
+          (ignore-errors
+            (unless (rt-writer-closed writer)
+              (close (rt-writer-stream writer))))
+          (setf (rt-writer-closed writer) t)
+          (oracle-rt-result-err
+           (oracle-io-error-from-condition condition))))))
+
+(defun oracle-read-all-result (reader)
+  (handler-case
+      (oracle-rt-result-ok
+       (make-rt-string
+        :value (oracle-read-all-string (rt-reader-stream reader))))
+    (error (condition)
+      (oracle-rt-result-err
+       (oracle-io-error-from-condition condition)))))
+
+(defun oracle-write-string-result (text writer)
+  (handler-case
+      (progn
+        (write-string text (rt-writer-stream writer))
+        (oracle-rt-result-ok (oracle-rt-unit-value)))
+    (error (condition)
+      (oracle-rt-result-err
+       (oracle-io-error-from-condition condition)))))
+
+(defun oracle-write-line-result (text writer)
+  (handler-case
+      (progn
+        (write-string text (rt-writer-stream writer))
+        (write-char #\Newline (rt-writer-stream writer))
+        (oracle-rt-result-ok (oracle-rt-unit-value)))
+    (error (condition)
+      (oracle-rt-result-err
+       (oracle-io-error-from-condition condition)))))
+
+(defun oracle-flush-writer-result (writer)
+  (handler-case
+      (progn
+        (finish-output (rt-writer-stream writer))
+        (oracle-rt-result-ok (oracle-rt-unit-value)))
+    (error (condition)
+      (oracle-rt-result-err
+       (oracle-io-error-from-condition condition)))))
+
+(defun oracle-read-file-result (path)
+  (multiple-value-bind (pathname error) (oracle-parse-pathname path)
+    (if error
+        (oracle-rt-result-err error)
+        (handler-case
+            (let ((stream (open pathname
+                                :direction :input
+                                :external-format :utf-8)))
+              (unwind-protect
+                   (oracle-rt-result-ok
+                    (make-rt-string
+                     :value (oracle-read-all-string stream)))
+                (ignore-errors (close stream))))
+          (error (condition)
+            (oracle-rt-result-err
+             (oracle-io-error-from-condition condition)))))))
+
+(defun oracle-write-file-result (path content append-p)
+  (multiple-value-bind (pathname error) (oracle-parse-pathname path)
+    (if error
+        (oracle-rt-result-err error)
+        (handler-case
+            (let ((stream
+                    (open pathname
+                          :direction :output
+                          :if-exists (if append-p :append :supersede)
+                          :if-does-not-exist :create
+                          :external-format :utf-8)))
+              (unwind-protect
+                   (progn
+                     (write-string content stream)
+                     (finish-output stream)
+                     (oracle-rt-result-ok (oracle-rt-unit-value)))
+                (ignore-errors (close stream))))
+          (error (condition)
+            (oracle-rt-result-err
+             (oracle-io-error-from-condition condition)))))))
+
+(defun oracle-exists-result (path)
+  (multiple-value-bind (pathname error) (oracle-parse-pathname path)
+    (if error
+        (oracle-rt-result-err error)
+        (handler-case
+            (oracle-rt-result-ok
+             (oracle-rt-boolean
+              (not (null (probe-file pathname)))))
+          (error (condition)
+            (oracle-rt-result-err
+             (oracle-io-error-from-condition condition)))))))
+
+(defun oracle-directory-entry-name (pathname)
+  (let ((name (file-namestring pathname)))
+    (if (and name (plusp (length name)))
+        name
+        (let ((directory (pathname-directory pathname)))
+          (and directory (car (last directory)))))))
+
+(defun oracle-list-dir-result (path)
+  (multiple-value-bind (pathname error) (oracle-parse-pathname path)
+    (if error
+        (oracle-rt-result-err error)
+        (handler-case
+            (cond
+              ((not (uiop:directory-exists-p pathname))
+               (oracle-rt-result-err
+                (oracle-rt-io-error
+                 (if (probe-file pathname) "InvalidPath" "NotFound")
+                 path)))
+              (t
+               (let* ((directory (uiop:ensure-directory-pathname pathname))
+                      (entries
+                        (directory
+                         (make-pathname
+                          :name :wild :type :wild
+                          :defaults directory)))
+                      (names
+                        (sort
+                         (remove-if
+                          (lambda (name)
+                            (or (null name)
+                                (string= name ".")
+                                (string= name "..")))
+                          (mapcar #'oracle-directory-entry-name entries))
+                         #'string<)))
+                 (oracle-rt-result-ok
+                  (oracle-list-from-strings names)))))
+          (error (condition)
+            (oracle-rt-result-err
+             (oracle-io-error-from-condition condition)))))))
+
+(defun oracle-get-env-result (name)
+  (let ((value (uiop:getenv name)))
+    (if value
+        (oracle-rt-maybe-some (make-rt-string :value value))
+        (oracle-rt-maybe-none))))
+
+(defun oracle-current-time-millis ()
+  (multiple-value-bind (seconds microseconds)
+      (sb-ext:get-time-of-day)
+    (+ (* seconds 1000) (floor microseconds 1000))))
+
+(defun cl-apply-stream-oracle (name arguments term)
+  (cond
+    ((string= name "std:Reader.readLine")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((reader (oracle-require-reader (nth 0 arguments) term))
+            (io (oracle-require-io (nth 1 arguments) term))
+            (result (oracle-read-line-result (rt-reader-stream reader))))
+       (values t
+               (make-rt-record
+                :slots (list result reader io)))))
+    ((string= name "std:Reader.readAll")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((reader (oracle-require-reader (nth 0 arguments) term))
+            (io (oracle-require-io (nth 1 arguments) term))
+            (result (oracle-read-all-result reader)))
+       (values t
+               (make-rt-record
+                :slots (list result reader io)))))
+    ((string= name "std:Reader.close")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((reader (oracle-require-reader (nth 0 arguments) term))
+            (io (oracle-require-io (nth 1 arguments) term))
+            (result (oracle-close-reader-result reader)))
+       (values t
+               (make-rt-record :slots (list result io)))))
+    ((string= name "std:Writer.writeString")
+     (oracle-require-arguments-count arguments 3 term)
+     (let* ((text (oracle-string-argument arguments 0 term))
+            (writer (oracle-require-writer (nth 1 arguments) term))
+            (io (oracle-require-io (nth 2 arguments) term))
+            (result (oracle-write-string-result text writer)))
+       (values t
+               (make-rt-record
+                :slots (list result writer io)))))
+    ((string= name "std:Writer.writeLine")
+     (oracle-require-arguments-count arguments 3 term)
+     (let* ((text (oracle-string-argument arguments 0 term))
+            (writer (oracle-require-writer (nth 1 arguments) term))
+            (io (oracle-require-io (nth 2 arguments) term))
+            (result (oracle-write-line-result text writer)))
+       (values t
+               (make-rt-record
+                :slots (list result writer io)))))
+    ((string= name "std:Writer.flush")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((writer (oracle-require-writer (nth 0 arguments) term))
+            (io (oracle-require-io (nth 1 arguments) term))
+            (result (oracle-flush-writer-result writer)))
+       (values t
+               (make-rt-record
+                :slots (list result writer io)))))
+    ((string= name "std:Writer.close")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((writer (oracle-require-writer (nth 0 arguments) term))
+            (io (oracle-require-io (nth 1 arguments) term))
+            (result (oracle-close-writer-result writer)))
+       (values t
+               (make-rt-record :slots (list result io)))))
+    ((string= name "std:osStdin")
+     (oracle-require-arguments-count arguments 1 term)
+     (let ((io (oracle-require-io (nth 0 arguments) term)))
+       (values t
+               (make-rt-record
+                :slots (list (make-rt-reader
+                              :stream *standard-input*
+                              :standard-p t)
+                             io)))))
+    ((string= name "std:osStdout")
+     (oracle-require-arguments-count arguments 1 term)
+     (let ((io (oracle-require-io (nth 0 arguments) term)))
+       (values t
+               (make-rt-record
+                :slots (list (make-rt-writer
+                              :stream *standard-output*
+                              :standard-p t)
+                             io)))))
+    ((string= name "std:osStderr")
+     (oracle-require-arguments-count arguments 1 term)
+     (let ((io (oracle-require-io (nth 0 arguments) term)))
+       (values t
+               (make-rt-record
+                :slots (list (make-rt-writer
+                              :stream *error-output*
+                              :standard-p t)
+                             io)))))
+    ((string= name "std:osOpenRead")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((path (oracle-string-argument arguments 0 term))
+            (io (oracle-require-io (nth 1 arguments) term)))
+       (values t
+               (make-rt-record
+                :slots (list (oracle-open-reader-result path) io)))))
+    ((string= name "std:osOpenWrite")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((path (oracle-string-argument arguments 0 term))
+            (io (oracle-require-io (nth 1 arguments) term)))
+       (values t
+               (make-rt-record
+                :slots (list (oracle-open-writer-result path nil) io)))))
+    ((string= name "std:osOpenAppend")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((path (oracle-string-argument arguments 0 term))
+            (io (oracle-require-io (nth 1 arguments) term)))
+       (values t
+               (make-rt-record
+                :slots (list (oracle-open-writer-result path t) io)))))
+    ((string= name "std:osReadFile")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((path (oracle-string-argument arguments 0 term))
+            (io (oracle-require-io (nth 1 arguments) term)))
+       (values t
+               (make-rt-record
+                :slots (list (oracle-read-file-result path) io)))))
+    ((string= name "std:osWriteFile")
+     (oracle-require-arguments-count arguments 3 term)
+     (let* ((path (oracle-string-argument arguments 0 term))
+            (content (oracle-string-argument arguments 1 term))
+            (io (oracle-require-io (nth 2 arguments) term)))
+       (values t
+               (make-rt-record
+                :slots (list (oracle-write-file-result
+                              path content nil)
+                             io)))))
+    ((string= name "std:osAppendFile")
+     (oracle-require-arguments-count arguments 3 term)
+     (let* ((path (oracle-string-argument arguments 0 term))
+            (content (oracle-string-argument arguments 1 term))
+            (io (oracle-require-io (nth 2 arguments) term)))
+       (values t
+               (make-rt-record
+                :slots (list (oracle-write-file-result
+                              path content t)
+                             io)))))
+    ((string= name "std:osExists")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((path (oracle-string-argument arguments 0 term))
+            (io (oracle-require-io (nth 1 arguments) term)))
+       (values t
+               (make-rt-record
+                :slots (list (oracle-exists-result path) io)))))
+    ((string= name "std:osListDir")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((path (oracle-string-argument arguments 0 term))
+            (io (oracle-require-io (nth 1 arguments) term)))
+       (values t
+               (make-rt-record
+                :slots (list (oracle-list-dir-result path) io)))))
+    ((string= name "std:osGetEnv")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((name (oracle-string-argument arguments 0 term))
+            (io (oracle-require-io (nth 1 arguments) term)))
+       (values t
+               (make-rt-record
+                :slots (list (oracle-get-env-result name) io)))))
+    ((string= name "std:osCurrentTimeMillis")
+     (oracle-require-arguments-count arguments 1 term)
+     (let ((io (oracle-require-io (nth 0 arguments) term)))
+       (values t
+               (make-rt-record
+                :slots (list (make-rt-integer
+                              :value (oracle-current-time-millis))
+                             io)))))
+    ((string= name "std:osPrintErr")
+     (oracle-require-arguments-count arguments 2 term)
+     (let ((text (oracle-string-argument arguments 0 term))
+           (io (oracle-require-io (nth 1 arguments) term)))
+       (write-string text *error-output*)
+       (finish-output *error-output*)
+       (values t io)))
+    (t
+     (values nil nil))))
+
 (defun cl-apply-oracle-primitive (primitive arguments term)
   (let ((name (rt-primitive-name primitive))
         (arity (rt-primitive-arity primitive)))
@@ -1029,6 +1545,10 @@
       (when builtin-entry
         (return-from cl-apply-oracle-primitive
           (funcall (cdr builtin-entry) arguments term))))
+    (multiple-value-bind (handled result)
+        (cl-apply-stream-oracle name arguments term)
+      (when handled
+        (return-from cl-apply-oracle-primitive result)))
     (cond
       ((string= name "std:String.length")
        (oracle-rt-nat
@@ -1244,10 +1764,7 @@
        (oracle-require-arguments-count arguments 1 term)
        (let ((io (oracle-require-io (nth 0 arguments) term)))
          (make-rt-record
-          :slots (list (make-rt-string
-                        :value (or (read-line *standard-input* nil "")
-                                   ""))
-                       io))))
+          :slots (list (oracle-read-line-result *standard-input*) io))))
       ((string= name "std:osRandomInt")
        (oracle-require-arguments-count arguments 3 term)
        (let* ((lo (oracle-int-argument arguments 0 term))

@@ -9,10 +9,15 @@ parseBound = args =>
       )
   )
 
+parseLine: ReadLine -> Maybe(Int) =
+  (@Line(text)) => Int.parse(text)
+  <| (@Eof) => None
+  <| (@Failed(_)) => None
+
 game: (Int, affine IO) -> affine IO
 game <- (answer, io) =>
-  let @{ line, io1 = next } = os.readLine(io) in
-  let @ = { parsed = Int.parse(line) } in
+  let @{ line = result, io1 = io } = os.readLine(io) in
+  let @ = { parsed = parseLine(line) } in
   parsed |> (
     (@None) => game(answer, io1 |> os.print("Please enter an integer.\n"))
     <| (@Some(guess)) =>
@@ -38,6 +43,6 @@ main = w0 =>
           "Guess a number between 1 and " + show(limit) + ".\n"
         )
       } in
-      let @{ answer = value, io2 = next } = os.randomInt(1, limit, io1) in
+      let @{ answer = result, io2 = io } = os.randomInt(1, limit, io1) in
       w1 |> os.exit(game(answer, io2))
   )

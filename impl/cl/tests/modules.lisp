@@ -823,17 +823,57 @@ second: { value: Int, next: Seed } = Seed.next(first.next)
 main: () -> Int = () => second.value"))))
 
 (test modules-os-readline-and-random
-  (let* ((input (make-string-input-stream (format nil "line~%"))))
-    (let ((*standard-input* input))
-      (let ((result (castam:run-source
-                     "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
+  (let* ((input (make-string-input-stream (format nil "line~%")))
+         (result nil)
+         (output (with-output-to-string (out)
+                   (let ((*standard-input* input)
+                         (*standard-output* out))
+                     (setf result
+                           (castam:run-source
+                            "render: ReadLine -> String =
+  (@Line(line)) => line
+  <| (@Eof) => \"<eof>\"
+  <| (@Failed(_)) => \"<error>\"
+main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in
-  let line = os.readLine(r.io) in
-  let io1 = os.print(line.line)(line.next) in
-  os.exit(io1)(r.world)")))
-        (is (castam::rt-handle-p result))
-        (is (eq :done (castam::rt-handle-state result))))))
+  let @{ line = result, io1 = io } = os.readLine(r.io) in
+  let text = render(line) in
+  let io2 = os.print(text)(io1) in
+  os.exit(io2)(r.world)"))))))
+    (is (castam::rt-handle-p result))
+    (is (eq :done (castam::rt-handle-state result)))
+    (is (equal "line" output)))
+  (let* ((io (castam::make-rt-io-witness))
+         (primitive (castam::lookup-oracle-primitive "std:osReadLine")))
+    (flet ((read-line-result (text)
+             (let ((*standard-input* (make-string-input-stream text)))
+               (let* ((result (castam::apply-oracle-primitive
+                               primitive (list io) nil))
+                      (slots (castam::rt-record-slots result)))
+                 (values (first slots) (second slots))))))
+      (multiple-value-bind (value next-io)
+          (read-line-result (format nil "line~%"))
+        (is (castam::rt-constructor-p value))
+        (is (equal "Line" (castam::rt-constructor-name value)))
+        (is (equal "line"
+                   (castam::rt-string-value
+                    (first (castam::rt-constructor-slots value)))))
+        (is (castam::rt-io-witness-p next-io)))
+      (multiple-value-bind (value next-io)
+          (read-line-result (format nil "~%"))
+        (is (castam::rt-constructor-p value))
+        (is (equal "Line" (castam::rt-constructor-name value)))
+        (is (equal ""
+                   (castam::rt-string-value
+                    (first (castam::rt-constructor-slots value)))))
+        (is (castam::rt-io-witness-p next-io)))
+      (multiple-value-bind (value next-io)
+          (read-line-result "")
+        (is (castam::rt-constructor-p value))
+        (is (equal "Eof" (castam::rt-constructor-name value)))
+        (is (null (castam::rt-constructor-slots value)))
+        (is (castam::rt-io-witness-p next-io)))))
   (let* ((io (castam::make-rt-io-witness))
          (primitive (castam::lookup-oracle-primitive "std:osRandomInt"))
          (result (castam::apply-oracle-primitive

@@ -617,13 +617,18 @@ main = w =>
                      (castam::json-object-get
                       completion-response "result")))
                   (by-label (make-hash-table :test #'equal)))
-             (is (= 7 (length items)))
+             (is (= 21 (length items)))
              (dolist (item items)
                (setf (gethash (castam::json-object-get item "label")
                               by-label)
                      (castam::json-object-get item "kind")))
              (dolist (label '("print" "readLine" "randomInt" "start"
-                              "exit" "exitWithCode" "exitFailure"))
+                              "exit" "exitWithCode" "exitFailure"
+                              "stdin" "stdout" "stderr"
+                              "openRead" "openWrite" "openAppend"
+                              "readFile" "writeFile" "appendFile"
+                              "exists" "listDir" "getEnv"
+                              "currentTimeMillis" "printErr"))
                (is (= 5 (gethash label by-label))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))

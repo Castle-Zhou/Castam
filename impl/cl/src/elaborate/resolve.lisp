@@ -450,6 +450,13 @@
 (defparameter *prelude-effect-oracle-names*
   '("osPrint" "osReadLine" "osRandomInt" "osStart"
     "osExit" "osExitWithCode" "osExitFailure"
+    "osStdin" "osStdout" "osStderr"
+    "osOpenRead" "osOpenWrite" "osOpenAppend"
+    "osReadFile" "osWriteFile" "osAppendFile"
+    "osExists" "osListDir" "osGetEnv"
+    "osCurrentTimeMillis" "osPrintErr"
+    "Reader.readLine" "Reader.readAll" "Reader.close"
+    "Writer.writeString" "Writer.writeLine" "Writer.flush" "Writer.close"
     "spawn" "actorSend" "actorStop" "actorJoin"
     "channel" "channelSend" "channelRecv"))
 

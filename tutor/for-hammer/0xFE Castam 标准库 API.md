@@ -791,6 +791,70 @@ formatFixed: (Float, Nat) -> String     // 固定小数位数，round-half-even
 
 `showIntBase` 在 base 不在 2..36 时返回 `None`；负数输出带 `-` 号。`formatFixed` 补齐指定小数位，采用 round-half-even；`digits = 0` 时不输出小数点，`-0.0` 保留负号，`NaN` 输出 `NaN`，无穷输出 `Infinity`/`-Infinity`。
 
+## 文件与流
+
+`IOError` 是文件与流操作共用的错误类型：
+
+```ctm
+IOError = choice {
+  NotFound(String),
+  PermissionDenied(String),
+  InvalidPath(String),
+  IoFailure(String)
+}
+```
+
+`ReadLine` 表示行读取结果：
+
+```ctm
+ReadLine = choice {
+  Line(String),
+  Eof,
+  Failed(IOError)
+}
+```
+
+`Reader` 和 `Writer` 是核心 prelude 中的仿射流句柄类型。它们通过 `os` 的标准流和文件打开函数获得，并提供各自的方法：
+
+```ctm
+Reader.readLine: affine Reader -> affine IO
+  -> { result: ReadLine, reader: affine Reader, io: affine IO }
+
+Reader.readAll: affine Reader -> affine IO
+  -> { result: Result(String, IOError), reader: affine Reader, io: affine IO }
+
+Reader.close: affine Reader -> affine IO
+  -> { result: Result(Unit, IOError), io: affine IO }
+
+Writer.writeString: String -> affine Writer -> affine IO
+  -> { result: Result(Unit, IOError), writer: affine Writer, io: affine IO }
+
+Writer.writeLine: String -> affine Writer -> affine IO
+  -> { result: Result(Unit, IOError), writer: affine Writer, io: affine IO }
+
+Writer.flush: affine Writer -> affine IO
+  -> { result: Result(Unit, IOError), writer: affine Writer, io: affine IO }
+
+Writer.close: affine Writer -> affine IO
+  -> { result: Result(Unit, IOError), io: affine IO }
+```
+
+`Reader.readLine` 读取一行，返回内容不含行结束符，`\r\n` 和 `\n` 都识别为行结束。空行返回 `Line("")`，到达 EOF 返回 `Eof`。`Reader.readAll` 读取当前位置到 EOF 的全部文本。`Writer.writeLine` 写入字符串后追加 `\n`，`Writer.writeString` 不追加换行。`close` 消费句柄。普通文件句柄在作用域丢弃时由运行时关闭，标准流视图关闭时不关闭宿主标准流。
+
+打开流的结果是专门的 `choice`：
+
+```ctm
+OpenReaderResult = choice {
+  OpenedReader(affine Reader),
+  OpenReaderFailed(IOError)
+}
+
+OpenWriterResult = choice {
+  OpenedWriter(affine Writer),
+  OpenWriterFailed(IOError)
+}
+```
+
 ## os
 
 `IO` 是核心原语。`OSState`（`choice { Ready, Running, Done }`）与 `OSWorld = World(OSState)` 由核心 prelude 提供，无需在程序中重新声明。下面是 `os` 组合值的字段签名：
@@ -800,15 +864,34 @@ start: affine OSWorld(Ready)
   -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
 
 print: String -> affine IO -> affine IO
-readLine: affine IO -> { line: String, next: affine IO }
-randomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO }
+readLine: affine IO -> { result: ReadLine, io: affine IO }
+randomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO }
 
 exit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done)
 exitWithCode: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Done)
 exitFailure: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Done)
+
+stdin: affine IO -> { reader: affine Reader, io: affine IO }
+stdout: affine IO -> { writer: affine Writer, io: affine IO }
+stderr: affine IO -> { writer: affine Writer, io: affine IO }
+
+openRead: String -> affine IO -> { result: OpenReaderResult, io: affine IO }
+openWrite: String -> affine IO -> { result: OpenWriterResult, io: affine IO }
+openAppend: String -> affine IO -> { result: OpenWriterResult, io: affine IO }
+
+readFile: String -> affine IO -> { result: Result(String, IOError), io: affine IO }
+writeFile: String -> String -> affine IO -> { result: Result(Unit, IOError), io: affine IO }
+appendFile: String -> String -> affine IO -> { result: Result(Unit, IOError), io: affine IO }
+exists: String -> affine IO -> { result: Result(Bool, IOError), io: affine IO }
+listDir: String -> affine IO -> { result: Result(List(String), IOError), io: affine IO }
+getEnv: String -> affine IO -> { result: Maybe(String), io: affine IO }
+currentTimeMillis: affine IO -> { result: Int, io: affine IO }
+printErr: String -> affine IO -> affine IO
 ```
 
 `os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数。`print`、`readLine`、`randomInt` 挂在 `IO` 上。`exit` 正常退出，退出码为 0。`exitWithCode(code)` 以显式退出码退出，允许 0。`exitFailure(code)` 以非零失败码退出，运行时收到 0 会报运行时错误。它们同时消费 `affine IO` 与 `OSWorld` 令牌。
+
+`os.stdin`、`os.stdout`、`os.stderr` 返回标准流的仿射视图。`openRead` 以只读方式打开文件，`openWrite` 创建或截断文件后写入，`openAppend` 创建文件或追加到末尾。`readFile`、`writeFile`、`appendFile` 按 UTF-8 读写整个文件。`exists` 检查路径是否存在，`listDir` 返回目录项名称列表，不包含 `.` 和 `..`，按 Unicode 标量顺序排序。`getEnv` 在变量不存在时返回 `None`。`currentTimeMillis` 返回 Unix 纪元以来的毫秒数。`printErr` 向标准错误输出，不追加换行。
 
 ## 并发
 

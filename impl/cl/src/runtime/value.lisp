@@ -116,3 +116,13 @@
   representation
   state
   exit-code)
+
+(defstruct rt-reader
+  stream
+  (standard-p nil)
+  (closed nil))
+
+(defstruct rt-writer
+  stream
+  (standard-p nil)
+  (closed nil))

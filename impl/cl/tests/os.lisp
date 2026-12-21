@@ -133,3 +133,328 @@ main = (w0) =>
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 0 (castam::rt-handle-exit-code result)))
     (is (equal "from builtins" output))))
+
+(defun os-apply-primitive (name &rest arguments)
+  (castam::apply-oracle-primitive
+   (castam::lookup-oracle-primitive name) arguments nil))
+
+(defun os-rt-string (value)
+  (castam::make-rt-string :value value))
+
+(defun os-constructor-name (value)
+  (and (castam::rt-constructor-p value)
+       (castam::rt-constructor-name value)))
+
+(defun os-result-argument (result)
+  (when (castam::rt-constructor-p result)
+    (first (castam::rt-constructor-slots result))))
+
+(defun os-record-result (record)
+  (first (castam::rt-record-slots record)))
+
+(defun os-assert-ok (result)
+  (is (equal "Ok" (os-constructor-name result)))
+  (os-result-argument result))
+
+(defun os-assert-err (result)
+  (is (equal "Err" (os-constructor-name result)))
+  (os-result-argument result))
+
+(test os-stream-api-typecheck
+  (is (castam::checked-program-p
+       (castam:check-source
+        "useStreams: affine IO -> affine IO
+useStreams = io =>
+  let @{ w = writer, io1 = io } = os.stdout(io) in
+  let @{ w1 = writer, io2 = io } = Writer.writeString(\"x\")(w)(io1) in
+  let @{ io3 = io } = Writer.close(w1)(io2) in
+  io3"))))
+
+(test os-file-convenience-and-system-oracles
+  (let* ((root (os-temp-directory))
+         (file (merge-pathnames "data.txt" root))
+         (path (namestring file))
+         (missing (namestring (merge-pathnames "missing.txt" root)))
+         (io (castam::make-rt-io-witness)))
+    (unwind-protect
+         (progn
+           (let* ((record (os-apply-primitive
+                           "std:osWriteFile"
+                           (os-rt-string path)
+                           (os-rt-string "alpha\n")
+                           io))
+                  (result (os-record-result record))
+                  (slots (castam::rt-record-slots record)))
+             (is (= 2 (length slots)))
+             (is (castam::rt-io-witness-p (second slots)))
+             (os-assert-ok result))
+           (is (equal "alpha\n" (uiop:read-file-string file)))
+           (let* ((record (os-apply-primitive
+                           "std:osAppendFile"
+                           (os-rt-string path)
+                           (os-rt-string "beta\n")
+                           io))
+                  (result (os-record-result record)))
+             (os-assert-ok result))
+           (is (equal "alpha\nbeta\n" (uiop:read-file-string file)))
+           (let* ((record (os-apply-primitive
+                           "std:osReadFile"
+                           (os-rt-string path)
+                           io))
+                  (result (os-record-result record))
+                  (value (os-assert-ok result)))
+             (is (castam::rt-string-p value))
+             (is (equal "alpha\nbeta\n" (castam::rt-string-value value))))
+           (let* ((record (os-apply-primitive
+                           "std:osExists"
+                           (os-rt-string path)
+                           io))
+                  (result (os-record-result record))
+                  (value (os-assert-ok result)))
+             (is (equal "True" (os-constructor-name value))))
+           (let* ((record (os-apply-primitive
+                           "std:osExists"
+                           (os-rt-string missing)
+                           io))
+                  (result (os-record-result record))
+                  (value (os-assert-ok result)))
+             (is (equal "False" (os-constructor-name value))))
+           (let* ((record (os-apply-primitive
+                           "std:osListDir"
+                           (os-rt-string (namestring root))
+                           io))
+                  (result (os-record-result record))
+                  (value (os-assert-ok result)))
+             (multiple-value-bind (entries ok)
+                 (castam::rt-list-elements value)
+               (is (not (null ok)))
+               (is (member "data.txt"
+                           (mapcar #'castam::rt-string-value entries)
+                           :test #'string=))))
+           (let* ((record (os-apply-primitive
+                           "std:osGetEnv"
+                           (os-rt-string "CASTAM_TEST_UNSET_ENV")
+                           io))
+                  (result (os-record-result record)))
+             (is (equal "None" (os-constructor-name result))))
+           (when (uiop:getenv "HOME")
+             (let* ((record (os-apply-primitive
+                             "std:osGetEnv"
+                             (os-rt-string "HOME")
+                             io))
+                    (result (os-record-result record))
+                    (value (os-result-argument result)))
+               (is (equal "Some" (os-constructor-name result)))
+               (is (equal (uiop:getenv "HOME")
+                          (castam::rt-string-value value)))))
+           (let* ((record (os-apply-primitive
+                           "std:osCurrentTimeMillis"
+                           io))
+                  (slots (castam::rt-record-slots record)))
+             (is (= 2 (length slots)))
+             (is (castam::rt-integer-p (first slots)))
+             (is (plusp (castam::rt-integer-value (first slots))))
+             (is (castam::rt-io-witness-p (second slots))))
+           (let ((error-output nil))
+             (setf error-output (with-output-to-string (stream)
+                                  (let ((*error-output* stream))
+                                    (os-apply-primitive
+                                     "std:osPrintErr"
+                                     (os-rt-string "stderr")
+                                     io))))
+             (is (equal "stderr" error-output))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test os-reader-writer-and-open-errors
+  (let* ((root (os-temp-directory))
+         (file (merge-pathnames "stream.txt" root))
+         (path (namestring file))
+         (missing (namestring (merge-pathnames "missing.txt" root)))
+         (io (castam::make-rt-io-witness)))
+    (unwind-protect
+         (progn
+           (let* ((record (os-apply-primitive
+                           "std:osOpenWrite"
+                           (os-rt-string path)
+                           io))
+                  (open-result (os-record-result record))
+                  (writer (os-result-argument open-result)))
+             (is (equal "OpenedWriter" (os-constructor-name open-result)))
+             (is (castam::rt-writer-p writer))
+             (let* ((record (os-apply-primitive
+                             "std:Writer.writeString"
+                             (os-rt-string "one")
+                             writer io))
+                    (slots (castam::rt-record-slots record))
+                    (result (first slots))
+                    (writer2 (second slots)))
+               (is (= 3 (length slots)))
+               (os-assert-ok result)
+               (is (castam::rt-writer-p writer2))
+               (setf writer writer2))
+             (let* ((record (os-apply-primitive
+                             "std:Writer.writeLine"
+                             (os-rt-string "")
+                             writer io))
+                    (result (os-record-result record))
+                    (writer2 (second (castam::rt-record-slots record))))
+               (os-assert-ok result)
+               (setf writer writer2))
+             (let* ((record (os-apply-primitive
+                             "std:Writer.writeLine"
+                             (os-rt-string "two")
+                             writer io))
+                    (result (os-record-result record))
+                    (writer2 (second (castam::rt-record-slots record))))
+               (os-assert-ok result)
+               (setf writer writer2))
+             (let* ((record (os-apply-primitive
+                             "std:Writer.flush"
+                             writer io))
+                    (result (os-record-result record))
+                    (writer2 (second (castam::rt-record-slots record))))
+               (os-assert-ok result)
+               (setf writer writer2))
+             (let* ((record (os-apply-primitive
+                             "std:Writer.close"
+                             writer io))
+                    (slots (castam::rt-record-slots record))
+                    (result (first slots)))
+               (is (= 2 (length slots)))
+               (os-assert-ok result)))
+           (is (equal (format nil "one~%two~%")
+                      (uiop:read-file-string file)))
+           (let* ((record (os-apply-primitive
+                           "std:osOpenRead"
+                           (os-rt-string path)
+                           io))
+                  (open-result (os-record-result record))
+                  (reader (os-result-argument open-result)))
+             (is (equal "OpenedReader" (os-constructor-name open-result)))
+             (is (castam::rt-reader-p reader))
+             (flet ((read-line-next (reader)
+                      (let* ((record (os-apply-primitive
+                                      "std:Reader.readLine"
+                                      reader io))
+                             (slots (castam::rt-record-slots record)))
+                        (values (first slots)
+                                (second slots)))))
+               (multiple-value-bind (result reader2)
+                   (read-line-next reader)
+                 (is (equal "Line" (os-constructor-name result)))
+                 (is (equal "one"
+                            (castam::rt-string-value
+                             (first (castam::rt-constructor-slots result)))))
+                 (setf reader reader2)
+                 (multiple-value-bind (result reader3)
+                     (read-line-next reader)
+                   (is (equal "Line" (os-constructor-name result)))
+                   (is (equal "two"
+                              (castam::rt-string-value
+                               (first (castam::rt-constructor-slots result)))))
+                   (setf reader reader3)))
+               (multiple-value-bind (result reader4)
+                   (read-line-next reader)
+                 (is (equal "Eof" (os-constructor-name result)))
+                 (is (null (castam::rt-constructor-slots result)))
+                 (setf reader reader4))
+               (let* ((record (os-apply-primitive
+                               "std:Reader.readAll"
+                               reader io))
+                      (result (os-record-result record))
+                      (reader2 (second (castam::rt-record-slots record)))
+                      (value (os-assert-ok result)))
+                 (is (equal "" (castam::rt-string-value value)))
+                 (setf reader reader2))
+               (let* ((record (os-apply-primitive
+                               "std:Reader.close"
+                               reader io))
+                      (slots (castam::rt-record-slots record)))
+                 (is (= 2 (length slots)))
+                 (os-assert-ok (first slots)))))
+           (let* ((record (os-apply-primitive
+                           "std:osOpenRead"
+                           (os-rt-string missing)
+                           io))
+                  (open-result (os-record-result record))
+                  (error-value (os-result-argument open-result)))
+             (is (equal "OpenReaderFailed" (os-constructor-name open-result)))
+             (is (equal "NotFound" (os-constructor-name error-value))))
+           (let* ((record (os-apply-primitive
+                           "std:osOpenRead"
+                           (os-rt-string "")
+                           io))
+                  (open-result (os-record-result record))
+                  (error-value (os-result-argument open-result)))
+             (is (equal "OpenReaderFailed" (os-constructor-name open-result)))
+             (is (equal "InvalidPath" (os-constructor-name error-value)))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test os-standard-streams
+  (let* ((io (castam::make-rt-io-witness))
+         (output (make-string-output-stream))
+         (error-output (make-string-output-stream))
+         (input (make-string-input-stream (format nil "stdin~%")))
+         (stdout-write nil)
+         (stdout-close nil)
+         (stderr-write nil)
+         (stderr-close nil)
+         (stdin-first nil)
+         (stdin-close nil)
+         (stdin-second nil))
+    (let ((*standard-output* output)
+          (*error-output* error-output)
+          (*standard-input* input))
+      (let* ((record (os-apply-primitive "std:osStdout" io))
+             (writer (first (castam::rt-record-slots record))))
+        (setf stdout-write
+              (os-apply-primitive
+               "std:Writer.writeString"
+               (os-rt-string "out") writer io))
+        (setf stdout-close
+              (os-apply-primitive
+               "std:Writer.close"
+               (second (castam::rt-record-slots stdout-write))
+               io))
+        (write-string "!" *standard-output*))
+      (let* ((record (os-apply-primitive "std:osStderr" io))
+             (writer (first (castam::rt-record-slots record))))
+        (setf stderr-write
+              (os-apply-primitive
+               "std:Writer.writeLine"
+               (os-rt-string "err") writer io))
+        (setf stderr-close
+              (os-apply-primitive
+               "std:Writer.close"
+               (second (castam::rt-record-slots stderr-write))
+               io)))
+      (os-apply-primitive
+       "std:osPrintErr" (os-rt-string "!") io)
+      (let* ((record (os-apply-primitive "std:osStdin" io))
+             (reader (first (castam::rt-record-slots record))))
+        (setf stdin-first
+              (os-apply-primitive
+               "std:Reader.readLine" reader io))
+        (setf stdin-close
+              (os-apply-primitive
+               "std:Reader.close" reader io)))
+      (let* ((record (os-apply-primitive "std:osStdin" io))
+             (reader (first (castam::rt-record-slots record))))
+        (setf stdin-second
+              (os-apply-primitive
+               "std:Reader.readLine" reader io))))
+    (is (equal "out!" (get-output-stream-string output)))
+    (os-assert-ok (os-record-result stdout-write))
+    (os-assert-ok (os-record-result stdout-close))
+    (is (equal (format nil "err~%!")
+               (get-output-stream-string error-output)))
+    (os-assert-ok (os-record-result stderr-write))
+    (os-assert-ok (os-record-result stderr-close))
+    (let ((result (os-record-result stdin-first)))
+      (is (equal "Line" (os-constructor-name result)))
+      (is (equal "stdin"
+                 (castam::rt-string-value
+                  (first (castam::rt-constructor-slots result))))))
+    (os-assert-ok (os-record-result stdin-close))
+    (is (equal "Eof"
+               (os-constructor-name (os-record-result stdin-second))))))

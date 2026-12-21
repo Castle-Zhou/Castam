@@ -4,6 +4,54 @@ Void = choice {}
 
 Maybe = (A: Type) => choice { Some(A), None }
 
+Result = (A: Type, E: Type) => choice { Err(E), Ok(A) }
+
+IOError = choice {
+  NotFound(String),
+  PermissionDenied(String),
+  InvalidPath(String),
+  IoFailure(String)
+}
+
+ReadLine = choice {
+  Line(String),
+  Eof,
+  Failed(IOError)
+}
+
+oracle Reader: Type
+oracle Writer: Type
+
+Reader {
+  oracle readLine: affine Reader -> affine IO
+    -> { result: ReadLine, reader: affine Reader, io: affine IO },
+  oracle readAll: affine Reader -> affine IO
+    -> { result: Result(String, IOError), reader: affine Reader, io: affine IO },
+  oracle close: affine Reader -> affine IO
+    -> { result: Result(Unit, IOError), io: affine IO }
+}
+
+Writer {
+  oracle writeString: String -> affine Writer -> affine IO
+    -> { result: Result(Unit, IOError), writer: affine Writer, io: affine IO },
+  oracle writeLine: String -> affine Writer -> affine IO
+    -> { result: Result(Unit, IOError), writer: affine Writer, io: affine IO },
+  oracle flush: affine Writer -> affine IO
+    -> { result: Result(Unit, IOError), writer: affine Writer, io: affine IO },
+  oracle close: affine Writer -> affine IO
+    -> { result: Result(Unit, IOError), io: affine IO }
+}
+
+OpenReaderResult = choice {
+  OpenedReader(affine Reader),
+  OpenReaderFailed(IOError)
+}
+
+OpenWriterResult = choice {
+  OpenedWriter(affine Writer),
+  OpenWriterFailed(IOError)
+}
+
 OSState = choice {
   newtype Ready,
   newtype Running,
@@ -14,9 +62,9 @@ OSWorld = World(OSState)
 
 oracle osPrint: String -> affine IO -> affine IO
 
-oracle osReadLine: affine IO -> { line: String, next: affine IO }
+oracle osReadLine: affine IO -> { result: ReadLine, io: affine IO }
 
-oracle osRandomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO }
+oracle osRandomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO }
 
 oracle osStart: affine OSWorld(Ready) ->
   { world: affine OSWorld(Running), io: affine IO, args: List(String) }
@@ -29,17 +77,68 @@ oracle osExitWithCode: (Int, affine IO) ->
 oracle osExitFailure: (Int, affine IO) ->
   affine OSWorld(Running) -> affine OSWorld(Done)
 
+oracle osStdin: affine IO -> { reader: affine Reader, io: affine IO }
+oracle osStdout: affine IO -> { writer: affine Writer, io: affine IO }
+oracle osStderr: affine IO -> { writer: affine Writer, io: affine IO }
+
+oracle osOpenRead: String -> affine IO ->
+  { result: OpenReaderResult, io: affine IO }
+oracle osOpenWrite: String -> affine IO ->
+  { result: OpenWriterResult, io: affine IO }
+oracle osOpenAppend: String -> affine IO ->
+  { result: OpenWriterResult, io: affine IO }
+
+oracle osReadFile: String -> affine IO ->
+  { result: Result(String, IOError), io: affine IO }
+oracle osWriteFile: String -> String -> affine IO ->
+  { result: Result(Unit, IOError), io: affine IO }
+oracle osAppendFile: String -> String -> affine IO ->
+  { result: Result(Unit, IOError), io: affine IO }
+oracle osExists: String -> affine IO ->
+  { result: Result(Bool, IOError), io: affine IO }
+oracle osListDir: String -> affine IO ->
+  { result: Result(List(String), IOError), io: affine IO }
+oracle osGetEnv: String -> affine IO ->
+  { result: Maybe(String), io: affine IO }
+oracle osCurrentTimeMillis: affine IO ->
+  { result: Int, io: affine IO }
+oracle osPrintErr: String -> affine IO -> affine IO
+
 OS = {
   print: String -> affine IO -> affine IO,
-  readLine: affine IO -> { line: String, next: affine IO },
-  randomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO },
+  readLine: affine IO -> { result: ReadLine, io: affine IO },
+  randomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO },
   start: affine OSWorld(Ready) ->
     { world: affine OSWorld(Running), io: affine IO, args: List(String) },
   exit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done),
   exitWithCode: (Int, affine IO) ->
     affine OSWorld(Running) -> affine OSWorld(Done),
   exitFailure: (Int, affine IO) ->
-    affine OSWorld(Running) -> affine OSWorld(Done)
+    affine OSWorld(Running) -> affine OSWorld(Done),
+  stdin: affine IO -> { reader: affine Reader, io: affine IO },
+  stdout: affine IO -> { writer: affine Writer, io: affine IO },
+  stderr: affine IO -> { writer: affine Writer, io: affine IO },
+  openRead: String -> affine IO ->
+    { result: OpenReaderResult, io: affine IO },
+  openWrite: String -> affine IO ->
+    { result: OpenWriterResult, io: affine IO },
+  openAppend: String -> affine IO ->
+    { result: OpenWriterResult, io: affine IO },
+  readFile: String -> affine IO ->
+    { result: Result(String, IOError), io: affine IO },
+  writeFile: String -> String -> affine IO ->
+    { result: Result(Unit, IOError), io: affine IO },
+  appendFile: String -> String -> affine IO ->
+    { result: Result(Unit, IOError), io: affine IO },
+  exists: String -> affine IO ->
+    { result: Result(Bool, IOError), io: affine IO },
+  listDir: String -> affine IO ->
+    { result: Result(List(String), IOError), io: affine IO },
+  getEnv: String -> affine IO ->
+    { result: Maybe(String), io: affine IO },
+  currentTimeMillis: affine IO ->
+    { result: Int, io: affine IO },
+  printErr: String -> affine IO -> affine IO
 }
 
 os: OS = {
@@ -49,7 +148,21 @@ os: OS = {
   start = osStart,
   exit = osExit,
   exitWithCode = osExitWithCode,
-  exitFailure = osExitFailure
+  exitFailure = osExitFailure,
+  stdin = osStdin,
+  stdout = osStdout,
+  stderr = osStderr,
+  openRead = osOpenRead,
+  openWrite = osOpenWrite,
+  openAppend = osOpenAppend,
+  readFile = osReadFile,
+  writeFile = osWriteFile,
+  appendFile = osAppendFile,
+  exists = osExists,
+  listDir = osListDir,
+  getEnv = osGetEnv,
+  currentTimeMillis = osCurrentTimeMillis,
+  printErr = osPrintErr
 }
 
 Vect: (Nat, Type) -> Type
@@ -586,8 +699,6 @@ replicate <- <A: Type>(
 )
 
 Pair = (A: Type, B: Type) => { first: A, second: B }
-
-Result = (A: Type, E: Type) => choice { Err(E), Ok(A) }
 
 Dec = (A: Type) => choice { Yes(A), No(A -> Void) }
 

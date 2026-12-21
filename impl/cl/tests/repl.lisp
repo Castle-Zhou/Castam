@@ -461,19 +461,19 @@ export { inc }" stream))
       (repl-run-lines
        '(":with-world (w: affine OSWorld(Ready)) => let @{ io } = os.start(w) in os.randomInt(1, 100, io)"
          ":with-world w => let @{ io } = os.start(w) in os.randomInt(1, 100, io)"
-         ":with-world (w: affine OSWorld(Ready)) => let @{ io } = os.start(w) in os.randomInt(1, 100, io).next"
+         ":with-world (w: affine OSWorld(Ready)) => let @{ io } = os.start(w) in os.randomInt(1, 100, io).io"
          ":quit"))
     (is (= 0 code))
     (is (equal "" error-output))
-    (is (search "}: { value: Int, next: affine IO }" output))
+    (is (search "}: { result: Int, io: affine IO }" output))
     (is (search "#<io>: affine IO" output))
     (is (= 2 (castam-tests::analysis-count-message
-              "}: { value: Int, next: affine IO }" output)))))
+              "}: { result: Int, io: affine IO }" output)))))
 
 (test repl-with-world-direct-argument-inference
   (multiple-value-bind (code output error-output)
       (repl-run-lines
-       '(":with-world w => let @{ io } = os.start(w) in os.randomInt(1, 100, io).next"
+       '(":with-world w => let @{ io } = os.start(w) in os.randomInt(1, 100, io).io"
          ":with-world `7`"
          ":quit"))
     (is (= 0 code))

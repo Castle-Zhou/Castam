@@ -106,13 +106,15 @@ os.exitFailure: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Do
 
 ```ctm
 os.print: String -> affine IO -> affine IO
-os.readLine: affine IO -> { line: String, next: affine IO }
-os.randomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO }
+os.readLine: affine IO -> { result: ReadLine, io: affine IO }
+os.randomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO }
 ```
 
-`os.print` 消费并返回新的 `IO`。`os.readLine` 返回读到的行和下一个 `IO`。`os.randomInt(lo, hi, io)` 返回闭区间 `[lo, hi]` 内的整数和下一个 `IO`。它们不改变 `OSWorld` 的状态。
+`ReadLine` 是 `choice { Line(String), Eof, Failed(IOError) }`。`IOError` 包含 `NotFound(String)`、`PermissionDenied(String)`、`InvalidPath(String)` 和 `IoFailure(String)` 四个分支。读到空行是 `Line("")`，没有更多输入是 `Eof`，读取失败是 `Failed(IOError)`。
 
-`os` 是核心 prelude 提供的组合值，其字段 `start`、`print`、`readLine`、`randomInt`、`exit`、`exitWithCode`、`exitFailure` 分别对应这些神谕；`os.print` 等写法是对该组合字段的投影。
+`os.print` 消费并返回新的 `IO`。`os.readLine` 返回 `ReadLine` 结果和下一个 `IO`。`os.randomInt(lo, hi, io)` 返回闭区间 `[lo, hi]` 内的整数和下一个 `IO`。它们不改变 `OSWorld` 的状态。
+
+`os` 是核心 prelude 提供的组合值，字段包含进程控制、标准流、文件和系统查询等神谕。`os.print` 等写法是对该组合字段的投影。
 
 可以用模式绑定 `let @{ ... } = ... in` 和开放绑定 `let @ = { ... } in` 中写入依赖组合来解构返回值、串联令牌。
 
@@ -131,8 +133,12 @@ main = (w0) =>
 ```ctm
 readHello: affine IO -> affine IO
 readHello = (io) =>
-  let @{ line, io1 = next } = os.readLine(io) in
-  io1 |> os.print("Hello " + line)
+  let @{ line = result, io1 = io } = os.readLine(io) in
+  line |> (
+    (@Line(text)) => io1 |> os.print("Hello " + text)
+    <| (@Eof) => io1
+    <| (@Failed(_)) => io1
+  )
 ```
 
 ## 状态机
