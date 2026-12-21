@@ -26,13 +26,15 @@ chooseText = args =>
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
-  let @{ w1 = world, io0 = io, args } = os.start(w0) in
+  let @{ world, io, args } = os.start(w0) in
   let @ = { text = chooseText(args) } in
   let words = sort<String>(
     mapList<String, String>(String.toLower, String.words(text))
   ) in
   let report = formatCounts(tally(words)) in
-  let io1 = io0 |> os.print(report + "\n") in
-  w1 |> os.exit(io1)
+  do (io, world) {
+    let! _ = os.print(report + "\n") in
+    os.exit
+  }
 
 export { main }

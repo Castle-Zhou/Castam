@@ -1,18 +1,15 @@
+fail: (affine IO, affine OSWorld(Running)) -> affine OSWorld(Done)
+fail = (io, world) => os.exitWithCode(1, io)(world)
+
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
-  let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  let @{ tx0 = tx, rx0 = rx, io1 = io } = channel<Int>(2, io0) in
-  let s1 = channelSend<Int>(io1, tx0, 40) in
-  let @{ r1 = result, io2 = io } = s1 in
-  let @Sent(tx1) = r1 else os.exitWithCode(1, io2)(w1) in
-  let s2 = channelSend<Int>(io2, tx1, 2) in
-  let @{ r2 = result, io3 = io } = s2 in
-  let @Sent(tx2) = r2 else os.exitWithCode(1, io3)(w1) in
-  let g1 = channelRecv<Int>(io3, rx0) in
-  let @{ v1 = result, io4 = io } = g1 in
-  let @Msg(a, rx1) = v1 else os.exitWithCode(1, io4)(w1) in
-  let g2 = channelRecv<Int>(io4, rx1) in
-  let @{ v2 = result, io5 = io } = g2 in
-  let @Msg(b, rx2) = v2 else os.exitWithCode(1, io5)(w1) in
-  let io6 = io5 |> os.print("buffer sum = " + show(a + b) + "\n") in
-  w1 |> os.exit(io6)
+  let @{ world, io, _ = args } = os.start(w0) in
+  let @{ tx, rx, io } = channel<Int>(2, io) in
+  do (io, world) {
+    let! @Sent(tx1) = channelSend<Int>(io, tx, 40) else fail(io, world) in
+    let! @Sent(tx2) = channelSend<Int>(io, tx1, 2) else fail(io, world) in
+    let! @Msg(a, rx1) = channelRecv<Int>(io, rx) else fail(io, world) in
+    let! @Msg(b, rx2) = channelRecv<Int>(io, rx1) else fail(io, world) in
+    let! _ = os.print("buffer sum = " + show(a + b) + "\n") in
+    os.exit
+  }

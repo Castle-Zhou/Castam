@@ -10,6 +10,8 @@ hexagons <- (x, y) =>
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
-  let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  let io1 = io0 |> os.print(String.join("\n", hexagons(12, 9)) + "\n") in
-  w1 |> os.exit(io1)
+  let @{ world, io, _ = args } = os.start(w0) in
+  do (io, world) {
+    let! _ = os.print(String.join("\n", hexagons(12, 9)) + "\n") in
+    os.exit
+  }

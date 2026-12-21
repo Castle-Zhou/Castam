@@ -9,40 +9,36 @@ parseBound = args =>
       )
   )
 
-parseLine: ReadLine -> Maybe(Int) =
-  (@Line(text)) => Int.parse(text)
+parseLine: ReadLine -> Maybe(Int) = (@Line(text)) => Int.parse(text)
   <| (@Eof) => None
   <| (@Failed(_)) => None
 
 game: (Int, affine IO) -> affine IO
 game <- (answer, io) =>
-  let @{ line = result, io1 = io } = os.readLine(io) in
-  let @ = { parsed = parseLine(line) } in
-  parsed |> (
-    (@None) => game(answer, io1 |> os.print("Please enter an integer.\n"))
-    <| (@Some(guess)) =>
-      if guess == answer then
-        io1 |> os.print("You win!\n")
-      else if guess < answer then
-        game(answer, io1 |> os.print("Too small.\n"))
-      else
-        game(answer, io1 |> os.print("Too Big.\n"))
-  )
+  do (io) {
+    let! line = os.readLine in
+    let parsed = parseLine(line) in
+    parsed |> (
+      (@None) => game(answer, io |> os.print("Please enter an integer.\n"))
+      <| (@Some(guess)) =>
+        if guess == answer then
+          io |> os.print("You win!\n")
+        else if guess < answer then
+          game(answer, io |> os.print("Too small.\n"))
+        else
+          game(answer, io |> os.print("Too Big.\n"))
+    )
+  }
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
-  let @{ w1 = world, io0 = io, args } = os.start(w0) in
-  let @ = { bound = parseBound(args) } in
-  bound |> (
-    (@None) =>
-      (let @ = { io1 = io0 |> os.print("Usage: guess [positive-max]\n") } in
-      w1 |> os.exitFailure(1, io1))
-    <| (@Some(limit)) =>
-      let @ = {
-        io1 = io0 |> os.print(
-          "Guess a number between 1 and " + show(limit) + ".\n"
-        )
-      } in
-      let @{ answer = result, io2 = io } = os.randomInt(1, limit)(io1) in
-      w1 |> os.exit(game(answer, io2))
-  )
+  let @{ world, io, args } = os.start(w0) in
+  do (io, world) {
+    let @Some(limit) = parseBound(args) else world |> os.exitFailure(
+      1,
+      io |> os.print("Usage: guess [positive-max]\n")
+    ) in
+    let! _ = os.print("Guess a number between 1 and " + show(limit) + ".\n") in
+    let! answer = os.randomInt(1, limit) in
+    world |> os.exit(game(answer, io))
+  }
