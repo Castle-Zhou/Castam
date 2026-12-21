@@ -128,11 +128,16 @@
                      (subseq name (length root-name)))
                    (file-namestring pathname)))
          (normalized (substitute #\/ #\\ base)))
-    (if (and (>= (length normalized) 4)
-             (string= ".ctm" normalized
-                      :start2 (- (length normalized) 4)))
-        (subseq normalized 0 (- (length normalized) 4))
-        normalized)))
+    (cond
+      ((and (>= (length normalized) 6)
+            (string= ".d.ctm" normalized
+                     :start2 (- (length normalized) 6)))
+       (subseq normalized 0 (- (length normalized) 6)))
+      ((and (>= (length normalized) 4)
+            (string= ".ctm" normalized
+                     :start2 (- (length normalized) 4)))
+       (subseq normalized 0 (- (length normalized) 4)))
+      (t normalized))))
 
 (defun lsp-document-root-for-path (server path)
   (or (lsp-server-root-path server)

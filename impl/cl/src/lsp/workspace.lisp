@@ -41,19 +41,28 @@
           (let ((id (semantic-definition-id definition))
                 (kind (semantic-definition-kind definition)))
             (unless (and (eq kind :signature) (null id))
-              (let ((entry
-                      (make-lsp-workspace-entry
-                       :name (semantic-definition-name definition)
-                       :id id
-                       :kind kind
-                       :signature
-                       (semantic-definition-signature definition)
-                       :documentation
-                       (semantic-definition-documentation definition)
-                       :path (semantic-definition-path definition)
-                       :span (semantic-definition-span definition)
-                       :source source
-                       :module-name module-name)))
+              (let* ((definition-path
+                       (semantic-definition-path definition))
+                     (entry-source
+                       (if (and definition-path path
+                                (not (string=
+                                      (source-path-key definition-path)
+                                      (source-path-key path))))
+                           nil
+                           source))
+                     (entry
+                       (make-lsp-workspace-entry
+                        :name (semantic-definition-name definition)
+                        :id id
+                        :kind kind
+                        :signature
+                        (semantic-definition-signature definition)
+                        :documentation
+                        (semantic-definition-documentation definition)
+                        :path definition-path
+                        :span (semantic-definition-span definition)
+                        :source entry-source
+                        :module-name module-name)))
                 (push entry module-entries)
                 (lsp-workspace-register-entry index entry))))))
       (when interface

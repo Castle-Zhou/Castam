@@ -47,6 +47,7 @@
            #:semantic-occurrence-p
            #:semantic-occurrence-name
            #:semantic-occurrence-span
+           #:semantic-occurrence-path
            #:semantic-occurrence-target-kind
            #:semantic-occurrence-target-id
            #:semantic-occurrence-type

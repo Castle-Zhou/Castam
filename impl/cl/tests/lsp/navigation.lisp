@@ -2221,3 +2221,295 @@ f: Maybe -> Int = x => x |> (
         (castam::lsp-cleanup-virtual-document server)
         (uiop:delete-directory-tree root :validate t
                                     :if-does-not-exist :ignore)))))
+
+
+(defun lsp-test-response-by-id (messages id)
+  (find id messages
+        :key (lambda (message)
+               (castam::json-object-get message "id"))
+        :test #'equal))
+
+(defun lsp-test-published-diagnostics (messages uri)
+  (let* ((notifications
+           (lsp-test-messages-with-method
+            messages "textDocument/publishDiagnostics"))
+         (published
+           (find-if
+            (lambda (notification)
+              (let ((params
+                      (castam::json-object-get notification "params")))
+                (equal uri (castam::json-object-get params "uri"))))
+            notifications)))
+    (values
+     (not (null published))
+     (and published
+          (castam::json-array-items
+           (castam::json-object-get
+            (castam::json-object-get published "params")
+            "diagnostics"))))))
+
+(test lsp-declaration-file-analysis-and-rename
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (decl-file (merge-pathnames "shape.d.ctm" root))
+         (impl-file (merge-pathnames "shape.ctm" root))
+         (decl-uri (castam::lsp-file-uri decl-file))
+         (impl-uri (castam::lsp-file-uri impl-file))
+         (decl-source
+           "Shape = choice { Circle(Int), Rect(Int, Int) }
+area: (Shape) -> Int
+label: (Shape) -> String")
+         (impl-source
+           "area = (@Circle(r)) => r * r
+  <| (@Rect(w, h)) => w * h
+label = (@Circle(r)) => \"circle\"
+  <| (@Rect(w, h)) => \"rect\"
+export { Shape, area, label }"))
+    (cli-write-file root "shape.d.ctm" decl-source)
+    (cli-write-file root "shape.ctm" impl-source)
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-open-message decl-uri decl-source)
+               (lsp-test-open-message impl-uri impl-source)
+               (lsp-test-request
+                1 "textDocument/definition"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" decl-uri)
+                 "position" (lsp-test-position-of decl-source "Shape =")))
+               (lsp-test-request
+                2 "textDocument/definition"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" decl-uri)
+                 "position" (lsp-test-position-of decl-source "area:")))
+               (lsp-test-request
+                3 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" decl-uri)
+                 "position" (lsp-test-position-of decl-source "Shape)")))
+               (lsp-test-request
+                4 "textDocument/references"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" decl-uri)
+                 "position" (lsp-test-position-of decl-source "area:")
+                 "context" (castam::lsp-json-object
+                            "includeDeclaration" :true)))
+               (lsp-test-request
+                5 "textDocument/rename"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" decl-uri)
+                 "position" (lsp-test-position-of decl-source "area:")
+                 "newName" "size"))
+               (lsp-test-request 6 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (multiple-value-bind (published diagnostics)
+               (lsp-test-published-diagnostics messages decl-uri)
+             (is (not (null published)))
+             (is (= 0 (length diagnostics))))
+           (let* ((response (lsp-test-response-by-id messages 1))
+                  (locations
+                    (castam::json-array-items
+                     (castam::json-object-get response "result"))))
+             (is (plusp (length locations)))
+             (is (some (lambda (location)
+                         (search "shape.d.ctm"
+                                 (castam::json-object-get location "uri")))
+                       locations)))
+           (let* ((response (lsp-test-response-by-id messages 2))
+                  (locations
+                    (castam::json-array-items
+                     (castam::json-object-get response "result"))))
+             (is (some (lambda (location)
+                         (search "shape.d.ctm"
+                                 (castam::json-object-get location "uri")))
+                       locations))
+             (is (some (lambda (location)
+                         (search "shape.ctm"
+                                 (castam::json-object-get location "uri")))
+                       locations)))
+           (let* ((response (lsp-test-response-by-id messages 3))
+                  (hover (castam::json-object-get response "result"))
+                  (value
+                    (and hover
+                         (castam::json-object-get
+                          (castam::json-object-get hover "contents")
+                          "value"))))
+             (is (not (null hover)))
+             (when value
+               (is (search "Shape" value))))
+           (let* ((response (lsp-test-response-by-id messages 4))
+                  (locations
+                    (castam::json-array-items
+                     (castam::json-object-get response "result"))))
+             (is (some (lambda (location)
+                         (search "shape.d.ctm"
+                                 (castam::json-object-get location "uri")))
+                       locations))
+             (is (some (lambda (location)
+                         (search "shape.ctm"
+                                 (castam::json-object-get location "uri")))
+                       locations)))
+           (let* ((response (lsp-test-response-by-id messages 5))
+                  (edit (castam::json-object-get response "result"))
+                  (changes (and edit
+                                (castam::json-object-get edit "changes")))
+                  (members (and changes
+                                (castam::json-object-members changes))))
+             (is (not (null changes)))
+             (let ((decl-delta
+                     (and members
+                          (cdr (assoc decl-uri members :test #'string=))))
+                   (impl-delta
+                     (and members
+                          (cdr (assoc impl-uri members :test #'string=)))))
+               (is (plusp (length (castam::json-array-items decl-delta))))
+               (is (plusp (length (castam::json-array-items impl-delta)))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-declaration-file-diagnostics
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (decl-file (merge-pathnames "bad.d.ctm" root))
+         (decl-uri (castam::lsp-file-uri decl-file))
+         (decl-source
+           "f: (Int) -> Int
+x: Int = 1
+g: (Int) -> Int")
+         (impl-source
+           "g = x => x
+export { g }"))
+    (cli-write-file root "bad.d.ctm" decl-source)
+    (cli-write-file root "bad.ctm" impl-source)
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-open-message decl-uri decl-source)
+               (lsp-test-request 1 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (multiple-value-bind (published diagnostics)
+               (lsp-test-published-diagnostics messages decl-uri)
+             (is (not (null published)))
+             (let ((codes
+                     (mapcar
+                      (lambda (diagnostic)
+                        (castam::json-object-get diagnostic "code"))
+                      diagnostics)))
+               (is (member "invalid-declaration" codes :test #'string=))
+               (is (member "missing-definition" codes :test #'string=)))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-standalone-declaration-module-analysis
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (decl-file (merge-pathnames "types.d.ctm" root))
+         (decl-uri (castam::lsp-file-uri decl-file))
+         (decl-source
+           "Color = choice { Red, Blue }
+export { Color }"))
+    (cli-write-file root "types.d.ctm" decl-source)
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-open-message decl-uri decl-source)
+               (lsp-test-request
+                1 "textDocument/definition"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" decl-uri)
+                 "position" (lsp-test-position-of decl-source "Color =")))
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (multiple-value-bind (published diagnostics)
+               (lsp-test-published-diagnostics messages decl-uri)
+             (is (not (null published)))
+             (is (= 0 (length diagnostics))))
+           (let* ((response (lsp-test-response-by-id messages 1))
+                  (locations
+                    (castam::json-array-items
+                     (castam::json-object-get response "result"))))
+             (is (plusp (length locations)))
+             (is (some (lambda (location)
+                         (search "types.d.ctm"
+                                 (castam::json-object-get location "uri")))
+                       locations))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-declaration-change-refreshes-dependents
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (decl-file (merge-pathnames "lib.d.ctm" root))
+         (impl-file (merge-pathnames "lib.ctm" root))
+         (main-file (merge-pathnames "main.ctm" root))
+         (decl-uri (castam::lsp-file-uri decl-file))
+         (impl-uri (castam::lsp-file-uri impl-file))
+         (main-uri (castam::lsp-file-uri main-file))
+         (decl-source "f: (Int) -> Int")
+         (changed-source "f: (String) -> Int")
+         (impl-source "f = x => x + 1
+export { f }")
+         (main-source "import(\"lib\")
+main: () -> Int = () => f(1)"))
+    (cli-write-file root "lib.d.ctm" decl-source)
+    (cli-write-file root "lib.ctm" impl-source)
+    (cli-write-file root "main.ctm" main-source)
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-open-message main-uri main-source)
+               (lsp-test-open-message impl-uri impl-source)
+               (lsp-test-open-message decl-uri decl-source)
+               (lsp-test-notification
+                "textDocument/didChange"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" decl-uri "version" 2)
+                 "contentChanges"
+                 (castam::make-json-array
+                  :items
+                  (list (castam::lsp-json-object
+                         "text" changed-source)))))
+               (lsp-test-request 1 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((notifications
+                    (lsp-test-messages-with-method
+                     messages "textDocument/publishDiagnostics"))
+                  (published
+                    (remove-if-not
+                     (lambda (notification)
+                       (let ((params
+                               (castam::json-object-get
+                                notification "params")))
+                         (equal impl-uri
+                                (castam::json-object-get params "uri"))))
+                     notifications))
+                  (last-published (first (last published)))
+                  (diagnostics
+                    (and last-published
+                         (castam::json-array-items
+                          (castam::json-object-get
+                           (castam::json-object-get
+                            last-published "params")
+                           "diagnostics")))))
+             (is (not (null last-published)))
+             (is (plusp (length diagnostics)))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))

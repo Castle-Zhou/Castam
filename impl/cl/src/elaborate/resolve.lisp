@@ -31,6 +31,7 @@
 (defstruct semantic-occurrence
   name
   span
+  path
   target-kind
   target-id
   type
@@ -70,6 +71,7 @@
     (push (make-semantic-occurrence
            :name name
            :span span
+           :path *diagnostic-path*
            :target-kind target-kind
            :target-id target-id
            :type type

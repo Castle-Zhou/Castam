@@ -98,6 +98,80 @@
        :diagnostics nil
        :semantic-info (lsp-virtual-document-semantic-info server)))))
 
+(defun lsp-declaration-document-path-p (path)
+  (when path
+    (let* ((name (file-namestring path))
+           (length (length name)))
+      (and (>= length 6)
+           (string= ".d.ctm" name :start2 (- length 6))))))
+
+(defun lsp-restrict-semantic-info-for-path (semantic-info path)
+  (when semantic-info
+    (let ((path-key (source-path-key path)))
+      (flet ((matches-p (candidate)
+               (or (null candidate)
+                   (string= (source-path-key candidate) path-key))))
+        (make-semantic-info
+         :module-name (semantic-info-module-name semantic-info)
+         :occurrences
+         (remove-if-not
+          (lambda (occurrence)
+            (matches-p (semantic-occurrence-path occurrence)))
+          (semantic-info-occurrences semantic-info))
+         :definitions
+         (remove-if-not
+          (lambda (definition)
+            (matches-p (semantic-definition-path definition)))
+          (semantic-info-definitions semantic-info)))))))
+
+(defun lsp-restrict-analysis-to-document (analysis document)
+  (if (analysis-result-p analysis)
+      (make-analysis-result
+       :module-name (analysis-result-module-name analysis)
+       :source (or (analysis-result-source analysis)
+                   (lsp-document-text document))
+       :path (analysis-result-path analysis)
+       :surface (analysis-result-surface analysis)
+       :checked-program (analysis-result-checked-program analysis)
+       :interface (analysis-result-interface analysis)
+       :diagnostics (analysis-result-diagnostics analysis)
+       :semantic-info
+       (lsp-restrict-semantic-info-for-path
+        (analysis-result-semantic-info analysis)
+        (lsp-document-path document))
+       :workspace-modules (analysis-result-workspace-modules analysis))
+      analysis))
+
+(defun lsp-analyze-declaration-document (server document source)
+  (let* ((path (lsp-document-path document))
+         (path-string (namestring path))
+         (*diagnostic-source* source)
+         (*diagnostic-path* path-string)
+         (*source-store* (lsp-server-source-store server))
+         (analysis
+           (analyze-project
+            (lsp-document-project-root document)
+            :module (lsp-document-module-name document)
+            :source-store (lsp-server-source-store server)))
+         (surface
+           (multiple-value-bind (surface parse-diagnostics)
+               (parse-source-recovering source)
+             (declare (ignore parse-diagnostics))
+             surface)))
+    (make-analysis-result
+     :module-name (analysis-result-module-name analysis)
+     :source source
+     :path path-string
+     :surface surface
+     :checked-program (analysis-result-checked-program analysis)
+     :interface (analysis-result-interface analysis)
+     :diagnostics (analysis-result-diagnostics analysis)
+     :semantic-info
+     (lsp-restrict-semantic-info-for-path
+      (analysis-result-semantic-info analysis)
+      path)
+     :workspace-modules (analysis-result-workspace-modules analysis))))
+
 (defun lsp-analyze-source-for-document (server document source)
   (let* ((path (lsp-document-path document))
          (path-string (namestring path))
@@ -109,19 +183,23 @@
          (analyze-prelude-source source :path path-string)))
       ((lsp-virtual-source-path-p server path)
        (lsp-analyze-virtual-document server source path-string))
+      ((lsp-declaration-document-path-p path)
+       (lsp-analyze-declaration-document server document source))
       (t
        (let ((*diagnostic-source* source)
              (*diagnostic-path* path-string)
              (*source-store* store))
          (multiple-value-bind (surface parse-diagnostics)
              (parse-source-recovering source)
-           (analyze-program-in-project
-            surface
-            (lsp-document-module-name document)
-            (lsp-document-project-root document)
-            :source-store store
-            :path path-string
-            :parse-diagnostics parse-diagnostics)))))))
+           (lsp-restrict-analysis-to-document
+            (analyze-program-in-project
+             surface
+             (lsp-document-module-name document)
+             (lsp-document-project-root document)
+             :source-store store
+             :path path-string
+             :parse-diagnostics parse-diagnostics)
+            document)))))))
 
 (defun lsp-analyze-document (server document)
   (lsp-analyze-source-for-document
@@ -209,6 +287,7 @@
 
 (defun lsp-document-dependents (server document)
   (let ((path-key (source-path-key (lsp-document-path document)))
+        (module-name (lsp-document-module-name document))
         (uri (lsp-document-uri document))
         (dependents nil))
     (dolist (other (lsp-open-documents server))
@@ -220,9 +299,12 @@
                      (some
                       (lambda (info)
                         (let ((path (workspace-module-info-path info)))
-                          (and path
-                               (string= (source-path-key path)
-                                        path-key))))
+                          (or (and path
+                                   (string= (source-path-key path)
+                                            path-key))
+                              (and (stringp module-name)
+                                   (string= (workspace-module-info-name info)
+                                            module-name)))))
                       (analysis-result-workspace-modules analysis)))
             (push other dependents)))))
     (nreverse dependents)))
@@ -612,7 +694,14 @@
        (- (span-end-column span)
           (span-start-column span)))))
 
-(defun lsp-document-occurrence-at (analysis source line character)
+(defun lsp-occurrence-path-matches-p (occurrence path)
+  (or (null path)
+      (null (semantic-occurrence-path occurrence))
+      (string= (source-path-key (semantic-occurrence-path occurrence))
+               (source-path-key path))))
+
+(defun lsp-document-occurrence-at (analysis source line character
+                                   &optional path)
   (let* ((column (lsp-position-to-char-column source line character))
          (line1 (1+ line))
          (semantic-info (analysis-result-semantic-info analysis))
@@ -620,8 +709,10 @@
            (when semantic-info
              (remove-if-not
               (lambda (occurrence)
-                (lsp-point-in-span-p
-                 line1 column (semantic-occurrence-span occurrence)))
+                (and (lsp-occurrence-path-matches-p occurrence path)
+                     (lsp-point-in-span-p
+                      line1 column
+                      (semantic-occurrence-span occurrence))))
               (semantic-info-occurrences semantic-info)))))
     (first
      (sort candidates #'<
@@ -959,7 +1050,8 @@
                        (lsp-analyze-document server document)))
                  (occurrence
                    (lsp-document-occurrence-at
-                    analysis source line character))
+                    analysis source line character
+                    (lsp-document-path document)))
                  (index (lsp-server-workspace server))
                  (locations nil))
             (if occurrence
@@ -1031,7 +1123,8 @@
                        (lsp-analyze-document server document)))
                  (occurrence
                    (lsp-document-occurrence-at
-                    analysis source line character))
+                    analysis source line character
+                    (lsp-document-path document)))
                  (index (lsp-server-workspace server))
                  (name nil)
                  (type-text nil)
@@ -1748,6 +1841,7 @@
     (make-semantic-occurrence
      :name (lsp-workspace-entry-name entry)
      :span (lsp-workspace-entry-span entry)
+     :path (lsp-workspace-entry-path entry)
      :target-kind
      (cond
        ((eq kind :constructor) :constructor)
@@ -1758,8 +1852,9 @@
      :definition-path (lsp-workspace-entry-path entry)
      :definition-span (lsp-workspace-entry-span entry))))
 
-(defun lsp-target-at-position (server analysis source line character)
-  (or (lsp-document-occurrence-at analysis source line character)
+(defun lsp-target-at-position (server analysis source line character
+                               &optional path)
+  (or (lsp-document-occurrence-at analysis source line character path)
       (let* ((name (lsp-identifier-under-position source line character))
              (index (lsp-server-workspace server))
              (entries (and name
@@ -1780,41 +1875,60 @@
                     (semantic-occurrence-name target))))))
 
 (defun lsp-occurrence-sources (server)
-  (let ((sources nil)
-        (seen (make-hash-table :test #'equal)))
-    (maphash
-     (lambda (uri analysis)
-       (let ((document (lsp-document-lookup server uri)))
-         (when document
-           (let ((path (lsp-document-path document)))
-             (push (list :path path
-                         :source (lsp-document-text document)
-                         :occurrences
-                         (let ((info (analysis-result-semantic-info
-                                      analysis)))
-                           (when info
-                             (semantic-info-occurrences info))))
-                   sources)
-             (setf (gethash (source-path-key path) seen) t)))))
-     (lsp-server-analyses server))
-    (when (lsp-server-workspace server)
+  (let ((by-path (make-hash-table :test #'equal))
+        (seen (make-hash-table :test #'equal))
+        (positions nil))
+    (flet ((add (occurrence fallback-path fallback-source)
+             (let* ((path (or (semantic-occurrence-path occurrence)
+                              fallback-path))
+                    (span (semantic-occurrence-span occurrence))
+                    (key (list (and path (source-path-key path))
+                               (when span (lsp-span-key span))
+                               (semantic-occurrence-name occurrence)
+                               (semantic-occurrence-target-id occurrence))))
+               (when (and path (not (gethash key seen)))
+                 (setf (gethash key seen) t)
+                 (let* ((path-key (source-path-key path))
+                        (entry (gethash path-key by-path)))
+                   (unless entry
+                     (setf entry
+                           (list :path path
+                                 :source
+                                 (or (lsp-source-for-path server path)
+                                     fallback-source)
+                                 :occurrences nil))
+                     (setf (gethash path-key by-path) entry)
+                     (push entry positions))
+                   (push occurrence (getf entry :occurrences)))))))
       (maphash
-       (lambda (name info)
-         (declare (ignore name))
-         (let ((path (workspace-module-info-path info)))
-           (when (and path
-                      (not (gethash (source-path-key path) seen)))
-             (let ((semantic-info
-                     (workspace-module-info-semantic-info info)))
-               (when semantic-info
-                 (push (list :path path
-                             :source (workspace-module-info-source info)
-                             :occurrences
-                             (semantic-info-occurrences semantic-info))
-                       sources)
-                 (setf (gethash (source-path-key path) seen) t))))))
-       (lsp-workspace-index-modules (lsp-server-workspace server))))
-    (nreverse sources)))
+       (lambda (uri analysis)
+         (let ((document (lsp-document-lookup server uri)))
+           (when document
+             (let ((info (analysis-result-semantic-info analysis))
+                   (fallback-path (lsp-document-path document))
+                   (fallback-source (lsp-document-text document)))
+               (when info
+                 (dolist (occurrence (semantic-info-occurrences info))
+                   (add occurrence fallback-path fallback-source)))))))
+       (lsp-server-analyses server))
+      (when (lsp-server-workspace server)
+        (maphash
+         (lambda (name info)
+           (declare (ignore name))
+           (let ((path (workspace-module-info-path info))
+                 (source (workspace-module-info-source info))
+                 (semantic-info
+                   (workspace-module-info-semantic-info info)))
+             (when semantic-info
+               (dolist (occurrence (semantic-info-occurrences semantic-info))
+                 (add occurrence path source)))))
+         (lsp-workspace-index-modules (lsp-server-workspace server)))))
+    (mapcar
+     (lambda (entry)
+       (setf (getf entry :occurrences)
+             (nreverse (getf entry :occurrences)))
+       entry)
+     (nreverse positions))))
 
 (defun lsp-target-occurrence-records (server target include-declaration)
   (let ((records nil)
@@ -1838,22 +1952,23 @@
                         (semantic-occurrence-span occurrence)))))
       (when include-declaration
         (let ((definition-key (lsp-occurrence-definition-key target)))
-          (if definition-key
-              (let* ((path (semantic-occurrence-definition-path target))
-                     (span (semantic-occurrence-definition-span target)))
-                (add-record path (lsp-source-for-path server path) span))
-              (let* ((target-id (semantic-occurrence-target-id target))
-                     (name (semantic-occurrence-name target))
-                     (entries
-                       (or (and (stringp target-id)
-                                (lsp-workspace-entries-for-id
-                                 index target-id))
-                           (lsp-resolve-workspace-entries index name))))
-                (dolist (entry entries)
-                  (add-record
-                   (lsp-workspace-entry-path entry)
-                   (lsp-entry-source-text server entry)
-                   (lsp-workspace-entry-span entry)))))))
+          (when definition-key
+            (let* ((path (semantic-occurrence-definition-path target))
+                   (span (semantic-occurrence-definition-span target)))
+              (add-record path (lsp-source-for-path server path) span)))
+          (unless (eq (semantic-occurrence-target-kind target) :local)
+            (let* ((target-id (semantic-occurrence-target-id target))
+                   (name (semantic-occurrence-name target))
+                   (entries
+                     (or (and (stringp target-id)
+                              (lsp-workspace-entries-for-id
+                               index target-id))
+                         (lsp-resolve-workspace-entries index name))))
+              (dolist (entry entries)
+                (add-record
+                 (lsp-workspace-entry-path entry)
+                 (lsp-entry-source-text server entry)
+                 (lsp-workspace-entry-span entry)))))))
       (nreverse records))))
 
 (defun lsp-record-location-object (server record)
@@ -1877,7 +1992,8 @@
                        (lsp-analyze-document server document)))
                  (occurrence
                    (lsp-target-at-position
-                    server analysis source line character)))
+                    server analysis source line character
+                    (lsp-document-path document))))
             (if (or (null occurrence)
                     (eq (semantic-occurrence-target-kind occurrence)
                         :literal))
@@ -1918,7 +2034,8 @@
                        (lsp-analyze-document server document)))
                  (occurrence
                    (lsp-target-at-position
-                    server analysis source line character)))
+                    server analysis source line character
+                    (lsp-document-path document))))
             (if (or (null occurrence)
                     (eq (semantic-occurrence-target-kind occurrence)
                         :literal))
@@ -1959,7 +2076,8 @@
                        (lsp-analyze-document server document)))
                  (occurrence
                    (lsp-target-at-position
-                    server analysis source line character)))
+                    server analysis source line character
+                    (lsp-document-path document))))
             (if (or (null occurrence)
                     (eq (semantic-occurrence-target-kind occurrence)
                         :literal))
@@ -2845,20 +2963,25 @@
                (when (uiop:directory-exists-p directory)
                  (dolist (file (uiop:directory-files directory))
                    (let* ((name (file-namestring file))
-                          (name-length (length name)))
-                     (when (and (>= name-length 4)
-                                (string= ".ctm" name
-                                         :start2 (- name-length 4))
-                                (not (and (>= name-length 8)
-                                          (string= ".d.ctm" name
-                                                   :start2 (- name-length 8))))
-                                (not (and (>= name-length 8)
-                                          (string= ".ffi.ctm" name
-                                                   :start2 (- name-length 8)))))
+                          (name-length (length name))
+                          (base
+                            (cond
+                              ((and (>= name-length 8)
+                                    (string= ".ffi.ctm" name
+                                             :start2 (- name-length 8)))
+                               nil)
+                              ((and (>= name-length 6)
+                                    (string= ".d.ctm" name
+                                             :start2 (- name-length 6)))
+                               (subseq name 0 (- name-length 6)))
+                              ((and (>= name-length 4)
+                                    (string= ".ctm" name
+                                             :start2 (- name-length 4)))
+                               (subseq name 0 (- name-length 4)))
+                              (t nil))))
+                     (when base
                        (pushnew
-                        (concatenate
-                         'string prefix
-                         (subseq name 0 (- name-length 4)))
+                        (concatenate 'string prefix base)
                         names :test #'string=))))
                  (dolist (subdirectory (uiop:subdirectories directory))
                    (let ((name (file-namestring subdirectory)))

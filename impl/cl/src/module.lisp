@@ -988,8 +988,6 @@
            (length (length name)))
       (when (or (< length 4)
                 (not (string= ".ctm" name :start2 (- length 4)))
-                (and (>= length 6)
-                     (string= ".d.ctm" name :start2 (- length 6)))
                 (and (>= length 8)
                      (string= ".ffi.ctm" name :start2 (- length 8))))
         (module-fail :invalid-entry-file
@@ -1009,20 +1007,42 @@
              (string= root-name file-name
                       :end2 (length root-name)))))))
 
+(defun entry-file-base-name (name)
+  (let ((length (length name)))
+    (cond
+      ((and (>= length 6)
+            (string= ".d.ctm" name :start2 (- length 6)))
+       (subseq name 0 (- length 6)))
+      ((and (>= length 4)
+            (string= ".ctm" name :start2 (- length 4)))
+       (subseq name 0 (- length 4)))
+      (t name))))
+
+(defun module-implementation-sibling-path (file)
+  (let ((name (namestring file)))
+    (let ((length (length name)))
+      (when (and (>= length 6)
+                 (string= ".d.ctm" name :start2 (- length 6)))
+        (pathname
+         (concatenate 'string
+                      (subseq name 0 (- length 6))
+                      ".ctm"))))))
+
 (defun entry-file-module-name (file root-string)
   (let* ((file-name (namestring (truename file)))
          (root-name (namestring
                      (truename (uiop:ensure-directory-pathname root-string))))
          (relative (subseq file-name (length root-name))))
-    (subseq relative 0 (- (length relative) 4))))
+    (entry-file-base-name relative)))
 
 (defun bare-entry-file-context (file)
   (let* ((directory (uiop:pathname-directory-pathname file))
          (name (file-namestring file))
-         (module-name (subseq name 0 (- (length name) 4)))
+         (module-name (entry-file-base-name name))
          (root (root-directory-string directory)))
     (list :root root
           :module module-name
+          :file file
           :search-roots (append (list root) (global-library-roots))
           :entry nil)))
 
@@ -1042,6 +1062,7 @@
                (values
                 (list :root root
                       :module (entry-file-module-name file root)
+                      :file file
                       :search-roots (project-config-search-roots config)
                       :entry (project-config-entry config))
                 nil)))
@@ -1114,7 +1135,17 @@
             diagnostic
             (let* ((root (getf context :root))
                    (module-name (getf context :module))
+                   (file (getf context :file))
+                   (implementation
+                     (and file
+                          (module-implementation-sibling-path file)))
                    (roots (or search-roots (getf context :search-roots))))
+              (when (and implementation
+                         (not (source-exists-p implementation)))
+                (module-fail
+                 :invalid-entry-file
+                 "declaration file has no runnable module implementation"
+                 :details (list :file (namestring file))))
               (multiple-value-bind (checked interface)
                   (check-project-internal root module-name roots)
                 (if (diagnostic-p checked)

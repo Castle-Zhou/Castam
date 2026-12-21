@@ -455,6 +455,38 @@ export { Color }")
     (uiop:delete-directory-tree root :validate t
                                 :if-does-not-exist :ignore)))
 
+(test modules-declaration-file-entry-analysis
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.d.ctm"
+                        "x: Int = 1
+f: (Int) -> Int")
+    (modules-write-file root "bad.ctm" "main: Int = \"oops\"")
+    (let* ((analysis
+             (castam:analyze-file
+              (namestring (merge-pathnames "bad.d.ctm" root))))
+           (paths
+             (mapcar #'castam::diagnostic-path
+                     (castam::analysis-result-diagnostics analysis))))
+      (is (castam::analysis-result-p analysis))
+      (is (some (lambda (path)
+                  (and path (search "bad.d.ctm" path)))
+                paths))
+      (is (some (lambda (path)
+                  (and path (search "bad.ctm" path)))
+                paths)))
+    (uiop:delete-directory-tree root :validate t
+                                :if-does-not-exist :ignore))
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "run.d.ctm" "main: () -> Int")
+    (modules-write-file root "run.ctm" "main = () => 42")
+    (let ((value
+            (castam:run-file
+             (namestring (merge-pathnames "run.d.ctm" root)))))
+      (is (castam::rt-integer-p value))
+      (is (= 42 (castam::rt-integer-value value))))
+    (uiop:delete-directory-tree root :validate t
+                                :if-does-not-exist :ignore)))
+
 (test modules-declaration-cache-fingerprint
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "lib.d.ctm" "f: (Int) -> Int")
