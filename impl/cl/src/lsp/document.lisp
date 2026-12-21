@@ -138,15 +138,39 @@
   (or (lsp-server-root-path server)
       (lsp-directory-pathname path)))
 
+(defun lsp-source-path-equal-p (left right)
+  (and left right
+       (handler-case
+           (or (string= (source-path-key left)
+                        (source-path-key right))
+               (string= (source-path-key (truename left))
+                        (source-path-key (truename right))))
+         (error () nil))))
+
+(defun lsp-prelude-source-path-p (path)
+  (and path
+       (lsp-source-path-equal-p path (prelude-source-pathname))))
+
+(defun lsp-virtual-source-path-p (server path)
+  (let ((virtual-path (lsp-server-virtual-document-path server)))
+    (and path
+         virtual-path
+         (lsp-source-path-equal-p path virtual-path))))
+
 (defun lsp-make-document (server uri text version)
   (let* ((path-string (lsp-uri-decode-path uri))
          (path (uiop:ensure-absolute-pathname
                 (uiop:ensure-pathname path-string)))
-         (project-root (lsp-document-root-for-path server path)))
+         (project-root (lsp-document-root-for-path server path))
+         (module-name
+           (cond
+             ((lsp-prelude-source-path-p path) "std")
+             ((lsp-virtual-source-path-p server path) "builtin")
+             (t (lsp-module-name-for-path path project-root)))))
     (make-lsp-document
      :uri uri
      :path path
-     :module-name (lsp-module-name-for-path path project-root)
+     :module-name module-name
      :project-root project-root
      :version version
      :text text)))

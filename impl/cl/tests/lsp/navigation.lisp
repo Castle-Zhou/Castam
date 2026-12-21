@@ -731,10 +731,12 @@ main: (Point) -> Int = p =>
     (unwind-protect
          (progn
            (is (probe-file path))
-           (is (search "Int :" source))
-           (is (search "Maybe :" source))
-           (is (search "os.print :" source))
-           (dolist (name '("Int" "Maybe" "os.print" "Type"))
+           (is (search "Int:" source))
+           (is (search "Maybe:" source))
+           (is (search "OSWorld:" source))
+           (is (search "os:" source))
+           (is (search "os.print:" source))
+           (dolist (name '("Int" "Maybe" "OSWorld" "os" "os.print" "Type"))
              (let ((entry
                      (find name entries
                            :key #'castam::lsp-workspace-entry-name
@@ -2110,3 +2112,112 @@ f: Maybe -> Int = x => x |> (
                (is (null (castam::analysis-result-diagnostics analysis))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-prelude-document-analysis
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (prelude-path (castam::prelude-source-pathname))
+         (uri (castam::lsp-file-uri prelude-path))
+         (source (castam::read-prelude-source)))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-open-message uri source)
+               (lsp-test-request
+                1 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "Vect(k, A)")))
+               (lsp-test-request 999 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((notifications
+                    (lsp-test-messages-with-method
+                     messages "textDocument/publishDiagnostics"))
+                  (published
+                    (find-if
+                     (lambda (notification)
+                       (let ((params
+                               (castam::json-object-get
+                                notification "params")))
+                         (equal uri
+                                (castam::json-object-get params "uri"))))
+                     notifications)))
+             (is (not (null published)))
+             (is (= 0 (length
+                       (castam::json-array-items
+                        (castam::json-object-get
+                         (castam::json-object-get published "params")
+                         "diagnostics"))))))
+           (let* ((response
+                    (find 1 messages
+                          :key (lambda (message)
+                                 (castam::json-object-get message "id"))
+                          :test #'equal))
+                  (hover (castam::json-object-get response "result")))
+             (is (not (null hover)))
+             (is (search "Vect"
+                         (castam::json-object-get
+                          (castam::json-object-get hover "contents")
+                          "value")))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+
+(test lsp-virtual-document-analysis
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root)))
+    (castam::lsp-ensure-virtual-document server)
+    (let* ((uri (castam::lsp-file-uri
+                 (castam::lsp-server-virtual-document-path server)))
+           (source (castam::lsp-server-virtual-document-source server)))
+      (unwind-protect
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (lsp-test-position-of source "os.print:")))
+                 (lsp-test-request 999 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (let* ((notifications
+                      (lsp-test-messages-with-method
+                       messages "textDocument/publishDiagnostics"))
+                    (published
+                      (find-if
+                       (lambda (notification)
+                         (let ((params
+                                 (castam::json-object-get
+                                  notification "params")))
+                           (equal uri
+                                  (castam::json-object-get params "uri"))))
+                       notifications)))
+               (is (not (null published)))
+               (is (= 0 (length
+                         (castam::json-array-items
+                          (castam::json-object-get
+                           (castam::json-object-get published "params")
+                           "diagnostics"))))))
+             (let* ((response
+                      (find 1 messages
+                            :key (lambda (message)
+                                   (castam::json-object-get message "id"))
+                            :test #'equal))
+                    (hover (castam::json-object-get response "result")))
+               (is (not (null hover)))
+               (is (search "os.print"
+                           (castam::json-object-get
+                            (castam::json-object-get hover "contents")
+                            "value")))))
+        (castam::lsp-cleanup-virtual-document server)
+        (uiop:delete-directory-tree root :validate t
+                                    :if-does-not-exist :ignore)))))

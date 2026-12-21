@@ -206,6 +206,84 @@
                     :semantic-info semantic-info
                     :interface (unless diagnostics interface))))))))))
 
+(defun analyze-prelude-source (source &key path (module-name "std"))
+  (unless (stringp source)
+    (let ((diagnostic
+            (make-diagnostic
+             :phase :parse
+             :code :invalid-source
+             :message "source must be a string"
+             :path path)))
+      (return-from analyze-prelude-source
+        (make-analysis-result
+         :module-name module-name
+         :source source
+         :path path
+         :diagnostics (list diagnostic)
+         :semantic-info
+         (make-semantic-info :module-name module-name)))))
+  (let ((*diagnostic-source* source)
+        (*diagnostic-path*
+          (if path
+              (namestring path)
+              (namestring (prelude-source-pathname)))))
+    (multiple-value-bind (surface parse-diagnostics)
+        (parse-source-recovering source)
+      (if parse-diagnostics
+          (make-analysis-result
+           :module-name module-name
+           :source source
+           :path path
+           :surface surface
+           :diagnostics (normalize-diagnostics parse-diagnostics)
+           :semantic-info (make-semantic-info :module-name module-name))
+          (if (string= source *prelude-source*)
+              (let* ((snapshot (prelude-snapshot-for-source source))
+                     (semantic-info
+                       (prelude-snapshot-semantic-info snapshot)))
+                (make-analysis-result
+                 :module-name "std"
+                 :source source
+                 :path path
+                 :surface surface
+                 :diagnostics nil
+                 :semantic-info semantic-info))
+              (handler-case
+                  (multiple-value-bind (state pending diagnostics)
+                      (elaborate-prelude-program
+                       surface :module-name module-name :recover-p t)
+                    (declare (ignore pending))
+                    (let* ((semantic-info
+                             (make-semantic-info
+                              :module-name module-name
+                              :occurrences
+                              (reverse
+                               (elaboration-state-semantic-occurrences
+                                state))
+                              :definitions
+                              (reverse
+                               (elaboration-state-semantic-definitions
+                                state))))
+                           (diagnostics
+                             (normalize-diagnostics diagnostics)))
+                      (make-analysis-result
+                       :module-name module-name
+                       :source source
+                       :path path
+                       :surface surface
+                       :diagnostics diagnostics
+                       :semantic-info semantic-info)))
+                (castam-elaboration-error (condition)
+                  (make-analysis-result
+                   :module-name module-name
+                   :source source
+                   :path path
+                   :surface surface
+                   :diagnostics
+                   (list (castam-elaboration-error-diagnostic condition))
+                   :semantic-info
+                   (make-semantic-info :module-name module-name)))))))))
+
 ;;;; Source store with in-memory overlay
 
 (defstruct source-store

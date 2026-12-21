@@ -65,22 +65,63 @@
      "source" "castam"
      "message" (diagnostic-message diagnostic))))
 
+(defun lsp-virtual-document-semantic-info (server)
+  (let ((entries (or (lsp-server-virtual-document-entries server)
+                     (lsp-ensure-virtual-document server))))
+    (make-semantic-info
+     :module-name "builtin"
+     :occurrences nil
+     :definitions
+     (mapcar
+      (lambda (entry)
+        (make-semantic-definition
+         :name (lsp-workspace-entry-name entry)
+         :id (lsp-workspace-entry-id entry)
+         :kind (lsp-workspace-entry-kind entry)
+         :signature (lsp-workspace-entry-signature entry)
+         :span (lsp-workspace-entry-span entry)
+         :path (lsp-workspace-entry-path entry)
+         :documentation (lsp-workspace-entry-documentation entry)))
+      entries))))
+
+(defun lsp-analyze-virtual-document (server source path-string)
+  (let ((*diagnostic-source* source)
+        (*diagnostic-path* path-string))
+    (multiple-value-bind (surface parse-diagnostics)
+        (parse-source-recovering source)
+      (declare (ignore parse-diagnostics))
+      (make-analysis-result
+       :module-name "builtin"
+       :source source
+       :path path-string
+       :surface surface
+       :diagnostics nil
+       :semantic-info (lsp-virtual-document-semantic-info server)))))
+
 (defun lsp-analyze-source-for-document (server document source)
   (let* ((path (lsp-document-path document))
          (path-string (namestring path))
          (store (lsp-server-source-store server)))
-    (let ((*diagnostic-source* source)
-          (*diagnostic-path* path-string)
-          (*source-store* store))
-      (multiple-value-bind (surface parse-diagnostics)
-          (parse-source-recovering source)
-        (analyze-program-in-project
-         surface
-         (lsp-document-module-name document)
-         (lsp-document-project-root document)
-         :source-store store
-         :path path-string
-         :parse-diagnostics parse-diagnostics)))))
+    (cond
+      ((lsp-prelude-source-path-p path)
+       (let ((*diagnostic-source* source)
+             (*diagnostic-path* path-string))
+         (analyze-prelude-source source :path path-string)))
+      ((lsp-virtual-source-path-p server path)
+       (lsp-analyze-virtual-document server source path-string))
+      (t
+       (let ((*diagnostic-source* source)
+             (*diagnostic-path* path-string)
+             (*source-store* store))
+         (multiple-value-bind (surface parse-diagnostics)
+             (parse-source-recovering source)
+           (analyze-program-in-project
+            surface
+            (lsp-document-module-name document)
+            (lsp-document-project-root document)
+            :source-store store
+            :path path-string
+            :parse-diagnostics parse-diagnostics)))))))
 
 (defun lsp-analyze-document (server document)
   (lsp-analyze-source-for-document
@@ -681,12 +722,29 @@
         (repl-format-doc-string (repl-core-term-doc signature)))
     (error () nil)))
 
+(defun lsp-single-line-display (text)
+  (let ((output (make-string-output-stream))
+        (space-p nil))
+    (loop for character across text
+          do (if (member character '(#\Space #\Tab #\NewLine #\Return))
+                 (unless space-p
+                   (write-char #\Space output)
+                   (setf space-p t))
+                 (progn
+                   (write-char character output)
+                   (setf space-p nil))))
+    (string-trim " " (get-output-stream-string output))))
+
 (defvar *lsp-virtual-document-counter* 0)
 
 (defun lsp-builtin-declarations ()
-  (let ((environment (standard-core-environment))
+  (let ((environment
+          (elaboration-state-snapshot-global-env
+           (prelude-snapshot-state
+            (prelude-snapshot-for-source *prelude-source*))))
         (seen (make-hash-table :test #'equal))
         (types nil)
+        (values nil)
         (oracles nil))
     (flet ((add-declaration (name id kind)
              (unless (gethash name seen)
@@ -699,6 +757,9 @@
                         (and signature
                              (lsp-format-core-signature
                               signature "builtin")))
+                      (formatted
+                        (and formatted
+                             (lsp-single-line-display formatted)))
                       (display
                         (or formatted
                             (cond
@@ -720,12 +781,19 @@
                   (add-declaration (car entry) (cdr entry)
                                    :builtin-type)))
             (when declaration (push declaration types)))))
+      (dolist (entry *builtin-value-names*)
+        (let ((declaration
+                (add-declaration (car entry) (cdr entry) :alias)))
+          (when declaration (push declaration values))))
       (dolist (entry *builtin-oracle-names*)
         (let ((declaration
                 (add-declaration (car entry) (cdr entry) :oracle)))
           (when declaration (push declaration oracles))))
       (append
        (sort types #'string<
+             :key (lambda (declaration)
+                    (getf declaration :name)))
+       (sort values #'string<
              :key (lambda (declaration)
                     (getf declaration :name)))
        (sort oracles #'string<
@@ -741,52 +809,80 @@
            (uiop:temporary-directory))))
     (merge-pathnames "builtins.ctm" directory)))
 
+(defun lsp-virtual-builtin-source-and-spans (declarations)
+  (let* ((header "// Castam builtin declarations (read-only)")
+         (declare-lines
+           (mapcar
+            (lambda (declaration)
+              (format nil "~A: ~A"
+                      (getf declaration :name)
+                      (getf declaration :display)))
+            declarations))
+         (raw-source
+           (format nil "~A~%~{~A~%~}" header declare-lines))
+         (formatted (format-source raw-source))
+         (source (if (stringp formatted) formatted raw-source))
+         (spans (make-hash-table :test #'equal)))
+    (handler-case
+        (multiple-value-bind (program diagnostics)
+            (parse-source-recovering source)
+          (declare (ignore diagnostics))
+          (dolist (item (surface-program-items program))
+            (when (surface-signature-p item)
+              (let ((name (surface-signature-name item)))
+                (setf (gethash name spans)
+                      (prefix-span (surface-span item)
+                                   (length name)))))))
+      (error () nil))
+    (if (every (lambda (declaration)
+                 (gethash (getf declaration :name) spans))
+               declarations)
+        (values source spans)
+        (let ((fallback-spans (make-hash-table :test #'equal))
+              (line 2))
+          (dolist (declaration declarations)
+            (let ((name (getf declaration :name)))
+              (setf (gethash name fallback-spans)
+                    (make-span
+                     :start-line line
+                     :start-column 1
+                     :end-line line
+                     :end-column (1+ (length name)))))
+            (incf line))
+          (values (format nil "~A~%~{~A~%~}" header declare-lines)
+                  fallback-spans)))))
+
 (defun lsp-ensure-virtual-document (server)
   (or (lsp-server-virtual-document-entries server)
       (let* ((path (lsp-virtual-document-pathname))
-             (declarations (lsp-builtin-declarations))
-             (line 2)
-             (lines (list "// Castam builtin declarations (read-only)"))
-             (specs nil))
-        (dolist (declaration declarations)
-          (let* ((name (getf declaration :name))
-                 (span
-                   (make-span
-                    :start-line line
-                    :start-column 1
-                    :end-line line
-                    :end-column (1+ (length name)))))
-            (push (append declaration (list :span span)) specs)
-            (push (format nil "~A : ~A"
-                          name (getf declaration :display))
-                  lines)
-            (incf line)))
-        (let* ((specs (nreverse specs))
-               (source (format nil "~{~A~%~}" (nreverse lines)))
-               (entries
-                 (mapcar
-                  (lambda (spec)
-                    (make-lsp-workspace-entry
-                     :name (getf spec :name)
-                     :id (getf spec :id)
-                     :kind (getf spec :kind)
-                     :signature (getf spec :signature)
-                     :path path
-                     :span (getf spec :span)
-                     :source source
-                     :module-name "builtin"))
-                  specs)))
-          (ensure-directories-exist path)
-          (with-open-file (stream path
-                                  :direction :output
-                                  :if-exists :supersede
-                                  :if-does-not-exist :create
-                                  :external-format :utf-8)
-            (write-string source stream))
-          (setf (lsp-server-virtual-document-path server) path
-                (lsp-server-virtual-document-source server) source
-                (lsp-server-virtual-document-entries server) entries)
-          entries))))
+             (declarations (lsp-builtin-declarations)))
+        (multiple-value-bind (source spans)
+            (lsp-virtual-builtin-source-and-spans declarations)
+          (let ((entries
+                  (mapcar
+                   (lambda (declaration)
+                     (let ((name (getf declaration :name)))
+                       (make-lsp-workspace-entry
+                        :name name
+                        :id (getf declaration :id)
+                        :kind (getf declaration :kind)
+                        :signature (getf declaration :signature)
+                        :path path
+                        :span (gethash name spans)
+                        :source source
+                        :module-name "builtin")))
+                   declarations)))
+            (ensure-directories-exist path)
+            (with-open-file (stream path
+                                    :direction :output
+                                    :if-exists :supersede
+                                    :if-does-not-exist :create
+                                    :external-format :utf-8)
+              (write-string source stream))
+            (setf (lsp-server-virtual-document-path server) path
+                  (lsp-server-virtual-document-source server) source
+                  (lsp-server-virtual-document-entries server) entries)
+            entries)))))
 
 (defun lsp-builtin-workspace-entries (server)
   (lsp-ensure-virtual-document server))
