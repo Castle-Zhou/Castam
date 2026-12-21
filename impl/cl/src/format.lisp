@@ -955,9 +955,12 @@
       (fmt-node (surface-instance-binding-implementation node) 0)
       :style :inline))
     (surface-namespace
-     (fconcat (fmt-node (surface-namespace-target node) 0)
-              (ftext " ")
-              (fmt-node (surface-namespace-body node) 0)))
+     (fmt-prefix-body-doc
+      (fconcat (ftext "namespace ")
+               (fmt-node (surface-namespace-target node) 0)
+               (ftext " ="))
+      (fmt-node (surface-namespace-body node) 0)
+      :style :inline))
     (surface-mutual
      (fconcat
       (ftext "mutual ")

@@ -215,7 +215,7 @@ importImpl "std/map"
 
 `.d.ctm` 是 Castam 的声明文件，承担类似 TypeScript `.d.ts` 的职责，只描述类型、接口和签名，不包含运行时实现。它有两种用法：与同名 `.ctm` 配对的声明覆盖层，以及只有声明文件的独立类型声明模块。编辑器还会把核心与内建神谕汇总成只读虚拟文档 `builtins.d.ctm` 用于跳转和 hover。
 
-`oracle` 只是实现来源标记，不是名字语法豁免。`oracle` 声明可以写在普通 `.ctm` 模块，也可以写在 `.d.ctm` 声明文件。带点的名字不能作为顶层声明或 `oracle` 名字出现，限定名只能通过普通类型命名空间块产生，例如 `Array { oracle fromVect: ... }`，不能写 `oracle Array.fromVect: ...`。
+`oracle` 只是实现来源标记，不是名字语法豁免。`oracle` 声明可以写在普通 `.ctm` 模块，也可以写在 `.d.ctm` 声明文件。带点的名字不能作为顶层声明或 `oracle` 名字出现，限定名只能通过普通类型命名空间块产生，例如 `namespace Array = { oracle fromVect: ... }`，不能写 `oracle Array.fromVect: ...`。
 
 ### 配对声明覆盖层
 
@@ -255,7 +255,7 @@ exportImpl { ShapeShow(Shape) }
 命名空间块可以混合普通成员与 `oracle` 成员，命名空间成员本身必须是普通标识符：
 
 ```ctm
-Point {
+namespace Point = {
   oracle nativeShow: (Point) -> String
   label: (Point) -> String = p => nativeShow(p)
 }

@@ -66,7 +66,7 @@ export { sqrt }
 ```ctm
 Point = newtype Int
 
-Point {
+namespace Point = {
   oracle nativeShow: (Point) -> String
   label: (Point) -> String = p => nativeShow(p)
 }

@@ -47,7 +47,9 @@
   type-param-count
   subgoals
   binder-count
-  span)
+  span
+  path
+  method-spans)
 
 (defparameter *unrestricted-interface-id* "std:Unrestricted")
 (defparameter *unrestricted-interface-name* "Unrestricted")
@@ -595,6 +597,43 @@
               (values core type t))
             (values nil nil nil)))))
 
+(defun dictionary-solution-instance-id (meta-value)
+  (when (sem-meta-p meta-value)
+    (let ((cell (sem-meta-cell meta-value)))
+      (when (meta-cell-solved-p cell)
+        (let ((core (meta-cell-solution-core cell)))
+          (cond
+            ((core-global-p core) (core-global-id core))
+            ((and (core-app-group-p core)
+                  (core-global-p (core-app-group-function core)))
+             (core-global-id (core-app-group-function core)))
+            (t nil)))))))
+
+(defun resolved-instance-method-location (state dictionary-metas method-name)
+  (dolist (entry dictionary-metas)
+    (let* ((binder (car entry))
+           (meta-value (cdr entry))
+           (role-data (core-binder-role-data binder))
+           (interface-id (getf role-data :interface-id))
+           (instance-id (dictionary-solution-instance-id meta-value))
+           (instance
+             (and instance-id
+                  (find instance-id
+                        (elaboration-state-instances state)
+                        :key #'instance-info-id
+                        :test #'string=))))
+      (when (and instance
+                 (or (null interface-id)
+                     (string= interface-id
+                              (instance-info-interface-id instance))))
+        (let ((span (cdr (assoc method-name
+                                (instance-info-method-spans instance)
+                                :test #'string=))))
+          (when span
+            (return-from resolved-instance-method-location
+              (values (instance-info-path instance) span)))))))
+  (values nil nil))
+
 ;;; Instance registration
 
 (defun surface-referenced-variable-names (surface)
@@ -694,6 +733,16 @@
       (setf result (cons (cons (surface-binding-name binding) binding)
                          result)))
     (nreverse result)))
+
+(defun instance-method-spans (implementation)
+  (let ((body (surface-impl-body implementation)))
+    (when (and body (surface-combination-p body))
+      (loop for entry in (record-pattern-bindings body)
+            for name = (car entry)
+            for binding = (cdr entry)
+            collect (cons name
+                          (prefix-span (surface-span binding)
+                                       (length name)))))))
 
 (defun elaborate-instance-head-core
     (state implicit-context interface head-surface type-param-count implicit-binders)
@@ -939,7 +988,10 @@
                         :type-param-count type-param-count
                         :subgoals subgoals
                         :binder-count (length implicit-binders)
-                        :span span)))
+                        :span span
+                        :path *diagnostic-path*
+                        :method-spans
+                        (instance-method-spans implementation))))
                 (dolist (existing (elaboration-state-instances state))
                   (when (and (string= (instance-info-interface-id existing)
                                       (instance-info-interface-id instance))
@@ -1174,7 +1226,8 @@
                  :type-param-count type-param-count
                  :subgoals subgoals
                  :binder-count (length implicit-binders)
-                 :span (surface-span node))))))))))
+                 :span (surface-span node)
+                 :path *diagnostic-path*)))))))))
 
 (defun canonical-pattern-bindings (var-level-map base)
   (let ((table (make-hash-table :test #'eql)))

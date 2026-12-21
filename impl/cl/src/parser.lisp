@@ -993,31 +993,43 @@
      :items (nreverse items)
      :span (span-between start-token (parser-peek parser -1)))))
 
-(defun parse-namespace (parser left start-token)
+(defun parse-namespace (parser)
   "parse a type namespace block"
-  (let ((start-brace (parser-expect-punctuator parser "{"))
-        (items '()))
-    (loop until (parser-punctuator-p parser "}")
-          do (push (if (parser-keyword-p parser "oracle")
-                       (parse-oracle parser)
-                       (parse-item parser))
-                   items)
-             (when (parser-punctuator-p parser ",")
-               (parser-consume parser)))
-    (let* ((end-brace (parser-expect-punctuator parser "}"))
-           (items (nreverse items))
-           (body
-             (if (and items (every #'surface-signature-p items))
-                 (make-surface-combination-type
-                  :keys items
-                  :span (span-between start-brace end-brace))
-                 (make-surface-combination
-                  :keys items
-                  :span (span-between start-brace end-brace)))))
-      (make-surface-namespace
-       :target left
-       :body body
-       :span (span-between start-token (parser-peek parser -1))))))
+  (let* ((start-token (parser-expect-keyword parser "namespace"))
+         (target-token (parser-peek parser)))
+    (unless (eq (token-kind target-token) :identifier)
+      (signal-parser-error
+       parser
+       (format nil
+               "expected a namespace target, got ~S"
+               (token-lexeme target-token))))
+    (parser-consume parser)
+    (parser-expect-punctuator parser "=")
+    (let ((start-brace (parser-expect-punctuator parser "{"))
+          (items '()))
+      (loop until (parser-punctuator-p parser "}")
+            do (push (if (parser-keyword-p parser "oracle")
+                         (parse-oracle parser)
+                         (parse-item parser))
+                     items)
+               (when (parser-punctuator-p parser ",")
+                 (parser-consume parser)))
+      (let* ((end-brace (parser-expect-punctuator parser "}"))
+             (items (nreverse items))
+             (body
+               (if (and items (every #'surface-signature-p items))
+                   (make-surface-combination-type
+                    :keys items
+                    :span (span-between start-brace end-brace))
+                   (make-surface-combination
+                    :keys items
+                    :span (span-between start-brace end-brace)))))
+        (make-surface-namespace
+         :target (make-surface-variable
+                  :name (token-lexeme target-token)
+                  :span (token-span target-token))
+         :body body
+         :span (span-between start-token (parser-peek parser -1)))))))
 
 (defun parse-interface-heading (parser)
   "parse interface parameters and list-level constraints"
@@ -1329,11 +1341,6 @@
       (if (< +lambda-priority+ min-binding-power)
         (values left nil)
         (values (parse-lambda parser left start-token) t)))
-     ((and (parser-punctuator-p parser "{")
-           (or (surface-variable-p left)
-               (surface-projection-p left))
-           (>= +postfix-priority+ min-binding-power))
-      (values (parse-namespace parser left start-token) t))
      (implicit-node
       (values implicit-node t))
      (rule
@@ -1488,6 +1495,8 @@
 (defun parse-module-item (parser)
   "parse a top-level module item"
   (cond
+   ((parser-keyword-p parser "namespace")
+    (parse-namespace parser))
    ((parser-keyword-p parser "oracle")
     (parse-oracle parser))
    ((parser-keyword-p parser "importImpl")
@@ -1537,9 +1546,6 @@
    ((and (eq (token-kind (parser-peek parser)) :identifier)
          (token-punctuator-p (parser-peek parser 1) "("))
     (parse-instance-binding parser))
-   ((and (eq (token-kind (parser-peek parser)) :identifier)
-         (token-punctuator-p (parser-peek parser 1) "{"))
-    (parse-expression parser))
    (t
     (let ((name-token (parser-peek parser)))
       (unless (eq (token-kind name-token) :identifier)
@@ -1725,13 +1731,13 @@
                   (next (when (< (1+ index) (length tokens))
                           (aref tokens (1+ index)))))
               (or (member lexeme
-                          '("oracle" "import" "importImpl" "export"
-                            "exportImpl")
+                          '("namespace" "oracle" "import" "importImpl"
+                            "export" "exportImpl")
                           :test #'string=)
                   (and next
                        (eq (token-kind next) :punctuator)
                        (member (token-lexeme next)
-                               '(":" "=" "<-" "(" "{" "@")
+                               '(":" "=" "<-" "(" "@")
                                :test #'string=)))))
            (t nil)))))
 

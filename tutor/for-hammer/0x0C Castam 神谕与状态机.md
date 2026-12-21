@@ -33,7 +33,7 @@ World: (M: Type) -> (s: M) -> Type
 ```ctm
 oracle Array: (Nat, Type) -> Type
 
-Array {
+namespace Array = {
   oracle fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
   oracle toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
 }

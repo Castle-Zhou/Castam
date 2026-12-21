@@ -2652,6 +2652,41 @@
     branches (surface-span node) expected-type)
    expected-type))
 
+(defun surface-method-reference-span (surface)
+  (cond
+    ((surface-projection-p surface)
+     (surface-projection-key-span surface))
+    ((surface-variable-p surface)
+     (surface-span surface))
+    (t nil)))
+
+(defun new-semantic-occurrences-since (state before)
+  (loop for tail on (elaboration-state-semantic-occurrences state)
+        until (eq tail before)
+        collect (car tail)))
+
+(defun find-method-occurrence (occurrences surface)
+  (let ((span (surface-method-reference-span surface)))
+    (when span
+      (find-if (lambda (occurrence)
+                 (and (eq (semantic-occurrence-target-kind occurrence)
+                          :method)
+                      (span-equal-p (semantic-occurrence-span occurrence)
+                                    span)))
+               occurrences))))
+
+(defun update-method-occurrence
+    (state occurrence function-type dictionary-metas)
+  (when occurrence
+    (let ((method-name (semantic-occurrence-name occurrence)))
+      (multiple-value-bind (path span)
+          (resolved-instance-method-location
+           state dictionary-metas method-name)
+        (when (and path span)
+          (setf (semantic-occurrence-type occurrence) function-type
+                (semantic-occurrence-definition-path occurrence) path
+                (semantic-occurrence-definition-span occurrence) span))))))
+
 (defun elaborate-application-infer (state context node &optional expected-type)
   (let* ((function-surface (surface-application-function node))
          (arguments (surface-application-arguments node))
@@ -2763,35 +2798,41 @@
                state context name arguments (surface-span node) node)
             (return-from elaborate-application-infer
               (values core type))))))
-    (multiple-value-bind (core-function function-type)
-        (let ((*threaded-allow-implicit* nil))
-          (elaborate-infer state context function-surface))
-      (let ((cur-core core-function)
-            (cur-type function-type)
-            (threaded-p *threaded-allow-implicit*))
-        (loop while (pi-group-implicit-p cur-type)
-              do (let ((binders
-                         (core-pi-group-binders
-                          (sem-pi-group-term cur-type)))
-                       (prior-values nil)
-                       (core-arguments nil))
-                   (dolist (binder binders)
-                     (multiple-value-bind (meta-core meta-value)
-                         (elaborate-implicit-binder-meta
-                          state context cur-type binder prior-values
-                          (surface-span node))
-                       (push meta-core core-arguments)
-                       (setf prior-values
-                             (append prior-values (list meta-value)))))
-                   (setf cur-core
-                         (make-core-app-group
-                          :function cur-core
-                          :arguments (nreverse core-arguments)
-                          :span (surface-span node))
-                         cur-type
-                         (instantiate-pi-result cur-type prior-values))))
-        (setf core-function cur-core
-              function-type cur-type)
+    (let ((occurrences-before
+            (elaboration-state-semantic-occurrences state)))
+      (multiple-value-bind (core-function function-type)
+          (let ((*threaded-allow-implicit* nil))
+            (elaborate-infer state context function-surface))
+        (let ((cur-core core-function)
+              (cur-type function-type)
+              (threaded-p *threaded-allow-implicit*)
+              (dictionary-metas nil))
+          (loop while (pi-group-implicit-p cur-type)
+                do (let ((binders
+                           (core-pi-group-binders
+                            (sem-pi-group-term cur-type)))
+                         (prior-values nil)
+                         (core-arguments nil))
+                     (dolist (binder binders)
+                       (multiple-value-bind (meta-core meta-value)
+                           (elaborate-implicit-binder-meta
+                            state context cur-type binder prior-values
+                            (surface-span node))
+                         (when (eq (core-binder-role binder) :dictionary)
+                           (push (cons binder meta-value)
+                                 dictionary-metas))
+                         (push meta-core core-arguments)
+                         (setf prior-values
+                               (append prior-values (list meta-value)))))
+                     (setf cur-core
+                           (make-core-app-group
+                            :function cur-core
+                            :arguments (nreverse core-arguments)
+                            :span (surface-span node))
+                           cur-type
+                           (instantiate-pi-result cur-type prior-values))))
+          (setf core-function cur-core
+                function-type cur-type)
         (unless (sem-pi-group-p function-type)
           (elaborate-fail :not-a-function
                           "function position does not have a PiGroup type"
@@ -2834,7 +2875,12 @@
                             :details (list :expected expected-count
                                            :actual actual-count)))
           (let ((prior-values nil)
-                (core-arguments nil))
+                (core-arguments nil)
+                (method-occurrence
+                  (find-method-occurrence
+                   (new-semantic-occurrences-since
+                    state occurrences-before)
+                   function-surface)))
             (dolist (argument arguments)
               (let* ((domain
                        (instantiate-pi-domain function-type prior-values))
@@ -2847,6 +2893,9 @@
                       (append prior-values
                               (list (safe-elaborate-evaluate-core
                                      core-argument context global-env))))))
+            (resolve-ready-constraints state)
+            (update-method-occurrence
+             state method-occurrence function-type dictionary-metas)
             (let ((result-core
                     (make-core-app-group
                      :function core-function
@@ -2858,7 +2907,50 @@
                   (elaborate-threaded-saturate
                    state context result-core result-type
                    (surface-span node))
-                  (values result-core result-type)))))))))
+                  (values result-core result-type))))))))))
+
+(defun namespace-combination-type (state target-name span)
+  (multiple-value-bind (members target-id found)
+      (namespace-members-for-target state target-name)
+    (when found
+      (let* ((global-env (elaboration-state-global-env state))
+             (fields
+               (loop for member in members
+                     for name = (car member)
+                     for id = (cdr member)
+                     for definition = (lookup-core-definition global-env id)
+                     for signature = (and definition
+                                          (core-definition-signature definition))
+                     when signature
+                     collect (make-core-field
+                              :name name
+                              :type signature
+                              :multiplicity :default
+                              :relevance :runtime
+                              :span (or (core-definition-span definition)
+                                        span)))))
+        (when fields
+          (values
+           (kernel-evaluate-type
+            global-env (empty-kernel-context)
+            (make-core-record-type :fields fields :span span))
+           target-id))))))
+
+(defun record-namespace-object-occurrence
+    (state object-surface object-name)
+  (when (surface-variable-p object-surface)
+    (multiple-value-bind (type target-id)
+        (namespace-combination-type
+         state object-name (surface-span object-surface))
+      (when type
+        (record-semantic-occurrence
+         state
+         :name object-name
+         :span (surface-span object-surface)
+         :target-kind :type
+         :target-id target-id
+         :type type
+         :details (list :namespace-p t))))))
 
 (defun elaborate-projection-infer (state context node)
   (let* ((global-env (elaboration-state-global-env state))
@@ -2891,6 +2983,8 @@
                :span key-span
                :target-kind :oracle :target-id oracle-id
                :type type))
+            (record-namespace-object-occurrence
+             state object-surface object-name)
             (return-from elaborate-projection-infer
               (values core type)))))
       (when (and (string= (surface-variable-name object-surface) "std")

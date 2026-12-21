@@ -135,12 +135,12 @@ f1(c2 as Comb1)               // 正确，独特组合允许显式转换
 
 ## 类型命名空间
 
-独特类型有稳定的类型身份，可以挂一组类型命名空间。用 `类型名 {}` 定义命名空间，用 `类型名.名字` 访问命名空间中的键。结构类型（比如普通组合）没有稳定身份，不能挂类型命名空间：
+独特类型有稳定的类型身份，可以挂一组类型命名空间。用 `namespace` 关键字定义命名空间，用类似投影的 `.` 访问命名空间中的键。结构类型（比如普通组合）没有稳定身份，不能挂类型命名空间：
 
 ```ctm
 PIN = newtype String
 
-PIN {
+namespace PIN = {
   isValid: (PIN) -> Bool
   empty: PIN = "" as PIN
 }
@@ -151,7 +151,7 @@ PIN {
 ```ctm
 Comb1 = newtype { x: Int, y: Int }
 
-Comb1 {
+namespace Comb1 = {
   norm: (Comb1) -> Int
   norm = (c) => c.x * c.x + c.y * c.y
 

@@ -23,7 +23,7 @@ oracle Reader: Type
 
 oracle Writer: Type
 
-Reader {
+namespace Reader = {
   oracle readLine: affine Reader ->
     affine IO -> { result: ReadLine, reader: affine Reader, io: affine IO },
   oracle readAll: affine Reader ->
@@ -33,7 +33,7 @@ Reader {
     affine IO -> { result: Result(Unit, IOError), io: affine IO }
 }
 
-Writer {
+namespace Writer = {
   oracle writeString: String ->
     affine Writer ->
       affine IO ->
@@ -186,7 +186,7 @@ Fin <- (@Z) => Void <| (@S(k)) => choice { FZ, FS(Fin(k)) }
 
 oracle Array: (Nat, Type) -> Type
 
-Array {
+namespace Array = {
   oracle fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A),
   oracle toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A),
   oracle at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A,
@@ -196,11 +196,11 @@ Array {
     Maybe(Array(len, A))
 }
 
-Int { oracle parse: String -> Maybe(Int) }
+namespace Int = { oracle parse: String -> Maybe(Int) }
 
 oracle Seed: Type
 
-Seed {
+namespace Seed = {
   oracle fromInt: Int -> Seed,
   oracle next: Seed -> { result: Int, seed: Seed }
 }
@@ -643,7 +643,7 @@ Mod(UInt64) = impl {
   mod = (x, y) => modUInt64(x, y)
 }
 
-String {
+namespace String = {
   oracle length: String -> Nat,
   oracle charAt: (Nat, String) -> Maybe(Char),
   oracle toChars: String -> List(Char),
@@ -661,7 +661,7 @@ String {
   oracle contains: (String, String) -> Bool
 }
 
-Char {
+namespace Char = {
   oracle isDigit: Char -> Bool,
   oracle isAlpha: Char -> Bool,
   oracle isSpace: Char -> Bool,
@@ -694,7 +694,7 @@ oracle zipWithVect: <A: Type, B: Type, C: Type, n: erase Nat>(
 plus: (Nat, Nat) -> Nat
 plus <- (@Z, b) => b <| (@S(a), b) => S(plus(a, b))
 
-Array {
+namespace Array = {
   oracle concat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->
     Array(plus(n, m), A)
 }

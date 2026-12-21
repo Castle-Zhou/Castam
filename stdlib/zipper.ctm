@@ -72,7 +72,7 @@ TreePath <- (A: Type) => choice {
 TreeZipper: (A: Type) -> Type
 TreeZipper <- (A: Type) => choice { MkTreeZipper(Tree(A), TreePath(A)) }
 
-TreeZipper {
+namespace TreeZipper = {
   fromTree: <A: Type>(Tree(A)) -> TreeZipper(A),
   fromTree = <A: Type>(tree) => MkTreeZipper(tree, AtRoot),
   focus: <A: Type>(TreeZipper(A)) -> Tree(A),

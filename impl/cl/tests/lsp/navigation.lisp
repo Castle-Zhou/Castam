@@ -3169,3 +3169,248 @@ f: Box -> Int = b => b |> (
                  (is (search "n: Int" usage-hover)))))
         (uiop:delete-directory-tree root :validate t
                                     :if-does-not-exist :ignore)))))
+
+(test lsp-hover-skips-keywords-and-wildcards
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "Choice = choice { Box(Int), Empty }
+f: affine IO -> Choice -> affine IO = io => c => c |> (
+    (@Box(_)) => io
+    <| (@Empty) => io
+  )"))
+    (flet ((at (needle offset)
+             (let* ((position (lsp-test-position-of source needle))
+                    (line (castam::json-object-get position "line"))
+                    (character
+                      (+ (castam::json-object-get position "character")
+                         offset)))
+               (castam::lsp-json-object
+                "line" line "character" character))))
+      (unwind-protect
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "affine IO -> Choice" 0)))
+                 (lsp-test-request
+                  2 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "(@Box(_))" 6)))
+                 (lsp-test-request
+                  3 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "io =>" 0)))
+                 (lsp-test-request 4 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (flet ((hover-result (id)
+                      (castam::json-object-get
+                       (lsp-test-response-by-id messages id)
+                       "result")))
+               (is (eq :null (hover-result 1)))
+               (is (eq :null (hover-result 2)))
+               (let* ((response (hover-result 3))
+                      (hover-text
+                        (and response
+                             (castam::json-object-get
+                              (castam::json-object-get response "contents")
+                              "value"))))
+                 (is (not (null response)))
+                 (is (search "io: affine IO" hover-text)))))
+        (uiop:delete-directory-tree root :validate t
+                                    :if-does-not-exist :ignore)))))
+
+(test lsp-operator-hover-specialization-and-definition
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "addTest: (Int, Int) -> Int = (a, b) => a + b
+lessTest: (Int, Int) -> Bool = (a, b) => a < b"))
+    (flet ((at (needle offset)
+             (let* ((position (lsp-test-position-of source needle))
+                    (line (castam::json-object-get position "line"))
+                    (character
+                      (+ (castam::json-object-get position "character")
+                         offset)))
+               (castam::lsp-json-object
+                "line" line "character" character))))
+      (unwind-protect
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "a + b" 2)))
+                 (lsp-test-request
+                  2 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "a < b" 2)))
+                 (lsp-test-request
+                  3 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "a < b" 3)))
+                 (lsp-test-request
+                  4 "textDocument/definition"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "a < b" 2)))
+                 (lsp-test-request
+                  5 "textDocument/definition"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "a < b" 3)))
+                 (lsp-test-request 6 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (labels ((result (id)
+                        (castam::json-object-get
+                         (lsp-test-response-by-id messages id)
+                         "result"))
+                      (hover-value (id)
+                      (let ((hover (result id)))
+                        (and hover
+                             (castam::json-object-get
+                              (castam::json-object-get hover "contents")
+                              "value")))))
+               (let* ((add-hover (hover-value 1))
+                      (less-hover (hover-value 2))
+                      (less-edge-hover (hover-value 3))
+                      (less-response (result 2))
+                      (less-hover-range
+                        (castam::json-object-get less-response "range"))
+                      (less-definition (result 4))
+                      (less-edge-definition (result 5))
+                      (less-position
+                        (lsp-test-position-of source "a < b"))
+                      (expected-line
+                        (castam::json-object-get less-position "line"))
+                      (expected-character
+                        (+ 2 (castam::json-object-get
+                              less-position "character")))
+                      (prelude-source (castam::read-prelude-source))
+                      (prelude-lines
+                        (uiop:split-string prelude-source
+                                           :separator '(#\Newline)))
+                      (impl-line
+                        (position-if
+                         (lambda (line)
+                           (search "less = (x, y) => ltInt(x, y)" line))
+                         prelude-lines))
+                      (impl-character
+                        (search "less" (nth impl-line prelude-lines))))
+                 (is (search "add: (Int, Int) -> Int" add-hover))
+                 (is (search "less: (Int, Int) -> Bool" less-hover))
+                 (is (search "less: (Int, Int) -> Bool"
+                             less-edge-hover))
+                 (is (not (null less-hover-range)))
+                 (when less-hover-range
+                   (let ((start (castam::json-object-get
+                                 less-hover-range "start"))
+                         (end (castam::json-object-get
+                               less-hover-range "end")))
+                     (is (= expected-line
+                            (castam::json-object-get start "line")))
+                     (is (= expected-character
+                            (castam::json-object-get start "character")))
+                     (is (= (1+ expected-character)
+                            (castam::json-object-get end "character")))))
+                 (dolist (definition
+                          (list less-definition less-edge-definition))
+                   (is (not (null definition)))
+                   (when definition
+                     (let* ((location
+                              (first (castam::json-array-items definition)))
+                            (range
+                              (castam::json-object-get location "range"))
+                            (start
+                              (castam::json-object-get range "start")))
+                       (is (string=
+                            (castam::lsp-file-uri
+                             (castam::prelude-source-pathname))
+                            (castam::json-object-get location "uri")))
+                       (is (= impl-line
+                              (castam::json-object-get start "line")))
+                       (is (= impl-character
+                              (castam::json-object-get
+                               start "character")))))))))
+        (uiop:delete-directory-tree root :validate t
+                                    :if-does-not-exist :ignore)))))
+
+(test lsp-hover-type-namespace-objects
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "PIN = newtype String
+namespace PIN = {
+  answer: Int = 41
+  double: (Int) -> Int = x => x * 2
+}
+useParse: String -> Maybe(Int) = s => Int.parse(s)
+main: () -> Int = () => PIN.answer + PIN.double(1)"))
+    (flet ((at (needle offset)
+             (let* ((position (lsp-test-position-of source needle))
+                    (line (castam::json-object-get position "line"))
+                    (character
+                      (+ (castam::json-object-get position "character")
+                         offset)))
+               (castam::lsp-json-object
+                "line" line "character" character))))
+      (unwind-protect
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "Int.parse(s)" 0)))
+                 (lsp-test-request
+                  2 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "PIN.answer + PIN.double" 0)))
+                 (lsp-test-request 3 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (labels ((hover-value (id)
+                        (let* ((response
+                                 (lsp-test-response-by-id messages id))
+                               (hover (and response
+                                           (castam::json-object-get
+                                            response "result"))))
+                          (and hover
+                               (castam::json-object-get
+                                (castam::json-object-get hover "contents")
+                                "value")))))
+               (let ((int-hover (hover-value 1))
+                     (pin-hover (hover-value 2)))
+                 (is (not (null int-hover)))
+                 (is (search "namespace Int: { parse: String -> Maybe(Int) }"
+                             int-hover))
+                 (is (not (null pin-hover)))
+                 (is (search "namespace PIN: { answer: Int, double: Int -> Int }"
+                             pin-hover)))))
+        (uiop:delete-directory-tree root :validate t
+                                    :if-does-not-exist :ignore)))))

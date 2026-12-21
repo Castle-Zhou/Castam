@@ -107,6 +107,13 @@
    :definition-span definition-span
    :details (list :local-binding-p t)))
 
+(defun span-equal-p (left right)
+  (and left right
+       (= (span-start-line left) (span-start-line right))
+       (= (span-start-column left) (span-start-column right))
+       (= (span-end-line left) (span-end-line right))
+       (= (span-end-column left) (span-end-column right))))
+
 (defun span-contained-p (inner outer)
   (and inner outer
        (or (< (span-start-line outer) (span-start-line inner))

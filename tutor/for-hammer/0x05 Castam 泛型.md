@@ -167,7 +167,7 @@ boolToNat =
 ```ctm
 Box = (A: Type) => newtype { value: A }
 
-Box {
+namespace Box = {
   make: <A: Type>(A) -> Box(A)
   make = (x) => { value = x } as Box(A)
 

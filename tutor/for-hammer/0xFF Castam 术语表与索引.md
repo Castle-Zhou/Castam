@@ -122,7 +122,7 @@ p.name
 ```ctm
 PIN = newtype String
 
-PIN {
+namespace PIN = {
   isValid: (PIN) -> Bool
 }
 

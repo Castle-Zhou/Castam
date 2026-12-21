@@ -452,14 +452,14 @@
     (is (= 2 (length (castam::surface-mutual-items node))))
     (is (every #'castam::surface-binding-recursive-p
                (castam::surface-mutual-items node))))
-  (let ((node (expr "PIN { empty: PIN = \"\" as PIN }")))
+  (let ((node (first-item "namespace PIN = { empty: PIN = \"\" as PIN }")))
     (is (castam::surface-namespace-p node))
     (is (string= "PIN" (castam::surface-variable-name
                         (castam::surface-namespace-target node))))
     (is (castam::surface-combination-p (castam::surface-namespace-body node))))
   (is (null (castam::surface-combination-keys
-             (castam::surface-namespace-body (expr "PIN {}")))))
-  (is (castam::surface-namespace-p (first-item "PIN { empty: PIN = \"\" as PIN }"))))
+             (castam::surface-namespace-body (first-item "namespace PIN = {}")))))
+  (is (castam::surface-namespace-p (first-item "namespace PIN = { empty: PIN = \"\" as PIN }"))))
 
 (test modules
   (is (string= "src/util/color"
@@ -553,7 +553,8 @@
                     "@{a @} = value"
                     "@{value = @Some(x)} = value"
                     "import()"
-                    "exportImpl <A: Type>"))
+                    "exportImpl <A: Type>"
+                    "PIN { empty: PIN = \"\" as PIN }"))
     (signals castam::parser-error
       (parse-program-raw source))))
 
@@ -571,7 +572,7 @@
     (is (string= "nativeSin" (castam::surface-oracle-name item))))
   (let* ((program
            (parse-program-raw
-            "Point { oracle nativeShow: (Int) -> String }"))
+            "namespace Point = { oracle nativeShow: (Int) -> String }"))
          (item (first (castam::surface-program-items program)))
          (entry
            (first (castam::surface-combination-entries
@@ -591,7 +592,7 @@ Eq = interface (A: Type) => { eq: (A, A) -> Bool }
 Eq(Bool) = impl { eq = (@True, @True) => True <| (@False, @False) => True <| _ => False }
 parity = mutual { even <- (@Z) => True <| (@S(k)) => odd(k), odd <- (@Z) => False <| (@S(k)) => even(k) }
 PIN = newtype String
-PIN { empty: PIN = \"\" as PIN }
+namespace PIN = { empty: PIN = \"\" as PIN }
 color = import(\"src/util/color\")
 importImpl \"src/util/color\"
 export { Bool, not, PIN }

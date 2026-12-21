@@ -64,7 +64,7 @@
                       (stdlib-write-file
                        root "types.ctm"
                        "PIN = newtype String
-PIN {
+namespace PIN = {
   answer: Int = 41
 }
 export { PIN }")

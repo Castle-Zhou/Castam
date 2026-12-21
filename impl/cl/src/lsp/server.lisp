@@ -732,7 +732,7 @@
                     (<= start-column column)))
            (or (< line end-line)
                (and (= line end-line)
-                    (< column end-column)))))))
+                    (<= column end-column)))))))
 
 (defun lsp-span-distance (span)
   (when span
@@ -762,11 +762,25 @@
                       (semantic-occurrence-span occurrence))))
               (semantic-info-occurrences semantic-info)))))
     (first
-     (sort candidates #'<
-           :key (lambda (occurrence)
-                  (or (lsp-span-distance
-                       (semantic-occurrence-span occurrence))
-                      most-positive-fixnum))))))
+     (sort candidates
+           (lambda (left right)
+             (let* ((left-span (semantic-occurrence-span left))
+                    (right-span (semantic-occurrence-span right))
+                    (left-starts
+                      (and left-span
+                           (= (span-start-line left-span) line1)
+                           (= (span-start-column left-span) column)))
+                    (right-starts
+                      (and right-span
+                           (= (span-start-line right-span) line1)
+                           (= (span-start-column right-span) column))))
+               (cond
+                 ((and left-starts (not right-starts)) t)
+                 ((and right-starts (not left-starts)) nil)
+                 (t (< (or (lsp-span-distance left-span)
+                           most-positive-fixnum)
+                       (or (lsp-span-distance right-span)
+                           most-positive-fixnum))))))))))
 
 (defun lsp-token-char-p (character)
   (and character
@@ -1180,28 +1194,28 @@
             (if occurrence
                 (let ((target-kind (semantic-occurrence-target-kind occurrence))
                       (target-id (semantic-occurrence-target-id occurrence))
-                      (name (semantic-occurrence-name occurrence)))
+                      (name (semantic-occurrence-name occurrence))
+                      (definition-path
+                        (semantic-occurrence-definition-path occurrence))
+                      (definition-span
+                        (semantic-occurrence-definition-span occurrence)))
                   (cond
-                    ((eq target-kind :local)
-                     (let ((path (semantic-occurrence-definition-path
-                                  occurrence))
-                           (span (semantic-occurrence-definition-span
-                                  occurrence)))
-                       (when (and path span)
-                         (let* ((same-p
-                                  (string=
-                                   (source-path-key path)
-                                   (source-path-key
-                                    (lsp-document-path document))))
-                                (location
-                                  (lsp-location-object
-                                   server
-                                   (if same-p
-                                       (lsp-document-path document)
-                                       (pathname path))
-                                   (if same-p source nil)
-                                   span)))
-                           (when location (push location locations))))))
+                    ((and definition-path definition-span)
+                     (let* ((same-p
+                              (string=
+                               (source-path-key definition-path)
+                               (source-path-key
+                                (lsp-document-path document))))
+                            (location
+                              (lsp-location-object
+                               server
+                               (if same-p
+                                   (lsp-document-path document)
+                                   (pathname definition-path))
+                               (if same-p source nil)
+                               definition-span)))
+                       (when location (push location locations))))
+                    ((eq target-kind :local) nil)
                     (t
                      (when (stringp target-id)
                        (dolist (entry
@@ -1252,9 +1266,15 @@
                  (name nil)
                  (type-text nil)
                  (expansion-lines nil)
-                 (documentation nil))
+                 (documentation nil)
+                 (range-span nil)
+                 (namespace-p nil))
             (if occurrence
-                (let* ((occurrence-name
+                (let* ((occurrence-span
+                         (semantic-occurrence-span occurrence))
+                       (occurrence-details
+                         (semantic-occurrence-details occurrence))
+                       (occurrence-name
                          (semantic-occurrence-name occurrence))
                        (target-kind
                          (semantic-occurrence-target-kind occurrence))
@@ -1295,6 +1315,10 @@
                            (lsp-format-core-signature
                             entry-expansion-core module-name))))
                   (setf name occurrence-name
+                        range-span occurrence-span
+                        namespace-p
+                        (and (listp occurrence-details)
+                             (getf occurrence-details :namespace-p))
                         type-text
                         (or display-type
                             (when (and entry
@@ -1326,44 +1350,43 @@
                              (lsp-resolve-workspace-entries
                               index identifier))
                            (entry (first entries)))
-                      (let* ((module-name
-                               (lsp-document-module-name document))
-                             (entry-expansion-core
-                               (when entry
-                                 (lsp-workspace-entry-expansion entry)))
-                             (entry-newtype-expansion
-                               (when (and entry entry-expansion-core
-                                          (core-newtype-p
-                                           entry-expansion-core))
-                                 (lsp-core-newtype-chain-lines
-                                  index
-                                  (lsp-workspace-entry-name entry)
-                                  entry-expansion-core
-                                  module-name
-                                  (list (lsp-workspace-entry-id entry)))))
-                             (entry-expansion
-                               (when (and entry-expansion-core
-                                          (not (core-newtype-p
-                                                entry-expansion-core)))
-                                 (lsp-format-core-signature
-                                  entry-expansion-core module-name))))
-                        (setf name identifier
-                              type-text
-                              (when (and entry
-                                         (lsp-workspace-entry-signature
-                                          entry))
-                                (lsp-format-core-signature
-                                 (lsp-workspace-entry-signature entry)
-                                 module-name))
-                              expansion-lines
-                              (cond
-                                (entry-newtype-expansion
-                                 entry-newtype-expansion)
-                                (entry-expansion
-                                 (list (format nil "~A = ~A"
-                                               identifier entry-expansion))))
-                              documentation
-                              (when entry
+                      (when entry
+                        (let* ((module-name
+                                 (lsp-document-module-name document))
+                               (entry-expansion-core
+                                 (lsp-workspace-entry-expansion entry))
+                               (entry-newtype-expansion
+                                 (when (and entry-expansion-core
+                                            (core-newtype-p
+                                             entry-expansion-core))
+                                   (lsp-core-newtype-chain-lines
+                                    index
+                                    (lsp-workspace-entry-name entry)
+                                    entry-expansion-core
+                                    module-name
+                                    (list (lsp-workspace-entry-id
+                                           entry)))))
+                               (entry-expansion
+                                 (when (and entry-expansion-core
+                                            (not (core-newtype-p
+                                                  entry-expansion-core)))
+                                   (lsp-format-core-signature
+                                    entry-expansion-core module-name))))
+                          (setf name identifier
+                                type-text
+                                (when (lsp-workspace-entry-signature entry)
+                                  (lsp-format-core-signature
+                                   (lsp-workspace-entry-signature entry)
+                                   module-name))
+                                expansion-lines
+                                (cond
+                                  (entry-newtype-expansion
+                                   entry-newtype-expansion)
+                                  (entry-expansion
+                                   (list (format nil "~A = ~A"
+                                                 identifier
+                                                 entry-expansion))))
+                                documentation
                                 (lsp-workspace-entry-documentation
                                  entry))))))))
             (if (null name)
@@ -1371,8 +1394,11 @@
                 (let ((parts nil))
                   (when type-text
                     (push
-                     (format nil "```castam~%~A: ~A~%```"
-                             name type-text)
+                     (if namespace-p
+                         (format nil "```castam~%namespace ~A: ~A~%```"
+                                 name type-text)
+                         (format nil "```castam~%~A: ~A~%```"
+                                 name type-text))
                      parts))
                   (when expansion-lines
                     (push
@@ -1384,11 +1410,16 @@
                   (when (and documentation
                              (plusp (length documentation)))
                     (push documentation parts))
-                  (lsp-json-object
-                   "contents"
-                   (lsp-json-object
-                    "kind" "markdown"
-                    "value" (format nil "~{~A~%~^~%~}" (nreverse parts)))))))))))
+                  (let ((contents
+                          (lsp-json-object
+                           "kind" "markdown"
+                           "value" (format nil "~{~A~%~^~%~}"
+                                           (nreverse parts)))))
+                    (if range-span
+                        (lsp-json-object
+                         "contents" contents
+                         "range" (lsp-range-object source range-span))
+                        (lsp-json-object "contents" contents))))))))))
 
 (defun lsp-completion-kind (entry)
   (case (lsp-workspace-entry-kind entry)
@@ -2463,7 +2494,7 @@
 
 (defparameter *lsp-keywords*
   '("import" "importImpl" "export" "exportImpl" "oracle"
-    "interface" "impl" "choice" "newtype" "total" "mutual"
+    "namespace" "interface" "impl" "choice" "newtype" "total" "mutual"
     "where" "let" "do" "in" "if" "then" "else" "affine" "linear"
     "erase" "as" "module"))
 

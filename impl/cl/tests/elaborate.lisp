@@ -290,8 +290,8 @@ y: Int = 1"))))
           (elab-code "v: { x: Int, y: Int } = { x = 1, y = \"bad\" }")))
   (is (eq :unknown-name
           (elab-code "v: { x: Int, y: Int } = { x = 1, y = z }")))
-  (is (eq :unsupported-namespace
-          (elab-code "x = PIN { y: Int = 1 }"))))
+  (signals castam::parser-error
+    (elab-code "PIN { y: Int = 1 }")))
 
 (test elaborate-where-bindings
   (is (castam::checked-program-p
@@ -337,7 +337,7 @@ main: Int = 1 where n"))))
 (test elaborate-type-namespaces
   (is (castam::checked-program-p
        (elab-ok "PIN = newtype String
-PIN {
+namespace PIN = {
   isValid: (PIN) -> Bool
   isValid = p => True
   empty: PIN = \"\" as PIN
@@ -346,7 +346,7 @@ PIN {
              (let ((value
                      (castam:run-source
                       "PIN = newtype String
-PIN {
+namespace PIN = {
   answer: Int = 41
   one: Int = answer - 40
   double: (Int) -> Int = x => x * 2
@@ -357,7 +357,7 @@ main: () -> Int = () => PIN.answer + PIN.one")))
              (let ((value
                      (castam:run-source
                       "PIN = newtype String
-PIN {
+namespace PIN = {
   double: (Int) -> Int = x => x * 2
 }
 main: () -> Int = () => PIN.double(21)")))
@@ -366,7 +366,7 @@ main: () -> Int = () => PIN.double(21)")))
              (let ((value
                      (castam:run-source
                       "PIN = newtype String
-PIN {
+namespace PIN = {
   count: (Nat) -> Nat
   count <- (@Z) => Z
          <| (@S(k)) => S(count(k))
@@ -377,7 +377,7 @@ main: () -> Nat = () => PIN.count(2)")))
              (let ((value
                      (castam:run-source
                       "Comb1 = newtype { x: Int, y: Int }
-Comb1 {
+namespace Comb1 = {
   Coords = { x: Int, y: Int }
 }
 @{ Coords } = Comb1
@@ -388,7 +388,7 @@ main: () -> Int = () => c.x")))
              (let ((value
                      (castam:run-source
                       "Box = (A: Type) => newtype { value: A }
-Box {
+namespace Box = {
   make: <A: Type>(A) -> Box(A)
   make = <A: Type>(x) => { value = x } as Box(A)
   get: <A: Type>(Box(A)) -> A
@@ -398,22 +398,22 @@ main: () -> Int = () => Box.get(Box.make(7))")))
                (castam::oracle-format-value value))))
   (is (eq :duplicate-definition
           (elab-code "PIN = newtype String
-PIN { x: Int = 1, x: Int = 2 }")))
+namespace PIN = { x: Int = 1, x: Int = 2 }")))
   (is (eq :missing-definition
           (elab-code "PIN = newtype String
-PIN { isValid: (PIN) -> Bool }")))
+namespace PIN = { isValid: (PIN) -> Bool }")))
   (is (eq :invalid-namespace-target
           (elab-code "R = { x: Int }
-R { y: Int = 1 }")))
+namespace R = { y: Int = 1 }")))
   (is (eq :invalid-namespace-target
-          (elab-code "PIN { y: Int = 1 }"))))
+          (elab-code "namespace PIN = { y: Int = 1 }"))))
 
 (test elaborate-namespace-destructuring
   (is (equal "42"
              (let ((value
                      (castam:run-source
                       "PIN = newtype String
-PIN {
+namespace PIN = {
   answer: Int = 41
   double: (Int) -> Int = x => x * 2
 }
@@ -424,7 +424,7 @@ main: () -> Int = () =>
              (let ((value
                      (castam:run-source
                       "PIN = newtype String
-PIN { answer: Int = 41 }
+namespace PIN = { answer: Int = 41 }
 main: () -> Int = () =>
   let @{ answer } = PIN in answer")))
                (castam::oracle-format-value value))))
@@ -432,7 +432,7 @@ main: () -> Int = () =>
              (let ((value
                      (castam:run-source
                       "PIN = newtype String
-PIN { answer: Int = 41 }
+namespace PIN = { answer: Int = 41 }
 main: () -> Int = () =>
   let @{ result @ answer } = PIN in result")))
                (castam::oracle-format-value value))))
@@ -440,14 +440,14 @@ main: () -> Int = () =>
              (let ((value
                      (castam:run-source
                       "PIN = newtype String
-PIN { answer: Int = 41 }
+namespace PIN = { answer: Int = 41 }
 main: () -> Int = () => (answer + 1 where PIN)")))
                (castam::oracle-format-value value))))
   (is (equal "42"
              (let ((value
                      (castam:run-source
                       "PIN = newtype String
-PIN { answer: Int = 41 }
+namespace PIN = { answer: Int = 41 }
 @ = PIN
 main: () -> Int = () => answer + 1")))
                (castam::oracle-format-value value))))
@@ -455,7 +455,7 @@ main: () -> Int = () => answer + 1")))
              (let ((value
                      (castam:run-source
                       "PIN = newtype String
-PIN { answer: Int = 41 }
+namespace PIN = { answer: Int = 41 }
 @{ result @ answer } = PIN
 main: () -> Int = () => result")))
                (castam::oracle-format-value value))))
@@ -466,15 +466,15 @@ main: () -> Int = () => result")))
                (castam::oracle-format-value value))))
   (is (eq :missing-field
           (elab-code "PIN = newtype String
-PIN { answer: Int = 41 }
+namespace PIN = { answer: Int = 41 }
 main: Int = let @{ nope } = PIN in 1")))
   (is (eq :duplicate-binding
           (elab-code "PIN = newtype String
-PIN { answer: Int = 1, other: Int = 2 }
+namespace PIN = { answer: Int = 1, other: Int = 2 }
 main: Int = let @{ a @ answer, a @ other } = PIN in a")))
   (is (eq :duplicate-definition
           (elab-code "PIN = newtype String
-PIN { answer: Int = 41 }
+namespace PIN = { answer: Int = 41 }
 @ = PIN
 answer: Int = 1"))))
 

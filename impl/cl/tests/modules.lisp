@@ -300,7 +300,7 @@ Color = choice { Red, Green }
 Point = { x: Int, y: Int }
 BoxOf <- (A: Type) => choice { Box(A) }
 LocalSized = interface (A: Type) => { size: (A) -> Int }
-Color { oracle showColor: (Color) -> String }")
+namespace Color = { oracle showColor: (Color) -> String }")
          (valid-program (parse-program-raw valid-source)))
     (multiple-value-bind (allowed diagnostics)
         (castam::validate-declaration-items
@@ -314,7 +314,7 @@ Color { oracle showColor: (Color) -> String }")
             (list "f = (x: Int) => x + 1" :runtime-definition)
             (list "x = impl {}" :impl)
             (list "@Some(x) = Some(1)" :pattern-binding)
-            (list "PIN { y = 1 }" :runtime-definition)))
+            (list "namespace PIN = { y = 1 }" :runtime-definition)))
     (let* ((source (first case))
            (program (parse-program-raw source)))
       (multiple-value-bind (allowed diagnostics)
@@ -932,7 +932,7 @@ main: () -> Float = () => nope(1.0)")
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "geo.ctm"
                         "Point = newtype Int
-Point {
+namespace Point = {
   oracle cSqrtPoint: (Float) -> Float
 }
 oracle cSqrt: (Float) -> Float
@@ -960,7 +960,7 @@ main: () -> Float = () => sqrtPoint(16.0) + sqrt(9.0)")
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "ns.d.ctm"
                         "Point = newtype Int
-Point { oracle cSqrtPoint: (Float) -> Float }")
+namespace Point = { oracle cSqrtPoint: (Float) -> Float }")
     (modules-write-file root "ns.ffi.ctm"
                         "target = \"native\"
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
