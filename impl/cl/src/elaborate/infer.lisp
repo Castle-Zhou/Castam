@@ -4,6 +4,16 @@
 (defvar *current-choice-nominal-id* nil)
 (defvar *definition-coverage-complete-p* t)
 
+(defvar *threaded-token-scope* nil)
+(defvar *threaded-allow-implicit* nil)
+
+(defstruct threaded-token
+  name
+  type
+  multiplicity
+  span
+  used-p)
+
 (declaim (ftype (function (t t t) (values t t)) elaborate-infer)
          (ftype (function (t t t t) t) elaborate-check))
 
@@ -2735,9 +2745,11 @@
             (return-from elaborate-application-infer
               (values core type))))))
     (multiple-value-bind (core-function function-type)
-        (elaborate-infer state context function-surface)
+        (let ((*threaded-allow-implicit* nil))
+          (elaborate-infer state context function-surface))
       (let ((cur-core core-function)
-            (cur-type function-type))
+            (cur-type function-type)
+            (threaded-p *threaded-allow-implicit*))
         (loop while (pi-group-implicit-p cur-type)
               do (let ((binders
                          (core-pi-group-binders
@@ -2767,7 +2779,7 @@
                           node
                           :actual function-type
                           :term core-function))
-        (when expected-type
+        (when (and expected-type (not threaded-p))
           (let* ((binders
                    (core-pi-group-binders (sem-pi-group-term function-type)))
                  (depth (kernel-context-depth context))
@@ -2793,33 +2805,41 @@
                  t)))))
         (let* ((binders
                  (core-pi-group-binders (sem-pi-group-term function-type)))
-               (expected-count (length binders)))
-          (unless (= expected-count (length arguments))
+               (expected-count (length binders))
+               (actual-count (length arguments)))
+          (unless (= expected-count actual-count)
             (elaborate-fail :arity-mismatch
                             (format nil "expected ~D argument~:P, got ~D"
-                                    expected-count (length arguments))
+                                    expected-count actual-count)
                             node
                             :details (list :expected expected-count
-                                           :actual (length arguments))))
+                                           :actual actual-count)))
           (let ((prior-values nil)
                 (core-arguments nil))
             (dolist (argument arguments)
               (let* ((domain
                        (instantiate-pi-domain function-type prior-values))
                      (core-argument
-                       (elaborate-check state context argument domain)))
+                       (let ((*threaded-allow-implicit* nil))
+                         (elaborate-check state context argument domain))))
                 (push core-argument core-arguments)
                 (resolve-ready-constraints state)
                 (setf prior-values
                       (append prior-values
                               (list (safe-elaborate-evaluate-core
                                      core-argument context global-env))))))
-            (values
-             (make-core-app-group
-              :function core-function
-              :arguments (nreverse core-arguments)
-              :span (surface-span node))
-             (instantiate-pi-result function-type prior-values))))))))
+            (let ((result-core
+                    (make-core-app-group
+                     :function core-function
+                     :arguments (nreverse core-arguments)
+                     :span (surface-span node)))
+                  (result-type
+                    (instantiate-pi-result function-type prior-values)))
+              (if threaded-p
+                  (elaborate-threaded-saturate
+                   state context result-core result-type
+                   (surface-span node))
+                  (values result-core result-type)))))))))
 
 (defun elaborate-projection-infer (state context node)
   (let* ((global-env (elaboration-state-global-env state))
@@ -4183,6 +4203,11 @@
       full-core)))
 
 (defun elaborate-let-infer-node (state context node)
+  (when (surface-let-threaded-p node)
+    (elaborate-fail
+     :threaded-let-outside-do
+     "let! is only allowed directly inside a do block"
+     node))
   (multiple-value-bind (specs namespace-p)
       (namespace-destructuring-specs
        state context
@@ -4199,7 +4224,8 @@
          (else-surface (surface-let-else-branch node))
          (body-surface (surface-let-body node)))
     (multiple-value-bind (core-value value-type)
-        (elaborate-infer state context (surface-let-value node))
+        (let ((*threaded-allow-implicit* nil))
+          (elaborate-infer state context (surface-let-value node)))
       (let* ((plan (elaborate-pattern
                     state context pattern value-type
                     (core-expression-known-multiplicity
@@ -4234,6 +4260,11 @@
           (values full-core result-type))))))
 
 (defun elaborate-let-check-node (state context node expected-type)
+  (when (surface-let-threaded-p node)
+    (elaborate-fail
+     :threaded-let-outside-do
+     "let! is only allowed directly inside a do block"
+     node))
   (multiple-value-bind (specs namespace-p)
       (namespace-destructuring-specs
        state context
@@ -4251,7 +4282,8 @@
          (else-surface (surface-let-else-branch node))
          (body-surface (surface-let-body node)))
     (multiple-value-bind (core-value value-type)
-        (elaborate-infer state context (surface-let-value node))
+        (let ((*threaded-allow-implicit* nil))
+          (elaborate-infer state context (surface-let-value node)))
       (let* ((plan (elaborate-pattern
                     state context pattern value-type
                     (core-expression-known-multiplicity
@@ -4388,6 +4420,719 @@
                :span span)))
        (elaborate-let-check-node
         state context let-node expected-type)))))
+
+;;; Threaded do blocks
+
+(defun threaded-reset-used-flags ()
+  (dolist (token *threaded-token-scope*)
+    (setf (threaded-token-used-p token) nil)))
+
+(defun threaded-types-equal-p (left right)
+  (multiple-value-bind (ok reason)
+      (convert-type (force-semantic-value left)
+                    (force-semantic-value right))
+    (declare (ignore reason))
+    ok))
+
+(defun threaded-type-head-equal-p (left right)
+  (let ((left (unwrap-semantic-multiplicity
+               (force-semantic-value left)))
+        (right (unwrap-semantic-multiplicity
+                (force-semantic-value right))))
+    (and (sem-neutral-p left)
+         (sem-neutral-p right)
+         (let ((left-head (sem-neutral-head left))
+               (right-head (sem-neutral-head right)))
+           (and (eq (sem-neutral-head-kind left-head)
+                    (sem-neutral-head-kind right-head))
+                (equal (sem-neutral-head-value left-head)
+                       (sem-neutral-head-value right-head))
+                (= (length (sem-neutral-spine left))
+                   (length (sem-neutral-spine right))))))))
+
+(defun threaded-binder-required-multiplicity (binder domain)
+  (let ((binder-multiplicity
+          (core-effective-binder-multiplicity binder)))
+    (if (eq binder-multiplicity :erased)
+        :erased
+        (mc-combine binder-multiplicity
+                    (mc-semantic-outer-multiplicity domain)))))
+
+(defun threaded-token-candidates (domain required)
+  (loop for token in *threaded-token-scope*
+        when (and (threaded-types-equal-p
+                   (threaded-token-type token) domain)
+                  (multiplicity-compatible-p
+                   (threaded-token-multiplicity token) required))
+          collect token))
+
+(defun threaded-token-core-variable (context token span)
+  (multiple-value-bind (index binding)
+      (elaborate-context-lookup context (threaded-token-name token))
+    (unless binding
+      (elaborate-fail
+       :threaded-token-missing
+       (format nil "token ~S is not bound in the current context"
+               (threaded-token-name token))
+       nil
+       :span span))
+    (make-core-var :index index :span span)))
+
+(defun threaded-token-semantic-value (state context token span)
+  (let ((core (threaded-token-core-variable context token span)))
+    (safe-elaborate-evaluate-core
+     core context (elaboration-state-global-env state))))
+
+(defun threaded-select-binder-token
+    (state context domain required span &key (allow-non-token-stop nil))
+  (declare (ignore state context))
+  (let ((candidates (threaded-token-candidates domain required)))
+    (cond
+      ((= 1 (length candidates))
+       (first candidates))
+      ((> (length candidates) 1)
+       (elaborate-fail
+        :threaded-token-ambiguous
+        "multiple active tokens match an implicit token parameter"
+        nil
+        :span span
+        :expected domain
+        :details (list :tokens (mapcar #'threaded-token-name candidates)))
+       nil)
+      ((and allow-non-token-stop
+            (not (member required '(:affine :linear))))
+       nil)
+      (t
+       (if (member required '(:affine :linear))
+           (elaborate-fail
+            :threaded-token-missing
+            "no active token matches an implicit token parameter"
+            nil
+            :span span
+            :expected domain
+            :details (list :required required))
+           nil)))))
+
+(defun threaded-pi-group-saturation-args
+    (state context pi-value span)
+  (let* ((binders (core-pi-group-binders (sem-pi-group-term pi-value)))
+         (prior-values nil)
+         (core-arguments nil)
+         (selected-tokens nil))
+    (dolist (binder binders)
+      (let* ((domain (instantiate-pi-domain pi-value prior-values))
+             (required
+               (threaded-binder-required-multiplicity binder domain))
+             (token
+               (threaded-select-binder-token
+                state context domain required span
+                :allow-non-token-stop t)))
+        (unless token
+          (return-from threaded-pi-group-saturation-args
+            (values nil nil nil)))
+        (let ((core-argument
+                (threaded-token-core-variable context token span)))
+          (push token selected-tokens)
+          (push core-argument core-arguments)
+          (setf prior-values
+                (append prior-values
+                        (list (threaded-token-semantic-value
+                               state context token span)))))))
+    (values (nreverse core-arguments)
+            (nreverse selected-tokens)
+            (instantiate-pi-result pi-value prior-values))))
+
+(defun elaborate-threaded-saturate (state context core type span)
+  (if (or (null *threaded-token-scope*)
+          (not *threaded-allow-implicit*))
+      (values core type)
+      (let ((cur-core core)
+            (cur-type type))
+        (loop
+          (let ((forced (force-semantic-value cur-type)))
+            (unless (sem-pi-group-p forced)
+              (return (values cur-core cur-type)))
+            (multiple-value-bind (arguments tokens result-type)
+                (threaded-pi-group-saturation-args
+                 state context forced span)
+              (unless arguments
+                (return (values cur-core cur-type)))
+              (dolist (token tokens)
+                (setf (threaded-token-used-p token) t))
+              (setf cur-core
+                    (make-core-app-group
+                     :function cur-core
+                     :arguments arguments
+                     :span span)
+                    cur-type result-type)))))))
+
+(defun threaded-normalize-result-type (type)
+  (unwrap-semantic-multiplicity
+   (unwrap-semantic-newtype (force-semantic-value type))))
+
+(defun threaded-do-token-entries (state context node)
+  (let ((entries nil)
+        (seen nil))
+    (dolist (token (surface-do-tokens node))
+      (let ((name (surface-do-token-name token))
+            (span (surface-do-token-span token)))
+        (when (member name seen :test #'string=)
+          (elaborate-fail
+           :duplicate-binding
+           (format nil "duplicate do token ~S" name)
+           node
+           :span span
+           :details (list :name name)))
+        (push name seen)
+        (multiple-value-bind (index binding)
+            (elaborate-context-lookup context name)
+          (unless binding
+            (elaborate-fail
+             :unknown-name
+             (format nil "do token ~S is not bound in scope" name)
+             node
+             :span span
+             :details (list :name name)))
+          (let* ((type (kernel-binding-type binding))
+                 (multiplicity
+                   (core-expression-known-multiplicity
+                    state context
+                    (make-core-var :index index :span span))))
+            (record-local-binding-occurrence
+             state name span type
+             (kernel-binding-span binding))
+            (push (make-threaded-token
+                   :name name
+                   :type type
+                   :multiplicity multiplicity
+                   :span span
+                   :used-p nil)
+                  entries)))))
+    (nreverse entries)))
+
+(defun threaded-result-pattern (user-pattern record-type tokens value-node)
+  (let* ((fields (core-record-type-fields
+                  (sem-record-type-term record-type)))
+         (field-names (mapcar #'core-field-name fields))
+         (has-result (member "result" field-names :test #'equal))
+         (entries nil))
+    (unless (or has-result
+                (surface-wildcard-pattern-p user-pattern))
+      (elaborate-fail
+       :missing-field
+       "operation result record has no result field"
+       value-node
+       :details (list :field "result")))
+    (dolist (field fields)
+      (let ((name (core-field-name field)))
+        (cond
+          ((string= name "result")
+           (push (make-surface-record-pattern-entry
+                  :key name
+                  :pattern user-pattern
+                  :span (surface-span user-pattern))
+                 entries))
+          (t
+           (let ((token
+                   (find name tokens
+                         :key #'threaded-token-name
+                         :test #'string=)))
+             (when token
+               (push (make-surface-record-pattern-entry
+                      :key name
+                      :pattern (make-surface-variable-pattern
+                                :name name
+                                :span (threaded-token-span token))
+                      :span (threaded-token-span token))
+                     entries)))))))
+    (make-surface-record-pattern
+     :entries (nreverse entries)
+     :span (surface-span user-pattern))))
+
+(defun threaded-update-tokens-for-record
+    (state body-context fields tokens)
+  (let ((result nil))
+    (dolist (token tokens)
+      (let* ((name (threaded-token-name token))
+             (field (find name fields
+                          :key #'core-field-name
+                          :test #'string=)))
+        (cond
+          (field
+           (multiple-value-bind (index binding)
+               (elaborate-context-lookup body-context name)
+             (unless binding
+               (elaborate-fail
+                :threaded-token-missing
+                (format nil "token ~S is not bound after let! binding"
+                        name)
+                nil
+                :span (threaded-token-span token)))
+             (push (make-threaded-token
+                    :name name
+                    :type (kernel-binding-type binding)
+                    :multiplicity
+                    (core-expression-known-multiplicity
+                     state body-context
+                     (make-core-var
+                      :index index
+                      :span (threaded-token-span token)))
+                    :span (threaded-token-span token)
+                    :used-p nil)
+                   result)))
+          ((not (threaded-token-used-p token))
+           (push (make-threaded-token
+                  :name name
+                  :type (threaded-token-type token)
+                  :multiplicity (threaded-token-multiplicity token)
+                  :span (threaded-token-span token)
+                  :used-p nil)
+                 result)))))
+    (nreverse result)))
+
+(defun threaded-direct-token-target (rhs-type tokens node)
+  (let ((exact
+          (remove-if-not
+           (lambda (token)
+             (threaded-types-equal-p
+              (threaded-token-type token) rhs-type))
+           tokens)))
+    (cond
+      ((= 1 (length exact))
+       (first exact))
+      ((> (length exact) 1)
+       (elaborate-fail
+        :threaded-token-ambiguous
+        "multiple active tokens match the direct token result"
+        node
+        :expected rhs-type
+        :details (list :tokens
+                       (mapcar #'threaded-token-name exact))))
+      (t
+       (let ((by-head
+               (remove-if-not
+                (lambda (token)
+                  (threaded-type-head-equal-p
+                   (threaded-token-type token) rhs-type))
+                tokens)))
+         (cond
+           ((= 1 (length by-head))
+            (first by-head))
+           ((> (length by-head) 1)
+            (elaborate-fail
+             :threaded-token-ambiguous
+             "multiple active tokens match the direct token result"
+             node
+             :expected rhs-type
+             :details (list :tokens
+                            (mapcar #'threaded-token-name by-head))))
+           (t
+            (elaborate-fail
+             :threaded-result-not-record
+             "operation result is neither a result record nor an active token"
+             node
+             :actual rhs-type))))))))
+
+(defun threaded-update-tokens-for-direct
+    (tokens target rhs-type rhs-multiplicity)
+  (let ((result nil))
+    (dolist (token tokens)
+      (cond
+        ((eq token target)
+         (push (make-threaded-token
+                :name (threaded-token-name token)
+                :type rhs-type
+                :multiplicity rhs-multiplicity
+                :span (threaded-token-span token)
+                :used-p nil)
+               result))
+        ((threaded-token-used-p token)
+         nil)
+        (t
+         (push (make-threaded-token
+                :name (threaded-token-name token)
+                :type (threaded-token-type token)
+                :multiplicity (threaded-token-multiplicity token)
+                :span (threaded-token-span token)
+                :used-p nil)
+               result))))
+    (nreverse result)))
+
+(defun elaborate-threaded-plain-let-infer (state context node)
+  (let* ((pattern (surface-let-pattern node))
+         (value-surface (surface-let-value node))
+         (else-surface (surface-let-else-branch node))
+         (body-surface (surface-let-body node)))
+    (multiple-value-bind (specs namespace-p)
+        (namespace-destructuring-specs
+         state context pattern value-surface node)
+      (declare (ignore specs))
+      (when namespace-p
+        (elaborate-fail
+         :unsupported-syntax
+         "namespace destructuring is not supported inside do blocks"
+         node)))
+    (when (pattern-contains-constructor-p pattern)
+      (elaborate-fail
+       :unsupported-choice-pattern
+       "constructor patterns are not supported inside do blocks"
+       node))
+    (let* ((global-env (elaboration-state-global-env state))
+           (base-depth (kernel-context-depth context)))
+      (multiple-value-bind (core-value value-type)
+          (let ((*threaded-allow-implicit* nil))
+            (elaborate-infer state context value-surface))
+        (let* ((plan (elaborate-pattern
+                      state context pattern value-type
+                      (core-expression-known-multiplicity
+                       state context core-value)))
+               (rhs-mult
+                 (core-expression-known-multiplicity
+                  state context core-value)))
+          (record-pattern-plan-bindings state plan pattern)
+          (check-pattern-exhaustiveness plan else-surface node)
+          (let* ((body-context
+                   (extend-context-with-subject-and-pattern
+                    context value-type plan (surface-span node)))
+                 (body-core
+                   (elaborate-threaded-body-infer
+                    state body-context body-surface))
+                 (wrapped
+                   (wrap-let-pattern-bindings body-core plan base-depth))
+                 (full-core
+                   (make-pattern-subject-let
+                    core-value value-type wrapped base-depth
+                    (surface-span node) rhs-mult))
+                 (result-type
+                   (infer-core-term global-env context full-core)))
+            (when else-surface
+              (let ((*threaded-allow-implicit* nil))
+                (multiple-value-bind (else-core else-type)
+                    (elaborate-infer state context else-surface)
+                  (declare (ignore else-core))
+                  (ensure-elaborate-type-compatible
+                   state result-type else-type context
+                   (kernel-context-depth context)
+                   (surface-span else-surface) else-surface
+                   :code :branch-type-mismatch))))
+            (values full-core result-type)))))))
+
+(defun elaborate-threaded-plain-let-check
+    (state context node expected-type)
+  (let* ((pattern (surface-let-pattern node))
+         (value-surface (surface-let-value node))
+         (else-surface (surface-let-else-branch node))
+         (body-surface (surface-let-body node)))
+    (multiple-value-bind (specs namespace-p)
+        (namespace-destructuring-specs
+         state context pattern value-surface node)
+      (declare (ignore specs))
+      (when namespace-p
+        (elaborate-fail
+         :unsupported-syntax
+         "namespace destructuring is not supported inside do blocks"
+         node)))
+    (when (pattern-contains-constructor-p pattern)
+      (elaborate-fail
+       :unsupported-choice-pattern
+       "constructor patterns are not supported inside do blocks"
+       node))
+    (let* ((base-depth (kernel-context-depth context)))
+      (multiple-value-bind (core-value value-type)
+          (let ((*threaded-allow-implicit* nil))
+            (elaborate-infer state context value-surface))
+        (let* ((plan (elaborate-pattern
+                      state context pattern value-type
+                      (core-expression-known-multiplicity
+                       state context core-value)))
+               (rhs-mult
+                 (core-expression-known-multiplicity
+                  state context core-value)))
+          (record-pattern-plan-bindings state plan pattern)
+          (check-pattern-exhaustiveness plan else-surface node)
+          (let* ((body-context
+                   (extend-context-with-subject-and-pattern
+                    context value-type plan (surface-span node)))
+                 (body-core
+                   (elaborate-threaded-body-check
+                    state body-context body-surface expected-type))
+                 (wrapped
+                   (wrap-let-pattern-bindings body-core plan base-depth))
+                 (full-core
+                   (make-pattern-subject-let
+                    core-value value-type wrapped base-depth
+                    (surface-span node) rhs-mult)))
+            (when else-surface
+              (let ((*threaded-allow-implicit* nil))
+                (elaborate-check
+                 state context else-surface expected-type)))
+            full-core))))))
+
+(defun ensure-threaded-let-shape (node)
+  (when (surface-let-else-branch node)
+    (elaborate-fail
+     :unsupported-syntax
+     "let! does not support else branches"
+     node))
+  (unless (pattern-irrefutable-p (surface-let-pattern node))
+    (elaborate-fail
+     :unsupported-choice-pattern
+     "refutable patterns are not supported in let! bindings"
+     node)))
+
+(defun elaborate-threaded-let-record-infer
+    (state context node rhs-core rhs-type record-type)
+  (let* ((pattern (surface-let-pattern node))
+         (body-surface (surface-let-body node))
+         (span (surface-span node))
+         (global-env (elaboration-state-global-env state))
+         (base-depth (kernel-context-depth context))
+         (fields (core-record-type-fields
+                  (sem-record-type-term record-type)))
+         (synth-pattern
+           (threaded-result-pattern
+            pattern record-type *threaded-token-scope* node)))
+    (let* ((rhs-mult
+             (core-expression-known-multiplicity
+              state context rhs-core))
+           (plan (elaborate-pattern
+                  state context synth-pattern rhs-type rhs-mult)))
+      (when (pattern-plan-refutable-p plan)
+        (elaborate-fail
+         :unsupported-choice-pattern
+         "refutable patterns are not supported in let! bindings"
+         node))
+      (record-pattern-plan-bindings state plan synth-pattern)
+      (let* ((body-context
+               (extend-context-with-subject-and-pattern
+                context rhs-type plan span))
+             (new-tokens
+               (threaded-update-tokens-for-record
+                state body-context fields *threaded-token-scope*)))
+        (let ((*threaded-token-scope* new-tokens)
+              (*threaded-allow-implicit* nil))
+          (let* ((body-core
+                   (elaborate-threaded-body-infer
+                    state body-context body-surface))
+                 (wrapped
+                   (wrap-let-pattern-bindings body-core plan base-depth))
+                 (full-core
+                   (make-pattern-subject-let
+                    rhs-core rhs-type wrapped base-depth span rhs-mult))
+                 (result-type
+                   (infer-core-term global-env context full-core)))
+            (values full-core result-type)))))))
+
+(defun elaborate-threaded-let-record-check
+    (state context node expected-type rhs-core rhs-type record-type)
+  (let* ((pattern (surface-let-pattern node))
+         (body-surface (surface-let-body node))
+         (span (surface-span node))
+         (base-depth (kernel-context-depth context))
+         (fields (core-record-type-fields
+                  (sem-record-type-term record-type)))
+         (synth-pattern
+           (threaded-result-pattern
+            pattern record-type *threaded-token-scope* node)))
+    (let* ((rhs-mult
+             (core-expression-known-multiplicity
+              state context rhs-core))
+           (plan (elaborate-pattern
+                  state context synth-pattern rhs-type rhs-mult)))
+      (when (pattern-plan-refutable-p plan)
+        (elaborate-fail
+         :unsupported-choice-pattern
+         "refutable patterns are not supported in let! bindings"
+         node))
+      (record-pattern-plan-bindings state plan synth-pattern)
+      (let* ((body-context
+               (extend-context-with-subject-and-pattern
+                context rhs-type plan span))
+             (new-tokens
+               (threaded-update-tokens-for-record
+                state body-context fields *threaded-token-scope*)))
+        (let ((*threaded-token-scope* new-tokens)
+              (*threaded-allow-implicit* nil))
+          (let* ((body-core
+                   (elaborate-threaded-body-check
+                    state body-context body-surface expected-type))
+                 (wrapped
+                   (wrap-let-pattern-bindings body-core plan base-depth)))
+            (make-pattern-subject-let
+             rhs-core rhs-type wrapped base-depth span rhs-mult)))))))
+
+(defun elaborate-threaded-let-direct-infer
+    (state context node rhs-core rhs-type)
+  (let* ((pattern (surface-let-pattern node))
+         (body-surface (surface-let-body node))
+         (span (surface-span node))
+         (global-env (elaboration-state-global-env state))
+         (base-depth (kernel-context-depth context)))
+    (let* ((target
+             (threaded-direct-token-target
+              rhs-type *threaded-token-scope* node))
+           (rhs-mult
+             (core-expression-known-multiplicity
+              state context rhs-core))
+           (erased (or (eq rhs-mult :erased)
+                       (sem-universe-p rhs-type)))
+           (stored-mult (if erased :default rhs-mult))
+           (token-span (threaded-token-span target))
+           (binder
+             (make-core-binder
+              :name (threaded-token-name target)
+              :type (readback-value rhs-type base-depth)
+              :multiplicity stored-mult
+              :visibility :explicit
+              :relevance (if erased :erased :runtime)
+              :span token-span))
+           (body-context
+             (kernel-context-extend
+              context
+              (threaded-token-name target)
+              rhs-type
+              :multiplicity stored-mult
+              :relevance (if erased :erased :runtime)
+              :span token-span))
+           (new-tokens
+             (threaded-update-tokens-for-direct
+              *threaded-token-scope* target rhs-type rhs-mult)))
+      (unless (surface-wildcard-pattern-p pattern)
+        (elaborate-fail
+         :threaded-pattern-unsupported
+         "direct token results in let! require a _ pattern"
+         pattern))
+      (let ((*threaded-token-scope* new-tokens)
+            (*threaded-allow-implicit* nil))
+        (let* ((body-core
+                 (elaborate-threaded-body-infer
+                  state body-context body-surface))
+               (full-core
+                 (make-core-let
+                  :binder binder
+                  :value rhs-core
+                  :body body-core
+                  :span span))
+               (result-type
+                 (infer-core-term global-env context full-core)))
+          (values full-core result-type))))))
+
+(defun elaborate-threaded-let-direct-check
+    (state context node expected-type rhs-core rhs-type)
+  (let* ((pattern (surface-let-pattern node))
+         (body-surface (surface-let-body node))
+         (span (surface-span node))
+         (base-depth (kernel-context-depth context)))
+    (let* ((target
+             (threaded-direct-token-target
+              rhs-type *threaded-token-scope* node))
+           (rhs-mult
+             (core-expression-known-multiplicity
+              state context rhs-core))
+           (erased (or (eq rhs-mult :erased)
+                       (sem-universe-p rhs-type)))
+           (stored-mult (if erased :default rhs-mult))
+           (token-span (threaded-token-span target))
+           (binder
+             (make-core-binder
+              :name (threaded-token-name target)
+              :type (readback-value rhs-type base-depth)
+              :multiplicity stored-mult
+              :visibility :explicit
+              :relevance (if erased :erased :runtime)
+              :span token-span))
+           (body-context
+             (kernel-context-extend
+              context
+              (threaded-token-name target)
+              rhs-type
+              :multiplicity stored-mult
+              :relevance (if erased :erased :runtime)
+              :span token-span))
+           (new-tokens
+             (threaded-update-tokens-for-direct
+              *threaded-token-scope* target rhs-type rhs-mult)))
+      (unless (surface-wildcard-pattern-p pattern)
+        (elaborate-fail
+         :threaded-pattern-unsupported
+         "direct token results in let! require a _ pattern"
+         pattern))
+      (let ((*threaded-token-scope* new-tokens)
+            (*threaded-allow-implicit* nil))
+        (let* ((body-core
+                 (elaborate-threaded-body-check
+                  state body-context body-surface expected-type)))
+          (make-core-let
+           :binder binder
+           :value rhs-core
+           :body body-core
+           :span span))))))
+
+(defun elaborate-threaded-let-infer (state context node)
+  (ensure-threaded-let-shape node)
+  (threaded-reset-used-flags)
+  (let ((*threaded-allow-implicit* t))
+    (multiple-value-bind (rhs-core rhs-type)
+        (elaborate-infer state context (surface-let-value node))
+      (let ((normalized (threaded-normalize-result-type rhs-type)))
+        (if (sem-record-type-p normalized)
+            (elaborate-threaded-let-record-infer
+             state context node rhs-core rhs-type normalized)
+            (elaborate-threaded-let-direct-infer
+             state context node rhs-core rhs-type))))))
+
+(defun elaborate-threaded-let-check (state context node expected-type)
+  (ensure-threaded-let-shape node)
+  (threaded-reset-used-flags)
+  (let ((*threaded-allow-implicit* t))
+    (multiple-value-bind (rhs-core rhs-type)
+        (elaborate-infer state context (surface-let-value node))
+      (let ((normalized (threaded-normalize-result-type rhs-type)))
+        (if (sem-record-type-p normalized)
+            (elaborate-threaded-let-record-check
+             state context node expected-type
+             rhs-core rhs-type normalized)
+            (elaborate-threaded-let-direct-check
+             state context node expected-type rhs-core rhs-type))))))
+
+(defun elaborate-threaded-body-infer (state context body)
+  (cond
+    ((surface-let-p body)
+     (if (surface-let-threaded-p body)
+         (elaborate-threaded-let-infer state context body)
+         (elaborate-threaded-plain-let-infer state context body)))
+    (t
+     (threaded-reset-used-flags)
+     (let ((*threaded-allow-implicit* t))
+       (multiple-value-bind (core type)
+           (elaborate-infer state context body)
+         (values core type))))))
+
+(defun elaborate-threaded-body-check (state context body expected-type)
+  (cond
+    ((surface-let-p body)
+     (if (surface-let-threaded-p body)
+         (elaborate-threaded-let-check state context body expected-type)
+         (elaborate-threaded-plain-let-check
+          state context body expected-type)))
+    (t
+     (threaded-reset-used-flags)
+     (let ((*threaded-allow-implicit* t))
+       (elaborate-check state context body expected-type)))))
+
+(defun elaborate-do-infer (state context node)
+  (let ((tokens (threaded-do-token-entries state context node)))
+    (let ((*threaded-token-scope* tokens)
+          (*threaded-allow-implicit* nil))
+      (elaborate-threaded-body-infer
+       state context (surface-do-body node)))))
+
+(defun elaborate-do-check (state context node expected-type)
+  (let ((tokens (threaded-do-token-entries state context node)))
+    (let ((*threaded-token-scope* tokens)
+          (*threaded-allow-implicit* nil))
+      (elaborate-threaded-body-check
+       state context (surface-do-body node) expected-type))))
 
 (defun branch-lambda-implicit-check (branch)
   (elaborate-check-implicit
@@ -4834,7 +5579,7 @@
           (elaboration-state-holes state))
     core))
 
-(defun elaborate-infer (state context surface)
+(defun elaborate-infer-raw (state context surface)
   (let ((context (ensure-kernel-context context))
         (global-env (elaboration-state-global-env state)))
     (cond
@@ -4868,6 +5613,8 @@
        (elaborate-as-infer state context surface))
       ((surface-let-p surface)
        (elaborate-let-infer-node state context surface))
+      ((surface-do-p surface)
+       (elaborate-do-infer state context surface))
       ((surface-implicit-application-p surface)
        (elaborate-implicit-application-infer state context surface))
       ((surface-choice-p surface)
@@ -4995,6 +5742,15 @@
                        "unsupported surface expression"
                        surface)))))
 
+(defun elaborate-infer (state context surface)
+  (multiple-value-bind (core type)
+      (elaborate-infer-raw state context surface)
+    (if *threaded-allow-implicit*
+        (elaborate-threaded-saturate
+         state (ensure-kernel-context context)
+         core type (surface-span surface))
+        (values core type))))
+
 (defun elaborate-default-check (state context surface expected-type)
   (multiple-value-bind (core actual)
       (elaborate-infer state context surface)
@@ -5105,6 +5861,8 @@
             state context surface expected-type)))
       ((surface-let-p surface)
        (elaborate-let-check-node state context surface expected-type))
+      ((surface-do-p surface)
+       (elaborate-do-check state context surface expected-type))
       ((surface-where-p surface)
        (elaborate-where-check state context surface expected-type))
       ((and (surface-literal-p surface)

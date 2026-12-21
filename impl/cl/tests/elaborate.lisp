@@ -1167,3 +1167,123 @@ f: LocalMaybe -> Int = x =>
    <| (@None) => 0)(x)
 main: () -> Int = () => f(None as LocalMaybe)")))
                (castam::oracle-format-value value)))))
+
+(test elaborate-do-token-threading
+  (elab-ok "main: affine IO -> affine IO = io =>
+  do (io) {
+    os.print(\"hi\")
+  }")
+  (elab-ok "main: affine IO -> { result: Int, io: affine IO } = io =>
+  do (io) {
+    let! x = os.randomInt(1, 10) in
+    os.randomInt(x, 20)
+  }")
+  (elab-ok "main: affine IO -> { result: Result(Unit, IOError), io: affine IO } = io =>
+  do (io) {
+    os.writeFile(\"path\")(\"content\")
+  }")
+  (elab-ok "run: (affine Reader, affine IO) -> affine IO = (reader, io) =>
+  do (io, reader) {
+    let! line = Reader.readLine in
+    os.print(\"x\")
+  }")
+  (elab-ok "run: (affine Reader, affine IO) -> affine IO = (reader, io) =>
+  do (io, reader) {
+    let f = Reader.readLine in
+    let! line = f(reader)(io) in
+    os.print(\"x\")
+  }")
+  (elab-ok "main: affine IO -> affine IO = io =>
+  do (io) {
+    let! _ = os.print(\"a\") in
+    os.print(\"b\")
+  }")
+  (elab-ok "main: affine IO -> affine IO = io =>
+  do (io) {
+    if False then os.print(\"a\") else os.print(\"b\")
+  }")
+  (elab-ok "main: Seed -> { result: Int, seed: Seed } = seed =>
+  do (seed) {
+    let! x = Seed.next in
+    Seed.next
+  }")
+  (elab-ok "oracle f: (String, affine IO) -> affine IO
+main: affine IO -> affine IO = io =>
+  do (io) {
+    f(\"x\", io)
+  }")
+  (elab-ok "main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ w1 @ world, io0 @ io, _ = args } = os.start(w0) in
+  do (io0, w1) {
+    let! _ = os.print(\"done\") in
+    os.exit
+  }"))
+
+(test elaborate-do-diagnostics
+  (is (eq :arity-mismatch
+          (elab-code "oracle f: (String, Int, affine IO) -> affine IO
+main: affine IO -> affine IO = io =>
+  do (io) {
+    f(\"x\")
+  }")))
+  (is (eq :arity-mismatch
+          (elab-code "oracle f: (String, affine IO) -> affine IO
+main: affine IO -> affine IO = io =>
+  do (io) {
+    f(\"x\")
+  }")))
+  (is (eq :threaded-token-missing
+          (elab-code "main: affine IO -> affine IO = io =>
+  do (io) {
+    Reader.readLine
+  }")))
+  (is (eq :threaded-token-missing
+          (elab-code "run: (affine Reader, affine IO) -> affine IO = (reader, io) =>
+  do (io, reader) {
+    let! _ = Reader.close in
+    let! _ = Reader.close in
+    os.print(\"x\")
+  }")))
+  (is (eq :threaded-token-ambiguous
+          (elab-code "main: (affine IO, affine IO) -> affine IO = (io1, io2) =>
+  do (io1, io2) {
+    os.print(\"x\")
+  }")))
+  (is (eq :threaded-let-outside-do
+          (elab-code "main: () -> Int = () => let! x = 1 in x")))
+  (is (eq :unsupported-choice-pattern
+          (elab-code "main: affine IO -> affine IO = io =>
+  do (io) {
+    let! @Line(s) = os.readLine in
+    os.print(s)
+  }")))
+  (is (eq :threaded-result-not-record
+          (elab-code "main: affine IO -> affine IO = io =>
+  do (io) {
+    let! x = 1 in
+    os.print(\"x\")
+  }")))
+  (is (eq :threaded-pattern-unsupported
+          (elab-code "main: affine IO -> affine IO = io =>
+  do (io) {
+    let! x = os.print(\"a\") in
+    os.print(\"b\")
+  }")))
+  (is (eq :missing-field
+          (elab-code "oracle open: affine IO -> { io: affine IO, count: Int }
+main: affine IO -> { io: affine IO, count: Int } = io =>
+  do (io) {
+    let! x = open in
+    open
+  }")))
+  (is (eq :unknown-name
+          (elab-code "main: affine IO -> affine IO = io =>
+  do (other) {
+    os.print(\"x\")
+  }")))
+  (is (eq :duplicate-binding
+          (elab-code "main: affine IO -> affine IO = io =>
+  do (io, io) {
+    os.print(\"x\")
+  }"))))

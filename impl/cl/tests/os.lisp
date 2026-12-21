@@ -458,3 +458,39 @@ useStreams = io =>
     (os-assert-ok (os-record-result stdin-close))
     (is (equal "Eof"
                (os-constructor-name (os-record-result stdin-second))))))
+
+(test os-do-block-token-threading
+  (let* ((root (os-temp-directory))
+         (path (namestring (merge-pathnames "do-file.txt" root)))
+         (source
+           (format nil
+                   "render: Result(String, IOError) -> String = r =>
+  r |> (
+    (@Ok(s)) => s
+    <| (@Err(_)) => \"err\"
+  )
+
+main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ w1 @ world, io, _ = args } = os.start(w0) in
+  do (io, w1) {
+    let! _ = os.writeFile(~S)(\"hello\") in
+    let! content = os.readFile(~S) in
+    let! _ = os.print(render(content)) in
+    let! _ = os.print(\" done\") in
+    os.exit
+  }"
+                   path path))
+         (result nil)
+         (output
+           (with-output-to-string (stream)
+             (let ((*standard-output* stream))
+               (setf result (os-run-world source))))))
+    (unwind-protect
+         (progn
+           (is (castam::rt-handle-p result))
+           (is (eq :done (castam::rt-handle-state result)))
+           (is (= 0 (castam::rt-handle-exit-code result)))
+           (is (equal "hello done" output)))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))

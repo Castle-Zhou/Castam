@@ -64,7 +64,7 @@ oracle osPrint: String -> affine IO -> affine IO
 
 oracle osReadLine: affine IO -> { result: ReadLine, io: affine IO }
 
-oracle osRandomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO }
+oracle osRandomInt: (Int, Int) -> affine IO -> { result: Int, io: affine IO }
 
 oracle osStart: affine OSWorld(Ready) ->
   { world: affine OSWorld(Running), io: affine IO, args: List(String) }
@@ -107,7 +107,7 @@ oracle osPrintErr: String -> affine IO -> affine IO
 OS = {
   print: String -> affine IO -> affine IO,
   readLine: affine IO -> { result: ReadLine, io: affine IO },
-  randomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO },
+  randomInt: (Int, Int) -> affine IO -> { result: Int, io: affine IO },
   start: affine OSWorld(Ready) ->
     { world: affine OSWorld(Running), io: affine IO, args: List(String) },
   exit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done),
@@ -191,7 +191,7 @@ oracle Seed: Type
 
 Seed {
   oracle fromInt: Int -> Seed,
-  oracle next: Seed -> { value: Int, next: Seed }
+  oracle next: Seed -> { result: Int, seed: Seed }
 }
 
 oracle Actor: (M: Type) -> Type

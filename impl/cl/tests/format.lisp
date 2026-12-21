@@ -349,3 +349,16 @@ named = ?todo"))
     (let ((formatted (format-ok source)))
       (is (format-source-ast-equal-p source))
       (is (string= formatted (format-ok formatted))))))
+
+(test format-do-block-and-let-bang
+  (let ((source "main: affine IO -> affine IO = io => do (io) { let! _ = os.print(\"a\") in os.print(\"b\") }"))
+    (is (equal "main: affine IO -> affine IO = io =>
+  do (io) {
+    let! _ = os.print(\"a\") in
+    os.print(\"b\")
+  }
+"
+               (format-ok source)))
+    (is (format-source-ast-equal-p source))
+    (let ((formatted (format-ok source)))
+      (is (string= formatted (format-ok formatted))))))

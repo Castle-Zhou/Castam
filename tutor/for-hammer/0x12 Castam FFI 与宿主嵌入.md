@@ -74,7 +74,7 @@ Point {
 
 这里的成员分别是 `Point.nativeShow` 和 `Point.label`。限定名来自命名空间块，不是 `oracle` 关键字带来的。`Point.nativeShow` 在 `.ffi.ctm` 中也用完整限定名绑定，例如 `oracle Point.nativeShow = { ... }`。
 
-`Point.nativeShow` 可以从 `Point` 类型命名空间以投影形式调用。`os.print` 不算这类命名空间成员，因为 `os` 是核心 prelude 提供的记录值，`os.print` 只是记录字段投影。
+`Point.nativeShow` 可以从 `Point` 类型命名空间以投影形式调用。`os.print` 不算这类命名空间成员，因为 `os` 是核心 prelude 提供的组合值，`os.print` 只是组合字段投影。
 
 ## FFI 绑定清单
 
@@ -216,13 +216,13 @@ oracle deviceClose = {
 
 结果的令牌布局由签名自动推导。`deviceClose` 的返回类型是 `affine IO`，所以适配器的原始返回值只负责普通部分，没有普通部分时结果描述符写 `unit`，运行时返回输入的 `io` 令牌。
 
-调用时的效果令牌位置必须和签名一致。参数数量不对，结果需要某个令牌但调用时没有提供，或者结果记录中出现多个需要原始值填充的字段，运行时都会拒绝调用。
+调用时的效果令牌位置必须和签名一致。参数数量不对，结果需要某个令牌但调用时没有提供，或者结果组合中出现多个需要原始值填充的字段，运行时都会拒绝调用。
 
 ### 不透明神谕类型
 
 `oracle Device: Type` 的签名以宇宙结尾，它不是函数神谕，而是一个不透明神谕类型。
 
-不透明神谕类型没有构造子，也没有定义体，不能像 `choice` 那样模式匹配，不能像记录那样投影，也不能做一般的 `as` 转换。它只能由同一个模块中的 oracle 函数创建和消费。
+不透明神谕类型没有构造子，也没有定义体，不能像 `choice` 那样模式匹配，不能像组合那样投影，也不能做一般的 `as` 转换。它只能由同一个模块中的 oracle 函数创建和消费。
 
 在 `.ffi.ctm` 中，不透明神谕类型的绑定不使用 `library`、`symbol` 和 `purity`。它使用 `representation` 表示句柄表示，使用 `table` 表示逻辑资源表名，还可以用 `cleanup` 指向同一个模块中声明的清理 oracle。`cleanup` 引用的名字必须在模块的 oracle 声明中存在，纯 FFI 也不能接收或返回这种句柄。
 

@@ -2605,3 +2605,69 @@ badUse = _ => 0"))
                            (second (first edits)) "line")))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-do-block-local-completion-and-hover
+  (let* ((source "main: affine IO -> affine IO = io =>
+  do (io) {
+    let! line = os.readLine in
+    os.print(\"x\")
+  }")
+         (analysis (castam::analyze-source source)))
+    (is (null (castam::analysis-result-diagnostics analysis)))
+    (let ((occurrences
+            (castam::semantic-info-occurrences
+             (castam::analysis-result-semantic-info analysis))))
+      (dolist (name '("io" "line"))
+        (is (find-if
+             (lambda (occurrence)
+               (and (string= (castam::semantic-occurrence-name
+                              occurrence)
+                             name)
+                    (castam::semantic-occurrence-type occurrence)))
+             occurrences))))
+    (multiple-value-bind (items error-output)
+        (lsp-test-completion-items source 3 4)
+      (is (equal "" error-output))
+      (let ((labels
+              (mapcar (lambda (item)
+                        (castam::json-object-get item "label"))
+                      items)))
+        (is (member "io" labels :test #'string=))
+        (is (member "line" labels :test #'string=)))))
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "main: affine IO -> affine IO = io =>
+  do (io) {
+    let! line = os.readLine in
+    os.print(\"x\")
+  }"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-open-message uri source)
+               (lsp-test-request
+                1 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "line = os.readLine")))
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((response
+                    (find 1 messages
+                          :key (lambda (message)
+                                 (castam::json-object-get message "id"))
+                          :test #'equal))
+                  (hover (castam::json-object-get response "result")))
+             (is (not (null hover)))
+             (is (search "Line(String)"
+                         (castam::json-object-get
+                          (castam::json-object-get hover "contents")
+                          "value")))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))

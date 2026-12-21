@@ -220,13 +220,25 @@
   branches
   span)
 
+;; do block token name
+(defstruct surface-do-token
+  name
+  span)
+
+;; do block
+(defstruct surface-do
+  tokens
+  body
+  span)
+
 ;; let expression
 (defstruct surface-let
   pattern
   value
   else-branch
   body
-  span)
+  span
+  threaded-p)
 
 ;; where expression
 (defstruct surface-where
@@ -511,8 +523,15 @@
      `(:branches
        ,@(mapcar #'surface-ast->s-expression
                  (surface-branches-branches node))))
+    (surface-do
+     `(:do
+       ,(mapcar (lambda (token)
+                  `(:token ,(surface-do-token-name token)))
+                (surface-do-tokens node))
+       ,(surface-ast->s-expression (surface-do-body node))))
     (surface-let
-     `(:let ,(surface-ast->s-expression (surface-let-pattern node))
+     `(,(if (surface-let-threaded-p node) :let! :let)
+       ,(surface-ast->s-expression (surface-let-pattern node))
        ,(when (surface-let-value node)
           (surface-ast->s-expression (surface-let-value node)))
        ,(when (surface-let-else-branch node)

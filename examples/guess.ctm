@@ -43,6 +43,6 @@ main = w0 =>
           "Guess a number between 1 and " + show(limit) + ".\n"
         )
       } in
-      let @{ answer = result, io2 = io } = os.randomInt(1, limit, io1) in
+      let @{ answer = result, io2 = io } = os.randomInt(1, limit)(io1) in
       w1 |> os.exit(game(answer, io2))
   )

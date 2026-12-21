@@ -248,7 +248,7 @@ exportImpl { ShapeShow(Shape) }
 
 ### 允许与禁止的内容
 
-`.d.ctm` 允许包含文档注释和普通注释、`oracle` 声明、无体环境签名 `name: Type`、类型定义（`choice`、`newtype`、记录类型、类型别名、类型族和 `interface`）、包含 `oracle` 或类型级成员的类型命名空间块，独立声明模块还允许 `import`、`export` 与 `exportImpl`。配对覆盖层中可以写 `import` 引用其他模块导出的类型和接口，但不能写 `export` 或 `exportImpl`。
+`.d.ctm` 允许包含文档注释和普通注释、`oracle` 声明、无体环境签名 `name: Type`、类型定义（`choice`、`newtype`、组合类型、类型别名、类型族和 `interface`）、包含 `oracle` 或类型级成员的类型命名空间块，独立声明模块还允许 `import`、`export` 与 `exportImpl`。配对覆盖层中可以写 `import` 引用其他模块导出的类型和接口，但不能写 `export` 或 `exportImpl`。
 
 `.d.ctm` 不允许普通顶层值定义 `name = expression`、递归值定义 `name <- expression`、`impl` 实例块、运行时函数体、lambda 值、模式匹配实现或顶层命名空间中的运行时定义。类型级定义可以有类型体，例如 `Color = choice { Red, Green }` 和 `TypeFun <- (A: Type) => choice { Box(A) }`。非法声明统一报 `:invalid-declaration`，span 指向对应顶层项。
 
@@ -325,9 +325,11 @@ export {
 // src/main.ctm
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
-  let @{ w1 = world, io0 = io, args } = os.start(w0) in
-  let @ = { io1 = io0 |> os.print("Hello, Castam!") } in
-  w1 |> os.exit(io1)
+  let @{ world, io, args } = os.start(w0) in
+  do (io, world) {
+    let! _ = os.print("Hello, Castam!") in
+    os.exit
+  }
 
 export { main }
 ```
@@ -397,7 +399,8 @@ castam fmt [--check] <file.ctm | directory>...
 - `|>` 右侧是单分支 lambda 且整体能放进一行时保持 `x |> ((...) => ...)`。右侧是多分支链或整体超宽时拆成多行括号块
 - 分支体中的 `if`/`let` 等低优先级表达式在需要避免与后续 `<|` 冲突时保留括号
 - lambda 体或 `if` 分支是 `[...]`、`{...}`、`choice { ... }` 等块状字面量时，开分隔符或块头跟随 `=>` / `then` / `else` 同行，内容换行缩进。短的 `if ... then ... else ...` 保持单行。`if` 整体放不进一行而折行时，所有分支一起折行，多行 `if` 的 `else` 紧跟在 `}` 后（`} else {`）
-- `let ... in`、`if`、记录、列表、`choice`、`interface` 等按固定结构换行和缩进
+- `let ... in`、`let! ... in`、`if`、组合、列表、`choice`、`interface` 等按固定结构换行和缩进
+- `do (tokens) { ... }` 固定多行展开，块内绑定保留 `in`
 - 保留行注释、块注释和文档注释
 
 遇到词法或语法错误时，`castam fmt` 报告诊断并保持该文件不变，不做部分格式化。

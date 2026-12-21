@@ -865,7 +865,7 @@ start: affine OSWorld(Ready)
 
 print: String -> affine IO -> affine IO
 readLine: affine IO -> { result: ReadLine, io: affine IO }
-randomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO }
+randomInt: (Int, Int) -> affine IO -> { result: Int, io: affine IO }
 
 exit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done)
 exitWithCode: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Done)
@@ -892,6 +892,25 @@ printErr: String -> affine IO -> affine IO
 `os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数。`print`、`readLine`、`randomInt` 挂在 `IO` 上。`exit` 正常退出，退出码为 0。`exitWithCode(code)` 以显式退出码退出，允许 0。`exitFailure(code)` 以非零失败码退出，运行时收到 0 会报运行时错误。它们同时消费 `affine IO` 与 `OSWorld` 令牌。
 
 `os.stdin`、`os.stdout`、`os.stderr` 返回标准流的仿射视图。`openRead` 以只读方式打开文件，`openWrite` 创建或截断文件后写入，`openAppend` 创建文件或追加到末尾。`readFile`、`writeFile`、`appendFile` 按 UTF-8 读写整个文件。`exists` 检查路径是否存在，`listDir` 返回目录项名称列表，不包含 `.` 和 `..`，按 Unicode 标量顺序排序。`getEnv` 在变量不存在时返回 `None`。`currentTimeMillis` 返回 Unix 纪元以来的毫秒数。`printErr` 向标准错误输出，不追加换行。
+
+## do 与 let!
+
+`do` 块列出要穿线的令牌变量，`let!` 绑定结果组合的 `result` 字段，结果组合中的令牌字段按同名更新。省略的尾部令牌参数由当前令牌自动补齐。`Reader.readLine`、`os.print` 等操作可以在块内省略令牌实参。
+
+```ctm
+echoOnce: affine IO -> affine IO
+echoOnce = (io) =>
+  do (io) {
+    let! line = os.readLine in
+    line |> (
+      (@Line(text)) => os.print(text)
+      <| (@Eof) => io
+      <| (@Failed(_)) => io
+    )
+  }
+```
+
+结果组合统一使用 `result` 加上具体令牌字段。`io` 字段对应 `affine IO`，`reader` 对应 `affine Reader`，`writer` 对应 `affine Writer`，`world` 对应 `OSWorld` 令牌。块内令牌变量需要与字段同名。直接返回令牌的操作可以写成 `let! _ = os.print("x") in ...`，也可以作为块的最后表达式。
 
 ## 并发
 

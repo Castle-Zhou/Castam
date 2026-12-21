@@ -382,6 +382,7 @@
     (surface-lambda 10)
     (surface-function-type 20)
     (surface-if 0)
+    (surface-do 0)
     (surface-let 0)
     (surface-infix (fmt-infix-precedence (surface-infix-operator node)))
     (surface-prefix 70)
@@ -867,13 +868,25 @@
        (if name
            (fconcat (ftext name) (ftext ": ") (fmt-node annotation 0))
            (fmt-node annotation 0))))
+    (surface-do
+     (fconcat
+      (ftext "do (")
+      (fjoin (ftext ", ")
+             (mapcar (lambda (token)
+                       (ftext (surface-do-token-name token)))
+                     (surface-do-tokens node)))
+      (ftext ") {")
+      (fnest 2 (fconcat (fhardline)
+                        (fmt-node (surface-do-body node) 0)))
+      (fhardline)
+      (ftext "}")))
     (surface-let
      (let ((pattern (fmt-node (surface-let-pattern node) 0))
            (value (fmt-node (surface-let-value node) 0))
            (else-branch (surface-let-else-branch node))
            (body (fmt-node (surface-let-body node) 0)))
        (fconcat
-        (ftext "let ")
+        (ftext (if (surface-let-threaded-p node) "let! " "let "))
         pattern
         (ftext " = ")
         value

@@ -1063,6 +1063,10 @@
 (defun parse-let (parser)
   "parse a let expression"
   (let* ((start-token (parser-expect-keyword parser "let"))
+         (threaded-p
+           (when (parser-punctuator-p parser "!")
+             (parser-consume parser)
+             t))
          (pattern (parse-pattern parser :allow-open-p t)))
     (parser-expect-punctuator parser "=")
     (let* ((value (parse-expression parser))
@@ -1077,7 +1081,43 @@
          :value value
          :else-branch else-branch
          :body body
-         :span (span-between start-token (parser-peek parser -1)))))))
+         :span (span-between start-token (parser-peek parser -1))
+         :threaded-p threaded-p)))))
+
+(defun parse-do (parser)
+  "parse a do block"
+  (let ((start-token (parser-expect-keyword parser "do")))
+    (parser-expect-punctuator parser "(")
+    (let ((tokens '()))
+      (unless (parser-punctuator-p parser ")")
+        (loop
+          (let ((name-token (parser-peek parser)))
+            (unless (eq (token-kind name-token) :identifier)
+              (signal-parser-error
+               parser
+               (format nil
+                       "expected a token name in do header, got ~S"
+                       (token-lexeme name-token))))
+            (parser-consume parser)
+            (push (make-surface-do-token
+                   :name (token-lexeme name-token)
+                   :span (token-span name-token))
+                  tokens)
+            (if (parser-punctuator-p parser ",")
+                (parser-consume parser)
+                (return)))))
+      (when (null tokens)
+        (signal-parser-error
+         parser
+         "do block requires at least one token name"))
+      (parser-expect-punctuator parser ")")
+      (parser-expect-punctuator parser "{")
+      (let* ((body (parse-expression parser))
+             (end-token (parser-expect-punctuator parser "}")))
+        (make-surface-do
+         :tokens (nreverse tokens)
+         :body body
+         :span (span-between start-token end-token))))))
 
 (defun parse-where (parser left start-token)
   "parse a where expression after its body"
@@ -1184,6 +1224,8 @@
       (parse-total parser))
      ((parser-keyword-p parser "let")
       (parse-let parser))
+     ((parser-keyword-p parser "do")
+      (parse-do parser))
      ((parser-keyword-p parser "interface")
       (parse-interface parser))
      ((parser-keyword-p parser "mutual")

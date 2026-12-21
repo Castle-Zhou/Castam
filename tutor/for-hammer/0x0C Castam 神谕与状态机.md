@@ -39,7 +39,7 @@ Array {
 }
 ```
 
-`Array.fromVect` 仍然可以用投影语法调用，但限定名由命名空间块产生，`oracle` 关键字只声明成员 `fromVect` 的实现来源。`os.print` 则不是神谕命名空间：`os` 是核心 prelude 提供的记录值，`os.print` 是普通记录字段投影。
+`Array.fromVect` 仍然可以用投影语法调用，但限定名由命名空间块产生，`oracle` 关键字只声明成员 `fromVect` 的实现来源。`os.print` 则不是神谕命名空间：`os` 是核心 prelude 提供的组合值，`os.print` 是普通组合字段投影。
 
 当模块中的 `.ctm` 或 `.d.ctm` 含有 `oracle` 声明时，模块需要 `.ffi.ctm` 绑定清单。`.ffi.ctm` 校验模块内所有 `oracle` 声明，包括命名空间成员，绑定清单用限定名引用成员，例如 `oracle Array.fromVect = { ... }`。神谕的类型与函数区分、绑定校验、效果签名和多线程安全边界保持不变。模块可以使用普通函数包装原始神谕，只导出安全的公开 API。
 
@@ -107,12 +107,12 @@ os.exitFailure: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Do
 ```ctm
 os.print: String -> affine IO -> affine IO
 os.readLine: affine IO -> { result: ReadLine, io: affine IO }
-os.randomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO }
+os.randomInt: (Int, Int) -> affine IO -> { result: Int, io: affine IO }
 ```
 
 `ReadLine` 是 `choice { Line(String), Eof, Failed(IOError) }`。`IOError` 包含 `NotFound(String)`、`PermissionDenied(String)`、`InvalidPath(String)` 和 `IoFailure(String)` 四个分支。读到空行是 `Line("")`，没有更多输入是 `Eof`，读取失败是 `Failed(IOError)`。
 
-`os.print` 消费并返回新的 `IO`。`os.readLine` 返回 `ReadLine` 结果和下一个 `IO`。`os.randomInt(lo, hi, io)` 返回闭区间 `[lo, hi]` 内的整数和下一个 `IO`。它们不改变 `OSWorld` 的状态。
+`os.print` 消费并返回新的 `IO`。`os.readLine` 返回 `ReadLine` 结果和下一个 `IO`。`os.randomInt(lo, hi)(io)` 返回闭区间 `[lo, hi]` 内的整数和下一个 `IO`。它们不改变 `OSWorld` 的状态。
 
 `os` 是核心 prelude 提供的组合值，字段包含进程控制、标准流、文件和系统查询等神谕。`os.print` 等写法是对该组合字段的投影。
 
@@ -140,6 +140,80 @@ readHello = (io) =>
     <| (@Failed(_)) => io1
   )
 ```
+
+## 令牌穿线
+
+用 `let @{ ... } = ... in` 串起多个令牌操作时，每个返回值都要写出完整的组合模式。Castam 提供 `do` 块来穿线令牌，把注意力留给操作结果。
+
+`do` 后的括号列出要穿线的令牌变量。这些变量来自外层作用域的同名绑定，在块内是局部重绑定，块结束后不泄漏。块的最后一条表达式是 `do` 的值。每一步操作写成 `let!`，它绑定结果组合的 `result` 字段。结果组合中与令牌同名的字段会更新对应令牌。
+
+```ctm
+main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = (w0) =>
+  let @{ world, io, args } = os.start(w0) in
+  do (io, world) {
+    let! _ = os.print("Hello World") in
+    os.exit
+  }
+```
+
+`os.print` 直接返回新的 `affine IO`，不返回组合。`let! _ = os.print(...)` 直接用返回值更新 `io` 令牌。`os.exit` 在块的最后表达式位置消费 `io` 和 `world`，块的值是 `OSWorld(Done)`。
+
+参与穿线的操作统一返回带 `result` 和令牌字段的组合：
+
+```ctm
+{ result: A, io: affine IO }
+{ result: A, reader: affine Reader, io: affine IO }
+{ result: A, writer: affine Writer, io: affine IO }
+{ result: A, world: affine OSWorld(s), io: affine IO }
+```
+
+`let!` 按字段名更新同名令牌变量。`io` 字段更新 `do` 头部的 `io`，`reader` 更新 `reader`，`world` 更新 `world`。结果组合没有出现的已用令牌视为被消费。例如 `Reader.close` 消费 `reader`，返回值只带 `io`，之后的步骤不能再使用 `reader`。
+
+块内普通 `let` 是纯绑定，不触发令牌补参。需要计算结果时仍写 `let text = show(n) in ...`。
+
+`do` 块内可以省略操作末尾的令牌参数。补齐规则只用函数签名和当前令牌变量：
+
+- 显式实参对应参数表的前面部分。
+- 剩余参数中，末尾的令牌参数按类型和多重性匹配活动的令牌变量。
+- 同一个令牌参数匹配多个同类型令牌时报错。显式传入句柄，或者给令牌变量改名。
+- 剩余参数包含非令牌参数时报错，需要显式补上普通参数。
+- 显式实参已经覆盖参数表时不补参。
+
+补参只处理 `do` 块内应用之后剩下的整组令牌参数，不会自动柯里化。显式实参必须完整覆盖当前参数组，不能少写参数来等待补参。`Reader.readLine: affine Reader -> affine IO -> ...` 的每组参数都是单个令牌，直接写名字就会依次补齐 `reader` 和 `io`。`os.print("hi")` 已经给出 `String`，剩下的 `affine IO -> ...` 令牌组可以补齐。`os.randomInt: (Int, Int) -> affine IO -> ...` 中 `os.randomInt(1, 10)` 已经完整给出 `(Int, Int)` 参数组，剩下的令牌组可以补齐。`os.writeFile(path)("content")` 的两段实参分别覆盖两个 `String ->` 参数组，最后缺的 `io` 可以补齐。非柯里化参数组不会在组内补参，例如 `f: (String, affine IO) -> affine IO` 中 `f("x")` 缺少同一参数组的第二个参数，会直接报参数数量错误，必须写 `f("x", io)`。
+
+```ctm
+readHello: affine IO -> affine IO
+readHello = (io) =>
+  do (io) {
+    let! line = os.readLine in
+    line |> (
+      (@Line(text)) => os.print("Hello " + text)
+      <| (@Eof) => io
+      <| (@Failed(_)) => io
+    )
+  }
+```
+
+`do (io, reader)` 同时穿线两个令牌：
+
+```ctm
+printLine: (affine Reader, affine IO) -> affine IO
+printLine = (reader, io) =>
+  do (io, reader) {
+    let! line = Reader.readLine in
+    let! _ = Reader.close in
+    line |> (
+      (@Line(text)) => os.print(text)
+      <| (@Eof) => io
+      <| (@Failed(_)) => io
+    )
+  }
+```
+
+`Reader.close` 的返回值没有 `reader` 字段，所以 `reader` 在这一步之后被消费，块内只剩 `io` 令牌。
+
+`let!` 当前只接受不可反驳模式，不写 `else` 分支。需要匹配构造子时，先绑定结果，再用 `|>` 或普通 `let` 处理。`let!` 只允许直接出现在 `do` 块的绑定链中。`<-` 仍然只用于递归定义。
 
 ## 状态机
 

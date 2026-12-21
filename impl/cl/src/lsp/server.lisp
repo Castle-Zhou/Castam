@@ -1434,6 +1434,10 @@
                      (surface-function-type-parameters node))
              (list (surface-function-type-result node)))
             (append bindings env) line column type-table)))
+        ((surface-do-p node)
+         (lsp-first-containing-child
+          (list (surface-do-body node))
+          env line column type-table))
         ((surface-let-p node)
          (let ((value (surface-let-value node))
                (body (surface-let-body node))
@@ -2298,7 +2302,7 @@
 (defparameter *lsp-keywords*
   '("import" "importImpl" "export" "exportImpl" "oracle"
     "interface" "impl" "choice" "newtype" "total" "mutual"
-    "where" "let" "in" "if" "then" "else" "affine" "linear"
+    "where" "let" "do" "in" "if" "then" "else" "affine" "linear"
     "erase" "as" "module"))
 
 (defparameter *lsp-operator-lexemes*
@@ -2551,6 +2555,8 @@
            (surface-if-else-branch node)))
     ((surface-sequence-p node)
      (surface-sequence-elements node))
+    ((surface-do-p node)
+     (list (surface-do-body node)))
     ((surface-let-p node)
      (list (surface-let-value node)
            (surface-let-else-branch node)
@@ -3130,6 +3136,7 @@
       (surface-as-p node)
       (surface-if-p node)
       (surface-sequence-p node)
+      (surface-do-p node)
       (surface-let-p node)
       (surface-where-p node)
       (surface-lambda-p node)
@@ -3164,6 +3171,8 @@
                        (surface-if-else-branch node))))
     ((surface-sequence-p node)
      (remove nil (surface-sequence-elements node)))
+    ((surface-do-p node)
+     (remove nil (list (surface-do-body node))))
     ((surface-let-p node)
      (remove nil (list (surface-let-value node)
                        (surface-let-else-branch node)

@@ -809,18 +809,18 @@ main: () -> Int = () => describe(Int.parse(\"12x\"))")))
 (test modules-pure-prng-oracle
   (is (equal "13679457532755275413"
              (modules-format
-              "first: { value: Int, next: Seed } = Seed.next(Seed.fromInt(42))
-main: () -> Int = () => first.value")))
+              "first: { result: Int, seed: Seed } = Seed.next(Seed.fromInt(42))
+main: () -> Int = () => first.result")))
   (is (equal "0"
              (modules-format
-              "first: { value: Int, next: Seed } = Seed.next(Seed.fromInt(42))
-second: { value: Int, next: Seed } = Seed.next(Seed.fromInt(42))
-main: () -> Int = () => first.value - second.value")))
+              "first: { result: Int, seed: Seed } = Seed.next(Seed.fromInt(42))
+second: { result: Int, seed: Seed } = Seed.next(Seed.fromInt(42))
+main: () -> Int = () => first.result - second.result")))
   (is (equal "2949826092126892291"
              (modules-format
-              "first: { value: Int, next: Seed } = Seed.next(Seed.fromInt(42))
-second: { value: Int, next: Seed } = Seed.next(first.next)
-main: () -> Int = () => second.value"))))
+              "first: { result: Int, seed: Seed } = Seed.next(Seed.fromInt(42))
+second: { result: Int, seed: Seed } = Seed.next(first.seed)
+main: () -> Int = () => second.result"))))
 
 (test modules-os-readline-and-random
   (let* ((input (make-string-input-stream (format nil "line~%")))

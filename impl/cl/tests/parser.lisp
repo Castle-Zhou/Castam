@@ -676,3 +676,42 @@ y = 2")))))
   (let ((node (expr "a < b + c")))
     (is (string= "<" (infix-operator node))))
   (is (castam::surface-infix-p (expr "(1 + 2)"))))
+
+(test parse-do-block-and-let-bang
+  (let ((node (expr "do (io, reader) { let! line = Reader.readLine in os.print(\"x\") }")))
+    (is (castam::surface-do-p node))
+    (is (equal '("io" "reader")
+               (mapcar #'castam::surface-do-token-name
+                       (castam::surface-do-tokens node))))
+    (let ((body (castam::surface-do-body node)))
+      (is (castam::surface-let-p body))
+      (is (castam::surface-let-threaded-p body))
+      (is (castam::surface-application-p
+           (castam::surface-let-body body)))))
+  (let ((node (expr "let x = 1 in x")))
+    (is (castam::surface-let-p node))
+    (is (not (castam::surface-let-threaded-p node))))
+  (let* ((source "main = io => do (io) { let! _ = os.print(\"a\") in let! _ = os.print(\"b\") in os.print(\"c\") }")
+         (do-node
+           (castam::surface-lambda-body
+            (castam::surface-binding-value (first-item source)))))
+    (is (castam::surface-do-p do-node))
+    (is (castam::surface-let-threaded-p
+         (castam::surface-do-body do-node)))
+    (is (castam::surface-let-threaded-p
+         (castam::surface-let-body
+          (castam::surface-do-body do-node)))))
+  (is (equal '(:do ((:token "io") (:token "reader"))
+               (:let! (:variable-pattern "line")
+                (:projection (:variable "Reader") "readLine")
+                nil
+                (:application
+                 (:projection (:variable "os") "print")
+                 (:literal :string "\"x\""))))
+             (castam::surface-ast->s-expression
+              (expr "do (io, reader) { let! line = Reader.readLine in os.print(\"x\") }"))))
+  (dolist (source '("do () { 1 }"
+                    "do (io) 1"
+                    "do (io) {"
+                    "do (1) { 1 }"))
+    (signals castam::parser-error (expr source))))
