@@ -987,11 +987,29 @@
 
 (defun parse-namespace (parser left start-token)
   "parse a type namespace block"
-  (let ((body (parse-combination parser)))
-    (make-surface-namespace
-     :target left
-     :body body
-     :span (span-between start-token (parser-peek parser -1)))))
+  (let ((start-brace (parser-expect-punctuator parser "{"))
+        (items '()))
+    (loop until (parser-punctuator-p parser "}")
+          do (push (if (parser-keyword-p parser "oracle")
+                       (parse-oracle parser)
+                       (parse-item parser))
+                   items)
+             (when (parser-punctuator-p parser ",")
+               (parser-consume parser)))
+    (let* ((end-brace (parser-expect-punctuator parser "}"))
+           (items (nreverse items))
+           (body
+             (if (and items (every #'surface-signature-p items))
+                 (make-surface-combination-type
+                  :keys items
+                  :span (span-between start-brace end-brace))
+                 (make-surface-combination
+                  :keys items
+                  :span (span-between start-brace end-brace)))))
+      (make-surface-namespace
+       :target left
+       :body body
+       :span (span-between start-token (parser-peek parser -1))))))
 
 (defun parse-interface-heading (parser)
   "parse interface parameters and list-level constraints"
@@ -1388,32 +1406,20 @@
 (defun parse-oracle (parser)
   "parse an oracle declaration"
   (let* ((start-token (parser-expect-keyword parser "oracle"))
-         (name-token (parser-peek parser))
-         (name nil))
+         (name-token (parser-peek parser)))
     (unless (eq (token-kind name-token) :identifier)
       (signal-parser-error
        parser
        (format nil "expected an oracle name, got ~S"
                (token-lexeme name-token))))
     (parser-consume parser)
-    (setf name (token-lexeme name-token))
-    (loop while (parser-punctuator-p parser ".")
-          do (parser-consume parser)
-             (let ((part-token (parser-peek parser)))
-               (unless (eq (token-kind part-token) :identifier)
-                 (signal-parser-error
-                  parser
-                  (format nil "expected an oracle name segment, got ~S"
-                          (token-lexeme part-token))))
-               (parser-consume parser)
-               (setf name (format nil "~A.~A" name
-                                  (token-lexeme part-token)))))
-    (parser-expect-punctuator parser ":")
-    (let ((annotation (parse-expression parser)))
-      (make-surface-oracle
-       :name name
-       :annotation annotation
-       :span (span-between start-token (parser-peek parser -1))))))
+    (let ((name (token-lexeme name-token)))
+      (parser-expect-punctuator parser ":")
+      (let ((annotation (parse-expression parser)))
+        (make-surface-oracle
+         :name name
+         :annotation annotation
+         :span (span-between start-token (parser-peek parser -1)))))))
 
 (defun parse-module-item (parser)
   "parse a top-level module item"

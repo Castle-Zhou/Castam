@@ -5405,6 +5405,17 @@
        :span (surface-span entry))
       (surface-signature-name entry)
       :signature))
+    ((surface-oracle-p entry)
+     (values
+      (make-surface-oracle
+       :name (namespace-qualified-member-name
+              prefix (surface-oracle-name entry))
+       :annotation (surface-oracle-annotation entry)
+       :span (surface-span entry)
+       :documentation
+       (surface-oracle-documentation entry))
+      (surface-oracle-name entry)
+      :oracle))
     ((surface-binding-p entry)
      (values
       (make-surface-binding
@@ -5433,8 +5444,7 @@
        "type namespace target must be a type name"
        item))
     (let* ((target-id
-             (lookup-surface-global
-              (elaboration-state-names state) target-name))
+             (namespace-target-id state target-name))
            (definition
              (and target-id
                   (lookup-core-definition global-env target-id))))
@@ -5474,19 +5484,38 @@
                   (elaborate-toplevel-item
                    state transformed local-pending)
                 (setf local-pending new-local-pending)
-                (when (eq kind :binding)
-                  (unless definition
-                    (elaborate-fail
-                     :internal-error
-                     "type namespace member did not produce a definition"
-                     entry))
-                  (let* ((id (core-definition-id definition))
-                         (alias (cons short id)))
-                    (push alias aliases)
-                    (setf (elaboration-state-names state)
-                          (cons alias
-                                (elaboration-state-names state)))
-                    (push (cons short id) members)))))))
+                (cond
+                  ((eq kind :binding)
+                   (unless definition
+                     (elaborate-fail
+                      :internal-error
+                      "type namespace member did not produce a definition"
+                      entry))
+                   (let* ((id (core-definition-id definition))
+                          (alias (cons short id)))
+                     (push alias aliases)
+                     (setf (elaboration-state-names state)
+                           (cons alias
+                                 (elaboration-state-names state)))
+                     (push (cons short id) members)))
+                  ((eq kind :oracle)
+                   (let ((checked
+                           (lookup-core-definition
+                            (elaboration-state-global-env state)
+                            expected-id)))
+                     (unless checked
+                       (elaborate-fail
+                        :internal-error
+                        "type namespace oracle did not produce a definition"
+                        entry))
+                     (let ((alias (cons short expected-id)))
+                       (push alias aliases)
+                       (setf (elaboration-state-names state)
+                             (cons alias
+                                   (elaboration-state-names state))))
+                     (push (cons short expected-id) members)
+                     (record-top-level-semantic-definition
+                      state transformed checked))))))))
         (when local-pending
           (let* ((entry (first local-pending))
                  (span (getf (cdr entry) :span)))
@@ -5836,9 +5865,19 @@
      (elaborate-fail :unsupported-module
                      "exportImpl is not supported" item))
     ((surface-oracle-p item)
-     (elaborate-fail :oracle-declaration-not-allowed
-                     "oracle declarations belong in .d.ctm declaration overlays"
-                     item))
+     (elaborate-module-declarations
+      state
+      (elaboration-state-module-name state)
+      (list item)
+      :effectful-names *module-effectful-oracle-names*)
+     (let* ((id (lookup-surface-global
+                 (elaboration-state-names state)
+                 (surface-oracle-name item)))
+            (definition
+              (and id
+                   (lookup-core-definition
+                    (elaboration-state-global-env state) id))))
+       (values pending definition)))
     ((surface-pattern-binding-p item)
      (elaborate-toplevel-pattern-binding state item pending))
     ((surface-instance-binding-p item)
@@ -6023,7 +6062,8 @@
                (run)
                (values pending diagnostics)))))
       ((or (surface-signature-p item)
-           (surface-binding-p item))
+           (surface-binding-p item)
+           (surface-namespace-p item))
        (if recover-p
            (multiple-value-bind (new-pending definition new-diagnostics)
                (recover-elaboration-item
@@ -6264,7 +6304,9 @@
              base-environment
              (standard-os-record-definition base-environment))))
          (pending nil)
-         (diagnostics nil))
+         (diagnostics nil)
+         (*module-effectful-oracle-names*
+           *prelude-effect-oracle-names*))
     (dolist (item (surface-program-items program))
       (if (surface-oracle-p item)
           (if recover-p
@@ -6448,7 +6490,13 @@
              (effectful-names
                (when ffi-manifest
                  (funcall 'ffi-effectful-declaration-names
-                          declaration-items ffi-manifest))))
+                          (append
+                           (surface-oracle-declarations
+                            declaration-items)
+                           (surface-oracle-declarations
+                            implementation-items))
+                          ffi-manifest)))
+             (*module-effectful-oracle-names* effectful-names))
         (dolist (entry import-entries)
           (let* ((item (first entry))
                  (declaration-p (second entry))
@@ -6488,8 +6536,11 @@
                      (surface-oracle-annotation item)))
                   oracle-items))
                (type-items
-                 (remove-if-not #'surface-binding-p
-                                declaration-body-items))
+                 (remove-if-not
+                  (lambda (item)
+                    (or (surface-binding-p item)
+                        (surface-namespace-p item)))
+                  declaration-body-items))
                (signature-items
                  (remove-if-not #'surface-signature-p
                                 declaration-body-items))

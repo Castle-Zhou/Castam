@@ -10,27 +10,27 @@ Fin <- (@Z) => Void
 
 oracle Array: (Nat, Type) -> Type
 
-oracle Array.fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
+Array {
+  oracle fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
+  oracle toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
+  oracle at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A
+  oracle modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) ->
+    Array(n, A)
+  oracle getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
+  oracle slice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A)) ->
+    Maybe(Array(len, A))
+}
 
-oracle Array.toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
-
-oracle Array.at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A
-
-oracle Array.modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) ->
-  Array(n, A)
-
-oracle Array.getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
-
-oracle Array.slice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A)) ->
-  Maybe(Array(len, A))
-
-oracle Int.parse: String -> Maybe(Int)
+Int {
+  oracle parse: String -> Maybe(Int)
+}
 
 oracle Seed: Type
 
-oracle Seed.fromInt: Int -> Seed
-
-oracle Seed.next: Seed -> { value: Int, next: Seed }
+Seed {
+  oracle fromInt: Int -> Seed
+  oracle next: Seed -> { value: Int, next: Seed }
+}
 
 oracle Actor: (M: Type) -> Type
 
@@ -452,45 +452,31 @@ Mod(UInt64) = impl {
   mod = (x, y) => modUInt64(x, y)
 }
 
-oracle String.length: String -> Nat
+String {
+  oracle length: String -> Nat
+  oracle charAt: (Nat, String) -> Maybe(Char)
+  oracle toChars: String -> List(Char)
+  oracle fromChars: List(Char) -> String
+  oracle substring: (Nat, Nat, String) -> String
+  oracle lines: String -> List(String)
+  oracle words: String -> List(String)
+  oracle split: (String, String) -> List(String)
+  oracle join: (String, List(String)) -> String
+  oracle trim: String -> String
+  oracle startsWith: (String, String) -> Bool
+  oracle endsWith: (String, String) -> Bool
+  oracle toUpper: String -> String
+  oracle toLower: String -> String
+  oracle contains: (String, String) -> Bool
+}
 
-oracle String.charAt: (Nat, String) -> Maybe(Char)
-
-oracle String.toChars: String -> List(Char)
-
-oracle String.fromChars: List(Char) -> String
-
-oracle String.substring: (Nat, Nat, String) -> String
-
-oracle String.lines: String -> List(String)
-
-oracle String.words: String -> List(String)
-
-oracle String.split: (String, String) -> List(String)
-
-oracle String.join: (String, List(String)) -> String
-
-oracle String.trim: String -> String
-
-oracle String.startsWith: (String, String) -> Bool
-
-oracle String.endsWith: (String, String) -> Bool
-
-oracle String.toUpper: String -> String
-
-oracle String.toLower: String -> String
-
-oracle String.contains: (String, String) -> Bool
-
-oracle Char.isDigit: Char -> Bool
-
-oracle Char.isAlpha: Char -> Bool
-
-oracle Char.isSpace: Char -> Bool
-
-oracle Char.toUpper: Char -> Char
-
-oracle Char.toLower: Char -> Char
+Char {
+  oracle isDigit: Char -> Bool
+  oracle isAlpha: Char -> Bool
+  oracle isSpace: Char -> Bool
+  oracle toUpper: Char -> Char
+  oracle toLower: Char -> Char
+}
 
 oracle lengthArray: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
 
@@ -518,8 +504,10 @@ plus: (Nat, Nat) -> Nat
 plus <- (@Z, b) => b
   <| (@S(a), b) => S(plus(a, b))
 
-oracle Array.concat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->
-  Array(plus(n, m), A)
+Array {
+  oracle concat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->
+    Array(plus(n, m), A)
+}
 
 oracle appendVect: <A: Type, n: erase Nat, m: erase Nat>(Vect(n, A), Vect(m, A)) ->
   Vect(plus(n, m), A)

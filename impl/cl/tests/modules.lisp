@@ -299,13 +299,14 @@ f: (Int) -> Int
 Color = choice { Red, Green }
 Point = { x: Int, y: Int }
 BoxOf <- (A: Type) => choice { Box(A) }
-LocalSized = interface (A: Type) => { size: (A) -> Int }")
+LocalSized = interface (A: Type) => { size: (A) -> Int }
+Color { oracle showColor: (Color) -> String }")
          (valid-program (parse-program-raw valid-source)))
     (multiple-value-bind (allowed diagnostics)
         (castam::validate-declaration-items
          (castam::surface-program-items valid-program))
       (is (null diagnostics))
-      (is (= 6 (length allowed)))))
+      (is (= 7 (length allowed)))))
   (dolist (case
            (list
             (list "x = 1" :runtime-definition)
@@ -313,7 +314,7 @@ LocalSized = interface (A: Type) => { size: (A) -> Int }")
             (list "f = (x: Int) => x + 1" :runtime-definition)
             (list "x = impl {}" :impl)
             (list "@Some(x) = Some(1)" :pattern-binding)
-            (list "PIN { y = 1 }" :namespace)))
+            (list "PIN { y = 1 }" :runtime-definition)))
     (let* ((source (first case))
            (program (parse-program-raw source)))
       (multiple-value-bind (allowed diagnostics)
@@ -607,7 +608,7 @@ oracle extra = {
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "bad.ctm" "oracle Device: Type
 x: Int = 1")
-    (is (eq :oracle-declaration-not-allowed
+    (is (eq :missing-ffi-binding
             (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
@@ -620,7 +621,7 @@ oracle f = {
   purity = \"pure\", args = [i64], result = i64, failure = \"none\"
 }")
     (modules-write-file root "bad.ctm" "x: Int = 1")
-    (is (eq :missing-module-declaration
+    (is (eq :unknown-ffi-binding
             (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
@@ -841,6 +842,54 @@ main: () -> Float = () => nope(1.0)")
             (modules-diagnostic-code
              (castam:run-project root :module "main"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(test modules-oracle-in-ctm-and-namespace
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "geo.ctm"
+                        "Point = newtype Int
+Point {
+  oracle cSqrtPoint: (Float) -> Float
+}
+oracle cSqrt: (Float) -> Float
+sqrtPoint: (Float) -> Float = x => Point.cSqrtPoint(x)
+sqrt: (Float) -> Float = x => cSqrt(x)
+export { Point, sqrtPoint, sqrt }")
+    (modules-write-file root "geo.ffi.ctm"
+                        "target = \"native\"
+libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+oracle Point.cSqrtPoint = {
+  library = \"libm\", symbol = \"sqrt\", abi = \"c\",
+  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+}
+oracle cSqrt = {
+  library = \"libm\", symbol = \"sqrt\", abi = \"c\",
+  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+}")
+    (modules-write-file root "main.ctm"
+                        "import(\"geo\")
+main: () -> Float = () => sqrtPoint(16.0) + sqrt(9.0)")
+    (let ((value (castam:run-project root :module "main")))
+      (is (castam::rt-float-p value))
+      (is (= 7.0d0 (castam::rt-float-value value))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "ns.d.ctm"
+                        "Point = newtype Int
+Point { oracle cSqrtPoint: (Float) -> Float }")
+    (modules-write-file root "ns.ffi.ctm"
+                        "target = \"native\"
+libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+oracle Point.cSqrtPoint = {
+  library = \"libm\", symbol = \"sqrt\", abi = \"c\",
+  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+}")
+    (modules-write-file root "ns.ctm"
+                        "sqrtPoint: (Float) -> Float = x => Point.cSqrtPoint(x)
+export { sqrtPoint }")
+    (is (castam::checked-program-p
+         (castam:check-project root :module "ns")))
+    (uiop:delete-directory-tree root :validate t
+                                :if-does-not-exist :ignore)))
 
 (test modules-impl-export-import-and-diamond
   (let* ((root

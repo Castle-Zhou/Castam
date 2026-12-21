@@ -735,17 +735,16 @@ main: (Point) -> Int = p =>
            (is (search "Maybe:" source))
            (is (search "OSWorld:" source))
            (is (search "os:" source))
-           (is (search "oracle os.print:" source))
            (multiple-value-bind (program diagnostics)
                (castam::parse-source-recovering source)
              (is (null diagnostics))
-             (is (find "os.print"
+             (is (find "addInt"
                        (castam::surface-program-items program)
                        :key (lambda (item)
                               (when (castam::surface-oracle-p item)
                                 (castam::surface-oracle-name item)))
                        :test #'string=)))
-           (dolist (name '("Int" "Maybe" "OSWorld" "os" "os.print" "Type"))
+           (dolist (name '("Int" "Maybe" "OSWorld" "os" "Type"))
              (let ((entry
                      (find name entries
                            :key #'castam::lsp-workspace-entry-name
@@ -2193,7 +2192,7 @@ f: Maybe -> Int = x => x |> (
                   1 "textDocument/hover"
                   (castam::lsp-json-object
                    "textDocument" (castam::lsp-json-object "uri" uri)
-                   "position" (lsp-test-position-of source "os.print:")))
+                   "position" (lsp-test-position-of source "os:")))
                  (lsp-test-request 999 "shutdown")
                  (lsp-test-notification "exit")))
              (declare (ignore code))
@@ -2223,7 +2222,7 @@ f: Maybe -> Int = x => x |> (
                             :test #'equal))
                     (hover (castam::json-object-get response "result")))
                (is (not (null hover)))
-               (is (search "os.print"
+               (is (search "print"
                            (castam::json-object-get
                             (castam::json-object-get hover "contents")
                             "value")))))

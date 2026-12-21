@@ -560,15 +560,25 @@
 (test dotted-top-level-names-are-rejected
   (dolist (source '("os.print: (String) -> String"
                     "os.print = \"\""
-                    "os.print <- \"\""))
+                    "os.print <- \"\""
+                    "oracle os.print: (String) -> (affine IO) -> affine IO"))
     (signals castam::parser-error
       (parse-program-raw source)))
   (let* ((program
-           (parse-program-raw
-            "oracle os.print: (String) -> (affine IO) -> affine IO"))
+           (parse-program-raw "oracle nativeSin: (Float) -> Float"))
          (item (first (castam::surface-program-items program))))
     (is (castam::surface-oracle-p item))
-    (is (string= "os.print" (castam::surface-oracle-name item)))))
+    (is (string= "nativeSin" (castam::surface-oracle-name item))))
+  (let* ((program
+           (parse-program-raw
+            "Point { oracle nativeShow: (Int) -> String }"))
+         (item (first (castam::surface-program-items program)))
+         (entry
+           (first (castam::surface-combination-entries
+                   (castam::surface-namespace-body item)))))
+    (is (castam::surface-namespace-p item))
+    (is (castam::surface-oracle-p entry))
+    (is (string= "nativeShow" (castam::surface-oracle-name entry)))))
 
 (test full-program
   (let* ((source "Bool = newtype choice { newtype True, newtype False }

@@ -6,6 +6,7 @@
   surface
   dependencies
   (declarations nil)
+  (oracles nil)
   (declaration-path nil)
   (declaration-source nil)
   (declaration-surface nil)
@@ -156,12 +157,6 @@
               (when (and binding
                          (source-exists-p binding))
                 binding)))
-        (when (and existing-binding (not existing-declaration))
-          (module-fail :missing-module-declaration
-                       "FFI binding has no declaration overlay"
-                       :span (surface-span node)
-                       :details (list :path module-path
-                                      :file (namestring existing-binding))))
         (return-from resolve-module-source-path
           (values implementation existing-declaration existing-binding))))
     (dolist (root search-roots)
@@ -297,20 +292,22 @@
                            declaration-dependencies
                            implementation-dependencies))
                         (oracle-declarations
-                          (remove-if-not #'surface-oracle-p
-                                         declarations))
+                          (append
+                           (surface-oracle-declarations declarations)
+                           (surface-oracle-declarations
+                            (surface-program-items surface))))
                         (ffi-manifest
                           (cond
                             ((and (not path) oracle-declarations)
                              (module-fail
                               :missing-module-implementation
-                              "declaration overlay has no module implementation"
+                              "declaration file has no module implementation"
                               :details (list :path module-path
                                              :file (namestring declaration))))
                             ((and oracle-declarations (not binding))
                              (module-fail
                               :missing-ffi-binding
-                              "declaration overlay has no FFI binding manifest"
+                              "module oracle declarations have no FFI binding manifest"
                               :details (list :path module-path)))
                             (binding
                              (let* ((binding-source
@@ -323,10 +320,9 @@
                                        (lambda ()
                                          (parse-ffi-manifest-source
                                           binding-source)))))
-                               (when declaration
-                                 (validate-ffi-manifest
-                                  manifest declarations
-                                  (namestring binding)))))
+                               (validate-ffi-manifest
+                                manifest oracle-declarations
+                                (namestring binding))))
                             (t nil))))
                    (setf (gethash module-path table) :loading)
                    (dolist (dependency dependencies)
@@ -348,6 +344,7 @@
                       :surface surface
                       :dependencies dependencies
                       :declarations declarations
+                      :oracles oracle-declarations
                       :declaration-path
                       (when declaration (namestring declaration))
                       :declaration-source declaration-source
@@ -465,7 +462,7 @@
                      (oracle-bindings
                        (module-oracle-bindings
                         name
-                        (module-source-declarations source)
+                        (module-source-oracles source)
                         (module-source-ffi-manifest source))))
                 (when (and use-cache-p
                            (null all-diagnostics)

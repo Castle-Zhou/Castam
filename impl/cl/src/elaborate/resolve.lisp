@@ -3,6 +3,7 @@
 (defparameter *diagnostic-source* nil)
 (defparameter *diagnostic-path* nil)
 (defvar *record-signature-definition-id-p* nil)
+(defvar *module-effectful-oracle-names* nil)
 
 (defstruct diagnostic
   (phase :elaborate)
@@ -162,17 +163,26 @@
     (let* ((name (surface-item-primary-name item))
            (span (surface-span item))
            (path *diagnostic-path*)
-           (id (cond
-                 (definition (core-definition-id definition))
-                 ((and name
-                       (surface-signature-p item)
-                       *record-signature-definition-id-p*)
-                  (format nil "~A:~A"
-                          (elaboration-state-module-name state)
-                          name))
-                 (name (lookup-surface-global
-                        (elaboration-state-names state) name))
-                 (t nil)))
+           (raw-id (cond
+                     (definition (core-definition-id definition))
+                     ((and name
+                           (surface-signature-p item)
+                           *record-signature-definition-id-p*)
+                      (format nil "~A:~A"
+                              (elaboration-state-module-name state)
+                              name))
+                     (name (lookup-surface-global
+                            (elaboration-state-names state) name))
+                     (t nil)))
+           (resolved-definition
+             (or definition
+                 (and (surface-oracle-p item) raw-id
+                      (lookup-core-definition
+                       (elaboration-state-global-env state)
+                       raw-id))))
+           (id (if resolved-definition
+                   (core-definition-id resolved-definition)
+                   raw-id))
            (kind (cond
                    ((and (surface-binding-p item)
                          (surface-interface-p
@@ -186,11 +196,12 @@
                          (surface-combination-type-p
                           (surface-binding-value item)))
                     :record-type)
-                   (definition
-                    (core-definition-kind definition))
+                   (resolved-definition
+                    (core-definition-kind resolved-definition))
                    (t :signature)))
-           (signature (when definition
-                        (core-definition-signature definition)))
+           (signature (when resolved-definition
+                        (core-definition-signature
+                         resolved-definition)))
            (documentation (surface-item-documentation item)))
       (when name
         (record-semantic-definition
@@ -323,6 +334,47 @@
         (slot-value node 'span)
       (error () nil))))
 
+(defun surface-combination-entries (surface)
+  (cond
+    ((surface-combination-p surface)
+     (surface-combination-keys surface))
+    ((surface-combination-type-p surface)
+     (surface-combination-type-keys surface))
+    (t nil)))
+
+(defun surface-oracle-declarations (items)
+  (let ((result nil))
+    (labels ((walk (item prefix)
+               (cond
+                 ((surface-oracle-p item)
+                  (push
+                   (if prefix
+                       (make-surface-oracle
+                        :name (format nil "~A.~A" prefix
+                                      (surface-oracle-name item))
+                        :annotation
+                        (surface-oracle-annotation item)
+                        :span (surface-oracle-span item)
+                        :documentation
+                        (surface-oracle-documentation item))
+                       item)
+                   result))
+                 ((surface-namespace-p item)
+                  (let* ((target
+                           (surface-namespace-target item))
+                         (target-name
+                           (and (surface-variable-p target)
+                                (surface-variable-name target))))
+                    (when target-name
+                      (dolist
+                          (entry
+                           (surface-combination-entries
+                            (surface-namespace-body item)))
+                        (walk entry target-name))))))))
+      (dolist (item items)
+        (walk item nil)))
+    (nreverse result)))
+
 (defparameter *builtin-type-names*
   (append
    (builtin-type-name-alist)
@@ -343,15 +395,7 @@
   '(("os" . "std:os")))
 
 (defparameter *builtin-oracle-names*
-  (append
-   (builtin-operator-name-alist)
-   '(("os.print" . "std:os.print")
-     ("os.readLine" . "std:os.readLine")
-     ("os.randomInt" . "std:os.randomInt")
-     ("os.start" . "std:os.start")
-     ("os.exit" . "std:os.exit")
-     ("os.exitWithCode" . "std:os.exitWithCode")
-     ("os.exitFailure" . "std:os.exitFailure"))))
+  (builtin-operator-name-alist))
 
 (defparameter *reserved-surface-names*
   (append
