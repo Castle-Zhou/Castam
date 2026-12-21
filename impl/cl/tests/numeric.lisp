@@ -146,6 +146,61 @@ main: () -> Int = () => modulo(10, 3)")))
              (numeric-format
               "main: () -> Bool = () => (1.5 as Float32) == (1.5 as Float32)"))))
 
+(test numeric-float-division-by-zero
+  (is (equal "Infinity"
+             (numeric-format "main: () -> Float = () => 1.0 / 0.0")))
+  (is (equal "-Infinity"
+             (numeric-format "main: () -> Float = () => 1.0 / -0.0")))
+  (is (equal "-Infinity"
+             (numeric-format "main: () -> Float = () => -1.0 / 0.0")))
+  (is (equal "Infinity"
+             (numeric-format "main: () -> Float = () => -1.0 / -0.0")))
+  (is (equal "NaN"
+             (numeric-format "main: () -> Float = () => 0.0 / 0.0")))
+  (is (equal "Infinity"
+             (numeric-format
+              "main: () -> Float32 = () => (1.0 as Float32) / (0.0 as Float32)")))
+  (is (equal "NaN"
+             (numeric-format
+              "main: () -> Float32 = () => (0.0 as Float32) / (0.0 as Float32)")))
+  (is (equal "\"Infinity\""
+             (numeric-format
+              "main: () -> String = () => show(1.0 / 0.0)")))
+  (is (equal "\"-Infinity\""
+             (numeric-format
+              "main: () -> String = () => show(1.0 / -0.0)")))
+  (is (equal "\"NaN\""
+             (numeric-format
+              "main: () -> String = () => show(0.0 / 0.0)")))
+  (is (equal "False"
+             (numeric-format
+              "main: () -> Bool = () => (0.0 / 0.0) == (0.0 / 0.0)")))
+  (is (equal "False"
+             (numeric-format
+              "main: () -> Bool = () => (0.0 / 0.0) < 1.0")))
+  (is (equal "True"
+             (numeric-format
+              "main: () -> Bool = () => (1.0 / 0.0) == (1.0 / 0.0)")))
+  (is (equal "\"NaN\""
+             (numeric-format
+              "main: () -> String = () => show((1.0 / 0.0) + (-1.0 / 0.0))")))
+  (is (equal "\"NaN\""
+             (numeric-format
+              "main: () -> String = () => show(0.0 * (1.0 / 0.0))")))
+  (is (equal "\"Infinity\""
+             (stdlib-format-module
+              "std/format"
+              "main: () -> String = () => formatFixed(1.0 / 0.0, 2)"
+              :import-impl nil)))
+  (is (equal "\"NaN\""
+             (stdlib-format-module
+              "std/format"
+              "main: () -> String = () => formatFixed(0.0 / 0.0, 2)"
+              :import-impl nil)))
+  (let ((result (numeric-run "main: () -> Int = () => 1 / 0")))
+    (is (castam::diagnostic-p result))
+    (is (eq :division-by-zero (castam::diagnostic-code result)))))
+
 (test numeric-show-and-unrestricted
   (is (equal "\"1\""
              (numeric-format

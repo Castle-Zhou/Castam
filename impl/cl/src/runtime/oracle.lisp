@@ -136,13 +136,22 @@
            (setf current (second slots)))
           (t (return (values nil nil))))))))
 
+(defun oracle-format-float-value (value)
+  (cond
+    ((sb-ext:float-nan-p value) "NaN")
+    ((sb-ext:float-infinity-p value)
+     (if (minusp value) "-Infinity" "Infinity"))
+    (t
+     (let ((*read-default-float-format*
+             (if (typep value 'single-float) 'single-float 'double-float)))
+       (format nil "~F" value)))))
+
 (defun cl-format-value (value)
   (typecase value
     (rt-integer
      (format nil "~D" (rt-integer-value value)))
     (rt-float
-     (let ((*read-default-float-format* 'double-float))
-       (format nil "~F" (rt-float-value value))))
+     (oracle-format-float-value (rt-float-value value)))
     (rt-string
      (oracle-format-string (rt-string-value value)))
     (rt-char
@@ -760,6 +769,16 @@
       ((rt-string-p value) (rt-string-value value))
       (t value))))
 
+(defun builtin-float-operation (operation)
+  (sb-int:with-float-traps-masked
+      (:divide-by-zero :invalid :overflow :underflow)
+    (funcall operation)))
+
+(defun builtin-numeric-operation (kind operation)
+  (if (eq kind :float)
+      (builtin-float-operation operation)
+      (funcall operation)))
+
 (defun builtin-numeric-argument (arguments index descriptor term)
   (ecase (getf descriptor :kind)
     (:integer (oracle-int-argument arguments index term))
@@ -790,46 +809,62 @@
       (:eq
        (lambda (arguments term)
          (oracle-rt-boolean
-          (= (builtin-numeric-argument arguments 0 type-descriptor term)
-             (builtin-numeric-argument arguments 1 type-descriptor term)))))
+          (builtin-numeric-operation
+           kind
+           (lambda ()
+             (= (builtin-numeric-argument arguments 0 type-descriptor term)
+                (builtin-numeric-argument arguments 1 type-descriptor term)))))))
       (:lt
        (lambda (arguments term)
          (oracle-rt-boolean
-          (< (builtin-numeric-argument arguments 0 type-descriptor term)
-             (builtin-numeric-argument arguments 1 type-descriptor term)))))
+          (builtin-numeric-operation
+           kind
+           (lambda ()
+             (< (builtin-numeric-argument arguments 0 type-descriptor term)
+                (builtin-numeric-argument arguments 1 type-descriptor term)))))))
       (:add
        (lambda (arguments term)
          (builtin-numeric-result
-          (+ (builtin-numeric-argument arguments 0 type-descriptor term)
-             (builtin-numeric-argument arguments 1 type-descriptor term))
+          (builtin-numeric-operation
+           kind
+           (lambda ()
+             (+ (builtin-numeric-argument arguments 0 type-descriptor term)
+                (builtin-numeric-argument arguments 1 type-descriptor term))))
           type-descriptor)))
       (:mul
        (lambda (arguments term)
          (builtin-numeric-result
-          (* (builtin-numeric-argument arguments 0 type-descriptor term)
-             (builtin-numeric-argument arguments 1 type-descriptor term))
+          (builtin-numeric-operation
+           kind
+           (lambda ()
+             (* (builtin-numeric-argument arguments 0 type-descriptor term)
+                (builtin-numeric-argument arguments 1 type-descriptor term))))
           type-descriptor)))
       (:neg
        (lambda (arguments term)
          (builtin-numeric-result
-          (- (builtin-numeric-argument arguments 0 type-descriptor term))
+          (builtin-numeric-operation
+           kind
+           (lambda ()
+             (- (builtin-numeric-argument arguments 0 type-descriptor term))))
           type-descriptor)))
       (:div
        (lambda (arguments term)
          (let ((left (builtin-numeric-argument arguments 0 type-descriptor term))
                (right (builtin-numeric-argument arguments 1 type-descriptor term)))
-           (when (zerop right)
-             (signal-runtime-error
-              :division-by-zero
-              (if (eq kind :integer)
-                  "integer division by zero"
-                  "float division by zero")
-              :term term))
-           (builtin-numeric-result
-            (if (eq kind :integer)
-                (truncate left right)
-                (/ left right))
-            type-descriptor))))
+           (if (eq kind :integer)
+               (progn
+                 (when (zerop right)
+                   (signal-runtime-error
+                    :division-by-zero
+                    "integer division by zero"
+                    :term term))
+                 (builtin-numeric-result
+                  (truncate left right)
+                  type-descriptor))
+               (builtin-numeric-result
+                (builtin-float-operation (lambda () (/ left right)))
+                type-descriptor)))))
       (:mod
        (lambda (arguments term)
          (let ((left (builtin-numeric-argument arguments 0 type-descriptor term))
@@ -846,11 +881,7 @@
            (make-rt-string
             :value (if (eq kind :integer)
                        (format nil "~D" value)
-                       (let ((*read-default-float-format*
-                               (if (eql (getf type-descriptor :bits) 32)
-                                   'single-float
-                                   'double-float)))
-                         (format nil "~F" value))))))))))
+                       (oracle-format-float-value value)))))))))
 
 (defun builtin-conversion-handler (descriptor)
   (let ((op (getf descriptor :op))
@@ -891,9 +922,9 @@
 (defun oracle-format-fixed-float (value digits term)
   (let ((value (coerce value 'double-float)))
     (cond
-      ((not (= value value)) "NaN")
-      ((> value most-positive-double-float) "Infinity")
-      ((< value most-negative-double-float) "-Infinity")
+      ((sb-ext:float-nan-p value) "NaN")
+      ((sb-ext:float-infinity-p value)
+       (if (minusp value) "-Infinity" "Infinity"))
       (t
        (let* ((negative (or (< value 0)
                             (and (zerop value)
