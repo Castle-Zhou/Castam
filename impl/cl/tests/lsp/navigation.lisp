@@ -1298,6 +1298,22 @@ annotated = (x: Int) => x"))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-type-display-preserves-choice-alias
+  (let* ((source "f: affine OSWorld(Ready) -> Int = w0 => 1")
+         (analysis (castam::analyze-source source))
+         (occurrence
+           (find-if
+            (lambda (entry)
+              (string= "w0" (castam::semantic-occurrence-name entry)))
+            (castam::semantic-info-occurrences
+             (castam::analysis-result-semantic-info analysis))))
+         (formatted
+           (castam::lsp-format-semantic-type
+            (castam::semantic-occurrence-type occurrence)
+            "main")))
+    (is (null (castam::analysis-result-diagnostics analysis)))
+    (is (equal "World(OSState)(Ready)" formatted))))
+
 (test lsp-code-actions
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))
@@ -2665,7 +2681,7 @@ badUse = _ => 0"))
                           :test #'equal))
                   (hover (castam::json-object-get response "result")))
              (is (not (null hover)))
-             (is (search "Line(String)"
+             (is (search "ReadLine"
                          (castam::json-object-get
                           (castam::json-object-get hover "contents")
                           "value")))))
