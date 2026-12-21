@@ -793,7 +793,7 @@ formatFixed: (Float, Nat) -> String     // 固定小数位数，round-half-even
 
 ## os
 
-`IO`、`OSState`（`choice { Ready, Running, Done }`）与 `OSWorld = World(OSState)` 都由核心提供，无需在程序中重新声明。下面是内建 `os` 组合值的字段签名：
+`IO` 是核心原语。`OSState`（`choice { Ready, Running, Done }`）与 `OSWorld = World(OSState)` 由核心 prelude 提供，无需在程序中重新声明。下面是 `os` 组合值的字段签名：
 
 ```ctm
 start: affine OSWorld(Ready)

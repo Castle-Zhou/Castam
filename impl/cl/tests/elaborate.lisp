@@ -1076,8 +1076,8 @@ plusLocal <- (@Z, b) => b
 
 (test elaborate-constructor-patterns-and-branches
   (let* ((program
-           (elab-ok "Maybe = choice { Some(Int), None }
-f: Maybe -> Int =
+           (elab-ok "LocalMaybe = choice { Some(Int), None }
+f: LocalMaybe -> Int =
   (@Some(x)) => x
   <| (@None) => 0"))
          (definition (elab-definition program "main:f"))
@@ -1087,9 +1087,9 @@ f: Maybe -> Int =
     (is (castam::core-case-p match))
     (is (= 2 (length (castam::core-case-alternatives match)))))
   (let* ((program
-           (elab-ok "Maybe = choice { Some(Int), None }
+           (elab-ok "LocalMaybe = choice { Some(Int), None }
 main: () -> Int = () =>
-  let @Some(n) = (Some(7) as Maybe) else 0 in n"))
+  let @Some(n) = (Some(7) as LocalMaybe) else 0 in n"))
          (definition (elab-definition program "main:main"))
          (body (castam::core-lam-group-body
                 (castam::core-definition-body definition)))
@@ -1102,13 +1102,13 @@ main: () -> Int = () =>
 main: () -> Int = () => x")))
     (is (not (null (elab-definition program "main:x")))))
   (is (eq :non-exhaustive-pattern
-          (elab-code "Maybe = choice { Some(Int), None }
-main: () -> Int = () => let @Some(n) = (Some(1) as Maybe) in n")))
+          (elab-code "LocalMaybe = choice { Some(Int), None }
+main: () -> Int = () => let @Some(n) = (Some(1) as LocalMaybe) in n")))
   (is (eq :non-exhaustive-pattern
-          (elab-code "Maybe = choice { Some(Int), None }
-@Some(x) = (Some(1) as Maybe)")))
-  (elab-ok "Maybe = choice { Some(Int), None }
-f: Maybe -> Int = (@Some(x)) => x"))
+          (elab-code "LocalMaybe = choice { Some(Int), None }
+@Some(x) = (Some(1) as LocalMaybe)")))
+  (elab-ok "LocalMaybe = choice { Some(Int), None }
+f: LocalMaybe -> Int = (@Some(x)) => x"))
 
 (test elaborate-prelude-source-file
   (let ((path (castam::prelude-source-pathname)))
@@ -1120,8 +1120,8 @@ f: Maybe -> Int = (@Some(x)) => x"))
 
 (test elaborate-constructor-pattern-subject-single-evaluation
   (let* ((program
-           (elab-ok "Maybe = choice { Some(Int), None }
-rec: Maybe = Some(3)
+           (elab-ok "LocalMaybe = choice { Some(Int), None }
+rec: LocalMaybe = Some(3)
 use: () -> Int = () => let @Some(x) = rec else 0 in x"))
          (definition (elab-definition program "main:use"))
          (body (castam::core-lam-group-body
@@ -1132,8 +1132,8 @@ use: () -> Int = () => let @Some(x) = rec else 0 in x"))
 
 (test elaborate-branch-first-match-and-fallback-core
   (let* ((program
-           (elab-ok "Maybe = choice { Some(Int), None }
-f: Maybe -> Int =
+           (elab-ok "LocalMaybe = choice { Some(Int), None }
+f: LocalMaybe -> Int =
   (@Some(x)) => x
   <| (@None) => 0"))
          (definition (elab-definition program "main:f"))
@@ -1152,18 +1152,18 @@ f: Maybe -> Int =
   (is (equal "42"
              (let ((value
                      (castam:run-source
-                      "Maybe = choice { Some(Int), None }
-f: Maybe -> Int = x =>
+                      "LocalMaybe = choice { Some(Int), None }
+f: LocalMaybe -> Int = x =>
   ((@Some(value)) => value
    <| (@None) => 0)(x)
-main: () -> Int = () => f(Some(42) as Maybe)")))
+main: () -> Int = () => f(Some(42) as LocalMaybe)")))
                (castam::oracle-format-value value))))
   (is (equal "0"
              (let ((value
                      (castam:run-source
-                      "Maybe = choice { Some(Int), None }
-f: Maybe -> Int = x =>
+                      "LocalMaybe = choice { Some(Int), None }
+f: LocalMaybe -> Int = x =>
   ((@Some(value)) => value
    <| (@None) => 0)(x)
-main: () -> Int = () => f(None as Maybe)")))
+main: () -> Int = () => f(None as LocalMaybe)")))
                (castam::oracle-format-value value)))))

@@ -74,7 +74,7 @@ Point {
 
 这里的成员分别是 `Point.nativeShow` 和 `Point.label`。限定名来自命名空间块，不是 `oracle` 关键字带来的。`Point.nativeShow` 在 `.ffi.ctm` 中也用完整限定名绑定，例如 `oracle Point.nativeShow = { ... }`。
 
-`Point.nativeShow` 可以从 `Point` 类型命名空间以投影形式调用。`os.print` 不算这类命名空间成员，因为 `os` 是内建记录值，`os.print` 只是记录字段投影。
+`Point.nativeShow` 可以从 `Point` 类型命名空间以投影形式调用。`os.print` 不算这类命名空间成员，因为 `os` 是核心 prelude 提供的记录值，`os.print` 只是记录字段投影。
 
 ## FFI 绑定清单
 

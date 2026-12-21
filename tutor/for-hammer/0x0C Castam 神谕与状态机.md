@@ -39,7 +39,7 @@ Array {
 }
 ```
 
-`Array.fromVect` 仍然可以用投影语法调用，但限定名由命名空间块产生，`oracle` 关键字只声明成员 `fromVect` 的实现来源。`os.print` 则不是神谕命名空间：`os` 是内建记录值，`os.print` 是普通记录字段投影。
+`Array.fromVect` 仍然可以用投影语法调用，但限定名由命名空间块产生，`oracle` 关键字只声明成员 `fromVect` 的实现来源。`os.print` 则不是神谕命名空间：`os` 是核心 prelude 提供的记录值，`os.print` 是普通记录字段投影。
 
 当模块中的 `.ctm` 或 `.d.ctm` 含有 `oracle` 声明时，模块需要 `.ffi.ctm` 绑定清单。`.ffi.ctm` 校验模块内所有 `oracle` 声明，包括命名空间成员，绑定清单用限定名引用成员，例如 `oracle Array.fromVect = { ... }`。神谕的类型与函数区分、绑定校验、效果签名和多线程安全边界保持不变。模块可以使用普通函数包装原始神谕，只导出安全的公开 API。
 
@@ -77,7 +77,7 @@ op: affine World(M)(s) -> affine World(M)(t)
 
 OS 的生命周期由 `OSWorld` 令牌表示。入口从 `Ready` 开始，运行期在 `Running`，最后到 `Done`。
 
-`OSState` 是内建类型，`OSWorld` 是核心提供的 `World(OSState)` 别名；用户程序无需重新声明。运行时向入口发放初始的 `affine OSWorld(Ready)` 令牌。
+`OSState` 和 `OSWorld` 由核心 prelude 提供，`OSWorld` 是 `World(OSState)` 的别名；用户程序无需重新声明。运行时向入口发放初始的 `affine OSWorld(Ready)` 令牌。
 
 `OSWorld` 只负责进程生命周期和退出码。控制台、随机数这类共享服务使用另一类环境能力令牌 `affine IO`。`IO` 没有状态索引，不可复制，通过消费和返回传递使用权限。在值签名中，环境能力令牌统一写 `affine IO`。裸 `IO` 只表示类型名。
 
@@ -112,7 +112,7 @@ os.randomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO }
 
 `os.print` 消费并返回新的 `IO`。`os.readLine` 返回读到的行和下一个 `IO`。`os.randomInt(lo, hi, io)` 返回闭区间 `[lo, hi]` 内的整数和下一个 `IO`。它们不改变 `OSWorld` 的状态。
 
-`os` 是内建组合值，其字段 `start`、`print`、`readLine`、`randomInt`、`exit`、`exitWithCode`、`exitFailure` 分别对应这些内建神谕；`os.print` 等写法是对该组合字段的投影。
+`os` 是核心 prelude 提供的组合值，其字段 `start`、`print`、`readLine`、`randomInt`、`exit`、`exitWithCode`、`exitFailure` 分别对应这些神谕；`os.print` 等写法是对该组合字段的投影。
 
 可以用模式绑定 `let @{ ... } = ... in` 和开放绑定 `let @ = { ... } in` 中写入依赖组合来解构返回值、串联令牌。
 

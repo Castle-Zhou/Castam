@@ -265,29 +265,29 @@ lenIntList <- (@Nil) => Z
 main: () -> Nat = () => lenIntList(Cons(1, Cons(2, Nil)))")
          (value (castam:run-source source)))
     (is (equal "2" (castam::oracle-format-value value))))
-  (let* ((source "Maybe = choice { Some(Int), None }
-PairRec = { a: Maybe, b: Maybe }
+  (let* ((source "LocalMaybe = choice { Some(Int), None }
+PairRec = { a: LocalMaybe, b: LocalMaybe }
 main: () -> Int = () =>
   let @{ @Some(x) = a, @None = b } =
     ({ a = Some(5), b = None } as PairRec) else 0 in x")
          (value (castam:run-source source)))
     (is (= 5 (castam::rt-integer-value value))))
-  (let* ((source "Maybe = choice { Some(Int), None }
+  (let* ((source "LocalMaybe = choice { Some(Int), None }
 main: () -> Int = () =>
-  let @Some(n) = (None as Maybe) else 12 in n")
+  let @Some(n) = (None as LocalMaybe) else 12 in n")
          (value (castam:run-source source)))
     (is (= 12 (castam::rt-integer-value value))))
-  (let* ((source "Maybe = choice { Some(Int), None }
-f: Maybe -> Int = (@Some(x)) => x
+  (let* ((source "LocalMaybe = choice { Some(Int), None }
+f: LocalMaybe -> Int = (@Some(x)) => x
 main: () -> Int = () => f(None)"))
     (is (eq :pattern-match-failure
             (end-to-end-error-code (castam:run-source source)))))
   (let ((missing-let (castam:run-source
-                      "Maybe = choice { Some(Int), None }
-main: () -> Int = () => let @Some(x) = (None as Maybe) in x"))
+                      "LocalMaybe = choice { Some(Int), None }
+main: () -> Int = () => let @Some(x) = (None as LocalMaybe) in x"))
         (missing-top (castam:run-source
-                      "Maybe = choice { Some(Int), None }
-@Some(x) = (None as Maybe)")))
+                      "LocalMaybe = choice { Some(Int), None }
+@Some(x) = (None as LocalMaybe)")))
     (is (eq :non-exhaustive-pattern
             (end-to-end-error-code missing-let)))
     (is (eq :non-exhaustive-pattern

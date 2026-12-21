@@ -388,13 +388,9 @@
          (cons "Unit" "std:Unit")
          (cons "IO" "std:IO")
          (cons "World" "std:World")
-         (cons "OSState" "std:OSState")
-         (cons "OSWorld" "std:OSWorld")
-         (cons "Maybe" "std:Maybe")
          (cons "TypeUniverse" "std:TypeUniverse"))))
 
-(defparameter *builtin-value-names*
-  '(("os" . "std:os")))
+(defparameter *builtin-value-names* nil)
 
 (defparameter *builtin-oracle-names*
   (builtin-operator-name-alist))
@@ -402,8 +398,8 @@
 (defparameter *reserved-surface-names*
   (append
    (builtin-reserved-numeric-names)
-   (list "String" "Char" "Bool" "Nat" "Void" "Unit" "IO" "World"
-         "OSState" "OSWorld" "os" "Type" "TypeUniverse"
+   (list "String" "Char" "Bool" "Nat" "Unit" "IO" "World"
+         "Type" "TypeUniverse"
          *true-constructor-name* *false-constructor-name*
          "Z" "S" "Equal" *refl-constructor-name* "rewrite"
          "Acc" *acc-intro-constructor-name* "wfRec")))
@@ -452,7 +448,9 @@
           :path *diagnostic-path*)))
 
 (defparameter *prelude-effect-oracle-names*
-  '("spawn" "actorSend" "actorStop" "actorJoin"
+  '("osPrint" "osReadLine" "osRandomInt" "osStart"
+    "osExit" "osExitWithCode" "osExitFailure"
+    "spawn" "actorSend" "actorStop" "actorJoin"
     "channel" "channelSend" "channelRecv"))
 
 (defparameter *prelude-unrestricted-oracle-names*

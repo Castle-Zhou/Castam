@@ -205,7 +205,7 @@
          (io (castam::runtime-make-io-witness)))
     (let* ((start
              (castam::apply-oracle-primitive
-              (castam::lookup-oracle-primitive "std:os.start")
+              (castam::lookup-oracle-primitive "std:osStart")
               (list world) nil))
            (slots (castam::rt-record-slots start))
            (running-world (first slots))
@@ -224,7 +224,7 @@
                  (let ((*standard-output* stream))
                    (setf result
                          (castam::apply-oracle-primitive
-                          (castam::lookup-oracle-primitive "std:os.print")
+                          (castam::lookup-oracle-primitive "std:osPrint")
                           (list (castam::make-rt-string :value "hello") io1)
                           nil))))))
         (is (eq io1 result))
@@ -233,19 +233,19 @@
               (runtime-interface-error-code
                (lambda ()
                  (castam::apply-oracle-primitive
-                  (castam::lookup-oracle-primitive "std:os.exit")
+                  (castam::lookup-oracle-primitive "std:osExit")
                   (list io1 world) nil)))))
       (is (eq :invalid-argument
               (runtime-interface-error-code
                (lambda ()
                  (castam::apply-oracle-primitive
-                  (castam::lookup-oracle-primitive "std:os.exitFailure")
+                  (castam::lookup-oracle-primitive "std:osExitFailure")
                   (list (castam::make-rt-integer :value 0)
                         io1 running-world)
                   nil)))))
       (let ((done
               (castam::apply-oracle-primitive
-               (castam::lookup-oracle-primitive "std:os.exitWithCode")
+               (castam::lookup-oracle-primitive "std:osExitWithCode")
                (list (castam::make-rt-integer :value 7)
                      io1 running-world)
                nil)))

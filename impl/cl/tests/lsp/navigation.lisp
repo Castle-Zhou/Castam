@@ -732,9 +732,6 @@ main: (Point) -> Int = p =>
          (progn
            (is (probe-file path))
            (is (search "Int:" source))
-           (is (search "Maybe:" source))
-           (is (search "OSWorld:" source))
-           (is (search "os:" source))
            (multiple-value-bind (program diagnostics)
                (castam::parse-source-recovering source)
              (is (null diagnostics))
@@ -744,7 +741,7 @@ main: (Point) -> Int = p =>
                               (when (castam::surface-oracle-p item)
                                 (castam::surface-oracle-name item)))
                        :test #'string=)))
-           (dolist (name '("Int" "Maybe" "OSWorld" "os" "Type"))
+           (dolist (name '("Int" "Type"))
              (let ((entry
                      (find name entries
                            :key #'castam::lsp-workspace-entry-name
@@ -800,8 +797,10 @@ main: (Point) -> Int = p =>
                       (equal "textDocument/publishDiagnostics"
                              (castam::json-object-get message "method")))
                     messages)))
-             (dolist (id '(1 2))
-               (let* ((response
+             (dolist (entry '((1 "prelude.ctm") (2 "builtins.d.ctm")))
+               (let* ((id (first entry))
+                      (expected-file (second entry))
+                      (response
                         (find id responses
                               :key (lambda (message)
                                      (castam::json-object-get
@@ -812,7 +811,7 @@ main: (Point) -> Int = p =>
                          (castam::json-object-get response "result")))
                       (location (first locations)))
                  (is (= 1 (length locations)))
-                 (is (search "builtins.d.ctm"
+                 (is (search expected-file
                              (castam::json-object-get location "uri")))
                  (let* ((range
                           (castam::json-object-get location "range"))
@@ -1657,8 +1656,8 @@ export { double }"))
          (source "foo: Int -> Int
 LocalSized = interface (A: Type) => { size: (A) -> Int }
 LocalSized(Int) = impl {}
-Maybe = choice { Some(Int), None }
-partial: Int = let @Some(n) = (Some(1) as Maybe) in n
+LocalMaybe = choice { Some(Int), None }
+partial: Int = let @Some(n) = (Some(1) as LocalMaybe) in n
 Color = choice { Red }
 c: Color = ?
 point: { x: Int, y: Int } = { x = 1 }"))
@@ -2068,8 +2067,8 @@ second: Int = valuess"))
          (server (castam::make-lsp-server :root-path root))
          (file (merge-pathnames "main.ctm" root))
          (uri (castam::lsp-file-uri file))
-         (source "Maybe = choice { Some(Int), None }
-f: Maybe -> Int = x => x |> (
+         (source "LocalMaybe = choice { Some(Int), None }
+f: LocalMaybe -> Int = x => x |> (
     (@Some(value)) => value
     <| (@None) => 0
   )"))
@@ -2192,7 +2191,7 @@ f: Maybe -> Int = x => x |> (
                   1 "textDocument/hover"
                   (castam::lsp-json-object
                    "textDocument" (castam::lsp-json-object "uri" uri)
-                   "position" (lsp-test-position-of source "os:")))
+                   "position" (lsp-test-position-of source "addInt:")))
                  (lsp-test-request 999 "shutdown")
                  (lsp-test-notification "exit")))
              (declare (ignore code))
@@ -2222,7 +2221,7 @@ f: Maybe -> Int = x => x |> (
                             :test #'equal))
                     (hover (castam::json-object-get response "result")))
                (is (not (null hover)))
-               (is (search "print"
+               (is (search "addInt"
                            (castam::json-object-get
                             (castam::json-object-get hover "contents")
                             "value")))))

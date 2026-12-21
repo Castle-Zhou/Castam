@@ -56,12 +56,12 @@ main: () -> Int = () => id<Int>(42)")))
   let f = <A: Type>(x: A) => x in f(1)")))
   (is (equal "Some(3)"
              (generics-format
-              "Maybe = (A: Type) => choice { Some(A), None }
-mapMaybeLocal: <A: Type, B: Type>((A) -> B, Maybe(A)) -> Maybe(B)
+              "LocalMaybe = (A: Type) => choice { Some(A), None }
+mapMaybeLocal: <A: Type, B: Type>((A) -> B, LocalMaybe(A)) -> LocalMaybe(B)
 mapMaybeLocal =
   (f, @None) => None
   <| (f, @Some(x)) => Some(f(x))
-main: () -> Maybe(Int) = () => mapMaybeLocal((x: Int) => x, Some(3))")))
+main: () -> LocalMaybe(Int) = () => mapMaybeLocal((x: Int) => x, Some(3))")))
   (is (equal "[2, 4]"
              (generics-format
               "mapListLocal: <A: Type, B: Type>((A) -> B, List(A)) -> List(B)
@@ -200,24 +200,24 @@ main: () -> List(Int) = () => mapListLocal((x: Int) => x * 2, [1, 2])"))))
 (test generics-interfaces-instances-and-dictionaries
   (is (equal "True"
              (generics-format
-              "Maybe = (A: Type) => choice { Some(A), None }
-Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
+              "LocalMaybe = (A: Type) => choice { Some(A), None }
+Eq(LocalMaybe(A)) = impl <A: Type | Eq(A)> {
   eq = (@None, @None) => True
     <| (@Some(x), @Some(y)) => eq(x, y)
     <| _ => False
 }
 same: <A: Type | Eq(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
-main: () -> Bool = () => same(Some(1) as Maybe(Int), Some(1) as Maybe(Int))")))
+main: () -> Bool = () => same(Some(1) as LocalMaybe(Int), Some(1) as LocalMaybe(Int))")))
   (is (equal "False"
              (generics-format
-              "Maybe = (A: Type) => choice { Some(A), None }
-Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
+              "LocalMaybe = (A: Type) => choice { Some(A), None }
+Eq(LocalMaybe(A)) = impl <A: Type | Eq(A)> {
   eq = (@None, @None) => True
     <| (@Some(x), @Some(y)) => eq(x, y)
     <| _ => False
 }
 same: <A: Type | Eq(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
-main: () -> Bool = () => same(Some(1) as Maybe(Int), Some(2) as Maybe(Int))")))
+main: () -> Bool = () => same(Some(1) as LocalMaybe(Int), Some(2) as LocalMaybe(Int))")))
   (is (equal "True"
              (generics-format
               "usesSuper: <A: Type | Ord(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
@@ -238,17 +238,17 @@ main: () -> Int = () => LocalSized.size(7)")))
 f: <A: Type | OtherEq(A)>(A) -> Bool = <A>(x) => eq(x, x)")))
   (is (eq :overlapping-instance
           (elab-code
-           "Maybe = (A: Type) => choice { Some(A), None }
-Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
+           "LocalMaybe = (A: Type) => choice { Some(A), None }
+Eq(LocalMaybe(A)) = impl <A: Type | Eq(A)> {
   eq = (@None, @None) => True
     <| _ => False
 }
-Eq(Maybe(Int)) = impl { eq = (x, y) => True }")))
+Eq(LocalMaybe(Int)) = impl { eq = (x, y) => True }")))
   (is (eq :overlapping-instance
           (elab-code
-           "Maybe = (A: Type) => choice { Some(A), None }
-Eq(Maybe(Int)) = impl { eq = (x, y) => True }
-Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
+           "LocalMaybe = (A: Type) => choice { Some(A), None }
+Eq(LocalMaybe(Int)) = impl { eq = (x, y) => True }
+Eq(LocalMaybe(A)) = impl <A: Type | Eq(A)> {
   eq = (@None, @None) => True
     <| _ => False
 }")))
@@ -260,8 +260,8 @@ LocalSized(Int) = impl {}")))
 LocalSized(Int) = impl { size = x => x, extra = x => x }")))
   (is (eq :invalid-instance-head
           (elab-code
-           "Maybe = (A: Type) => choice { Some(A), None }
-Eq(Maybe(A)) = impl <A: Type, B: Type> { eq = (x, y) => True }")))
+           "LocalMaybe = (A: Type) => choice { Some(A), None }
+Eq(LocalMaybe(A)) = impl <A: Type, B: Type> { eq = (x, y) => True }")))
   (is (eq :non-terminating-instance
           (elab-code
            "Box = (A: Type) => choice { Wrap(A) }
@@ -284,20 +284,20 @@ main: () -> String = () => get(b)"))))
 (test generics-constraint-lambda-branches
   (is (equal "True"
              (generics-format
-              "Maybe = (A: Type) => choice { Some(A), None }
-same: <A: Type | Eq(A)>(Maybe(A), Maybe(A)) -> Bool =
+              "LocalMaybe = (A: Type) => choice { Some(A), None }
+same: <A: Type | Eq(A)>(LocalMaybe(A), LocalMaybe(A)) -> Bool =
   <A>(@None, @None) => True
   <| <A>(@Some(x), @Some(y)) => eq(x, y)
   <| <A>(_, _) => False
-main: () -> Bool = () => same(Some(1) as Maybe(Int), Some(1) as Maybe(Int))")))
+main: () -> Bool = () => same(Some(1) as LocalMaybe(Int), Some(1) as LocalMaybe(Int))")))
   (is (equal "False"
              (generics-format
-              "Maybe = (A: Type) => choice { Some(A), None }
-same: <A: Type | Eq(A)>(Maybe(A), Maybe(A)) -> Bool =
+              "LocalMaybe = (A: Type) => choice { Some(A), None }
+same: <A: Type | Eq(A)>(LocalMaybe(A), LocalMaybe(A)) -> Bool =
   <A: Type | Eq(A)>(@None, @None) => True
   <| <A: Type | Eq(A)>(@Some(x), @Some(y)) => eq(x, y)
   <| <A: Type | Eq(A)>(_, _) => False
-main: () -> Bool = () => same(Some(1) as Maybe(Int), Some(2) as Maybe(Int))")))
+main: () -> Bool = () => same(Some(1) as LocalMaybe(Int), Some(2) as LocalMaybe(Int))")))
   (is (eq :unknown-interface
           (elab-code "f: <A: Type | Int>(A) -> A = <A>(x) => x")))
   (is (equal "\"1 == 1\""

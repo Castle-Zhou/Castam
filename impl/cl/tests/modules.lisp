@@ -807,7 +807,7 @@ main = w0 =>
         (is (castam::rt-handle-p result))
         (is (eq :done (castam::rt-handle-state result))))))
   (let* ((io (castam::make-rt-io-witness))
-         (primitive (castam::lookup-oracle-primitive "std:os.randomInt"))
+         (primitive (castam::lookup-oracle-primitive "std:osRandomInt"))
          (result (castam::apply-oracle-primitive
                   primitive
                   (list (castam::make-rt-integer :value 1)

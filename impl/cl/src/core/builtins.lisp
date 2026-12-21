@@ -294,17 +294,21 @@
                   :arg-types (list "std:Int")
                   :result-type id))))))
 
-(defun builtin-operator-descriptors ()
+(defun builtin-core-operator-descriptors ()
   (append
    (loop for descriptor in *builtin-numeric-types*
          append (builtin-numeric-standard-operator-descriptors descriptor))
-   (builtin-numeric-conversion-descriptors)
+   (builtin-numeric-conversion-descriptors)))
+
+(defun builtin-operator-descriptors ()
+  (append
+   (builtin-core-operator-descriptors)
    *builtin-extra-operator-descriptors*))
 
 (defun builtin-operator-name-alist ()
   (mapcar (lambda (descriptor)
             (cons (getf descriptor :name) (getf descriptor :id)))
-          (builtin-operator-descriptors)))
+          (builtin-core-operator-descriptors)))
 
 (defun builtin-type-zero-term ()
   (make-core-universe :level (make-core-global :id "std:Z")))
@@ -347,4 +351,4 @@
 (defun builtin-core-definitions ()
   (append
    (mapcar #'builtin-numeric-type-definition *builtin-numeric-types*)
-   (mapcar #'builtin-operator-definition (builtin-operator-descriptors))))
+   (mapcar #'builtin-operator-definition (builtin-core-operator-descriptors))))

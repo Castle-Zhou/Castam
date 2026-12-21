@@ -6301,10 +6301,7 @@
          (state
            (make-elaboration-state
             :module-name module-name
-            :global-env
-            (register-core-definition
-             base-environment
-             (standard-os-record-definition base-environment))))
+            :global-env base-environment))
          (pending nil)
          (diagnostics nil)
          (*module-effectful-oracle-names*
@@ -6382,15 +6379,8 @@
                   :definitions
                   (reverse (elaboration-state-semantic-definitions state))))
                (snapshot (capture-elaboration-state state))
-               (standard-os
-                 (lookup-core-definition
-                  (elaboration-state-global-env state) "std:os"))
-               (prelude-definitions
-                 (nreverse (elaboration-state-definitions state)))
                (definitions
-                 (if standard-os
-                     (append prelude-definitions (list standard-os))
-                     prelude-definitions)))
+                 (nreverse (elaboration-state-definitions state))))
           (setf (elaboration-state-snapshot-semantic-occurrences snapshot)
                 nil
                 (elaboration-state-snapshot-semantic-definitions snapshot)
