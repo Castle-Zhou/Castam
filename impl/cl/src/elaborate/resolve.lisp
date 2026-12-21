@@ -4,6 +4,8 @@
 (defparameter *diagnostic-path* nil)
 (defvar *record-signature-definition-id-p* nil)
 (defvar *module-effectful-oracle-names* nil)
+(defvar *module-unrestricted-oracle-names* nil)
+(defvar *module-total-oracle-functions-p* nil)
 
 (defstruct diagnostic
   (phase :elaborate)

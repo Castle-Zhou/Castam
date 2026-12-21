@@ -319,6 +319,188 @@ via = (n) => loop(n)
          (via-def (dependent-definition program "main:via")))
     (is (not (castam::core-definition-total-p via-def)))))
 
+(test dependent-total-diagnostic-details
+  (let* ((diagnostic
+           (dependent-check "
+badT2: total (Nat -> Nat)
+badT2 <- (n) => badT2(n)"))
+         (details (castam::diagnostic-details diagnostic))
+         (call-span (getf details :call-span)))
+    (is (eq :not-total (castam::diagnostic-code diagnostic)))
+    (is (eq :non-decreasing-recursion (getf details :reason)))
+    (is (not (null call-span)))
+    (is (equal call-span (castam::diagnostic-span diagnostic)))
+    (is (= 0 (getf details :parameter-index)))
+    (is (equal "n" (getf details :parameter-name)))
+    (is (search "not a strictly smaller"
+                (castam::diagnostic-message diagnostic))))
+  (let* ((diagnostic
+           (dependent-check "
+inc: total (Nat -> Nat)
+inc <- (@Z) => Z
+  <| (@S(k)) => inc(S(k))"))
+         (details (castam::diagnostic-details diagnostic)))
+    (is (eq :not-total (castam::diagnostic-code diagnostic)))
+    (is (eq :non-decreasing-recursion (getf details :reason)))
+    (is (= 0 (getf details :parameter-index)))
+    (is (null (getf details :parameter-name)))
+    (is (member "S" (getf details :constructors) :test #'string=))
+    (is (search "under constructor \"S\""
+                (castam::diagnostic-message diagnostic))))
+  (let* ((diagnostic
+           (dependent-check "
+loop: Nat -> Nat
+loop <- (n) => loop(n)
+bad: total (Nat -> Nat)
+bad = (n) => loop(n)"))
+         (details (castam::diagnostic-details diagnostic)))
+    (is (eq :not-total (castam::diagnostic-code diagnostic)))
+    (is (eq :external-non-total (getf details :reason)))
+    (is (equal "main:loop" (getf details :callee)))
+    (is (not (null (getf details :call-span))))
+    (is (search "lacks a termination proof"
+                (castam::diagnostic-message diagnostic)))))
+
+(defun dependent-global-ids-in-term (term)
+  (let ((ids nil))
+    (labels ((walk (node)
+               (etypecase node
+                 (castam::core-var nil)
+                 (castam::core-global
+                  (pushnew (castam::core-global-id node)
+                           ids :test #'string=))
+                 (castam::core-universe
+                  (walk (castam::core-universe-level node)))
+                 (castam::core-pi-group
+                  (dolist (binder (castam::core-pi-group-binders node))
+                    (walk (castam::core-binder-type binder)))
+                  (walk (castam::core-pi-group-result node)))
+                 (castam::core-lam-group
+                  (dolist (binder (castam::core-lam-group-binders node))
+                    (walk (castam::core-binder-type binder)))
+                  (walk (castam::core-lam-group-body node)))
+                 (castam::core-app-group
+                  (walk (castam::core-app-group-function node))
+                  (dolist (argument (castam::core-app-group-arguments node))
+                    (walk argument)))
+                 (castam::core-record-type
+                  (dolist (field (castam::core-record-type-fields node))
+                    (walk (castam::core-field-type field))))
+                 (castam::core-record-value
+                  (dolist (entry (castam::core-record-value-entries node))
+                    (walk (castam::core-record-entry-value entry))))
+                 (castam::core-projection
+                  (walk (castam::core-projection-object node)))
+                 (castam::core-let
+                  (walk (castam::core-binder-type
+                         (castam::core-let-binder node)))
+                  (walk (castam::core-let-value node))
+                  (walk (castam::core-let-body node)))
+                 (castam::core-literal nil)
+                 (castam::core-constructor-spec
+                  (dolist (payload
+                           (castam::core-constructor-spec-payload-types node))
+                    (walk payload)))
+                 (castam::core-choice
+                  (dolist (constructor (castam::core-choice-constructors node))
+                    (walk constructor)))
+                 (castam::core-constructor
+                  (walk (castam::core-constructor-owner node))
+                  (dolist (argument
+                           (castam::core-constructor-arguments node))
+                    (walk argument)))
+                 (castam::core-case-alternative
+                  (dolist (binder
+                           (castam::core-case-alternative-binders node))
+                    (walk (castam::core-binder-type binder)))
+                  (when (castam::core-case-alternative-body node)
+                    (walk (castam::core-case-alternative-body node))))
+                 (castam::core-case
+                  (walk (castam::core-case-scrutinee node))
+                  (walk (castam::core-case-scrutinee-type node))
+                  (walk (castam::core-case-result-type node))
+                  (dolist (alternative
+                           (castam::core-case-alternatives node))
+                    (walk alternative)))
+                 (castam::core-rec-entry
+                  (walk (castam::core-rec-entry-type node))
+                  (walk (castam::core-rec-entry-body node)))
+                 (castam::core-rec-group
+                  (dolist (entry (castam::core-rec-group-entries node))
+                    (walk entry)))
+                 (castam::core-meta nil)
+                 (castam::core-newtype
+                  (walk (castam::core-newtype-underlying node)))
+                 (castam::core-coerce
+                  (walk (castam::core-coerce-term node))
+                  (walk (castam::core-coerce-type node)))
+                 (castam::core-multiplicity
+                  (walk (castam::core-multiplicity-type node)))
+                 (castam::core-equal
+                  (walk (castam::core-equal-type node))
+                  (walk (castam::core-equal-left node))
+                  (walk (castam::core-equal-right node)))
+                 (castam::core-refl
+                  (walk (castam::core-refl-type node))
+                  (walk (castam::core-refl-value node)))
+                 (castam::core-rewrite
+                  (walk (castam::core-rewrite-motive node))
+                  (walk (castam::core-rewrite-proof node))
+                  (walk (castam::core-rewrite-value node)))
+                 (castam::core-acc
+                  (walk (castam::core-acc-type node))
+                  (walk (castam::core-acc-relation node))
+                  (walk (castam::core-acc-index node)))
+                 (castam::core-acc-intro
+                  (walk (castam::core-acc-intro-type node))
+                  (walk (castam::core-acc-intro-relation node))
+                  (walk (castam::core-acc-intro-index node))
+                  (walk (castam::core-acc-intro-below node)))
+                 (castam::core-wf-rec
+                  (walk (castam::core-wf-rec-evidence node))
+                  (walk (castam::core-wf-rec-step node))
+                  (walk (castam::core-wf-rec-index node))))))
+      (walk term))
+    ids))
+
+(test dependent-prelude-total-closure
+  (let* ((program (dependent-ok ""))
+         (environment
+           (castam::checked-program-global-env program))
+         (definitions
+           (castam::checked-program-runtime-definitions program))
+         (checked 0)
+         (violations nil))
+    (dolist (definition definitions)
+      (let ((id (castam::core-definition-id definition))
+            (kind (castam::core-definition-kind definition))
+            (body (castam::core-definition-body definition)))
+        (when (and (castam::core-definition-total-p definition)
+                   (member kind '(:function :recursive-function :alias)))
+          (incf checked)
+          (let ((ids
+                  (remove-duplicates
+                   (append
+                    (dependent-global-ids-in-term
+                     (castam::core-definition-signature definition))
+                    (when body
+                      (dependent-global-ids-in-term body)))
+                   :test #'string=)))
+            (dolist (target-id ids)
+              (let ((target
+                      (castam::lookup-core-definition
+                       environment target-id)))
+                (when (and target
+                           (member
+                            (castam::core-definition-kind target)
+                            '(:function :recursive-function
+                              :alias :type-family :oracle))
+                           (or (not (castam::core-definition-total-p target))
+                               (not (castam::core-definition-pure-p target))))
+                  (push (list id target-id) violations))))))))
+    (is (plusp checked))
+    (is (null (nreverse violations)))))
+
 (test dependent-acc-wfrec-and-measure-rec
   (is (equal "[]"
              (dependent-format "main: () -> List(Bool) = () => natToBin(0)")))

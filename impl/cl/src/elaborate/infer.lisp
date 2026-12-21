@@ -5869,7 +5869,9 @@
       state
       (elaboration-state-module-name state)
       (list item)
-      :effectful-names *module-effectful-oracle-names*)
+      :total-functions-p *module-total-oracle-functions-p*
+      :effectful-names *module-effectful-oracle-names*
+      :unrestricted-names *module-unrestricted-oracle-names*)
      (let* ((id (lookup-surface-global
                  (elaboration-state-names state)
                  (surface-oracle-name item)))
@@ -6306,7 +6308,10 @@
          (pending nil)
          (diagnostics nil)
          (*module-effectful-oracle-names*
-           *prelude-effect-oracle-names*))
+           *prelude-effect-oracle-names*)
+         (*module-unrestricted-oracle-names*
+           *prelude-unrestricted-oracle-names*)
+         (*module-total-oracle-functions-p* t))
     (dolist (item (surface-program-items program))
       (if (surface-oracle-p item)
           (if recover-p

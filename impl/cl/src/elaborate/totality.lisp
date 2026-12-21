@@ -3,7 +3,8 @@
 (defstruct total-frame
   relations
   call-target
-  acc-below-p)
+  acc-below-p
+  constructor)
 
 (defstruct total-node
   key
@@ -17,8 +18,13 @@
 (defvar *total-edges* nil)
 (defvar *total-global-env* nil)
 (defvar *total-current-node* nil)
-(defvar *total-external-failure* nil)
+(defvar *total-failure* nil)
 (defvar *total-current-definition-id* nil)
+
+(defun total-record-failure (&rest details)
+  (unless *total-failure*
+    (setf *total-failure* details))
+  nil)
 
 (defun total-relation-better-p (candidate current)
   (cond
@@ -95,14 +101,55 @@
      (total-term-acc-below-p (core-coerce-term term) stack))
     (t nil)))
 
-(defun total-check-external-global (id)
-  (let ((definition (lookup-core-definition *total-global-env* id)))
-    (unless definition
-      (setf *total-external-failure* t))
-    (when (and definition
-               (or (not (core-definition-total-p definition))
-                   (not (core-definition-pure-p definition))))
-      (setf *total-external-failure* t))))
+(defun total-term-constructor-contexts (term stack)
+  (cond
+    ((core-var-p term)
+     (let ((frame (nth (core-var-index term) stack)))
+       (when (and frame (total-frame-constructor frame))
+         (list (total-frame-constructor frame)))))
+    ((core-coerce-p term)
+     (total-term-constructor-contexts (core-coerce-term term) stack))
+    ((core-constructor-p term)
+     (list (core-constructor-name term)))
+    ((core-app-group-p term)
+     (multiple-value-bind (head arguments)
+         (total-flatten-application term)
+       (declare (ignore arguments))
+       (cond
+         ((core-constructor-p head)
+          (list (core-constructor-name head)))
+         ((core-var-p head)
+          (let ((frame (nth (core-var-index head) stack)))
+            (when (and frame (total-frame-constructor frame))
+              (list (total-frame-constructor frame)))))
+         (t nil))))
+    (t nil)))
+
+(defun total-check-external-global (id &optional span)
+  (let ((definition (lookup-core-definition *total-global-env* id))
+        (caller (and *total-current-node*
+                     (total-node-key *total-current-node*))))
+    (cond
+      ((null definition)
+       (total-record-failure
+        :reason :unknown-global :caller caller :callee id
+        :call-span span))
+      ((not (core-definition-pure-p definition))
+       (total-record-failure
+        :reason :impure-call :caller caller :callee id
+        :call-span span))
+      ((not (core-definition-total-p definition))
+       (total-record-failure
+        :reason :external-non-total :caller caller :callee id
+        :call-span span))
+      (t nil))))
+
+(defun total-argument-contexts (args stack)
+  (mapcar (lambda (argument)
+            (remove-duplicates
+             (total-term-constructor-contexts argument stack)
+             :test #'string=))
+          args))
 
 (defun total-make-matrix (node args stack)
   (let* ((target (gethash node *total-nodes*))
@@ -120,14 +167,17 @@
         (push row rows)))
     (nreverse rows)))
 
-(defun total-record-call (target-key args stack)
+(defun total-record-call (target-key args stack &optional span)
   (let ((callee (gethash target-key *total-nodes*)))
     (if (not callee)
-        (total-check-external-global target-key)
-        (let ((matrix (total-make-matrix target-key args stack)))
+        (total-check-external-global target-key span)
+        (let ((matrix (total-make-matrix target-key args stack))
+              (contexts (total-argument-contexts args stack)))
           (push (list (total-node-key *total-current-node*)
                       target-key
-                      matrix)
+                      matrix
+                      span
+                      contexts)
                 *total-edges*)))))
 
 (defun total-walk-binder-list (binders stack)
@@ -179,7 +229,9 @@
             (push (make-total-frame
                    :relations strict-relations
                    :call-target nil
-                   :acc-below-p acc-scrutinee-p)
+                   :acc-below-p acc-scrutinee-p
+                   :constructor
+                   (core-case-alternative-constructor-name alternative))
                   current))
           (when (core-case-alternative-body alternative)
             (total-walk-term
@@ -224,8 +276,14 @@
        (if (gethash id *total-nodes*)
            (when (or (null *total-current-node*)
                      (string= id (total-node-key *total-current-node*)))
-             (setf *total-external-failure* t))
-           (total-check-external-global id))))
+             (total-record-failure
+              :reason :unapplied-recursion
+              :caller (and *total-current-node*
+                           (total-node-key *total-current-node*))
+              :callee id
+              :call-span (core-global-span term)))
+           (total-check-external-global
+            id (core-global-span term)))))
     (core-universe
      (total-walk-term (core-universe-level term) stack))
     (core-literal nil)
@@ -246,7 +304,8 @@
              (progn
                (dolist (argument arguments)
                  (total-walk-term argument stack))
-               (total-record-call target arguments stack))
+               (total-record-call
+                target arguments stack (core-app-group-span term)))
              (progn
                (total-walk-term function stack)
                (dolist (argument arguments)
@@ -369,11 +428,13 @@
 
 (defun total-size-change-ok-p (edges scc-keys)
   (let ((matrices nil)
-        (too-many nil))
+        (too-many nil)
+        (converged nil))
     (dolist (edge edges)
       (when (and (member (first edge) scc-keys :test #'string=)
                  (member (second edge) scc-keys :test #'string=))
-        (pushnew edge matrices :test #'equal)))
+        (pushnew (list (first edge) (second edge) (third edge))
+                 matrices :test #'equal)))
     (block closure
       (loop
         for changed = nil
@@ -396,20 +457,28 @@
                          (push composed matrices)
                          (setf changed t)))))))
              (unless changed
+               (setf converged t)
                (return))))
-      (when too-many
-        (return-from total-size-change-ok-p nil)))
-    (dolist (matrix matrices t)
-      (when (and (string= (first matrix) (second matrix))
-                 (equal (third matrix)
-                        (total-matrix-compose (third matrix)
-                                              (third matrix)))
-                 (not (total-matrix-strict-p (third matrix))))
-        (return-from total-size-change-ok-p nil)))))
-
-(defun total-stdlib-debug-edges ()
-  (declare (ignore))
-  nil)
+      (when (and (not too-many) (not converged))
+        (setf too-many t)))
+    (if too-many
+        (values nil (list :reason :size-change-limit
+                          :scc (copy-list scc-keys)))
+        (progn
+          (dolist (matrix matrices)
+            (when (and (string= (first matrix) (second matrix))
+                       (equal (third matrix)
+                              (total-matrix-compose (third matrix)
+                                                    (third matrix)))
+                       (not (total-matrix-strict-p (third matrix))))
+              (return-from total-size-change-ok-p
+                (values nil
+                        (list :reason :non-decreasing-recursion
+                              :caller (first matrix)
+                              :callee (second matrix)
+                              :matrix (third matrix)
+                              :scc (copy-list scc-keys))))))
+          (values t nil)))))
 
 (defun total-scc-groups (nodes edges)
   (let ((keys (mapcar #'total-node-key nodes))
@@ -453,12 +522,16 @@
 
 (defun total-edges-valid-p (nodes edges)
   (let ((groups (total-scc-groups nodes edges)))
-    (dolist (group groups t)
+    (dolist (group groups)
       (if (and (= 1 (length group))
                (not (total-node-self-loop-p (first group) edges)))
           t
-          (unless (total-size-change-ok-p edges group)
-            (return-from total-edges-valid-p nil))))))
+          (multiple-value-bind (valid witness)
+              (total-size-change-ok-p edges group)
+            (unless valid
+              (return-from total-edges-valid-p
+                (values nil witness))))))
+    (values t nil)))
 
 (defun total-group-node-keys (entries definition-id)
   (loop for entry in entries
@@ -502,6 +575,65 @@
             :coverage-ok coverage
             :initial-outer-frames nil))))))
 
+(defun total-friendly-parameter-name (name)
+  (when (and (stringp name)
+             (plusp (length name))
+             (not (char= (char name 0) #\$)))
+    name))
+
+(defun total-failure-from-witness (nodes edges witness)
+  (let* ((scc (getf witness :scc))
+         (caller-key (getf witness :caller))
+         (callee-key (getf witness :callee))
+         (candidate
+           (or (find-if
+                (lambda (edge)
+                  (and (string= (first edge) caller-key)
+                       (string= (second edge) caller-key)))
+                edges)
+               (find-if
+                (lambda (edge)
+                  (and (or (null scc)
+                           (member (first edge) scc :test #'string=))
+                       (or (null scc)
+                           (member (second edge) scc :test #'string=))))
+                edges)
+               (first edges)))
+         (matrix (or (getf witness :matrix)
+                     (and candidate (third candidate))))
+         (node-key (or (and candidate (first candidate)) caller-key))
+         (node (find node-key nodes
+                     :key #'total-node-key :test #'string=))
+         (columns (if (and matrix (first matrix))
+                      (length (first matrix))
+                      0))
+         (parameter
+           (when (plusp columns)
+             (or (loop for column below columns
+                       unless (some (lambda (row)
+                                      (eq (nth column row) :less))
+                                    matrix)
+                         return column)
+                 0)))
+         (binder (and node parameter
+                      (nth parameter (total-node-binders node))))
+         (contexts
+           (loop for context in (and candidate (fifth candidate))
+                 append context)))
+    (list :reason :non-decreasing-recursion
+          :caller (or (and candidate (first candidate)) caller-key)
+          :callee (or (and candidate (second candidate)) callee-key)
+          :call-span (and candidate (fourth candidate))
+          :parameter-index parameter
+          :parameter-name
+          (and binder
+               (total-friendly-parameter-name
+                (core-binder-name binder)))
+          :constructors
+          (remove-duplicates contexts :test #'string=)
+          :matrix matrix
+          :scc scc)))
+
 (defun analyze-definition-total (definition global-env)
   (let* ((nodes (total-build-nodes definition))
          (table (make-hash-table :test #'equal)))
@@ -510,7 +642,7 @@
     (let ((*total-nodes* table)
           (*total-edges* nil)
           (*total-global-env* global-env)
-          (*total-external-failure* nil)
+          (*total-failure* nil)
           (*total-current-definition-id* (core-definition-id definition)))
       (dolist (node nodes)
         (when (total-node-coverage-ok node)
@@ -520,9 +652,18 @@
                  (stack (append param-frames
                                 (total-node-initial-outer-frames node))))
             (total-walk-term (total-node-inner node) stack))))
-      (and (not *total-external-failure*)
-           (every #'total-node-coverage-ok nodes)
-           (total-edges-valid-p nodes *total-edges*)))))
+      (let ((failure
+              (cond
+                (*total-failure* *total-failure*)
+                ((not (every #'total-node-coverage-ok nodes))
+                 (list :reason :coverage-incomplete))
+                (t
+                 (multiple-value-bind (valid witness)
+                     (total-edges-valid-p nodes *total-edges*)
+                   (unless valid
+                     (total-failure-from-witness
+                      nodes *total-edges* witness)))))))
+        (values (null failure) failure)))))
 
 (defun core-type-requires-total-p (type)
   (cond
@@ -547,6 +688,7 @@
                ((sem-pi-group-p value)
                 (let* ((term (sem-pi-group-term value))
                        (binders (core-pi-group-binders term)))
+                  ;; 中性变量索引必须高于任何用户 de Bruijn 深度，避免与上下文变量碰撞。
                   (setf value
                         (instantiate-pi-result
                          value
@@ -554,6 +696,55 @@
                                collect (make-sem-neutral-var
                                         (+ 10000000 index)))))))
                (t (return nil))))))
+
+(defun total-failure-message (id type-level details)
+  (let ((reason (getf details :reason))
+        (callee (getf details :callee))
+        (parameter-name (getf details :parameter-name))
+        (parameter-index (getf details :parameter-index))
+        (constructors (getf details :constructors)))
+    (case reason
+      (:non-decreasing-recursion
+       (format nil
+               "definition ~S is not total: recursive call to ~S~@[ uses parameter ~S~]~@[ at position ~D~]~@[ under constructor ~S~], which is not a strictly smaller matched subterm"
+               id callee parameter-name parameter-index
+               (first constructors)))
+      (:external-non-total
+       (format nil
+               "definition ~S is not total: call to ~S lacks a termination proof"
+               id callee))
+      (:impure-call
+       (format nil
+               "definition ~S is not total: call to ~S is not pure"
+               id callee))
+      (:unknown-global
+       (format nil
+               "definition ~S is not total: call to unknown definition ~S"
+               id callee))
+      (:unapplied-recursion
+       (format nil
+               "definition ~S is not total: recursive definition ~S is used as a value"
+               id callee))
+      (:coverage-incomplete
+       (format nil
+               "definition ~S is not total: pattern coverage is incomplete"
+               id))
+      (:size-change-limit
+       (format nil
+               "definition ~S is not total: termination analysis exceeded its size-change limit"
+               id))
+      (:impure-definition
+       (format nil
+               "definition ~S cannot be total because it is not pure"
+               id))
+      (t
+       (if type-level
+           (format nil
+                   "type-level definition ~S could not be proved total"
+                   id)
+           (format nil
+                   "could not prove definition ~S is total"
+                   id))))))
 
 (defun finalize-definition-totality (state definition global-env)
   (let ((explicit-total
@@ -563,28 +754,30 @@
           (total-type-level-signature-p definition global-env))
         (kind (core-definition-kind definition))
         (id (core-definition-id definition))
-        (span (core-definition-span definition)))
+        (definition-span (core-definition-span definition)))
     (cond
       ((member kind '(:inductive :nominal :oracle))
        definition)
       (t
-       (let ((total-p
-               (and (core-definition-pure-p definition)
-                    (analyze-definition-total definition global-env))))
-         (when (and (or explicit-total type-level) (not total-p))
-           (elaborate-fail
-            :not-total
-            (if type-level
-                (format nil
-                        "type-level definition ~S could not be proved total"
-                        id)
-                (format nil "could not prove definition ~S is total" id))
-            nil
-            :span span
-            :details (list :definition id
-                           :coverage
-                           (core-definition-coverage-complete-p definition)
-                           :type-level type-level)))
-         (setf (core-definition-total-p definition)
-               (if total-p t nil))
-         definition)))))
+       (multiple-value-bind (analyzed failure)
+           (if (core-definition-pure-p definition)
+               (analyze-definition-total definition global-env)
+               (values nil (list :reason :impure-definition)))
+         (let ((total-p analyzed))
+           (when (and (or explicit-total type-level) (not total-p))
+             (let ((call-span (getf failure :call-span)))
+               (elaborate-fail
+                :not-total
+                (total-failure-message id type-level failure)
+                nil
+                :span (or call-span definition-span)
+                :details
+                (append
+                 (list :definition id
+                       :coverage
+                       (core-definition-coverage-complete-p definition)
+                       :type-level type-level)
+                 failure))))
+           (setf (core-definition-total-p definition)
+                 (if total-p t nil))
+           definition))))))
