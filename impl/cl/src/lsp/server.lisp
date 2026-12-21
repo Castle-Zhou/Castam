@@ -4629,6 +4629,7 @@
          ((string= method "initialize")
           (when request-p
             (lsp-apply-initialize-params server params)
+            (lsp-ensure-virtual-document server)
             (lsp-send server
                       (lsp-json-rpc-result id (lsp-initialize-result)))))
          ((string= method "initialized")

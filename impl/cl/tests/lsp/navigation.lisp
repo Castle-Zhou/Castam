@@ -2513,3 +2513,44 @@ main: () -> Int = () => f(1)"))
              (is (plusp (length diagnostics)))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-stale-virtual-document-path-analysis
+  (let* ((root (cli-temp-directory))
+         (stale-root
+           (merge-pathnames
+            (format nil "castam-lsp-~D-~D/"
+                    (get-universal-time) (random 1000000))
+            root))
+         (virtual-file (merge-pathnames "builtins.d.ctm" stale-root))
+         (server (castam::make-lsp-server :root-path stale-root))
+         (uri (castam::lsp-file-uri virtual-file))
+         (source "Int: Type
+String: Type"))
+    (ensure-directories-exist virtual-file)
+    (cli-write-file stale-root "builtins.d.ctm" source)
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-open-message uri source)
+               (lsp-test-request
+                1 "textDocument/definition"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "String:")))
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (multiple-value-bind (published diagnostics)
+               (lsp-test-published-diagnostics messages uri)
+             (is (not (null published)))
+             (is (= 0 (length diagnostics))))
+           (let* ((response (lsp-test-response-by-id messages 1))
+                  (locations
+                    (castam::json-array-items
+                     (castam::json-object-get response "result"))))
+             (is (plusp (length locations)))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))

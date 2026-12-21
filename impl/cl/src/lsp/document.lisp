@@ -156,11 +156,33 @@
   (and path
        (lsp-source-path-equal-p path (prelude-source-pathname))))
 
+(defun lsp-virtual-document-directory-name-p (name)
+  (and (stringp name)
+       (let ((prefix "castam-lsp-"))
+         (and (> (length name) (length prefix))
+              (string= prefix name :end2 (length prefix))
+              (loop for index from (length prefix) below (length name)
+                    for character = (char name index)
+                    always (or (digit-char-p character)
+                               (char= character #\-)))))))
+
+(defun lsp-virtual-document-path-pattern-p (path)
+  (when path
+    (let* ((name (file-namestring path))
+           (directory (pathname-directory
+                       (uiop:ensure-absolute-pathname
+                        (uiop:ensure-pathname path))))
+           (parent (car (last directory))))
+      (and (member name '("builtins.d.ctm" "builtins.ctm")
+                   :test #'string=)
+           (lsp-virtual-document-directory-name-p parent)))))
+
 (defun lsp-virtual-source-path-p (server path)
   (let ((virtual-path (lsp-server-virtual-document-path server)))
     (and path
-         virtual-path
-         (lsp-source-path-equal-p path virtual-path))))
+         (or (and virtual-path
+                  (lsp-source-path-equal-p path virtual-path))
+             (lsp-virtual-document-path-pattern-p path)))))
 
 (defun lsp-make-document (server uri text version)
   (let* ((path-string (lsp-uri-decode-path uri))
