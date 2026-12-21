@@ -24,6 +24,10 @@
 | `Unrestricted(A)`       | `A` 的每个运行时值都可以自由复制和丢弃               | 内核结构判定，证明擦除，用户不能写 `impl`             |
 | 擦除                    | 类型 / 索引 / 证明 / `erase` 值不进入运行时          | 见 0x0F                                               |
 | 神谕类型                | 运行时提供实现或编译器内置的类型                     | `Int`、`Float`、`Int32`、`Float32`、`Equal`、`World(M)(s)` |
+| `oracle` 声明           | 标记实现来自运行时、FFI 或内建的签名声明             | 可以写在 `.ctm` 或 `.d.ctm`，名字必须是普通标识符     |
+| FFI                     | 通过 oracle 声明与 `.ffi.ctm` 绑定接入宿主实现       | 见 0x12                                               |
+| 不透明神谕类型          | 签名以宇宙结尾的 oracle 类型                         | 没有构造子，通常由运行时句柄表示                      |
+| 宿主适配器              | 效果型 FFI 在宿主运行时的实现函数                    | 按 `library` 和 `symbol` 注册                         |
 | `World(M)(s)` 令牌      | `affine World(M)(s)`                                 | 独占状态令牌，状态索引运行时擦除                      |
 | `IO`                    | `affine IO` 环境/并发能力令牌                        | 不可复制。`os.start` 发放根能力。值签名写 `affine IO` |
 | 类型参数                | `List(A)` 的 `A`                                     | 类型层                                                |
@@ -79,6 +83,7 @@
 | `Cast`                        | 总能成功的显式类型转换接口                            | `Cast(Int, Int32)`、`Cast(Int, Float)`                |
 | `Show`                        | 规范无参数字符串表示接口                              | `show: (A) -> String`                                 |
 | `erase` / `affine` / `linear` | 多重性                                                | `affine World(M)(s)`                                  |
+| `oracle`                      | 声明实现来自运行时、FFI 或内建                        | `oracle cSqrt: (Float) -> Float`                      |
 | `impossible`                  | 不可能分支                                            | `(@Refl) => impossible`                               |
 | `TypeUniverse`                | 宇宙层级构造器。`TypeUniverse(i): TypeUniverse(S(i))` | `Type = TypeUniverse(0)`                              |
 | `Type`                        | 第 0 层宇宙。`TypeUniverse(0)` 的简写                 | `Int: Type`                                           |
@@ -201,6 +206,7 @@ exportImpl { Eq(Color) }
 | `0x0F` | 编译与运行时表示   |
 | `0x10` | 良基递归           |
 | `0x11` | 视图与依值递归     |
+| `0x12` | FFI 与宿主嵌入     |
 | `0xFD` | 测试与纯模型       |
 | `0xFE` | 标准库 API         |
 | `0xFF` | 术语表与索引       |

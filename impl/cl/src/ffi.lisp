@@ -51,8 +51,6 @@
        (parse-ffi-object parser))
       ((parser-punctuator-p parser "[")
        (parse-ffi-array parser))
-      ((eq (token-kind token) :identifier)
-       (ffi-symbol parser))
       (t
        (signal-parser-error
         parser

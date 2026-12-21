@@ -200,11 +200,11 @@ libraries = {
 }
 oracle cSin = {
   library = \"libm\", symbol = \"sin\", abi = \"c\",
-  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+  purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }
 oracle cCos = {
   library = \"libm\", symbol = \"cos\", abi = \"c\",
-  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+  purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }")
          (math-implementation
            "sin: (Float) -> Float = x => cSin(x)
@@ -240,15 +240,15 @@ oracle sqrtForeign: (Float) -> Float")
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle cSin = {
   library = \"libm\", symbol = \"sin\", abi = \"c\",
-  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+  purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }
 oracle cCos = {
   library = \"libm\", symbol = \"cos\", abi = \"c\",
-  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+  purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }
 oracle sqrtForeign = {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
-  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+  purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }")
     (let ((value (castam:run-project root :module "app")))
       (is (castam::rt-float-p value))
@@ -271,13 +271,13 @@ oracle Device = {
 }
 oracle deviceOpen = {
   library = \"devicelib\", symbol = \"device_open\", abi = \"c\",
-  purity = \"effect\", args = [utf8-string],
+  purity = \"effect\", args = [\"utf8-string\"],
   result = { handle = \"Device\" }, failure = \"runtime-error\"
 }
 oracle deviceClose = {
   library = \"devicelib\", symbol = \"device_close\", abi = \"c\",
   purity = \"effect\", args = [{ handle = \"Device\" }],
-  result = unit, failure = \"runtime-error\"
+  result = \"unit\", failure = \"runtime-error\"
 }")
          (device-implementation
            "openDevice: (String, affine IO) -> { device: linear Device, io: affine IO }
@@ -516,6 +516,23 @@ f: (Int) -> Int")
     (uiop:delete-directory-tree root :validate t
                                 :if-does-not-exist :ignore)))
 
+(test modules-ffi-manifest-quoted-values
+  (signals castam::parser-error
+    (castam::parse-ffi-manifest-source "target = native"))
+  (signals castam::parser-error
+    (castam::parse-ffi-manifest-source
+     "oracle f = {
+  library = \"lib\", symbol = \"f\", abi = \"c\",
+  purity = \"pure\", args = [i64], result = i64, failure = \"none\"
+}"))
+  (is (castam::ffi-manifest-p
+       (castam::parse-ffi-manifest-source
+        "target = \"native\"
+oracle f = {
+  library = \"lib\", symbol = \"f\", abi = \"c\",
+  purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
+}"))))
+
 (test modules-ffi-validation-errors
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "bad.d.ctm"
@@ -525,7 +542,7 @@ f: (Int) -> Int")
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle bad = {
   library = \"lib\", symbol = \"bad\", abi = \"c\",
-  purity = \"pure\", args = [], result = unit, failure = \"none\"
+  purity = \"pure\", args = [], result = \"unit\", failure = \"none\"
 }")
     (modules-write-file root "bad.ctm"
                        "run: (affine IO) -> affine IO = io => bad(io)
@@ -542,7 +559,7 @@ export { run }")
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle bad = {
   library = \"lib\", symbol = \"bad\", abi = \"c\",
-  purity = \"effect\", args = [i64], result = i64, failure = \"runtime-error\"
+  purity = \"effect\", args = [\"i64\"], result = \"i64\", failure = \"runtime-error\"
 }")
     (modules-write-file root "bad.ctm"
                        "run: Int = bad(1)
@@ -587,11 +604,11 @@ export { sample }")
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle f = {
   library = \"lib\", symbol = \"f\", abi = \"c\",
-  purity = \"pure\", args = [i64], result = i64, failure = \"none\"
+  purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
 }
 oracle extra = {
   library = \"lib\", symbol = \"x\", abi = \"c\",
-  purity = \"pure\", args = [i64], result = i64, failure = \"none\"
+  purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
 }")
     (modules-write-file root "bad.ctm" "x: Int = 1")
     (is (eq :unknown-ffi-binding
@@ -618,7 +635,7 @@ x: Int = 1")
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle f = {
   library = \"lib\", symbol = \"f\", abi = \"c\",
-  purity = \"pure\", args = [i64], result = i64, failure = \"none\"
+  purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
 }")
     (modules-write-file root "bad.ctm" "x: Int = 1")
     (is (eq :unknown-ffi-binding
@@ -811,7 +828,7 @@ main = w0 =>
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle cSqrt = {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
-  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+  purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }")
     (modules-write-file root "calc.ctm"
                        "sqrt: (Float) -> Float = x => cSqrt(x)
@@ -830,7 +847,7 @@ main: () -> Float = () => sqrt(16.0)")
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle cNope = {
   library = \"libm\", symbol = \"no_such_symbol\", abi = \"c\",
-  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+  purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }")
     (modules-write-file root "bad.ctm"
                        "nope: (Float) -> Float = x => cNope(x)
@@ -859,11 +876,11 @@ export { Point, sqrtPoint, sqrt }")
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle Point.cSqrtPoint = {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
-  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+  purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }
 oracle cSqrt = {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
-  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+  purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }")
     (modules-write-file root "main.ctm"
                         "import(\"geo\")
@@ -881,7 +898,7 @@ Point { oracle cSqrtPoint: (Float) -> Float }")
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle Point.cSqrtPoint = {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
-  purity = \"pure\", args = [f64], result = f64, failure = \"none\"
+  purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }")
     (modules-write-file root "ns.ctm"
                         "sqrtPoint: (Float) -> Float = x => Point.cSqrtPoint(x)
@@ -1162,13 +1179,13 @@ oracle Device = {
 }
 oracle deviceOpen = {
   library = \"devicelib\", symbol = \"device_open\", abi = \"c\",
-  purity = \"effect\", args = [utf8-string],
+  purity = \"effect\", args = [\"utf8-string\"],
   result = { handle = \"Device\" }, failure = \"runtime-error\"
 }
 oracle deviceClose = {
   library = \"devicelib\", symbol = \"device_close\", abi = \"c\",
   purity = \"effect\", args = [{ handle = \"Device\" }],
-  result = unit, failure = \"runtime-error\"
+  result = \"unit\", failure = \"runtime-error\"
 }")
   (modules-write-file
    root "device.ctm"
@@ -1281,7 +1298,7 @@ main = w0 =>
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle bad = {
   library = \"lib\", symbol = \"bad\", abi = \"c\",
-  purity = \"effect\", args = [i64], result = i64, failure = \"runtime-error\"
+  purity = \"effect\", args = [\"i64\"], result = \"i64\", failure = \"runtime-error\"
 }")
     (modules-write-file
      root "bad.ctm"
@@ -1301,7 +1318,7 @@ export { useBad }")
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
 oracle pureOp = {
   library = \"lib\", symbol = \"pure_op\", abi = \"c\",
-  purity = \"pure\", args = [i64], result = i64, failure = \"none\"
+  purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
 }")
     (modules-write-file
      root "pureop.ctm"
