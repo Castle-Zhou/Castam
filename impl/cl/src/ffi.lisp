@@ -126,23 +126,7 @@
      :libraries libraries
      :oracles (nreverse oracles))))
 
-(defun parse-declaration-overlay-source (source)
-  (let* ((program (parse-program-raw source))
-         (items (surface-program-items program))
-         (seen nil))
-    (dolist (item items)
-      (unless (surface-oracle-p item)
-        (module-fail :invalid-declaration-overlay
-                     "declaration overlay only allows oracle declarations"
-                     :span (surface-span item)))
-      (let ((name (surface-oracle-name item)))
-        (when (member name seen :test #'string=)
-          (module-fail :duplicate-oracle
-                       (format nil "duplicate oracle declaration ~S" name)
-                       :span (surface-oracle-span item)
-                       :details (list :name name)))
-        (push name seen)))
-    items))
+
 
 (defun surface-oracle-annotation-ends-in-universe-p (surface)
   (cond
@@ -166,6 +150,139 @@
      (surface-oracle-annotation-ends-in-universe-p
       (surface-multiplicity-type surface)))
     (t nil)))
+
+(defun surface-type-level-expression-syntax-p (node)
+  (cond
+    ((or (surface-choice-p node)
+         (surface-newtype-p node)
+         (surface-combination-type-p node)
+         (surface-function-type-p node)
+         (surface-total-p node)
+         (surface-multiplicity-p node)
+         (surface-variable-p node)
+         (surface-application-p node)
+         (surface-implicit-application-p node))
+     t)
+    ((surface-lambda-p node)
+     (surface-type-level-expression-syntax-p
+      (surface-lambda-body node)))
+    (t nil)))
+
+(defun declaration-diagnostic (code message item &key details)
+  (make-diagnostic
+   :phase :module
+   :code code
+   :message message
+   :span (surface-span item)
+   :details details
+   :source *diagnostic-source*
+   :path *diagnostic-path*))
+
+(defun validate-declaration-items (items &key (allow-exports t))
+  (let ((seen-oracles nil)
+        (allowed nil)
+        (diagnostics nil))
+    (flet ((reject (message item &key details)
+             (push (declaration-diagnostic
+                    :invalid-declaration message item
+                    :details details)
+                   diagnostics)))
+      (dolist (item items)
+        (cond
+          ((surface-error-p item)
+           nil)
+          ((surface-oracle-p item)
+           (let ((name (surface-oracle-name item)))
+             (if (member name seen-oracles :test #'string=)
+                 (push (declaration-diagnostic
+                        :duplicate-oracle
+                        (format nil "duplicate oracle declaration ~S" name)
+                        item
+                        :details (list :name name))
+                       diagnostics)
+                 (progn
+                   (push name seen-oracles)
+                   (push item allowed)))))
+          ((surface-signature-p item)
+           (push item allowed))
+          ((or (surface-import-p item)
+               (surface-import-impl-p item))
+           (push item allowed))
+          ((or (surface-export-p item)
+               (surface-export-impl-p item))
+           (if allow-exports
+               (push item allowed)
+               (reject
+                "export declarations are not allowed in a paired declaration overlay"
+                item
+                :details (list :kind :export))))
+          ((surface-binding-p item)
+           (let ((value (surface-binding-value item))
+                 (annotation (surface-binding-annotation item)))
+             (cond
+               ((surface-interface-p value)
+                (push item allowed))
+               ((surface-impl-p value)
+                (reject
+                 "implementation blocks are not allowed in declaration files"
+                 item
+                 :details (list :kind :impl
+                                :name (surface-binding-name item))))
+               ((and annotation
+                     (not (surface-oracle-annotation-ends-in-universe-p
+                           annotation)))
+                (reject
+                 (format nil
+                         "declaration binding ~S must declare a type-level type"
+                         (surface-binding-name item))
+                 item
+                 :details (list :name (surface-binding-name item)
+                                :kind :runtime-definition)))
+               ((surface-type-level-expression-syntax-p value)
+                (push item allowed))
+               (t
+                (reject
+                 (format nil
+                         "declaration file does not allow runtime definition ~S"
+                         (surface-binding-name item))
+                 item
+                 :details (list :name (surface-binding-name item)
+                                :kind :runtime-definition))))))
+          ((surface-instance-binding-p item)
+           (reject
+            "implementation blocks are not allowed in declaration files"
+            item
+            :details (list :kind :impl)))
+          ((surface-pattern-binding-p item)
+           (reject
+            "pattern bindings are not allowed in declaration files"
+            item
+            :details (list :kind :pattern-binding)))
+          ((surface-namespace-p item)
+           (reject
+            "namespaces are not allowed in declaration files"
+            item
+            :details (list :kind :namespace)))
+          ((surface-mutual-p item)
+           (reject
+            "mutual blocks are not allowed in declaration files"
+            item
+            :details (list :kind :mutual)))
+          (t
+           (reject
+            "declaration file does not allow this top-level item"
+            item)))))
+    (values (nreverse allowed) (nreverse diagnostics))))
+
+(defun parse-declaration-overlay-source (source &key (allow-exports t))
+  (let* ((program (parse-program-raw source))
+         (items (surface-program-items program)))
+    (multiple-value-bind (allowed diagnostics)
+        (validate-declaration-items items :allow-exports allow-exports)
+      (when diagnostics
+        (error 'castam-elaboration-error
+               :diagnostic (first diagnostics)))
+      allowed)))
 
 (defun surface-expression-contains-name-p (surface names)
   (labels ((walk (node)
@@ -266,11 +383,15 @@
   (when manifest
     (let ((entries (ffi-manifest-oracles manifest)))
       (loop for declaration in declarations
-            for name = (surface-oracle-name declaration)
-            for binding = (cdr (assoc name entries :test #'string=))
-            when (and binding
-                      (equal (ffi-object-get binding "purity") "effect"))
-            collect name))))
+            when (surface-oracle-p declaration)
+              append
+              (let* ((name (surface-oracle-name declaration))
+                     (binding
+                       (cdr (assoc name entries :test #'string=))))
+                (when (and binding
+                           (equal (ffi-object-get binding "purity")
+                                  "effect"))
+                  (list name)))))))
 
 (defun ffi-pure-scalar-p (value)
   (and (stringp value)
@@ -320,7 +441,9 @@
           (ffi-array-items value)))
 
 (defun validate-ffi-manifest (manifest declarations path)
-  (let* ((target (ffi-manifest-target manifest))
+  (let* ((declarations
+           (remove-if-not #'surface-oracle-p declarations))
+         (target (ffi-manifest-target manifest))
          (declaration-names
            (mapcar #'surface-oracle-name declarations))
          (opaque-names
@@ -448,28 +571,29 @@
     (let ((entries (ffi-manifest-oracles manifest))
           (result nil))
       (dolist (declaration declarations)
-        (let* ((name (surface-oracle-name declaration))
-               (binding (cdr (assoc name entries :test #'string=))))
-          (when (and binding
-                     (not (surface-oracle-annotation-ends-in-universe-p
-                           (surface-oracle-annotation declaration))))
-            (let* ((args (ffi-object-get binding "args"))
-                   (result-value (ffi-object-get binding "result"))
-                   (layout
-                     (ffi-surface-signature-layout
-                      (surface-oracle-annotation declaration))))
-              (push
-               (cons (format nil "~A:~A" module-name name)
-                     (list :library (ffi-object-get binding "library")
-                           :symbol (ffi-object-get binding "symbol")
-                           :abi (ffi-object-get binding "abi")
-                           :purity (ffi-object-get binding "purity")
-                           :args (when (ffi-array-p args)
-                                   (mapcar #'ffi-runtime-descriptor
-                                           (ffi-array-items args)))
-                           :result (ffi-runtime-descriptor result-value)
-                           :failure (ffi-object-get binding "failure")
-                           :token-args (getf layout :token-args)
-                           :result-layout (getf layout :result-layout)))
-               result)))))
+        (when (surface-oracle-p declaration)
+          (let* ((name (surface-oracle-name declaration))
+                 (binding (cdr (assoc name entries :test #'string=))))
+            (when (and binding
+                       (not (surface-oracle-annotation-ends-in-universe-p
+                             (surface-oracle-annotation declaration))))
+              (let* ((args (ffi-object-get binding "args"))
+                     (result-value (ffi-object-get binding "result"))
+                     (layout
+                       (ffi-surface-signature-layout
+                        (surface-oracle-annotation declaration))))
+                (push
+                 (cons (format nil "~A:~A" module-name name)
+                       (list :library (ffi-object-get binding "library")
+                             :symbol (ffi-object-get binding "symbol")
+                             :abi (ffi-object-get binding "abi")
+                             :purity (ffi-object-get binding "purity")
+                             :args (when (ffi-array-p args)
+                                     (mapcar #'ffi-runtime-descriptor
+                                             (ffi-array-items args)))
+                             :result (ffi-runtime-descriptor result-value)
+                             :failure (ffi-object-get binding "failure")
+                             :token-args (getf layout :token-args)
+                             :result-layout (getf layout :result-layout)))
+                 result))))))
       (nreverse result))))

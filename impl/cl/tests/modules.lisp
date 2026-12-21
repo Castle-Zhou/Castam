@@ -292,6 +292,54 @@ export { Device, openDevice, closeDevice }"))
          (castam:check-project root :module "device")))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
+(test modules-declaration-validation-classification
+  (let* ((valid-source
+           "oracle Device: Type
+f: (Int) -> Int
+Color = choice { Red, Green }
+Point = { x: Int, y: Int }
+BoxOf <- (A: Type) => choice { Box(A) }
+LocalSized = interface (A: Type) => { size: (A) -> Int }")
+         (valid-program (parse-program-raw valid-source)))
+    (multiple-value-bind (allowed diagnostics)
+        (castam::validate-declaration-items
+         (castam::surface-program-items valid-program))
+      (is (null diagnostics))
+      (is (= 6 (length allowed)))))
+  (dolist (case
+           (list
+            (list "x = 1" :runtime-definition)
+            (list "x: Int = 1" :runtime-definition)
+            (list "f = (x: Int) => x + 1" :runtime-definition)
+            (list "x = impl {}" :impl)
+            (list "@Some(x) = Some(1)" :pattern-binding)
+            (list "PIN { y = 1 }" :namespace)))
+    (let* ((source (first case))
+           (program (parse-program-raw source)))
+      (multiple-value-bind (allowed diagnostics)
+          (castam::validate-declaration-items
+           (castam::surface-program-items program))
+        (is (null allowed))
+        (is (= 1 (length diagnostics)))
+        (when diagnostics
+          (is (eq :invalid-declaration
+                  (castam::diagnostic-code (first diagnostics))))
+          (is (eq (second case)
+                  (getf (castam::diagnostic-details
+                         (first diagnostics))
+                        :kind)))))))
+  (let ((program
+          (parse-program-raw "oracle Device: Type
+oracle Device: Type")))
+    (multiple-value-bind (allowed diagnostics)
+        (castam::validate-declaration-items
+         (castam::surface-program-items program))
+      (is (= 1 (length allowed)))
+      (is (= 1 (length diagnostics)))
+      (when diagnostics
+        (is (eq :duplicate-oracle
+                (castam::diagnostic-code (first diagnostics))))))))
+
 (test modules-ffi-validation-errors
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "bad.d.ctm"
@@ -377,7 +425,7 @@ oracle extra = {
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "bad.d.ctm" "x: Int = 1")
     (modules-write-file root "bad.ctm" "x: Int = 1")
-    (is (eq :invalid-declaration-overlay
+    (is (eq :invalid-declaration
             (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
