@@ -9,37 +9,20 @@ Expr <- choice {
 eval: Expr -> Result(Int, String)
 eval <- (@Lit(n)) => Ok(n)
   <| (@Negate(e)) =>
-    eval(e) |> (
-      (@Err(message)) => Err(message)
-      <| (@Ok(value)) => Ok(-value)
-    )
+    (let @Ok(value) = eval(e) else! (err @ Err(msg)) => err in
+    Ok(-value))
   <| (@Plus(left, right)) =>
-    eval(left) |> (
-      (@Err(message)) => Err(message)
-      <| (@Ok(a)) =>
-        eval(right) |> (
-          (@Err(message)) => Err(message)
-          <| (@Ok(b)) => Ok(a + b)
-        )
-    )
+    (let @Ok(a) = eval(left) else! (err @ Err(msg)) => err in
+    let @Ok(b) = eval(right) else! (err @ Err(msg)) => err in
+    Ok(a + b))
   <| (@Times(left, right)) =>
-    eval(left) |> (
-      (@Err(message)) => Err(message)
-      <| (@Ok(a)) =>
-        eval(right) |> (
-          (@Err(message)) => Err(message)
-          <| (@Ok(b)) => Ok(a * b)
-        )
-    )
+    (let @Ok(a) = eval(left) else! (err @ Err(msg)) => err in
+    let @Ok(b) = eval(right) else! (err @ Err(msg)) => err in
+    Ok(a * b))
   <| (@Divide(left, right)) =>
-    eval(left) |> (
-      (@Err(message)) => Err(message)
-      <| (@Ok(a)) =>
-        eval(right) |> (
-          (@Err(message)) => Err(message)
-          <| (@Ok(b)) => if b == 0 then Err("division by zero") else Ok(a / b)
-        )
-    )
+    let @Ok(a) = eval(left) else! (err @ Err(msg)) => err in
+    let @Ok(b) = eval(right) else! (err @ Err(msg)) => err in
+    if b == 0 then Err("division by zero") else Ok(a / b)
 
 main: () -> List(Result(Int, String)) = () => [
   eval(Plus(Lit(40), Lit(2))),

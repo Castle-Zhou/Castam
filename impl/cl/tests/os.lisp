@@ -494,3 +494,39 @@ main = w0 =>
            (is (equal "hello done" output)))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test os-do-refutable-let-bang
+  (let ((source
+          "main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ world, io, _ = args } = os.start(w0) in
+  do (io, world) {
+    let! @Line(text) = os.readLine else! (
+      (@Eof) => os.exit
+      <| (@Failed(_)) => os.exit
+    ) in
+    let! _ = os.print(text) in
+    os.exit
+  }"))
+    (let* ((result nil)
+           (output
+             (with-output-to-string (stream)
+               (with-input-from-string (input (format nil "hello~%"))
+                 (let ((*standard-input* input)
+                       (*standard-output* stream))
+                   (setf result (os-run-world source)))))))
+      (is (castam::rt-handle-p result))
+      (is (eq :done (castam::rt-handle-state result)))
+      (is (= 0 (castam::rt-handle-exit-code result)))
+      (is (equal "hello" output)))
+    (let* ((result nil)
+           (output
+             (with-output-to-string (stream)
+               (with-input-from-string (input "")
+                 (let ((*standard-input* input)
+                       (*standard-output* stream))
+                   (setf result (os-run-world source)))))))
+      (is (castam::rt-handle-p result))
+      (is (eq :done (castam::rt-handle-state result)))
+      (is (= 0 (castam::rt-handle-exit-code result)))
+      (is (equal "" output)))))

@@ -1252,7 +1252,7 @@ main: affine IO -> affine IO = io =>
   }")))
   (is (eq :threaded-let-outside-do
           (elab-code "main: () -> Int = () => let! x = 1 in x")))
-  (is (eq :unsupported-choice-pattern
+  (is (eq :non-exhaustive-pattern
           (elab-code "main: affine IO -> affine IO = io =>
   do (io) {
     let! @Line(s) = os.readLine in
@@ -1286,4 +1286,69 @@ main: affine IO -> { io: affine IO, count: Int } = io =>
           (elab-code "main: affine IO -> affine IO = io =>
   do (io, io) {
     os.print(\"x\")
+  }"))))
+
+(test elaborate-let-else-handler
+  (elab-ok "ResH = choice { newtype HErr(String), newtype HOk(Int) }
+main: ResH =
+  let @HOk(a) = HOk(1) else! (@HErr(message)) => HErr(message) in
+  HOk(a + 1)")
+  (elab-ok "ResH2 = choice { newtype H2Err(String), newtype H2Ok(Int) }
+main: ResH2 =
+  let r = H2Err(\"bad\") in
+  let @H2Ok(a) = r else! (@H2Err(message)) => H2Err(message + \"!\") in
+  H2Ok(a)")
+  (elab-ok "main: Bool = let y = True in let x = False else !y in x")
+  (is (eq :non-exhaustive-pattern
+          (elab-code "XCov = choice { newtype CA(Int), newtype CB(Int), newtype CC(Int) }
+main: Int =
+  let @CA(x) = CA(1) else! (@CB(y)) => y in
+  x")))
+  (is (eq :type-mismatch
+          (elab-code "MType = choice { newtype MTSome(Int), newtype MTNone }
+main: Int =
+  let @MTSome(x) = MTSome(1) else! (@MTNone) => \"bad\" in
+  x"))))
+
+(test elaborate-do-refutable-let-bang
+  (elab-ok "main: affine IO -> affine IO = io =>
+  do (io) {
+    let! @Line(text) = os.readLine else os.print(\"eof\") in
+    os.print(text)
+  }")
+  (elab-ok "main: affine IO -> affine IO = io =>
+  do (io) {
+    let! @Line(text) = os.readLine else! (
+      (@Eof) => os.print(\"eof\")
+      <| (@Failed(err)) => os.print(\"read failed\")
+    ) in
+    os.print(text)
+  }")
+  (elab-ok "main: affine IO -> affine IO = io =>
+  do (io) {
+    let! @Line(text) = os.readLine else! _ => os.print(\"eof\") in
+    os.print(text)
+  }")
+  (is (eq :non-exhaustive-pattern
+          (elab-code "main: affine IO -> affine IO = io =>
+  do (io) {
+    let! @Line(text) = os.readLine else! (
+      (@Eof) => os.print(\"eof\")
+    ) in
+    os.print(text)
+  }")))
+  (is (eq :non-exhaustive-pattern
+          (elab-code "main: affine IO -> affine IO = io =>
+  do (io) {
+    let! @Line(text) = os.readLine in
+    os.print(text)
+  }")))
+  (is (eq :type-mismatch
+          (elab-code "main: affine IO -> affine IO = io =>
+  do (io) {
+    let! @Line(text) = os.readLine else! (
+      (@Eof) => 1
+      <| (@Failed(_)) => 2
+    ) in
+    os.print(text)
   }"))))

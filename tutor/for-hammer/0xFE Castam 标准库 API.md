@@ -901,14 +901,15 @@ printErr: String -> affine IO -> affine IO
 echoOnce: affine IO -> affine IO
 echoOnce = (io) =>
   do (io) {
-    let! line = os.readLine in
-    line |> (
-      (@Line(text)) => os.print(text)
-      <| (@Eof) => io
-      <| (@Failed(_)) => io
-    )
+    let! @Line(text) = os.readLine else! (
+      (@Eof) => os.print("eof")
+      <| (@Failed(_)) => os.print("read failed")
+    ) in
+    os.print(text)
   }
 ```
+
+`let!` 支持反驳模式。`else` 是普通兜底值，`else!` 是从失败值到结果类型的处理器。令牌字段在模式匹配前更新，成功分支和失败分支都使用新的令牌。`else!` 的分支覆盖和左侧成功模式合并检查。
 
 结果组合统一使用 `result` 加上具体令牌字段。`io` 字段对应 `affine IO`，`reader` 对应 `affine Reader`，`writer` 对应 `affine Writer`，`world` 对应 `OSWorld` 令牌。块内令牌变量需要与字段同名。直接返回令牌的操作可以写成 `let! _ = os.print("x") in ...`，也可以作为块的最后表达式。
 

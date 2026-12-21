@@ -362,3 +362,13 @@ named = ?todo"))
     (is (format-source-ast-equal-p source))
     (let ((formatted (format-ok source)))
       (is (string= formatted (format-ok formatted))))))
+
+(test format-let-else-handler-and-refutable-let-bang
+  (let ((source "main: affine IO -> affine IO = io => do (io) { let! @Line(text) = os.readLine else! ((@Eof) => os.print(\"eof\") <| (@Failed(err)) => os.print(\"failed\")) in os.print(text) }"))
+    (is (format-source-ast-equal-p source))
+    (let ((formatted (format-ok source)))
+      (is (search "else!" formatted))
+      (is (string= formatted (format-ok formatted)))))
+  (let ((source "main: Bool = let y = True in let x = False else !y in x"))
+    (is (format-source-ast-equal-p source))
+    (is (search "else !y" (format-ok source)))))

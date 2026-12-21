@@ -213,7 +213,26 @@ printLine = (reader, io) =>
 
 `Reader.close` 的返回值没有 `reader` 字段，所以 `reader` 在这一步之后被消费，块内只剩 `io` 令牌。
 
-`let!` 当前只接受不可反驳模式，不写 `else` 分支。需要匹配构造子时，先绑定结果，再用 `|>` 或普通 `let` 处理。`let!` 只允许直接出现在 `do` 块的绑定链中。`<-` 仍然只用于递归定义。
+`let!` 也支持反驳模式。模式匹配的是结果组合的 `result` 字段。结果组合里的令牌字段在模式匹配前已经更新，所以成功分支和失败分支都使用新的令牌。可反驳模式需要写 `else` 或 `else!`：
+
+```ctm
+readOne: affine IO -> affine IO
+readOne = (io) =>
+  do (io) {
+    let! @Line(text) = os.readLine else! (
+      (@Eof) => os.print("eof")
+      <| (@Failed(err)) => os.print("read failed")
+    ) in
+    os.print(text)
+  }
+```
+
+- `else` 后面是普通兜底值，不需要失败负载时可以写 `let! @Line(text) = os.readLine else os.print("eof") in ...`。
+- `else!` 后面是从失败值到结果类型的处理器，可以按失败构造子分支并绑定负载。
+- 可反驳模式没有 `else` 或 `else!` 时报穷尽性错误。
+- 分支覆盖按成功模式和 `else!` 处理器分支合并检查。处理器不用重复覆盖成功模式已经匹配的构造子。
+
+`let!` 只允许直接出现在 `do` 块的绑定链中。`<-` 仍然只用于递归定义。
 
 ## 状态机
 

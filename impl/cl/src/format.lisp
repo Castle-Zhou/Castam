@@ -891,7 +891,11 @@
         (ftext " = ")
         value
         (when else-branch
-          (fconcat (ftext " else ") (fmt-node else-branch 0)))
+          (fconcat
+           (ftext (if (surface-let-else-handler-p node)
+                      " else! "
+                      " else "))
+           (fmt-node else-branch 0)))
         (ftext " in")
         (fhardline)
         body)))

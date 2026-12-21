@@ -39,6 +39,13 @@
 
 ;;; span's utility fn
 
+(defun token-immediately-follows-p (left-token right-token)
+  "check whether right-token is adjacent to left-token on the same line"
+  (and (= (token-line left-token) (token-line right-token))
+       (= (token-column right-token)
+          (+ (token-column left-token)
+             (length (token-lexeme left-token))))))
+
 (defun span-between (start-token end-token)
   "get the span between start-token and end-token"
   (make-span
@@ -1064,15 +1071,26 @@
   "parse a let expression"
   (let* ((start-token (parser-expect-keyword parser "let"))
          (threaded-p
-           (when (parser-punctuator-p parser "!")
+           (when (and (parser-punctuator-p parser "!")
+                      (token-immediately-follows-p
+                       start-token (parser-peek parser)))
              (parser-consume parser)
              t))
          (pattern (parse-pattern parser :allow-open-p t)))
     (parser-expect-punctuator parser "=")
     (let* ((value (parse-expression parser))
-           (else-branch
+           (else-token
              (when (parser-keyword-p parser "else")
+               (parser-consume parser)))
+           (else-handler-p
+             (when (and else-token
+                        (parser-punctuator-p parser "!")
+                        (token-immediately-follows-p
+                         else-token (parser-peek parser)))
                (parser-consume parser)
+               t))
+           (else-branch
+             (when else-token
                (parse-expression parser))))
       (parser-expect-keyword parser "in")
       (let ((body (parse-expression parser)))
@@ -1080,6 +1098,7 @@
          :pattern pattern
          :value value
          :else-branch else-branch
+         :else-handler-p else-handler-p
          :body body
          :span (span-between start-token (parser-peek parser -1))
          :threaded-p threaded-p)))))

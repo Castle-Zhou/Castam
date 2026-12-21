@@ -238,7 +238,8 @@
   else-branch
   body
   span
-  threaded-p)
+  threaded-p
+  else-handler-p)
 
 ;; where expression
 (defstruct surface-where
@@ -535,7 +536,11 @@
        ,(when (surface-let-value node)
           (surface-ast->s-expression (surface-let-value node)))
        ,(when (surface-let-else-branch node)
-          (surface-ast->s-expression (surface-let-else-branch node)))
+          (if (surface-let-else-handler-p node)
+              `(:else! ,(surface-ast->s-expression
+                         (surface-let-else-branch node)))
+              (surface-ast->s-expression
+               (surface-let-else-branch node))))
        ,(surface-ast->s-expression (surface-let-body node))))
     (surface-where
      `(:where ,(surface-where-kind node)

@@ -715,3 +715,26 @@ y = 2")))))
                     "do (io) {"
                     "do (1) { 1 }"))
     (signals castam::parser-error (expr source))))
+
+(test parse-let-bang-adjacency-and-else-handler
+  (let ((node (expr "let! x = 1 in x")))
+    (is (castam::surface-let-threaded-p node)))
+  (signals castam::parser-error (expr "let ! x = 1 in x"))
+  (let ((node (expr "let x = 1 else! (@None) => 0 in x")))
+    (is (castam::surface-let-else-handler-p node))
+    (is (castam::surface-lambda-p
+         (castam::surface-let-else-branch node))))
+  (let ((node (expr "let x = False else !x in x")))
+    (is (not (castam::surface-let-else-handler-p node)))
+    (is (castam::surface-prefix-p
+         (castam::surface-let-else-branch node)))
+    (is (string= "!"
+                 (castam::surface-prefix-operator
+                  (castam::surface-let-else-branch node)))))
+  (let ((node (expr "let! x = 1 else! y => 0 in x")))
+    (is (castam::surface-let-threaded-p node))
+    (is (castam::surface-let-else-handler-p node)))
+  (let ((sexpr (castam::surface-ast->s-expression
+                (expr "let! x = 1 else! (@None) => 0 in x"))))
+    (is (eq :let! (first sexpr)))
+    (is (eq :else! (first (fourth sexpr))))))
