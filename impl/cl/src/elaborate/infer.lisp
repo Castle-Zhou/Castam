@@ -1029,6 +1029,18 @@
                               (core-definition-span definition)))
           (return-from elaborate-variable-infer
             (values core type)))))
+    (let ((value-id (cdr (assoc name *builtin-value-names* :test #'string=))))
+      (when value-id
+        (let* ((core (make-core-global :id value-id :span span))
+               (type (infer-core-term global-env context core))
+               (definition (lookup-core-definition global-env value-id)))
+          (record-semantic-occurrence
+           state :name name :span span
+           :target-kind :global :target-id value-id
+           :type type
+           :definition-span (when definition
+                              (core-definition-span definition)))
+          (return-from elaborate-variable-infer (values core type)))))
     (let ((unique (lookup-unique-constructor state name)))
       (when unique
         (multiple-value-bind (core type)
@@ -2824,7 +2836,9 @@
              (object-bound
                (or (elaborate-context-lookup context object-name)
                    (lookup-surface-global
-                    (elaboration-state-names state) object-name)))
+                    (elaboration-state-names state) object-name)
+                   (cdr (assoc object-name *builtin-value-names*
+                               :test #'string=))))
              (oracle-id (or named-id
                             (and (not object-bound) builtin-id))))
         (when oracle-id
@@ -6127,48 +6141,106 @@
 (defvar *prelude-snapshot-cache* nil)
 (defvar *prelude-parse-count* 0)
 
+(defun elaborate-prelude-program
+    (program &key (module-name "std") (recover-p nil))
+  (let* ((base-environment (standard-core-environment))
+         (state
+           (make-elaboration-state
+            :module-name module-name
+            :global-env
+            (register-core-definition
+             base-environment
+             (standard-os-record-definition base-environment))))
+         (pending nil)
+         (diagnostics nil))
+    (dolist (item (surface-program-items program))
+      (if (surface-oracle-p item)
+          (if recover-p
+              (multiple-value-bind (result ok new-diagnostics)
+                  (run-elaboration-step-recovering
+                   diagnostics
+                   (lambda ()
+                     (elaborate-module-declarations
+                      state module-name (list item)
+                      :total-functions-p t
+                      :effectful-names *prelude-effect-oracle-names*
+                      :unrestricted-names *prelude-unrestricted-oracle-names*)
+                     (record-top-level-semantic-definition state item nil)
+                     nil))
+                (declare (ignore result ok))
+                (setf diagnostics new-diagnostics))
+              (progn
+                (elaborate-module-declarations
+                 state module-name (list item)
+                 :total-functions-p t
+                 :effectful-names *prelude-effect-oracle-names*
+                 :unrestricted-names *prelude-unrestricted-oracle-names*)
+                (record-top-level-semantic-definition state item nil)))
+          (if recover-p
+              (multiple-value-bind (new-pending definition new-diagnostics)
+                  (recover-elaboration-item state item pending diagnostics)
+                (declare (ignore definition))
+                (setf pending new-pending
+                      diagnostics new-diagnostics))
+              (multiple-value-bind (new-pending definition)
+                  (elaborate-toplevel-item state item pending)
+                (record-top-level-semantic-definition state item definition)
+                (setf pending new-pending)))))
+    (when pending
+      (if recover-p
+          (dolist (entry pending)
+            (let ((span (getf (cdr entry) :span)))
+              (setf diagnostics
+                    (append diagnostics
+                            (list
+                             (make-diagnostic
+                              :phase :elaborate
+                              :code :missing-definition
+                              :message
+                              (format nil "signature ~S has no definition"
+                                      (car entry))
+                              :span span
+                              :details (list :name (car entry))
+                              :source *diagnostic-source*
+                              :path *diagnostic-path*))))))
+          (elaborate-fail :missing-definition
+                          "prelude has an unfinished signature"
+                          nil)))
+    (values state pending diagnostics)))
+
 (defun build-prelude-snapshot (source)
-  (let* ((program (parse-program-raw source))
-         (state (make-elaboration-state
-                 :module-name "std"
-                 :global-env (standard-core-environment)))
-         (pending nil))
+  (let* ((program (parse-program-raw source)))
     (let ((*diagnostic-source* source)
           (*diagnostic-path* (namestring (prelude-source-pathname))))
-      (dolist (item (surface-program-items program))
-        (if (surface-oracle-p item)
-            (progn
-              (elaborate-module-declarations
-               state "std" (list item)
-               :total-functions-p t
-               :effectful-names *prelude-effect-oracle-names*
-               :unrestricted-names *prelude-unrestricted-oracle-names*)
-              (record-top-level-semantic-definition state item nil))
-            (multiple-value-bind (new-pending definition)
-                (elaborate-toplevel-item state item pending)
-              (record-top-level-semantic-definition
-               state item definition)
-              (setf pending new-pending))))
-      (when pending
-        (elaborate-fail :missing-definition
-                        "prelude has an unfinished signature"
-                        nil)))
-    (let* ((semantic-info
-             (make-semantic-info
-              :module-name "std"
-              :occurrences nil
-              :definitions
-              (reverse (elaboration-state-semantic-definitions state))))
-           (snapshot (capture-elaboration-state state)))
-      (setf (elaboration-state-snapshot-semantic-occurrences snapshot)
-            nil
-            (elaboration-state-snapshot-semantic-definitions snapshot)
-            nil)
-      (make-prelude-snapshot
-       :source source
-       :state snapshot
-       :definitions (nreverse (elaboration-state-definitions state))
-       :semantic-info semantic-info))))
+      (multiple-value-bind (state pending diagnostics)
+          (elaborate-prelude-program program :module-name "std")
+        (declare (ignore pending diagnostics))
+        (let* ((semantic-info
+                 (make-semantic-info
+                  :module-name "std"
+                  :occurrences
+                  (reverse (elaboration-state-semantic-occurrences state))
+                  :definitions
+                  (reverse (elaboration-state-semantic-definitions state))))
+               (snapshot (capture-elaboration-state state))
+               (standard-os
+                 (lookup-core-definition
+                  (elaboration-state-global-env state) "std:os"))
+               (prelude-definitions
+                 (nreverse (elaboration-state-definitions state)))
+               (definitions
+                 (if standard-os
+                     (append prelude-definitions (list standard-os))
+                     prelude-definitions)))
+          (setf (elaboration-state-snapshot-semantic-occurrences snapshot)
+                nil
+                (elaboration-state-snapshot-semantic-definitions snapshot)
+                nil)
+          (make-prelude-snapshot
+           :source source
+           :state snapshot
+           :definitions definitions
+           :semantic-info semantic-info))))))
 
 (defun current-prelude-semantic-info ()
   (prelude-snapshot-semantic-info

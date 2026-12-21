@@ -131,6 +131,65 @@
 
 (defparameter *kernel-default-float-format* 'double-float)
 
+(defparameter *standard-os-record-fields*
+  '(("print" . "std:os.print")
+    ("readLine" . "std:os.readLine")
+    ("randomInt" . "std:os.randomInt")
+    ("start" . "std:os.start")
+    ("exit" . "std:os.exit")
+    ("exitWithCode" . "std:os.exitWithCode")
+    ("exitFailure" . "std:os.exitFailure")))
+
+(defun standard-os-record-definition (environment)
+  (let* ((fields
+           (loop for (name . id) in *standard-os-record-fields*
+                 for field-definition =
+                   (lookup-core-definition environment id)
+                 collect
+                 (make-core-field
+                  :name name
+                  :type (core-definition-signature field-definition)
+                  :multiplicity :default
+                  :relevance :runtime)))
+         (entries
+           (loop for (name . id) in *standard-os-record-fields*
+                 collect
+                 (make-core-record-entry
+                  :name name
+                  :value (make-core-global :id id)))))
+    (make-core-definition
+     :id "std:os"
+     :kind :alias
+     :signature (make-core-record-type :fields fields)
+     :body (make-core-record-value :entries entries)
+     :total-p nil
+     :pure-p t)))
+
+(defun standard-osworld-definition ()
+  (make-core-definition
+   :id "std:OSWorld"
+   :kind :alias
+   :signature
+   (make-core-pi-group
+    :binders
+    (list
+     (make-core-binder
+      :name "s"
+      :type (make-core-global :id "std:OSState")
+      :multiplicity :default
+      :visibility :explicit
+      :relevance :erased))
+    :result
+    (make-core-universe
+     :level (make-core-global :id "std:Z"))
+    :total-p nil)
+   :body
+   (make-core-app-group
+    :function (make-core-global :id "std:World")
+    :arguments (list (make-core-global :id "std:OSState")))
+   :total-p t
+   :pure-p t))
+
 (defun standard-core-environment ()
   (flet ((global (id)
            (make-core-global :id id))
@@ -309,8 +368,9 @@
                          :nominal-id "std:Void"))
            (int (global "std:Int"))
            (string (global "std:String")))
-      (append
-       (list
+      (let ((base-environment
+              (append
+               (list
         (cons "std:Nat" (definition "std:Nat" :inductive type-zero nat-choice))
        (cons "std:Void" (definition "std:Void" :inductive type-zero void-choice))
        (cons "std:Maybe"
@@ -526,7 +586,9 @@
              (definition *false-constructor-unique-id* :alias bool false-value)))
        (mapcar (lambda (definition)
                  (cons (core-definition-id definition) definition))
-               (builtin-core-definitions))))))
+               (builtin-core-definitions)))))
+        (cons (cons "std:OSWorld" (standard-osworld-definition))
+              base-environment)))))
 
 (defun kernel-primitive-type (global-env id)
   (eval-core (make-core-global :id id) nil global-env))

@@ -326,8 +326,12 @@
          (cons "IO" "std:IO")
          (cons "World" "std:World")
          (cons "OSState" "std:OSState")
+         (cons "OSWorld" "std:OSWorld")
          (cons "Maybe" "std:Maybe")
          (cons "TypeUniverse" "std:TypeUniverse"))))
+
+(defparameter *builtin-value-names*
+  '(("os" . "std:os")))
 
 (defparameter *builtin-oracle-names*
   (append
@@ -344,7 +348,7 @@
   (append
    (builtin-reserved-numeric-names)
    (list "String" "Char" "Bool" "Nat" "Void" "Unit" "IO" "World"
-         "OSState" "Type" "TypeUniverse"
+         "OSState" "OSWorld" "os" "Type" "TypeUniverse"
          *true-constructor-name* *false-constructor-name*
          "Z" "S" "Equal" *refl-constructor-name* "rewrite"
          "Acc" *acc-intro-constructor-name* "wfRec")))
@@ -641,6 +645,8 @@
         (dolist (entry *builtin-type-names*)
           (add-candidate (car entry) 2))
         (dolist (entry *builtin-oracle-names*)
+          (add-candidate (car entry) 2))
+        (dolist (entry *builtin-value-names*)
           (add-candidate (car entry) 2))
         (dolist (interface (elaboration-state-interfaces state))
           (dolist (method (funcall 'interface-info-methods interface))

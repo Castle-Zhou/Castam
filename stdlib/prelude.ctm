@@ -8,18 +8,6 @@ Fin: Nat -> Type
 Fin <- (@Z) => Void
   <| (@S(k)) => choice { FZ, FS(Fin(k)) }
 
-OSWorld = World(OSState)
-
-os = {
-  print = os.print,
-  readLine = os.readLine,
-  randomInt = os.randomInt,
-  start = os.start,
-  exit = os.exit,
-  exitWithCode = os.exitWithCode,
-  exitFailure = os.exitFailure
-}
-
 oracle Array: (Nat, Type) -> Type
 
 oracle Array.fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
