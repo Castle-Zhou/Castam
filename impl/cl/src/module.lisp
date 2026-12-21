@@ -167,18 +167,15 @@
     (dolist (root search-roots)
       (let ((dctm (module-file-path root module-path ".d.ctm"))
             (ffi (module-file-path root module-path ".ffi.ctm")))
-        (when (source-exists-p dctm)
-          (module-fail :missing-module-implementation
-                       "declaration overlay has no module implementation"
-                       :span (surface-span node)
-                       :details (list :path module-path
-                                      :file (namestring dctm))))
         (when (source-exists-p ffi)
           (module-fail :missing-module-implementation
                        "FFI binding has no module implementation"
                        :span (surface-span node)
                        :details (list :path module-path
-                                      :file (namestring ffi))))))
+                                      :file (namestring ffi))))
+        (when (source-exists-p dctm)
+          (return-from resolve-module-source-path
+            (values nil dctm nil)))))
     (module-fail :module-not-found
                  (format nil "module ~S was not found" module-path)
                  :span (surface-span node)
@@ -223,7 +220,7 @@
                      :test #'string=))
            implementation-dependencies)))
 
-(defun parse-declaration-file-source (declaration)
+(defun parse-declaration-file-source (declaration &key allow-exports)
   (let* ((source (read-source-file declaration))
          (*diagnostic-source* source)
          (*diagnostic-path* (namestring declaration)))
@@ -232,7 +229,7 @@
       (multiple-value-bind (declarations validation-diagnostics)
           (validate-declaration-items
            (surface-program-items surface)
-           :allow-exports nil)
+           :allow-exports allow-exports)
         (values source
                 surface
                 declarations
@@ -274,16 +271,20 @@
                     (make-surface-import :path module-path :span nil))))
          (multiple-value-bind (path declaration binding)
              (resolve-module-source-path search-roots module-path node)
-           (let* ((source (read-source-file path))
+           (let* ((source (and path (read-source-file path)))
                   (*diagnostic-source* source)
-                  (*diagnostic-path* (namestring path)))
+                  (*diagnostic-path* (and path (namestring path))))
              (multiple-value-bind (surface parse-diagnostics)
-                 (parse-source-recovering source)
+                 (if path
+                     (parse-source-recovering source)
+                     (values (make-surface-program :items nil :span nil)
+                             nil))
                (multiple-value-bind
                      (declaration-source declaration-surface
                       declarations declaration-diagnostics)
                    (if declaration
-                       (parse-declaration-file-source declaration)
+                       (parse-declaration-file-source
+                        declaration :allow-exports (null path))
                        (values nil nil nil nil))
                  (let* ((implementation-dependencies
                           (surface-module-dependencies surface))
@@ -300,6 +301,12 @@
                                          declarations))
                         (ffi-manifest
                           (cond
+                            ((and (not path) oracle-declarations)
+                             (module-fail
+                              :missing-module-implementation
+                              "declaration overlay has no module implementation"
+                              :details (list :path module-path
+                                             :file (namestring declaration))))
                             ((and oracle-declarations (not binding))
                              (module-fail
                               :missing-ffi-binding
@@ -346,6 +353,7 @@
                       :declaration-source declaration-source
                       :declaration-surface declaration-surface
                       :declaration-diagnostics declaration-diagnostics
+                      :declaration-standalone-p (null path)
                       :ffi-manifest ffi-manifest
                       :source source
                       :parse-diagnostics parse-diagnostics)))))))))))))
@@ -361,6 +369,22 @@
         (pushnew name names :test #'string=)))
     names))
 
+(defun module-source-analysis-path (source)
+  (if (module-source-declaration-standalone-p source)
+      (module-source-declaration-path source)
+      (let ((path (module-source-path source)))
+        (when path (namestring path)))))
+
+(defun module-source-analysis-source (source)
+  (if (module-source-declaration-standalone-p source)
+      (module-source-declaration-source source)
+      (module-source-source source)))
+
+(defun module-source-analysis-surface (source)
+  (if (module-source-declaration-standalone-p source)
+      (module-source-declaration-surface source)
+      (module-source-surface source)))
+
 (defstruct module-analysis-cache-entry
   key
   diagnostics
@@ -374,7 +398,7 @@
 (defvar *module-analysis-cache-misses* 0)
 
 (defun module-analysis-fingerprint (source fingerprints)
-  (let ((path (module-source-path source)))
+  (let ((path (module-source-analysis-path source)))
     (list (module-source-name source)
           (when path (source-path-key path))
           (module-source-source source)
@@ -391,8 +415,10 @@
     (source imports prior-definitions failed-imports fingerprint
      &key (use-cache-p t))
   (let* ((name (module-source-name source))
-         (path (module-source-path source))
-         (cache-key (cons name (when path (source-path-key path))))
+         (analysis-path (module-source-analysis-path source))
+         (cache-key (cons name
+                          (when analysis-path
+                            (source-path-key analysis-path))))
          (entry (and use-cache-p
                      (gethash cache-key *module-analysis-cache*))))
     (if (and entry
@@ -407,8 +433,9 @@
                   (module-analysis-cache-entry-oracle-bindings entry)))
         (progn
           (incf *module-analysis-cache-misses*)
-          (let ((*diagnostic-source* (module-source-source source))
-                (*diagnostic-path* (and path (namestring path))))
+          (let ((*diagnostic-source*
+                  (module-source-analysis-source source))
+                (*diagnostic-path* analysis-path))
             (multiple-value-bind (checked interface diagnostics semantic-info)
                 (elaborate-program-recovering
                  (module-source-surface source)
@@ -472,7 +499,7 @@
              (final-semantic-info nil))
         (dolist (source order)
           (let* ((name (module-source-name source))
-                 (source-path (module-source-path source))
+                 (source-path (module-source-analysis-path source))
                  (parse-diagnostics
                    (module-source-parse-diagnostics source))
                  (dependencies
@@ -509,7 +536,7 @@
                       (push (make-workspace-module-info
                              :name name
                              :path source-path
-                             :source (module-source-source source)
+                             :source (module-source-analysis-source source)
                              :semantic-info semantic-info
                              :interface
                              (unless (or module-diagnostics failed-imports)
@@ -542,10 +569,12 @@
                (normalized (normalize-diagnostics diagnostics)))
           (make-analysis-result
            :module-name module-name
-           :source (when target (module-source-source target))
-           :path (when (and target (module-source-path target))
-                   (namestring (module-source-path target)))
-           :surface (when target (module-source-surface target))
+           :source (when target
+                     (module-source-analysis-source target))
+           :path (when target
+                   (module-source-analysis-path target))
+           :surface (when target
+                      (module-source-analysis-surface target))
            :checked-program (unless normalized final-checked)
            :interface (unless normalized final-interface)
            :diagnostics normalized

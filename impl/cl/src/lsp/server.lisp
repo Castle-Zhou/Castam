@@ -807,7 +807,7 @@
                    (sb-posix:getpid)
                    (incf *lsp-virtual-document-counter*))
            (uiop:temporary-directory))))
-    (merge-pathnames "builtins.ctm" directory)))
+    (merge-pathnames "builtins.d.ctm" directory)))
 
 (defun lsp-virtual-builtin-source-and-spans (declarations)
   (let* ((header "// Castam builtin declarations (read-only)")

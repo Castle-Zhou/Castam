@@ -6157,6 +6157,43 @@
               (append diagnostics
                       (list (core-syntax-error->diagnostic condition)))))))
 
+(defun surface-export-referenced-names (surface)
+  (cond
+    ((surface-combination-p surface)
+     (loop for key in (surface-combination-keys surface)
+           append
+           (cond
+             ((surface-binding-p key)
+              (let ((value (surface-binding-value key)))
+                (when (surface-variable-p value)
+                  (list (surface-variable-name value)))))
+             ((surface-variable-p key)
+              (list (surface-variable-name key)))
+             (t nil))))
+    ((surface-variable-p surface)
+     (list (surface-variable-name surface)))
+    (t nil)))
+
+(defun check-standalone-export
+    (state pending export-node declaration-standalone-p)
+  (when (and declaration-standalone-p export-node pending)
+    (let* ((names
+             (surface-export-referenced-names
+              (surface-export-value export-node)))
+           (unbacked
+             (find-if
+              (lambda (name)
+                (assoc name pending :test #'string=))
+              names)))
+      (when unbacked
+        (elaborate-fail
+         :unbacked-declaration
+         (format nil
+                 "declaration module exports unbacked runtime value ~S"
+                 unbacked)
+         export-node
+         :details (list :name unbacked))))))
+
 (defun elaborate-export-node (state module-name export-node)
   (when export-node
     (multiple-value-bind (core type)
@@ -6529,6 +6566,9 @@
                      diagnostics
                      (lambda ()
                        (when export-node
+                         (check-standalone-export
+                          state pending export-node
+                          declaration-standalone-p)
                          (elaborate-export-node
                           state module-name export-node))))
                   (setf diagnostics new-diagnostics)
@@ -6539,6 +6579,8 @@
                               export-names (third result)))
                       (restore-elaboration-state state snapshot))))
               (when export-node
+                (check-standalone-export
+                 state pending export-node declaration-standalone-p)
                 (multiple-value-setq (export-core export-type export-names)
                   (elaborate-export-node state module-name export-node))))
           (let ((finalize

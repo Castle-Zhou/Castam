@@ -410,6 +410,51 @@ export { f }")
     (uiop:delete-directory-tree root :validate t
                                 :if-does-not-exist :ignore)))
 
+(test modules-standalone-declaration-module
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "types.d.ctm"
+                        "Color = choice { Red, Blue }
+ColorList = List(Color)
+BoolPred = interface (A: Type) => { check: (A) -> Bool }
+export { Color, ColorList, BoolPred }")
+    (modules-write-file root "main.ctm"
+                        "import(\"types\")
+main: () -> Color = () => Red")
+    (let ((analysis (castam:analyze-project root :module "types"))
+          (checked (castam:check-project root :module "main"))
+          (value (castam:run-project root :module "main")))
+      (is (null (castam::analysis-result-diagnostics analysis)))
+      (is (search "types.d.ctm" (castam::analysis-result-path analysis)))
+      (is (not (null (castam::analysis-result-surface analysis))))
+      (is (castam::checked-program-p checked))
+      (is (castam::rt-constructor-p value))
+      (is (equal "Red" (castam::rt-constructor-name value))))
+    (uiop:delete-directory-tree root :validate t
+                                :if-does-not-exist :ignore))
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "types.d.ctm"
+                        "Color = choice { Red, Blue }
+f: (Color) -> Int
+export { Color, f }")
+    (modules-write-file root "main.ctm"
+                        "import(\"types\")
+main: () -> Color = () => Red")
+    (let ((result (castam:check-project root :module "types")))
+      (is (eq :unbacked-declaration
+              (modules-diagnostic-code result)))
+      (is (search "types.d.ctm" (castam::diagnostic-path result))))
+    (uiop:delete-directory-tree root :validate t
+                                :if-does-not-exist :ignore))
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "types.d.ctm"
+                        "Color = choice { Red, Blue }
+f: (Color) -> Int
+export { Color }")
+    (is (castam::checked-program-p
+         (castam:check-project root :module "types")))
+    (uiop:delete-directory-tree root :validate t
+                                :if-does-not-exist :ignore)))
+
 (test modules-declaration-cache-fingerprint
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "lib.d.ctm" "f: (Int) -> Int")

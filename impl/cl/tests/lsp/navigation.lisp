@@ -804,7 +804,7 @@ main: (Point) -> Int = p =>
                          (castam::json-object-get response "result")))
                       (location (first locations)))
                  (is (= 1 (length locations)))
-                 (is (search "builtins.ctm"
+                 (is (search "builtins.d.ctm"
                              (castam::json-object-get location "uri")))
                  (let* ((range
                           (castam::json-object-get location "range"))
