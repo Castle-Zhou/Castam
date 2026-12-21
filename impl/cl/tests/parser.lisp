@@ -557,6 +557,19 @@
     (signals castam::parser-error
       (parse-program-raw source))))
 
+(test dotted-top-level-names-are-rejected
+  (dolist (source '("os.print: (String) -> String"
+                    "os.print = \"\""
+                    "os.print <- \"\""))
+    (signals castam::parser-error
+      (parse-program-raw source)))
+  (let* ((program
+           (parse-program-raw
+            "oracle os.print: (String) -> (affine IO) -> affine IO"))
+         (item (first (castam::surface-program-items program))))
+    (is (castam::surface-oracle-p item))
+    (is (string= "os.print" (castam::surface-oracle-name item)))))
+
 (test full-program
   (let* ((source "Bool = newtype choice { newtype True, newtype False }
 not = (@False) => True <| (@True) => False

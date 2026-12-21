@@ -900,15 +900,17 @@
            (uiop:temporary-directory))))
     (merge-pathnames "builtins.d.ctm" directory)))
 
+(defun lsp-virtual-declaration-line (declaration)
+  (let ((name (getf declaration :name))
+        (display (getf declaration :display)))
+    (if (eq (getf declaration :kind) :oracle)
+        (format nil "oracle ~A: ~A" name display)
+        (format nil "~A: ~A" name display))))
+
 (defun lsp-virtual-builtin-source-and-spans (declarations)
   (let* ((header "// Castam builtin declarations (read-only)")
          (declare-lines
-           (mapcar
-            (lambda (declaration)
-              (format nil "~A: ~A"
-                      (getf declaration :name)
-                      (getf declaration :display)))
-            declarations))
+           (mapcar #'lsp-virtual-declaration-line declarations))
          (raw-source
            (format nil "~A~%~{~A~%~}" header declare-lines))
          (formatted (format-source raw-source))
@@ -919,11 +921,18 @@
             (parse-source-recovering source)
           (declare (ignore diagnostics))
           (dolist (item (surface-program-items program))
-            (when (surface-signature-p item)
-              (let ((name (surface-signature-name item)))
-                (setf (gethash name spans)
-                      (prefix-span (surface-span item)
-                                   (length name)))))))
+            (cond
+              ((surface-signature-p item)
+               (let ((name (surface-signature-name item)))
+                 (setf (gethash name spans)
+                       (prefix-span (surface-span item)
+                                    (length name)))))
+              ((surface-oracle-p item)
+               (let ((name (surface-oracle-name item)))
+                 (setf (gethash name spans)
+                       (prefix-span (surface-span item)
+                                    (length name)
+                                    (length "oracle "))))))))
       (error () nil))
     (if (every (lambda (declaration)
                  (gethash (getf declaration :name) spans))

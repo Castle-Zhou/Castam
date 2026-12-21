@@ -735,7 +735,16 @@ main: (Point) -> Int = p =>
            (is (search "Maybe:" source))
            (is (search "OSWorld:" source))
            (is (search "os:" source))
-           (is (search "os.print:" source))
+           (is (search "oracle os.print:" source))
+           (multiple-value-bind (program diagnostics)
+               (castam::parse-source-recovering source)
+             (is (null diagnostics))
+             (is (find "os.print"
+                       (castam::surface-program-items program)
+                       :key (lambda (item)
+                              (when (castam::surface-oracle-p item)
+                                (castam::surface-oracle-name item)))
+                       :test #'string=)))
            (dolist (name '("Int" "Maybe" "OSWorld" "os" "os.print" "Type"))
              (let ((entry
                      (find name entries
