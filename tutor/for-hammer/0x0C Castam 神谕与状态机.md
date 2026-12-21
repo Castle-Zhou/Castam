@@ -24,11 +24,24 @@ World: (M: Type) -> (s: M) -> Type
 
 令牌的操作构成了状态机。
 
-### 神谕声明与声明文件
+### 神谕声明与命名空间
 
-神谕由 `oracle` 声明提供签名。普通 `.ctm` 模块不能直接写 `oracle` 声明，需要写在同名 `.d.ctm` 声明覆盖层中。`.d.ctm` 可以声明不透明神谕类型和神谕函数，也可以声明普通类型、接口和环境签名。
+神谕由 `oracle` 声明提供签名。`oracle` 只标记实现来自运行时、FFI 或内建，不是名字语法豁免。`oracle` 声明可以写在普通 `.ctm` 模块，也可以写在同名 `.d.ctm` 声明文件中，名字必须是普通标识符，不能写成 `os.print` 这种带点形式。
 
-当 `.d.ctm` 含有 `oracle` 声明时，模块需要同名 `.ctm` 运行时实现和 `.ffi.ctm` 绑定清单。`.ffi.ctm` 只校验 `oracle` 声明，声明文件不含 `oracle` 时不需要提供绑定清单。神谕的类型与函数区分、绑定校验、效果签名和多线程安全边界保持不变。相比只在 `.d.ctm` 中写 `oracle`，模块也可以用普通函数在 `.ctm` 中包装原始神谕，只导出安全的公开 API。
+需要把神谕挂在类型命名空间下时，使用普通的类型命名空间块，在块内声明普通成员名的 `oracle` 项：
+
+```ctm
+oracle Array: (Nat, Type) -> Type
+
+Array {
+  oracle fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
+  oracle toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
+}
+```
+
+`Array.fromVect` 仍然可以用投影语法调用，但限定名由命名空间块产生，`oracle` 关键字只声明成员 `fromVect` 的实现来源。`os.print` 则不是神谕命名空间：`os` 是内建记录值，`os.print` 是普通记录字段投影。
+
+当模块中的 `.ctm` 或 `.d.ctm` 含有 `oracle` 声明时，模块需要 `.ffi.ctm` 绑定清单。`.ffi.ctm` 校验模块内所有 `oracle` 声明，包括命名空间成员，绑定清单用限定名引用成员，例如 `oracle Array.fromVect = { ... }`。神谕的类型与函数区分、绑定校验、效果签名和多线程安全边界保持不变。模块可以使用普通函数包装原始神谕，只导出安全的公开 API。
 
 ## 多重性
 

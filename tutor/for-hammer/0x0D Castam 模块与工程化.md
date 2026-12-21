@@ -215,6 +215,8 @@ importImpl "std/map"
 
 `.d.ctm` 是 Castam 的声明文件，承担类似 TypeScript `.d.ts` 的职责，只描述类型、接口和签名，不包含运行时实现。它有两种用法：与同名 `.ctm` 配对的声明覆盖层，以及只有声明文件的独立类型声明模块。编辑器还会把核心与内建神谕汇总成只读虚拟文档 `builtins.d.ctm` 用于跳转和 hover。
 
+`oracle` 只是实现来源标记，不是名字语法豁免。`oracle` 声明可以写在普通 `.ctm` 模块，也可以写在 `.d.ctm` 声明文件。带点的名字不能作为顶层声明或 `oracle` 名字出现，限定名只能通过普通类型命名空间块产生，例如 `Array { oracle fromVect: ... }`，不能写 `oracle Array.fromVect: ...`。
+
 ### 配对声明覆盖层
 
 同名的 `shape.d.ctm` 与 `shape.ctm` 属于同一个模块 `shape`。声明文件中的类型定义、接口、神谕声明和环境签名对 `shape.ctm` 可见，默认不导出，模块导出仍由 `shape.ctm` 的 `export` 与 `exportImpl` 决定：
@@ -246,9 +248,20 @@ exportImpl { ShapeShow(Shape) }
 
 ### 允许与禁止的内容
 
-`.d.ctm` 允许包含文档注释和普通注释、`oracle` 声明、无体环境签名 `name: Type`、类型定义（`choice`、`newtype`、记录类型、类型别名、类型族和 `interface`），独立声明模块还允许 `import`、`export` 与 `exportImpl`。配对覆盖层中可以写 `import` 引用其他模块导出的类型和接口，但不能写 `export` 或 `exportImpl`。
+`.d.ctm` 允许包含文档注释和普通注释、`oracle` 声明、无体环境签名 `name: Type`、类型定义（`choice`、`newtype`、记录类型、类型别名、类型族和 `interface`）、包含 `oracle` 或类型级成员的类型命名空间块，独立声明模块还允许 `import`、`export` 与 `exportImpl`。配对覆盖层中可以写 `import` 引用其他模块导出的类型和接口，但不能写 `export` 或 `exportImpl`。
 
-`.d.ctm` 不允许普通顶层值定义 `name = expression`、递归值定义 `name <- expression`、`impl` 实例块、运行时函数体、lambda 值、模式匹配实现或顶层 `namespace` 中的运行时定义。类型级定义可以有类型体，例如 `Color = choice { Red, Green }` 和 `TypeFun <- (A: Type) => choice { Box(A) }`。非法声明统一报 `:invalid-declaration`，span 指向对应顶层项。
+`.d.ctm` 不允许普通顶层值定义 `name = expression`、递归值定义 `name <- expression`、`impl` 实例块、运行时函数体、lambda 值、模式匹配实现或顶层命名空间中的运行时定义。类型级定义可以有类型体，例如 `Color = choice { Red, Green }` 和 `TypeFun <- (A: Type) => choice { Box(A) }`。非法声明统一报 `:invalid-declaration`，span 指向对应顶层项。
+
+命名空间块可以混合普通成员与 `oracle` 成员，命名空间成员本身必须是普通标识符：
+
+```ctm
+Point {
+  oracle nativeShow: (Point) -> String
+  label: (Point) -> String = p => nativeShow(p)
+}
+```
+
+这里的成员分别登记为 `Point.nativeShow` 与 `Point.label`，限定名来自命名空间块，不来自 `oracle` 关键字。`.ctm` 与 `.d.ctm` 都可以声明 `oracle`，不需要为了一个 oracle 成员把整个命名空间或类型定义搬进 `.d.ctm`。
 
 ### 独立类型声明模块
 
@@ -262,7 +275,7 @@ export { Color }
 
 独立声明模块可以导出类型定义、类型别名、类型族和接口，不能导出没有运行时提供者的普通值或函数签名。导出环境签名等未实现运行时值时会报 `:unbacked-declaration`。只声明但未导出的运行时签名不提供运行时值，也无法被导入方使用。
 
-需要外部运行时实现的值仍使用 `.ctm`、`.d.ctm` 与 `.ffi.ctm` 三件套。只有 `.d.ctm` 含有 `oracle` 声明时才要求 `.ffi.ctm`，且 FFI 绑定只校验其中的 `oracle` 声明。只含类型和普通环境签名的 `.d.ctm` 不需要 `.ffi.ctm`。只有 `oracle` 声明而没有 `.ctm` 实现的声明模块会报 `:missing-module-implementation`。
+需要外部运行时实现的值使用 `.ffi.ctm` 绑定。模块的 `.ctm` 或 `.d.ctm` 含有 `oracle` 声明时就需要同名 `.ffi.ctm`，绑定清单校验模块内所有 `oracle` 声明，包括命名空间块成员，命名空间成员的绑定用限定名引用，例如 `oracle Point.nativeShow = { ... }`。只含类型和普通环境签名的 `.d.ctm` 不需要 `.ffi.ctm`。`.ffi.ctm` 不再强制要求存在 `.d.ctm`，只要同名 `.ctm` 中有对应的 `oracle` 声明即可。只有 `oracle` 声明而没有 `.ctm` 实现的独立声明模块会报 `:missing-module-implementation`。
 
 ### 工具链支持
 
@@ -276,7 +289,7 @@ LSP 打开 `.d.ctm` 时会结合配对 `.ctm` 分析，诊断按实际文件归�
 - `:missing-definition`：配对 `.ctm` 缺少声明文件中环境签名的实现
 - `:duplicate-definition`：声明签名与 `.ctm` 重复标注或重名
 - `:unbacked-declaration`：独立声明模块导出了没有运行时提供者的普通值或函数
-- `:missing-ffi-binding`：`.d.ctm` 含有 `oracle` 声明但缺少 `.ffi.ctm`
+- `:missing-ffi-binding`：模块含有 `oracle` 声明但缺少 `.ffi.ctm`
 - `:missing-module-implementation`：`.ffi.ctm` 或需要实现的声明缺少同名 `.ctm`
 
 ## 项目清单
