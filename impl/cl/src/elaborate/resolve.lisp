@@ -61,14 +61,6 @@
      :end-line (span-start-line span)
      :end-column (+ (span-start-column span) start-offset length))))
 
-(defun suffix-span (span length)
-  (when span
-    (make-span
-     :start-line (span-end-line span)
-     :start-column (max 1 (- (span-end-column span) length))
-     :end-line (span-end-line span)
-     :end-column (span-end-column span))))
-
 (defun record-semantic-occurrence
     (state &key name span target-kind target-id type
            (multiplicity :default)
@@ -126,18 +118,59 @@
                 (<= (span-end-column inner)
                     (span-end-column outer))))))
 
+(defun record-pattern-binding (state binding)
+  (let ((span (pattern-binding-span binding)))
+    (record-local-binding-occurrence
+     state
+     (pattern-binding-name binding)
+     span
+     (pattern-binding-type binding)
+     span
+     :multiplicity (pattern-binding-multiplicity binding))))
+
 (defun record-pattern-plan-bindings (state plan pattern)
   (let ((outer (surface-span pattern)))
     (dolist (binding (pattern-plan-bindings plan))
-      (let ((span (pattern-binding-span binding)))
-        (when (span-contained-p span outer)
-          (record-local-binding-occurrence
-           state
-           (pattern-binding-name binding)
-           span
-           (pattern-binding-type binding)
-           span
-           :multiplicity (pattern-binding-multiplicity binding)))))))
+      (when (span-contained-p (pattern-binding-span binding) outer)
+        (record-pattern-binding state binding)))))
+
+(defun constructor-callable-type
+    (state context choice-type spec &optional payload-types)
+  (let ((payload-types
+          (or payload-types
+              (eval-choice-payload-types choice-type spec))))
+    (if (null payload-types)
+        choice-type
+        (let* ((global-env (elaboration-state-global-env state))
+               (depth (kernel-context-depth context))
+               (payload-count (length payload-types))
+               (binders
+                 (loop for index from 0 below payload-count
+                       for payload-type in payload-types
+                       for payload-multiplicity =
+                         (core-constructor-payload-multiplicity spec index)
+                       collect (make-core-binder
+                                :name
+                                (format nil "$constructor-arg~D" index)
+                                :type
+                                (readback-value payload-type (+ depth index))
+                                :multiplicity
+                                (if (eq payload-multiplicity :erased)
+                                    :default
+                                    payload-multiplicity)
+                                :visibility :explicit
+                                :relevance
+                                (if (or (sem-universe-p payload-type)
+                                        (eq payload-multiplicity :erased))
+                                    :erased
+                                    :runtime))))
+               (pi-term
+                 (make-core-pi-group
+                  :binders binders
+                  :result (readback-value choice-type
+                                          (+ depth payload-count))
+                  :total-p nil)))
+          (kernel-evaluate-type global-env context pi-term)))))
 
 (defun record-semantic-definition
     (state &key name id kind signature expansion span path documentation)

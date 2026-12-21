@@ -49,9 +49,14 @@ $ ./impl/cl/dist/castam repl
 | `castam test [project-root \| file.ctm] [--module NAME]` | 对项目或文件做静态检查，通过时输出 `ok` |
 | `castam repl [project-root] [--module NAME]` | 启动交互式 REPL，`:help` 查看可用命令 |
 | `castam fmt [--check] <file.ctm \| directory>...` | 格式化 `.ctm` 源码；`--check` 只检查不修改 |
-| `castam lsp` | 在标准输入输出上启动 LSP 服务器 |
+| `castam lsp [--stdio]` | 在标准输入输出上启动 LSP 服务器；`--stdio` 为兼容标准编辑器客户端可接受 |
 
-`castam lsp` 提供诊断、补全、悬停、定义跳转、引用查找、重命名、签名帮助、语义高亮、文档符号与格式化。
+`castam lsp` 提供诊断、补全、悬停、定义跳转、引用查找、重命名、签名帮助、语义高亮、文档符号、inlay hints、code actions 与格式化。
+
+## 编辑器支持
+
+- VS Code：扩展位于 `editors/vscode/`。在目录中执行 `npm install && npm run package`，再执行 `code --install-extension castam-0.1.0.vsix` 安装。通过设置 `castam.server.path` 指定 `castam` 可执行文件（默认从 `PATH` 查找 `castam`）。
+- Neovim：配置 `cmd = { "castam", "lsp" }` 与 `filetypes = { "ctm" }` 后即可使用 LSP；语法文件可按需放在 Neovim 配置目录。
 
 ## 语言概览
 

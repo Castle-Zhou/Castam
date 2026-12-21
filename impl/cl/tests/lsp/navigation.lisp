@@ -417,7 +417,7 @@ f = <A, n>(x) => x"))
                                castam::*lsp-semantic-token-types*
                                :test #'string=))
                    (decoded (nreverse decoded)))
-               (dolist (position '((0 4) (0 13) (1 5) (1 8) (1 11)))
+               (dolist (position '((0 4) (0 13) (1 5) (1 8) (1 11) (1 17)))
                  (let ((token
                          (find-if
                           (lambda (token)
@@ -427,6 +427,109 @@ f = <A, n>(x) => x"))
                    (is (not (null token)))
                    (when token
                      (is (= parameter-type (fourth token)))))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-semantic-tokens-follow-bindings-types-and-strings
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "Tally = { count: Int }
+f: Tally -> Int = value =>
+  let sum = value.count in
+  sum
+text: String = \"a\\n\""))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/semanticTokens/full"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)))
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((responses
+                    (remove-if
+                     (lambda (message)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get message "method")))
+                     messages))
+                  (token-response
+                    (find 1 responses
+                          :key (lambda (message)
+                                 (castam::json-object-get message "id"))
+                          :test #'equal))
+                  (tokens-result
+                    (castam::json-object-get token-response "result"))
+                  (data
+                    (castam::json-array-items
+                     (castam::json-object-get tokens-result "data")))
+                  (line 0)
+                  (character 0)
+                  (decoded nil))
+             (loop while data
+                   do (let* ((delta-line (pop data))
+                             (delta-character (pop data))
+                             (length (pop data))
+                             (type-index (pop data))
+                             (modifiers (pop data)))
+                        (declare (ignore modifiers))
+                        (setf line (+ line delta-line)
+                              character
+                              (if (zerop delta-line)
+                                  (+ character delta-character)
+                                  delta-character))
+                        (push (list line character length type-index)
+                              decoded)))
+             (let ((decoded (nreverse decoded))
+                   (type-index
+                     (position "type"
+                               castam::*lsp-semantic-token-types*
+                               :test #'string=))
+                   (parameter-index
+                     (position "parameter"
+                               castam::*lsp-semantic-token-types*
+                               :test #'string=))
+                   (variable-index
+                     (position "variable"
+                               castam::*lsp-semantic-token-types*
+                               :test #'string=))
+                   (string-index
+                     (position "string"
+                               castam::*lsp-semantic-token-types*
+                               :test #'string=)))
+               (flet ((token-type-at (target-line target-column)
+                        (let ((token
+                                (find-if
+                                 (lambda (token)
+                                   (and (= (first token) target-line)
+                                        (= (second token) target-column)))
+                                 decoded)))
+                          (and token (fourth token)))))
+                 (is (= type-index (token-type-at 0 0)))
+                 (is (= type-index (token-type-at 1 3)))
+                 (is (= parameter-index (token-type-at 1 18)))
+                 (is (= parameter-index (token-type-at 2 12)))
+                 (is (= variable-index (token-type-at 2 6)))
+                 (is (= variable-index (token-type-at 3 2)))
+                 (is (not (find-if
+                           (lambda (token)
+                             (= string-index (fourth token)))
+                           decoded)))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
@@ -1400,6 +1503,41 @@ main: PIN -> MaybeInt -> Int = pin => m => 1")
       (is (equal "Maybe(Int)"
                  (castam::lsp-format-occurrence-type
                   maybe "main" :expand t))))))
+
+(test lsp-constructor-occurrences-in-branches-have-types
+  (let* ((source "f: Maybe(Int) -> Maybe(Int) = value =>
+  value |> (
+    (@Some(n)) => Some(n)
+    <| (@None) => None
+  )")
+         (analysis (castam::analyze-source source))
+         (occurrences
+           (remove-if-not
+            (lambda (occurrence)
+              (member (castam::semantic-occurrence-name occurrence)
+                      '("Some" "None") :test #'string=))
+            (castam::semantic-info-occurrences
+             (castam::analysis-result-semantic-info analysis)))))
+    (is (null (castam::analysis-result-diagnostics analysis)))
+    (is (= 4 (length occurrences)))
+    (dolist (occurrence occurrences)
+      (is (eq :constructor
+              (castam::semantic-occurrence-target-kind occurrence)))
+      (if (string= "Some" (castam::semantic-occurrence-name occurrence))
+          (progn
+            (is (equal "Int -> Maybe(Int)"
+                       (castam::lsp-format-occurrence-type
+                        occurrence "main")))
+            (is (equal "Int -> Maybe(Int)"
+                       (castam::lsp-format-occurrence-type
+                        occurrence "main" :expand t))))
+          (progn
+            (is (equal "Maybe(Int)"
+                       (castam::lsp-format-occurrence-type
+                        occurrence "main")))
+            (is (equal "choice { Some(Int), None }"
+                       (castam::lsp-format-occurrence-type
+                        occurrence "main" :expand t))))))))
 
 (test lsp-code-actions
   (let* ((root (cli-temp-directory))
@@ -2875,3 +3013,159 @@ main: affine OSWorld(Ready) -> Tally -> PIN -> PIN2 -> Int =
                  (is (search "PIN = newtype String" pin2-def-hover))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-hover-desugared-operators
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "lessTest: (Int, Int) -> Bool = (alpha, beta) => alpha < beta
+addTest: (Int, Int) -> Int = (gamma, delta) => gamma + delta
+negTest: Int -> Int = epsilon => -epsilon
+eqTest: (Int, Int) -> Bool = (zeta, eta) => zeta == eta"))
+    (flet ((at (needle offset)
+             (let* ((position (lsp-test-position-of source needle))
+                    (line (castam::json-object-get position "line"))
+                    (character
+                      (+ (castam::json-object-get position "character")
+                         offset)))
+               (castam::lsp-json-object
+                "line" line "character" character))))
+      (unwind-protect
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "alpha < beta" 6)))
+                 (lsp-test-request
+                  2 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "alpha < beta" 8)))
+                 (lsp-test-request
+                  3 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "gamma + delta" 6)))
+                 (lsp-test-request
+                  4 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "-epsilon" 0)))
+                 (lsp-test-request
+                  5 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "-epsilon" 1)))
+                 (lsp-test-request
+                  6 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "zeta == eta" 5)))
+                 (lsp-test-request
+                  7 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "zeta == eta" 8)))
+                 (lsp-test-request 8 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (flet ((hover-text (id)
+                      (let* ((response (lsp-test-response-by-id messages id))
+                             (hover (and response
+                                         (castam::json-object-get
+                                          response "result"))))
+                        (and hover
+                             (castam::json-object-get
+                              (castam::json-object-get hover "contents")
+                              "value")))))
+               (let ((less-hover (hover-text 1))
+                     (beta-hover (hover-text 2))
+                     (add-hover (hover-text 3))
+                     (neg-hover (hover-text 4))
+                     (epsilon-hover (hover-text 5))
+                     (eq-hover (hover-text 6))
+                     (eta-hover (hover-text 7)))
+                 (is (not (null less-hover)))
+                 (is (search "less:" less-hover))
+                 (is (not (null beta-hover)))
+                 (is (search "beta: Int" beta-hover))
+                 (is (not (search "less" beta-hover)))
+                 (is (not (null add-hover)))
+                 (is (search "add:" add-hover))
+                 (is (not (null neg-hover)))
+                 (is (search "neg:" neg-hover))
+                 (is (not (null epsilon-hover)))
+                 (is (search "epsilon: Int" epsilon-hover))
+                 (is (not (search "neg" epsilon-hover)))
+                 (is (not (null eq-hover)))
+                 (is (search "eq:" eq-hover))
+                 (is (not (null eta-hover)))
+                 (is (search "eta: Int" eta-hover))
+                 (is (not (search "eq" eta-hover))))))
+        (uiop:delete-directory-tree root :validate t
+                                    :if-does-not-exist :ignore)))))
+
+(test lsp-hover-branch-pattern-binders
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "MaybeInt = choice { Some(Int), None }
+Box = choice { Full(MaybeInt), Empty }
+f: Box -> Int = b => b |> (
+    (@Empty) => 0
+    <| (@Full(@Some(n))) => n
+    <| (@Full(@None)) => 1
+  )"))
+    (flet ((at (needle offset)
+             (let* ((position (lsp-test-position-of source needle))
+                    (line (castam::json-object-get position "line"))
+                    (character
+                      (+ (castam::json-object-get position "character")
+                         offset)))
+               (castam::lsp-json-object
+                "line" line "character" character))))
+      (unwind-protect
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "@Full(@Some(n))" 12)))
+                 (lsp-test-request
+                  2 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "=> n" 3)))
+                 (lsp-test-request 3 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (flet ((hover-text (id)
+                      (let* ((response (lsp-test-response-by-id messages id))
+                             (hover (and response
+                                         (castam::json-object-get
+                                          response "result"))))
+                        (and hover
+                             (castam::json-object-get
+                              (castam::json-object-get hover "contents")
+                              "value")))))
+               (let ((binder-hover (hover-text 1))
+                     (usage-hover (hover-text 2)))
+                 (is (not (null binder-hover)))
+                 (is (search "n: Int" binder-hover))
+                 (is (not (null usage-hover)))
+                 (is (search "n: Int" usage-hover)))))
+        (uiop:delete-directory-tree root :validate t
+                                    :if-does-not-exist :ignore)))))

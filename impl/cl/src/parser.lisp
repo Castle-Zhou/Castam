@@ -942,6 +942,7 @@
     (make-surface-projection
      :object left
      :key (token-lexeme key-token)
+     :key-span (token-span key-token)
      :span (span-between start-token key-token))))
 
 (defun parse-expression-raw (source)
@@ -1217,6 +1218,7 @@
            (parse-expression parser (1+ +prefix-priority+))))
       (make-surface-prefix
        :operator (token-lexeme operator-token)
+       :operator-span (token-span operator-token)
        :operand operand
        :span (span-between operator-token
                            (parser-peek parser -1))))))
@@ -1299,6 +1301,7 @@
                             (let ((right (parse-expression parser right-power)))
                               (make-surface-infix
                                :operator (token-lexeme operator)
+                               :operator-span (token-span operator)
                                :left left
                                :right right
                                :span (span-between start-token

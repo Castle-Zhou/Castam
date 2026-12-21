@@ -365,14 +365,30 @@
              surface
              :details (list :expected (length payload-types)
                             :actual (length arguments))))
-          (let ((core-arguments
-                  (loop for argument in arguments
-                        for payload-type in payload-types
-                        collect (elaborate-check
-                                 state context argument payload-type)))
-                (owner-term
-                  (readback-value expected-type
-                                  (kernel-context-depth context))))
+          (let* ((name-span
+                   (cond
+                     ((surface-variable-p surface)
+                      (surface-span surface))
+                     ((and (surface-application-p surface)
+                           (surface-variable-p
+                            (surface-application-function surface)))
+                      (surface-span
+                       (surface-application-function surface)))
+                     (t nil)))
+                 (core-arguments
+                   (loop for argument in arguments
+                         for payload-type in payload-types
+                         collect (elaborate-check
+                                  state context argument payload-type)))
+                 (owner-term
+                   (readback-value expected-type
+                                   (kernel-context-depth context))))
+            (record-semantic-occurrence
+             state :name name :span name-span
+             :target-kind :constructor
+             :target-id (core-constructor-spec-unique-id spec)
+             :type (constructor-callable-type
+                    state context choice-type spec payload-types))
             (values
              (make-core-constructor
               :owner owner-term
@@ -2848,6 +2864,7 @@
   (let* ((global-env (elaboration-state-global-env state))
          (depth (kernel-context-depth context))
          (key (surface-projection-key node))
+         (key-span (surface-projection-key-span node))
          (object-surface (surface-projection-object node)))
     (when (surface-variable-p object-surface)
       (let* ((object-name (surface-variable-name object-surface))
@@ -2868,11 +2885,12 @@
           (let* ((core (make-core-global
                         :id oracle-id :span (surface-span node)))
                  (type (infer-core-term global-env context core)))
-            (record-semantic-occurrence
-             state :name key
-             :span (suffix-span (surface-span node) (length key))
-             :target-kind :oracle :target-id oracle-id
-             :type type)
+            (when key-span
+              (record-semantic-occurrence
+               state :name key
+               :span key-span
+               :target-kind :oracle :target-id oracle-id
+               :type type))
             (return-from elaborate-projection-infer
               (values core type)))))
       (when (and (string= (surface-variable-name object-surface) "std")
@@ -2888,22 +2906,24 @@
             (let* ((core (make-core-global :id target
                                            :span (surface-span node)))
                    (type (infer-core-term global-env context core)))
-              (record-semantic-occurrence
-               state :name key
-               :span (suffix-span (surface-span node) (length key))
-               :target-kind :global :target-id target
-               :type type)
+              (when key-span
+                (record-semantic-occurrence
+                 state :name key
+                 :span key-span
+                 :target-kind :global :target-id target
+                 :type type))
               (return-from elaborate-projection-infer
                 (values core type))))))
       (multiple-value-bind (core type found)
           (elaborate-method-reference
            state context key (surface-variable-name object-surface))
         (when found
-          (record-semantic-occurrence
-           state :name key
-           :span (suffix-span (surface-span node) (length key))
-           :target-kind :method :target-id key
-           :type type)
+          (when key-span
+            (record-semantic-occurrence
+             state :name key
+             :span key-span
+             :target-kind :method :target-id key
+             :type type))
           (return-from elaborate-projection-infer
             (values core type)))))
     (multiple-value-bind (core-object raw-object-type)
@@ -2939,13 +2959,14 @@
           (let ((field-type
                   (instantiate-record-field-type
                    object-type index prior-values)))
-            (record-semantic-occurrence
-             state :name key
-             :span (suffix-span (surface-span node) (length key))
-             :target-kind :field :target-id key
-             :type field-type
-             :multiplicity (core-effective-field-multiplicity field)
-             :definition-span (core-field-span field))
+            (when key-span
+              (record-semantic-occurrence
+               state :name key
+               :span key-span
+               :target-kind :field :target-id key
+               :type field-type
+               :multiplicity (core-effective-field-multiplicity field)
+               :definition-span (core-field-span field)))
             (values
              (make-core-projection
               :object core-object
@@ -2953,15 +2974,19 @@
               :span (surface-span node))
              field-type))))))))
 
-(defun surface-method-projection (interface-name method-name span)
+(defun surface-method-projection (interface-name method-name span
+                                 &optional key-span)
   (make-surface-projection
    :object (make-surface-variable :name interface-name :span span)
    :key method-name
+   :key-span key-span
    :span span))
 
-(defun surface-method-application (interface-name method-name arguments span)
+(defun surface-method-application (interface-name method-name arguments span
+                                   &optional key-span)
   (make-surface-application
-   :function (surface-method-projection interface-name method-name span)
+   :function (surface-method-projection
+              interface-name method-name span key-span)
    :arguments arguments
    :span span))
 
@@ -2986,7 +3011,8 @@
        (elaborate-infer
         state context
         (surface-method-application
-         "Neg" "neg" (list (surface-prefix-operand node)) span)))
+         "Neg" "neg" (list (surface-prefix-operand node)) span
+         (surface-prefix-operator-span node))))
       ((string= operator "+")
        (elaborate-infer state context (surface-prefix-operand node)))
       (t
@@ -3014,6 +3040,7 @@
            expected-type)))))
 (defun elaborate-infix-infer (state context node)
   (let* ((operator (surface-infix-operator node))
+         (operator-span (surface-infix-operator-span node))
          (span (surface-span node))
          (left (surface-infix-left node))
          (right (surface-infix-right node)))
@@ -3052,19 +3079,23 @@
       ((string= operator "+")
        (elaborate-infer
         state context
-        (surface-method-application "Add" "add" (list left right) span)))
+        (surface-method-application
+         "Add" "add" (list left right) span operator-span)))
       ((string= operator "*")
        (elaborate-infer
         state context
-        (surface-method-application "Mul" "mul" (list left right) span)))
+        (surface-method-application
+         "Mul" "mul" (list left right) span operator-span)))
       ((string= operator "/")
        (elaborate-infer
         state context
-        (surface-method-application "Div" "div" (list left right) span)))
+        (surface-method-application
+         "Div" "div" (list left right) span operator-span)))
       ((string= operator "%")
        (elaborate-infer
         state context
-        (surface-method-application "Mod" "mod" (list left right) span)))
+        (surface-method-application
+         "Mod" "mod" (list left right) span operator-span)))
       ((string= operator "-")
        (elaborate-infer
         state context
@@ -3075,34 +3106,37 @@
                 :operator "-"
                 :operand right
                 :span span))
-         span)))
+         span operator-span)))
       ((string= operator "==")
        (elaborate-infer
         state context
-        (surface-method-application "Eq" "eq" (list left right) span)))
+        (surface-method-application
+         "Eq" "eq" (list left right) span operator-span)))
       ((string= operator "!=")
        (elaborate-infer
         state context
         (make-surface-prefix
          :operator "!"
          :operand (surface-method-application
-                   "Eq" "eq" (list left right) span)
+                   "Eq" "eq" (list left right) span operator-span)
          :span span)))
       ((string= operator "<")
        (elaborate-infer
         state context
-        (surface-method-application "Ord" "less" (list left right) span)))
+        (surface-method-application
+         "Ord" "less" (list left right) span operator-span)))
       ((string= operator ">")
        (elaborate-infer
         state context
-        (surface-method-application "Ord" "less" (list right left) span)))
+        (surface-method-application
+         "Ord" "less" (list right left) span operator-span)))
       ((string= operator "<=")
        (elaborate-infer
         state context
         (make-surface-prefix
          :operator "!"
          :operand (surface-method-application
-                   "Ord" "less" (list right left) span)
+                   "Ord" "less" (list right left) span operator-span)
          :span span)))
       ((string= operator ">=")
        (elaborate-infer
@@ -3110,7 +3144,7 @@
         (make-surface-prefix
          :operator "!"
          :operand (surface-method-application
-                   "Ord" "less" (list left right) span)
+                   "Ord" "less" (list left right) span operator-span)
          :span span)))
       (t
        (elaborate-fail :unsupported-operator

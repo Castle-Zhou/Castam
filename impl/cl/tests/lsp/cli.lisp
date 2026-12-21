@@ -53,7 +53,7 @@
                      (stderr (make-string-output-stream)))
                  (setf code
                        (castam::run-cli
-                        (list "lsp")
+                        (list "lsp" "--stdio")
                         :output stdout
                         :error-output stderr
                         :lsp-input input

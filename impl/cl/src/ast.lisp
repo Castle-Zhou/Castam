@@ -37,6 +37,7 @@
 (defstruct surface-projection
   object
   key
+  key-span
   span)
 
 ;; simple conbination's binding
@@ -139,12 +140,14 @@
 ;; prefix operators
 (defstruct surface-prefix
   operator
+  operator-span
   operand
   span)
 
 ;; infix operators
 (defstruct surface-infix
   operator
+  operator-span
   left
   right
   span)

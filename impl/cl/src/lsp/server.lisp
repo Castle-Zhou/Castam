@@ -721,6 +721,19 @@
                (and (= line end-line)
                     (<= column end-column)))))))
 
+(defun lsp-point-in-occurrence-span-p (line column span)
+  (when span
+    (let ((start-line (span-start-line span))
+          (start-column (span-start-column span))
+          (end-line (span-end-line span))
+          (end-column (span-end-column span)))
+      (and (or (< start-line line)
+               (and (= start-line line)
+                    (<= start-column column)))
+           (or (< line end-line)
+               (and (= line end-line)
+                    (< column end-column)))))))
+
 (defun lsp-span-distance (span)
   (when span
     (+ (* 1000000 (- (span-end-line span)
@@ -744,7 +757,7 @@
              (remove-if-not
               (lambda (occurrence)
                 (and (lsp-occurrence-path-matches-p occurrence path)
-                     (lsp-point-in-span-p
+                     (lsp-point-in-occurrence-span-p
                       line1 column
                       (semantic-occurrence-span occurrence))))
               (semantic-info-occurrences semantic-info)))))
@@ -4496,55 +4509,76 @@
                            (lsp-action-spec->json spec source))
                          specs))))))))
 
-(defun lsp-occurrence-semantic-token-type (server occurrence)
-  (let ((kind (semantic-occurrence-target-kind occurrence))
-        (target-id (semantic-occurrence-target-id occurrence))
-        (details (semantic-occurrence-details occurrence)))
-    (if (and (listp details) (getf details :parameter-p))
-        (lsp-token-type-index "parameter")
-        (case kind
-          (:local (lsp-token-type-index "variable"))
-          (:field (lsp-token-type-index "property"))
-          (:constructor (lsp-token-type-index "constructor"))
-          (:method (lsp-token-type-index "method"))
-          (:type (lsp-token-type-index "type"))
-          (:oracle (lsp-token-type-index "function"))
-          (:global
-           (let* ((index (lsp-server-workspace server))
-                  (entry
-                    (and (stringp target-id)
-                         (first (lsp-workspace-entries-for-id
-                                 index target-id)))))
-             (if entry
-                 (case (lsp-workspace-entry-kind entry)
-                   (:constructor (lsp-token-type-index "constructor"))
-                   ((:inductive :nominal :choice :record-type
-                     :builtin-type)
-                    (lsp-token-type-index "type"))
-                   (:interface (lsp-token-type-index "interface"))
-                   (:method (lsp-token-type-index "method"))
-                   ((:function :recursive-function :oracle)
-                    (lsp-token-type-index "function"))
-                   (otherwise (lsp-token-type-index "variable")))
-                 (lsp-token-type-index "variable"))))
-          (otherwise (lsp-token-type-index "variable"))))))
+(defun lsp-occurrence-span-key (span)
+  (when span
+    (list (span-start-line span) (span-start-column span)
+          (span-end-line span) (span-end-column span))))
+
+(defun lsp-workspace-entry-type-level-p (entry)
+  (let ((signature (lsp-workspace-entry-signature entry)))
+    (or (core-universe-p signature)
+        (and (core-pi-group-p signature)
+             (core-type-level-result-p signature)))))
+
+(defun lsp-workspace-entry-token-type-index (entry)
+  (cond
+    ((null entry)
+     (lsp-token-type-index "variable"))
+    ((eq (lsp-workspace-entry-kind entry) :constructor)
+     (lsp-token-type-index "constructor"))
+    ((lsp-workspace-entry-type-level-p entry)
+     (lsp-token-type-index "type"))
+    (t
+     (case (lsp-workspace-entry-kind entry)
+       ((:inductive :nominal :choice :record-type :builtin-type)
+        (lsp-token-type-index "type"))
+       (:interface (lsp-token-type-index "interface"))
+       (:method (lsp-token-type-index "method"))
+       ((:function :recursive-function :oracle)
+        (lsp-token-type-index "function"))
+       (otherwise (lsp-token-type-index "variable"))))))
+
+(defun lsp-occurrence-semantic-token-type
+    (server occurrence &optional local-declaration-kinds)
+  (let* ((kind (semantic-occurrence-target-kind occurrence))
+         (target-id (semantic-occurrence-target-id occurrence))
+         (details (semantic-occurrence-details occurrence))
+         (local-parameter-p
+           (and (eq kind :local)
+                local-declaration-kinds
+                (eq (gethash
+                     (lsp-occurrence-span-key
+                      (semantic-occurrence-definition-span occurrence))
+                     local-declaration-kinds)
+                    :parameter))))
+    (cond
+      ((and (listp details) (getf details :parameter-p))
+       (lsp-token-type-index "parameter"))
+      (local-parameter-p
+       (lsp-token-type-index "parameter"))
+      (t
+       (case kind
+         (:local (lsp-token-type-index "variable"))
+         (:field (lsp-token-type-index "property"))
+         (:constructor (lsp-token-type-index "constructor"))
+         (:method (lsp-token-type-index "method"))
+         (:type (lsp-token-type-index "type"))
+         (:oracle (lsp-token-type-index "function"))
+         (:global
+          (let* ((index (lsp-server-workspace server))
+                 (entry
+                   (and (stringp target-id)
+                        (first (lsp-workspace-entries-for-id
+                                index target-id)))))
+            (lsp-workspace-entry-token-type-index entry)))
+         (otherwise (lsp-token-type-index "variable")))))))
 
 (defun lsp-workspace-token-type-index (server name)
   (let* ((index (lsp-server-workspace server))
          (entries (and index
                        (lsp-resolve-workspace-entries index name)))
          (entry (first entries)))
-    (if entry
-        (case (lsp-workspace-entry-kind entry)
-          (:constructor (lsp-token-type-index "constructor"))
-          ((:inductive :nominal :choice :record-type :builtin-type)
-           (lsp-token-type-index "type"))
-          (:interface (lsp-token-type-index "interface"))
-          (:method (lsp-token-type-index "method"))
-          ((:function :recursive-function :oracle)
-           (lsp-token-type-index "function"))
-          (otherwise (lsp-token-type-index "variable")))
-        (lsp-token-type-index "variable"))))
+    (lsp-workspace-entry-token-type-index entry)))
 
 (defun lsp-char-column-to-utf16 (source line column)
   (let ((line-start (source-line-start-index source line)))
@@ -4572,17 +4606,27 @@
                (occurrences (when semantic-info
                               (semantic-info-occurrences semantic-info)))
                (occurrence-map (make-hash-table :test #'equal))
+               (local-declaration-kinds (make-hash-table :test #'equal))
                (data nil)
                (previous-line 0)
                (previous-character 0))
           (dolist (occurrence occurrences)
-            (let ((span (semantic-occurrence-span occurrence)))
+            (let ((span (semantic-occurrence-span occurrence))
+                  (details (semantic-occurrence-details occurrence)))
               (when span
                 (setf (gethash
                        (list (span-start-line span)
                              (span-start-column span))
                        occurrence-map)
-                      occurrence))))
+                      occurrence)
+                (when (and (listp details)
+                           (or (getf details :parameter-p)
+                               (getf details :local-binding-p)))
+                  (setf (gethash (lsp-occurrence-span-key span)
+                                 local-declaration-kinds)
+                        (if (getf details :parameter-p)
+                            :parameter
+                            :local-binding))))))
           (multiple-value-bind (tokens docs errors)
               (tokenize-recovering source)
             (declare (ignore docs errors))
@@ -4598,7 +4642,7 @@
                                 (type-index
                                   (cond
                                     ((member kind '(:string :character))
-                                     (lsp-token-type-index "string"))
+                                     nil)
                                     ((member kind '(:integer :float))
                                      (lsp-token-type-index "number"))
                                     ((eq kind :identifier)
@@ -4608,7 +4652,8 @@
                                        (cond
                                          (occurrence
                                           (lsp-occurrence-semantic-token-type
-                                           server occurrence))
+                                           server occurrence
+                                           local-declaration-kinds))
                                          ((member lexeme *lsp-keywords*
                                                   :test #'string=)
                                           (lsp-token-type-index "keyword"))

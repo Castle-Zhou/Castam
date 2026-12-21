@@ -422,12 +422,6 @@
                         (format nil "choice has no constructor ~S" name)
                         pattern
                         :details (list :name name)))
-      (record-semantic-occurrence
-       state :name name
-       :span (prefix-span (surface-span pattern) (length name) 1)
-       :target-kind :constructor
-       :target-id (core-constructor-spec-unique-id spec)
-       :type choice-type)
       (let* ((payload-types (eval-choice-payload-types choice-type spec))
              (arguments (surface-constructor-pattern-arguments pattern)))
         (unless (= (length payload-types) (length arguments))
@@ -440,6 +434,13 @@
                           pattern
                           :details (list :expected (length payload-types)
                                          :actual (length arguments))))
+        (record-semantic-occurrence
+         state :name name
+         :span (prefix-span (surface-span pattern) (length name) 1)
+         :target-kind :constructor
+         :target-id (core-constructor-spec-unique-id spec)
+         :type (constructor-callable-type
+                state context choice-type spec payload-types))
         (let* ((depth (kernel-context-depth context))
                (payload-count (length payload-types))
                (binders
@@ -1216,6 +1217,12 @@
        (string= (surface-constructor-pattern-name pattern)
                 (core-constructor-spec-name spec))))
 
+(defun record-branch-row-bindings (state row)
+  (let ((outer (surface-span (branch-row-branch row))))
+    (dolist (binding (branch-row-bindings row))
+      (when (span-contained-p (pattern-binding-span binding) outer)
+        (record-pattern-binding state binding)))))
+
 (defun branch-compile-leaft-row
     (state context row result-type-value)
   (when (branch-impossible-body-p (branch-row-branch row))
@@ -1226,10 +1233,12 @@
          (leaf-depth (kernel-context-depth context))
          (body-context (extend-match-context state context bindings))
          (raw-body
-           (elaborate-check state body-context
-                            (surface-lambda-body
-                             (branch-row-branch row))
-                            result-type-value))
+           (progn
+             (record-branch-row-bindings state row)
+             (elaborate-check state body-context
+                              (surface-lambda-body
+                               (branch-row-branch row))
+                              result-type-value)))
          (wrapped-body (wrap-match-bindings raw-body bindings leaf-depth)))
     wrapped-body))
 
@@ -1433,7 +1442,15 @@
                              (length
                               (surface-constructor-pattern-arguments
                                constructor-pattern)))
-                     constructor-pattern))))))))
+                     constructor-pattern))
+                  (record-semantic-occurrence
+                   state :name name
+                   :span (prefix-span (surface-span constructor-pattern)
+                                      (length name) 1)
+                   :target-kind :constructor
+                   :target-id (core-constructor-spec-unique-id spec)
+                   :type (constructor-callable-type
+                          state context choice-type spec payload-types))))))))
       (dolist (spec specs)
         (let* ((payload-types (eval-choice-payload-types choice-type spec))
                (payload-count (length payload-types))

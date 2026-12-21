@@ -9,7 +9,7 @@
   (write-line "  castam test [project-root | file.ctm] [--module NAME]" stream)
   (write-line "  castam repl [project-root] [--module NAME]" stream)
   (write-line "  castam fmt [--check] <file.ctm | directory>..." stream)
-  (write-line "  castam lsp" stream)
+  (write-line "  castam lsp [--stdio]" stream)
   (write-line "  castam --help" stream)
   (finish-output stream))
 
@@ -259,7 +259,9 @@
                (cli-check-result-code (analyze-project root :module module)
                                       output error-output)))))
       ((string= command "lsp")
-       (when arguments
+       (unless (every (lambda (argument)
+                        (string= argument "--stdio"))
+                      arguments)
          (write-line "lsp does not accept arguments" error-output)
          (finish-output error-output)
          (return-from run-cli-command 2))
