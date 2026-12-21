@@ -1,4 +1,3 @@
 C = choice { A, B }
 
-f: C -> Int = (@A) => 1
-  <| (@B) => impossible
+f: C -> Int = (@A) => 1 <| (@B) => impossible

@@ -22,13 +22,14 @@ rowAt <- (n, rows) =>
   )
 
 distOf: (Int, List(Pair(Int, Int))) -> Int
-distOf <- (vertex, @Nil) => INF
+distOf <-
+  (vertex, @Nil) => INF
   <| (vertex, @Cons(p, rest)) =>
     if p.first == vertex then p.second else distOf(vertex, rest)
 
 setDist: (Int, Int, List(Pair(Int, Int))) -> List(Pair(Int, Int))
-setDist <- (vertex, value, @Nil) =>
-  Cons({ first = vertex, second = value }, Nil)
+setDist <-
+  (vertex, value, @Nil) => Cons({ first = vertex, second = value }, Nil)
   <| (vertex, value, @Cons(p, rest)) =>
     if p.first == vertex then
       Cons({ first = vertex, second = value }, rest)
@@ -49,7 +50,8 @@ relaxEdge = (current, edge, dists, heap) =>
 
 relaxNeighbors: (Entry, List(Pair(Int, Int)), List(Pair(Int, Int)), Heap(Entry)) ->
   { dists: List(Pair(Int, Int)), heap: Heap(Entry) }
-relaxNeighbors <- (current, @Nil, dists, heap) => { dists = dists, heap = heap }
+relaxNeighbors <-
+  (current, @Nil, dists, heap) => { dists = dists, heap = heap }
   <| (current, @Cons(edge, rest), dists, heap) =>
     let next = relaxEdge(current, edge, dists, heap) in
     let @{ dists1 = dists, heap1 = heap } = next in

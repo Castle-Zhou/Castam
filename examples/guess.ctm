@@ -9,7 +9,8 @@ parseBound = args =>
       )
   )
 
-parseLine: ReadLine -> Maybe(Int) = (@Line(text)) => Int.parse(text)
+parseLine: ReadLine -> Maybe(Int) =
+  (@Line(text)) => Int.parse(text)
   <| (@Eof) => None
   <| (@Failed(_)) => None
 

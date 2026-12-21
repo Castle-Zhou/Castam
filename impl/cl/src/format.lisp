@@ -606,6 +606,37 @@
                        branch
                        :non-last (not (null (rest tail)))))))))
 
+(defun fmt-branches-binding-doc (prefix value branch-indent)
+  (let* ((branches (surface-branches-branches value))
+         (rest-p (not (null (rest branches))))
+         (comment-p (fmt-subtree-has-comment-p value))
+         (separator (if comment-p (fhardline) (fline))))
+    (if (null branches)
+        (fconcat prefix (fmt-leading-doc value) (fmt-trailing-doc value))
+        (fgroup
+         (fconcat
+          prefix
+          (fmt-leading-doc value)
+          (fnest branch-indent
+            (fconcat
+             separator
+             (fmt-branch-lambda-doc (first branches)
+                                    :non-last rest-p)
+             (if rest-p
+                 (fconcat
+                  (fmt-trailing-doc value)
+                  (loop for tail on (rest branches)
+                        for branch = (first tail)
+                        collect (fconcat
+                                 separator
+                                 (fmt-leading-doc branch)
+                                 (ftext "<| ")
+                                 (fmt-branch-lambda-doc
+                                  branch
+                                  :non-last (not (null (rest tail))))
+                                 (fmt-trailing-doc branch))))
+                 (fmt-trailing-doc value)))))))))
+
 (defun fmt-binding-doc (node)
   (let* ((name (surface-binding-name node))
          (annotation (surface-binding-annotation node))
@@ -617,33 +648,10 @@
                             (fmt-node annotation 0))
                    (ftext name)))
          (branch-indent 2)
-         (prefix (fconcat head (ftext (format nil " ~A " operator)))))
-    (cond
-      ((surface-branches-p value)
-       (let ((branches (surface-branches-branches value)))
-         (fconcat
-          prefix
-          (fmt-leading-doc value)
-          (fmt-branch-lambda-doc
-           (first branches)
-           :non-last (not (null (rest branches))))
-          (if (rest branches)
-              (fnest branch-indent
-                (fconcat
-                 (fmt-trailing-doc value)
-                 (loop for tail on (rest branches)
-                       for branch = (first tail)
-                       collect (fconcat
-                                (fhardline)
-                                (fmt-leading-doc branch)
-                                (ftext "<| ")
-                                (fmt-branch-lambda-doc
-                                 branch
-                                 :non-last (not (null (rest tail))))
-                                (fmt-trailing-doc branch)))))
-              (fmt-trailing-doc value)))))
-      (t
-       (fconcat prefix (fmt-node value 0))))))
+         (prefix (fconcat head (ftext (format nil " ~A" operator)))))
+    (if (surface-branches-p value)
+        (fmt-branches-binding-doc prefix value branch-indent)
+        (fconcat prefix (ftext " ") (fmt-node value 0)))))
 
 (defun fmt-constructor-pattern-body (node)
   (fconcat

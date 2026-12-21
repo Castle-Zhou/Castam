@@ -7,7 +7,8 @@ Expr <- choice {
 }
 
 eval: Expr -> Result(Int, String)
-eval <- (@Lit(n)) => Ok(n)
+eval <-
+  (@Lit(n)) => Ok(n)
   <| (@Negate(e)) =>
     (let @Ok(value) = eval(e) else! (err @ Err(msg)) => err in
     Ok(-value))

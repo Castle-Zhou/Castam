@@ -3,7 +3,8 @@ import("src/report")
 Tally = { count: Int, remaining: List(String) }
 
 run: (String, List(String)) -> Tally
-run <- (word, @Nil) => { count = 1, remaining = Nil }
+run <-
+  (word, @Nil) => { count = 1, remaining = Nil }
   <| (word, @Cons(other, rest)) =>
     if other == word then
       let r = run(word, rest) in
@@ -11,14 +12,14 @@ run <- (word, @Nil) => { count = 1, remaining = Nil }
     else { count = 1, remaining = Cons(other, rest) }
 
 tally: List(String) -> List(Pair(String, Int))
-tally <- (@Nil) => Nil
+tally <-
+  (@Nil) => Nil
   <| (@Cons(word, rest)) =>
     let r = run(word, rest) in
     Cons({ first = word, second = r.count }, tally(r.remaining))
 
 isEmpty: List(String) -> Bool
-isEmpty = (@Nil) => True
-  <| (@Cons(_, _)) => False
+isEmpty = (@Nil) => True <| (@Cons(_, _)) => False
 
 chooseText: List(String) -> String
 chooseText = args =>

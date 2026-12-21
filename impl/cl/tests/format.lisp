@@ -38,17 +38,22 @@ importImpl \"src/util\"
 export { main = main }"))))
 
 (test format-branch-alignment
-  (is (equal "rows = (@Nil) => Nil
-  <| (@Cons(x, xs)) => Cons(x, xs)
+  (is (equal "rows = (@Nil) => Nil <| (@Cons(x, xs)) => Cons(x, xs)
 
-f <- (@Z) => Z
-  <| (@S(k)) => S(k)
+f <- (@Z) => Z <| (@S(k)) => S(k)
 "
              (format-ok "rows = (@Nil) => Nil
 <| (@Cons(x, xs)) => Cons(x, xs)
 f <- (@Z) => Z
 <| (@S(k)) => S(k)")))
-  (is (equal "eval <- (@Lit(n)) => Ok(n)
+  (is (equal "parseLine: ReadLine -> Maybe(Int) =
+  (@Line(text)) => Int.parse(text)
+  <| (@Eof) => None
+  <| (@Failed(_)) => None
+"
+             (format-ok "parseLine: ReadLine -> Maybe(Int) = (@Line(text)) => Int.parse(text) <| (@Eof) => None <| (@Failed(_)) => None")))
+  (is (equal "eval <-
+  (@Lit(n)) => Ok(n)
   <| (@Negate(e)) =>
     eval(e) |> (
       (@Err(message)) => Err(message)

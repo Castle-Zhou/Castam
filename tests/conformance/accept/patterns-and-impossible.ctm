@@ -1,7 +1,6 @@
 C = choice { A, B(Int) }
 
-f: C -> Int = (@A) => 0
-  <| (@B(n)) => n
+f: C -> Int = (@A) => 0 <| (@B(n)) => n
 
 reflOnly: (x: Int, Equal(x, x)) -> Equal(x, x) = (x, @Refl) => Refl
 

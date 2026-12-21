@@ -245,15 +245,14 @@ append <- <A: Type>(
 )
 
 natLess: (Nat, Nat) -> Bool
-natLess <- (@Z, @Z) => False
+natLess <-
+  (@Z, @Z) => False
   <| (@Z, @S(_)) => True
   <| (@S(_), @Z) => False
   <| (@S(a), @S(b)) => natLess(a, b)
 
 natSub: (Nat, Nat) -> Nat
-natSub <- (@Z, _) => Z
-  <| (@S(a), @Z) => S(a)
-  <| (@S(a), @S(b)) => natSub(a, b)
+natSub <- (@Z, _) => Z <| (@S(a), @Z) => S(a) <| (@S(a), @S(b)) => natSub(a, b)
 
 nthItem: <A: Type>(Nat, FingerTreeItem(A)) -> Maybe(A)
 nthItem <- <A: Type>(

@@ -1,6 +1,5 @@
 natToInt: Nat -> Int
-natToInt <- (@Z) => 0
-  <| (@S(k)) => 1 + natToInt(k)
+natToInt <- (@Z) => 0 <| (@S(k)) => 1 + natToInt(k)
 
 digitChar: Int -> Char
 digitChar = d =>
