@@ -211,6 +211,74 @@ importImpl "std/map"
 
 `std/` 前缀只留给标准库。用户模块路径不能以 `std/` 开头，项目 `root`、`lib` 里的 `std/...` 不参与解析，写了就报错。标准库的 `std/...` 只从内置 std 根找。
 
+## 声明文件
+
+`.d.ctm` 是 Castam 的声明文件，承担类似 TypeScript `.d.ts` 的职责，只描述类型、接口和签名，不包含运行时实现。它有两种用法：与同名 `.ctm` 配对的声明覆盖层，以及只有声明文件的独立类型声明模块。编辑器还会把核心与内建神谕汇总成只读虚拟文档 `builtins.d.ctm` 用于跳转和 hover。
+
+### 配对声明覆盖层
+
+同名的 `shape.d.ctm` 与 `shape.ctm` 属于同一个模块 `shape`。声明文件中的类型定义、接口、神谕声明和环境签名对 `shape.ctm` 可见，默认不导出，模块导出仍由 `shape.ctm` 的 `export` 与 `exportImpl` 决定：
+
+```ctm
+// shape.d.ctm
+Shape = choice { Circle(Int), Rect(Int, Int) }
+ShapeShow = interface (A: Type) => { show: (A) -> String }
+area: (Shape) -> Int
+```
+
+```ctm
+// shape.ctm
+area = (@Circle(r)) => r * r
+  <| (@Rect(w, h)) => w * h
+
+ShapeShow(Shape) = impl {
+  show = (@Circle(r)) => "circle"
+    <| (@Rect(w, h)) => "rect"
+}
+
+export { Shape, ShapeShow, area }
+exportImpl { ShapeShow(Shape) }
+```
+
+声明文件里的无体环境签名 `area: (Shape) -> Int` 是 `.ctm` 对应实现必须满足的签名。实现时只写 `area = ...` 或递归定义 `area <- ...`，不要再重复类型标注。缺少实现会报 `:missing-definition`，重复标注会报 `:duplicate-definition`，诊断位置和路径指向 `.d.ctm` 中对应的声明。
+
+声明文件里的静态 `import` 与 `.ctm` 的 `import` 一起参与模块依赖图和环检测。修改 `.d.ctm` 内容会使该模块和依赖它的模块缓存失效。
+
+### 允许与禁止的内容
+
+`.d.ctm` 允许包含文档注释和普通注释、`oracle` 声明、无体环境签名 `name: Type`、类型定义（`choice`、`newtype`、记录类型、类型别名、类型族和 `interface`），独立声明模块还允许 `import`、`export` 与 `exportImpl`。配对覆盖层中可以写 `import` 引用其他模块导出的类型和接口，但不能写 `export` 或 `exportImpl`。
+
+`.d.ctm` 不允许普通顶层值定义 `name = expression`、递归值定义 `name <- expression`、`impl` 实例块、运行时函数体、lambda 值、模式匹配实现或顶层 `namespace` 中的运行时定义。类型级定义可以有类型体，例如 `Color = choice { Red, Green }` 和 `TypeFun <- (A: Type) => choice { Box(A) }`。非法声明统一报 `:invalid-declaration`，span 指向对应顶层项。
+
+### 独立类型声明模块
+
+只有 `types.d.ctm` 而没有 `types.ctm` 时，模块 `types` 是独立声明模块。它可以被其他模块 `import` 来解析类型、构造子和接口，不产生运行时初始化代码，例如：
+
+```ctm
+// types.d.ctm
+Color = choice { Red, Blue }
+export { Color }
+```
+
+独立声明模块可以导出类型定义、类型别名、类型族和接口，不能导出没有运行时提供者的普通值或函数签名。导出环境签名等未实现运行时值时会报 `:unbacked-declaration`。只声明但未导出的运行时签名不提供运行时值，也无法被导入方使用。
+
+需要外部运行时实现的值仍使用 `.ctm`、`.d.ctm` 与 `.ffi.ctm` 三件套。只有 `.d.ctm` 含有 `oracle` 声明时才要求 `.ffi.ctm`，且 FFI 绑定只校验其中的 `oracle` 声明。只含类型和普通环境签名的 `.d.ctm` 不需要 `.ffi.ctm`。只有 `oracle` 声明而没有 `.ctm` 实现的声明模块会报 `:missing-module-implementation`。
+
+### 工具链支持
+
+`castam test` 和 `castam fmt` 支持 `.d.ctm` 文件，`castam fmt` 会按统一的 80 列 Castam 规则格式化声明文件。直接对 `.d.ctm` 运行 `castam test` 时会收集配对 `.ctm` 与声明文件的双文件诊断，`castam run` 则要求声明文件存在可运行的 `.ctm` 实现。
+
+LSP 打开 `.d.ctm` 时会结合配对 `.ctm` 分析，诊断按实际文件归属发布，hover、跳转、引用和重命名可以在声明与实现之间联动。修改声明文件会刷新受影响的打开文档。内建的只读声明文档则使用虚拟路径 `builtins.d.ctm`，打开时不发布诊断，hover 与跳转从内建声明条目构造。
+
+### 错误码
+
+- `:invalid-declaration`：声明文件含有不允许的运行时定义或实现块
+- `:missing-definition`：配对 `.ctm` 缺少声明文件中环境签名的实现
+- `:duplicate-definition`：声明签名与 `.ctm` 重复标注或重名
+- `:unbacked-declaration`：独立声明模块导出了没有运行时提供者的普通值或函数
+- `:missing-ffi-binding`：`.d.ctm` 含有 `oracle` 声明但缺少 `.ffi.ctm`
+- `:missing-module-implementation`：`.ffi.ctm` 或需要实现的声明缺少同名 `.ctm`
+
 ## 项目清单
 
 当一个项目的文件多了以后，需要告诉编译器项目的根在哪里。项目根放一个 `project.ctm` 文件：
