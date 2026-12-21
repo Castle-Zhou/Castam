@@ -1,0 +1,28 @@
+values: Vect(3, Int) = [1, 2, 3]
+
+weights: Vect(3, Int) = [4, 5, 6]
+
+base: Array(3, Int) = [10, 20, 30]
+
+extra: Array(2, Int) = [7, 8]
+
+dot3: (Vect(3, Int), Vect(3, Int)) -> Int
+dot3 = (a, b) =>
+  getSizedVect({ n = 3, vec = a }, 0) * getSizedVect({ n = 3, vec = b }, 0) + getSizedVect(
+    { n = 3, vec = a },
+    1
+  ) * getSizedVect({ n = 3, vec = b }, 1) + getSizedVect({ n = 3, vec = a }, 2) * getSizedVect(
+    { n = 3, vec = b },
+    2
+  )
+
+main: () -> String = () =>
+  let updated = Array.modify(1, 99, base) in
+  let combined = Array.concat(updated, extra) in
+  let combinedVec = Array.toVect(combined) in
+  "dot = " + show(dot3(values, weights)) + ", base[1] = " + show(
+    Array.at(1, base)
+  ) + ", updated[1] = " + show(Array.at(1, updated)) + ", combined[4] = " + show(
+    getSizedVect({ n = 5, vec = combinedVec }, 4)
+  )
+

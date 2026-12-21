@@ -1,0 +1,7 @@
+export {
+  name = "ffi-math",
+  root = ".",
+  main = "main.ctm",
+  entry = "main"
+}
+
