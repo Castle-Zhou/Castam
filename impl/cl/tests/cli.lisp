@@ -92,7 +92,7 @@
              (is (= 0 code))
              (is (equal "" output))
              (is (equal "" error-output)))
-           (is (equal (format nil "main: () -> Int = () => 1~%~%")
+           (is (equal (format nil "main: () -> Int = () => 1~%")
                       (castam::cli-read-file-string main)))
            (multiple-value-bind (code output error-output)
                (cli-run-command (list "fmt" "--check" (namestring main)))
@@ -105,7 +105,7 @@
              (is (equal "" output))
              (is (search "parse/parse-error" error-output)))
            (is (equal "x = " (castam::cli-read-file-string bad)))
-           (is (equal (format nil "f = x => x + 1~%~%")
+           (is (equal (format nil "f = x => x + 1~%")
                       (castam::cli-read-file-string sub)))
            (is (equal "target = \"native\""
                       (castam::cli-read-file-string ffi))))

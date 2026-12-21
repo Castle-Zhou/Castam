@@ -1,4 +1,3 @@
 import("math")
 
 main: () -> Float = () => sqrt(16.0)
-

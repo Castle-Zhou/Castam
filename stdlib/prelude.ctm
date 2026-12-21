@@ -4,32 +4,42 @@ Void = choice {}
 
 Maybe = (A: Type) => choice { Some(A), None }
 
-OSState = choice { newtype Ready, newtype Running, newtype Done }
+OSState = choice {
+  newtype Ready,
+  newtype Running,
+  newtype Done
+}
 
 OSWorld = World(OSState)
 
 oracle osPrint: String -> affine IO -> affine IO
+
 oracle osReadLine: affine IO -> { line: String, next: affine IO }
+
 oracle osRandomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO }
-oracle osStart: affine OSWorld(Ready)
-  -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
+
+oracle osStart: affine OSWorld(Ready) ->
+  { world: affine OSWorld(Running), io: affine IO, args: List(String) }
+
 oracle osExit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done)
-oracle osExitWithCode: (Int, affine IO)
-  -> affine OSWorld(Running) -> affine OSWorld(Done)
-oracle osExitFailure: (Int, affine IO)
-  -> affine OSWorld(Running) -> affine OSWorld(Done)
+
+oracle osExitWithCode: (Int, affine IO) ->
+  affine OSWorld(Running) -> affine OSWorld(Done)
+
+oracle osExitFailure: (Int, affine IO) ->
+  affine OSWorld(Running) -> affine OSWorld(Done)
 
 OS = {
   print: String -> affine IO -> affine IO,
   readLine: affine IO -> { line: String, next: affine IO },
   randomInt: (Int, Int, affine IO) -> { value: Int, next: affine IO },
-  start: affine OSWorld(Ready)
-    -> { world: affine OSWorld(Running), io: affine IO, args: List(String) },
+  start: affine OSWorld(Ready) ->
+    { world: affine OSWorld(Running), io: affine IO, args: List(String) },
   exit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done),
-  exitWithCode: (Int, affine IO)
-    -> affine OSWorld(Running) -> affine OSWorld(Done),
-  exitFailure: (Int, affine IO)
-    -> affine OSWorld(Running) -> affine OSWorld(Done)
+  exitWithCode: (Int, affine IO) ->
+    affine OSWorld(Running) -> affine OSWorld(Done),
+  exitFailure: (Int, affine IO) ->
+    affine OSWorld(Running) -> affine OSWorld(Done)
 }
 
 os: OS = {
@@ -53,24 +63,21 @@ Fin <- (@Z) => Void
 oracle Array: (Nat, Type) -> Type
 
 Array {
-  oracle fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
-  oracle toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
-  oracle at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A
-  oracle modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) ->
-    Array(n, A)
-  oracle getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
+  oracle fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A),
+  oracle toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A),
+  oracle at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A,
+  oracle modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n, A),
+  oracle getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A),
   oracle slice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A)) ->
     Maybe(Array(len, A))
 }
 
-Int {
-  oracle parse: String -> Maybe(Int)
-}
+Int { oracle parse: String -> Maybe(Int) }
 
 oracle Seed: Type
 
 Seed {
-  oracle fromInt: Int -> Seed
+  oracle fromInt: Int -> Seed,
   oracle next: Seed -> { value: Int, next: Seed }
 }
 
@@ -108,13 +115,21 @@ oracle channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A)) -
   { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO }
 
 oracle eqBool: (Bool, Bool) -> Bool
+
 oracle showBool: Bool -> String
+
 oracle eqString: (String, String) -> Bool
+
 oracle ltString: (String, String) -> Bool
+
 oracle concatString: (String, String) -> String
+
 oracle formatFloatFixed: (Float, Nat) -> String
+
 oracle eqChar: (Char, Char) -> Bool
+
 oracle ltChar: (Char, Char) -> Bool
+
 oracle showChar: Char -> String
 
 cong: <A: Type, B: Type, x: A, y: A>(f: A -> B, p: erase Equal(x, y)) ->
@@ -505,28 +520,28 @@ Mod(UInt64) = impl {
 }
 
 String {
-  oracle length: String -> Nat
-  oracle charAt: (Nat, String) -> Maybe(Char)
-  oracle toChars: String -> List(Char)
-  oracle fromChars: List(Char) -> String
-  oracle substring: (Nat, Nat, String) -> String
-  oracle lines: String -> List(String)
-  oracle words: String -> List(String)
-  oracle split: (String, String) -> List(String)
-  oracle join: (String, List(String)) -> String
-  oracle trim: String -> String
-  oracle startsWith: (String, String) -> Bool
-  oracle endsWith: (String, String) -> Bool
-  oracle toUpper: String -> String
-  oracle toLower: String -> String
+  oracle length: String -> Nat,
+  oracle charAt: (Nat, String) -> Maybe(Char),
+  oracle toChars: String -> List(Char),
+  oracle fromChars: List(Char) -> String,
+  oracle substring: (Nat, Nat, String) -> String,
+  oracle lines: String -> List(String),
+  oracle words: String -> List(String),
+  oracle split: (String, String) -> List(String),
+  oracle join: (String, List(String)) -> String,
+  oracle trim: String -> String,
+  oracle startsWith: (String, String) -> Bool,
+  oracle endsWith: (String, String) -> Bool,
+  oracle toUpper: String -> String,
+  oracle toLower: String -> String,
   oracle contains: (String, String) -> Bool
 }
 
 Char {
-  oracle isDigit: Char -> Bool
-  oracle isAlpha: Char -> Bool
-  oracle isSpace: Char -> Bool
-  oracle toUpper: Char -> Char
+  oracle isDigit: Char -> Bool,
+  oracle isAlpha: Char -> Bool,
+  oracle isSpace: Char -> Bool,
+  oracle toUpper: Char -> Char,
   oracle toLower: Char -> Char
 }
 

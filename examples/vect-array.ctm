@@ -25,4 +25,3 @@ main: () -> String = () =>
   ) + ", updated[1] = " + show(Array.at(1, updated)) + ", combined[4] = " + show(
     getSizedVect({ n = 5, vec = combinedVec }, 4)
   )
-

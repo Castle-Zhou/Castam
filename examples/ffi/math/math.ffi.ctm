@@ -1,7 +1,9 @@
 target = "native"
+
 libraries = {
   libm = { name = "m", mode = "dynamic", search = [] }
 }
+
 oracle cSqrt = {
   library = "libm",
   symbol = "sqrt",
