@@ -676,9 +676,8 @@
              (let ((choice (eval-core (core-definition-body definition)
                                       nil
                                       global-env)))
-               (setf (sem-choice-type-source-global-id choice) id
-                     (sem-choice-type-nominal-id choice) id)
-               choice))))))
+               (setf (sem-choice-type-nominal-id choice) id)
+               (attach-definition-result-source choice id definition)))))))
     (t nil)))
 
 (defun kernel-infer-choice (global-env context term)
@@ -2570,17 +2569,28 @@
                         (apply-semantic-function
                          value
                          (sem-neutral-app-arguments frame))))
-                (when (sem-choice-type-p value)
-                  (setf (sem-choice-type-source-global-id value) id
-                        (sem-choice-type-source-args value) arguments))
-                (when (sem-newtype-type-p value)
-                  (setf (sem-newtype-type-source-global-id value) id
-                        (sem-newtype-type-source-args value) arguments))
+                (when (semantic-definition-result-type-p value)
+                  (setf value
+                        (attach-application-result-source
+                         value id arguments definition)))
                 (unless (sem-blocked-case-p value)
                   value))
             (core-eval-error () nil)))))))
 
 (defun kernel-subst-semantic (value target replacement)
+  (let* ((source (semantic-type-source value))
+         (result
+           (kernel-subst-semantic-structure value target replacement)))
+    (if source
+        (semantic-type-copy-with-source
+         result
+         (sem-type-source-map-groups
+          source
+          (lambda (argument)
+            (kernel-subst-semantic argument target replacement))))
+        result)))
+
+(defun kernel-subst-semantic-structure (value target replacement)
   (cond
     ((sem-universe-p value)
      (let ((copy (copy-sem-universe value)))
@@ -2616,12 +2626,11 @@
               (sem-newtype-type-underlying value) target replacement))
        copy))
     ((sem-multiplicity-type-p value)
-     (make-sem-multiplicity-type
-      :multiplicity (sem-multiplicity-type-multiplicity value)
-      :type (kernel-subst-semantic
-             (sem-multiplicity-type-type value) target replacement)
-      :term (sem-multiplicity-type-term value)
-      :span (sem-multiplicity-type-span value)))
+     (let ((copy (copy-sem-multiplicity-type value)))
+       (setf (sem-multiplicity-type-type copy)
+             (kernel-subst-semantic
+              (sem-multiplicity-type-type value) target replacement))
+       copy))
     ((sem-constructor-p value)
      (make-sem-constructor
       :owner (kernel-subst-semantic

@@ -74,9 +74,10 @@
          (setf term
                (make-core-app-group
                 :function term
-                :arguments (mapcar (lambda (argument)
-                                     (readback-value argument depth))
-                                   (sem-neutral-app-arguments frame)))))
+                :arguments (mapcar
+                            (lambda (argument)
+                              (readback-value argument depth))
+                            (sem-neutral-app-arguments frame)))))
         ((sem-neutral-projection-p frame)
          (setf term
                (make-core-projection
@@ -87,7 +88,23 @@
                 :kind :invalid-neutral-frame
                 :message "unknown semantic neutral spine frame"))))))
 
+(defun readback-source-frame (source depth span)
+  (let ((global (make-core-global :id (sem-type-source-global-id source)
+                                  :span (or (sem-type-source-span source)
+                                            span))))
+    (dolist (group (sem-type-source-groups source) global)
+      (setf global
+            (make-core-app-group
+             :function global
+             :arguments (mapcar (lambda (argument)
+                                  (readback-value argument depth))
+                                group)
+             :span (or (sem-type-source-span source) span))))))
+
 (defun readback-pi-group (pi-value depth)
+  (readback-pi-group-structure pi-value depth))
+
+(defun readback-pi-group-structure (pi-value depth)
   (let* ((term (sem-pi-group-term pi-value))
          (original-binders (core-pi-group-binders term))
          (prior-values nil)
@@ -114,6 +131,9 @@
        :span (core-pi-group-span term)))))
 
 (defun readback-record-type (record-type depth)
+  (readback-record-type-structure record-type depth))
+
+(defun readback-record-type-structure (record-type depth)
   (let* ((term (sem-record-type-term record-type))
          (original-fields (core-record-type-fields term))
          (prior-values nil)
@@ -137,58 +157,35 @@
      :fields (nreverse out-fields)
      :span (core-record-type-span term))))
 
-(defun readback-type-source (source-id source-args depth span)
-  (let ((global (make-core-global :id source-id :span span)))
-    (if source-args
-        (make-core-app-group
-         :function global
-         :arguments (mapcar (lambda (argument)
-                              (readback-value argument depth))
-                            source-args)
-         :span span)
-        global)))
-
 (defun readback-choice (choice depth)
-  (if (sem-choice-type-source-global-id choice)
-      (readback-type-source
-       (sem-choice-type-source-global-id choice)
-       (sem-choice-type-source-args choice)
-       depth
-       (sem-choice-type-span choice))
-      (let* ((term (sem-choice-type-term choice))
-             (env (sem-choice-type-env choice))
-             (global-env (sem-choice-type-global-env choice)))
-        (make-core-choice
-         :constructors
-         (mapcar
-          (lambda (spec)
-            (make-core-constructor-spec
-             :name (core-constructor-spec-name spec)
-             :unique-id (core-constructor-spec-unique-id spec)
-             :payload-multiplicities
-             (copy-list (core-constructor-spec-payload-multiplicities spec))
-             :payload-types
-             (mapcar (lambda (payload-type)
-                       (readback-value
-                        (eval-core payload-type env global-env)
-                        depth))
-                     (core-constructor-spec-payload-types spec))
-             :span (core-constructor-spec-span spec)))
-          (core-choice-constructors term))
-         :nominal-id (sem-choice-type-nominal-id choice)
-         :span (sem-choice-type-span choice)))))
+  (let* ((term (sem-choice-type-term choice))
+         (env (sem-choice-type-env choice))
+         (global-env (sem-choice-type-global-env choice)))
+    (make-core-choice
+     :constructors
+     (mapcar
+      (lambda (spec)
+        (make-core-constructor-spec
+         :name (core-constructor-spec-name spec)
+         :unique-id (core-constructor-spec-unique-id spec)
+         :payload-multiplicities
+         (copy-list (core-constructor-spec-payload-multiplicities spec))
+         :payload-types
+         (mapcar (lambda (payload-type)
+                   (readback-value
+                    (eval-core payload-type env global-env)
+                    depth))
+                 (core-constructor-spec-payload-types spec))
+         :span (core-constructor-spec-span spec)))
+      (core-choice-constructors term))
+     :nominal-id (sem-choice-type-nominal-id choice)
+     :span (sem-choice-type-span choice))))
 
 (defun readback-newtype (newtype depth)
-  (if (sem-newtype-type-source-global-id newtype)
-      (readback-type-source
-       (sem-newtype-type-source-global-id newtype)
-       (sem-newtype-type-source-args newtype)
-       depth
-       (sem-newtype-type-span newtype))
-      (make-core-newtype
-       :nominal-id (sem-newtype-type-nominal-id newtype)
-       :underlying (readback-value (sem-newtype-type-underlying newtype) depth)
-       :span (sem-newtype-type-span newtype))))
+  (make-core-newtype
+   :nominal-id (sem-newtype-type-nominal-id newtype)
+   :underlying (readback-value (sem-newtype-type-underlying newtype) depth)
+   :span (sem-newtype-type-span newtype)))
 
 (defun readback-blocked-case (blocked-case depth)
   (let* ((term (sem-blocked-case-term blocked-case))
@@ -297,8 +294,7 @@
                             arguments)
          :span (sem-meta-span meta-value)))))
 
-(defun readback-value (value depth)
-  (setf value (force-semantic-value value))
+(defun readback-value-structure (value depth)
   (cond
     ((sem-universe-p value)
      (make-core-universe
@@ -397,6 +393,26 @@
      (error 'core-eval-error
             :kind :invalid-value
             :message "cannot read back unknown semantic value"))))
+
+(defun readback-value (value depth)
+  (let* ((value (force-semantic-value value))
+         (source (semantic-type-source value)))
+    (if source
+        (readback-source-frame source depth nil)
+        (readback-value-structure value depth))))
+
+(defun readback-value-expanded (value depth)
+  (let* ((value (force-semantic-value value))
+         (source (semantic-type-source value)))
+    (cond
+      ((null source)
+       (readback-value-structure value depth))
+      ((not (sem-type-source-expandable-p source))
+       (readback-source-frame source depth nil))
+      ((sem-type-source-inner source)
+       (readback-source-frame (sem-type-source-inner source) depth nil))
+      (t
+       (readback-value-structure value depth)))))
 
 (defun readback-pi-eta (type value depth)
   (let* ((term (sem-pi-group-term type))

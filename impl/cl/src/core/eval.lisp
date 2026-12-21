@@ -8,6 +8,38 @@
        (core-definition-pure-p definition)
        (core-definition-total-p definition)))
 
+(defun core-type-level-result-p (term)
+  (cond
+    ((core-universe-p term) t)
+    ((core-pi-group-p term)
+     (core-type-level-result-p (core-pi-group-result term)))
+    ((core-multiplicity-p term)
+     (core-type-level-result-p (core-multiplicity-type term)))
+    (t nil)))
+
+(defun definition-source-expandable-p (definition)
+  (and definition
+       (member (core-definition-kind definition)
+               '(:alias :function :recursive-function
+                 :type-family :inductive)
+               :test #'eq)
+       t))
+
+(defun attach-definition-result-source (value id definition)
+  (semantic-type-attach-source
+   value id nil (definition-source-expandable-p definition)
+   :kind (core-definition-kind definition)))
+
+(defun attach-application-result-source (value id arguments definition)
+  (let ((source (semantic-type-source value)))
+    (if (and source
+             (string= id (sem-type-source-global-id source)))
+        value
+        (semantic-type-attach-source
+         value id (if arguments (list arguments) nil)
+         (definition-source-expandable-p definition)
+         :kind (core-definition-kind definition)))))
+
 (defun force-semantic-value (value)
   (loop
     (cond
@@ -74,11 +106,19 @@
                                        arguments)
                   (sem-lam-group-global-env function))))
     ((sem-neutral-p function)
-     (make-sem-neutral
-      :head (sem-neutral-head function)
-      :spine (append (sem-neutral-spine function)
-                     (list (make-sem-neutral-app :arguments arguments)))
-      :global-env (sem-neutral-global-env function)))
+     (let ((result
+             (make-sem-neutral
+              :head (sem-neutral-head function)
+              :spine (append (sem-neutral-spine function)
+                             (list (make-sem-neutral-app
+                                    :arguments arguments)))
+              :global-env (sem-neutral-global-env function))))
+       (if (semantic-type-source function)
+           (semantic-type-append-source-arguments
+            (semantic-type-copy-with-source
+             result (semantic-type-source function))
+            arguments)
+           result)))
     ((sem-meta-p function)
      (make-sem-meta
       :cell (sem-meta-cell function)
@@ -133,11 +173,13 @@
                 :message (format nil "record value has no field ~S" key)))
        (sem-record-entry-value entry)))
     ((sem-neutral-p record)
-     (make-sem-neutral
-      :head (sem-neutral-head record)
-      :spine (append (sem-neutral-spine record)
-                     (list (make-sem-neutral-projection :key key)))
-      :global-env (sem-neutral-global-env record)))
+     (semantic-type-copy-with-source
+      (make-sem-neutral
+       :head (sem-neutral-head record)
+       :spine (append (sem-neutral-spine record)
+                      (list (make-sem-neutral-projection :key key)))
+       :global-env (sem-neutral-global-env record))
+      (semantic-type-source record)))
     (t
      (error 'core-eval-error
             :kind :not-a-record
@@ -178,23 +220,22 @@
             (body (and definition (core-definition-body definition))))
        (cond
          ((and (eq kind :alias)
-               (core-choice-p body))
-          (let ((choice (eval-core body nil global-env)))
-            (when (and (sem-choice-type-p choice)
-                       (null (sem-choice-type-source-global-id choice)))
-              (setf (sem-choice-type-source-global-id choice)
-                    (core-global-id term)))
-            choice))
+               (not (null body))
+               (core-type-level-result-p
+                (core-definition-signature definition)))
+          (attach-definition-result-source
+           (eval-core body nil global-env)
+           (core-global-id term)
+           definition))
          ((unfold-definition-p definition)
           (eval-core body nil global-env))
          ((and (member kind '(:inductive :nominal))
                (core-choice-p body))
           (let ((choice (eval-core body nil global-env)))
-            (setf (sem-choice-type-source-global-id choice)
-                  (core-global-id term)
-                  (sem-choice-type-nominal-id choice)
+            (setf (sem-choice-type-nominal-id choice)
                   (core-global-id term))
-            choice))
+            (attach-definition-result-source
+             choice (core-global-id term) definition)))
          ((and (member kind '(:inductive :nominal))
                (or (core-lam-group-p body)
                    (core-newtype-p body)))
@@ -208,7 +249,8 @@
                     (null (sem-newtype-type-nominal-id value)))
                (setf (sem-newtype-type-nominal-id value)
                      (core-global-id term))))
-            value))
+            (attach-definition-result-source
+             value (core-global-id term) definition)))
          (t
           (make-sem-neutral-global (core-global-id term) global-env)))))
     (core-universe
@@ -262,23 +304,20 @@
                          groups)
                         :global-env global-env)))))))
        (when (and (core-global-p function-term)
-                  (or (sem-choice-type-p result)
-                      (sem-newtype-type-p result)))
+                  (semantic-definition-result-type-p result))
          (let* ((id (core-global-id function-term))
                 (definition (lookup-core-definition global-env id))
                 (body (and definition (core-definition-body definition))))
            (when (and definition
                       (member (core-definition-kind definition)
                               '(:function :recursive-function
-                                :type-family :inductive :nominal))
+                                :type-family :inductive :nominal :alias))
                       body
                       (or (core-lam-group-p body)
                           (core-newtype-p body)))
-             (if (sem-choice-type-p result)
-                 (setf (sem-choice-type-source-global-id result) id
-                       (sem-choice-type-source-args result) arguments)
-                 (setf (sem-newtype-type-source-global-id result) id
-                       (sem-newtype-type-source-args result) arguments)))))
+             (setf result
+                   (attach-application-result-source
+                    result id arguments definition)))))
        result))
     (core-record-value
      (make-sem-record-value
@@ -313,8 +352,6 @@
       :env env
       :global-env global-env
       :nominal-id (core-choice-nominal-id term)
-      :source-global-id nil
-      :source-args nil
       :span (core-choice-span term)))
     (core-newtype
      (make-sem-newtype-type
@@ -324,8 +361,6 @@
       :nominal-id (core-newtype-nominal-id term)
       :underlying (force-semantic-value
                    (eval-core (core-newtype-underlying term) env global-env))
-      :source-global-id nil
-      :source-args nil
       :span (core-newtype-span term)))
     (core-coerce
      (eval-core (core-coerce-term term) env global-env))

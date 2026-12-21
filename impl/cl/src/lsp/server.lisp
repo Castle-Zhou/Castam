@@ -79,6 +79,7 @@
          :id (lsp-workspace-entry-id entry)
          :kind (lsp-workspace-entry-kind entry)
          :signature (lsp-workspace-entry-signature entry)
+         :expansion (lsp-workspace-entry-expansion entry)
          :span (lsp-workspace-entry-span entry)
          :path (lsp-workspace-entry-path entry)
          :documentation (lsp-workspace-entry-documentation entry)))
@@ -833,18 +834,85 @@
         (when dot
           (lsp-workspace-entries index (subseq name (1+ dot)))))))
 
-(defun lsp-format-semantic-type (type module-name)
+(defun lsp-format-semantic-type
+    (type module-name &key (multiplicity :default) (expand nil))
   (handler-case
-      (let ((*repl-format-module-name* (or module-name "main")))
+      (let* ((*repl-format-module-name* (or module-name "main"))
+             (term (if expand
+                       (readback-value-expanded type 0)
+                       (readback-value type 0))))
         (repl-format-doc-string
-         (repl-core-term-doc (readback-value type 0))))
+         (repl-annotated-type-doc term multiplicity)))
     (error () nil)))
+
+(defun lsp-format-occurrence-type (occurrence module-name &key (expand nil))
+  (when (and occurrence (semantic-occurrence-type occurrence))
+    (lsp-format-semantic-type
+     (semantic-occurrence-type occurrence)
+     module-name
+     :multiplicity (semantic-occurrence-multiplicity occurrence)
+     :expand expand)))
 
 (defun lsp-format-core-signature (signature module-name)
   (handler-case
       (let ((*repl-format-module-name* (or module-name "main")))
         (repl-format-doc-string (repl-core-term-doc signature)))
     (error () nil)))
+
+(defun lsp-format-global-id (id module-name)
+  (handler-case
+      (let ((*repl-format-module-name* (or module-name "main")))
+        (repl-format-doc-string
+         (repl-core-term-doc (make-core-global :id id))))
+    (error () nil)))
+
+(defun lsp-semantic-newtype-chain-lines
+    (type module-name &optional seen)
+  (handler-case
+      (let* ((value (unwrap-semantic-multiplicity
+                     (force-semantic-value type)))
+             (source (semantic-type-source value)))
+        (when (and (sem-newtype-type-p value)
+                   source
+                   (eq (sem-type-source-kind source) :nominal)
+                   (stringp (sem-type-source-global-id source)))
+          (let ((id (sem-type-source-global-id source)))
+            (unless (member id seen :test #'string=)
+              (let* ((name (lsp-format-global-id id module-name))
+                     (underlying (sem-newtype-type-underlying value))
+                     (underlying-text
+                       (lsp-format-semantic-type underlying module-name)))
+                (when (and name underlying-text)
+                  (cons (format nil "~A = newtype ~A" name underlying-text)
+                        (lsp-semantic-newtype-chain-lines
+                         underlying module-name (cons id seen)))))))))
+    (error () nil)))
+
+(defun lsp-core-newtype-chain-lines
+    (index name core module-name &optional seen)
+  (when (core-newtype-p core)
+    (let* ((underlying (core-newtype-underlying core))
+           (underlying-text
+             (lsp-format-core-signature underlying module-name)))
+      (when underlying-text
+        (let ((line (format nil "~A = newtype ~A" name underlying-text)))
+          (cons
+           line
+           (when (core-global-p underlying)
+             (let* ((id (core-global-id underlying)))
+               (unless (member id seen :test #'string=)
+                 (let* ((next-entry
+                          (first (lsp-workspace-entries-for-id index id)))
+                        (next-name
+                          (and next-entry
+                               (lsp-workspace-entry-name next-entry)))
+                        (next-expansion
+                          (and next-entry
+                               (lsp-workspace-entry-expansion next-entry))))
+                   (when (and next-name (core-newtype-p next-expansion))
+                     (lsp-core-newtype-chain-lines
+                      index next-name next-expansion module-name
+                      (cons id seen)))))))))))))
 
 (defun lsp-single-line-display (text)
   (let ((output (make-string-output-stream))
@@ -1170,6 +1238,7 @@
                  (index (lsp-server-workspace server))
                  (name nil)
                  (type-text nil)
+                 (expansion-lines nil)
                  (documentation nil))
             (if occurrence
                 (let* ((occurrence-name
@@ -1184,17 +1253,55 @@
                                         index target-id))
                                   (lsp-resolve-workspace-entries
                                    index occurrence-name))))
-                       (entry (first entries)))
+                       (entry (first entries))
+                       (module-name (lsp-document-module-name document))
+                       (display-type
+                         (lsp-format-occurrence-type occurrence module-name))
+                       (expanded-type
+                         (lsp-format-occurrence-type
+                          occurrence module-name :expand t))
+                       (occurrence-newtype-expansion
+                         (lsp-semantic-newtype-chain-lines
+                          (semantic-occurrence-type occurrence) module-name))
+                       (entry-expansion-core
+                         (when entry
+                           (lsp-workspace-entry-expansion entry)))
+                       (entry-newtype-expansion
+                         (when (and entry entry-expansion-core
+                                    (core-newtype-p entry-expansion-core))
+                           (lsp-core-newtype-chain-lines
+                            index
+                            (lsp-workspace-entry-name entry)
+                            entry-expansion-core
+                            module-name
+                            (list (lsp-workspace-entry-id entry)))))
+                       (entry-expansion
+                         (when (and entry-expansion-core
+                                    (not (core-newtype-p
+                                          entry-expansion-core)))
+                           (lsp-format-core-signature
+                            entry-expansion-core module-name))))
                   (setf name occurrence-name
                         type-text
-                        (or (lsp-format-semantic-type
-                             (semantic-occurrence-type occurrence)
-                             (lsp-document-module-name document))
+                        (or display-type
                             (when (and entry
                                        (lsp-workspace-entry-signature entry))
                               (lsp-format-core-signature
                                (lsp-workspace-entry-signature entry)
-                               (lsp-document-module-name document))))
+                               module-name)))
+                        expansion-lines
+                        (cond
+                          (occurrence-newtype-expansion
+                           occurrence-newtype-expansion)
+                          (entry-newtype-expansion
+                           entry-newtype-expansion)
+                          ((and display-type expanded-type
+                                (not (equal display-type expanded-type)))
+                           (list (format nil "~A: ~A"
+                                         occurrence-name expanded-type)))
+                          (entry-expansion
+                           (list (format nil "~A = ~A"
+                                         occurrence-name entry-expansion))))
                         documentation
                         (when entry
                           (lsp-workspace-entry-documentation entry))))
@@ -1206,18 +1313,46 @@
                              (lsp-resolve-workspace-entries
                               index identifier))
                            (entry (first entries)))
-                      (setf name identifier
-                            type-text
-                            (when (and entry
-                                       (lsp-workspace-entry-signature
-                                        entry))
-                              (lsp-format-core-signature
-                               (lsp-workspace-entry-signature entry)
-                               (lsp-document-module-name document)))
-                            documentation
-                            (when entry
-                              (lsp-workspace-entry-documentation
-                               entry)))))))
+                      (let* ((module-name
+                               (lsp-document-module-name document))
+                             (entry-expansion-core
+                               (when entry
+                                 (lsp-workspace-entry-expansion entry)))
+                             (entry-newtype-expansion
+                               (when (and entry entry-expansion-core
+                                          (core-newtype-p
+                                           entry-expansion-core))
+                                 (lsp-core-newtype-chain-lines
+                                  index
+                                  (lsp-workspace-entry-name entry)
+                                  entry-expansion-core
+                                  module-name
+                                  (list (lsp-workspace-entry-id entry)))))
+                             (entry-expansion
+                               (when (and entry-expansion-core
+                                          (not (core-newtype-p
+                                                entry-expansion-core)))
+                                 (lsp-format-core-signature
+                                  entry-expansion-core module-name))))
+                        (setf name identifier
+                              type-text
+                              (when (and entry
+                                         (lsp-workspace-entry-signature
+                                          entry))
+                                (lsp-format-core-signature
+                                 (lsp-workspace-entry-signature entry)
+                                 module-name))
+                              expansion-lines
+                              (cond
+                                (entry-newtype-expansion
+                                 entry-newtype-expansion)
+                                (entry-expansion
+                                 (list (format nil "~A = ~A"
+                                               identifier entry-expansion))))
+                              documentation
+                              (when entry
+                                (lsp-workspace-entry-documentation
+                                 entry))))))))
             (if (null name)
                 :null
                 (let ((parts nil))
@@ -1225,6 +1360,11 @@
                     (push
                      (format nil "```castam~%~A: ~A~%```"
                              name type-text)
+                     parts))
+                  (when expansion-lines
+                    (push
+                     (format nil "Expanded:~%```castam~%~{~A~%~}```"
+                             expansion-lines)
                      parts))
                   (unless type-text
                     (push (format nil "`~A`" name) parts))
@@ -1262,7 +1402,8 @@
 (defstruct lsp-local-binding
   name
   span
-  type)
+  type
+  (multiplicity :default))
 
 (defun lsp-local-type-key (name span)
   (list (span-start-line span)
@@ -1282,15 +1423,19 @@
                          :local))
             (let ((key (lsp-local-type-key name span)))
               (unless (gethash key table)
-                (setf (gethash key table) type)))))))
+                (setf (gethash key table)
+                      (list type
+                            (semantic-occurrence-multiplicity occurrence)))))))))
     table))
 
 (defun lsp-make-local-binding (name span type-table)
   (when (and name span)
-    (make-lsp-local-binding
-     :name name
-     :span span
-     :type (gethash (lsp-local-type-key name span) type-table))))
+    (let ((entry (gethash (lsp-local-type-key name span) type-table)))
+      (make-lsp-local-binding
+       :name name
+       :span span
+       :type (first entry)
+       :multiplicity (if entry (second entry) :default)))))
 
 (defun lsp-pattern-local-bindings (pattern type-table)
   (cond
@@ -1640,7 +1785,8 @@
 (defun lsp-record-fields-from-semantic-type (type)
   (let ((unwrapped
           (handler-case
-              (unwrap-semantic-newtype (force-semantic-value type))
+              (unwrap-semantic-newtype
+               (unwrap-semantic-multiplicity (force-semantic-value type)))
             (error () nil))))
     (when (and unwrapped (sem-record-type-p unwrapped))
       (core-record-type-fields
@@ -1819,7 +1965,10 @@
                            6
                            :detail (when type
                                      (lsp-format-semantic-type
-                                      type module-name)))))
+                                      type module-name
+                                      :multiplicity
+                                      (lsp-local-binding-multiplicity
+                                       binding))))))
                       (dolist (name names)
                         (let* ((entries
                                  (lsp-workspace-entries index name))
@@ -2433,9 +2582,8 @@
                                                end-line end-character)
                                (not (lsp-binding-annotated-p source span)))
                           (let* ((type
-                                   (lsp-format-semantic-type
-                                    (semantic-occurrence-type occurrence)
-                                    module-name))
+                                   (lsp-format-occurrence-type
+                                    occurrence module-name))
                                  (type-text
                                    (and type
                                         (lsp-inlay-single-line type))))
@@ -3411,11 +3559,8 @@
                         start-line start-character end-line end-character))
               (let* ((span (surface-variable-pattern-span pattern))
                      (occurrence (lsp-occurrence-at-exact-span analysis span))
-                     (type (and occurrence
-                                (semantic-occurrence-type occurrence)))
                      (type-text
-                       (and type
-                            (lsp-format-semantic-type type module-name)))
+                       (lsp-format-occurrence-type occurrence module-name))
                      (type-text (and type-text
                                      (lsp-inlay-single-line type-text))))
                 (when (and type-text (plusp (length type-text)))
@@ -3513,7 +3658,8 @@
           (handler-case (force-semantic-value type)
             (error () nil))))
     (when value
-      (let ((value (unwrap-semantic-newtype value)))
+      (let ((value (unwrap-semantic-newtype
+                    (unwrap-semantic-multiplicity value))))
         (when (sem-choice-type-p value)
           (sem-choice-constructor-specs value))))))
 

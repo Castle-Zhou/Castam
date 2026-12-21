@@ -76,10 +76,7 @@
     (is (not (search "ok" output)))
     (is (search "{ x = 1 }: { x: Int }" output))
     (is (search (format nil "{~%  print = #<primitive>,") output))
-    (is (search (format nil
-                        "}: {~%  print: String -> affine IO -> affine IO,")
-                output))
-    (is (search "print:" output)))
+    (is (search (format nil "}: OS~%OS~%") output)))
   (multiple-value-bind (code output error-output)
       (repl-run-lines '("y = {}" "y" ":quit"))
     (is (= 0 code))

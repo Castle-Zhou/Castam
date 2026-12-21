@@ -19,21 +19,32 @@
                      (core-eval-error-kind condition)
                      (core-eval-error-message condition)))))
 
+(defstruct sem-type-source
+  global-id
+  groups
+  expandable-p
+  kind
+  inner
+  span)
+
 (defstruct sem-universe
   level
   term
+  source
   span)
 
 (defstruct sem-pi-group
   term
   env
   global-env
+  source
   span)
 
 (defstruct sem-record-type
   term
   env
   global-env
+  source
   span)
 
 (defstruct sem-choice-type
@@ -41,8 +52,7 @@
   env
   global-env
   nominal-id
-  source-global-id
-  source-args
+  source
   span)
 
 (defstruct sem-newtype-type
@@ -51,14 +61,14 @@
   global-env
   nominal-id
   underlying
-  source-global-id
-  source-args
+  source
   span)
 
 (defstruct sem-multiplicity-type
   multiplicity
   type
   term
+  source
   span)
 
 (defun unwrap-semantic-multiplicity (value)
@@ -137,7 +147,8 @@
 (defstruct sem-neutral
   head
   spine
-  global-env)
+  global-env
+  source)
 
 (defun make-sem-neutral-var (level)
   (make-sem-neutral
@@ -190,6 +201,7 @@
   left
   right
   term
+  source
   span)
 
 (defstruct sem-refl
@@ -210,6 +222,7 @@
   relation
   index
   term
+  source
   span)
 
 (defstruct sem-acc-intro
@@ -231,3 +244,153 @@
   below
   step
   span)
+
+(defun semantic-type-source (value)
+  (typecase value
+    (sem-universe (sem-universe-source value))
+    (sem-pi-group (sem-pi-group-source value))
+    (sem-record-type (sem-record-type-source value))
+    (sem-choice-type (sem-choice-type-source value))
+    (sem-newtype-type (sem-newtype-type-source value))
+    (sem-multiplicity-type (sem-multiplicity-type-source value))
+    (sem-equal-type (sem-equal-type-source value))
+    (sem-acc-type (sem-acc-type-source value))
+    (sem-neutral (sem-neutral-source value))
+    (t nil)))
+
+(defun (setf semantic-type-source) (source value)
+  (typecase value
+    (sem-universe (setf (sem-universe-source value) source))
+    (sem-pi-group (setf (sem-pi-group-source value) source))
+    (sem-record-type (setf (sem-record-type-source value) source))
+    (sem-choice-type (setf (sem-choice-type-source value) source))
+    (sem-newtype-type (setf (sem-newtype-type-source value) source))
+    (sem-multiplicity-type (setf (sem-multiplicity-type-source value) source))
+    (sem-equal-type (setf (sem-equal-type-source value) source))
+    (sem-acc-type (setf (sem-acc-type-source value) source))
+    (sem-neutral (setf (sem-neutral-source value) source))
+    (t source))
+  source)
+
+(defun semantic-type-copy-with-source (value source)
+  (let ((copy (typecase value
+                (sem-universe (copy-sem-universe value))
+                (sem-pi-group (copy-sem-pi-group value))
+                (sem-record-type (copy-sem-record-type value))
+                (sem-choice-type (copy-sem-choice-type value))
+                (sem-newtype-type (copy-sem-newtype-type value))
+                (sem-multiplicity-type (copy-sem-multiplicity-type value))
+                (sem-equal-type (copy-sem-equal-type value))
+                (sem-acc-type (copy-sem-acc-type value))
+                (sem-neutral (copy-sem-neutral value))
+                (t nil))))
+    (when copy
+      (setf (semantic-type-source copy) source))
+    (or copy value)))
+
+(defun semantic-type-origin (value)
+  (let ((source (semantic-type-source value)))
+    (loop for current = source then (sem-type-source-inner current)
+          while (and current (sem-type-source-inner current))
+          finally (return current))))
+
+(defun sem-type-source-all-arguments (source)
+  (loop for node = source then (sem-type-source-inner node)
+        while node
+        append (loop for group in (sem-type-source-groups node)
+                     append group)))
+
+(defun semantic-type-source-arguments (value)
+  (let ((source (semantic-type-source value)))
+    (if source (sem-type-source-all-arguments source) nil)))
+
+(defun semantic-type-origin-args (value)
+  (let ((origin (semantic-type-origin value)))
+    (if origin
+        (loop for group in (sem-type-source-groups origin)
+              append group)
+        nil)))
+
+(defun sem-type-source-append-group (source group)
+  (when source
+    (make-sem-type-source
+     :global-id (sem-type-source-global-id source)
+     :groups (append (sem-type-source-groups source) (list group))
+     :expandable-p (sem-type-source-expandable-p source)
+     :kind (sem-type-source-kind source)
+     :inner (sem-type-source-append-group
+             (sem-type-source-inner source) group)
+     :span (sem-type-source-span source))))
+
+(defun semantic-type-append-source-arguments (value arguments)
+  (let ((source (semantic-type-source value)))
+    (if source
+        (semantic-type-copy-with-source
+         value
+         (sem-type-source-append-group source arguments))
+        value)))
+
+(defun semantic-type-source-capable-p (value)
+  (typecase value
+    ((or sem-universe sem-pi-group sem-record-type sem-choice-type
+         sem-newtype-type sem-multiplicity-type sem-equal-type
+         sem-acc-type sem-neutral)
+     t)
+    (t nil)))
+
+(defun semantic-definition-result-type-p (value)
+  (typecase value
+    ((or sem-universe sem-pi-group sem-record-type sem-choice-type
+         sem-newtype-type sem-multiplicity-type sem-equal-type
+         sem-acc-type)
+     t)
+    (t nil)))
+
+(defun semantic-type-attach-source
+    (value global-id groups expandable-p &key kind span)
+  (if (semantic-type-source-capable-p value)
+      (let ((source (semantic-type-source value)))
+        (semantic-type-copy-with-source
+         value
+         (make-sem-type-source
+          :global-id global-id
+          :groups groups
+          :expandable-p expandable-p
+          :kind kind
+          :inner source
+          :span span)))
+      value))
+
+(defun sem-type-source-map-groups (source fn)
+  (when source
+    (make-sem-type-source
+     :global-id (sem-type-source-global-id source)
+     :groups (mapcar (lambda (group)
+                       (mapcar fn group))
+                     (sem-type-source-groups source))
+     :expandable-p (sem-type-source-expandable-p source)
+     :kind (sem-type-source-kind source)
+     :inner (sem-type-source-map-groups (sem-type-source-inner source) fn)
+     :span (sem-type-source-span source))))
+
+(defun semantic-type-map-source-arguments (value fn)
+  (let ((source (semantic-type-source value)))
+    (if source
+        (semantic-type-copy-with-source
+         value
+         (sem-type-source-map-groups source fn))
+        value)))
+
+(defun sem-choice-type-source-global-id (value)
+  (let ((origin (semantic-type-origin value)))
+    (and origin (sem-type-source-global-id origin))))
+
+(defun sem-choice-type-source-args (value)
+  (semantic-type-origin-args value))
+
+(defun sem-newtype-type-source-global-id (value)
+  (let ((origin (semantic-type-origin value)))
+    (and origin (sem-type-source-global-id origin))))
+
+(defun sem-newtype-type-source-args (value)
+  (semantic-type-origin-args value))

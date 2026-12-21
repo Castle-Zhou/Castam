@@ -621,6 +621,7 @@
         state :name name :span span
         :target-kind :local :target-id name
         :type subject-type
+        :multiplicity multiplicity
         :definition-path *diagnostic-path*
         :definition-span span)
        (let ((binding (make-pattern-binding
@@ -642,6 +643,7 @@
         :span (prefix-span span (length name))
         :target-kind :local :target-id name
         :type subject-type
+        :multiplicity multiplicity
         :definition-path *diagnostic-path*
         :definition-span (prefix-span span (length name)))
        (let ((binding (make-pattern-binding
@@ -675,21 +677,23 @@
                              :details (list :field key)))
            (multiple-value-bind (field-type field-value)
                (pattern-record-field-info record-type subject-value key)
-             (record-semantic-occurrence
-              state :name key
-              :span (prefix-span (surface-span entry) (length key))
-              :target-kind :field :target-id key
-              :type field-type)
-             (push (list (surface-record-pattern-entry-pattern entry)
-                         (make-core-projection
-                          :object subject-core
-                          :key key
-                          :span (surface-span entry))
-                         field-type
-                         field-value
-                         (core-effective-field-multiplicity
-                          (nth index fields)))
-                   items))))
+             (let ((field-multiplicity
+                     (core-effective-field-multiplicity (nth index fields))))
+               (record-semantic-occurrence
+                state :name key
+                :span (prefix-span (surface-span entry) (length key))
+                :target-kind :field :target-id key
+                :type field-type
+                :multiplicity field-multiplicity)
+               (push (list (surface-record-pattern-entry-pattern entry)
+                           (make-core-projection
+                            :object subject-core
+                            :key key
+                            :span (surface-span entry))
+                           field-type
+                           field-value
+                           field-multiplicity)
+                     items)))))
        (compile-pattern-items
         state context (nreverse items) bindings
         on-fail-core on-fail-type fail-depth
@@ -708,6 +712,7 @@
             state :name whole-name :span span
             :target-kind :local :target-id whole-name
             :type subject-type
+            :multiplicity multiplicity
             :definition-path *diagnostic-path*
             :definition-span span))
          (push (make-pattern-binding

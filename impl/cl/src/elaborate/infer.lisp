@@ -195,7 +195,8 @@
                   state name
                   (surface-variable-pattern-span pattern)
                   type-semantic
-                  (surface-pattern-parameter-span parameter))
+                  (surface-pattern-parameter-span parameter)
+                  :multiplicity multiplicity)
                  (push (make-core-binder
                         :name name
                         :type type-core
@@ -808,7 +809,8 @@
                state name
                (surface-variable-pattern-span pattern)
                type-semantic
-               (surface-pattern-parameter-span parameter)))))))
+               (surface-pattern-parameter-span parameter)
+               :multiplicity (stored-multiplicity multiplicity)))))))
     (multiple-value-bind (constraint-binders constraint-context)
         (elaborate-implicit-constraint-binders
          state cur implicit-constraints node)
@@ -840,7 +842,8 @@
                (prefix-span (surface-parameter-span parameter)
                             (length name))
                type-semantic
-               (surface-parameter-span parameter)))
+               (surface-parameter-span parameter)
+               :multiplicity multiplicity))
             (push (make-core-binder
                    :name name
                    :type type-core
@@ -2941,6 +2944,7 @@
              :span (suffix-span (surface-span node) (length key))
              :target-kind :field :target-id key
              :type field-type
+             :multiplicity (core-effective-field-multiplicity field)
              :definition-span (core-field-span field))
             (values
              (make-core-projection
@@ -3184,21 +3188,23 @@
       (format nil "$pattern-param~D" index)))
 
 (defun record-lambda-parameter-occurrences
-    (state parameter pattern plan type-semantic)
+    (state parameter pattern plan type-semantic multiplicity)
   (if (surface-variable-pattern-p pattern)
       (record-parameter-occurrence
        state
        (surface-variable-pattern-name pattern)
        (surface-variable-pattern-span pattern)
        type-semantic
-       (surface-pattern-parameter-span parameter))
+       (surface-pattern-parameter-span parameter)
+       :multiplicity multiplicity)
       (dolist (binding (pattern-plan-bindings plan))
         (record-parameter-occurrence
          state
          (pattern-binding-name binding)
          (pattern-binding-span binding)
          (pattern-binding-type binding)
-         (pattern-binding-span binding)))))
+         (pattern-binding-span binding)
+         :multiplicity (pattern-binding-multiplicity binding)))))
 
 (defun extend-context-with-lambda-leading-lets (context leading-specs)
   (let ((current context))
@@ -3334,7 +3340,8 @@
                  state parameter-name
                  (surface-variable-pattern-span pattern)
                  domain
-                 (core-binder-span binder))))
+                 (core-binder-span binder)
+                 :multiplicity (core-binder-multiplicity expected-binder))))
             (setf cur
                   (kernel-context-extend
                    cur binder-name domain
@@ -3470,7 +3477,7 @@
                           (lambda-parameter-binder-name pattern index))
                         (relevance (if erased :erased :runtime)))
                    (record-lambda-parameter-occurrences
-                    state parameter pattern plan type-semantic)
+                    state parameter pattern plan type-semantic multiplicity)
                    (setf seen
                          (check-new-pattern-binding-names
                           (ensure-lambda-pattern-irrefutable
@@ -3712,7 +3719,8 @@
                               :erased
                               :runtime)))
                    (record-lambda-parameter-occurrences
-                    state parameter pattern plan domain)
+                    state parameter pattern plan domain
+                    (core-effective-binder-multiplicity expected-binder))
                    (setf seen
                          (check-new-pattern-binding-names
                           (ensure-lambda-pattern-irrefutable
@@ -4756,7 +4764,8 @@
                     (make-core-var :index index :span span))))
             (record-local-binding-occurrence
              state name span type
-             (kernel-binding-span binding))
+             (kernel-binding-span binding)
+             :multiplicity multiplicity)
             (push (make-threaded-token
                    :name name
                    :type type
@@ -6071,7 +6080,8 @@
                  state name
                  (surface-variable-pattern-span pattern)
                  type-semantic
-                 (surface-pattern-parameter-span parameter))
+                 (surface-pattern-parameter-span parameter)
+                 :multiplicity multiplicity)
                 (push (make-core-binder
                        :name name
                        :type type-core

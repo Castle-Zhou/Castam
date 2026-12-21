@@ -38,6 +38,7 @@
   target-kind
   target-id
   type
+  (multiplicity :default)
   definition-path
   definition-span
   details)
@@ -47,6 +48,7 @@
   id
   kind
   signature
+  expansion
   span
   path
   documentation)
@@ -69,6 +71,7 @@
 
 (defun record-semantic-occurrence
     (state &key name span target-kind target-id type
+           (multiplicity :default)
            definition-path definition-span details)
   (when state
     (push (make-semantic-occurrence
@@ -78,13 +81,14 @@
            :target-kind target-kind
            :target-id target-id
            :type type
+           :multiplicity multiplicity
            :definition-path definition-path
            :definition-span definition-span
            :details details)
           (elaboration-state-semantic-occurrences state))))
 
 (defun record-parameter-occurrence
-    (state name span type definition-span)
+    (state name span type definition-span &key (multiplicity :default))
   (record-semantic-occurrence
    state
    :name name
@@ -92,12 +96,13 @@
    :target-kind :local
    :target-id name
    :type type
+   :multiplicity multiplicity
    :definition-path *diagnostic-path*
    :definition-span definition-span
    :details (list :parameter-p t)))
 
 (defun record-local-binding-occurrence
-    (state name span type definition-span)
+    (state name span type definition-span &key (multiplicity :default))
   (record-semantic-occurrence
    state
    :name name
@@ -105,6 +110,7 @@
    :target-kind :local
    :target-id name
    :type type
+   :multiplicity multiplicity
    :definition-path *diagnostic-path*
    :definition-span definition-span
    :details (list :local-binding-p t)))
@@ -130,16 +136,18 @@
            (pattern-binding-name binding)
            span
            (pattern-binding-type binding)
-           span))))))
+           span
+           :multiplicity (pattern-binding-multiplicity binding)))))))
 
 (defun record-semantic-definition
-    (state &key name id kind signature span path documentation)
+    (state &key name id kind signature expansion span path documentation)
   (when state
     (push (make-semantic-definition
            :name name
            :id id
            :kind kind
            :signature signature
+           :expansion expansion
            :span span
            :path path
            :documentation documentation)
@@ -204,10 +212,20 @@
            (signature (when resolved-definition
                         (core-definition-signature
                          resolved-definition)))
+           (expansion
+             (when resolved-definition
+               (let ((body (core-definition-body resolved-definition)))
+                 (when (and body
+                            (not (core-lam-group-p body))
+                            (or (definition-source-expandable-p
+                                 resolved-definition)
+                                (core-newtype-p body)))
+                   body))))
            (documentation (surface-item-documentation item)))
       (when name
         (record-semantic-definition
          state :name name :id id :kind kind :signature signature
+         :expansion expansion
          :span span :path path :documentation documentation))
       (when (surface-binding-p item)
         (record-surface-choice-definitions

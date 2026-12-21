@@ -1298,7 +1298,7 @@ annotated = (x: Int) => x"))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
-(test lsp-type-display-preserves-choice-alias
+(test lsp-type-display-preserves-aliases
   (let* ((source "f: affine OSWorld(Ready) -> Int = w0 => 1")
          (analysis (castam::analyze-source source))
          (occurrence
@@ -1308,11 +1308,98 @@ annotated = (x: Int) => x"))
             (castam::semantic-info-occurrences
              (castam::analysis-result-semantic-info analysis))))
          (formatted
-           (castam::lsp-format-semantic-type
-            (castam::semantic-occurrence-type occurrence)
-            "main")))
+           (castam::lsp-format-occurrence-type occurrence "main"))
+         (expanded
+           (castam::lsp-format-occurrence-type
+            occurrence "main" :expand t)))
     (is (null (castam::analysis-result-diagnostics analysis)))
-    (is (equal "World(OSState)(Ready)" formatted))))
+    (is (equal "affine OSWorld(Ready)" formatted))
+    (is (equal "affine World(OSState)(Ready)" expanded)))
+  (let* ((source "g: OSState -> Int = state => 1")
+         (analysis (castam::analyze-source source))
+         (occurrence
+           (find-if
+            (lambda (entry)
+              (string= "state" (castam::semantic-occurrence-name entry)))
+            (castam::semantic-info-occurrences
+             (castam::analysis-result-semantic-info analysis))))
+         (formatted
+           (castam::lsp-format-occurrence-type occurrence "main")))
+    (is (null (castam::analysis-result-diagnostics analysis)))
+    (is (equal "OSState" formatted)))
+  (let* ((source "Tally = { count: Int }
+Fn = Int -> Int
+main: Tally -> Fn -> Int = tally => f => 1")
+         (analysis (castam::analyze-source source))
+         (occurrences
+           (castam::semantic-info-occurrences
+            (castam::analysis-result-semantic-info analysis)))
+         (formatted-for
+           (lambda (name)
+             (let ((occurrence
+                     (find-if
+                      (lambda (entry)
+                        (and (string= name
+                                      (castam::semantic-occurrence-name entry))
+                             (getf (castam::semantic-occurrence-details entry)
+                                   :parameter-p)))
+                      occurrences)))
+               (and occurrence
+                    (castam::lsp-format-occurrence-type occurrence "main"))))))
+    (is (null (castam::analysis-result-diagnostics analysis)))
+    (is (equal "Tally" (funcall formatted-for "tally")))
+    (is (equal "Fn" (funcall formatted-for "f"))))
+  (let* ((source "main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
+  w1 |> os.exit(io0)")
+         (analysis (castam::analyze-source source))
+         (occurrences
+           (castam::semantic-info-occurrences
+            (castam::analysis-result-semantic-info analysis)))
+         (formatted-for
+           (lambda (name)
+             (let ((occurrence
+                     (find-if
+                      (lambda (entry)
+                        (and (string= name
+                                      (castam::semantic-occurrence-name entry))
+                             (getf (castam::semantic-occurrence-details entry)
+                                   :local-binding-p)))
+                      occurrences)))
+               (and occurrence
+                    (castam::lsp-format-occurrence-type occurrence "main"))))))
+    (is (null (castam::analysis-result-diagnostics analysis)))
+    (is (equal "affine OSWorld(Running)" (funcall formatted-for "w1")))
+    (is (equal "affine IO" (funcall formatted-for "io0"))))
+  (let* ((source "PIN = newtype String
+MaybeInt = Maybe(Int)
+main: PIN -> MaybeInt -> Int = pin => m => 1")
+         (analysis (castam::analyze-source source))
+         (occurrences
+           (castam::semantic-info-occurrences
+            (castam::analysis-result-semantic-info analysis)))
+         (occurrence-for
+           (lambda (name)
+             (find-if
+              (lambda (entry)
+                (and (string= name (castam::semantic-occurrence-name entry))
+                     (getf (castam::semantic-occurrence-details entry)
+                           :parameter-p)))
+              occurrences))))
+    (is (null (castam::analysis-result-diagnostics analysis)))
+    (let ((pin (funcall occurrence-for "pin"))
+          (maybe (funcall occurrence-for "m")))
+      (is (equal "PIN"
+                 (castam::lsp-format-occurrence-type pin "main")))
+      (is (equal (list "PIN = newtype String")
+                 (castam::lsp-semantic-newtype-chain-lines
+                  (castam::semantic-occurrence-type pin) "main")))
+      (is (equal "MaybeInt"
+                 (castam::lsp-format-occurrence-type maybe "main")))
+      (is (equal "Maybe(Int)"
+                 (castam::lsp-format-occurrence-type
+                  maybe "main" :expand t))))))
 
 (test lsp-code-actions
   (let* ((root (cli-temp-directory))
@@ -2685,5 +2772,106 @@ badUse = _ => 0"))
                          (castam::json-object-get
                           (castam::json-object-get hover "contents")
                           "value")))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-hover-expands-aliases-and-newtypes
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "Tally = { count: Int }
+PIN = newtype String
+PIN2 = newtype PIN
+main: affine OSWorld(Ready) -> Tally -> PIN -> PIN2 -> Int =
+  w0 => tally => pin => pin2 => 1"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-open-message uri source)
+               (lsp-test-request
+                1 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "w0 =>")))
+               (lsp-test-request
+                2 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "tally =>")))
+               (lsp-test-request
+                3 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "pin =>")))
+               (lsp-test-request
+                4 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "Tally =")))
+               (lsp-test-request
+                5 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "pin2 =>")))
+               (lsp-test-request
+                6 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "PIN2 =")))
+               (lsp-test-request 7 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (flet ((hover-text (id)
+                    (let* ((response
+                             (find id messages
+                                   :key (lambda (message)
+                                          (castam::json-object-get
+                                           message "id"))
+                                   :test #'equal))
+                           (hover (and response
+                                       (castam::json-object-get
+                                        response "result"))))
+                      (and hover
+                           (castam::json-object-get
+                            (castam::json-object-get hover "contents")
+                            "value")))))
+             (let ((w0-hover (hover-text 1))
+                   (tally-hover (hover-text 2))
+                   (pin-hover (hover-text 3))
+                   (alias-hover (hover-text 4))
+                   (pin2-hover (hover-text 5))
+                   (pin2-def-hover (hover-text 6)))
+               (is (not (null w0-hover)))
+               (is (not (null tally-hover)))
+               (is (not (null pin-hover)))
+               (is (not (null alias-hover)))
+               (is (not (null pin2-hover)))
+               (is (not (null pin2-def-hover)))
+               (when w0-hover
+                 (is (search "w0: affine OSWorld(Ready)" w0-hover))
+                 (is (search "Expanded:" w0-hover))
+                 (is (search "w0: affine World(OSState)(Ready)"
+                             w0-hover)))
+               (when tally-hover
+                 (is (search "tally: Tally" tally-hover))
+                 (is (search "tally: { count: Int }" tally-hover)))
+               (when pin-hover
+                 (is (search "pin: PIN" pin-hover))
+                 (is (search "Expanded:" pin-hover))
+                 (is (search "PIN = newtype String" pin-hover)))
+               (when alias-hover
+                 (is (search "Tally = { count: Int }"
+                             alias-hover)))
+               (when pin2-hover
+                 (is (search "pin2: PIN2" pin2-hover))
+                 (is (search "PIN2 = newtype PIN" pin2-hover))
+                 (is (search "PIN = newtype String" pin2-hover)))
+               (when pin2-def-hover
+                 (is (search "PIN2 = newtype PIN" pin2-def-hover))
+                 (is (search "PIN = newtype String" pin2-def-hover))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))

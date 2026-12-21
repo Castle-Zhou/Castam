@@ -5,6 +5,7 @@
   id
   kind
   signature
+  expansion
   documentation
   path
   span
@@ -57,6 +58,8 @@
                         :kind kind
                         :signature
                         (semantic-definition-signature definition)
+                        :expansion
+                        (semantic-definition-expansion definition)
                         :documentation
                         (semantic-definition-documentation definition)
                         :path definition-path
@@ -87,6 +90,7 @@
                   :id id
                   :kind (lsp-workspace-entry-kind target)
                   :signature (lsp-workspace-entry-signature target)
+                  :expansion (lsp-workspace-entry-expansion target)
                   :documentation
                   (lsp-workspace-entry-documentation target)
                   :path (lsp-workspace-entry-path target)
@@ -106,6 +110,7 @@
                       :id id
                       :kind (lsp-workspace-entry-kind target)
                       :signature (lsp-workspace-entry-signature target)
+                      :expansion (lsp-workspace-entry-expansion target)
                       :documentation
                       (lsp-workspace-entry-documentation target)
                       :path (lsp-workspace-entry-path target)
