@@ -1075,9 +1075,12 @@
                           :total-p t
                           :pure-p t
                           :span span)))
-                  (let ((checked
-                          (finalize-core-definition
-                           state definition global-env)))
+                  (let* ((checked
+                           (finalize-core-definition
+                            state definition global-env))
+                         (checked
+                           (funcall 'finalize-definition-totality
+                                    state checked global-env)))
                     (setf (elaboration-state-global-env state)
                           (register-core-definition global-env checked)
                           (elaboration-state-definitions state)

@@ -1473,3 +1473,77 @@ main: () -> Bool = () =>
              (stdlib-format-source
               "n: Nat = fromInt(4)
 main: () -> Nat = () => n"))))
+
+(test oracle-inventory-and-purity-single-source
+  (is (null (castam::validate-oracle-inventory)))
+  (let* ((env (castam::prelude-oracle-environment))
+         (base-ids (mapcar #'car (castam::standard-core-environment))))
+    (is (= 98 (count-if (lambda (entry)
+                          (and (eq (castam::core-definition-kind (cdr entry))
+                                   :oracle)
+                               (not (member (car entry) base-ids
+                                            :test #'string=))))
+                        env))))
+  (let ((base (castam::standard-core-environment)))
+    (dolist (pair '(("std:divInt" . nil) ("std:modInt" . nil)
+                    ("std:divFloat" . t) ("std:addInt" . t)))
+      (let ((def (castam::lookup-core-definition base (car pair))))
+        (is (eq (not (null (cdr pair)))
+                (not (null (castam::core-definition-total-p def)))))))
+    (is (eq :non-total-in-type
+            (handler-case
+                (progn
+                  (castam::kernel-check-type-term-globals
+                   (castam::make-core-global :id "std:divInt") base)
+                  :ok)
+              (castam::core-type-error (c)
+                (castam::core-type-error-code c))))))
+  (dolist (id '("std:osPrintLine" "std:osPrintLineErr" "std:Reader.readAllLines"))
+    (let ((def (castam::lookup-core-definition (castam::prelude-oracle-environment) id)))
+      (is (not (castam::core-definition-pure-p def)))
+      (is (not (castam::core-definition-total-p def))))))
+
+(test sunk-pure-oracles-behavior-and-type-reduction
+  (is (equal "True" (stdlib-format-source "main: () -> Bool = () => eqBool(True, True)")))
+  (is (equal "False" (stdlib-format-source "main: () -> Bool = () => eqBool(True, False)")))
+  (is (equal "\"True\"" (stdlib-format-source "main: () -> String = () => showBool(True)")))
+  (is (equal "True"
+             (stdlib-format-source
+              "main: () -> Bool = () => let @Some(_) = integerToFin(0, 3) else False in True")))
+  (is (equal "True"
+             (stdlib-format-source
+              "main: () -> Bool = () => let @Some(_) = integerToFin(-1, 3) else True in False")))
+  (is (equal "True"
+             (stdlib-format-source
+              "main: () -> Bool = () => let @Some(_) = integerToFin(3, 3) else True in False")))
+  (is (equal "3"
+             (stdlib-format-source
+              "xs: Array(3, Int) = Array.fromVect([10, 20, 30])
+main: () -> Nat = () => lengthArray(xs)")))
+  (is (equal "30"
+             (stdlib-format-source
+              "xs: Array(1, Int) = Array.fromVect([10])
+ys: Array(2, Int) = Array.fromVect([20, 30])
+arr = Array.concat(xs, ys)
+main: () -> Int = () => let @Some(x) = Array.getAt(3, 2, arr) else 0 in x")))
+  (is (equal "True"
+             (stdlib-format-source
+              "xs: Array(3, Int) = Array.fromVect([10, 20, 30])
+main: () -> Bool = () => let @Some(_) = Array.getAt(3, 9, xs) else True in False")))
+  ;; Pure .ctm functions now reduce at the type level, unlike black-box oracles.
+  (is (not (castam::diagnostic-p
+            (castam:check-source
+             "p: Equal<Bool>(eqBool(True, True), True) = Refl
+main: Int = 0"))))
+  (is (not (castam::diagnostic-p
+            (castam:check-source
+             "p: Equal<String>(showBool(True), \"True\") = Refl
+main: Int = 0")))))
+
+(test lsp-builtin-virtual-type-signature-fixed
+  (let ((type-entry
+          (find "Type" (castam::lsp-builtin-declarations)
+                :key (lambda (entry) (getf entry :name)) :test #'string=)))
+    (is (not (null type-entry)))
+    (when type-entry
+      (is (string= "TypeUniverse(0)" (getf type-entry :display))))))

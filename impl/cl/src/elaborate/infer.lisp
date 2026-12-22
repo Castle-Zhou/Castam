@@ -1065,19 +1065,6 @@
            :context context)
           (return-from elaborate-variable-infer
             (values core type)))))
-    (let ((value-id (cdr (assoc name *builtin-value-names* :test #'string=))))
-      (when value-id
-        (let* ((core (make-core-global :id value-id :span span))
-               (type (infer-core-term global-env context core))
-               (definition (lookup-core-definition global-env value-id)))
-          (record-semantic-occurrence
-           state :name name :span span
-           :target-kind :global :target-id value-id
-           :type type
-           :definition-span (when definition
-                              (core-definition-span definition))
-           :context context)
-          (return-from elaborate-variable-infer (values core type)))))
     (let ((unique (lookup-unique-constructor state name)))
       (when unique
         (multiple-value-bind (core type)
@@ -2912,9 +2899,7 @@
              (object-bound
                (or (elaborate-context-lookup context object-name)
                    (lookup-surface-global
-                    (elaboration-state-names state) object-name)
-                   (cdr (assoc object-name *builtin-value-names*
-                               :test #'string=))))
+                    (elaboration-state-names state) object-name)))
              (oracle-id (or named-id
                             (and (not object-bound) builtin-id))))
         (when oracle-id
@@ -7718,17 +7703,24 @@
                (opaque-p
                  (core-signature-ends-in-universe-p adjusted))
                (id (format nil "~A:~A" module-name name))
+               (oracle-spec (lookup-builtin-oracle-spec id))
                (definition
                  (make-core-definition
                   :id id
                   :kind :oracle
                   :signature adjusted
                   :body nil
-                  :total-p (if (and (not effectful)
-                                    (or opaque-p total-functions-p))
-                               t nil)
-                  :pure-p (not effectful)
-                  :unrestricted-p unrestricted
+                  :total-p (if oracle-spec
+                               (oracle-spec-total-p oracle-spec)
+                               (if (and (not effectful)
+                                        (or opaque-p total-functions-p))
+                                   t nil))
+                  :pure-p (if oracle-spec
+                              (eq (oracle-spec-purity oracle-spec) :pure)
+                              (not effectful))
+                  :unrestricted-p (if oracle-spec
+                                      (oracle-spec-unrestricted-p oracle-spec)
+                                      unrestricted)
                   :result-erased-p nil
                   :value-multiplicity (stored-multiplicity multiplicity)
                   :span (surface-oracle-span declaration)))
@@ -8009,10 +8001,7 @@
          (state
            (make-elaboration-state
             :module-name module-name
-            :global-env base-environment
-            :module-effectful-oracle-names *prelude-effect-oracle-names*
-            :module-unrestricted-oracle-names *prelude-unrestricted-oracle-names*
-            :module-total-oracle-functions-p t))
+            :global-env base-environment))
          (pending nil)
          (diagnostics nil))
     (dolist (item (surface-program-items program))
@@ -8023,20 +8012,14 @@
                    diagnostics
                    (lambda ()
                      (elaborate-module-declarations
-                      state module-name (list item)
-                      :total-functions-p t
-                      :effectful-names *prelude-effect-oracle-names*
-                      :unrestricted-names *prelude-unrestricted-oracle-names*)
+                      state module-name (list item))
                      (record-top-level-semantic-definition state item nil)
                      nil))
                 (declare (ignore result ok))
                 (setf diagnostics new-diagnostics))
               (progn
                 (elaborate-module-declarations
-                 state module-name (list item)
-                 :total-functions-p t
-                 :effectful-names *prelude-effect-oracle-names*
-                 :unrestricted-names *prelude-unrestricted-oracle-names*)
+                 state module-name (list item))
                 (record-top-level-semantic-definition state item nil)))
           (if recover-p
               (multiple-value-bind (new-pending definition new-diagnostics)

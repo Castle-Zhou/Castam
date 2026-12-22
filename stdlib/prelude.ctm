@@ -206,7 +206,6 @@ namespace Array = {
   oracle toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A),
   oracle at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A,
   oracle modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n, A),
-  oracle getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A),
   oracle slice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A)) ->
     Maybe(Array(len, A))
 }
@@ -260,9 +259,11 @@ oracle channelSend: <A: Type | Unrestricted(A)>(affine IO, affine Sender(A), A) 
 oracle channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A)) ->
   { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO }
 
-oracle eqBool: (Bool, Bool) -> Bool
+eqBool: (Bool, Bool) -> Bool
+eqBool = (a, b) => if a then b else if b then False else True
 
-oracle showBool: Bool -> String
+showBool: Bool -> String
+showBool = b => if b then "True" else "False"
 
 oracle eqString: (String, String) -> Bool
 
@@ -693,15 +694,30 @@ namespace Char = {
   oracle fromInt: Int -> Maybe(Char)
 }
 
-oracle lengthArray: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
-
 oracle lengthVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
+
+lengthArray: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
+lengthArray = <A: Type, n: erase Nat>(arr) => lengthVect(Array.toVect(arr))
 
 oracle headVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A)
 
 oracle toListVect: <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
 
-oracle integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
+integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
+integerToFin <- (i, @Z) => None
+  <| (i, @S(k)) =>
+    if ltInt(i, 0) then None
+    else if eqInt(i, 0) then Some(FZ)
+    else
+      let r = integerToFin(addInt(i, negInt(1)), k) in
+      r |> ((@Some(f)) => Some(FS(f)) <| (@None) => None)
+
+namespace Array = {
+  getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
+  getAt = <A: Type>(n, i, arr) =>
+    let r = integerToFin(i, n) in
+    r |> ((@Some(fi)) => Some(Array.at(fi, arr)) <| (@None) => None)
+}
 
 oracle tailVect: <A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A)
 
@@ -729,13 +745,15 @@ Mul(Nat) = impl {
   mul = (left, right) => mulNat(left, right)
 }
 
-namespace Array = {
-  oracle concat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->
-    Array(plus(n, m), A)
-}
-
 oracle appendVect: <A: Type, n: erase Nat, m: erase Nat>(Vect(n, A), Vect(m, A)) ->
   Vect(plus(n, m), A)
+
+namespace Array = {
+  concat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->
+    Array(plus(n, m), A)
+  concat = <A: Type, n: Nat, m: Nat>(xs, ys) =>
+    Array.fromVect(appendVect(Array.toVect(xs), Array.toVect(ys)))
+}
 
 replicate: <A: Type>(n: Nat, A) -> Vect(n, A)
 replicate <- <A: Type>(

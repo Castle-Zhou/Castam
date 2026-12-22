@@ -968,7 +968,6 @@
             (prelude-snapshot-for-source *prelude-source*))))
         (seen (make-hash-table :test #'equal))
         (types nil)
-        (values nil)
         (oracles nil))
     (flet ((add-declaration (name id kind)
              (unless (gethash name seen)
@@ -988,7 +987,7 @@
                         (or formatted
                             (cond
                               ((string= name "Type")
-                               "TypeUniverse(1)")
+                               "TypeUniverse(0)")
                               ((eq kind :builtin-type) "Type")
                               (t "?")))))
                  (list :name name
@@ -1005,19 +1004,12 @@
                   (add-declaration (car entry) (cdr entry)
                                    :builtin-type)))
             (when declaration (push declaration types)))))
-      (dolist (entry *builtin-value-names*)
-        (let ((declaration
-                (add-declaration (car entry) (cdr entry) :alias)))
-          (when declaration (push declaration values))))
       (dolist (entry *builtin-oracle-names*)
         (let ((declaration
                 (add-declaration (car entry) (cdr entry) :oracle)))
           (when declaration (push declaration oracles))))
       (append
        (sort types #'string<
-             :key (lambda (declaration)
-                    (getf declaration :name)))
-       (sort values #'string<
              :key (lambda (declaration)
                     (getf declaration :name)))
        (sort oracles #'string<

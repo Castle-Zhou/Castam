@@ -21,6 +21,7 @@
                                (:file "serialize")
                                (:file "level")
                                (:file "builtins")
+                               (:file "oracle-specs")
                                (:file "eval")
                                (:file "readback")
                                (:file "conversion")

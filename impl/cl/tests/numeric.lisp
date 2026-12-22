@@ -315,3 +315,46 @@ main: () -> Int32 = () => useU(42 as Int32)")))
               "std/format"
               "main: () -> String = () => formatFixed(-0.0, 2)"
               :import-impl nil))))
+
+(test float-parse-rounding-and-subnormal-contract
+  ;; Runtime Float.parse handler path returns the subnormal for 5e-324.
+  (is (equal "True"
+             (stdlib-format-source
+              "main: () -> Bool = () => let @Some(v) = Float.parse(\"5e-324\") else False in ltFloat(0.0, v)")))
+  (is (equal "True"
+             (stdlib-format-source
+              "main: () -> Bool = () => let @Some(v) = Float.parse(\"0.1\") else False in eqFloat(v, 0.1)")))
+  (multiple-value-bind (ok v) (castam::oracle-parse-float-string "0.1")
+    (is (eq t ok))
+    (when ok (is (= v 0.1d0))))
+  (multiple-value-bind (ok v) (castam::oracle-parse-float-string "5e-324")
+    (is (eq t ok))
+    (when ok
+      (is (> v 0.0d0))
+      (is (< v 1.0d-320))))
+  (multiple-value-bind (ok v) (castam::oracle-parse-float-string "9007199254740994")
+    (is (eq t ok))
+    (when ok (is (= v 9007199254740994.0d0))))
+  (multiple-value-bind (ok v) (castam::oracle-parse-float-string "1e309")
+    (declare (ignore v))
+    (is (not ok)))
+  (multiple-value-bind (ok v) (castam::oracle-parse-float-string "1e-99999")
+    (is (eq t ok))
+    (when ok (is (= v 0.0d0))))
+  (dolist (bad '("" "." "#x10" "1d3" "foo" " 1.0" "1.0 " "1e"))
+    (multiple-value-bind (ok v) (castam::oracle-parse-float-string bad)
+      (declare (ignore v))
+      (is (not ok))))
+  (dolist (good '("0.5" "1." ".5" "+1.5e2" "-2.5e-1"))
+    (multiple-value-bind (ok v) (castam::oracle-parse-float-string good)
+      (declare (ignore v))
+      (is (eq t ok)))))
+
+(test float-non-finite-rounding-runtime-error
+  (dolist (expr '("Float.floor(1.0 / 0.0)"
+                  "Float.ceil(0.0 / 0.0)"
+                  "Float.round(0.0 / 0.0)"))
+    (let ((result (castam:run-source (format nil "main: () -> Int = () => ~A" expr))))
+      (is (castam::diagnostic-p result))
+      (when (castam::diagnostic-p result)
+        (is (eq :invalid-argument (castam::diagnostic-code result)))))))

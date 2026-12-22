@@ -533,20 +533,7 @@
     (nreverse result)))
 
 (defparameter *builtin-type-names*
-  (append
-   (builtin-type-name-alist)
-   (list (cons "String" "std:String")
-         (cons "Char" "std:Char")
-         (cons "Bool" *bool-type-id*)
-         (cons "Nat" "std:Nat")
-         (cons "Void" "std:Void")
-         (cons "Unit" "std:Unit")
-         (cons "IO" "std:IO")
-         (cons "World" "std:World")
-         (cons "TypeUniverse" "std:TypeUniverse")
-         (cons "Equal" *equal-type-id*))))
-
-(defparameter *builtin-value-names* nil)
+  (builtin-primitive-type-name-alist))
 
 (defparameter *builtin-oracle-names*
   (builtin-operator-name-alist))
@@ -602,22 +589,6 @@
           :details details
           :source *diagnostic-source*
           :path *diagnostic-path*)))
-
-(defparameter *prelude-effect-oracle-names*
-  '("osPrint" "osReadLine" "osRandomInt" "osStart"
-    "osExit" "osExitWithCode" "osExitFailure"
-    "osStdin" "osStdout" "osStderr"
-    "osOpenRead" "osOpenWrite" "osOpenAppend"
-    "osReadFile" "osWriteFile" "osAppendFile"
-    "osExists" "osListDir" "osGetEnv"
-    "osCurrentTimeMillis" "osPrintErr"
-    "Reader.readLine" "Reader.readAll" "Reader.close"
-    "Writer.writeString" "Writer.writeLine" "Writer.flush" "Writer.close"
-    "spawn" "actorSend" "actorStop" "actorJoin"
-    "channel" "channelSend" "channelRecv"))
-
-(defparameter *prelude-unrestricted-oracle-names*
-  '("Actor"))
 
 (defmacro with-elaboration-state-slots (state bindings &body body)
   (let ((state-var (gensym "STATE"))
@@ -923,8 +894,6 @@
         (dolist (entry *builtin-type-names*)
           (add-candidate (car entry) 2))
         (dolist (entry *builtin-oracle-names*)
-          (add-candidate (car entry) 2))
-        (dolist (entry *builtin-value-names*)
           (add-candidate (car entry) 2))
         (dolist (interface (elaboration-state-interfaces state))
           (dolist (method (funcall 'interface-info-methods interface))

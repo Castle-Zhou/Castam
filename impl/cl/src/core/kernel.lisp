@@ -141,7 +141,7 @@
     (core-wf-rec (core-wf-rec-span term))
     (t nil)))
 
-(defparameter *kernel-default-float-format* 'double-float)
+
 
 (defun standard-core-environment ()
   (flet ((global (id)

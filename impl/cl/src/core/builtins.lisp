@@ -107,36 +107,18 @@
 (defparameter *builtin-type-aliases*
   '(("Float64" . "std:Float")))
 
+;; Signatures for these seven native prelude operators live solely in
+;; stdlib/prelude.ctm oracle declarations; only the runtime dispatch tag is
+;; recorded here.
 (defparameter *builtin-extra-operator-descriptors*
   (list
-   (list :id "std:eqBool" :name "eqBool" :op :eq-bool :arity 2
-         :arg-types (list *bool-type-id* *bool-type-id*)
-         :result-type *bool-type-id*)
-   (list :id "std:showBool" :name "showBool" :op :show-bool :arity 1
-         :arg-types (list *bool-type-id*)
-         :result-type "std:String")
-   (list :id "std:eqString" :name "eqString" :op :eq-string :arity 2
-         :arg-types (list "std:String" "std:String")
-         :result-type *bool-type-id*)
-   (list :id "std:ltString" :name "ltString" :op :lt-string :arity 2
-         :arg-types (list "std:String" "std:String")
-         :result-type *bool-type-id*)
-   (list :id "std:concatString" :name "concatString" :op :concat-string :arity 2
-         :arg-types (list "std:String" "std:String")
-         :result-type "std:String")
-   (list :id "std:formatFloatFixed" :name "formatFloatFixed"
-         :op :format-float-fixed :arity 2
-         :arg-types (list "std:Float" "std:Nat")
-         :result-type "std:String")
-   (list :id "std:eqChar" :name "eqChar" :op :eq-char :arity 2
-         :arg-types (list "std:Char" "std:Char")
-         :result-type *bool-type-id*)
-   (list :id "std:ltChar" :name "ltChar" :op :lt-char :arity 2
-         :arg-types (list "std:Char" "std:Char")
-         :result-type *bool-type-id*)
-   (list :id "std:showChar" :name "showChar" :op :show-char :arity 1
-         :arg-types (list "std:Char")
-         :result-type "std:String")))
+   (list :id "std:eqString" :op :eq-string)
+   (list :id "std:ltString" :op :lt-string)
+   (list :id "std:concatString" :op :concat-string)
+   (list :id "std:formatFloatFixed" :op :format-float-fixed)
+   (list :id "std:eqChar" :op :eq-char)
+   (list :id "std:ltChar" :op :lt-char)
+   (list :id "std:showChar" :op :show-char)))
 
 (defun builtin-numeric-type-descriptors ()
   *builtin-numeric-types*)
@@ -199,44 +181,44 @@
      (list
       (list :id (format nil "std:eq~A" suffix)
             :name (format nil "eq~A" suffix)
-            :op :eq :arity 2 :type-id type-id
+            :op :eq :type-id type-id
             :arg-types (list type-id type-id)
             :result-type *bool-type-id*)
       (list :id (format nil "std:lt~A" suffix)
             :name (format nil "lt~A" suffix)
-            :op :lt :arity 2 :type-id type-id
+            :op :lt :type-id type-id
             :arg-types (list type-id type-id)
             :result-type *bool-type-id*)
       (list :id (format nil "std:add~A" suffix)
             :name (format nil "add~A" suffix)
-            :op :add :arity 2 :type-id type-id
+            :op :add :type-id type-id
             :arg-types (list type-id type-id)
             :result-type type-id)
       (list :id (format nil "std:mul~A" suffix)
             :name (format nil "mul~A" suffix)
-            :op :mul :arity 2 :type-id type-id
+            :op :mul :type-id type-id
             :arg-types (list type-id type-id)
             :result-type type-id)
       (list :id (format nil "std:neg~A" suffix)
             :name (format nil "neg~A" suffix)
-            :op :neg :arity 1 :type-id type-id
+            :op :neg :type-id type-id
             :arg-types (list type-id)
             :result-type type-id)
       (list :id (format nil "std:div~A" suffix)
             :name (format nil "div~A" suffix)
-            :op :div :arity 2 :type-id type-id
+            :op :div :type-id type-id
             :arg-types (list type-id type-id)
             :result-type type-id)
       (list :id (format nil "std:show~A" suffix)
             :name (format nil "show~A" suffix)
-            :op :show :arity 1 :type-id type-id
+            :op :show :type-id type-id
             :arg-types (list type-id)
             :result-type "std:String"))
      (when (eq (getf descriptor :kind) :integer)
        (list
         (list :id (format nil "std:mod~A" suffix)
               :name (format nil "mod~A" suffix)
-              :op :mod :arity 2 :type-id type-id
+              :op :mod :type-id type-id
               :arg-types (list type-id type-id)
               :result-type type-id))))))
 
@@ -246,28 +228,24 @@
     (list :id "std:floatFromInt"
           :name "floatFromInt"
           :op :int-to-float
-          :arity 1
           :type-id "std:Float"
           :arg-types (list "std:Int")
           :result-type "std:Float")
     (list :id "std:float32FromInt"
           :name "float32FromInt"
           :op :int-to-float
-          :arity 1
           :type-id "std:Float32"
           :arg-types (list "std:Int")
           :result-type "std:Float32")
     (list :id "std:float32ToFloat"
           :name "float32ToFloat"
           :op :float-to-float
-          :arity 1
           :type-id "std:Float"
           :arg-types (list "std:Float32")
           :result-type "std:Float")
     (list :id "std:floatToFloat32"
           :name "floatToFloat32"
           :op :float-to-float
-          :arity 1
           :type-id "std:Float32"
           :arg-types (list "std:Float")
           :result-type "std:Float32"))
@@ -282,15 +260,13 @@
             (list :id (format nil "std:~AToInt" lower)
                   :name (format nil "~AToInt" lower)
                   :op :fixed-to-int
-                  :arity 1
-                  :type-id id
+                          :type-id id
                   :arg-types (list id)
                   :result-type "std:Int")
             (list :id (format nil "std:intTo~A" name)
                   :name (format nil "intTo~A" name)
                   :op :int-to-fixed
-                  :arity 1
-                  :type-id id
+                          :type-id id
                   :arg-types (list "std:Int")
                   :result-type id))))))
 
@@ -324,6 +300,16 @@
    :unrestricted-p (getf descriptor :unrestricted-p)
    :runtime-representation (getf descriptor :runtime-representation)))
 
+(defun builtin-operator-total-p (descriptor)
+  (let ((op (getf descriptor :op))
+        (type-id (getf descriptor :type-id)))
+    (not (and (member op '(:div :mod) :test #'eq)
+              type-id
+              (let ((type-descriptor
+                      (builtin-numeric-type-descriptor-by-id type-id)))
+                (and type-descriptor
+                     (eq (getf type-descriptor :kind) :integer)))))))
+
 (defun builtin-operator-definition (descriptor)
   (let* ((arg-types (getf descriptor :arg-types))
          (binders
@@ -345,7 +331,7 @@
      :kind :oracle
      :signature signature
      :body nil
-     :total-p t
+     :total-p (builtin-operator-total-p descriptor)
      :pure-p t)))
 
 (defun builtin-equal-type-definition ()
