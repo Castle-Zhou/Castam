@@ -39,7 +39,8 @@
                                (:file "totality")))
                  (:module "runtime"
                   :serial t
-                  :components ((:file "value")
+                  :components ((:file "primitive-runtime")
+                               (:file "value")
                                (:file "erase")
                                (:file "backend")
                                (:file "scheduler")
@@ -86,6 +87,7 @@
                  (:file "numeric")
                  (:file "conformance")
                  (:file "runtime")
+                 (:file "primitive-runtime")
                  (:file "runtime-interface")
                  (:file "end-to-end")
                  (:file "analysis")
