@@ -171,6 +171,17 @@
         (elaborate-pattern-node
          state pattern subject-type subject-value nil nil multiplicity)
       (declare (ignore seen))
+      (let ((keyword-binding
+              (find-if
+               (lambda (binding)
+                 (surface-keyword-name-p (pattern-binding-name binding)))
+               bindings)))
+        (when keyword-binding
+          (elaborate-fail
+           :reserved-name
+           (format nil "keyword ~S cannot be used as a binding name"
+                   (pattern-binding-name keyword-binding))
+           pattern)))
       (make-pattern-plan
        :bindings bindings
        :irrefutable-p (not refutable)

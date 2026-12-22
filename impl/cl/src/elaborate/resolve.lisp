@@ -897,7 +897,8 @@
   (lookup-unique-constructor state name))
 
 (defun reserved-surface-name-p (name)
-  (member name *reserved-surface-names* :test #'string=))
+  (or (member name *reserved-surface-names* :test #'string=)
+      (surface-keyword-name-p name)))
 
 (defun lookup-surface-global (names name)
   (cdr (assoc name names :test #'string=)))

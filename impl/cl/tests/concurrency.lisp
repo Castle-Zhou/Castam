@@ -222,7 +222,7 @@ main = w0 =>
       let @{ res = result, io3 = io } = rr in
       res |> ( (@Msg(v, rx1)) => { state = St(v), io = io3 }
              <| (@Closed) => { state = St(0), io = io3 } )) in
-  let @{ io3 = io, as = actor, js = join } =
+  let @{ io3 = io, a2 = actor, js = join } =
     spawn<State, GoMsg>(io2, St(0), (st, m, io) =>
       let @Go = m in
       let @St(cur) = st in
@@ -231,7 +231,7 @@ main = w0 =>
       res |> ( (@Sent(tx1)) => { state = St(1), io = io4 }
              <| (@Closed) => { state = St(0), io = io4 } )) in
   let io4 = sendGo(ar, io3) in
-  let io5 = sendGo(as, io4) in
+  let io5 = sendGo(a2, io4) in
   let @{ sv = state, io6 = io } = actorJoin<State>(jr, io5) in
   let @{ ss = state, io7 = io } = actorJoin<State>(js, io6) in
   let @St(v) = sv in

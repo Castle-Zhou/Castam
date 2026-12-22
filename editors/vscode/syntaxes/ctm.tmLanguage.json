@@ -119,7 +119,7 @@
       "patterns": [
         {
           "name": "keyword.control.ctm",
-          "match": "\\b(?:if|then)\\b"
+          "match": "\\b(?:if|then|impossible)\\b"
         },
         {
           "name": "keyword.control.ctm",
@@ -131,11 +131,11 @@
         },
         {
           "name": "keyword.other.ctm",
-          "match": "\\b(?:where|do|in|as|module|rewrite)\\b"
+          "match": "\\b(?:where|do|in|as|rewrite)\\b"
         },
         {
           "name": "storage.type.ctm",
-          "match": "\\b(?:choice|newtype|total|interface|impl|mutual|impossible|oracle|namespace)\\b"
+          "match": "\\b(?:choice|newtype|interface|impl|mutual|oracle|namespace)\\b"
         },
         {
           "name": "keyword.control.import.ctm",
@@ -143,7 +143,7 @@
         },
         {
           "name": "storage.modifier.ctm",
-          "match": "\\b(?:affine|linear|erase)\\b"
+          "match": "\\b(?:affine|linear|erase|total)\\b"
         }
       ]
     },

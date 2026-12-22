@@ -139,6 +139,15 @@
              lexeme
              (token-lexeme (parser-peek parser))))))
 
+(defparameter *surface-keywords*
+  '("affine" "as" "choice" "do" "else" "erase" "export" "exportImpl"
+    "if" "impl" "import" "importImpl" "impossible" "in" "interface"
+    "let" "linear" "mutual" "namespace" "newtype" "oracle" "rewrite"
+    "then" "total" "where"))
+
+(defun surface-keyword-name-p (name)
+  (and (member name *surface-keywords* :test #'string=) t))
+
 (defun parser-keyword-p (parser lexeme)
   "check if the current token is keyword identifier `lexeme'"
   (let ((token (parser-peek parser)))

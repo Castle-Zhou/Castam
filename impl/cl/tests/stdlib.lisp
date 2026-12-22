@@ -1329,6 +1329,21 @@ main: () -> Bool = () => show(p) == \"{ first = 1, second = \\\"x\\\" }\""))))
              (stdlib-format-source
               "main: () -> Maybe(Float) = () =>
   Float.parse(\"bad\")")))
+  (is (equal "[True, True, True, True, True, True, True]"
+             (stdlib-format-source
+              "nf: Maybe(Float) = None
+s1: Maybe(Float) = Some(1.0)
+s05: Maybe(Float) = Some(0.5)
+s150: Maybe(Float) = Some(150.0)
+sneg: Maybe(Float) = Some(-0.25)
+main: () -> List(Bool) = () =>
+  [Float.parse(\"#x10\") == nf,
+   Float.parse(\"1d3\") == nf,
+   Float.parse(\"foo\") == nf,
+   Float.parse(\"1.\") == s1,
+   Float.parse(\".5\") == s05,
+   Float.parse(\"1.5e2\") == s150,
+   Float.parse(\"-2.5e-1\") == sneg]")))
   (is (equal "[65, 97]"
              (stdlib-format-source
               "main: () -> List(Int) = () =>

@@ -758,3 +758,36 @@ y = 2")))))
                 (castam::surface-application-function node)))))
   (signals castam::parser-error (expr "rewrite {}"))
   (signals castam::parser-error (expr "rewrite { Refl }")))
+
+(test surface-keyword-tables-agree
+  (let* ((path (asdf:system-relative-pathname
+                "castam" "../../editors/vscode/syntaxes/ctm.tmLanguage.json"))
+         (json (castam::json-parse-string (uiop:read-file-string path)))
+         (repo (castam::json-object-get json "repository"))
+         (keywords-node (castam::json-object-get repo "keywords"))
+         (patterns (castam::json-array-items
+                    (castam::json-object-get keywords-node "patterns")))
+         (tokens (make-hash-table :test #'equal)))
+    (labels ((alnum-p (ch)
+               (or (and (char>= ch #\a) (char<= ch #\z))
+                   (and (char>= ch #\A) (char<= ch #\Z))
+                   (and (char>= ch #\0) (char<= ch #\9))))
+             (collect (text)
+               (let ((start nil)
+                     (length (length text)))
+                 (loop for i from 0 below length do
+                   (if (alnum-p (char text i))
+                       (unless start (setf start i))
+                       (when start
+                         (setf (gethash (subseq text start i) tokens) t)
+                         (setf start nil))))
+                 (when start
+                   (setf (gethash (subseq text start length) tokens) t)))))
+      (dolist (pattern patterns)
+        (collect (castam::json-object-get pattern "match"))))
+    (is (equal (sort (copy-list castam::*surface-keywords*) #'string<)
+               (sort (copy-list castam::*lsp-keywords*) #'string<)))
+    (dolist (keyword castam::*surface-keywords*)
+      (is (gethash keyword tokens) "VS Code keyword pattern missing ~S" keyword))
+    (is (not (gethash "module" tokens)))
+    (is (= 25 (length castam::*surface-keywords*)))))

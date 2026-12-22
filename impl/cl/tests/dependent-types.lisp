@@ -791,3 +791,21 @@ withLet <-
   (is (eq :parse-error (dependent-code "f = rewrite { Refl }")))
   (is (eq :duplicate-definition
           (dependent-code "rewrite: (Int) -> Int = (x) => x"))))
+
+(test surface-keywords-cannot-be-bound
+  (dolist (keyword castam::*surface-keywords*)
+    (is (not (eq :ok (dependent-raw-code
+                      (format nil "f: (Int) -> Int = (~A) => ~A" keyword keyword))))
+        "parameter binding should reject keyword ~A" keyword)
+    (is (not (eq :ok (dependent-raw-code
+                      (format nil "main: () -> Int = () => let ~A = 1 in ~A"
+                              keyword keyword))))
+        "let binding should reject keyword ~A" keyword))
+  (is (eq :ok
+          (dependent-raw-code "f: (Int) -> Int = (Refl) => Refl"))
+      "local shadowing of builtin names remains allowed")
+  (is (eq :ok
+          (dependent-raw-code "r = { as = 1, let = 2 }
+v = r.as + r.let
+"))
+      "keyword record field keys remain allowed"))

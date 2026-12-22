@@ -2502,10 +2502,7 @@
     "operator" "constructor"))
 
 (defparameter *lsp-keywords*
-  '("import" "importImpl" "export" "exportImpl" "oracle"
-    "namespace" "interface" "impl" "choice" "newtype" "total" "mutual"
-    "where" "let" "do" "rewrite" "in" "if" "then" "else" "affine" "linear"
-    "erase" "as" "module"))
+  (copy-list *surface-keywords*))
 
 (defparameter *lsp-operator-lexemes*
   '("->" "<-" "=>" "|>" "<|" "==" "!=" "<=" ">=" "&&" "||"

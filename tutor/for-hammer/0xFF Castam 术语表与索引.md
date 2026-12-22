@@ -64,31 +64,36 @@
 
 ## 关键字
 
-| 关键字                        | 用途                                                  | 示例                                                  |
-| ----------------------------- | ----------------------------------------------------- | ----------------------------------------------------- |
-| `newtype`（类型前）           | 给组合 / `choice` 名义身份                            | `A = newtype { q: Int }`                              |
-| `newtype`（构造子前）         | 构造子进全局表，程序内唯一                            | `newtype True`                                        |
-| `mutual`                      | 互递归块                                              | `c = mutual { ... }`                                  |
-| `total`                       | 函数类型正常产生结果的保证                            | `total (Nat -> Nat)`                                  |
-| `choice`                      | 变体类型                                              | `Maybe = (A: Type) => choice { Some(A), None }`       |
-| `interface`                   | 接口声明                                              | `Eq = interface (A: Type) => { eq: (A, A) -> Bool }`  |
-| `impl`                        | 实例实现                                              | `Eq(Int) = impl { eq = eqInt }`                       |
-| `export` / `exportImpl`       | 导出值和实现                                          | `export { Color }`                                    |
-| `import` / `importImpl`       | 导入值和实现                                          | `import("src/color")`                                 |
-| `if` / `then` / `else`        | 条件表达式                                            | `if b then x else y`                                  |
-| `let` / `in`                  | 模式绑定，可失败模式需要 `else`                       | `let @ = { x = 1 } in x`                              |
-| `where`                       | 局部绑定组合或打开命名空间                            | `x where { ... }`。`x where PIN`                      |
-| `as`                          | 类型标注 / 同表示 newtype 转换                        | `x as Int`、`42 as Int32`                             |
-| 固定宽度整数                  | 二进制补码固定位宽整数                                | `Int8`..`Int64`、`UInt8`..`UInt64`；显式转换按位截断/扩展 |
-| `Cast`                        | 总能成功的显式类型转换接口                            | `Cast(Int, Int32)`、`Cast(Int, Float)`                |
-| `Show`                        | 规范无参数字符串表示接口                              | `show: (A) -> String`                                 |
-| `erase` / `affine` / `linear` | 多重性                                                | `affine World(M)(s)`                                  |
-| `oracle`                      | 声明实现来自运行时、FFI 或内建                        | `oracle cSqrt: (Float) -> Float`                      |
-| `impossible`                  | 不可能分支                                            | `(@Refl) => impossible`                               |
-| `TypeUniverse`                | 宇宙层级构造器。`TypeUniverse(i): TypeUniverse(S(i))` | `Type = TypeUniverse(0)`                              |
-| `Type`                        | 第 0 层宇宙。`TypeUniverse(0)` 的简写                 | `Int: Type`                                           |
-| 累积（cumulativity）          | 低层类型可直接用于更高层                              | `A: TypeUniverse(i)`，`i ≤ j` 时 `A: TypeUniverse(j)` |
-| `_`                           | 通配符 / section 参数                                 | `(@Cons(_, cdr))`                                     |
+Castam 的语法关键字共 25 个。它们不能作为变量或参数绑定名（也不可以顶层重定义），但可以用作记录的字段键和投影键（如 `{ as = 1 }`、`r.as`）。模块由 `.ctm` 文件与 `project.ctm` 清单描述，没有 `module` 语句，`module` 不是关键字。
+
+| 关键字                            | 用途                               | 示例                                              |
+| --------------------------------- | ---------------------------------- | ------------------------------------------------- |
+| `import` / `importImpl`           | 导入模块值 / 导入实现              | `import("src/color")`                             |
+| `export` / `exportImpl`           | 导出值 / 导出实现                  | `export { Color }`                                |
+| `choice` / `newtype`              | 变体类型 / 名义包装与唯一构造子    | `Maybe = (A: Type) => choice { Some(A), None }`   |
+| `interface` / `impl`              | 接口声明 / 接口实现                | `Eq(Int) = impl { eq = eqInt }`                   |
+| `oracle` / `namespace`            | 运行时或内建来源声明 / 类型命名空间 | `namespace Array = { ... }`                       |
+| `mutual` / `total`                | 互递归块 / 函数正常返回保证        | `mutual { ... }`、`total (Nat -> Nat)`            |
+| `if` / `then` / `else`            | 条件表达式                         | `if b then x else y`                              |
+| `let` / `in` / `where`            | 模式绑定 / 局部绑定与命名空间打开  | `let x = 1 in x`、`x where { ... }`               |
+| `do`                              | 令牌穿线块                         | `do (io) { ... }`                                 |
+| `as`                              | 类型标注 / newtype 转换            | `x as Int`                                        |
+| `affine` / `linear` / `erase`     | 多重性                             | `affine World(M)(s)`                              |
+| `rewrite`                         | 等式改写与顺序改写块               | `rewrite(p, x)`、`rewrite { p, x }`               |
+| `impossible`                      | 不可能分支                         | `(@Refl) => impossible`                           |
+
+### 相关内建名称与概念（非关键字）
+
+| 名称或概念       | 说明                                                                   |
+| ---------------- | ---------------------------------------------------------------------- |
+| `TypeUniverse`   | 宇宙层级构造器，`TypeUniverse(i): TypeUniverse(S(i))`                  |
+| `Type`           | `TypeUniverse(0)` 的简写                                               |
+| `Equal` / `Refl` | 等式类型与等式证明构造子，证明在类型检查时定义性无关                   |
+| `Cast`           | 总能成功的显式类型转换接口，如 `Cast(Int, Int32)`                      |
+| `Show`           | 字符串表示接口，`show: (A) -> String`                                  |
+| 固定宽度整数     | `Int8`..`Int64`、`UInt8`..`UInt64`；转换按位截断或扩展                 |
+| 累积             | 低层类型可直接用作更高层类型，如 `A: TypeUniverse(i)` 可用于更高层     |
+| `_`              | 通配符 / section 参数，如 `(@Cons(_, cdr))`                            |
 
 ## 语法速查
 

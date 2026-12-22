@@ -828,6 +828,8 @@ Float.min: (Float, Float) -> Float
 Float.max: (Float, Float) -> Float
 ```
 
+`Float.parse` 接受标准十进制浮点语法：可选正负号、十进制数字、可选小数点与数字、可选 `e`/`E` 指数及其正负号；不识别十六进制或其他宿主数字字面量。`Float.round` 使用 round-half-to-even 语义，`Char.fromInt` 拒绝负数和 surrogate 码点。
+
 ## 固定宽度数值类型
 
 ```ctm
