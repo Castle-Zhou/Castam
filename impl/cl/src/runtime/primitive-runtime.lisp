@@ -68,7 +68,14 @@
              #:get-env
              #:current-time-millis
              #:random-int-in-range
-             #:exit-code-error)))
+             #:exit-code-error
+             #:primitive-op
+             #:primitive-op-p
+             #:primitive-op-id
+             #:primitive-op-arity
+             #:primitive-op-semantics-domain
+             #:*primitive-runtime-ops*
+             #:primitive-runtime-call)))
 
 (in-package #:castam-primitive-runtime)
 
@@ -740,3 +747,302 @@
        (list :code :invalid-argument
              :message "exitFailure requires an exit code between 1 and 255"
              :value code)))))
+
+(defstruct primitive-op
+  (id nil :type string)
+  fn
+  (arity 0 :type integer)
+  (semantics-domain nil))
+
+(defparameter *pr-numeric-types*
+  (list
+   '(:suffix "Int" :kind :integer :bits nil :signed t)
+   '(:suffix "Float" :kind :float :bits 64 :signed nil)
+   '(:suffix "Float32" :kind :float :bits 32 :signed nil)
+   '(:suffix "Int8" :kind :integer :bits 8 :signed t)
+   '(:suffix "Int16" :kind :integer :bits 16 :signed t)
+   '(:suffix "Int32" :kind :integer :bits 32 :signed t)
+   '(:suffix "Int64" :kind :integer :bits 64 :signed t)
+   '(:suffix "UInt8" :kind :integer :bits 8 :signed nil)
+   '(:suffix "UInt16" :kind :integer :bits 16 :signed nil)
+   '(:suffix "UInt32" :kind :integer :bits 32 :signed nil)
+   '(:suffix "UInt64" :kind :integer :bits 64 :signed nil)))
+
+(defun pr-register-op (table id arity domain fn)
+  (setf (gethash id table)
+        (make-primitive-op :id id :fn fn :arity arity
+                           :semantics-domain domain)))
+
+(defun build-primitive-runtime-ops ()
+  (let ((table (make-hash-table :test #'equal))
+        (ops '((:eq :eq "eq" 2)
+               (:lt :lt "lt" 2)
+               (:add :add "add" 2)
+               (:mul :mul "mul" 2)
+               (:neg :neg "neg" 1)
+               (:div :div "div" 2)
+               (:show :show "show" 1))))
+    (dolist (type *pr-numeric-types*)
+      (let ((kind (getf type :kind))
+            (bits (getf type :bits))
+            (signed (getf type :signed))
+            (suffix (getf type :suffix)))
+        (dolist (spec ops)
+          (destructuring-bind (op op-tag label arity) spec
+            (declare (ignore op-tag))
+            (let ((id (format nil "std:~A~A" label suffix))
+                  (op op))
+              (pr-register-op
+               table id arity (and (eq kind :float) :float)
+               (lambda (args params)
+                 (let* ((coerced (if (eq kind :float)
+                                     (mapcar (lambda (x)
+                                               (coerce x (float-type-for-bits bits)))
+                                             args)
+                                     args))
+                        (kind-copy kind)
+                        (bits-copy bits)
+                        (signed-copy signed))
+                   (multiple-value-bind (result err)
+                       (numeric-op op kind-copy coerced params)
+                     (if err
+                         (values nil err)
+                         (values
+                          (cond
+                            ((member op '(:eq :lt) :test #'eq) result)
+                            ((eq op :show) result)
+                            ((eq kind-copy :integer)
+                             (wrap-fixed-integer result bits-copy signed-copy))
+                            (t (coerce result (float-type-for-bits bits-copy))))
+                          nil)))))))))
+        (when (eq kind :integer)
+          (let ((id (format nil "std:mod~A" suffix)))
+            (pr-register-op
+             table id 2 nil
+             (lambda (args params)
+               (declare (ignore params))
+               (multiple-value-bind (result err)
+                   (numeric-op :mod :integer args nil)
+                 (if err
+                     (values nil err)
+                     (values (wrap-fixed-integer result bits signed) nil)))))))))
+    (pr-register-op table "std:floatFromInt" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (conversion-op :int-to-float (first args) nil 64 nil) nil)))
+    (pr-register-op table "std:float32FromInt" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (conversion-op :int-to-float (first args) nil 32 nil) nil)))
+    (pr-register-op table "std:float32ToFloat" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (conversion-op :float-to-float (first args) 32 64 nil) nil)))
+    (pr-register-op table "std:floatToFloat32" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (conversion-op :float-to-float (first args) 64 32 nil) nil)))
+    (dolist (type *pr-numeric-types*)
+      (let ((kind (getf type :kind))
+            (bits (getf type :bits))
+            (signed (getf type :signed))
+            (name (getf type :suffix)))
+        (when (and (eq kind :integer) bits)
+          (let ((lower (string-downcase name)))
+            (pr-register-op
+             table (format nil "std:~AToInt" lower) 1 nil
+             (let ((b bits) (s signed))
+               (lambda (args params)
+                 (declare (ignore params))
+                 (values (conversion-op :fixed-to-int (first args) b b s) nil))))
+            (pr-register-op
+             table (format nil "std:intTo~A" name) 1 nil
+             (let ((b bits) (s signed))
+               (lambda (args params)
+                 (declare (ignore params))
+                 (values (conversion-op :int-to-fixed (first args) nil b s) nil))))))))
+    (pr-register-op table "std:eqString" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-eq (first args) (second args)) nil)))
+    (pr-register-op table "std:ltString" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-lt (first args) (second args)) nil)))
+    (pr-register-op table "std:concatString" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-concat (first args) (second args)) nil)))
+    (pr-register-op table "std:formatFloatFixed" 2 :float
+                    (lambda (args params)
+                      (values (format-fixed-float (first args) (second args) params) nil)))
+    (pr-register-op table "std:eqChar" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (chr-eq (first args) (second args)) nil)))
+    (pr-register-op table "std:ltChar" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (chr-lt (first args) (second args)) nil)))
+    (pr-register-op table "std:showChar" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (chr-show (first args)) nil)))
+    (pr-register-op table "std:Int.parse" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (multiple-value-bind (value ok) (parse-int (first args))
+                        (values (if ok (list :some value) '(:none)) nil))))
+    (pr-register-op table "std:Float.parse" 1 :float
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (multiple-value-bind (value ok) (parse-float (first args))
+                        (values (if ok (list :some value) '(:none)) nil))))
+    (dolist (spec '((:floor "std:Float.floor") (:ceil "std:Float.ceil") (:round "std:Float.round")))
+      (destructuring-bind (kind id) spec
+        (pr-register-op table id 1 :float
+                        (let ((k kind))
+                          (lambda (args params)
+                            (float-round (first args) k params))))))
+    (pr-register-op table "std:Seed.fromInt" 1 :seed-prng
+                    (lambda (args params)
+                      (values (seed-from-int (first args) params) nil)))
+    (pr-register-op table "std:Seed.next" 1 :seed-prng
+                    (lambda (args params)
+                      (multiple-value-bind (next-state value) (seed-next (first args) params)
+                        (values (list value next-state) nil))))
+    (pr-register-op table "std:String.length" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-length (first args)) nil)))
+    (pr-register-op table "std:String.charAt" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (multiple-value-bind (char ok) (str-char-at (second args) (first args))
+                        (values (if ok (list :some char) '(:none)) nil))))
+    (pr-register-op table "std:String.toChars" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-to-chars (first args)) nil)))
+    (pr-register-op table "std:String.fromChars" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-from-chars (first args)) nil)))
+    (pr-register-op table "std:String.substring" 3 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-substring (first args) (second args) (third args)) nil)))
+    (pr-register-op table "std:String.lines" 1 :string
+                    (lambda (args params)
+                      (values (str-lines (first args) params) nil)))
+    (pr-register-op table "std:String.words" 1 :string
+                    (lambda (args params)
+                      (values (str-words (first args) params) nil)))
+    (pr-register-op table "std:String.split" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-split (first args) (second args)) nil)))
+    (pr-register-op table "std:String.join" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-join (first args) (second args)) nil)))
+    (pr-register-op table "std:String.trim" 1 :string
+                    (lambda (args params)
+                      (values (str-trim (first args) params) nil)))
+    (pr-register-op table "std:String.startsWith" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-starts-with (first args) (second args)) nil)))
+    (pr-register-op table "std:String.endsWith" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-ends-with (first args) (second args)) nil)))
+    (pr-register-op table "std:String.toUpper" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-to-upper (first args)) nil)))
+    (pr-register-op table "std:String.toLower" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-to-lower (first args)) nil)))
+    (pr-register-op table "std:String.contains" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (str-contains (first args) (second args)) nil)))
+    (pr-register-op table "std:Char.isDigit" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (chr-is-digit (first args)) nil)))
+    (pr-register-op table "std:Char.isAlpha" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (chr-is-alpha (first args)) nil)))
+    (pr-register-op table "std:Char.isSpace" 1 :string
+                    (lambda (args params)
+                      (values (chr-is-space (first args) params) nil)))
+    (pr-register-op table "std:Char.toUpper" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (chr-to-upper (first args)) nil)))
+    (pr-register-op table "std:Char.toLower" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (chr-to-lower (first args)) nil)))
+    (pr-register-op table "std:Char.toInt" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (chr-to-int (first args)) nil)))
+    (pr-register-op table "std:Char.fromInt" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (multiple-value-bind (char ok) (chr-from-int (first args))
+                        (values (if ok (list :some char) '(:none)) nil))))
+    (pr-register-op table "std:Array.at" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (multiple-value-bind (element ok) (vec-at (second args) (first args))
+                        (if ok
+                            (values element nil)
+                            (values nil
+                                    (list :code :array-index-out-of-range
+                                          :message "array index is out of bounds"
+                                          :value (first args)))))))
+    (pr-register-op table "std:Array.modify" 3 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (multiple-value-bind (modified ok)
+                          (vec-modify (third args) (first args) (second args))
+                        (if ok
+                            (values modified nil)
+                            (values nil
+                                    (list :code :array-index-out-of-range
+                                          :message "array index is out of bounds"
+                                          :value (first args)))))))
+    (pr-register-op table "std:Array.slice" 4 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (multiple-value-bind (slice ok)
+                          (vec-slice (first args) (second args) (third args) (fourth args))
+                        (values (if ok (list :some slice) '(:none)) nil))))
+    (pr-register-op table "std:intMeasure" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (int-to-nat-count (first args)) nil)))
+    table))
+
+(defparameter *primitive-runtime-ops* (build-primitive-runtime-ops))
+
+(defun primitive-runtime-call (id native-args &optional semantics-entries)
+  (let ((entry (gethash id *primitive-runtime-ops*)))
+    (cond
+      ((null entry)
+       (values nil (list :code :unknown-primitive
+                         :message (format nil "unknown primitive ~A" id))))
+      ((/= (length native-args) (primitive-op-arity entry))
+       (values nil (list :code :arity-mismatch
+                         :message "primitive argument count mismatch"
+                         :value id)))
+      (t
+       (let ((params (cdr (assoc (primitive-op-semantics-domain entry)
+                                 semantics-entries))))
+         (funcall (primitive-op-fn entry) native-args params))))))
