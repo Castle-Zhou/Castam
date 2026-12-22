@@ -131,6 +131,16 @@
   arguments
   span)
 
+;; sequential equality rewrite block
+(defstruct surface-rewrite-block
+  steps
+  final
+  span)
+
+(defun surface-rewrite-block-items (node)
+  (append (surface-rewrite-block-steps node)
+          (list (surface-rewrite-block-final node))))
+
 ;; function's implicit application
 (defstruct surface-implicit-application
   function
@@ -454,6 +464,10 @@
          (surface-application-function node))
        ,@(mapcar #'surface-ast->s-expression
                  (surface-application-arguments node))))
+    (surface-rewrite-block
+     `(:rewrite-block
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-rewrite-block-items node))))
     (surface-implicit-application
      `(:implicit-application
        ,(surface-ast->s-expression

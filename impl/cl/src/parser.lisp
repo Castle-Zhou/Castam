@@ -1116,6 +1116,27 @@
          :span (span-between start-token (parser-peek parser -1))
          :threaded-p threaded-p)))))
 
+(defun parse-rewrite-block (parser)
+  "parse a sequential rewrite block after the rewrite keyword"
+  (let ((start-token (parser-expect-keyword parser "rewrite"))
+        (items '()))
+    (parser-expect-punctuator parser "{")
+    (loop until (parser-punctuator-p parser "}")
+          do (push (parse-expression parser) items)
+          (when (parser-punctuator-p parser ",")
+            (parser-consume parser)))
+    (let* ((end-token (parser-expect-punctuator parser "}"))
+           (items (nreverse items)))
+      (unless (>= (length items) 2)
+        (error 'parser-error
+               :message
+               "rewrite block expects at least one proof and a final expression"
+               :token start-token))
+      (make-surface-rewrite-block
+       :steps (butlast items)
+       :final (car (last items))
+       :span (span-between start-token end-token)))))
+
 (defun parse-do (parser)
   "parse a do block"
   (let ((start-token (parser-expect-keyword parser "do")))
@@ -1259,6 +1280,13 @@
       (parse-let parser))
      ((parser-keyword-p parser "do")
       (parse-do parser))
+     ((parser-keyword-p parser "rewrite")
+      (if (token-punctuator-p (parser-peek parser 1) "{")
+          (parse-rewrite-block parser)
+          (let ((token (parser-consume parser)))
+            (make-surface-variable
+             :name "rewrite"
+             :span (token-span token)))))
      ((parser-keyword-p parser "interface")
       (parse-interface parser))
      ((parser-keyword-p parser "mutual")

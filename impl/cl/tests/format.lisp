@@ -389,3 +389,19 @@ named = ?todo"))
   (let ((source "main: Bool = let y = True in let x = False else !y in x"))
     (is (format-source-ast-equal-p source))
     (is (search "else !y" (format-ok source)))))
+
+(test format-rewrite-block
+  (let* ((source "f <-
+  (@S(k), m) => rewrite { plusComm(k, m), plusS(m, k), Refl }
+g <-
+  (@S(k), m) => rewrite { plusComm(plus(k, m), secondArgument), plusS(secondArgument, plus(k, m)), Refl, }
+")
+         (formatted (format-ok source)))
+    (is (search "rewrite { plusComm(k, m), plusS(m, k), Refl }" formatted))
+    (is (search "rewrite {
+    plusComm(plus(k, m), secondArgument),
+    plusS(secondArgument, plus(k, m)),
+    Refl
+  }" formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))

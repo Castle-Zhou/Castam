@@ -1,0 +1,7 @@
+plusCommBlock: (n: Nat, m: Nat) -> Equal(plus(n, m), plus(m, n))
+plusCommBlock <-
+  (@Z, b) => sym(plusZRight(b))
+  <| (@S(k), m) => rewrite { plusComm(k, m), plusS(m, k), Refl }
+
+chain: <A: Type, x: A, y: A, z: A, w: A>(p: Equal(x, y), q: Equal(y, z), r: Equal(z, w)) -> Equal(x, w)
+chain = (p, q, r) => rewrite { p, q, r, Refl }

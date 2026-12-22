@@ -400,6 +400,7 @@
     (surface-total . 70)
     (surface-projection . 80)
     (surface-application . 80)
+    (surface-rewrite-block . 80)
     (surface-implicit-application . 80)
     (t . 100)))
 
@@ -762,6 +763,10 @@
       (fmt-delimited-doc "(" ")"
                          (surface-application-arguments node)
                          :padding :tight)))
+    (surface-rewrite-block
+     (fmt-delimited-doc "rewrite {" "}"
+                        (surface-rewrite-block-items node)
+                        :padding :space))
     (surface-implicit-application
      (fconcat
       (fmt-node (surface-implicit-application-function node) 80)

@@ -765,3 +765,29 @@ recordSwap = (n, P, p, q, r) => r")))
          (ids (mapcar #'castam::erased-definition-id
                       (castam::erased-program-definitions erased))))
     (is (not (member "pLocal" ids :test #'string=)))))
+
+(test dependent-rewrite-block
+  (let ((program (dependent-ok
+                  "plusCommBlock: (n: Nat, m: Nat) -> Equal(plus(n, m), plus(m, n))
+plusCommBlock <-
+  (@Z, b) => sym(plusZRight(b))
+  <| (@S(k), m) => rewrite { plusComm(k, m), plusS(m, k), Refl }
+
+chain3: <A: Type, x: A, y: A, z: A, w: A>(p: Equal(x, y), q: Equal(y, z), r: Equal(z, w)) -> Equal(x, w)
+chain3 = (p, q, r) => rewrite { p, q, r, Refl, }
+
+withLet: (n: Nat, m: Nat) -> Equal(plus(n, m), plus(m, n))
+withLet <-
+  (@Z, b) => sym(plusZRight(b))
+  <| (@S(k), m) =>
+    let @ = { ih = withLet(k, m), step = plusS(m, k) } in
+    rewrite { ih, step, Refl }
+"))) 
+    (is (dependent-total-p program "main:plusCommBlock")))
+  (is (eq :ok
+          (dependent-code
+           "r: (n: Nat, p: Equal(n, Z)) -> Equal(n, Z) = (n, p) => rewrite { p, Refl }")))
+  (is (eq :parse-error (dependent-code "f = rewrite {}")))
+  (is (eq :parse-error (dependent-code "f = rewrite { Refl }")))
+  (is (eq :duplicate-definition
+          (dependent-code "rewrite: (Int) -> Int = (x) => x"))))

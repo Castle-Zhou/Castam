@@ -3491,3 +3491,48 @@ main: () -> Int = () => PIN.answer + PIN.double(1)"))
                         (not (search "<A: Type>" local-hover)))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-rewrite-block-hover-and-diagnostics
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (uri (castam::lsp-file-uri (merge-pathnames "main.ctm" root)))
+         (source "plusCommBlock: (n: Nat, m: Nat) -> Equal(plus(n, m), plus(m, n))
+plusCommBlock <-
+  (@Z, b) => sym(plusZRight(b))
+  <| (@S(k), m) =>
+    rewrite {
+      plusComm(k, m),
+      plusS(m, k),
+      Refl
+    }
+"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-open-message uri source)
+               (lsp-test-request
+                1 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "m),")))
+               (lsp-test-request 999 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (multiple-value-bind (published diagnostics)
+               (lsp-test-published-diagnostics messages uri)
+             (is (not (null published)))
+             (is (= 0 (length diagnostics))))
+           (let* ((response (lsp-test-response-by-id messages 1))
+                  (hover (and response
+                              (castam::json-object-get response "result"))))
+             (is (not (null hover)))
+             (is (search "Nat"
+                         (castam::json-object-get
+                          (castam::json-object-get hover "contents")
+                          "value"))))
+           (is (member "rewrite" castam::*lsp-keywords* :test #'string=)))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))

@@ -170,7 +170,7 @@ trans(plusZLeft(m), sym(plusZRight(m)))
 
 ## rewrite
 
-`rewrite` 是核心内建操作，用一条等式改写目标：
+`rewrite` 是核心关键字，用一条等式改写目标。单步改写写 `rewrite(proof, expr)`。多步连续改写可以用顺序块 `rewrite { ... }`。
 
 ```ctm
 rewrite: <A: Type, x: A, y: A, P: A -> Type>(
@@ -178,17 +178,20 @@ rewrite: <A: Type, x: A, y: A, P: A -> Type>(
 ) -> P(y)
 ```
 
-如果 `proof: Equal(x, y)`，`rewrite(proof, expr)` 会把目标里的 `x` 换成 `y`。能改写，是因为 `proof` 就是 `x = y` 的证明。
-
-`plusComm` 已由标准库提供；对 `plus` 的交换律的证明可以写成：
+`plusComm` 已由标准库提供；对 `plus` 的交换律可以用顺序块证明：
 
 ```ctm
 plusComm: (n: Nat, m: Nat) -> erase Equal(plus(n, m), plus(m, n))
-plusComm <- (@Z, m) => sym(plusZRight(m))
-  <| (@S(k), m) =>
-    rewrite(plusComm(k, m),
-      rewrite(plusS(m, k), Refl))
+plusComm <-
+  (@Z, m) => sym(plusZRight(m))
+  <| (@S(k), m) => rewrite { plusComm(k, m), plusS(m, k), Refl }
 ```
+
+`rewrite { ... }` 的规则很简单：
+
+- 花括号内用逗号分隔步骤，允许尾逗号；至少要写 2 项。
+- 除最后一项外，每一项都是一条等式证明，按从左到右的顺序依次改写当前目标。最后一项是改写后剩余目标的证明，通常是 `Refl`。
+- 顺序块只是语法糖。`rewrite { p1, p2, final }` 等价于 `rewrite(p1, rewrite(p2, final))`，`p` 的二元形式与顺序块使用完全相同的方向推断规则；想改变方向偏好时可以写 `sym(p)`。证明只在编译期存在，运行时没有额外开销。
 
 先看 `n = Z`。目标是 `Equal(plus(Z, m), plus(m, Z))`。`plus(Z, m)` 展开成 `m`，所以目标就是 `Equal(m, plus(m, Z))`。`plusZRight(m)` 说的是 `Equal(plus(m, Z), m)`，`sym` 把它反过来，正好是这个目标。
 
@@ -212,23 +215,24 @@ Equal(S(plus(m, k)), S(plus(m, k)))
 
 两边一样，`Refl` 收尾。
 
-把这两步写在一起就是（这里展示标准库 `plusComm` 的等价写法）：
+上面的 `rewrite { plusComm(k, m), plusS(m, k), Refl }` 按定义展开就是：
 
 ```ctm
 rewrite(plusComm(k, m),
   rewrite(plusS(m, k), Refl))
 ```
 
-嵌套 `rewrite` 的顺序是外层先改写，内层再改写，`Refl` 最后。步骤多了容易看晕，可以用 `let` 给证明命名（下面仍是 `plusComm` 的另一种写法，仅用于说明展开过程）：
+步骤较多时也可以先用 `let` 给中间证明命名，再放进顺序块：
 
 ```ctm
-plusComm <- (@S(k), m) =>
-  let @ = {
-    ih = plusComm(k, m),
-    step = plusS(m, k)
-  } in
-  rewrite(ih,
-    rewrite(step, Refl))
+plusComm <-
+  (@Z, m) => sym(plusZRight(m))
+  <| (@S(k), m) =>
+    let @ = {
+      ih = plusComm(k, m),
+      step = plusS(m, k)
+    } in
+    rewrite { ih, step, Refl }
 ```
 
 ## Dec

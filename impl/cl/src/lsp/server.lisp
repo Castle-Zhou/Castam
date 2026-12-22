@@ -1627,6 +1627,10 @@
          (lsp-first-containing-child
           (list (surface-do-body node))
           env line column type-table))
+        ((surface-rewrite-block-p node)
+         (lsp-first-containing-child
+          (surface-rewrite-block-items node)
+          env line column type-table))
         ((surface-let-p node)
          (let ((value (surface-let-value node))
                (body (surface-let-body node))
@@ -2495,7 +2499,7 @@
 (defparameter *lsp-keywords*
   '("import" "importImpl" "export" "exportImpl" "oracle"
     "namespace" "interface" "impl" "choice" "newtype" "total" "mutual"
-    "where" "let" "do" "in" "if" "then" "else" "affine" "linear"
+    "where" "let" "do" "rewrite" "in" "if" "then" "else" "affine" "linear"
     "erase" "as" "module"))
 
 (defparameter *lsp-operator-lexemes*
@@ -2749,6 +2753,8 @@
      (surface-sequence-elements node))
     ((surface-do-p node)
      (list (surface-do-body node)))
+    ((surface-rewrite-block-p node)
+     (surface-rewrite-block-items node))
     ((surface-let-p node)
      (list (surface-let-value node)
            (surface-let-else-branch node)
@@ -3329,6 +3335,7 @@
       (surface-if-p node)
       (surface-sequence-p node)
       (surface-do-p node)
+      (surface-rewrite-block-p node)
       (surface-let-p node)
       (surface-where-p node)
       (surface-lambda-p node)
@@ -3365,6 +3372,8 @@
      (remove nil (surface-sequence-elements node)))
     ((surface-do-p node)
      (remove nil (list (surface-do-body node))))
+    ((surface-rewrite-block-p node)
+     (surface-rewrite-block-items node))
     ((surface-let-p node)
      (remove nil (list (surface-let-value node)
                        (surface-let-else-branch node)
@@ -3560,7 +3569,8 @@
                       (surface-infix-p node)
                       (surface-as-p node)
                       (surface-sequence-p node)
-                      (surface-combination-p node))
+                      (surface-combination-p node)
+                      (surface-rewrite-block-p node))
                   (some #'strict
                         (lsp-expression-child-nodes node)))
                  (t nil)))))

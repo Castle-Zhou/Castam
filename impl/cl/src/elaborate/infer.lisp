@@ -6347,7 +6347,27 @@
           (elaboration-state-holes state))
     core))
 
+(defun desugar-rewrite-block (surface)
+  (let ((steps (surface-rewrite-block-steps surface)))
+    (unless steps
+      (elaborate-fail
+       :arity-mismatch
+       "rewrite block expects at least one proof and a final expression"
+       surface))
+    (let ((result (surface-rewrite-block-final surface)))
+      (dolist (step (reverse (copy-list steps)) result)
+        (setf result
+              (make-surface-application
+               :function (make-surface-variable
+                          :name "rewrite"
+                          :span (surface-span surface))
+               :arguments (list step result)
+               :span (surface-span step)))))))
+
 (defun elaborate-infer-raw (state context surface)
+  (when (surface-rewrite-block-p surface)
+    (return-from elaborate-infer-raw
+      (elaborate-infer state context (desugar-rewrite-block surface))))
   (let ((context (ensure-kernel-context context))
         (global-env (elaboration-state-global-env state)))
     (cond
@@ -6529,6 +6549,10 @@
     core))
 
 (defun elaborate-check (state context surface expected-type)
+  (when (surface-rewrite-block-p surface)
+    (return-from elaborate-check
+      (elaborate-check state context (desugar-rewrite-block surface)
+                       expected-type)))
   (let ((context (ensure-kernel-context context)))
     (when (surface-literal-p surface)
       (record-semantic-occurrence

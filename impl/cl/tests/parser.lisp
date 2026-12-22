@@ -739,3 +739,22 @@ y = 2")))))
                 (expr "let! x = 1 else! (@None) => 0 in x"))))
     (is (eq :let! (first sexpr)))
     (is (eq :else! (first (fourth sexpr))))))
+
+(test parse-rewrite-block
+  (let* ((node (binding-value* "r = rewrite { p1, p2, Refl }"))
+         (sexp (castam::surface-ast->s-expression node)))
+    (is (castam::surface-rewrite-block-p node))
+    (is (= 2 (length (castam::surface-rewrite-block-steps node))))
+    (is (= 3 (length (castam::surface-rewrite-block-items node))))
+    (is (equal :rewrite-block (first sexp)))
+    (is (= 3 (length (rest sexp)))))
+  (let ((node (binding-value* "r = rewrite { p1, Refl, }")))
+    (is (= 1 (length (castam::surface-rewrite-block-steps node))))
+    (is (not (null (castam::surface-rewrite-block-final node)))))
+  (let ((node (expr "rewrite(x, Refl)")))
+    (is (castam::surface-application-p node))
+    (is (equal "rewrite"
+               (castam::surface-variable-name
+                (castam::surface-application-function node)))))
+  (signals castam::parser-error (expr "rewrite {}"))
+  (signals castam::parser-error (expr "rewrite { Refl }")))
