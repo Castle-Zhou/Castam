@@ -25,6 +25,7 @@
                                (:file "eval")
                                (:file "readback")
                                (:file "conversion")
+                               (:file "family-case")
                                (:file "kernel")
                                (:file "multiplicity")))
                  (:module "elaborate"
@@ -72,6 +73,7 @@
                  (:file "core-value")
                  (:file "core-conversion")
                  (:file "core-kernel")
+                 (:file "family-case")
                  (:file "elaborate")
                  (:file "generics")
                  (:file "dependent-types")

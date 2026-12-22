@@ -1359,6 +1359,132 @@
                               (core-case-alternative-body alternative)
                               branch-type))))))))
 
+(defun kernel-check-family-case-alternative
+    (global-env context scrutinee-term family-info result-type result-term
+     motive-value alternative)
+  (declare (ignore scrutinee-term result-type))
+  (let* ((name (core-case-alternative-constructor-name alternative))
+         (unique-id (core-case-alternative-constructor-unique-id alternative))
+         (binders (core-case-alternative-binders alternative))
+         (index-binders (core-case-alternative-index-binders alternative))
+         (depth (kernel-context-depth context))
+         (bc (length index-binders))
+         (pc (length binders))
+         (plan (family-case-branch-plan family-info name unique-id depth))
+         (span (core-case-alternative-span alternative)))
+    (unless plan
+      (kernel-error :unknown-constructor
+                    (format nil "family case alternative names unknown constructor ~S"
+                            name)
+                    :span span :term alternative))
+    (multiple-value-bind (status context-substitutions all-substs index-values)
+        (family-case-unify-branch plan (core-family-info-spine-args family-info) depth)
+      (cond
+        ((eq status :impossible)
+         (unless (core-case-alternative-impossible-p alternative)
+           (kernel-error :invalid-index-refinement
+                         (format nil "case branch ~S is impossible under the scrutinee index" name)
+                         :span span :term alternative))
+         t)
+        (t
+         (when (core-case-alternative-impossible-p alternative)
+           (kernel-error :invalid-impossible-branch
+                         "impossible branch is reachable under family index refinement"
+                         :span span :term alternative))
+         (unless (= bc (length (core-family-branch-plan-index-binder-types plan)))
+           (kernel-error :case-alternative-arity
+                         "index binder count does not match family branch binders"
+                         :span span :term alternative))
+         (let* ((refined-outer
+                  (family-case-context-refine context context-substitutions))
+                (plan-index-types
+                  (family-case-plan-index-binder-types plan all-substs))
+                (payload-types
+                  (family-case-plan-payload-types plan all-substs))
+                (idx-context refined-outer))
+           (loop for binder in index-binders
+                 for expected-type in plan-index-types
+                 for kval in index-values
+                 do (let ((bt (core-binder-type binder)))
+                      (unless bt
+                        (kernel-error :missing-binder-type
+                                      "family index binder has no type"
+                                      :span (core-binder-span binder) :term binder))
+                      (kernel-require-universe
+                       (infer-core-term global-env idx-context bt) bt idx-context)
+                      (let ((binder-domain
+                              (kernel-evaluate-type global-env idx-context bt)))
+                        (multiple-value-bind (ok reason)
+                            (convert-type binder-domain expected-type)
+                          (unless ok
+                            (kernel-error :binder-type-mismatch
+                                          "family index binder type mismatch"
+                                          :span (core-binder-span binder)
+                                          :term bt :expected expected-type
+                                          :actual binder-domain :reason reason)))
+                        (setf idx-context
+                              (kernel-context-extend
+                               idx-context (core-binder-name binder) binder-domain
+                               :multiplicity :default :visibility :explicit
+                               :relevance :erased :definition kval
+                               :span (core-binder-span binder))))))
+           (unless (= (length payload-types) pc)
+             (kernel-error :case-alternative-arity
+                           (format nil "case alternative ~S binds ~D values, constructor has ~D"
+                                   name pc (length payload-types))
+                           :span span :term alternative
+                           :expected (length payload-types) :actual pc))
+           (let ((branch-context idx-context))
+             (loop for binder in binders
+                   for payload-type in payload-types
+                   do (let ((bt (core-binder-type binder)))
+                        (unless bt
+                          (kernel-error :missing-binder-type
+                                        "case payload binder has no type"
+                                        :span (core-binder-span binder) :term binder))
+                        (kernel-require-universe
+                         (infer-core-term global-env branch-context bt) bt branch-context)
+                        (let ((binder-domain
+                                (kernel-evaluate-type global-env branch-context bt)))
+                          (multiple-value-bind (ok reason)
+                              (convert-type binder-domain payload-type)
+                            (unless ok
+                              (kernel-error :binder-type-mismatch
+                                            "case payload binder type does not match constructor payload"
+                                            :span (core-binder-span binder)
+                                            :term bt :expected payload-type
+                                            :actual binder-domain :reason reason)))
+                          (setf branch-context
+                                (kernel-context-extend
+                                 branch-context (core-binder-name binder) binder-domain
+                                 :multiplicity (core-binder-multiplicity binder)
+                                 :visibility (core-binder-visibility binder)
+                                 :relevance (core-binder-relevance binder)
+                                 :span (core-binder-span binder))))))
+             (let* ((payload-neutrals
+                      (loop for j from 0 below pc
+                            collect (make-sem-neutral-var (+ depth bc j))))
+                    (constructor-value
+                      (make-sem-constructor
+                       :owner (core-family-branch-plan-choice-type plan)
+                       :owner-term nil
+                       :name name :unique-id unique-id
+                       :arguments payload-neutrals :term nil :span span))
+                    (branch-type
+                      (if motive-value
+                          (apply-semantic-function motive-value (list constructor-value))
+                          (kernel-evaluate-type global-env refined-outer result-term))))
+               (dolist (sub all-substs)
+                 (setf branch-type
+                       (kernel-subst-semantic branch-type (car sub) (cdr sub))))
+               (unless (core-case-alternative-body alternative)
+                 (kernel-error :missing-branch-body
+                               "case alternative has no body"
+                               :span span :term alternative))
+               (check-core-term global-env branch-context
+                                (core-case-alternative-body alternative)
+                                branch-type)))))))))
+
 (defun kernel-infer-case (global-env context term)
   (let* ((scrutinee-term (core-case-scrutinee term))
          (scrutinee-type
@@ -1370,8 +1496,11 @@
                      forced-scrutinee-type))
          (choice-type
            (unless (or equality-type acc-type)
-             (kernel-resolve-choice-value global-env scrutinee-type))))
-    (unless (or choice-type equality-type acc-type)
+             (kernel-resolve-choice-value global-env scrutinee-type)))
+         (family-info
+           (unless (or equality-type acc-type choice-type)
+             (family-case-schemas global-env scrutinee-type))))
+    (unless (or choice-type equality-type acc-type family-info)
       (kernel-error :not-a-choice
                     "case scrutinee does not have a choice type"
                     :span (core-case-span term)
@@ -1390,13 +1519,13 @@
               (kernel-evaluate-type global-env context declared-term)))
         (multiple-value-bind (ok reason)
             (convert-type declared-value
-                          (or equality-type acc-type choice-type))
+                          (or equality-type acc-type choice-type scrutinee-type))
           (unless ok
             (kernel-error :scrutinee-type-mismatch
                           "case scrutinee type does not match declared type"
                           :span (core-case-span term)
                           :term term
-                          :expected (or equality-type acc-type choice-type)
+                          :expected (or equality-type acc-type choice-type scrutinee-type)
                           :actual declared-value
                           :reason reason)))))
     (let ((result-term (core-case-result-type term)))
@@ -1490,6 +1619,10 @@
               (acc-type
                (kernel-check-acc-case-alternative
                 global-env context scrutinee-term acc-type result-type
+                result-term motive-value alternative))
+              (family-info
+               (kernel-check-family-case-alternative
+                global-env context scrutinee-term family-info result-type
                 result-term motive-value alternative))
               (t
                (kernel-check-case-alternative
@@ -2673,12 +2806,26 @@
                              new-scrutinee candidate)))
                      (core-case-alternatives term))))
              (if alternative
-                 (eval-core
-                  (core-case-alternative-body alternative)
-                  (semantic-env-extend
-                   new-env
-                   (sem-constructor-arguments new-scrutinee))
-                  global-env)
+                 (let* ((ib (core-case-alternative-index-binders alternative))
+                        (idx-vals
+                          (and ib
+                               (case-alternative-index-values
+                                global-env
+                                (handler-case
+                                    (eval-core (core-case-scrutinee-type term)
+                                               new-env global-env)
+                                  (core-eval-error () nil))
+                                alternative (length new-env)))))
+                   (eval-core
+                    (core-case-alternative-body alternative)
+                    (if ib
+                        (case-branch-env
+                         new-env idx-vals
+                         (sem-constructor-arguments new-scrutinee))
+                        (semantic-env-extend
+                         new-env
+                         (sem-constructor-arguments new-scrutinee)))
+                    global-env))
                  (error 'core-eval-error
                         :kind :pattern-match-failure
                         :message

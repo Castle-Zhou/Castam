@@ -1,5 +1,7 @@
 (in-package #:castam)
 
+(declaim (ftype function case-alternative-index-values))
+
 (defun unfold-definition-p (definition)
   (and definition
        (member (core-definition-kind definition)
@@ -453,11 +455,13 @@
                             (core-case-alternative-index-binders alternative))
                           (index-values
                             (and index-binders
-                                 (nth-value
-                                  0 (case-branch-fresh-values
-                                     (length env)
-                                     (length index-binders)
-                                     (length binders))))))
+                                 (let ((scr-type
+                                         (handler-case
+                                             (eval-core (core-case-scrutinee-type term)
+                                                        env global-env)
+                                           (core-eval-error () nil))))
+                                   (case-alternative-index-values
+                                    global-env scr-type alternative (length env))))))
                      (eval-core
                       (core-case-alternative-body alternative)
                       (if index-binders
