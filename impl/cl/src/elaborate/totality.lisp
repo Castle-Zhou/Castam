@@ -228,6 +228,13 @@
     (dolist (alternative (core-case-alternatives term))
       (unless (core-case-alternative-impossible-p alternative)
         (let ((current stack))
+          (dolist (binder (core-case-alternative-index-binders alternative))
+            (total-walk-term tctx (core-binder-type binder) current)
+            (push (make-total-frame
+                   :relations nil
+                   :call-target nil
+                   :acc-below-p nil)
+                  current))
           (dolist (binder (core-case-alternative-binders alternative))
             (total-walk-term tctx (core-binder-type binder) current)
             (push (make-total-frame

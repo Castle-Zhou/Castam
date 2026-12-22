@@ -983,3 +983,22 @@
               (kt-error-code
                (lambda ()
                  (castam::infer-core-term env case-context duplicate))))))))
+
+(test kernel-rejects-index-binders-on-non-family-case
+  (let* ((env (kt-env))
+         (ctx0 (kt-ctx))
+         (ctx (castam::kernel-context-extend
+               ctx0 "b" (kt-type-value env ctx0 (kt-global "std:Bool"))))
+         (k-binder (kt-binder "k" (kt-global "std:Nat") :relevance :erased))
+         (term (castam::make-core-case
+                :scrutinee (kt-var 0)
+                :scrutinee-type (kt-global "std:Bool")
+                :result-type (kt-global "std:Int")
+                :alternatives
+                (list (castam::make-core-case-alternative
+                       :constructor-name "True" :binders nil
+                       :index-binders (list k-binder)
+                       :body (kt-literal :integer 1))))))
+    (is (eq :invalid-case-index-binders
+            (kt-error-code
+             (lambda () (castam::infer-core-term env ctx term)))))))

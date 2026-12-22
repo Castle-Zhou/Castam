@@ -175,6 +175,18 @@
 (defun semantic-env-extend (env values)
   (append (reverse values) env))
 
+(defun case-branch-env (base-env index-values payload-values)
+  (append (reverse payload-values)
+          (append (reverse index-values) base-env)))
+
+(defun case-branch-fresh-values (base-level index-count payload-count)
+  (values
+   (loop for j from 0 below index-count
+         collect (make-sem-neutral-var (+ base-level j)))
+   (loop for j from 0 below payload-count
+         collect (make-sem-neutral-var
+                  (+ base-level index-count j)))))
+
 (defun semantic-env-for-neutrals (levels)
   (mapcar #'make-sem-neutral-var levels))
 

@@ -100,6 +100,7 @@
   constructor-name
   constructor-unique-id
   binders
+  (index-binders nil)
   (refinements nil)
   (impossible-p nil)
   body
@@ -372,18 +373,22 @@
                          (core-constructor-arguments term))
       :span (core-constructor-span term)))
     (core-case-alternative
-     (multiple-value-bind (binders inner-depth)
-         (core-walk-binders (core-case-alternative-binders term)
+     (multiple-value-bind (index-binders index-depth)
+         (core-walk-binders (core-case-alternative-index-binders term)
                             on-var depth on-meta)
-       (make-core-case-alternative
-        :constructor-name (core-case-alternative-constructor-name term)
-        :constructor-unique-id (core-case-alternative-constructor-unique-id term)
-        :binders binders
-        :refinements (core-case-alternative-refinements term)
-        :impossible-p (core-case-alternative-impossible-p term)
-        :body (core-walk (core-case-alternative-body term)
-                         on-var inner-depth on-meta)
-        :span (core-case-alternative-span term))))
+       (multiple-value-bind (binders inner-depth)
+           (core-walk-binders (core-case-alternative-binders term)
+                              on-var index-depth on-meta)
+         (make-core-case-alternative
+          :constructor-name (core-case-alternative-constructor-name term)
+          :constructor-unique-id (core-case-alternative-constructor-unique-id term)
+          :binders binders
+          :index-binders index-binders
+          :refinements (core-case-alternative-refinements term)
+          :impossible-p (core-case-alternative-impossible-p term)
+          :body (core-walk (core-case-alternative-body term)
+                           on-var inner-depth on-meta)
+          :span (core-case-alternative-span term)))))
     (core-case
      (make-core-case
       :scrutinee (core-walk (core-case-scrutinee term) on-var depth on-meta)

@@ -507,3 +507,38 @@
     (let ((meta-term (castam::make-core-meta :cell (castam::make-meta-cell :id 777001))))
       (signals castam::core-syntax-error (castam::core-term->canonical-sexpr meta-term))
       (is (equal `(:meta-id 777001) (castam::core-term->canonical-sexpr meta-term :allow-meta t))))))
+
+(test case-alternative-index-binders-walk-and-serialize
+  (let* ((k-binder (castam::make-core-binder
+                    :name "k" :type (core-test-global "std:Nat")
+                    :multiplicity :default :visibility :explicit
+                    :relevance :erased))
+         (p-binder (castam::make-core-binder
+                    :name "rest" :type (core-test-global "std:Nat")
+                    :multiplicity :default :visibility :explicit
+                    :relevance :runtime))
+         (body (castam::make-core-app-group
+                :function (castam::make-core-var :index 2)
+                :arguments (list (castam::make-core-var :index 1)
+                                 (castam::make-core-var :index 0))))
+         (alt (castam::make-core-case-alternative
+               :constructor-name "Cons" :constructor-unique-id nil
+               :binders (list p-binder) :index-binders (list k-binder)
+               :body body))
+         (shifted (castam::core-walk
+                   alt
+                   (lambda (var depth)
+                     (if (>= (castam::core-var-index var) depth)
+                         (castam::make-core-var
+                          :index (1+ (castam::core-var-index var)))
+                         var))
+                   0))
+         (s-body (castam::core-case-alternative-body shifted)))
+    (is (= 3 (castam::core-var-index (castam::core-app-group-function s-body))))
+    (is (= 1 (castam::core-var-index (first (castam::core-app-group-arguments s-body)))))
+    (is (= 0 (castam::core-var-index (second (castam::core-app-group-arguments s-body)))))
+    (is (= 1 (length (castam::core-case-alternative-index-binders shifted))))
+    (let* ((sexpr (castam::core-term->canonical-sexpr alt :strip-names nil))
+           (rt (castam::canonical-sexpr->core-term sexpr)))
+      (is (= 1 (length (castam::core-case-alternative-index-binders rt))))
+      (is (equal sexpr (castam::core-term->canonical-sexpr rt :strip-names nil))))))

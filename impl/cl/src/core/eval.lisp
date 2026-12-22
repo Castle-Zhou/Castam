@@ -449,9 +449,21 @@
                      (error 'core-eval-error
                             :kind :pattern-arity-mismatch
                             :message "constructor payload does not match case alternative"))
-                   (eval-core (core-case-alternative-body alternative)
-                              (semantic-env-extend env arguments)
-                              global-env))
+                   (let* ((index-binders
+                            (core-case-alternative-index-binders alternative))
+                          (index-values
+                            (and index-binders
+                                 (nth-value
+                                  0 (case-branch-fresh-values
+                                     (length env)
+                                     (length index-binders)
+                                     (length binders))))))
+                     (eval-core
+                      (core-case-alternative-body alternative)
+                      (if index-binders
+                          (case-branch-env env index-values arguments)
+                          (semantic-env-extend env arguments))
+                      global-env)))
                  (error 'core-eval-error
                         :kind :pattern-match-failure
                         :message "case scrutinee did not match any alternative"))))

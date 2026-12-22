@@ -593,26 +593,46 @@
                (let* ((binder-count
                         (length (core-case-alternative-binders left-alt)))
                       (right-binder-count
-                        (length (core-case-alternative-binders right-alt))))
-                 (unless (= binder-count right-binder-count)
+                        (length (core-case-alternative-binders right-alt)))
+                      (index-count
+                        (length (core-case-alternative-index-binders left-alt)))
+                      (right-index-count
+                        (length (core-case-alternative-index-binders right-alt))))
+                 (unless (and (= binder-count right-binder-count)
+                              (= index-count right-index-count))
                    (return-from %convert-blocked-case
                      (values nil :case-alternative-mismatch)))
                  (let* ((fresh-variables
                           (loop repeat binder-count
                                 collect (compare-fresh-variable context)))
+                        (index-values
+                          (loop repeat index-count
+                                collect (compare-fresh-variable context)))
+                        (left-env
+                          (if (plusp index-count)
+                              (case-branch-env
+                               (sem-blocked-case-env left)
+                               index-values fresh-variables)
+                              (semantic-env-extend
+                               (sem-blocked-case-env left)
+                               fresh-variables)))
+                        (right-env
+                          (if (plusp index-count)
+                              (case-branch-env
+                               (sem-blocked-case-env right)
+                               index-values fresh-variables)
+                              (semantic-env-extend
+                               (sem-blocked-case-env right)
+                               fresh-variables)))
                         (left-body
                           (eval-core
                            (core-case-alternative-body left-alt)
-                           (semantic-env-extend
-                            (sem-blocked-case-env left)
-                            fresh-variables)
+                           left-env
                            (sem-blocked-case-global-env left)))
                         (right-body
                           (eval-core
                            (core-case-alternative-body right-alt)
-                           (semantic-env-extend
-                            (sem-blocked-case-env right)
-                            fresh-variables)
+                           right-env
                            (sem-blocked-case-global-env right))))
                    (multiple-value-bind (ok reason)
                        (%convert-canonical left-body right-body context)

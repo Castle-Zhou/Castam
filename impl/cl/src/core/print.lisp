@@ -105,7 +105,11 @@
        ,(if (core-case-alternative-body term)
             (core-term->s-expression
              (core-case-alternative-body term))
-            nil)))
+            nil)
+       ,@(when (core-case-alternative-index-binders term)
+           (list
+            (mapcar #'core-binder->s-expression
+                    (core-case-alternative-index-binders term))))))
     (core-case
      `(:case
        ,(core-term->s-expression (core-case-scrutinee term))

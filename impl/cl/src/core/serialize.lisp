@@ -161,7 +161,8 @@
              (binders (core-case-alternative-binders term))
              (core-case-alternative-impossible-p term)
              (when (core-case-alternative-body term)
-               (rec (core-case-alternative-body term)))))
+               (rec (core-case-alternative-body term)))
+             (binders (core-case-alternative-index-binders term))))
       (core-case
        (list :case
              (rec (core-case-scrutinee term))
@@ -282,12 +283,13 @@
           :unique-id unique-id
           :arguments (terms args))))
       (:alternative
-       (destructuring-bind (tag ctor-name ctor-id bs impossible-p body) sexpr
+       (destructuring-bind (tag ctor-name ctor-id bs impossible-p body ibs) sexpr
          (declare (ignore tag))
          (make-core-case-alternative
           :constructor-name ctor-name
           :constructor-unique-id ctor-id
           :binders (binders bs)
+          :index-binders (binders ibs)
           :refinements nil
           :impossible-p impossible-p
           :body (when body (canonical-sexpr->core-term body)))))

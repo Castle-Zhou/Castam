@@ -1640,26 +1640,30 @@
                       :span (core-constructor-span node))
                      (or o-replaced a-replaced)))))
                (core-case-alternative
-                (multiple-value-bind (binders final-depth replaced)
-                    (rec-binders (core-case-alternative-binders node)
+                (multiple-value-bind (index-binders index-depth ib-replaced)
+                    (rec-binders (core-case-alternative-index-binders node)
                                  current-depth)
-                  (multiple-value-bind (body body-replaced)
-                      (rec (core-case-alternative-body node)
-                           final-depth)
-                    (values
-                     (make-core-case-alternative
-                      :constructor-name
-                      (core-case-alternative-constructor-name node)
-                      :constructor-unique-id
-                      (core-case-alternative-constructor-unique-id node)
-                      :binders binders
-                      :refinements
-                      (core-case-alternative-refinements node)
-                      :impossible-p
-                      (core-case-alternative-impossible-p node)
-                      :body body
-                      :span (core-case-alternative-span node))
-                     (or replaced body-replaced)))))
+                  (multiple-value-bind (binders final-depth replaced)
+                      (rec-binders (core-case-alternative-binders node)
+                                   index-depth)
+                    (multiple-value-bind (body body-replaced)
+                        (rec (core-case-alternative-body node)
+                             final-depth)
+                      (values
+                       (make-core-case-alternative
+                        :constructor-name
+                        (core-case-alternative-constructor-name node)
+                        :constructor-unique-id
+                        (core-case-alternative-constructor-unique-id node)
+                        :binders binders
+                        :index-binders index-binders
+                        :refinements
+                        (core-case-alternative-refinements node)
+                        :impossible-p
+                        (core-case-alternative-impossible-p node)
+                        :body body
+                        :span (core-case-alternative-span node))
+                       (or ib-replaced replaced body-replaced))))))
                (core-case
                 (multiple-value-bind (scrutinee s-replaced)
                     (rec (core-case-scrutinee node) current-depth)

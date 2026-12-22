@@ -1088,6 +1088,11 @@
 (defun kernel-check-case-alternative
     (global-env context scrutinee choice-type result-type result-term
      motive-value alternative)
+  (when (core-case-alternative-index-binders alternative)
+    (kernel-error :invalid-case-index-binders
+                  "index binders require an indexed family case scrutinee"
+                  :span (core-case-alternative-span alternative)
+                  :term alternative))
   (let* ((name (core-case-alternative-constructor-name alternative))
          (unique-id
            (core-case-alternative-constructor-unique-id alternative))
@@ -1184,6 +1189,11 @@
 (defun kernel-check-acc-case-alternative
     (global-env context scrutinee acc-type result-type result-term
      motive-value alternative)
+  (when (core-case-alternative-index-binders alternative)
+    (kernel-error :invalid-case-index-binders
+                  "index binders are not valid on Acc case alternatives"
+                  :span (core-case-alternative-span alternative)
+                  :term alternative))
   (let ((unique-id
           (core-case-alternative-constructor-unique-id alternative))
         (binders (core-case-alternative-binders alternative)))
@@ -1267,6 +1277,11 @@
 (defun kernel-check-equality-case-alternative
     (global-env context equality-type result-type result-term motive-value
      alternative)
+  (when (core-case-alternative-index-binders alternative)
+    (kernel-error :invalid-case-index-binders
+                  "index binders are not valid on equality case alternatives"
+                  :span (core-case-alternative-span alternative)
+                  :term alternative))
   (let ((unique-id
           (core-case-alternative-constructor-unique-id alternative))
         (binders (core-case-alternative-binders alternative)))
@@ -1570,7 +1585,8 @@
                (core-case-motive term) targets depth))
          (some (lambda (alternative)
                  (let ((current depth))
-                   (dolist (binder (core-case-alternative-binders alternative))
+                   (dolist (binder (append (core-case-alternative-index-binders alternative)
+                                           (core-case-alternative-binders alternative)))
                      (when (core-term-target-var-occurs-p
                             (core-binder-type binder) targets current)
                        (return-from core-term-target-var-occurs-p t))
@@ -2862,7 +2878,8 @@
                (core-case-alternative
                 (or (some (lambda (binder)
                             (contains (core-binder-type binder)))
-                          (core-case-alternative-binders node))
+                          (append (core-case-alternative-index-binders node)
+                                  (core-case-alternative-binders node)))
                     (contains (core-case-alternative-body node))))
                (core-case
                 (or (contains (core-case-scrutinee node))
@@ -3003,7 +3020,8 @@
                (core-case-motive term) param-index depth))
          (some (lambda (alternative)
                  (let ((current depth))
-                   (dolist (binder (core-case-alternative-binders alternative))
+                   (dolist (binder (append (core-case-alternative-index-binders alternative)
+                                           (core-case-alternative-binders alternative)))
                      (when (core-term-contains-parameter-index-p
                             (core-binder-type binder) param-index current)
                        (return-from core-term-contains-parameter-index-p t))

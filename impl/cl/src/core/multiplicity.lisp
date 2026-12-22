@@ -1009,6 +1009,14 @@
             (let* ((binders (core-case-alternative-binders alternative))
                    (branch-context context)
                    (branch-roots nil))
+              (dolist (ibinder (core-case-alternative-index-binders alternative))
+                (let* ((ib-type (mc-eval-binder-type branch-context ibinder)))
+                  (setf branch-context
+                        (mc-context-extend
+                         branch-context
+                         (core-binder-name ibinder)
+                         ib-type :default :erased
+                         :span (core-binder-span ibinder)))))
               (dolist (binder binders)
                 (let* ((binder-type
                           (mc-eval-binder-type context binder))

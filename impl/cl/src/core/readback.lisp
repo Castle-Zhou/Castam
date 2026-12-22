@@ -195,48 +195,116 @@
          (alternatives
            (loop for alternative in (core-case-alternatives term)
                  collect
-                 (let* ((binders
-                          (core-case-alternative-binders alternative))
-                        (fresh-variables
-                          (loop for index from 0 below (length binders)
-                                collect (make-sem-neutral-var
-                                         (+ depth index))))
-                        (body-env
-                          (semantic-env-extend base-env fresh-variables))
-                        (normalized-binders
-                          (loop for binder in binders
-                                for index from 0
-                                collect
-                                (let* ((type-value
-                                         (eval-core (core-binder-type binder)
-                                                    base-env
-                                                    global-env))
-                                       (type-term
-                                         (core-shift
-                                          (readback-value type-value depth)
-                                          index
-                                          0))
-                                       (copy (copy-core-binder binder)))
-                                  (setf (core-binder-type copy) type-term)
-                                  copy)))
-                        (body-term
-                          (readback-value
-                           (eval-core (core-case-alternative-body alternative)
-                                      body-env
-                                      global-env)
-                           (+ depth (length binders)))))
-                   (make-core-case-alternative
-                    :constructor-name
-                    (core-case-alternative-constructor-name alternative)
-                    :constructor-unique-id
-                    (core-case-alternative-constructor-unique-id alternative)
-                    :binders normalized-binders
-                    :refinements
-                    (core-case-alternative-refinements alternative)
-                    :impossible-p
-                    (core-case-alternative-impossible-p alternative)
-                    :body body-term
-                    :span (core-case-alternative-span alternative))))))
+                 (let ((index-binders
+                         (core-case-alternative-index-binders alternative)))
+                   (if (null index-binders)
+                       (let* ((binders
+                                (core-case-alternative-binders alternative))
+                              (fresh-variables
+                                (loop for index from 0 below (length binders)
+                                      collect (make-sem-neutral-var
+                                               (+ depth index))))
+                              (body-env
+                                (semantic-env-extend base-env fresh-variables))
+                              (normalized-binders
+                                (loop for binder in binders
+                                      for index from 0
+                                      collect
+                                      (let* ((type-value
+                                               (eval-core (core-binder-type binder)
+                                                          base-env
+                                                          global-env))
+                                             (type-term
+                                               (core-shift
+                                                (readback-value type-value depth)
+                                                index
+                                                0))
+                                             (copy (copy-core-binder binder)))
+                                        (setf (core-binder-type copy) type-term)
+                                        copy)))
+                              (body-term
+                                (readback-value
+                                 (eval-core (core-case-alternative-body alternative)
+                                            body-env
+                                            global-env)
+                                 (+ depth (length binders)))))
+                         (make-core-case-alternative
+                          :constructor-name
+                          (core-case-alternative-constructor-name alternative)
+                          :constructor-unique-id
+                          (core-case-alternative-constructor-unique-id alternative)
+                          :binders normalized-binders
+                          :refinements
+                          (core-case-alternative-refinements alternative)
+                          :impossible-p
+                          (core-case-alternative-impossible-p alternative)
+                          :body body-term
+                          :span (core-case-alternative-span alternative)))
+                       (let* ((binders
+                                (core-case-alternative-binders alternative))
+                              (bc (length index-binders))
+                              (pc (length binders)))
+                         (multiple-value-bind (index-values payload-values)
+                             (case-branch-fresh-values depth bc pc)
+                           (let* ((idx-env
+                                    (semantic-env-extend base-env index-values))
+                                  (body-env
+                                    (case-branch-env base-env index-values
+                                                     payload-values))
+                                  (normalized-index-binders
+                                    (loop for binder in index-binders
+                                          for j from 0
+                                          for b-env =
+                                            (semantic-env-extend
+                                             base-env (subseq index-values 0 j))
+                                          collect
+                                          (let* ((type-value
+                                                   (eval-core
+                                                    (core-binder-type binder)
+                                                    b-env global-env))
+                                                 (type-term
+                                                   (readback-value
+                                                    type-value (+ depth j)))
+                                                 (copy (copy-core-binder binder)))
+                                            (setf (core-binder-type copy) type-term)
+                                            copy)))
+                                  (normalized-binders
+                                    (loop for binder in binders
+                                          for j from 0
+                                          for b-env =
+                                            (semantic-env-extend
+                                             idx-env (subseq payload-values 0 j))
+                                          collect
+                                          (let* ((type-value
+                                                   (eval-core
+                                                    (core-binder-type binder)
+                                                    b-env global-env))
+                                                 (type-term
+                                                   (readback-value
+                                                    type-value
+                                                    (+ depth bc j)))
+                                                 (copy (copy-core-binder binder)))
+                                            (setf (core-binder-type copy) type-term)
+                                            copy)))
+                                  (body-term
+                                    (readback-value
+                                     (eval-core
+                                      (core-case-alternative-body alternative)
+                                      body-env global-env)
+                                     (+ depth bc pc))))
+                             (make-core-case-alternative
+                              :constructor-name
+                              (core-case-alternative-constructor-name alternative)
+                              :constructor-unique-id
+                              (core-case-alternative-constructor-unique-id alternative)
+                              :binders normalized-binders
+                              :index-binders normalized-index-binders
+                              :refinements
+                              (core-case-alternative-refinements alternative)
+                              :impossible-p
+                              (core-case-alternative-impossible-p alternative)
+                              :body body-term
+                              :span (core-case-alternative-span alternative))))))))))
     (make-core-case
      :scrutinee (readback-value scrutinee depth)
      :scrutinee-type
