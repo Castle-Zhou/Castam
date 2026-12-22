@@ -919,7 +919,7 @@
                         field-type)))))
           (let ((value
                   (safe-elaborate-evaluate-core
-                   core-value implicit-context global-env)))
+                   state core-value implicit-context global-env)))
             (push (make-core-record-entry
                    :name field-name
                    :value core-value

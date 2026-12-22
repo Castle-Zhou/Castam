@@ -3,9 +3,6 @@
 (defparameter *diagnostic-source* nil)
 (defparameter *diagnostic-path* nil)
 (defvar *record-signature-definition-id-p* nil)
-(defvar *module-effectful-oracle-names* nil)
-(defvar *module-unrestricted-oracle-names* nil)
-(defvar *module-total-oracle-functions-p* nil)
 
 (defstruct diagnostic
   (phase :elaborate)
@@ -622,6 +619,58 @@
 (defparameter *prelude-unrestricted-oracle-names*
   '("Actor"))
 
+(defmacro with-elaboration-state-slots (state bindings &body body)
+  (let ((state-var (gensym "STATE"))
+        (prepared
+          (mapcar (lambda (binding)
+                    (list (first binding) (gensym "NEW")
+                          (gensym "OLD") (second binding)))
+                  bindings)))
+    (list 'let
+          (list (list state-var state))
+          (list 'let
+                (mapcar (lambda (item) (list (second item) (fourth item))) prepared)
+                (list 'let
+                      (mapcar (lambda (item)
+                                (list (third item)
+                                      (list (first item) state-var)))
+                              prepared)
+                      (list 'unwind-protect
+                            (cons 'progn
+                                  (append
+                                   (mapcar (lambda (item)
+                                             (list 'setf
+                                                   (list (first item) state-var)
+                                                   (second item)))
+                                           prepared)
+                                   body))
+                            (cons 'setf
+                                  (mapcan (lambda (item)
+                                            (list (list (first item) state-var)
+                                                  (third item)))
+                                          prepared))))))))
+
+(defmacro with-elaboration-state-slots* (state bindings &body body)
+  (let ((state-var (gensym "STATE")))
+    (labels ((wrap (rest)
+               (if (null rest)
+                   (cons 'progn body)
+                   (let* ((accessor (caar rest))
+                          (value (cadar rest))
+                          (new-var (gensym "NEW"))
+                          (old-var (gensym "OLD")))
+                     (list 'let
+                           (list (list new-var value)
+                                 (list old-var (list accessor state-var)))
+                           (list 'unwind-protect
+                                 (list 'progn
+                                       (list 'setf (list accessor state-var) new-var)
+                                       (wrap (cdr rest)))
+                                 (list 'setf (list accessor state-var) old-var)))))))
+      (list 'let
+            (list (list state-var state))
+            (wrap bindings)))))
+
 (defstruct elaboration-state
   module-name
   (global-env nil)
@@ -645,7 +694,16 @@
   (poisoned-names nil)
   (semantic-occurrences nil)
   (semantic-definitions nil)
-  (solving-meta-stack nil))
+  (solving-meta-stack nil)
+  (current-definition-id nil)
+  (current-choice-nominal-id nil)
+  (definition-coverage-complete-p t)
+  (threaded-token-scope nil)
+  (threaded-allow-implicit nil)
+  (fallback-counter 0)
+  (module-effectful-oracle-names nil)
+  (module-unrestricted-oracle-names nil)
+  (module-total-oracle-functions-p nil))
 
 (defstruct elaboration-state-snapshot
   module-name

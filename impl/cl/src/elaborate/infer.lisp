@@ -1,12 +1,5 @@
 (in-package #:castam)
 
-(defvar *current-definition-id* nil)
-(defvar *current-choice-nominal-id* nil)
-(defvar *definition-coverage-complete-p* t)
-
-(defvar *threaded-token-scope* nil)
-(defvar *threaded-allow-implicit* nil)
-
 (defstruct threaded-token
   name
   type
@@ -50,7 +43,7 @@
   (format nil "$choice~D" (incf (elaboration-state-choice-counter state))))
 
 (defun elaborate-choice-type (state context surface-choice nominal-id)
-  (let ((owner-id (or *current-definition-id*
+  (let ((owner-id (or (elaboration-state-current-definition-id state)
                       nominal-id
                       (fresh-choice-id state)))
         (constructors nil)
@@ -94,12 +87,12 @@
                  :constructors (nreverse constructors)
                  :nominal-id nominal-id
                  :span (surface-choice-span surface-choice))))
-      (when (and *current-definition-id* (not (null unique-entries)))
+      (when (and (elaboration-state-current-definition-id state) (not (null unique-entries)))
         (dolist (entry (nreverse unique-entries))
           (register-unique-constructor
            state
            (first entry)
-           *current-definition-id*
+           (elaboration-state-current-definition-id state)
            (second entry))))
       core)))
 
@@ -976,7 +969,7 @@
     (resolve-surface-type-literal-constraints state)
     (let ((*kernel-type-position-global-env*
             (elaboration-state-global-env state))
-          (*kernel-type-position-allowed-id* *current-definition-id*))
+          (*kernel-type-position-allowed-id* (elaboration-state-current-definition-id state)))
       (kernel-check-type-term-globals core))
     (values core
             (kernel-evaluate-type
@@ -1310,7 +1303,7 @@
                              :relevance relevance
                              :span (surface-span binding)))
                     (prior-value
-                      (safe-evaluate-core-in-env
+                      (safe-evaluate-core-in-env state
                        core-value
                        (semantic-env-extend
                         (kernel-env-for-context context)
@@ -1371,16 +1364,16 @@
     (elaborate-record-value-check-sequential
      state context node expected-type bindings expected-fields)))
 
-(defvar *elaboration-fallback-level* 0)
-
-(defun safe-evaluate-core-in-env (core env global-env)
+(defun safe-evaluate-core-in-env (state core env global-env)
   (handler-case
       (eval-core core env global-env)
     (core-eval-error ()
-      (make-sem-neutral-var (- (incf *elaboration-fallback-level*))))))
+      (make-sem-neutral-var
+       (- (incf (elaboration-state-fallback-counter state)))))))
 
-(defun safe-elaborate-evaluate-core (core context global-env)
-  (safe-evaluate-core-in-env core (kernel-env-for-context context) global-env))
+(defun safe-elaborate-evaluate-core (state core context global-env)
+  (safe-evaluate-core-in-env
+   state core (kernel-env-for-context context) global-env))
 
 (defun elaborate-implicit-binder-meta
     (state context cur-type binder prior-values span)
@@ -1453,7 +1446,7 @@
                                (setf prior-values
                                      (append prior-values
                                              (list
-                                              (safe-elaborate-evaluate-core
+                                              (safe-elaborate-evaluate-core state
                                                core-argument context
                                                global-env))))))
                            (progn
@@ -2538,7 +2531,7 @@
       (resolve-ready-constraints state)
       (let* ((argument-values
                (mapcar (lambda (core)
-                         (safe-elaborate-evaluate-core
+                         (safe-elaborate-evaluate-core state
                           core context global-env))
                        argument-cores))
              (result-type
@@ -2605,7 +2598,7 @@
       (unless (branch-patterns-covered-p
                state (list subject-type) (list subject-value)
                rows depth)
-        (setf *definition-coverage-complete-p* nil))
+        (setf (elaboration-state-definition-coverage-complete-p state) nil))
       (compile-branch-decision-tree
        state context
        (list (list nil subject-core subject-type subject-value
@@ -2754,11 +2747,11 @@
     (let ((occurrences-before
             (elaboration-state-semantic-occurrences state)))
       (multiple-value-bind (core-function function-type)
-          (let ((*threaded-allow-implicit* nil))
+          (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
             (elaborate-infer state context function-surface))
         (let ((cur-core core-function)
               (cur-type function-type)
-              (threaded-p *threaded-allow-implicit*)
+              (threaded-p (elaboration-state-threaded-allow-implicit state))
               (dictionary-metas nil))
           (loop while (pi-group-implicit-p cur-type)
                 do (let ((binders
@@ -2838,13 +2831,13 @@
               (let* ((domain
                        (instantiate-pi-domain function-type prior-values))
                      (core-argument
-                       (let ((*threaded-allow-implicit* nil))
+                       (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
                          (elaborate-check state context argument domain))))
                 (push core-argument core-arguments)
                 (resolve-ready-constraints state)
                 (setf prior-values
                       (append prior-values
-                              (list (safe-elaborate-evaluate-core
+                              (list (safe-elaborate-evaluate-core state
                                      core-argument context global-env))))))
             (resolve-ready-constraints state)
             (update-method-occurrence
@@ -2997,7 +2990,7 @@
                           node
                           :actual object-type))
         (let ((object-value
-                (safe-elaborate-evaluate-core
+                (safe-elaborate-evaluate-core state
                  core-object context global-env))
               (prior-values nil)
               (field (nth index fields)))
@@ -4025,14 +4018,16 @@
      subject-core subject-type subject-value expected-type span)
   (let ((branches (handler-surface-branches handler-surface)))
     (if branches
-        (let ((coverage-before *definition-coverage-complete-p*))
+        (with-elaboration-state-slots
+            state
+            ((elaboration-state-definition-coverage-complete-p
+              (elaboration-state-definition-coverage-complete-p state)))
           (let ((core
                   (elaborate-branch-match-check
                    state context subject-core subject-type
                    branches span expected-type)))
             (ensure-else-handler-coverage
              state context pattern handler-surface subject-type span)
-            (setf *definition-coverage-complete-p* coverage-before)
             (values core expected-type)))
         (multiple-value-bind (handler-core handler-type)
             (elaborate-infer state context handler-surface)
@@ -4370,7 +4365,7 @@
              (relevance
                (if (mc-erased-type-p value-type) :erased :runtime))
              (definition
-               (safe-evaluate-core-in-env core-value nil global-env))
+               (safe-evaluate-core-in-env state core-value nil global-env))
              (binder
                (make-core-binder
                 :name name
@@ -4461,7 +4456,7 @@
          (else-handler-p (surface-let-else-handler-p node))
          (body-surface (surface-let-body node)))
     (multiple-value-bind (core-value value-type)
-        (let ((*threaded-allow-implicit* nil))
+        (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
           (elaborate-infer state context (surface-let-value node)))
       (let* ((plan (elaborate-pattern
                     state context pattern value-type
@@ -4490,7 +4485,7 @@
                 (elaborate-else-handler-core
                  state context pattern else-surface
                  core-value value-type
-                 (safe-elaborate-evaluate-core
+                 (safe-elaborate-evaluate-core state
                   core-value context global-env)
                  result-type (surface-span else-surface))
                 (multiple-value-bind (else-core else-type)
@@ -4527,7 +4522,7 @@
          (else-handler-p (surface-let-else-handler-p node))
          (body-surface (surface-let-body node)))
     (multiple-value-bind (core-value value-type)
-        (let ((*threaded-allow-implicit* nil))
+        (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
           (elaborate-infer state context (surface-let-value node)))
       (let* ((plan (elaborate-pattern
                     state context pattern value-type
@@ -4554,7 +4549,7 @@
                 (elaborate-else-handler-core
                  state context pattern else-surface
                  core-value value-type
-                 (safe-elaborate-evaluate-core
+                 (safe-elaborate-evaluate-core state
                   core-value context
                   (elaboration-state-global-env state))
                  expected-type (surface-span else-surface))
@@ -4677,8 +4672,8 @@
 
 ;;; Threaded do blocks
 
-(defun threaded-reset-used-flags ()
-  (dolist (token *threaded-token-scope*)
+(defun threaded-reset-used-flags (state)
+  (dolist (token (elaboration-state-threaded-token-scope state))
     (setf (threaded-token-used-p token) nil)))
 
 (defun threaded-types-equal-p (left right)
@@ -4712,8 +4707,8 @@
         (mc-combine binder-multiplicity
                     (mc-semantic-outer-multiplicity domain)))))
 
-(defun threaded-token-candidates (domain required)
-  (loop for token in *threaded-token-scope*
+(defun threaded-token-candidates (state domain required)
+  (loop for token in (elaboration-state-threaded-token-scope state)
         when (and (threaded-types-equal-p
                    (threaded-token-type token) domain)
                   (multiplicity-compatible-p
@@ -4734,13 +4729,13 @@
 
 (defun threaded-token-semantic-value (state context token span)
   (let ((core (threaded-token-core-variable context token span)))
-    (safe-elaborate-evaluate-core
+    (safe-elaborate-evaluate-core state
      core context (elaboration-state-global-env state))))
 
 (defun threaded-select-binder-token
     (state context domain required span &key (allow-non-token-stop nil))
   (declare (ignore state context))
-  (let ((candidates (threaded-token-candidates domain required)))
+  (let ((candidates (threaded-token-candidates state domain required)))
     (cond
       ((= 1 (length candidates))
        (first candidates))
@@ -4797,8 +4792,8 @@
             (instantiate-pi-result pi-value prior-values))))
 
 (defun elaborate-threaded-saturate (state context core type span)
-  (if (or (null *threaded-token-scope*)
-          (not *threaded-allow-implicit*))
+  (if (or (null (elaboration-state-threaded-token-scope state))
+          (not (elaboration-state-threaded-allow-implicit state)))
       (values core type)
       (let ((cur-core core)
             (cur-type type))
@@ -5050,7 +5045,7 @@
              (fresh-elaboration-type-meta
               state context span :let-else-result))))
     (multiple-value-bind (rhs-core rhs-type)
-        (let ((*threaded-allow-implicit* nil))
+        (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
           (elaborate-infer state context value-surface))
       (unless (or else-surface
                   (pattern-exhaustive-p state context pattern rhs-type))
@@ -5081,13 +5076,13 @@
               ((null else-surface)
                (values nil nil))
               (else-handler-p
-               (let ((*threaded-allow-implicit* nil))
+               (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
                  (elaborate-else-handler-core
                   state subject-context pattern else-surface
                   subject-core rhs-type subject-value
                   result-type-meta span)))
               (t
-               (let ((*threaded-allow-implicit* nil))
+               (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
                  (elaborate-infer state context else-surface))))
           (let ((fail-depth
                   (if else-handler-p
@@ -5138,7 +5133,7 @@
          (span (surface-span node))
          (base-depth (kernel-context-depth context)))
     (multiple-value-bind (rhs-core rhs-type)
-        (let ((*threaded-allow-implicit* nil))
+        (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
           (elaborate-infer state context value-surface))
       (unless (or else-surface
                   (pattern-exhaustive-p state context pattern rhs-type))
@@ -5168,13 +5163,13 @@
                (cond
                  ((null else-surface) nil)
                  (else-handler-p
-                  (let ((*threaded-allow-implicit* nil))
+                  (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
                     (elaborate-else-handler-core
                      state subject-context pattern else-surface
                      subject-core rhs-type subject-value
                      expected-type span)))
                  (t
-                  (let ((*threaded-allow-implicit* nil))
+                  (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
                     (elaborate-check
                      state context else-surface expected-type)))))
              (fail-depth
@@ -5233,7 +5228,7 @@
     (let* ((global-env (elaboration-state-global-env state))
            (base-depth (kernel-context-depth context)))
       (multiple-value-bind (core-value value-type)
-          (let ((*threaded-allow-implicit* nil))
+          (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
             (elaborate-infer state context value-surface))
         (let* ((plan (elaborate-pattern
                       state context pattern value-type
@@ -5260,14 +5255,14 @@
                    (infer-core-term global-env context full-core)))
             (when else-surface
               (if else-handler-p
-                  (let ((*threaded-allow-implicit* nil))
+                  (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
                     (elaborate-else-handler-core
                      state context pattern else-surface
                      core-value value-type
-                     (safe-elaborate-evaluate-core
+                     (safe-elaborate-evaluate-core state
                       core-value context global-env)
                      result-type (surface-span else-surface)))
-                  (let ((*threaded-allow-implicit* nil))
+                  (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
                     (multiple-value-bind (else-core else-type)
                         (elaborate-infer state context else-surface)
                       (declare (ignore else-core))
@@ -5300,7 +5295,7 @@
          state context node expected-type)))
     (let* ((base-depth (kernel-context-depth context)))
       (multiple-value-bind (core-value value-type)
-          (let ((*threaded-allow-implicit* nil))
+          (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
             (elaborate-infer state context value-surface))
         (let* ((plan (elaborate-pattern
                       state context pattern value-type
@@ -5325,15 +5320,15 @@
                     (surface-span node) rhs-mult)))
             (when else-surface
               (if else-handler-p
-                  (let ((*threaded-allow-implicit* nil))
+                  (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
                     (elaborate-else-handler-core
                      state context pattern else-surface
                      core-value value-type
-                     (safe-elaborate-evaluate-core
+                     (safe-elaborate-evaluate-core state
                       core-value context
                       (elaboration-state-global-env state))
                      expected-type (surface-span else-surface)))
-                  (let ((*threaded-allow-implicit* nil))
+                  (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
                     (elaborate-check
                      state context else-surface expected-type))))
             full-core))))))
@@ -5364,7 +5359,7 @@
               state context rhs-core))
            (token-pattern
              (threaded-token-pattern
-              record-type *threaded-token-scope* span))
+              record-type (elaboration-state-threaded-token-scope state) span))
            (token-plan
              (elaborate-pattern
               state context token-pattern rhs-type rhs-mult)))
@@ -5374,7 +5369,7 @@
                 context rhs-type token-plan span))
              (new-tokens
                (threaded-update-tokens-for-record
-                state body-context fields *threaded-token-scope*))
+                state body-context fields (elaboration-state-threaded-token-scope state)))
              (subject-index
                (multiple-value-bind (index binding)
                    (elaborate-context-lookup
@@ -5430,14 +5425,14 @@
            "refutable pattern binding requires an else branch"
            node
            :details (list :pattern pattern)))
-        (let ((*threaded-token-scope* new-tokens)
-              (*threaded-allow-implicit* nil))
+        (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens)
+              (elaboration-state-threaded-allow-implicit nil))
           (multiple-value-bind (fallback-core fallback-type)
               (cond
                 ((null else-surface)
                  (values nil nil))
                 (else-handler-p
-                 (let ((*threaded-allow-implicit* t))
+                 (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit t))
                    (elaborate-else-handler-core
                     state result-context pattern else-surface
                     result-var result-type result-neutral
@@ -5521,7 +5516,7 @@
               state context rhs-core))
            (token-pattern
              (threaded-token-pattern
-              record-type *threaded-token-scope* span))
+              record-type (elaboration-state-threaded-token-scope state) span))
            (token-plan
              (elaborate-pattern
               state context token-pattern rhs-type rhs-mult)))
@@ -5531,7 +5526,7 @@
                 context rhs-type token-plan span))
              (new-tokens
                (threaded-update-tokens-for-record
-                state body-context fields *threaded-token-scope*))
+                state body-context fields (elaboration-state-threaded-token-scope state)))
              (subject-index
                (multiple-value-bind (index binding)
                    (elaborate-context-lookup
@@ -5584,13 +5579,13 @@
            "refutable pattern binding requires an else branch"
            node
            :details (list :pattern pattern)))
-        (let ((*threaded-token-scope* new-tokens)
-              (*threaded-allow-implicit* nil))
+        (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens)
+              (elaboration-state-threaded-allow-implicit nil))
           (let* ((fallback-core
                    (cond
                      ((null else-surface) nil)
                      (else-handler-p
-                      (let ((*threaded-allow-implicit* t))
+                      (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit t))
                         (elaborate-else-handler-core
                          state result-context pattern else-surface
                          result-var result-type result-neutral
@@ -5660,7 +5655,7 @@
                   (sem-record-type-term record-type)))
          (synth-pattern
            (threaded-result-pattern
-            pattern record-type *threaded-token-scope* node)))
+            pattern record-type (elaboration-state-threaded-token-scope state) node)))
     (let* ((rhs-mult
              (core-expression-known-multiplicity
               state context rhs-core))
@@ -5677,9 +5672,9 @@
                 context rhs-type plan span))
              (new-tokens
                (threaded-update-tokens-for-record
-                state body-context fields *threaded-token-scope*)))
-        (let ((*threaded-token-scope* new-tokens)
-              (*threaded-allow-implicit* nil))
+                state body-context fields (elaboration-state-threaded-token-scope state))))
+        (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens)
+              (elaboration-state-threaded-allow-implicit nil))
           (let* ((body-core
                    (elaborate-threaded-body-infer
                     state body-context body-surface))
@@ -5702,7 +5697,7 @@
                   (sem-record-type-term record-type)))
          (synth-pattern
            (threaded-result-pattern
-            pattern record-type *threaded-token-scope* node)))
+            pattern record-type (elaboration-state-threaded-token-scope state) node)))
     (let* ((rhs-mult
              (core-expression-known-multiplicity
               state context rhs-core))
@@ -5719,9 +5714,9 @@
                 context rhs-type plan span))
              (new-tokens
                (threaded-update-tokens-for-record
-                state body-context fields *threaded-token-scope*)))
-        (let ((*threaded-token-scope* new-tokens)
-              (*threaded-allow-implicit* nil))
+                state body-context fields (elaboration-state-threaded-token-scope state))))
+        (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens)
+              (elaboration-state-threaded-allow-implicit nil))
           (let* ((body-core
                    (elaborate-threaded-body-check
                     state body-context body-surface expected-type))
@@ -5739,7 +5734,7 @@
          (base-depth (kernel-context-depth context)))
     (let* ((target
              (threaded-direct-token-target
-              rhs-type *threaded-token-scope* node))
+              rhs-type (elaboration-state-threaded-token-scope state) node))
            (rhs-mult
              (core-expression-known-multiplicity
               state context rhs-core))
@@ -5765,14 +5760,14 @@
               :span token-span))
            (new-tokens
              (threaded-update-tokens-for-direct
-              *threaded-token-scope* target rhs-type rhs-mult)))
+              (elaboration-state-threaded-token-scope state) target rhs-type rhs-mult)))
       (unless (surface-wildcard-pattern-p pattern)
         (elaborate-fail
          :threaded-pattern-unsupported
          "direct token results in let! require a _ pattern"
          pattern))
-      (let ((*threaded-token-scope* new-tokens)
-            (*threaded-allow-implicit* nil))
+      (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens)
+            (elaboration-state-threaded-allow-implicit nil))
         (let* ((body-core
                  (elaborate-threaded-body-infer
                   state body-context body-surface))
@@ -5794,7 +5789,7 @@
          (base-depth (kernel-context-depth context)))
     (let* ((target
              (threaded-direct-token-target
-              rhs-type *threaded-token-scope* node))
+              rhs-type (elaboration-state-threaded-token-scope state) node))
            (rhs-mult
              (core-expression-known-multiplicity
               state context rhs-core))
@@ -5820,14 +5815,14 @@
               :span token-span))
            (new-tokens
              (threaded-update-tokens-for-direct
-              *threaded-token-scope* target rhs-type rhs-mult)))
+              (elaboration-state-threaded-token-scope state) target rhs-type rhs-mult)))
       (unless (surface-wildcard-pattern-p pattern)
         (elaborate-fail
          :threaded-pattern-unsupported
          "direct token results in let! require a _ pattern"
          pattern))
-      (let ((*threaded-token-scope* new-tokens)
-            (*threaded-allow-implicit* nil))
+      (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens)
+            (elaboration-state-threaded-allow-implicit nil))
         (let* ((body-core
                  (elaborate-threaded-body-check
                   state body-context body-surface expected-type)))
@@ -5838,8 +5833,8 @@
            :span span))))))
 
 (defun elaborate-threaded-let-infer (state context node)
-  (threaded-reset-used-flags)
-  (let ((*threaded-allow-implicit* t))
+  (threaded-reset-used-flags state)
+  (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit t))
     (multiple-value-bind (rhs-core rhs-type)
         (elaborate-infer state context (surface-let-value node))
       (let ((normalized (threaded-normalize-result-type rhs-type)))
@@ -5861,8 +5856,8 @@
                state context node rhs-core rhs-type)))))))
 
 (defun elaborate-threaded-let-check (state context node expected-type)
-  (threaded-reset-used-flags)
-  (let ((*threaded-allow-implicit* t))
+  (threaded-reset-used-flags state)
+  (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit t))
     (multiple-value-bind (rhs-core rhs-type)
         (elaborate-infer state context (surface-let-value node))
       (let ((normalized (threaded-normalize-result-type rhs-type)))
@@ -5892,8 +5887,8 @@
          (elaborate-threaded-let-infer state context body)
          (elaborate-threaded-plain-let-infer state context body)))
     (t
-     (threaded-reset-used-flags)
-     (let ((*threaded-allow-implicit* t))
+     (threaded-reset-used-flags state)
+     (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit t))
        (multiple-value-bind (core type)
            (elaborate-infer state context body)
          (values core type))))))
@@ -5906,21 +5901,21 @@
          (elaborate-threaded-plain-let-check
           state context body expected-type)))
     (t
-     (threaded-reset-used-flags)
-     (let ((*threaded-allow-implicit* t))
+     (threaded-reset-used-flags state)
+     (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit t))
        (elaborate-check state context body expected-type)))))
 
 (defun elaborate-do-infer (state context node)
   (let ((tokens (threaded-do-token-entries state context node)))
-    (let ((*threaded-token-scope* tokens)
-          (*threaded-allow-implicit* nil))
+    (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope tokens)
+          (elaboration-state-threaded-allow-implicit nil))
       (elaborate-threaded-body-infer
        state context (surface-do-body node)))))
 
 (defun elaborate-do-check (state context node expected-type)
   (let ((tokens (threaded-do-token-entries state context node)))
-    (let ((*threaded-token-scope* tokens)
-          (*threaded-allow-implicit* nil))
+    (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope tokens)
+          (elaboration-state-threaded-allow-implicit nil))
       (elaborate-threaded-body-check
        state context (surface-do-body node) expected-type))))
 
@@ -6064,7 +6059,7 @@
           (unless (branch-patterns-covered-p
                    state param-domains prior-values coverage-matrix
                    (kernel-context-depth cur))
-            (setf *definition-coverage-complete-p* nil)))
+            (setf (elaboration-state-definition-coverage-complete-p state) nil)))
         (let* ((body-core
                  (compile-branch-decision-tree
                   state cur param-items result-type branches span))
@@ -6466,7 +6461,7 @@
                       (values inferred-core prop-type dec-of-prop))))))
         (handler-case
             (let ((*kernel-type-position-global-env* global-env)
-                  (*kernel-type-position-allowed-id* *current-definition-id*))
+                  (*kernel-type-position-allowed-id* (elaboration-state-current-definition-id state)))
               (kernel-check-type-term-globals dec-core))
           (core-type-error (condition)
             (elaborate-fail
@@ -6569,13 +6564,13 @@
        (elaborate-implicit-application-infer state context surface))
       ((surface-choice-p surface)
        (let ((core (elaborate-choice-type
-                    state context surface *current-choice-nominal-id*)))
+                    state context surface (elaboration-state-current-choice-nominal-id state))))
          (values core (infer-core-term global-env context core))))
       ((surface-newtype-p surface)
        (if (surface-newtype-choice-p surface)
            (let* ((nominal-id
-                    (or *current-choice-nominal-id*
-                        *current-definition-id*
+                    (or (elaboration-state-current-choice-nominal-id state)
+                        (elaboration-state-current-definition-id state)
                         (fresh-choice-id state)))
                   (inner (surface-newtype-type surface)))
              (labels ((unwrap-choice (node)
@@ -6591,8 +6586,8 @@
                (elaborate-surface-type state context (surface-newtype-type surface))
              (declare (ignore underlying-semantic))
              (let* ((nominal-id
-                      (or *current-choice-nominal-id*
-                          *current-definition-id*
+                      (or (elaboration-state-current-choice-nominal-id state)
+                          (elaboration-state-current-definition-id state)
                           (fresh-choice-id state)))
                     (core (make-core-newtype
                            :nominal-id nominal-id
@@ -6696,7 +6691,7 @@
   (let ((*semantic-occurrence-context* (ensure-kernel-context context)))
     (multiple-value-bind (core type)
         (elaborate-infer-raw state context surface)
-      (if *threaded-allow-implicit*
+      (if (elaboration-state-threaded-allow-implicit state)
           (elaborate-threaded-saturate
            state (ensure-kernel-context context)
            core type (surface-span surface))
@@ -7282,7 +7277,7 @@
         (values top-level-pending nil)))))
 
 (defun elaborate-toplevel-item (state item pending)
-  (let ((*definition-coverage-complete-p* t))
+  (with-elaboration-state-slots state ((elaboration-state-definition-coverage-complete-p t))
     (cond
     ((surface-signature-p item)
      (let ((name (surface-signature-name item)))
@@ -7365,7 +7360,7 @@
                   pending (remove name pending
                                   :key #'car :test #'string=)))
            (annotation
-            (let ((*current-definition-id* id))
+            (with-elaboration-state-slots state ((elaboration-state-current-definition-id id))
               (multiple-value-bind (core semantic multiplicity erased-p)
                   (elaborate-surface-type-annotation
                    state (empty-kernel-context) annotation)
@@ -7404,9 +7399,8 @@
                     (register-core-definition old-env placeholder)
                     (elaboration-state-names state)
                     (cons (cons name id) old-names))
-              (let* ((*current-definition-id* id)
-                     (*current-choice-nominal-id* id)
-                     (body-core
+              (with-elaboration-state-slots state ((elaboration-state-current-definition-id id) (elaboration-state-current-choice-nominal-id id))
+                (let* ((body-core
                        (if has-signature
                            (let ((semantic-type
                                    (or declared-type
@@ -7455,7 +7449,7 @@
                           (elaboration-state-definitions state)
                           (cons checked-definition
                                 (elaboration-state-definitions state)))
-                    (values pending checked-definition))))))
+                    (values pending checked-definition)))))))
            ((and recursive-p (not (surface-choice-definition-p value)))
             (unless has-signature
               (elaborate-fail
@@ -7478,8 +7472,8 @@
                     (register-core-definition old-env placeholder)
                     (elaboration-state-names state)
                     (cons (cons name id) old-names))
-              (let* ((*current-definition-id* id)
-                     (body-core
+              (with-elaboration-state-slots state ((elaboration-state-current-definition-id id))
+                (let* ((body-core
                        (elaborate-check state
                                         (empty-kernel-context)
                                         value semantic-type)))
@@ -7496,7 +7490,7 @@
                           signature-core signature-erased-p
                           declared-type old-env)
                          :coverage-complete-p
-                         *definition-coverage-complete-p*
+                         (elaboration-state-definition-coverage-complete-p state)
                          :value-multiplicity signature-multiplicity
                          :span (surface-span item))))
                   (let* ((checked
@@ -7513,14 +7507,10 @@
                           (elaboration-state-definitions state)
                           (cons checked-definition
                                 (elaboration-state-definitions state)))
-                    (values pending checked-definition))))))
+                    (values pending checked-definition)))))))
            (t
-            (let* ((*current-definition-id* id)
-                   (*current-choice-nominal-id*
-                     (when (and (not recursive-p)
-                                (surface-nominal-expression-p value))
-                       id))
-                   (global-env (elaboration-state-global-env state))
+            (with-elaboration-state-slots state ((elaboration-state-current-definition-id id) (elaboration-state-current-choice-nominal-id (when (and (not recursive-p) (surface-nominal-expression-p value)) id)))
+              (let* ((global-env (elaboration-state-global-env state))
                    (body-core
                      (if has-signature
                          (let ((semantic-type
@@ -7556,7 +7546,7 @@
                        signature-core signature-erased-p
                        declared-type global-env)
                       :coverage-complete-p
-                      *definition-coverage-complete-p*
+                      (elaboration-state-definition-coverage-complete-p state)
                       :value-multiplicity signature-multiplicity
                       :span (surface-span item))))
               (let* ((checked
@@ -7574,7 +7564,7 @@
                       (elaboration-state-definitions state)
                       (cons checked-definition
                             (elaboration-state-definitions state)))
-                (values pending checked-definition))))))))
+                (values pending checked-definition)))))))))
     ((surface-import-p item)
      (values pending nil))
     ((surface-import-impl-p item)
@@ -7589,9 +7579,9 @@
       state
       (elaboration-state-module-name state)
       (list item)
-      :total-functions-p *module-total-oracle-functions-p*
-      :effectful-names *module-effectful-oracle-names*
-      :unrestricted-names *module-unrestricted-oracle-names*)
+      :total-functions-p (elaboration-state-module-total-oracle-functions-p state)
+      :effectful-names (elaboration-state-module-effectful-oracle-names state)
+      :unrestricted-names (elaboration-state-module-unrestricted-oracle-names state))
      (let* ((id (lookup-surface-global
                  (elaboration-state-names state)
                  (surface-oracle-name item)))
@@ -8023,14 +8013,12 @@
          (state
            (make-elaboration-state
             :module-name module-name
-            :global-env base-environment))
+            :global-env base-environment
+            :module-effectful-oracle-names *prelude-effect-oracle-names*
+            :module-unrestricted-oracle-names *prelude-unrestricted-oracle-names*
+            :module-total-oracle-functions-p t))
          (pending nil)
-         (diagnostics nil)
-         (*module-effectful-oracle-names*
-           *prelude-effect-oracle-names*)
-         (*module-unrestricted-oracle-names*
-           *prelude-unrestricted-oracle-names*)
-         (*module-total-oracle-functions-p* t))
+         (diagnostics nil))
     (dolist (item (surface-program-items program))
       (if (surface-oracle-p item)
           (if recover-p
@@ -8212,8 +8200,9 @@
                             declaration-items)
                            (surface-oracle-declarations
                             implementation-items))
-                          ffi-manifest)))
-             (*module-effectful-oracle-names* effectful-names))
+                          ffi-manifest))))
+        (setf (elaboration-state-module-effectful-oracle-names state)
+              effectful-names)
         (dolist (entry import-entries)
           (let* ((item (first entry))
                  (declaration-p (second entry))
