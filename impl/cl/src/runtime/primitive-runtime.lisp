@@ -47,7 +47,28 @@
              #:chr-show
              #:vec-at
              #:vec-modify
-             #:vec-slice)))
+             #:vec-slice
+             #:io-error-info
+             #:parse-path
+             #:strip-line-cr
+             #:read-line-from
+             #:read-all-from
+             #:read-all-lines-from
+             #:write-string-to
+             #:write-and-flush
+             #:flush-stream
+             #:open-reader
+             #:open-writer
+             #:close-reader-stream
+             #:close-writer-stream
+             #:read-file-string
+             #:write-file-string
+             #:path-exists-p
+             #:list-directory-names
+             #:get-env
+             #:current-time-millis
+             #:random-int-in-range
+             #:exit-code-error)))
 
 (in-package #:castam-primitive-runtime)
 
@@ -472,3 +493,250 @@
            (<= (+ start count) (length vector)))
       (values (subseq vector start (+ start count)) t)
       (values nil nil)))
+
+(defun io-error-info (condition)
+  (let ((message (princ-to-string condition)))
+    (cond
+      ((typep condition 'sb-ext:file-does-not-exist)
+       (list :code :io-not-found :io-name "NotFound" :message message))
+      ((search "permission denied" message :test #'char-equal)
+       (list :code :io-permission-denied :io-name "PermissionDenied" :message message))
+      (t
+       (list :code :io-failure :io-name "IoFailure" :message message)))))
+
+(defun invalid-path-info (message)
+  (list :code :io-invalid-path :io-name "InvalidPath" :message message))
+
+(defun parse-path (path)
+  (cond
+    ((zerop (length path))
+     (values nil (invalid-path-info "empty path")))
+    ((find (code-char 0) path)
+     (values nil (invalid-path-info "path contains NUL")))
+    (t
+     (handler-case
+         (values (parse-namestring path) nil)
+       (error (condition)
+         (values nil (invalid-path-info (princ-to-string condition))))))))
+
+(defun strip-line-cr (line)
+  (if (and (plusp (length line))
+           (char= (char line (1- (length line))) #\Return))
+      (subseq line 0 (1- (length line)))
+      line))
+
+(defun read-line-from (stream)
+  (handler-case
+      (let ((line (read-line stream nil nil)))
+        (if (null line)
+            (values :eof nil)
+            (values (strip-line-cr line) nil)))
+    (error (condition)
+      (values nil (io-error-info condition)))))
+
+(defun read-all-string* (stream)
+  (let ((eof (make-symbol "EOF")))
+    (with-output-to-string (out)
+      (loop for character = (read-char stream nil eof)
+            until (eq character eof)
+            do (write-char character out)))))
+
+(defun read-all-from (stream)
+  (handler-case
+      (values (read-all-string* stream) nil)
+    (error (condition)
+      (values nil (io-error-info condition)))))
+
+(defun read-all-lines-from (stream)
+  (handler-case
+      (let ((lines nil))
+        (loop for line = (read-line stream nil nil)
+              while line
+              do (push (strip-line-cr line) lines))
+        (values (nreverse lines) nil))
+    (error (condition)
+      (values nil (io-error-info condition)))))
+
+(defun write-string-to (text stream newline-p)
+  (handler-case
+      (progn
+        (write-string text stream)
+        (when newline-p (write-char #\Newline stream))
+        (values nil nil))
+    (error (condition)
+      (values nil (io-error-info condition)))))
+
+(defun write-and-flush (text stream newline-p)
+  (write-string text stream)
+  (when newline-p (write-char #\Newline stream))
+  (finish-output stream))
+
+(defun flush-stream (stream)
+  (handler-case
+      (progn (finish-output stream) (values nil nil))
+    (error (condition)
+      (values nil (io-error-info condition)))))
+
+(defun open-reader (path)
+  (multiple-value-bind (pathname err) (parse-path path)
+    (if err
+        (values nil err)
+        (handler-case
+            (values (open pathname
+                          :direction :input
+                          :external-format :utf-8)
+                    nil)
+          (error (condition)
+            (values nil (io-error-info condition)))))))
+
+(defun open-writer (path append-p)
+  (multiple-value-bind (pathname err) (parse-path path)
+    (if err
+        (values nil err)
+        (handler-case
+            (values (open pathname
+                          :direction :output
+                          :if-exists (if append-p :append :supersede)
+                          :if-does-not-exist :create
+                          :external-format :utf-8)
+                    nil)
+          (error (condition)
+            (values nil (io-error-info condition)))))))
+
+(defun close-reader-stream (stream standard-p closed-p)
+  (if standard-p
+      (values t nil)
+      (handler-case
+          (progn
+            (unless closed-p (close stream))
+            (values t nil))
+        (error (condition)
+          (values t (io-error-info condition))))))
+
+(defun close-writer-stream (stream standard-p closed-p)
+  (if standard-p
+      (values t nil)
+      (handler-case
+          (progn
+            (unless closed-p
+              (finish-output stream)
+              (close stream))
+            (values t nil))
+        (error (condition)
+          (ignore-errors
+            (unless closed-p (close stream)))
+          (values t (io-error-info condition))))))
+
+(defun read-file-string (path)
+  (multiple-value-bind (pathname err) (parse-path path)
+    (if err
+        (values nil err)
+        (handler-case
+            (let ((stream (open pathname
+                                :direction :input
+                                :external-format :utf-8)))
+              (unwind-protect
+                   (values (read-all-string* stream) nil)
+                (ignore-errors (close stream))))
+          (error (condition)
+            (values nil (io-error-info condition)))))))
+
+(defun write-file-string (path content append-p)
+  (multiple-value-bind (pathname err) (parse-path path)
+    (if err
+        (values nil err)
+        (handler-case
+            (let ((stream
+                    (open pathname
+                          :direction :output
+                          :if-exists (if append-p :append :supersede)
+                          :if-does-not-exist :create
+                          :external-format :utf-8)))
+              (unwind-protect
+                   (progn
+                     (write-string content stream)
+                     (finish-output stream)
+                     (values nil nil))
+                (ignore-errors (close stream))))
+          (error (condition)
+            (values nil (io-error-info condition)))))))
+
+(defun path-exists-p (path)
+  (multiple-value-bind (pathname err) (parse-path path)
+    (if err
+        (values nil err)
+        (handler-case
+            (values (not (null (probe-file pathname))) nil)
+          (error (condition)
+            (values nil (io-error-info condition)))))))
+
+(defun directory-entry-name (pathname)
+  (let ((name (file-namestring pathname)))
+    (if (and name (plusp (length name)))
+        name
+        (let ((directory (pathname-directory pathname)))
+          (and directory (car (last directory)))))))
+
+(defun list-directory-names (path)
+  (multiple-value-bind (pathname err) (parse-path path)
+    (if err
+        (values nil err)
+        (handler-case
+            (cond
+              ((not (uiop:directory-exists-p pathname))
+               (values nil
+                       (if (probe-file pathname)
+                           (invalid-path-info path)
+                           (list :code :io-not-found
+                                 :io-name "NotFound"
+                                 :message path))))
+              (t
+               (let* ((directory (uiop:ensure-directory-pathname pathname))
+                      (entries
+                        (directory
+                         (make-pathname
+                          :name :wild :type :wild
+                          :defaults directory)))
+                      (names
+                        (sort
+                         (remove-if
+                          (lambda (name)
+                            (or (null name)
+                                (string= name ".")
+                                (string= name "..")))
+                          (mapcar #'directory-entry-name entries))
+                         #'string<)))
+                 (values names nil))))
+          (error (condition)
+            (values nil (io-error-info condition)))))))
+
+(defun get-env (name)
+  (let ((value (uiop:getenv name)))
+    (if value
+        (values value t)
+        (values nil nil))))
+
+(defun current-time-millis ()
+  (multiple-value-bind (seconds microseconds)
+      (sb-ext:get-time-of-day)
+    (+ (* seconds 1000) (floor microseconds 1000))))
+
+(defun random-int-in-range (lo hi random-state)
+  (if (> lo hi)
+      (values nil
+              '(:code :invalid-argument
+                :message "randomInt lower bound exceeds upper bound"))
+      (values (+ lo (random (1+ (- hi lo)) random-state)) nil)))
+
+(defun exit-code-error (kind code)
+  (ecase kind
+    (:exit
+     (unless (<= 0 code 255)
+       (list :code :invalid-argument
+             :message "exitWithCode requires an exit code between 0 and 255"
+             :value code)))
+    (:exit-failure
+     (unless (<= 1 code 255)
+       (list :code :invalid-argument
+             :message "exitFailure requires an exit code between 1 and 255"
+             :value code)))))
