@@ -148,15 +148,33 @@ foldl: <A: Type, B: Type>((B, A) -> B, B, List(A)) -> B
 foldr: <A: Type, B: Type>((A, B) -> B, B, List(A)) -> B
 take: <A: Type>(Nat, List(A)) -> List(A)
 drop: <A: Type>(Nat, List(A)) -> List(A)
+containsBy: <A: Type>((A, A) -> Bool, A, List(A)) -> Bool
 contains: <A: Type | Eq(A)>(A, List(A)) -> Bool
 all: <A: Type>((A) -> Bool, List(A)) -> Bool
 any: <A: Type>((A) -> Bool, List(A)) -> Bool
 sort: <A: Type | Ord(A)>(List(A)) -> List(A)
 sortBy: <A: Type>((A, A) -> Bool, List(A)) -> List(A)
 sortOn: <A: Type, B: Type | Ord(B)>((A) -> B, List(A)) -> List(A)
+insertSortedBy: <A: Type>((A, A) -> Bool, A, List(A)) -> List(A)
+getAt: <A: Type>(Nat, List(A)) -> Maybe(A)
+find: <A: Type>((A) -> Bool, List(A)) -> Maybe(A)
+findIndex: <A: Type>((A) -> Bool, List(A)) -> Maybe(Nat)
+indexOf: <A: Type | Eq(A)>(A, List(A)) -> Maybe(Nat)
+lastList: <A: Type>(List(A)) -> Maybe(A)
+initList: <A: Type>(List(A)) -> Maybe(List(A))
+partition: <A: Type>((A) -> Bool, List(A)) -> { matching: List(A), rest: List(A) }
+span: <A: Type>((A) -> Bool, List(A)) -> { matching: List(A), rest: List(A) }
+zip: <A: Type, B: Type>(List(A), List(B)) -> List(Pair(A, B))
+unzip: <A: Type, B: Type>(List(Pair(A, B))) -> Pair(List(A), List(B))
+filterMap: <A: Type, B: Type>((A) -> Maybe(B), List(A)) -> List(B)
+replicateList: <A: Type>(Nat, A) -> List(A)
+iterate: <A: Type>((A) -> A, A, Nat) -> List(A)
+updateAt: <A: Type>(Nat, A, List(A)) -> Maybe(List(A))
+groupBy: <A: Type>((A, A) -> Bool, List(A)) -> List(List(A))
+range: (Int, Int) -> List(Int)
 ```
 
-`sort` 按 `Ord(A)` 排序；`sortBy` 接收比较函数 `before(a, b)`，当它返回 `True` 时 `a` 排在 `b` 前；`sortOn` 按 key 函数的返回值排序。`length` 见 `Sized`，`head` 见 `Head`，`zipWith` 见 `Zip`，`map` 见 `Functor`。
+`containsBy` 接收自定义相等判断；`getAt` 返回安全下标结果，越界返回 `None`；`partition` / `span` 返回 `{ matching, rest }`；`groupBy` 按相邻元素关系分组；`range(start, stop)` 生成左闭右开区间；`sort` 按 `Ord(A)` 排序；`sortBy` 接收比较函数 `before(a, b)`，当它返回 `True` 时 `a` 排在 `b` 前；`sortOn` 按 key 函数的返回值排序；`insertSortedBy` 按自定义顺序插入已排序列表。`length` 见 `Sized`，`head` 见 `Head`，`zipWith` 见 `Zip`，`map` 见 `Functor`。
 
 ## 二元对
 
@@ -234,7 +252,11 @@ Hash = interface (A: Type | Eq(A)) => {
 }
 ```
 
-`Show` 为 `Bool`、`String`、`Char`、`Int`、`Float`、`Float32`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 等提供规范输出实例；`Eq`、`Ord` 也覆盖 `Char`。`Cast` 提供总能成功的数值转换实例：`Cast(Int, Float)`、`Cast(Int, Float32)`、`Cast(Float32, Float)`、`Cast(Float, Float32)`，以及 `Int` 与各固定宽度整数之间的双向转换。数值 `Cast` 使用补 0、符号扩展和截断语义。
+`Hash` 为 `Int`、`Float`、`String`、`Bool`、`Char` 提供实现，用于 `HashMap` / `HashSet` 的分桶索引。
+
+`Show` 用作调试和规范文本表示（类似 Haskell 的 `Show`）：`String` 输出带引号和转义的字符串字面量，`Char` 输出带单引号的字符字面量；内置数值类型以及 `Bool`、`Nat`、`Unit`、`List(A)`、`Maybe(A)`、`Result(A, E)`、`Pair(A, B)`、`Fin(n)`、`IOError`、`ReadLine`、`Vect(n, A)`、`Array(n, A)` 都有 `Show` 实例（复合类型需要元素类型也有 `Show` 实例）。`natToInt` 提供 `Nat` 到 `Int` 的转换。
+
+`Eq`、`Ord` 覆盖 `Char`、`Bool`、`Nat`、`Unit`，以及 `List(A)`、`Maybe(A)`、`Result(A, E)`、`Pair(A, B)`、`Vect(n, A)`、`Array(n, A)`、`IOError`、`ReadLine`；`Hash` 还覆盖 `Nat`、`Unit`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64`、`Float32`，以及 `List(A)`、`Maybe(A)`、`Result(A, E)`、`Pair(A, B)`。`Add`、`Mul`、`Num` 也覆盖 `Nat`；`Num(Nat).fromInt` 使用 `intMeasure` 的语义，负数映射为 `Z`。`Cast` 提供总能成功的数值转换实例：`Cast(Int, Float)`、`Cast(Int, Float32)`、`Cast(Float32, Float)`、`Cast(Float, Float32)`，以及 `Int` 与各固定宽度整数之间的双向转换。数值 `Cast` 使用补 0、符号扩展和截断语义。
 
 `Num` 为 `Int`、`Float`、`Float32`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 提供 `fromInt` 实例。`Num(A)` 只表示类型支持整数字面量转换，不继承 `Add(A)`；需要做加法时还要显式声明 `Add(A)` 约束。当整数字面量的期望类型是受 `Num(A)` 约束的类型变量时，编译器会自动用 `Num` 字典解析字面量：
 
@@ -490,18 +512,25 @@ M = import("std/map")
 ```ctm
 Set: (A: Type) -> Type
 
+emptyBy: <A: Type>((A, A) -> Bool) -> Set(A)
+emptyOn: <A: Type, B: Type | Ord(B)>(A -> B) -> Set(A)
 empty: <A: Type | Ord(A)>() -> Set(A)
-insert: <A: Type | Ord(A)>(A, Set(A)) -> Set(A)
-delete: <A: Type | Ord(A)>(A, Set(A)) -> Set(A)
-member: <A: Type | Ord(A)>(A, Set(A)) -> Bool
-union: <A: Type | Ord(A)>(Set(A), Set(A)) -> Set(A)
-intersection: <A: Type | Ord(A)>(Set(A), Set(A)) -> Set(A)
-difference: <A: Type | Ord(A)>(Set(A), Set(A)) -> Set(A)
-toList: <A: Type | Ord(A)>(Set(A)) -> List(A)
+isEmpty: <A: Type>(Set(A)) -> Bool
+insert: <A: Type>(A, Set(A)) -> Set(A)
+delete: <A: Type>(A, Set(A)) -> Set(A)
+member: <A: Type>(A, Set(A)) -> Bool
+union: <A: Type>(Set(A), Set(A)) -> Set(A)
+intersection: <A: Type>(Set(A), Set(A)) -> Set(A)
+difference: <A: Type>(Set(A), Set(A)) -> Set(A)
+filterSet: <A: Type>(A -> Bool, Set(A)) -> Set(A)
+mapSet: <A: Type, B: Type | Ord(B)>(A -> B, Set(A)) -> Set(B)
+toList: <A: Type>(Set(A)) -> List(A)
+fromListBy: <A: Type>((A, A) -> Bool, List(A)) -> Set(A)
+fromListOn: <A: Type, B: Type | Ord(B)>(A -> B, List(A)) -> Set(A)
 fromList: <A: Type | Ord(A)>(List(A)) -> Set(A)
 ```
 
-`Sized(Set(A))` 提供 `length`。`isEmpty` 可以用 `length == 0`。
+`Set(A)` 会保存创建时的比较函数。`emptyBy` / `fromListBy` 使用自定义比较函数，`emptyOn` / `fromListOn` 使用 key 函数的 `Ord(B)`，`empty` / `fromList` 使用 `Ord(A)`。之后 `insert` / `delete` / `member` / `toList` 自动沿用保存的顺序；`union` / `intersection` / `difference` 保留左边 Set 的顺序。`Sized(Set(A))` 提供 `length`，`isEmpty` 判断空集，`filterSet` 过滤元素，`mapSet` 映射元素（结果按 `Ord(B)` 重新排序）。
 
 ### Map
 
@@ -511,16 +540,30 @@ fromList: <A: Type | Ord(A)>(List(A)) -> Set(A)
 Map: (K: Type, V: Type) -> Type
 Dict = Map
 
+emptyBy: <K: Type, V: Type>((K, K) -> Bool) -> Map(K, V)
+emptyOn: <K: Type, V: Type, B: Type | Ord(B)>(K -> B) -> Map(K, V)
 empty: <K: Type, V: Type | Ord(K)>() -> Map(K, V)
-insert: <K: Type, V: Type | Ord(K)>(K, V, Map(K, V)) -> Map(K, V)
-lookup: <K: Type, V: Type | Ord(K)>(K, Map(K, V)) -> Maybe(V)
-delete: <K: Type, V: Type | Ord(K)>(K, Map(K, V)) -> Map(K, V)
-member: <K: Type, V: Type | Ord(K)>(K, Map(K, V)) -> Bool
-keys: <K: Type, V: Type | Ord(K)>(Map(K, V)) -> List(K)
-values: <K: Type, V: Type | Ord(K)>(Map(K, V)) -> List(V)
-toList: <K: Type, V: Type | Ord(K)>(Map(K, V)) -> List(Pair(K, V))
+isEmpty: <K: Type, V: Type>(Map(K, V)) -> Bool
+insert: <K: Type, V: Type>(K, V, Map(K, V)) -> Map(K, V)
+lookup: <K: Type, V: Type>(K, Map(K, V)) -> Maybe(V)
+delete: <K: Type, V: Type>(K, Map(K, V)) -> Map(K, V)
+member: <K: Type, V: Type>(K, Map(K, V)) -> Bool
+keys: <K: Type, V: Type>(Map(K, V)) -> List(K)
+values: <K: Type, V: Type>(Map(K, V)) -> List(V)
+toList: <K: Type, V: Type>(Map(K, V)) -> List(Pair(K, V))
+fromListBy: <K: Type, V: Type>((K, K) -> Bool, List(Pair(K, V))) -> Map(K, V)
+fromListOn: <K: Type, V: Type, B: Type | Ord(B)>(K -> B, List(Pair(K, V))) -> Map(K, V)
 fromList: <K: Type, V: Type | Ord(K)>(List(Pair(K, V))) -> Map(K, V)
+mapValues: <K: Type, V: Type, W: Type>(V -> W, Map(K, V)) -> Map(K, W)
+filterEntries: <K: Type, V: Type>(Pair(K, V) -> Bool, Map(K, V)) -> Map(K, V)
+foldEntries: <K: Type, V: Type, Acc: Type>(
+  (Acc, Pair(K, V)) -> Acc,
+  Acc,
+  Map(K, V)
+) -> Acc
 ```
+
+`Map(K, V)` 会保存创建时的比较函数；`emptyBy` / `fromListBy` 使用自定义比较函数，`emptyOn` / `fromListOn` 使用 key 函数的 `Ord(B)`，`empty` / `fromList` 使用 `Ord(K)`。比较函数认为等价的 key 视为同一个 key。
 
 ### Sequence
 
@@ -531,6 +574,7 @@ Sequence: (A: Type) -> Type
 Seq = Sequence
 
 empty: <A: Type>() -> Sequence(A)
+isEmpty: <A: Type>(Sequence(A)) -> Bool
 cons: <A: Type>(A, Sequence(A)) -> Sequence(A)
 snoc: <A: Type>(Sequence(A), A) -> Sequence(A)
 index: <A: Type>(Nat, Sequence(A)) -> Maybe(A)
@@ -550,6 +594,7 @@ fromList: <A: Type>(List(A)) -> Sequence(A)
 Queue: (A: Type) -> Type
 
 empty: <A: Type>() -> Queue(A)
+isEmpty: <A: Type>(Queue(A)) -> Bool
 push: <A: Type>(A, Queue(A)) -> Queue(A)
 toList: <A: Type>(Queue(A)) -> List(A)
 fromList: <A: Type>(List(A)) -> Queue(A)
@@ -565,6 +610,7 @@ fromList: <A: Type>(List(A)) -> Queue(A)
 Deque: (A: Type) -> Type
 
 empty: <A: Type>() -> Deque(A)
+isEmpty: <A: Type>(Deque(A)) -> Bool
 pushFront: <A: Type>(A, Deque(A)) -> Deque(A)
 pushBack: <A: Type>(A, Deque(A)) -> Deque(A)
 popFront: <A: Type>(Deque(A)) -> Maybe({ value: A, next: Deque(A) })
@@ -583,6 +629,7 @@ fromList: <A: Type>(List(A)) -> Deque(A)
 Stack: (A: Type) -> Type
 
 empty: <A: Type>() -> Stack(A)
+isEmpty: <A: Type>(Stack(A)) -> Bool
 push: <A: Type>(A, Stack(A)) -> Stack(A)
 pop: <A: Type>(Stack(A)) -> Maybe({ value: A, next: Stack(A) })
 toList: <A: Type>(Stack(A)) -> List(A)
@@ -599,12 +646,23 @@ fromList: <A: Type>(List(A)) -> Stack(A)
 Heap: (A: Type) -> Type
 PriorityQueue = Heap
 
+emptyBy: <A: Type>((A, A) -> Bool) -> Heap(A)
+emptyOn: <A: Type, B: Type | Ord(B)>((A) -> B) -> Heap(A)
 empty: <A: Type | Ord(A)>() -> Heap(A)
-insert: <A: Type | Ord(A)>(A, Heap(A)) -> Heap(A)
-merge: <A: Type | Ord(A)>(Heap(A), Heap(A)) -> Heap(A)
-toList: <A: Type | Ord(A)>(Heap(A)) -> List(A)
+isEmpty: <A: Type>(Heap(A)) -> Bool
+
+insert: <A: Type>(A, Heap(A)) -> Heap(A)
+merge: <A: Type>(Heap(A), Heap(A)) -> Heap(A)
+head: <A: Type>(Heap(A)) -> Maybe(A)
+tail: <A: Type>(Heap(A)) -> Maybe(Heap(A))
+toList: <A: Type>(Heap(A)) -> List(A)
+
+fromListBy: <A: Type>((A, A) -> Bool, List(A)) -> Heap(A)
+fromListOn: <A: Type, B: Type | Ord(B)>((A) -> B, List(A)) -> Heap(A)
 fromList: <A: Type | Ord(A)>(List(A)) -> Heap(A)
 ```
+
+`Heap(A)` 会保存创建时指定的比较函数。`emptyBy` / `fromListBy` 直接接受 `(A, A) -> Bool`（`less(x, y) == True` 表示 `x` 排在 `y` 前面），`emptyOn` / `fromListOn` 接受 key 函数并使用 key 类型的 `Ord(B)`；`empty` / `fromList` 等价于使用 `Ord(A)` 的版本。之后 `insert` / `merge` / `head` / `tail` / `toList` 自动沿用 Heap 中保存的顺序，`merge` 使用左边 Heap 的顺序。比较函数认为同序的元素都会保留在同一个桶里。
 
 `head` 走 `Head`（最小值），`tail` 走 `Tail`（删除最小值），`length` 走 `Sized`。Heap 没有 `Append`，合并用 `merge`。
 
@@ -615,16 +673,22 @@ fromList: <A: Type | Ord(A)>(List(A)) -> Heap(A)
 ```ctm
 HashSet: (A: Type) -> Type
 
+emptyBy: <A: Type>((A, A) -> Bool, A -> Int) -> HashSet(A)
 empty: <A: Type | Hash(A)>() -> HashSet(A)
-insert: <A: Type | Hash(A)>(A, HashSet(A)) -> HashSet(A)
-delete: <A: Type | Hash(A)>(A, HashSet(A)) -> HashSet(A)
-member: <A: Type | Hash(A)>(A, HashSet(A)) -> Bool
-union: <A: Type | Hash(A)>(HashSet(A), HashSet(A)) -> HashSet(A)
-intersection: <A: Type | Hash(A)>(HashSet(A), HashSet(A)) -> HashSet(A)
-difference: <A: Type | Hash(A)>(HashSet(A), HashSet(A)) -> HashSet(A)
-toList: <A: Type | Hash(A)>(HashSet(A)) -> List(A)
+isEmpty: <A: Type>(HashSet(A)) -> Bool
+insert: <A: Type>(A, HashSet(A)) -> HashSet(A)
+delete: <A: Type>(A, HashSet(A)) -> HashSet(A)
+member: <A: Type>(A, HashSet(A)) -> Bool
+union: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
+intersection: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
+difference: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
+filterSet: <A: Type>(A -> Bool, HashSet(A)) -> HashSet(A)
+toList: <A: Type>(HashSet(A)) -> List(A)
+fromListBy: <A: Type>((A, A) -> Bool, A -> Int, List(A)) -> HashSet(A)
 fromList: <A: Type | Hash(A)>(List(A)) -> HashSet(A)
 ```
+
+`HashSet(A)` 会保存创建时的相等判断与哈希函数。`emptyBy` / `fromListBy` 直接接受 `(eq, hash)`，`empty` / `fromList` 使用 `Hash(A)` 实例；后续操作自动沿用保存的函数。
 
 ### HashMap
 
@@ -633,16 +697,22 @@ fromList: <A: Type | Hash(A)>(List(A)) -> HashSet(A)
 ```ctm
 HashMap: (K: Type, V: Type) -> Type
 
+emptyBy: <K: Type, V: Type>((K, K) -> Bool, K -> Int) -> HashMap(K, V)
 empty: <K: Type, V: Type | Hash(K)>() -> HashMap(K, V)
-insert: <K: Type, V: Type | Hash(K)>(K, V, HashMap(K, V)) -> HashMap(K, V)
-lookup: <K: Type, V: Type | Hash(K)>(K, HashMap(K, V)) -> Maybe(V)
-delete: <K: Type, V: Type | Hash(K)>(K, HashMap(K, V)) -> HashMap(K, V)
-member: <K: Type, V: Type | Hash(K)>(K, HashMap(K, V)) -> Bool
-keys: <K: Type, V: Type | Hash(K)>(HashMap(K, V)) -> List(K)
-values: <K: Type, V: Type | Hash(K)>(HashMap(K, V)) -> List(V)
-toList: <K: Type, V: Type | Hash(K)>(HashMap(K, V)) -> List(Pair(K, V))
+isEmpty: <K: Type, V: Type>(HashMap(K, V)) -> Bool
+insert: <K: Type, V: Type>(K, V, HashMap(K, V)) -> HashMap(K, V)
+lookup: <K: Type, V: Type>(K, HashMap(K, V)) -> Maybe(V)
+delete: <K: Type, V: Type>(K, HashMap(K, V)) -> HashMap(K, V)
+member: <K: Type, V: Type>(K, HashMap(K, V)) -> Bool
+keys: <K: Type, V: Type>(HashMap(K, V)) -> List(K)
+values: <K: Type, V: Type>(HashMap(K, V)) -> List(V)
+toList: <K: Type, V: Type>(HashMap(K, V)) -> List(Pair(K, V))
+filterEntries: <K: Type, V: Type>(Pair(K, V) -> Bool, HashMap(K, V)) -> HashMap(K, V)
+fromListBy: <K: Type, V: Type>((K, K) -> Bool, K -> Int, List(Pair(K, V))) -> HashMap(K, V)
 fromList: <K: Type, V: Type | Hash(K)>(List(Pair(K, V))) -> HashMap(K, V)
 ```
+
+`HashMap(K, V)` 会保存创建时的相等判断与哈希函数。`emptyBy` / `fromListBy` 直接接受 `(eq, hash)`，`empty` / `fromList` 使用 `Hash(K)` 实例；后续操作自动沿用保存的函数。
 
 ### Zipper
 
@@ -668,7 +738,7 @@ TreeZipper: (A: Type) -> Type
 
 `TreeZipper` 提供 `down` / `up` / `left` / `right` / `update` / `focus` / `toTree`。
 
-`FingerTree` 是 `Sequence` / `Heap` 的内部实现，位于 `std/finger-tree` 模块，目前提供基础的按大小缓存序列操作：`empty` / `cons` / `snoc` / `append` / `head` / `tail` / `toList` / `fromList` / `length` / `index` / `splitAt`。该模块不作为稳定的公开 API，需要自定义 measure 的版本时再另行扩展。
+`FingerTree` 是 `Sequence` 的内部实现，位于 `std/finger-tree` 模块，目前提供基础的按大小缓存序列操作：`empty` / `cons` / `snoc` / `append` / `head` / `tail` / `toList` / `fromList` / `length` / `index` / `splitAt`。该模块不作为稳定的公开 API，需要自定义 measure 的版本时再另行扩展。
 
 ## 字符与字符串
 
@@ -690,6 +760,13 @@ String.endsWith: (String, String) -> Bool
 String.toUpper: (String) -> String
 String.toLower: (String) -> String
 String.contains: (String, String) -> Bool
+String.indexOf: (String, String) -> Maybe(Nat)
+String.lastIndexOf: (String, String) -> Maybe(Nat)
+String.replace: (String, String, String) -> String
+String.repeat: (String, Nat) -> String
+String.padStart: (String, Nat, String) -> String
+String.padEnd: (String, Nat, String) -> String
+String.concat: List(String) -> String
 ```
 
 `length` 见 `Sized(String)`。String 的函数都在 `String` 命名空间下。常用操作不必每次都写 `String.`。`@ = String` 把名字全部拿进来，`@{ trim, toLower } = String` 只拿两个。不需要额外的模块。
@@ -700,6 +777,8 @@ Char.isAlpha: (Char) -> Bool
 Char.isSpace: (Char) -> Bool
 Char.toUpper: (Char) -> Char
 Char.toLower: (Char) -> Char
+Char.toInt: (Char) -> Int
+Char.fromInt: (Int) -> Maybe(Char)
 ```
 
 Char 的函数也在 `Char` 命名空间下。`@ = Char` 的用法和 `String` 一样。字符字面量写作 `'a'`，转义写法如 `'\n'`、`'\''`、`'\\'`。
@@ -718,6 +797,7 @@ halfLessEven: (k: Nat, h: Nat,
 halfLessOdd: (k: Nat, h: Nat,
   erase Equal(S(plus(h, h)), S(S(k)))
 ) -> erase Less(h, S(S(k)))
+Nat.toInt: Nat -> Int
 ```
 
 ## Int
@@ -729,9 +809,24 @@ decPositive: (n: Int) -> Dec(Positive(n))
 intMeasure: total (Int -> Nat)
 intMeasureStep: (n: Int, erase Positive(n))
   -> erase Less(intMeasure(n - 1), intMeasure(n))
+Int.abs: Int -> Int
+Int.min: (Int, Int) -> Int
+Int.max: (Int, Int) -> Int
+Int.pow: (Int, Nat) -> Int
+Int.toNat: Int -> Nat
 ```
 
-`intMeasure` 把非正数映射为 `Z`，把正数映射为对应的自然数。
+`intMeasure` 把非正数映射为 `Z`，把正数映射为对应的自然数。`Int.toNat` 使用同一语义。
+
+```ctm
+Float.parse: String -> Maybe(Float)
+Float.floor: Float -> Int
+Float.ceil: Float -> Int
+Float.round: Float -> Int
+Float.abs: Float -> Float
+Float.min: (Float, Float) -> Float
+Float.max: (Float, Float) -> Float
+```
 
 ## 固定宽度数值类型
 
@@ -823,6 +918,9 @@ Reader.readLine: affine Reader -> affine IO
 Reader.readAll: affine Reader -> affine IO
   -> { result: Result(String, IOError), reader: affine Reader, io: affine IO }
 
+Reader.readAllLines: affine Reader -> affine IO
+  -> { result: Result(List(String), IOError), reader: affine Reader, io: affine IO }
+
 Reader.close: affine Reader -> affine IO
   -> { result: Result(Unit, IOError), io: affine IO }
 
@@ -839,7 +937,7 @@ Writer.close: affine Writer -> affine IO
   -> { result: Result(Unit, IOError), io: affine IO }
 ```
 
-`Reader.readLine` 读取一行，返回内容不含行结束符，`\r\n` 和 `\n` 都识别为行结束。空行返回 `Line("")`，到达 EOF 返回 `Eof`。`Reader.readAll` 读取当前位置到 EOF 的全部文本。`Writer.writeLine` 写入字符串后追加 `\n`，`Writer.writeString` 不追加换行。`close` 消费句柄。普通文件句柄在作用域丢弃时由运行时关闭，标准流视图关闭时不关闭宿主标准流。
+`Reader.readLine` 读取一行，返回内容不含行结束符，`\r\n` 和 `\n` 都识别为行结束。空行返回 `Line("")`，到达 EOF 返回 `Eof`。`Reader.readAll` 读取当前位置到 EOF 的全部文本，`Reader.readAllLines` 读取剩余全部行并返回 `Ok(List(String))`。`Writer.writeLine` 写入字符串后追加 `\n`，`Writer.writeString` 不追加换行。`close` 消费句柄。普通文件句柄在作用域丢弃时由运行时关闭，标准流视图关闭时不关闭宿主标准流。
 
 打开流的结果是专门的 `choice`：
 
@@ -887,6 +985,8 @@ listDir: String -> affine IO -> { result: Result(List(String), IOError), io: aff
 getEnv: String -> affine IO -> { result: Maybe(String), io: affine IO }
 currentTimeMillis: affine IO -> { result: Int, io: affine IO }
 printErr: String -> affine IO -> affine IO
+println: String -> affine IO -> affine IO
+printlnErr: String -> affine IO -> affine IO
 ```
 
 `os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数。`print`、`readLine`、`randomInt` 挂在 `IO` 上。`exit` 正常退出，退出码为 0。`exitWithCode(code)` 以显式退出码退出，允许 0。`exitFailure(code)` 以非零失败码退出，运行时收到 0 会报运行时错误。它们同时消费 `affine IO` 与 `OSWorld` 令牌。

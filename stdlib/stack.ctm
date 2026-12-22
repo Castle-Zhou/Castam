@@ -1,22 +1,21 @@
 Stack: (A: Type) -> Type
-Stack <- (A: Type) => choice { MkStack(List(A)) }
+Stack = (A: Type) => newtype List(A)
 
 stackItems: <A: Type>(Stack(A)) -> List(A)
-stackItems <- <A: Type>(
-  (@MkStack(xs)) => xs
-)
+stackItems = <A: Type>(s) => s as List(A)
 
 empty: <A: Type>() -> Stack(A)
-empty = <A: Type>() => MkStack(Nil)
+empty = <A: Type>() => Nil as Stack(A)
 
 push: <A: Type>(A, Stack(A)) -> Stack(A)
-push = <A: Type>(x, s) => MkStack(Cons(x, stackItems<A>(s)))
+push = <A: Type>(x, s) => Cons(x, stackItems<A>(s)) as Stack(A)
 
 pop: <A: Type>(Stack(A)) -> Maybe({ value: A, next: Stack(A) })
-pop <- <A: Type>(
-  (@MkStack(@Nil)) => None
-  <| (@MkStack(@Cons(x, xs))) => Some({ value = x, next = MkStack(xs) })
-)
+pop <- <A: Type>(s) =>
+  stackItems<A>(s) |> (
+    (@Nil) => None
+    <| (@Cons(x, xs)) => Some({ value = x, next = xs as Stack(A) })
+  )
 
 head: <A: Type>(Stack(A)) -> Maybe(A)
 head = <A: Type>(s) => headList<A>(stackItems<A>(s))
@@ -24,19 +23,26 @@ head = <A: Type>(s) => headList<A>(stackItems<A>(s))
 tail: <A: Type>(Stack(A)) -> Maybe(Stack(A))
 tail = <A: Type>(s) =>
   tailList<A>(stackItems<A>(s)) |> (
-    (@Some(xs)) => Some(MkStack(xs))
+    (@Some(xs)) => Some(xs as Stack(A))
     <| (@None) => None
   )
 
 append: <A: Type>(Stack(A), Stack(A)) -> Stack(A)
 append = <A: Type>(left, right) =>
-  MkStack(appendList<A>(stackItems<A>(left), stackItems<A>(right)))
+  appendList<A>(stackItems<A>(left), stackItems<A>(right)) as Stack(A)
 
 toList: <A: Type>(Stack(A)) -> List(A)
 toList = <A: Type>(s) => stackItems<A>(s)
 
+isEmpty: <A: Type>(Stack(A)) -> Bool
+isEmpty = <A: Type>(s) =>
+  stackItems<A>(s) |> (
+    (@Nil) => True
+    <| (@Cons(_, _)) => False
+  )
+
 fromList: <A: Type>(List(A)) -> Stack(A)
-fromList = <A: Type>(xs) => MkStack(xs)
+fromList = <A: Type>(xs) => xs as Stack(A)
 
 Sized(Stack(A)) = impl <A: Type> {
   length = s => lengthList<A>(stackItems<A>(s))
@@ -58,7 +64,19 @@ Listable(Stack(A), A) = impl <A: Type> {
   toList = s => stackItems<A>(s)
 }
 
-export { Stack, empty, push, pop, head, tail, append, toList, fromList }
+export {
+  Stack,
+  empty,
+  isEmpty,
+  push,
+  pop,
+  head,
+  tail,
+  append,
+  toList,
+  fromList
+}
+
 exportImpl {
   <A: Type> Sized(Stack(A)),
   <A: Type> Head(Stack(A), A),

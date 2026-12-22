@@ -1,102 +1,114 @@
+M = import("std/map")
+
 Set: (A: Type) -> Type
-Set <- (A: Type) => choice { MkSet(List(A)) }
+Set = (A: Type) => newtype M.Map(A, Unit)
+
+setMap: <A: Type>(Set(A)) -> M.Map(A, Unit)
+setMap = <A: Type>(s) => s as M.Map(A, Unit)
+
+setFromMap: <A: Type>(M.Map(A, Unit)) -> Set(A)
+setFromMap = <A: Type>(m) => m as Set(A)
+
+insertAll: <A: Type>(List(A), M.Map(A, Unit)) -> M.Map(A, Unit)
+insertAll <- <A: Type>(
+  (@Nil, m) => m
+  <| (@Cons(x, xs), m) => insertAll<A>(xs, M.insert<A, Unit>(x, {}, m))
+)
 
 setItems: <A: Type>(Set(A)) -> List(A)
-setItems <- <A: Type>(
-  (@MkSet(xs)) => xs
-)
+setItems = <A: Type>(s) =>
+  mapList<Pair(A, Unit), A>(
+    (p: Pair(A, Unit)) => p.first,
+    M.toList<A, Unit>(setMap<A>(s))
+  )
 
-insertList: <A: Type | Ord(A)>(A, List(A)) -> List(A)
-insertList <- <A: Type | Ord(A)>(
-  (x, @Nil) => Cons(x, Nil)
-  <| (x, @Cons(y, ys)) =>
-    if eq(x, y) then
-      Cons(x, ys)
-    else if less(x, y) then
-      Cons(x, Cons(y, ys))
-    else
-      Cons(y, insertList<A>(x, ys))
-)
+emptyBy: <A: Type>((A, A) -> Bool) -> Set(A)
+emptyBy = <A: Type>(less) => setFromMap<A>(M.emptyBy<A, Unit>(less))
 
-deleteList: <A: Type | Ord(A)>(A, List(A)) -> List(A)
-deleteList <- <A: Type | Ord(A)>(
-  (x, @Nil) => Nil
-  <| (x, @Cons(y, ys)) =>
-    if eq(x, y) then
-      ys
-    else if less(x, y) then Cons(y, ys) else Cons(y, deleteList<A>(x, ys))
-)
-
-memberList: <A: Type | Ord(A)>(A, List(A)) -> Bool
-memberList <- <A: Type | Ord(A)>(
-  (x, @Nil) => False
-  <| (x, @Cons(y, ys)) =>
-    if eq(x, y) then
-      True
-    else if less(x, y) then False else memberList<A>(x, ys)
-)
-
-unionList: <A: Type | Ord(A)>(List(A), List(A)) -> List(A)
-unionList <- <A: Type | Ord(A)>(
-  (@Nil, ys) => ys
-  <| (@Cons(x, xs), ys) => unionList<A>(xs, insertList<A>(x, ys))
-)
-
-intersectionList: <A: Type | Ord(A)>(List(A), List(A)) -> List(A)
-intersectionList <- <A: Type | Ord(A)>(
-  (@Nil, _) => Nil
-  <| (@Cons(x, xs), ys) =>
-    if memberList<A>(x, ys) then
-      Cons(x, intersectionList<A>(xs, ys))
-    else
-      intersectionList<A>(xs, ys)
-)
-
-differenceList: <A: Type | Ord(A)>(List(A), List(A)) -> List(A)
-differenceList <- <A: Type | Ord(A)>(
-  (@Nil, _) => Nil
-  <| (@Cons(x, xs), ys) =>
-    if memberList<A>(x, ys) then
-      differenceList<A>(xs, ys)
-    else
-      Cons(x, differenceList<A>(xs, ys))
-)
+emptyOn: <A: Type, B: Type | Ord(B)>(A -> B) -> Set(A)
+emptyOn = <A: Type, B: Type>(key) => setFromMap<A>(M.emptyOn<A, Unit, B>(key))
 
 empty: <A: Type | Ord(A)>() -> Set(A)
-empty = <A: Type>() => MkSet(Nil)
+empty = <A: Type>() => setFromMap<A>(M.empty<A, Unit>())
 
-insert: <A: Type | Ord(A)>(A, Set(A)) -> Set(A)
-insert = <A: Type>(x, s) => MkSet(insertList<A>(x, setItems<A>(s)))
+insert: <A: Type>(A, Set(A)) -> Set(A)
+insert = <A: Type>(x, s) =>
+  setFromMap<A>(M.insert<A, Unit>(x, {}, setMap<A>(s)))
 
-delete: <A: Type | Ord(A)>(A, Set(A)) -> Set(A)
-delete = <A: Type>(x, s) => MkSet(deleteList<A>(x, setItems<A>(s)))
+delete: <A: Type>(A, Set(A)) -> Set(A)
+delete = <A: Type>(x, s) => setFromMap<A>(M.delete<A, Unit>(x, setMap<A>(s)))
 
-member: <A: Type | Ord(A)>(A, Set(A)) -> Bool
-member = <A: Type>(x, s) => memberList<A>(x, setItems<A>(s))
+member: <A: Type>(A, Set(A)) -> Bool
+member = <A: Type>(x, s) => M.member<A, Unit>(x, setMap<A>(s))
 
-union: <A: Type | Ord(A)>(Set(A), Set(A)) -> Set(A)
-union = <A: Type>(left, right) =>
-  MkSet(unionList<A>(setItems<A>(left), setItems<A>(right)))
-
-intersection: <A: Type | Ord(A)>(Set(A), Set(A)) -> Set(A)
-intersection = <A: Type>(left, right) =>
-  MkSet(intersectionList<A>(setItems<A>(left), setItems<A>(right)))
-
-difference: <A: Type | Ord(A)>(Set(A), Set(A)) -> Set(A)
-difference = <A: Type>(left, right) =>
-  MkSet(differenceList<A>(setItems<A>(left), setItems<A>(right)))
-
-toList: <A: Type | Ord(A)>(Set(A)) -> List(A)
+toList: <A: Type>(Set(A)) -> List(A)
 toList = <A: Type>(s) => setItems<A>(s)
 
-fromListList: <A: Type | Ord(A)>(List(A)) -> List(A)
-fromListList <- <A: Type | Ord(A)>(
-  (@Nil) => Nil
-  <| (@Cons(x, xs)) => insertList<A>(x, fromListList<A>(xs))
-)
+isEmpty: <A: Type>(Set(A)) -> Bool
+isEmpty = <A: Type>(s) => M.isEmpty<A, Unit>(setMap<A>(s))
+
+filterSet: <A: Type>(A -> Bool, Set(A)) -> Set(A)
+filterSet = <A: Type>(p, s) =>
+  setFromMap<A>(
+    M.filterEntries<A, Unit>(
+      (entry: Pair(A, Unit)) => p(entry.first),
+      setMap<A>(s)
+    )
+  )
+
+fromListBy: <A: Type>((A, A) -> Bool, List(A)) -> Set(A)
+fromListBy = <A: Type>(less, xs) =>
+  setFromMap<A>(
+    M.fromListBy<A, Unit>(
+      less,
+      mapList<A, Pair(A, Unit)>((x: A) => { first = x, second = {} }, xs)
+    )
+  )
+
+fromListOn: <A: Type, B: Type | Ord(B)>(A -> B, List(A)) -> Set(A)
+fromListOn = <A: Type, B: Type>(key, xs) =>
+  setFromMap<A>(
+    M.fromListOn<A, Unit, B>(
+      key,
+      mapList<A, Pair(A, Unit)>((x: A) => { first = x, second = {} }, xs)
+    )
+  )
 
 fromList: <A: Type | Ord(A)>(List(A)) -> Set(A)
-fromList = <A: Type>(xs) => MkSet(fromListList<A>(xs))
+fromList = <A: Type>(xs) =>
+  fromListBy<A>((left: A, right: A) => less(left, right), xs)
+
+mapSet: <A: Type, B: Type | Ord(B)>(A -> B, Set(A)) -> Set(B)
+mapSet = <A: Type, B: Type | Ord(B)>(f, s) =>
+  fromList<B>(mapList<A, B>(f, setItems<A>(s)))
+
+union: <A: Type>(Set(A), Set(A)) -> Set(A)
+union = <A: Type>(left, right) =>
+  setFromMap<A>(insertAll<A>(setItems<A>(right), setMap<A>(left)))
+
+intersection: <A: Type>(Set(A), Set(A)) -> Set(A)
+intersection = <A: Type>(left, right) =>
+  let rm = setMap<A>(right) in
+  setFromMap<A>(
+    foldl<A, M.Map(A, Unit)>(
+      (acc: M.Map(A, Unit), x: A) =>
+        if M.member<A, Unit>(x, rm) then acc else M.delete<A, Unit>(x, acc),
+      setMap<A>(left),
+      setItems<A>(left)
+    )
+  )
+
+difference: <A: Type>(Set(A), Set(A)) -> Set(A)
+difference = <A: Type>(left, right) =>
+  let rm = setMap<A>(right) in
+  setFromMap<A>(
+    foldl<A, M.Map(A, Unit)>(
+      (acc: M.Map(A, Unit), x: A) =>
+        if M.member<A, Unit>(x, rm) then M.delete<A, Unit>(x, acc) else acc,
+      setMap<A>(left),
+      setItems<A>(left)
+    )
+  )
 
 Sized(Set(A)) = impl <A: Type> {
   length = s => lengthList<A>(setItems<A>(s))
@@ -108,7 +120,10 @@ Listable(Set(A), A) = impl <A: Type> {
 
 export {
   Set,
+  emptyBy,
+  emptyOn,
   empty,
+  isEmpty,
   insert,
   delete,
   member,
@@ -116,7 +131,11 @@ export {
   intersection,
   difference,
   toList,
-  fromList
+  fromListBy,
+  fromListOn,
+  fromList,
+  filterSet,
+  mapSet
 }
 
 exportImpl { <A: Type> Sized(Set(A)), <A: Type> Listable(Set(A), A) }

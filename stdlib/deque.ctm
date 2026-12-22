@@ -1,67 +1,111 @@
 Deque: (A: Type) -> Type
-Deque <- (A: Type) => choice { MkDeque(List(A)) }
+Deque = (A: Type) => newtype { front: List(A), back: List(A) }
 
-dequeItems: <A: Type>(Deque(A)) -> List(A)
-dequeItems <- <A: Type>(
-  (@MkDeque(xs)) => xs
-)
+dequeParts: <A: Type>(Deque(A)) -> { front: List(A), back: List(A) }
+dequeParts = <A: Type>(d) => d as { front: List(A), back: List(A) }
 
-popBackList: <A: Type>(List(A)) -> Maybe({ value: A, next: List(A) })
-popBackList <- <A: Type>(
-  (@Nil) => None
-  <| (@Cons(x, @Nil)) => Some({ value = x, next = Nil })
-  <| (@Cons(x, rest)) =>
-    popBackList<A>(rest) |> (
-      (@Some(r)) => Some({ value = r.value, next = Cons(x, r.next) })
-      <| (@None) => None
-    )
+dequeFromParts: <A: Type>(List(A), List(A)) -> Deque(A)
+dequeFromParts = <A: Type>(front, back) =>
+  { front = front, back = back } as Deque(A)
+
+isEmptyList: <A: Type>(List(A)) -> Bool
+isEmptyList <- <A: Type>(
+  (@Nil) => True
+  <| (@Cons(_, _)) => False
 )
 
 empty: <A: Type>() -> Deque(A)
-empty = <A: Type>() => MkDeque(Nil)
+empty = <A: Type>() => dequeFromParts<A>(Nil, Nil)
 
 pushFront: <A: Type>(A, Deque(A)) -> Deque(A)
-pushFront = <A: Type>(x, d) => MkDeque(Cons(x, dequeItems<A>(d)))
+pushFront = <A: Type>(x, d) =>
+  let parts = dequeParts<A>(d) in
+  dequeFromParts<A>(Cons(x, parts.front), parts.back)
 
 pushBack: <A: Type>(A, Deque(A)) -> Deque(A)
 pushBack = <A: Type>(x, d) =>
-  MkDeque(appendList<A>(dequeItems<A>(d), Cons(x, Nil)))
+  let parts = dequeParts<A>(d) in
+  dequeFromParts<A>(parts.front, Cons(x, parts.back))
 
 popFront: <A: Type>(Deque(A)) -> Maybe({ value: A, next: Deque(A) })
-popFront <- <A: Type>(
-  (@MkDeque(@Nil)) => None
-  <| (@MkDeque(@Cons(x, xs))) => Some({ value = x, next = MkDeque(xs) })
-)
+popFront = <A: Type>(d) =>
+  let parts = dequeParts<A>(d) in
+  parts.front |> (
+    (@Cons(x, xs)) =>
+      Some({ value = x, next = dequeFromParts<A>(xs, parts.back) })
+    <| (@Nil) =>
+      parts.back |> (
+        (@Nil) => None
+        <| (@Cons(_, _)) =>
+          let all = reverse<A>(parts.back) in
+          let k = half(S(lengthList<A>(all))) in
+          let left = take<A>(k, all) in
+          let right = drop<A>(k, all) in
+          left |> (
+            (@Cons(y, ys)) =>
+              Some(
+                { value = y, next = dequeFromParts<A>(ys, reverse<A>(right)) }
+              )
+            <| (@Nil) => None
+          )
+      )
+  )
 
 popBack: <A: Type>(Deque(A)) -> Maybe({ value: A, next: Deque(A) })
 popBack = <A: Type>(d) =>
-  popBackList<A>(dequeItems<A>(d)) |> (
-    (@Some(r)) => Some({ value = r.value, next = MkDeque(r.next) })
-    <| (@None) => None
+  let parts = dequeParts<A>(d) in
+  parts.back |> (
+    (@Cons(y, ys)) =>
+      Some({ value = y, next = dequeFromParts<A>(parts.front, ys) })
+    <| (@Nil) =>
+      parts.front |> (
+        (@Nil) => None
+        <| (@Cons(_, _)) =>
+          let k = half(lengthList<A>(parts.front)) in
+          let left = take<A>(k, parts.front) in
+          let right = drop<A>(k, parts.front) in
+          reverse<A>(right) |> (
+            (@Cons(y, ys)) =>
+              Some({ value = y, next = dequeFromParts<A>(left, ys) })
+            <| (@Nil) => None
+          )
+      )
   )
 
 head: <A: Type>(Deque(A)) -> Maybe(A)
-head = <A: Type>(d) => headList<A>(dequeItems<A>(d))
+head = <A: Type>(d) =>
+  let parts = dequeParts<A>(d) in
+  parts.front |> (
+    (@Nil) => lastList<A>(parts.back)
+    <| (@Cons(x, _)) => Some(x)
+  )
 
 tail: <A: Type>(Deque(A)) -> Maybe(Deque(A))
 tail = <A: Type>(d) =>
-  tailList<A>(dequeItems<A>(d)) |> (
-    (@Some(xs)) => Some(MkDeque(xs))
+  popFront<A>(d) |> (
+    (@Some(p)) => Some(p.next)
     <| (@None) => None
   )
 
-append: <A: Type>(Deque(A), Deque(A)) -> Deque(A)
-append = <A: Type>(left, right) =>
-  MkDeque(appendList<A>(dequeItems<A>(left), dequeItems<A>(right)))
-
 toList: <A: Type>(Deque(A)) -> List(A)
-toList = <A: Type>(d) => dequeItems<A>(d)
+toList = <A: Type>(d) =>
+  let parts = dequeParts<A>(d) in
+  appendList<A>(parts.front, reverse<A>(parts.back))
 
 fromList: <A: Type>(List(A)) -> Deque(A)
-fromList = <A: Type>(xs) => MkDeque(xs)
+fromList = <A: Type>(xs) => dequeFromParts<A>(xs, Nil)
+
+isEmpty: <A: Type>(Deque(A)) -> Bool
+isEmpty = <A: Type>(d) =>
+  let parts = dequeParts<A>(d) in
+  isEmptyList<A>(parts.front) && isEmptyList<A>(parts.back)
+
+append: <A: Type>(Deque(A), Deque(A)) -> Deque(A)
+append = <A: Type>(left, right) =>
+  fromList<A>(appendList<A>(toList<A>(left), toList<A>(right)))
 
 Sized(Deque(A)) = impl <A: Type> {
-  length = d => lengthList<A>(dequeItems<A>(d))
+  length = d => lengthList<A>(toList<A>(d))
 }
 
 Head(Deque(A), A) = impl <A: Type> {
@@ -77,12 +121,13 @@ Append(Deque(A)) = impl <A: Type> {
 }
 
 Listable(Deque(A), A) = impl <A: Type> {
-  toList = d => dequeItems<A>(d)
+  toList = d => toList<A>(d)
 }
 
 export {
   Deque,
   empty,
+  isEmpty,
   pushFront,
   pushBack,
   popFront,

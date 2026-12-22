@@ -1464,7 +1464,7 @@
                                      (let ((replacement
                                              (gethash (cdr pair) bindings)))
                                        (if replacement
-                                           (rec replacement)
+                                           replacement
                                            value))
                                      value))
                                (make-sem-neutral
@@ -1725,9 +1725,8 @@
                        (sem-record-type-term pattern)))
              (gfields (core-record-type-fields
                        (sem-record-type-term goal))))
-         (unless (or (null pfields) (null gfields))
-           (unless (= (length pfields) (length gfields))
-             (return-from match-instance-pattern :no-match)))
+         (unless (= (length pfields) (length gfields))
+           (return-from match-instance-pattern :no-match))
          (let ((prior nil))
            (loop for pfield in pfields
                  for gfield in gfields

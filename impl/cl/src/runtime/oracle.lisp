@@ -247,8 +247,11 @@
     ("std:osGetEnv" . 2)
     ("std:osCurrentTimeMillis" . 1)
     ("std:osPrintErr" . 2)
+    ("std:osPrintLine" . 2)
+    ("std:osPrintLineErr" . 2)
     ("std:Reader.readLine" . 2)
     ("std:Reader.readAll" . 2)
+    ("std:Reader.readAllLines" . 2)
     ("std:Reader.close" . 2)
     ("std:Writer.writeString" . 3)
     ("std:Writer.writeLine" . 3)
@@ -261,6 +264,12 @@
     ("std:Array.getAt" . 3)
     ("std:Array.slice" . 4)
     ("std:Int.parse" . 1)
+    ("std:Float.parse" . 1)
+    ("std:Float.floor" . 1)
+    ("std:Float.ceil" . 1)
+    ("std:Float.round" . 1)
+    ("std:Char.toInt" . 1)
+    ("std:Char.fromInt" . 1)
     ("std:Seed.fromInt" . 1)
     ("std:Seed.next" . 1)
     ("std:spawn" . 3)
@@ -466,6 +475,18 @@
                        (values nil nil)))
                    (setf value (+ (* value 10) digit))))
         (values t (* sign value))))))
+
+(defun oracle-parse-float-string (string)
+  (unless (zerop (length string))
+    (let ((*read-eval* nil))
+      (handler-case
+          (multiple-value-bind (value position)
+              (read-from-string string nil nil)
+            (when (and (or (floatp value) (integerp value))
+                       (= position (length string)))
+              (values t (coerce value 'double-float))))
+        (error ()
+          (values nil nil))))))
 
 (defun oracle-rt-maybe-none ()
   (make-rt-constructor
@@ -1231,6 +1252,19 @@
       (oracle-rt-result-err
        (oracle-io-error-from-condition condition)))))
 
+(defun oracle-read-all-lines-result (reader)
+  (handler-case
+      (let ((stream (rt-reader-stream reader))
+            (lines nil))
+        (loop for line = (read-line stream nil nil)
+              while line
+              do (push (oracle-strip-line-cr line) lines))
+        (oracle-rt-result-ok
+         (oracle-list-from-strings (nreverse lines))))
+    (error (condition)
+      (oracle-rt-result-err
+       (oracle-io-error-from-condition condition)))))
+
 (defun oracle-write-string-result (text writer)
   (handler-case
       (progn
@@ -1375,6 +1409,14 @@
      (let* ((reader (oracle-require-reader (nth 0 arguments) term))
             (io (oracle-require-io (nth 1 arguments) term))
             (result (oracle-read-all-result reader)))
+       (values t
+               (make-rt-record
+                :slots (list result reader io)))))
+    ((string= name "std:Reader.readAllLines")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((reader (oracle-require-reader (nth 0 arguments) term))
+            (io (oracle-require-io (nth 1 arguments) term))
+            (result (oracle-read-all-lines-result reader)))
        (values t
                (make-rt-record
                 :slots (list result reader io)))))
@@ -1527,6 +1569,22 @@
      (let ((text (oracle-string-argument arguments 0 term))
            (io (oracle-require-io (nth 1 arguments) term)))
        (write-string text *error-output*)
+       (finish-output *error-output*)
+       (values t io)))
+    ((string= name "std:osPrintLine")
+     (oracle-require-arguments-count arguments 2 term)
+     (let ((text (oracle-string-argument arguments 0 term))
+           (io (oracle-require-io (nth 1 arguments) term)))
+       (write-string text *standard-output*)
+       (write-char #\Newline *standard-output*)
+       (finish-output *standard-output*)
+       (values t io)))
+    ((string= name "std:osPrintLineErr")
+     (oracle-require-arguments-count arguments 2 term)
+     (let ((text (oracle-string-argument arguments 0 term))
+           (io (oracle-require-io (nth 1 arguments) term)))
+       (write-string text *error-output*)
+       (write-char #\Newline *error-output*)
        (finish-output *error-output*)
        (values t io)))
     (t
@@ -1883,6 +1941,39 @@
            (if ok
                (oracle-rt-maybe-some (make-rt-integer :value value))
                (oracle-rt-maybe-none)))))
+      ((string= name "std:Float.parse")
+       (oracle-require-arguments-count arguments 1 term)
+       (let ((string (oracle-string-argument arguments 0 term)))
+         (multiple-value-bind (ok value)
+             (oracle-parse-float-string string)
+           (if ok
+               (oracle-rt-maybe-some (make-rt-float :value value))
+               (oracle-rt-maybe-none)))))
+      ((string= name "std:Float.floor")
+       (oracle-require-arguments-count arguments 1 term)
+       (make-rt-integer
+        :value (floor (oracle-float-argument arguments 0 term))))
+      ((string= name "std:Float.ceil")
+       (oracle-require-arguments-count arguments 1 term)
+       (make-rt-integer
+        :value (ceiling (oracle-float-argument arguments 0 term))))
+      ((string= name "std:Float.round")
+       (oracle-require-arguments-count arguments 1 term)
+       (make-rt-integer
+        :value (round (oracle-float-argument arguments 0 term))))
+      ((string= name "std:Char.toInt")
+       (oracle-require-arguments-count arguments 1 term)
+       (make-rt-integer
+        :value (char-code (oracle-char-argument arguments 0 term))))
+      ((string= name "std:Char.fromInt")
+       (oracle-require-arguments-count arguments 1 term)
+       (let ((code (oracle-int-argument arguments 0 term)))
+         (if (and (>= code 0)
+                  (<= code #x10FFFF)
+                  (not (<= #xD800 code #xDFFF)))
+             (oracle-rt-maybe-some
+              (make-rt-char :value (code-char code)))
+             (oracle-rt-maybe-none))))
       ((string= name "std:Seed.fromInt")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-seed

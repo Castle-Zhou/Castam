@@ -1,39 +1,77 @@
 Queue: (A: Type) -> Type
-Queue <- (A: Type) => choice { MkQueue(List(A)) }
+Queue = (A: Type) => newtype { front: List(A), back: List(A) }
 
-queueItems: <A: Type>(Queue(A)) -> List(A)
-queueItems <- <A: Type>(
-  (@MkQueue(xs)) => xs
+queueParts: <A: Type>(Queue(A)) -> { front: List(A), back: List(A) }
+queueParts = <A: Type>(q) => q as { front: List(A), back: List(A) }
+
+queueFromParts: <A: Type>(List(A), List(A)) -> Queue(A)
+queueFromParts = <A: Type>(front, back) =>
+  { front = front, back = back } as Queue(A)
+
+isEmptyList: <A: Type>(List(A)) -> Bool
+isEmptyList <- <A: Type>(
+  (@Nil) => True
+  <| (@Cons(_, _)) => False
 )
 
 empty: <A: Type>() -> Queue(A)
-empty = <A: Type>() => MkQueue(Nil)
+empty = <A: Type>() => queueFromParts<A>(Nil, Nil)
 
 push: <A: Type>(A, Queue(A)) -> Queue(A)
-push = <A: Type>(x, q) => MkQueue(appendList<A>(queueItems<A>(q), Cons(x, Nil)))
+push = <A: Type>(x, q) =>
+  let parts = queueParts<A>(q) in
+  if isEmptyList<A>(parts.front) && isEmptyList<A>(parts.back) then
+    queueFromParts<A>(Cons(x, Nil), Nil)
+  else
+    queueFromParts<A>(parts.front, Cons(x, parts.back))
 
 head: <A: Type>(Queue(A)) -> Maybe(A)
-head = <A: Type>(q) => headList<A>(queueItems<A>(q))
+head = <A: Type>(q) =>
+  let parts = queueParts<A>(q) in
+  parts.front |> (
+    (@Nil) => lastList<A>(parts.back)
+    <| (@Cons(x, _)) => Some(x)
+  )
 
 tail: <A: Type>(Queue(A)) -> Maybe(Queue(A))
 tail = <A: Type>(q) =>
-  tailList<A>(queueItems<A>(q)) |> (
-    (@Some(xs)) => Some(MkQueue(xs))
-    <| (@None) => None
+  let parts = queueParts<A>(q) in
+  parts.front |> (
+    (@Nil) => None
+    <| (@Cons(_, @Nil)) =>
+      parts.back |> (
+        (@Nil) => None
+        <| (@Cons(_, _)) => Some(queueFromParts<A>(reverse<A>(parts.back), Nil))
+      )
+    <| (@Cons(_, xs)) => Some(queueFromParts<A>(xs, parts.back))
   )
+
+toList: <A: Type>(Queue(A)) -> List(A)
+toList = <A: Type>(q) =>
+  let parts = queueParts<A>(q) in
+  appendList<A>(parts.front, reverse<A>(parts.back))
+
+fromList: <A: Type>(List(A)) -> Queue(A)
+fromList = <A: Type>(xs) => queueFromParts<A>(xs, Nil)
+
+isEmpty: <A: Type>(Queue(A)) -> Bool
+isEmpty = <A: Type>(q) =>
+  let parts = queueParts<A>(q) in
+  isEmptyList<A>(parts.front) && isEmptyList<A>(parts.back)
 
 append: <A: Type>(Queue(A), Queue(A)) -> Queue(A)
 append = <A: Type>(left, right) =>
-  MkQueue(appendList<A>(queueItems<A>(left), queueItems<A>(right)))
-
-toList: <A: Type>(Queue(A)) -> List(A)
-toList = <A: Type>(q) => queueItems<A>(q)
-
-fromList: <A: Type>(List(A)) -> Queue(A)
-fromList = <A: Type>(xs) => MkQueue(xs)
+  let lp = queueParts<A>(left) in
+  let rp = queueParts<A>(right) in
+  if isEmptyList<A>(lp.front) && isEmptyList<A>(lp.back) then
+    right
+  else if isEmptyList<A>(rp.front) && isEmptyList<A>(rp.back) then
+    left
+  else
+    queueFromParts<A>(appendList<A>(toList<A>(left), rp.front), rp.back)
 
 Sized(Queue(A)) = impl <A: Type> {
-  length = q => lengthList<A>(queueItems<A>(q))
+  length = q => lengthList<A>(toList<A>(q))
 }
 
 Head(Queue(A), A) = impl <A: Type> {
@@ -49,10 +87,10 @@ Append(Queue(A)) = impl <A: Type> {
 }
 
 Listable(Queue(A), A) = impl <A: Type> {
-  toList = q => queueItems<A>(q)
+  toList = q => toList<A>(q)
 }
 
-export { Queue, empty, push, head, tail, append, toList, fromList }
+export { Queue, empty, isEmpty, push, head, tail, append, toList, fromList }
 exportImpl {
   <A: Type> Sized(Queue(A)),
   <A: Type> Head(Queue(A), A),

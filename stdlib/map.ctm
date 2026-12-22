@@ -1,117 +1,284 @@
+Tree: (K: Type, V: Type) -> Type
+Tree <- (K: Type, V: Type) => choice {
+  TEmpty,
+  TNode(Int, K, V, Tree(K, V), Tree(K, V))
+}
+
 Map: (K: Type, V: Type) -> Type
-Map <- (K: Type, V: Type) => choice { MkMap(List(Pair(K, V))) }
+Map = (K: Type, V: Type) => newtype { less: (K, K) -> Bool, tree: Tree(K, V) }
 
 Dict = Map
 
-mapEntries: <K: Type, V: Type>(Map(K, V)) -> List(Pair(K, V))
-mapEntries <- <K: Type, V: Type>(
-  (@MkMap(entries)) => entries
-)
+mapParts: <K: Type, V: Type>(Map(K, V)) ->
+  { less: (K, K) -> Bool, tree: Tree(K, V) }
+mapParts = <K: Type, V: Type>(m) =>
+  m as { less: (K, K) -> Bool, tree: Tree(K, V) }
 
-insertList: <K: Type, V: Type | Ord(K)>(K, V, List(Pair(K, V))) ->
-  List(Pair(K, V))
-insertList <- <K: Type, V: Type | Ord(K)>(
-  (k, v, @Nil) => Cons({ first = k, second = v }, Nil)
-  <| (k, v, @Cons(p, rest)) =>
-    if eq(k, p.first) then
-      Cons({ first = k, second = v }, rest)
-    else if less(k, p.first) then
-      Cons({ first = k, second = v }, Cons(p, rest))
+mapFromParts: <K: Type, V: Type>((K, K) -> Bool, Tree(K, V)) -> Map(K, V)
+mapFromParts = <K: Type, V: Type>(less, tree) =>
+  { less = less, tree = tree } as Map(K, V)
+
+mapTree: <K: Type, V: Type>(Map(K, V)) -> Tree(K, V)
+mapTree = <K: Type, V: Type>(m) => mapParts<K, V>(m).tree
+
+mapLess: <K: Type, V: Type>(Map(K, V)) -> (K, K) -> Bool
+mapLess = <K: Type, V: Type>(m) => mapParts<K, V>(m).less
+
+mapReplaceTree: <K: Type, V: Type>(Map(K, V), Tree(K, V)) -> Map(K, V)
+mapReplaceTree = <K: Type, V: Type>(m, tree) =>
+  mapFromParts<K, V>(mapLess<K, V>(m), tree)
+
+isEmpty: <K: Type, V: Type>(Map(K, V)) -> Bool
+isEmpty = <K: Type, V: Type>(m) =>
+  mapTree<K, V>(m) |> (
+    (@TEmpty) => True
+    <| (@TNode(_, _, _, _, _)) => False
+  )
+
+heightOf: <K: Type, V: Type>(Tree(K, V)) -> Int
+heightOf = <K: Type, V: Type>(tree) =>
+  tree |> (
+    (@TEmpty) => 0
+    <| (@TNode(h, _, _, _, _)) => h
+  )
+
+maxInt: (Int, Int) -> Int
+maxInt = (left, right) => if left < right then right else left
+
+makeNode: <K: Type, V: Type>(K, V, Tree(K, V), Tree(K, V)) -> Tree(K, V)
+makeNode = <K: Type, V: Type>(k, v, left, right) =>
+  TNode(
+    1 + maxInt(heightOf<K, V>(left), heightOf<K, V>(right)),
+    k,
+    v,
+    left,
+    right
+  )
+
+balanceNode: <K: Type, V: Type>(K, V, Tree(K, V), Tree(K, V)) -> Tree(K, V)
+balanceNode = <K: Type, V: Type>(k, v, left, right) =>
+  let hl = heightOf<K, V>(left) in
+  let hr = heightOf<K, V>(right) in
+  if hl > hr + 1 then
+    left |> (
+      (@TEmpty) => makeNode<K, V>(k, v, left, right)
+      <| (@TNode(_, lk, lv, ll, lr)) =>
+        if heightOf<K, V>(ll) >= heightOf<K, V>(lr) then
+          makeNode<K, V>(lk, lv, ll, makeNode<K, V>(k, v, lr, right))
+        else
+          lr |> (
+            (@TEmpty) => makeNode<K, V>(k, v, left, right)
+            <| (@TNode(_, rk, rv, rll, rlr)) =>
+              makeNode<K, V>(
+                rk,
+                rv,
+                makeNode<K, V>(lk, lv, ll, rll),
+                makeNode<K, V>(k, v, rlr, right)
+              )
+          )
+    )
+  else if hr > hl + 1 then
+    right |> (
+      (@TEmpty) => makeNode<K, V>(k, v, left, right)
+      <| (@TNode(_, rk, rv, rl, rr)) =>
+        if heightOf<K, V>(rr) >= heightOf<K, V>(rl) then
+          makeNode<K, V>(rk, rv, makeNode<K, V>(k, v, left, rl), rr)
+        else
+          rl |> (
+            (@TEmpty) => makeNode<K, V>(k, v, left, right)
+            <| (@TNode(_, lk, lv, lrl, lrr)) =>
+              makeNode<K, V>(
+                lk,
+                lv,
+                makeNode<K, V>(k, v, left, lrl),
+                makeNode<K, V>(rk, rv, lrr, rr)
+              )
+          )
+    )
+  else
+    makeNode<K, V>(k, v, left, right)
+
+insertTree: <K: Type, V: Type>((K, K) -> Bool, K, V, Tree(K, V)) -> Tree(K, V)
+insertTree <- <K: Type, V: Type>(
+  (less, k, v, @TEmpty) => makeNode<K, V>(k, v, TEmpty, TEmpty)
+  <| (less, k, v, @TNode(_, nk, nv, left, right)) =>
+    if less(k, nk) then
+      balanceNode<K, V>(nk, nv, insertTree<K, V>(less, k, v, left), right)
+    else if less(nk, k) then
+      balanceNode<K, V>(nk, nv, left, insertTree<K, V>(less, k, v, right))
     else
-      Cons(p, insertList<K, V>(k, v, rest))
+      makeNode<K, V>(k, v, left, right)
 )
 
-lookupList: <K: Type, V: Type | Ord(K)>(K, List(Pair(K, V))) -> Maybe(V)
-lookupList <- <K: Type, V: Type | Ord(K)>(
-  (k, @Nil) => None
-  <| (k, @Cons(p, rest)) =>
-    if eq(k, p.first) then
-      Some(p.second)
-    else if less(k, p.first) then None else lookupList<K, V>(k, rest)
+MinEntry: (K: Type, V: Type) -> Type
+MinEntry = (K: Type, V: Type) => { key: K, value: V, rest: Tree(K, V) }
+
+removeMinTree: <K: Type, V: Type>(Tree(K, V)) -> Maybe(MinEntry(K, V))
+removeMinTree <- <K: Type, V: Type>(
+  (@TEmpty) => None
+  <| (@TNode(_, k, v, @TEmpty, right)) =>
+    Some({ key = k, value = v, rest = right })
+  <| (@TNode(_, k, v, left, right)) =>
+    removeMinTree<K, V>(left) |> (
+      (@None) => None
+      <| (@Some(m)) =>
+        Some(
+          {
+            key = m.key,
+            value = m.value,
+            rest = balanceNode<K, V>(k, v, m.rest, right)
+          }
+        )
+    )
 )
 
-memberListMap: <K: Type, V: Type | Ord(K)>(K, List(Pair(K, V))) -> Bool
-memberListMap <- <K: Type, V: Type | Ord(K)>(
-  (k, @Nil) => False
-  <| (k, @Cons(p, rest)) =>
-    if eq(k, p.first) then
-      True
-    else if less(k, p.first) then False else memberListMap<K, V>(k, rest)
-)
-
-deleteListMap: <K: Type, V: Type | Ord(K)>(K, List(Pair(K, V))) ->
-  List(Pair(K, V))
-deleteListMap <- <K: Type, V: Type | Ord(K)>(
-  (k, @Nil) => Nil
-  <| (k, @Cons(p, rest)) =>
-    if eq(k, p.first) then
-      rest
-    else if less(k, p.first) then
-      Cons(p, rest)
+deleteTree: <K: Type, V: Type>((K, K) -> Bool, K, Tree(K, V)) -> Tree(K, V)
+deleteTree <- <K: Type, V: Type>(
+  (less, k, @TEmpty) => TEmpty
+  <| (less, k, @TNode(_, nk, nv, left, right)) =>
+    if less(k, nk) then
+      balanceNode<K, V>(nk, nv, deleteTree<K, V>(less, k, left), right)
+    else if less(nk, k) then
+      balanceNode<K, V>(nk, nv, left, deleteTree<K, V>(less, k, right))
     else
-      Cons(p, deleteListMap<K, V>(k, rest))
+      removeMinTree<K, V>(right) |> (
+        (@None) => left
+        <| (@Some(m)) => balanceNode<K, V>(m.key, m.value, left, m.rest)
+      )
 )
 
-keysList: <K: Type, V: Type | Ord(K)>(List(Pair(K, V))) -> List(K)
-keysList <- <K: Type, V: Type | Ord(K)>(
-  (@Nil) => Nil
-  <| (@Cons(p, rest)) => Cons(p.first, keysList<K, V>(rest))
+lookupTree: <K: Type, V: Type>((K, K) -> Bool, K, Tree(K, V)) -> Maybe(V)
+lookupTree <- <K: Type, V: Type>(
+  (less, k, @TEmpty) => None
+  <| (less, k, @TNode(_, nk, nv, left, right)) =>
+    if less(k, nk) then
+      lookupTree<K, V>(less, k, left)
+    else if less(nk, k) then lookupTree<K, V>(less, k, right) else Some(nv)
 )
 
-valuesList: <K: Type, V: Type | Ord(K)>(List(Pair(K, V))) -> List(V)
-valuesList <- <K: Type, V: Type | Ord(K)>(
-  (@Nil) => Nil
-  <| (@Cons(p, rest)) => Cons(p.second, valuesList<K, V>(rest))
+treeToListAcc: <K: Type, V: Type>(Tree(K, V), List(Pair(K, V))) ->
+  List(Pair(K, V))
+treeToListAcc <- <K: Type, V: Type>(
+  (@TEmpty, acc) => acc
+  <| (@TNode(_, k, v, left, right), acc) =>
+    let rest = treeToListAcc<K, V>(right, acc) in
+    treeToListAcc<K, V>(left, Cons({ first = k, second = v }, rest))
 )
 
-fromListMap: <K: Type, V: Type | Ord(K)>(List(Pair(K, V))) -> List(Pair(K, V))
-fromListMap <- <K: Type, V: Type | Ord(K)>(
-  (@Nil) => Nil
-  <| (@Cons(p, rest)) =>
-    insertList<K, V>(p.first, p.second, fromListMap<K, V>(rest))
-)
+treeToList: <K: Type, V: Type>(Tree(K, V)) -> List(Pair(K, V))
+treeToList = <K: Type, V: Type>(tree) => treeToListAcc<K, V>(tree, Nil)
+
+treeFromList: <K: Type, V: Type>((K, K) -> Bool, List(Pair(K, V))) -> Tree(K, V)
+treeFromList = <K: Type, V: Type>(less, pairs) =>
+  foldr<Pair(K, V), Tree(K, V)>(
+    (p, acc) => insertTree<K, V>(less, p.first, p.second, acc),
+    TEmpty,
+    pairs
+  )
+
+emptyBy: <K: Type, V: Type>((K, K) -> Bool) -> Map(K, V)
+emptyBy = <K: Type, V: Type>(less) => mapFromParts<K, V>(less, TEmpty)
+
+emptyOn: <K: Type, V: Type, B: Type | Ord(B)>(K -> B) -> Map(K, V)
+emptyOn = <K: Type, V: Type, B: Type>(key) =>
+  emptyBy<K, V>((left: K, right: K) => less(key(left), key(right)))
 
 empty: <K: Type, V: Type | Ord(K)>() -> Map(K, V)
-empty = <K: Type, V: Type>() => MkMap(Nil)
+empty = <K: Type, V: Type>() =>
+  emptyBy<K, V>((left: K, right: K) => less(left, right))
 
-insert: <K: Type, V: Type | Ord(K)>(K, V, Map(K, V)) -> Map(K, V)
+insert: <K: Type, V: Type>(K, V, Map(K, V)) -> Map(K, V)
 insert = <K: Type, V: Type>(k, v, m) =>
-  MkMap(insertList<K, V>(k, v, mapEntries<K, V>(m)))
+  let parts = mapParts<K, V>(m) in
+  mapFromParts<K, V>(parts.less, insertTree<K, V>(parts.less, k, v, parts.tree))
 
-lookup: <K: Type, V: Type | Ord(K)>(K, Map(K, V)) -> Maybe(V)
-lookup = <K: Type, V: Type>(k, m) => lookupList<K, V>(k, mapEntries<K, V>(m))
+lookup: <K: Type, V: Type>(K, Map(K, V)) -> Maybe(V)
+lookup = <K: Type, V: Type>(k, m) =>
+  let parts = mapParts<K, V>(m) in
+  lookupTree<K, V>(parts.less, k, parts.tree)
 
-delete: <K: Type, V: Type | Ord(K)>(K, Map(K, V)) -> Map(K, V)
+delete: <K: Type, V: Type>(K, Map(K, V)) -> Map(K, V)
 delete = <K: Type, V: Type>(k, m) =>
-  MkMap(deleteListMap<K, V>(k, mapEntries<K, V>(m)))
+  let parts = mapParts<K, V>(m) in
+  mapFromParts<K, V>(parts.less, deleteTree<K, V>(parts.less, k, parts.tree))
 
-member: <K: Type, V: Type | Ord(K)>(K, Map(K, V)) -> Bool
-member = <K: Type, V: Type>(k, m) => memberListMap<K, V>(k, mapEntries<K, V>(m))
+member: <K: Type, V: Type>(K, Map(K, V)) -> Bool
+member = <K: Type, V: Type>(k, m) =>
+  let parts = mapParts<K, V>(m) in
+  isSome(lookupTree<K, V>(parts.less, k, parts.tree))
 
-keys: <K: Type, V: Type | Ord(K)>(Map(K, V)) -> List(K)
-keys = <K: Type, V: Type>(m) => keysList<K, V>(mapEntries<K, V>(m))
+keys: <K: Type, V: Type>(Map(K, V)) -> List(K)
+keys = <K: Type, V: Type>(m) =>
+  mapList<Pair(K, V), K>(
+    (p: Pair(K, V)) => p.first,
+    treeToList<K, V>(mapTree<K, V>(m))
+  )
 
-values: <K: Type, V: Type | Ord(K)>(Map(K, V)) -> List(V)
-values = <K: Type, V: Type>(m) => valuesList<K, V>(mapEntries<K, V>(m))
+values: <K: Type, V: Type>(Map(K, V)) -> List(V)
+values = <K: Type, V: Type>(m) =>
+  mapList<Pair(K, V), V>(
+    (p: Pair(K, V)) => p.second,
+    treeToList<K, V>(mapTree<K, V>(m))
+  )
 
-toList: <K: Type, V: Type | Ord(K)>(Map(K, V)) -> List(Pair(K, V))
-toList = <K: Type, V: Type>(m) => mapEntries<K, V>(m)
+toList: <K: Type, V: Type>(Map(K, V)) -> List(Pair(K, V))
+toList = <K: Type, V: Type>(m) => treeToList<K, V>(mapTree<K, V>(m))
+
+fromListBy: <K: Type, V: Type>((K, K) -> Bool, List(Pair(K, V))) -> Map(K, V)
+fromListBy = <K: Type, V: Type>(less, pairs) =>
+  mapFromParts<K, V>(less, treeFromList<K, V>(less, pairs))
+
+fromListOn: <K: Type, V: Type, B: Type | Ord(B)>(K -> B, List(Pair(K, V))) ->
+  Map(K, V)
+fromListOn = <K: Type, V: Type, B: Type>(key, pairs) =>
+  fromListBy<K, V>((left: K, right: K) => less(key(left), key(right)), pairs)
 
 fromList: <K: Type, V: Type | Ord(K)>(List(Pair(K, V))) -> Map(K, V)
-fromList = <K: Type, V: Type>(pairs) => MkMap(fromListMap<K, V>(pairs))
+fromList = <K: Type, V: Type>(pairs) =>
+  fromListBy<K, V>((left: K, right: K) => less(left, right), pairs)
+
+mapValues: <K: Type, V: Type, W: Type>(V -> W, Map(K, V)) -> Map(K, W)
+mapValues = <K: Type, V: Type, W: Type>(f, m) =>
+  fromListBy<K, W>(
+    mapLess<K, V>(m),
+    mapList<Pair(K, V), Pair(K, W)>(
+      (p: Pair(K, V)) => { first = p.first, second = f(p.second) },
+      toList<K, V>(m)
+    )
+  )
+
+filterPairs: <K: Type, V: Type>(Pair(K, V) -> Bool, List(Pair(K, V))) ->
+  List(Pair(K, V))
+filterPairs = <K: Type, V: Type>(p, pairs) => filter<Pair(K, V)>(p, pairs)
+
+filterEntries: <K: Type, V: Type>(Pair(K, V) -> Bool, Map(K, V)) -> Map(K, V)
+filterEntries = <K: Type, V: Type>(p, m) =>
+  fromListBy<K, V>(mapLess<K, V>(m), filterPairs<K, V>(p, toList<K, V>(m)))
+
+foldEntries: <K: Type, V: Type, Acc: Type>(
+  (Acc, Pair(K, V)) -> Acc,
+  Acc,
+  Map(K, V)
+) ->
+  Acc
+foldEntries = <K: Type, V: Type, Acc: Type>(f, acc, m) =>
+  foldl<Pair(K, V), Acc>(f, acc, toList<K, V>(m))
 
 Sized(Map(K, V)) = impl <K: Type, V: Type> {
-  length = m => lengthList<Pair(K, V)>(mapEntries<K, V>(m))
+  length = m => lengthList<Pair(K, V)>(treeToList<K, V>(mapTree<K, V>(m)))
 }
 
 Listable(Map(K, V), Pair(K, V)) = impl <K: Type, V: Type> {
-  toList = m => mapEntries<K, V>(m)
+  toList = m => treeToList<K, V>(mapTree<K, V>(m))
 }
 
 export {
   Map,
   Dict,
+  emptyBy,
+  emptyOn,
   empty,
+  isEmpty,
   insert,
   lookup,
   delete,
@@ -119,7 +286,12 @@ export {
   keys,
   values,
   toList,
-  fromList
+  fromListBy,
+  fromListOn,
+  fromList,
+  mapValues,
+  filterEntries,
+  foldEntries
 }
 
 exportImpl {

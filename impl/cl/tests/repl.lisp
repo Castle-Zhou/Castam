@@ -324,7 +324,7 @@
     (is (equal "" error-output))
     (is (search "defined c" output))
     (is (search "'a': Char" output))
-    (is (search "\"a\": String" output))))
+    (is (search "\"'a'\": String" output))))
 
 (test repl-rollback-multiline-and-reset
   (multiple-value-bind (code output error-output)

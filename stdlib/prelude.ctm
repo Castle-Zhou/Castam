@@ -29,6 +29,13 @@ namespace Reader = {
   oracle readAll: affine Reader ->
     affine IO ->
       { result: Result(String, IOError), reader: affine Reader, io: affine IO },
+  oracle readAllLines: affine Reader ->
+    affine IO ->
+      {
+        result: Result(List(String), IOError),
+        reader: affine Reader,
+        io: affine IO
+      },
   oracle close: affine Reader ->
     affine IO -> { result: Result(Unit, IOError), io: affine IO }
 }
@@ -120,6 +127,10 @@ oracle osCurrentTimeMillis: affine IO -> { result: Int, io: affine IO }
 
 oracle osPrintErr: String -> affine IO -> affine IO
 
+oracle osPrintLine: String -> affine IO -> affine IO
+
+oracle osPrintLineErr: String -> affine IO -> affine IO
+
 OS = {
   print: String -> affine IO -> affine IO,
   readLine: affine IO -> { result: ReadLine, io: affine IO },
@@ -149,7 +160,9 @@ OS = {
     affine IO -> { result: Result(List(String), IOError), io: affine IO },
   getEnv: String -> affine IO -> { result: Maybe(String), io: affine IO },
   currentTimeMillis: affine IO -> { result: Int, io: affine IO },
-  printErr: String -> affine IO -> affine IO
+  printErr: String -> affine IO -> affine IO,
+  println: String -> affine IO -> affine IO,
+  printlnErr: String -> affine IO -> affine IO
 }
 
 os: OS = {
@@ -173,7 +186,9 @@ os: OS = {
   listDir = osListDir,
   getEnv = osGetEnv,
   currentTimeMillis = osCurrentTimeMillis,
-  printErr = osPrintErr
+  printErr = osPrintErr,
+  println = osPrintLine,
+  printlnErr = osPrintLineErr
 }
 
 Vect: (Nat, Type) -> Type
@@ -197,6 +212,13 @@ namespace Array = {
 }
 
 namespace Int = { oracle parse: String -> Maybe(Int) }
+
+namespace Float = {
+  oracle parse: String -> Maybe(Float),
+  oracle floor: Float -> Int,
+  oracle ceil: Float -> Int,
+  oracle round: Float -> Int
+}
 
 oracle Seed: Type
 
@@ -666,7 +688,9 @@ namespace Char = {
   oracle isAlpha: Char -> Bool,
   oracle isSpace: Char -> Bool,
   oracle toUpper: Char -> Char,
-  oracle toLower: Char -> Char
+  oracle toLower: Char -> Char,
+  oracle toInt: Char -> Int,
+  oracle fromInt: Int -> Maybe(Char)
 }
 
 oracle lengthArray: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
@@ -694,6 +718,17 @@ oracle zipWithVect: <A: Type, B: Type, C: Type, n: erase Nat>(
 plus: (Nat, Nat) -> Nat
 plus <- (@Z, b) => b <| (@S(a), b) => S(plus(a, b))
 
+mulNat: (Nat, Nat) -> Nat
+mulNat <- (@Z, _) => Z <| (@S(a), b) => plus(b, mulNat(a, b))
+
+Add(Nat) = impl {
+  add = (left, right) => plus(left, right)
+}
+
+Mul(Nat) = impl {
+  mul = (left, right) => mulNat(left, right)
+}
+
 namespace Array = {
   oracle concat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->
     Array(plus(n, m), A)
@@ -709,6 +744,158 @@ replicate <- <A: Type>(
 )
 
 Pair = (A: Type, B: Type) => { first: A, second: B }
+
+eqNat: (Nat, Nat) -> Bool
+eqNat <- (@Z, @Z) => True <| (@S(a), @S(b)) => eqNat(a, b) <| (_, _) => False
+
+lessNat: (Nat, Nat) -> Bool
+lessNat <-
+  (@Z, @S(_)) => True
+  <| (@S(a), @S(b)) => lessNat(a, b)
+  <| (_, _) => False
+
+natSub: (Nat, Nat) -> Nat
+natSub <- (@Z, _) => Z <| (@S(a), @Z) => S(a) <| (@S(a), @S(b)) => natSub(a, b)
+
+eqList: <A: Type | Eq(A)>(List(A), List(A)) -> Bool
+eqList <- <A: Type | Eq(A)>(
+  (@Nil, @Nil) => True
+  <| (@Cons(x, xs), @Cons(y, ys)) =>
+    (if eq(x, y) then eqList<A>(xs, ys) else False)
+  <| (_, _) => False
+)
+
+lessList: <A: Type | Ord(A)>(List(A), List(A)) -> Bool
+lessList <- <A: Type | Ord(A)>(
+  (@Nil, @Nil) => False
+  <| (@Nil, @Cons(_, _)) => True
+  <| (@Cons(x, xs), @Cons(y, ys)) =>
+    (if less(x, y) then
+      True
+    else if less(y, x) then False else lessList<A>(xs, ys))
+  <| (_, _) => False
+)
+
+eqMaybe: <A: Type | Eq(A)>(Maybe(A), Maybe(A)) -> Bool
+eqMaybe <- <A: Type | Eq(A)>(
+  (@Some(x), @Some(y)) => eq(x, y)
+  <| (@None, @None) => True
+  <| (_, _) => False
+)
+
+lessMaybe: <A: Type | Ord(A)>(Maybe(A), Maybe(A)) -> Bool
+lessMaybe <- <A: Type | Ord(A)>(
+  (@None, @Some(_)) => True
+  <| (@None, @None) => False
+  <| (@Some(x), @Some(y)) => less(x, y)
+  <| (_, _) => False
+)
+
+eqResult: <A: Type, E: Type | Eq(A) & Eq(E)>(Result(A, E), Result(A, E)) -> Bool
+eqResult <- <A: Type, E: Type | Eq(A) & Eq(E)>(
+  (@Ok(x), @Ok(y)) => eq(x, y)
+  <| (@Err(x), @Err(y)) => eq(x, y)
+  <| (_, _) => False
+)
+
+lessResult: <A: Type, E: Type | Ord(A) & Ord(E)>(Result(A, E), Result(A, E)) ->
+  Bool
+lessResult <- <A: Type, E: Type | Ord(A) & Ord(E)>(
+  (@Err(x), @Err(y)) => less(x, y)
+  <| (@Err(_), @Ok(_)) => True
+  <| (@Ok(x), @Ok(y)) => less(x, y)
+  <| (_, _) => False
+)
+
+eqIOError: (IOError, IOError) -> Bool
+eqIOError <-
+  (@NotFound(a), @NotFound(b)) => eqString(a, b)
+  <| (@PermissionDenied(a), @PermissionDenied(b)) => eqString(a, b)
+  <| (@InvalidPath(a), @InvalidPath(b)) => eqString(a, b)
+  <| (@IoFailure(a), @IoFailure(b)) => eqString(a, b)
+  <| (_, _) => False
+
+eqReadLine: (ReadLine, ReadLine) -> Bool
+eqReadLine <-
+  (@Line(a), @Line(b)) => eqString(a, b)
+  <| (@Eof, @Eof) => True
+  <| (@Failed(a), @Failed(b)) => eqIOError(a, b)
+  <| (_, _) => False
+
+Eq(Nat) = impl {
+  eq = (left, right) => eqNat(left, right)
+}
+
+Ord(Nat) = impl {
+  less = (left, right) => lessNat(left, right)
+}
+
+Eq(Unit) = impl {
+  eq = (left, right) => True
+}
+
+Ord(Bool) = impl {
+  less = (left, right) => if left then False else right
+}
+
+Eq(List(A)) = impl <A: Type | Eq(A)> {
+  eq = (left, right) => eqList<A>(left, right)
+}
+
+Ord(List(A)) = impl <A: Type | Ord(A)> {
+  less = (left, right) => lessList<A>(left, right)
+}
+
+Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
+  eq = (left, right) => eqMaybe<A>(left, right)
+}
+
+Ord(Maybe(A)) = impl <A: Type | Ord(A)> {
+  less = (left, right) => lessMaybe<A>(left, right)
+}
+
+Eq(Result(A, E)) = impl <A: Type, E: Type | Eq(A) & Eq(E)> {
+  eq = (left, right) => eqResult<A, E>(left, right)
+}
+
+Ord(Result(A, E)) = impl <A: Type, E: Type | Ord(A) & Ord(E)> {
+  less = (left, right) => lessResult<A, E>(left, right)
+}
+
+Eq(Pair(A, B)) = impl <A: Type, B: Type | Eq(A) & Eq(B)> {
+  eq = (left, right) =>
+    eq(left.first, right.first) && eq(left.second, right.second)
+}
+
+Ord(Pair(A, B)) = impl <A: Type, B: Type | Ord(A) & Ord(B)> {
+  less = (left, right) =>
+    if less(left.first, right.first) then
+      True
+    else if less(right.first, left.first) then
+      False
+    else
+      less(left.second, right.second)
+}
+
+Eq(Vect(n, A)) = impl <n: Nat, A: Type | Eq(A)> {
+  eq = (left, right) => eqList<A>(toListVect<A>(left), toListVect<A>(right))
+}
+
+Eq(Array(n, A)) = impl <n: Nat, A: Type | Eq(A)> {
+  eq = (left, right) =>
+    eqList<A>(
+      toListVect<A>(Array.toVect(left)),
+      toListVect<A>(Array.toVect(right))
+    )
+}
+
+Eq(IOError) = impl {
+  eq = (left, right) => eqIOError(left, right)
+}
+
+Eq(ReadLine) = impl {
+  eq = (left, right) => eqReadLine(left, right)
+}
 
 Dec = (A: Type) => choice { Yes(A), No(A -> Void) }
 
@@ -759,6 +946,13 @@ mapResult = <A: Type, B: Type, E: Type>(f, r) =>
   r |> (
     (@Ok(x)) => Ok(f(x))
     <| (@Err(e)) => Err(e)
+  )
+
+mapErrResult: <A: Type, E: Type, F: Type>(E -> F, Result(A, E)) -> Result(A, F)
+mapErrResult = <A: Type, E: Type, F: Type>(f, r) =>
+  r |> (
+    (@Ok(x)) => Ok(x)
+    <| (@Err(e)) => Err(f(e))
   )
 
 bindResult: <A: Type, B: Type, E: Type>(A -> Result(B, E), Result(A, E)) ->
@@ -861,11 +1055,16 @@ drop <- <A: Type>(
   <| (@S(k), @Cons(_, xs)) => drop<A>(k, xs)
 )
 
-contains: <A: Type | Eq(A)>(A, List(A)) -> Bool
-contains <- <A: Type | Eq(A)>(
-  (x, @Nil) => False
-  <| (x, @Cons(y, ys)) => if eq(x, y) then True else contains<A>(x, ys)
+containsBy: <A: Type>((A, A) -> Bool, A, List(A)) -> Bool
+containsBy <- <A: Type>(
+  (same, x, @Nil) => False
+  <| (same, x, @Cons(y, ys)) =>
+    if same(x, y) then True else containsBy<A>(same, x, ys)
 )
+
+contains: <A: Type | Eq(A)>(A, List(A)) -> Bool
+contains = <A: Type | Eq(A)>(x, xs) =>
+  containsBy<A>((left: A, right: A) => eq(left, right), x, xs)
 
 all: <A: Type>(A -> Bool, List(A)) -> Bool
 all <- <A: Type>(
@@ -878,6 +1077,245 @@ any <- <A: Type>(
   (p, @Nil) => False
   <| (p, @Cons(x, xs)) => if p(x) then True else any<A>(p, xs)
 )
+
+getAt: <A: Type>(Nat, List(A)) -> Maybe(A)
+getAt <- <A: Type>(
+  (_, @Nil) => None
+  <| (@Z, @Cons(x, _)) => Some(x)
+  <| (@S(k), @Cons(_, xs)) => getAt<A>(k, xs)
+)
+
+find: <A: Type>(A -> Bool, List(A)) -> Maybe(A)
+find <- <A: Type>(
+  (p, @Nil) => None
+  <| (p, @Cons(x, xs)) => if p(x) then Some(x) else find<A>(p, xs)
+)
+
+findIndexFrom: <A: Type>(A -> Bool, List(A), Nat) -> Maybe(Nat)
+findIndexFrom <- <A: Type>(
+  (p, @Nil, index) => None
+  <| (p, @Cons(x, xs), index) =>
+    if p(x) then Some(index) else findIndexFrom<A>(p, xs, S(index))
+)
+
+findIndex: <A: Type>(A -> Bool, List(A)) -> Maybe(Nat)
+findIndex = <A: Type>(p, xs) => findIndexFrom<A>(p, xs, Z)
+
+indexOf: <A: Type | Eq(A)>(A, List(A)) -> Maybe(Nat)
+indexOf = <A: Type | Eq(A)>(x, xs) => findIndex<A>((y: A) => eq(x, y), xs)
+
+lastList: <A: Type>(List(A)) -> Maybe(A)
+lastList <- <A: Type>(
+  (@Nil) => None
+  <| (@Cons(x, @Nil)) => Some(x)
+  <| (@Cons(_, xs)) => lastList<A>(xs)
+)
+
+initList: <A: Type>(List(A)) -> Maybe(List(A))
+initList <- <A: Type>(
+  (@Nil) => None
+  <| (@Cons(_, @Nil)) => Some(Nil)
+  <| (@Cons(x, xs)) =>
+    initList<A>(xs) |> (
+      (@Some(rest)) => Some(Cons(x, rest))
+      <| (@None) => None
+    )
+)
+
+partition: <A: Type>(A -> Bool, List(A)) -> { matching: List(A), rest: List(A) }
+partition = <A: Type>(p, xs) => {
+  matching = filter<A>(p, xs),
+  rest = filter<A>((x: A) => !p(x), xs)
+}
+
+spanOf: <A: Type>(List(A), List(A)) -> { matching: List(A), rest: List(A) }
+spanOf = <A: Type>(matching, rest) => { matching = matching, rest = rest }
+
+span: <A: Type>(A -> Bool, List(A)) -> { matching: List(A), rest: List(A) }
+span <- <A: Type>(
+  (p, @Nil) => spanOf<A>(Nil, Nil)
+  <| (p, @Cons(x, xs)) =>
+    if p(x) then
+      let r = span<A>(p, xs) in
+      spanOf<A>(Cons(x, r.matching), r.rest)
+    else
+      spanOf<A>(Nil, Cons(x, xs))
+)
+
+zip: <A: Type, B: Type>(List(A), List(B)) -> List(Pair(A, B))
+zip <- <A: Type, B: Type>(
+  (@Nil, _) => Nil
+  <| (_, @Nil) => Nil
+  <| (@Cons(x, xs), @Cons(y, ys)) =>
+    Cons({ first = x, second = y }, zip<A, B>(xs, ys))
+)
+
+unzip: <A: Type, B: Type>(List(Pair(A, B))) -> Pair(List(A), List(B))
+unzip <- <A: Type, B: Type>(
+  (@Nil) => { first = Nil, second = Nil }
+  <| (@Cons(p, rest)) =>
+    let r = unzip<A, B>(rest) in
+    { first = Cons(p.first, r.first), second = Cons(p.second, r.second) }
+)
+
+filterMap: <A: Type, B: Type>(A -> Maybe(B), List(A)) -> List(B)
+filterMap <- <A: Type, B: Type>(
+  (f, @Nil) => Nil
+  <| (f, @Cons(x, xs)) =>
+    f(x) |> (
+      (@Some(y)) => Cons(y, filterMap<A, B>(f, xs))
+      <| (@None) => filterMap<A, B>(f, xs)
+    )
+)
+
+replicateList: <A: Type>(Nat, A) -> List(A)
+replicateList <- <A: Type>(
+  (@Z, _) => Nil
+  <| (@S(k), x) => Cons(x, replicateList<A>(k, x))
+)
+
+iterate: <A: Type>(A -> A, A, Nat) -> List(A)
+iterate <- <A: Type>(
+  (f, x, @Z) => Nil
+  <| (f, x, @S(k)) => Cons(x, iterate<A>(f, f(x), k))
+)
+
+updateAt: <A: Type>(Nat, A, List(A)) -> Maybe(List(A))
+updateAt <- <A: Type>(
+  (_, _, @Nil) => None
+  <| (@Z, x, @Cons(_, xs)) => Some(Cons(x, xs))
+  <| (@S(k), x, @Cons(y, xs)) =>
+    updateAt<A>(k, x, xs) |> (
+      (@Some(rest)) => Some(Cons(y, rest))
+      <| (@None) => None
+    )
+)
+
+groupStep: <A: Type>((A, A) -> Bool, List(List(A)), A) -> List(List(A))
+groupStep = <A: Type>(same, acc, x) =>
+  acc |> (
+    (@Nil) => Cons(Cons(x, Nil), Nil)
+    <| (@Cons(group, restGroups)) =>
+      group |> (
+        (@Nil) => Cons(Cons(x, Nil), restGroups)
+        <| (@Cons(head, _)) =>
+          if same(head, x) then
+            Cons(Cons(x, group), restGroups)
+          else
+            Cons(Cons(x, Nil), acc)
+      )
+  )
+
+groupBy: <A: Type>((A, A) -> Bool, List(A)) -> List(List(A))
+groupBy = <A: Type>(same, xs) =>
+  mapList<List(A), List(A)>(
+    (g: List(A)) => reverse<A>(g),
+    reverse<List(A)>(
+      foldl<A, List(List(A))>(
+        (acc: List(List(A)), x: A) => groupStep<A>(same, acc, x),
+        Nil,
+        xs
+      )
+    )
+  )
+
+stringStartsWithChars: (List(Char), List(Char)) -> Bool
+stringStartsWithChars <-
+  (@Nil, _) => True
+  <| (@Cons(_, _), @Nil) => False
+  <| (@Cons(a, as), @Cons(b, bs)) =>
+    if eqChar(a, b) then stringStartsWithChars(as, bs) else False
+
+stringIndexOfChars: (List(Char), List(Char), Nat) -> Maybe(Nat)
+stringIndexOfChars <-
+  (needle, @Nil, index) =>
+    (if stringStartsWithChars(needle, Nil) then Some(index) else None)
+  <| (needle, @Cons(c, rest), index) =>
+    if stringStartsWithChars(needle, Cons(c, rest)) then
+      Some(index)
+    else
+      stringIndexOfChars(needle, rest, S(index))
+
+stringNextIndex: (List(Char), List(Char), Nat, Maybe(Nat)) -> Maybe(Nat)
+stringNextIndex = (needle, haystack, index, found) =>
+  if stringStartsWithChars(needle, haystack) then Some(index) else found
+
+stringLastIndexOfFrom: (List(Char), List(Char), Nat, Maybe(Nat)) -> Maybe(Nat)
+stringLastIndexOfFrom <-
+  (needle, @Nil, index, found) =>
+    (if stringStartsWithChars(needle, Nil) then Some(index) else found)
+  <| (needle, @Cons(c, rest), index, found) =>
+    stringLastIndexOfFrom(
+      needle,
+      rest,
+      S(index),
+      stringNextIndex(needle, Cons(c, rest), index, found)
+    )
+
+stringIndexOf: (String, String) -> Maybe(Nat)
+stringIndexOf = (haystack, needle) =>
+  stringIndexOfChars(String.toChars(needle), String.toChars(haystack), Z)
+
+stringLastIndexOf: (String, String) -> Maybe(Nat)
+stringLastIndexOf = (haystack, needle) =>
+  stringLastIndexOfFrom(
+    String.toChars(needle),
+    String.toChars(haystack),
+    Z,
+    None
+  )
+
+stringReplace: (String, String, String) -> String
+stringReplace = (haystack, needle, replacement) =>
+  String.join(replacement, String.split(haystack, needle))
+
+stringRepeat: (String, Nat) -> String
+stringRepeat = (text, count) =>
+  String.join("", replicateList<String>(count, text))
+
+stringPadStart: (String, Nat, String) -> String
+stringPadStart = (text, width, pad) =>
+  let textLen = String.length(text) in
+  if !lessNat(textLen, width) then
+    text
+  else if !lessNat(Z, String.length(pad)) then
+    text
+  else
+    let needed = natSub(width, textLen) in
+    let chunk = stringRepeat(pad, needed) in
+    String.substring(Z, needed, chunk) + text
+
+stringPadEnd: (String, Nat, String) -> String
+stringPadEnd = (text, width, pad) =>
+  let textLen = String.length(text) in
+  if !lessNat(textLen, width) then
+    text
+  else if !lessNat(Z, String.length(pad)) then
+    text
+  else
+    let needed = natSub(width, textLen) in
+    let chunk = stringRepeat(pad, needed) in
+    text + String.substring(Z, needed, chunk)
+
+stringConcat: List(String) -> String
+stringConcat = xs => String.join("", xs)
+
+namespace String = {
+  indexOf: (String, String) -> Maybe(Nat),
+  indexOf = stringIndexOf,
+  lastIndexOf: (String, String) -> Maybe(Nat),
+  lastIndexOf = stringLastIndexOf,
+  replace: (String, String, String) -> String,
+  replace = stringReplace,
+  repeat: (String, Nat) -> String,
+  repeat = stringRepeat,
+  padStart: (String, Nat, String) -> String,
+  padStart = stringPadStart,
+  padEnd: (String, Nat, String) -> String,
+  padEnd = stringPadEnd,
+  concat: List(String) -> String,
+  concat = stringConcat
+}
 
 half: total (Nat -> Nat)
 half <- (@Z) => Z <| (@S(@Z)) => Z <| (@S(@S(k))) => S(half(k))
@@ -906,12 +1344,19 @@ mergeSortBy <- <A: Type>(
     )
 )
 
-insertSorted: <A: Type | Ord(A)>(A, List(A)) -> List(A)
-insertSorted <- <A: Type | Ord(A)>(
-  (x, @Nil) => Cons(x, Nil)
-  <| (x, @Cons(y, ys)) =>
-    if less(x, y) then Cons(x, Cons(y, ys)) else Cons(y, insertSorted<A>(x, ys))
+insertSortedBy: <A: Type>((A, A) -> Bool, A, List(A)) -> List(A)
+insertSortedBy <- <A: Type>(
+  (before, x, @Nil) => Cons(x, Nil)
+  <| (before, x, @Cons(y, ys)) =>
+    if before(x, y) then
+      Cons(x, Cons(y, ys))
+    else
+      Cons(y, insertSortedBy<A>(before, x, ys))
 )
+
+insertSorted: <A: Type | Ord(A)>(A, List(A)) -> List(A)
+insertSorted = <A: Type | Ord(A)>(x, xs) =>
+  insertSortedBy<A>((left: A, right: A) => less(left, right), x, xs)
 
 sortBy: <A: Type>((A, A) -> Bool, List(A)) -> List(A)
 sortBy = <A: Type>(before, xs) => mergeSortBy<A>(before, xs)
@@ -956,6 +1401,46 @@ zipWithList <- <A: Type, B: Type, C: Type>(
 
 Show = interface (A: Type) => { show: A -> String }
 
+natToInt: Nat -> Int
+natToInt <- (@Z) => 0 <| (@S(k)) => 1 + natToInt(k)
+
+escapeStringChar: Char -> String
+escapeStringChar = c =>
+  if eqChar(c, '"') then
+    showChar('\\') + showChar('"')
+  else if eqChar(c, '\\') then
+    showChar('\\') + showChar('\\')
+  else if eqChar(c, '\n') then
+    showChar('\\') + "n"
+  else if eqChar(c, '\t') then showChar('\\') + "t" else showChar(c)
+
+showStringLiteral: String -> String
+showStringLiteral = s =>
+  showChar('"') + String.join(
+    "",
+    mapList<Char, String>((c: Char) => escapeStringChar(c), String.toChars(s))
+  ) + showChar('"')
+
+escapeCharChar: Char -> String
+escapeCharChar = c =>
+  if eqChar(c, '\'') then
+    showChar('\\') + showChar('\'')
+  else if eqChar(c, '\\') then
+    showChar('\\') + showChar('\\')
+  else if eqChar(c, '\n') then
+    showChar('\\') + "n"
+  else if eqChar(c, '\t') then showChar('\\') + "t" else showChar(c)
+
+showCharLiteral: Char -> String
+showCharLiteral = c => showChar('\'') + escapeCharChar(c) + showChar('\'')
+
+showListItems: <A: Type | Show(A)>(List(A)) -> String
+showListItems <- <A: Type | Show(A)>(
+  (@Nil) => ""
+  <| (@Cons(x, @Nil)) => show(x)
+  <| (@Cons(x, xs)) => show(x) + ", " + showListItems<A>(xs)
+)
+
 Cast = interface (A: Type, B: Type) => { cast: A -> B }
 
 Hash = interface (A: Type | Eq(A)) => { hash: A -> Int }
@@ -996,27 +1481,193 @@ Show(Float) = impl {
 }
 
 Show(String) = impl {
-  show = x => x
+  show = x => showStringLiteral(x)
 }
 
 Show(Bool) = impl {
   show = x => showBool(x)
 }
 
+Show(Unit) = impl {
+  show = unit => "{}"
+}
+
+Show(Nat) = impl {
+  show = n => showInt(natToInt(n))
+}
+
+finToInt: (n: Nat, Fin(n)) -> Int
+finToInt <-
+  (@Z, _) => 0
+  <| (@S(k), @FZ) => 0
+  <| (@S(k), @FS(r)) => 1 + finToInt(k, r)
+
+Show(Fin(n)) = impl <n: Nat> {
+  show = f => showInt(finToInt(n, f))
+}
+
+Show(List(A)) = impl <A: Type | Show(A)> {
+  show = xs => "[" + showListItems<A>(xs) + "]"
+}
+
+Show(Maybe(A)) = impl <A: Type | Show(A)> {
+  show = m =>
+    m |> (
+      (@Some(x)) => "Some(" + show(x) + ")"
+      <| (@None) => "None"
+    )
+}
+
+Show(Result(A, E)) = impl <A: Type, E: Type | Show(A) & Show(E)> {
+  show = r =>
+    r |> (
+      (@Err(e)) => "Err(" + show(e) + ")"
+      <| (@Ok(x)) => "Ok(" + show(x) + ")"
+    )
+}
+
+Show(Pair(A, B)) = impl <A: Type, B: Type | Show(A) & Show(B)> {
+  show = p =>
+    "{ first = " + show(p.first) + ", second = " + show(p.second) + " }"
+}
+
+Show(IOError) = impl {
+  show = error =>
+    error |> (
+      (@NotFound(path)) => "NotFound(" + show(path) + ")"
+      <| (@PermissionDenied(path)) => "PermissionDenied(" + show(path) + ")"
+      <| (@InvalidPath(path)) => "InvalidPath(" + show(path) + ")"
+      <| (@IoFailure(message)) => "IoFailure(" + show(message) + ")"
+    )
+}
+
+Show(ReadLine) = impl {
+  show = line =>
+    line |> (
+      (@Line(text)) => "Line(" + show(text) + ")"
+      <| (@Eof) => "Eof"
+      <| (@Failed(error)) => "Failed(" + show(error) + ")"
+    )
+}
+
+Show(Vect(n, A)) = impl <n: Nat, A: Type | Show(A)> {
+  show = xs => "[" + showListItems<A>(toListVect<A>(xs)) + "]"
+}
+
+Show(Array(n, A)) = impl <n: Nat, A: Type | Show(A)> {
+  show = arr => "[" + showListItems<A>(toListVect<A>(Array.toVect(arr))) + "]"
+}
+
+hashCharTable: List(Char) = String.toChars(
+  "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+)
+
+hashCharIndex: (Char, List(Char), Int) -> Int
+hashCharIndex <-
+  (c, @Nil, i) => 0
+  <| (c, @Cons(y, ys), i) =>
+    if eqChar(c, y) then i + 1 else hashCharIndex(c, ys, i + 1)
+
+hashChar: Char -> Int
+hashChar = c => hashCharIndex(c, hashCharTable, 0)
+
+hashString: String -> Int
+hashString = x =>
+  foldl<Char, Int>(
+    (acc: Int, c: Char) => (acc * 31 + hashChar(c)) % 1000000007,
+    0,
+    String.toChars(x)
+  )
+
 Hash(Int) = impl {
-  hash = x => 0
+  hash = x => x
 }
 
 Hash(Float) = impl {
-  hash = x => 0
+  hash = x => hashString(formatFloatFixed(x, 6))
 }
 
 Hash(String) = impl {
-  hash = x => 0
+  hash = x => hashString(x)
 }
 
 Hash(Bool) = impl {
-  hash = x => 0
+  hash = x => if x then 1 else 0
+}
+
+Hash(Nat) = impl {
+  hash = n => natToInt(n)
+}
+
+Hash(Unit) = impl {
+  hash = unit => 0
+}
+
+Hash(Int8) = impl {
+  hash = x => int8ToInt(x)
+}
+
+Hash(Int16) = impl {
+  hash = x => int16ToInt(x)
+}
+
+Hash(Int32) = impl {
+  hash = x => int32ToInt(x)
+}
+
+Hash(Int64) = impl {
+  hash = x => int64ToInt(x)
+}
+
+Hash(UInt8) = impl {
+  hash = x => uint8ToInt(x)
+}
+
+Hash(UInt16) = impl {
+  hash = x => uint16ToInt(x)
+}
+
+Hash(UInt32) = impl {
+  hash = x => uint32ToInt(x)
+}
+
+Hash(UInt64) = impl {
+  hash = x => uint64ToInt(x)
+}
+
+Hash(Float32) = impl {
+  hash = x => hash(float32ToFloat(x))
+}
+
+hashListAcc: <A: Type | Hash(A)>(List(A), Int) -> Int
+hashListAcc <- <A: Type | Hash(A)>(
+  (@Nil, acc) => acc
+  <| (@Cons(x, xs), acc) =>
+    hashListAcc<A>(xs, (acc * 31 + hash(x)) % 1000000007)
+)
+
+Hash(List(A)) = impl <A: Type | Hash(A)> {
+  hash = xs => hashListAcc<A>(xs, 17)
+}
+
+Hash(Maybe(A)) = impl <A: Type | Hash(A)> {
+  hash = m =>
+    m |> (
+      (@Some(x)) => (31 + hash(x)) % 1000000007
+      <| (@None) => 0
+    )
+}
+
+Hash(Result(A, E)) = impl <A: Type, E: Type | Hash(A) & Hash(E)> {
+  hash = r =>
+    r |> (
+      (@Err(e)) => (17 + hash(e)) % 1000000007
+      <| (@Ok(x)) => (31 + hash(x)) % 1000000007
+    )
+}
+
+Hash(Pair(A, B)) = impl <A: Type, B: Type | Hash(A) & Hash(B)> {
+  hash = p => (hash(p.first) * 31 + hash(p.second)) % 1000000007
 }
 
 Eq(Char) = impl {
@@ -1028,11 +1679,11 @@ Ord(Char) = impl {
 }
 
 Hash(Char) = impl {
-  hash = x => 0
+  hash = x => hashChar(x)
 }
 
 Show(Char) = impl {
-  show = x => showChar(x)
+  show = x => showCharLiteral(x)
 }
 
 Show(Int8) = impl {
@@ -1414,3 +2065,43 @@ oracle intMeasure: total (Int -> Nat)
 
 oracle intMeasureStep: (n: Int, erase Positive(n)) ->
   erase Less(intMeasure(addInt(n, negInt(1))), intMeasure(n))
+
+rangeUp: (Int, Nat) -> List(Int)
+rangeUp <-
+  (current, @Z) => Nil
+  <| (current, @S(k)) => Cons(current, rangeUp(current + 1, k))
+
+range: (Int, Int) -> List(Int)
+range = (start, stop) =>
+  if stop <= start then Nil else rangeUp(start, intMeasure(stop - start))
+
+intPowNat: (Int, Nat) -> Int
+intPowNat <- (base, @Z) => 1 <| (base, @S(k)) => base * intPowNat(base, k)
+
+namespace Int = {
+  abs: Int -> Int,
+  abs = x => if x < 0 then negInt(x) else x,
+  min: (Int, Int) -> Int,
+  min = (left, right) => if left < right then left else right,
+  max: (Int, Int) -> Int,
+  max = (left, right) => if left < right then right else left,
+  pow: (Int, Nat) -> Int,
+  pow = (base, exponent) => intPowNat(base, exponent),
+  toNat: Int -> Nat,
+  toNat = x => intMeasure(x)
+}
+
+Num(Nat) = impl {
+  fromInt = n => intMeasure(n)
+}
+
+namespace Nat = { toInt: Nat -> Int, toInt = n => natToInt(n) }
+
+namespace Float = {
+  abs: Float -> Float,
+  abs = x => if x < 0 then negFloat(x) else x,
+  min: (Float, Float) -> Float,
+  min = (left, right) => if left < right then left else right,
+  max: (Float, Float) -> Float,
+  max = (left, right) => if left < right then right else left
+}

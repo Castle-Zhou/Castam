@@ -1,62 +1,243 @@
-FT = import("std/finger-tree")
+HeapTree: (A: Type) -> Type
+HeapTree <- (A: Type) => choice {
+  HEmpty,
+  HNode(Int, Int, Int, List(A), HeapTree(A), HeapTree(A))
+}
 
 Heap: (A: Type) -> Type
-Heap <- (A: Type) => choice { MkHeap(FT.FingerTree(A)) }
+Heap = (A: Type) => newtype { less: (A, A) -> Bool, tree: HeapTree(A) }
 
 PriorityQueue = Heap
 
-heapTree: <A: Type>(Heap(A)) -> FT.FingerTree(A)
-heapTree <- <A: Type>(
-  (@MkHeap(tree)) => tree
-)
+heapParts: <A: Type>(Heap(A)) -> { less: (A, A) -> Bool, tree: HeapTree(A) }
+heapParts = <A: Type>(h) => h as { less: (A, A) -> Bool, tree: HeapTree(A) }
 
-empty: <A: Type | Ord(A)>() -> Heap(A)
-empty = <A: Type>() => MkHeap(FT.empty<A>())
+heapFromParts: <A: Type>((A, A) -> Bool, HeapTree(A)) -> Heap(A)
+heapFromParts = <A: Type>(less, tree) => { less = less, tree = tree } as Heap(A)
 
-insert: <A: Type | Ord(A)>(A, Heap(A)) -> Heap(A)
-insert = <A: Type>(x, h) =>
-  MkHeap(FT.fromList<A>(insertSorted<A>(x, FT.toList<A>(heapTree<A>(h)))))
+heapTree: <A: Type>(Heap(A)) -> HeapTree(A)
+heapTree = <A: Type>(h) => heapParts<A>(h).tree
 
-mergeSorted: <A: Type | Ord(A)>(List(A), List(A)) -> List(A)
-mergeSorted <- <A: Type | Ord(A)>(
-  (@Nil, ys) => ys
-  <| (xs, @Nil) => xs
-  <| (@Cons(x, xs), @Cons(y, ys)) =>
-    if less(x, y) then
-      Cons(x, mergeSorted<A>(xs, Cons(y, ys)))
-    else
-      Cons(y, mergeSorted<A>(Cons(x, xs), ys))
-)
+heapLess: <A: Type>(Heap(A)) -> (A, A) -> Bool
+heapLess = <A: Type>(h) => heapParts<A>(h).less
 
-merge: <A: Type | Ord(A)>(Heap(A), Heap(A)) -> Heap(A)
-merge = <A: Type>(left, right) =>
-  MkHeap(
-    FT.fromList<A>(
-      mergeSorted<A>(
-        FT.toList<A>(heapTree<A>(left)),
-        FT.toList<A>(heapTree<A>(right))
-      )
-    )
+heapReplaceTree: <A: Type>(Heap(A), HeapTree(A)) -> Heap(A)
+heapReplaceTree = <A: Type>(h, tree) => heapFromParts<A>(heapLess<A>(h), tree)
+
+heightOf: <A: Type>(HeapTree(A)) -> Int
+heightOf = <A: Type>(tree) =>
+  tree |> (
+    (@HEmpty) => 0
+    <| (@HNode(h, _, _, _, _, _)) => h
   )
 
+sizeOf: <A: Type>(HeapTree(A)) -> Int
+sizeOf = <A: Type>(tree) =>
+  tree |> (
+    (@HEmpty) => 0
+    <| (@HNode(_, s, _, _, _, _)) => s
+  )
+
+maxInt: (Int, Int) -> Int
+maxInt = (left, right) => if left < right then right else left
+
+makeHeapNode: <A: Type>(List(A), Int, HeapTree(A), HeapTree(A)) -> HeapTree(A)
+makeHeapNode = <A: Type>(values, count, left, right) =>
+  HNode(
+    1 + maxInt(heightOf<A>(left), heightOf<A>(right)),
+    sizeOf<A>(left) + sizeOf<A>(right) + count,
+    count,
+    values,
+    left,
+    right
+  )
+
+balanceHeap: <A: Type>(List(A), Int, HeapTree(A), HeapTree(A)) -> HeapTree(A)
+balanceHeap = <A: Type>(values, count, left, right) =>
+  let hl = heightOf<A>(left) in
+  let hr = heightOf<A>(right) in
+  if hl > hr + 1 then
+    left |> (
+      (@HEmpty) => makeHeapNode<A>(values, count, left, right)
+      <| (@HNode(_, _, lc, lvalues, ll, lr)) =>
+        if heightOf<A>(ll) >= heightOf<A>(lr) then
+          makeHeapNode<A>(
+            lvalues,
+            lc,
+            ll,
+            makeHeapNode<A>(values, count, lr, right)
+          )
+        else
+          lr |> (
+            (@HEmpty) => makeHeapNode<A>(values, count, left, right)
+            <| (@HNode(_, _, rc, rvalues, rll, rlr)) =>
+              makeHeapNode<A>(
+                rvalues,
+                rc,
+                makeHeapNode<A>(lvalues, lc, ll, rll),
+                makeHeapNode<A>(values, count, rlr, right)
+              )
+          )
+    )
+  else if hr > hl + 1 then
+    right |> (
+      (@HEmpty) => makeHeapNode<A>(values, count, left, right)
+      <| (@HNode(_, _, rc, rvalues, rl, rr)) =>
+        if heightOf<A>(rr) >= heightOf<A>(rl) then
+          makeHeapNode<A>(
+            rvalues,
+            rc,
+            makeHeapNode<A>(values, count, left, rl),
+            rr
+          )
+        else
+          rl |> (
+            (@HEmpty) => makeHeapNode<A>(values, count, left, right)
+            <| (@HNode(_, _, lc, lvalues, lrl, lrr)) =>
+              makeHeapNode<A>(
+                lvalues,
+                lc,
+                makeHeapNode<A>(values, count, left, lrl),
+                makeHeapNode<A>(rvalues, rc, lrr, rr)
+              )
+          )
+    )
+  else
+    makeHeapNode<A>(values, count, left, right)
+
+insertTree: <A: Type>((A, A) -> Bool, A, HeapTree(A)) -> HeapTree(A)
+insertTree <- <A: Type>(
+  (less, x, @HEmpty) => makeHeapNode<A>(Cons(x, Nil), 1, HEmpty, HEmpty)
+  <| (less, x, @HNode(_, _, count, values, left, right)) =>
+    values |> (
+      (@Nil) => makeHeapNode<A>(Cons(x, Nil), 1, left, right)
+      <| (@Cons(v, _)) =>
+        if less(x, v) then
+          balanceHeap<A>(values, count, insertTree<A>(less, x, left), right)
+        else if less(v, x) then
+          balanceHeap<A>(values, count, left, insertTree<A>(less, x, right))
+        else
+          makeHeapNode<A>(Cons(x, values), count + 1, left, right)
+    )
+)
+
+headTree: <A: Type>(HeapTree(A)) -> Maybe(A)
+headTree <- <A: Type>(
+  (@HEmpty) => None
+  <| (@HNode(_, _, _, values, left, _)) =>
+    left |> (
+      (@HEmpty) => headList<A>(values)
+      <| (@HNode(_, _, _, _, _, _)) => headTree<A>(left)
+    )
+)
+
+tailTree: <A: Type>(HeapTree(A)) -> Maybe(HeapTree(A))
+tailTree <- <A: Type>(
+  (@HEmpty) => None
+  <| (@HNode(_, _, count, values, left, right)) =>
+    left |> (
+      (@HEmpty) =>
+        values |> (
+          (@Nil) => Some(right)
+          <| (@Cons(_, rest)) =>
+            rest |> (
+              (@Nil) => Some(right)
+              <| (@Cons(_, _)) =>
+                Some(makeHeapNode<A>(rest, count - 1, HEmpty, right))
+            )
+        )
+      <| (@HNode(_, _, _, _, _, _)) =>
+        tailTree<A>(left) |> (
+          (@Some(nextLeft)) =>
+            Some(balanceHeap<A>(values, count, nextLeft, right))
+          <| (@None) => None
+        )
+    )
+)
+
+treeToListAcc: <A: Type>(HeapTree(A), List(A)) -> List(A)
+treeToListAcc <- <A: Type>(
+  (@HEmpty, acc) => acc
+  <| (@HNode(_, _, _, values, left, right), acc) =>
+    let rest = treeToListAcc<A>(right, acc) in
+    treeToListAcc<A>(left, appendList<A>(values, rest))
+)
+
+treeToList: <A: Type>(HeapTree(A)) -> List(A)
+treeToList = <A: Type>(tree) => treeToListAcc<A>(tree, Nil)
+
+emptyBy: <A: Type>((A, A) -> Bool) -> Heap(A)
+emptyBy = <A: Type>(less) => heapFromParts<A>(less, HEmpty)
+
+emptyOn: <A: Type, B: Type | Ord(B)>(A -> B) -> Heap(A)
+emptyOn = <A: Type, B: Type>(key) =>
+  emptyBy<A>((x: A, y: A) => less(key(x), key(y)))
+
+empty: <A: Type | Ord(A)>() -> Heap(A)
+empty = <A: Type>() => emptyBy<A>((x: A, y: A) => less(x, y))
+
+insert: <A: Type>(A, Heap(A)) -> Heap(A)
+insert = <A: Type>(x, h) =>
+  heapReplaceTree<A>(h, insertTree<A>(heapLess<A>(h), x, heapTree<A>(h)))
+
+merge: <A: Type>(Heap(A), Heap(A)) -> Heap(A)
+merge = <A: Type>(left, right) =>
+  let lp = heapParts<A>(left) in
+  let rp = heapParts<A>(right) in
+  if sizeOf<A>(lp.tree) <= 0 then
+    right
+  else if sizeOf<A>(rp.tree) <= 0 then
+    left
+  else
+    heapFromParts<A>(
+      lp.less,
+      foldl<A, HeapTree(A)>(
+        (acc: HeapTree(A), x: A) => insertTree<A>(lp.less, x, acc),
+        lp.tree,
+        treeToList<A>(rp.tree)
+      )
+    )
+
 head: <A: Type>(Heap(A)) -> Maybe(A)
-head = <A: Type>(h) => FT.head<A>(heapTree<A>(h))
+head = <A: Type>(h) => headTree<A>(heapTree<A>(h))
 
 tail: <A: Type>(Heap(A)) -> Maybe(Heap(A))
 tail = <A: Type>(h) =>
-  FT.tail<A>(heapTree<A>(h)) |> (
-    (@Some(tree)) => Some(MkHeap(tree))
+  tailTree<A>(heapTree<A>(h)) |> (
+    (@Some(tree)) => Some(heapReplaceTree<A>(h, tree))
     <| (@None) => None
   )
 
-toList: <A: Type | Ord(A)>(Heap(A)) -> List(A)
-toList = <A: Type>(h) => FT.toList<A>(heapTree<A>(h))
+toList: <A: Type>(Heap(A)) -> List(A)
+toList = <A: Type>(h) => treeToList<A>(heapTree<A>(h))
+
+fromListBy: <A: Type>((A, A) -> Bool, List(A)) -> Heap(A)
+fromListBy = <A: Type>(less, xs) =>
+  heapFromParts<A>(
+    less,
+    foldl<A, HeapTree(A)>(
+      (acc: HeapTree(A), x: A) => insertTree<A>(less, x, acc),
+      HEmpty,
+      xs
+    )
+  )
+
+fromListOn: <A: Type, B: Type | Ord(B)>(A -> B, List(A)) -> Heap(A)
+fromListOn = <A: Type, B: Type>(key, xs) =>
+  fromListBy<A>((x: A, y: A) => less(key(x), key(y)), xs)
 
 fromList: <A: Type | Ord(A)>(List(A)) -> Heap(A)
-fromList = <A: Type>(xs) => MkHeap(FT.fromList<A>(sort<A>(xs)))
+fromList = <A: Type>(xs) => fromListBy<A>((x: A, y: A) => less(x, y), xs)
+
+isEmpty: <A: Type>(Heap(A)) -> Bool
+isEmpty = <A: Type>(h) =>
+  heapTree<A>(h) |> (
+    (@HEmpty) => True
+    <| (@HNode(_, _, _, _, _, _)) => False
+  )
 
 Sized(Heap(A)) = impl <A: Type> {
-  length = h => FT.length<A>(heapTree<A>(h))
+  length = h => intMeasure(sizeOf<A>(heapTree<A>(h)))
 }
 
 Head(Heap(A), A) = impl <A: Type> {
@@ -68,18 +249,23 @@ Tail(Heap(A)) = impl <A: Type> {
 }
 
 Listable(Heap(A), A) = impl <A: Type> {
-  toList = h => FT.toList<A>(heapTree<A>(h))
+  toList = h => treeToList<A>(heapTree<A>(h))
 }
 
 export {
   Heap,
   PriorityQueue,
+  emptyBy,
+  emptyOn,
   empty,
+  isEmpty,
   insert,
   merge,
   head,
   tail,
   toList,
+  fromListBy,
+  fromListOn,
   fromList
 }
 

@@ -1,348 +1,261 @@
-// 2-3 finger tree with cached sizes.
-// Elements at every level share FingerTreeItem: leaves are wrapped in FTVal,
-// while inner levels bundle children in FTNode2 / FTNode3.
-
-FingerTreeDigit: (A: Type) -> Type
-FingerTreeDigit <- (A: Type) => choice {
-  FTOne(A),
-  FTTwo(A, A),
-  FTThree(A, A, A),
-  FTFour(A, A, A, A)
-}
-
-FingerTreeItem: (A: Type) -> Type
-FingerTreeItem <- (A: Type) => choice {
-  FTVal(A),
-  FTNode2(FingerTreeItem(A), FingerTreeItem(A)),
-  FTNode3(FingerTreeItem(A), FingerTreeItem(A), FingerTreeItem(A))
+SeqTree: (A: Type) -> Type
+SeqTree <- (A: Type) => choice {
+  SEmpty,
+  SNode(Int, Int, A, SeqTree(A), SeqTree(A))
 }
 
 FingerTree: (A: Type) -> Type
-FingerTree <- (A: Type) => choice {
-  FTEmpty,
-  FTSingle(FingerTreeItem(A)),
-  FTDeep(
-    Nat,
-    FingerTreeDigit(FingerTreeItem(A)),
-    FingerTree(A),
-    FingerTreeDigit(FingerTreeItem(A))
+FingerTree = (A: Type) => newtype SeqTree(A)
+
+seqTree: <A: Type>(FingerTree(A)) -> SeqTree(A)
+seqTree = <A: Type>(tree) => tree as SeqTree(A)
+
+seqFromTree: <A: Type>(SeqTree(A)) -> FingerTree(A)
+seqFromTree = <A: Type>(tree) => tree as FingerTree(A)
+
+heightOf: <A: Type>(SeqTree(A)) -> Int
+heightOf = <A: Type>(tree) =>
+  tree |> (
+    (@SEmpty) => 0
+    <| (@SNode(h, _, _, _, _)) => h
   )
-}
 
-itemSize: <A: Type>(FingerTreeItem(A)) -> Nat
-itemSize <- <A: Type>(
-  (@FTVal(_)) => S(Z)
-  <| (@FTNode2(a, b)) => plus(itemSize<A>(a), itemSize<A>(b))
-  <| (@FTNode3(a, b, c)) =>
-    plus(itemSize<A>(a), plus(itemSize<A>(b), itemSize<A>(c)))
-)
+sizeOf: <A: Type>(SeqTree(A)) -> Int
+sizeOf = <A: Type>(tree) =>
+  tree |> (
+    (@SEmpty) => 0
+    <| (@SNode(_, s, _, _, _)) => s
+  )
 
-digitSize: <A: Type>(FingerTreeDigit(FingerTreeItem(A))) -> Nat
-digitSize <- <A: Type>(
-  (@FTOne(a)) => itemSize<A>(a)
-  <| (@FTTwo(a, b)) => plus(itemSize<A>(a), itemSize<A>(b))
-  <| (@FTThree(a, b, c)) =>
-    plus(itemSize<A>(a), plus(itemSize<A>(b), itemSize<A>(c)))
-  <| (@FTFour(a, b, c, d)) =>
-    plus(
-      itemSize<A>(a),
-      plus(itemSize<A>(b), plus(itemSize<A>(c), itemSize<A>(d)))
-    )
-)
+maxInt: (Int, Int) -> Int
+maxInt = (left, right) => if left < right then right else left
 
-treeSize: <A: Type>(FingerTree(A)) -> Nat
-treeSize <- <A: Type>(
-  (@FTEmpty) => Z
-  <| (@FTSingle(item)) => itemSize<A>(item)
-  <| (@FTDeep(n, _, _, _)) => n
-)
-
-makeDeep: <A: Type>(
-  FingerTreeDigit(FingerTreeItem(A)),
-  FingerTree(A),
-  FingerTreeDigit(FingerTreeItem(A))
-) ->
-  FingerTree(A)
-makeDeep = <A: Type>(left, mid, right) =>
-  FTDeep(
-    plus(digitSize<A>(left), plus(treeSize<A>(mid), digitSize<A>(right))),
+makeSeqNode: <A: Type>(A, SeqTree(A), SeqTree(A)) -> SeqTree(A)
+makeSeqNode = <A: Type>(v, left, right) =>
+  SNode(
+    1 + maxInt(heightOf<A>(left), heightOf<A>(right)),
+    sizeOf<A>(left) + sizeOf<A>(right) + 1,
+    v,
     left,
-    mid,
     right
   )
 
-digitItems: <A: Type>(FingerTreeDigit(FingerTreeItem(A))) ->
-  List(FingerTreeItem(A))
-digitItems <- <A: Type>(
-  (@FTOne(a)) => Cons(a, Nil)
-  <| (@FTTwo(a, b)) => Cons(a, Cons(b, Nil))
-  <| (@FTThree(a, b, c)) => Cons(a, Cons(b, Cons(c, Nil)))
-  <| (@FTFour(a, b, c, d)) => Cons(a, Cons(b, Cons(c, Cons(d, Nil))))
+balanceSeq: <A: Type>(A, SeqTree(A), SeqTree(A)) -> SeqTree(A)
+balanceSeq = <A: Type>(v, left, right) =>
+  let hl = heightOf<A>(left) in
+  let hr = heightOf<A>(right) in
+  if hl > hr + 1 then
+    left |> (
+      (@SEmpty) => makeSeqNode<A>(v, left, right)
+      <| (@SNode(_, _, lv, ll, lr)) =>
+        if heightOf<A>(ll) >= heightOf<A>(lr) then
+          makeSeqNode<A>(lv, ll, makeSeqNode<A>(v, lr, right))
+        else
+          lr |> (
+            (@SEmpty) => makeSeqNode<A>(v, left, right)
+            <| (@SNode(_, _, rv, rll, rlr)) =>
+              makeSeqNode<A>(
+                rv,
+                makeSeqNode<A>(lv, ll, rll),
+                makeSeqNode<A>(v, rlr, right)
+              )
+          )
+    )
+  else if hr > hl + 1 then
+    right |> (
+      (@SEmpty) => makeSeqNode<A>(v, left, right)
+      <| (@SNode(_, _, rv, rl, rr)) =>
+        if heightOf<A>(rr) >= heightOf<A>(rl) then
+          makeSeqNode<A>(rv, makeSeqNode<A>(v, left, rl), rr)
+        else
+          rl |> (
+            (@SEmpty) => makeSeqNode<A>(v, left, right)
+            <| (@SNode(_, _, lv, lrl, lrr)) =>
+              makeSeqNode<A>(
+                lv,
+                makeSeqNode<A>(v, left, lrl),
+                makeSeqNode<A>(rv, lrr, rr)
+              )
+          )
+    )
+  else
+    makeSeqNode<A>(v, left, right)
+
+consTree: <A: Type>(A, SeqTree(A)) -> SeqTree(A)
+consTree <- <A: Type>(
+  (x, @SEmpty) => makeSeqNode<A>(x, SEmpty, SEmpty)
+  <| (x, @SNode(_, _, v, left, right)) =>
+    balanceSeq<A>(v, consTree<A>(x, left), right)
 )
 
-itemToList: <A: Type>(FingerTreeItem(A)) -> List(A)
-itemToList <- <A: Type>(
-  (@FTVal(x)) => Cons(x, Nil)
-  <| (@FTNode2(a, b)) => appendList<A>(itemToList<A>(a), itemToList<A>(b))
-  <| (@FTNode3(a, b, c)) =>
-    appendList<A>(
-      itemToList<A>(a),
-      appendList<A>(itemToList<A>(b), itemToList<A>(c))
+snocTree: <A: Type>(A, SeqTree(A)) -> SeqTree(A)
+snocTree <- <A: Type>(
+  (x, @SEmpty) => makeSeqNode<A>(x, SEmpty, SEmpty)
+  <| (x, @SNode(_, _, v, left, right)) =>
+    balanceSeq<A>(v, left, snocTree<A>(x, right))
+)
+
+headTree: <A: Type>(SeqTree(A)) -> Maybe(A)
+headTree <- <A: Type>(
+  (@SEmpty) => None
+  <| (@SNode(_, _, v, left, _)) =>
+    left |> (
+      (@SEmpty) => Some(v)
+      <| (@SNode(_, _, _, _, _)) => headTree<A>(left)
     )
 )
 
-itemsToList: <A: Type>(List(FingerTreeItem(A))) -> List(A)
-itemsToList <- <A: Type>(
-  (@Nil) => Nil
-  <| (@Cons(item, rest)) =>
-    appendList<A>(itemToList<A>(item), itemsToList<A>(rest))
-)
-
-treeToList: <A: Type>(FingerTree(A)) -> List(A)
-treeToList <- <A: Type>(
-  (@FTEmpty) => Nil
-  <| (@FTSingle(item)) => itemToList<A>(item)
-  <| (@FTDeep(_, left, mid, right)) =>
-    appendList<A>(
-      itemsToList<A>(digitItems<A>(left)),
-      appendList<A>(treeToList<A>(mid), itemsToList<A>(digitItems<A>(right)))
-    )
-)
-
-consItem: <A: Type>(FingerTreeItem(A), FingerTree(A)) -> FingerTree(A)
-consItem <- <A: Type>(
-  (x, @FTEmpty) => FTSingle(x)
-  <| (x, @FTSingle(y)) => makeDeep<A>(FTOne(x), FTEmpty, FTOne(y))
-  <| (x, @FTDeep(_, @FTOne(a), mid, right)) =>
-    makeDeep<A>(FTTwo(x, a), mid, right)
-  <| (x, @FTDeep(_, @FTTwo(a, b), mid, right)) =>
-    makeDeep<A>(FTThree(x, a, b), mid, right)
-  <| (x, @FTDeep(_, @FTThree(a, b, c), mid, right)) =>
-    makeDeep<A>(FTFour(x, a, b, c), mid, right)
-  <| (x, @FTDeep(_, @FTFour(a, b, c, d), mid, right)) =>
-    makeDeep<A>(FTTwo(x, a), consItem<A>(FTNode3(b, c, d), mid), right)
-)
-
-snocItem: <A: Type>(FingerTreeItem(A), FingerTree(A)) -> FingerTree(A)
-snocItem <- <A: Type>(
-  (x, @FTEmpty) => FTSingle(x)
-  <| (x, @FTSingle(y)) => makeDeep<A>(FTOne(y), FTEmpty, FTOne(x))
-  <| (x, @FTDeep(_, left, mid, @FTOne(a))) =>
-    makeDeep<A>(left, mid, FTTwo(a, x))
-  <| (x, @FTDeep(_, left, mid, @FTTwo(a, b))) =>
-    makeDeep<A>(left, mid, FTThree(a, b, x))
-  <| (x, @FTDeep(_, left, mid, @FTThree(a, b, c))) =>
-    makeDeep<A>(left, mid, FTFour(a, b, c, x))
-  <| (x, @FTDeep(_, left, mid, @FTFour(a, b, c, d))) =>
-    makeDeep<A>(left, snocItem<A>(FTNode3(a, b, c), mid), FTTwo(d, x))
-)
-
-fromItems: <A: Type>(List(FingerTreeItem(A))) -> FingerTree(A)
-fromItems <- <A: Type>(
-  (@Nil) => FTEmpty
-  <| (@Cons(x, xs)) => consItem<A>(x, fromItems<A>(xs))
-)
-
-digitToTree: <A: Type>(FingerTreeDigit(FingerTreeItem(A))) -> FingerTree(A)
-digitToTree <- <A: Type>(
-  (@FTOne(a)) => FTSingle(a)
-  <| (@FTTwo(a, b)) => makeDeep<A>(FTOne(a), FTEmpty, FTOne(b))
-  <| (@FTThree(a, b, c)) => makeDeep<A>(FTTwo(a, b), FTEmpty, FTOne(c))
-  <| (@FTFour(a, b, c, d)) => makeDeep<A>(FTTwo(a, b), FTEmpty, FTTwo(c, d))
-)
-
-nodeToDigit: <A: Type>(FingerTreeItem(A)) -> FingerTreeDigit(FingerTreeItem(A))
-nodeToDigit <- <A: Type>(
-  (@FTVal(x)) => FTOne(FTVal(x))
-  <| (@FTNode2(a, b)) => FTTwo(a, b)
-  <| (@FTNode3(a, b, c)) => FTThree(a, b, c)
-)
-
-viewL: <A: Type>(FingerTree(A)) ->
-  Maybe({ head: FingerTreeItem(A), tail: FingerTree(A) })
-viewL <- <A: Type>(
-  (@FTEmpty) => None
-  <| (@FTSingle(x)) => Some({ head = x, tail = FTEmpty })
-  <| (@FTDeep(_, @FTOne(x), mid, right)) =>
-    viewL<A>(mid) |> (
-      (@None) => Some({ head = x, tail = digitToTree<A>(right) })
-      <| (@Some(r)) =>
-        Some(
-          {
-            head = x,
-            tail = makeDeep<A>(nodeToDigit<A>(r.head), r.tail, right)
-          }
+tailTree: <A: Type>(SeqTree(A)) -> Maybe(SeqTree(A))
+tailTree <- <A: Type>(
+  (@SEmpty) => None
+  <| (@SNode(_, _, v, left, right)) =>
+    left |> (
+      (@SEmpty) => Some(right)
+      <| (@SNode(_, _, _, _, _)) =>
+        tailTree<A>(left) |> (
+          (@Some(nextLeft)) => Some(balanceSeq<A>(v, nextLeft, right))
+          <| (@None) => None
         )
     )
-  <| (@FTDeep(_, @FTTwo(a, b), mid, right)) =>
-    Some({ head = a, tail = makeDeep<A>(FTOne(b), mid, right) })
-  <| (@FTDeep(_, @FTThree(a, b, c), mid, right)) =>
-    Some({ head = a, tail = makeDeep<A>(FTTwo(b, c), mid, right) })
-  <| (@FTDeep(_, @FTFour(a, b, c, d), mid, right)) =>
-    Some({ head = a, tail = makeDeep<A>(FTThree(b, c, d), mid, right) })
 )
 
-valueOf: <A: Type>(FingerTreeItem(A)) -> Maybe(A)
-valueOf <- <A: Type>(
-  (@FTVal(x)) => Some(x)
-  <| (@FTNode2(_, _)) => None
-  <| (@FTNode3(_, _, _)) => None
-)
+MinSeq: (A: Type) -> Type
+MinSeq = (A: Type) => { value: A, rest: SeqTree(A) }
 
-groupItems: <A: Type>(List(FingerTreeItem(A))) -> List(FingerTreeItem(A))
-groupItems <- <A: Type>(
-  (@Nil) => Nil
-  <| (@Cons(_, @Nil)) => Nil
-  <| (@Cons(a, @Cons(b, @Nil))) => Cons(FTNode2(a, b), Nil)
-  <| (@Cons(a, @Cons(b, @Cons(c, @Nil)))) => Cons(FTNode3(a, b, c), Nil)
-  <| (@Cons(a, @Cons(b, @Cons(c, @Cons(d, @Nil))))) =>
-    Cons(FTNode2(a, b), Cons(FTNode2(c, d), Nil))
-  <| (@Cons(a, @Cons(b, @Cons(c, @Cons(d, @Cons(e, @Nil)))))) =>
-    Cons(FTNode3(a, b, c), Cons(FTNode2(d, e), Nil))
-  <| (@Cons(a, @Cons(b, @Cons(c, @Cons(d, @Cons(e, @Cons(f, @Nil))))))) =>
-    Cons(FTNode3(a, b, c), Cons(FTNode3(d, e, f), Nil))
-  <| (
-    @Cons(a, @Cons(b, @Cons(c, @Cons(d, @Cons(e, @Cons(f, @Cons(g, @Nil)))))))
-  ) =>
-    Cons(FTNode3(a, b, c), Cons(FTNode2(d, e), Cons(FTNode2(f, g), Nil)))
-  <| (
-    @Cons(
-      a,
-      @Cons(b, @Cons(c, @Cons(d, @Cons(e, @Cons(f, @Cons(g, @Cons(h, @Nil)))))))
-    )
-  ) =>
-    Cons(FTNode3(a, b, c), Cons(FTNode3(d, e, f), Cons(FTNode2(g, h), Nil)))
-  <| (@Cons(a, @Cons(b, @Cons(c, rest)))) =>
-    Cons(FTNode3(a, b, c), groupItems<A>(rest))
-  <| _ => Nil
-)
-
-append: <A: Type>(FingerTree(A), FingerTree(A)) -> FingerTree(A)
-append <- <A: Type>(
-  (@FTEmpty, t) => t
-  <| (t, @FTEmpty) => t
-  <| (@FTSingle(x), t) => consItem<A>(x, t)
-  <| (t, @FTSingle(y)) => snocItem<A>(y, t)
-  <| (@FTDeep(_, left1, mid1, right1), @FTDeep(_, left2, mid2, right2)) =>
-    makeDeep<A>(
-      left1,
-      append<A>(
-        append<A>(
-          mid1,
-          fromItems<A>(
-            groupItems<A>(
-              appendList<FingerTreeItem(A)>(
-                digitItems<A>(right1),
-                digitItems<A>(left2)
-              )
-            )
-          )
-        ),
-        mid2
-      ),
-      right2
+popMinTree: <A: Type>(SeqTree(A)) -> Maybe(MinSeq(A))
+popMinTree <- <A: Type>(
+  (@SEmpty) => None
+  <| (@SNode(_, _, v, left, right)) =>
+    left |> (
+      (@SEmpty) => Some({ value = v, rest = right })
+      <| (@SNode(_, _, _, _, _)) =>
+        popMinTree<A>(left) |> (
+          (@Some(m)) =>
+            Some({ value = m.value, rest = balanceSeq<A>(v, m.rest, right) })
+          <| (@None) => None
+        )
     )
 )
 
-natLess: (Nat, Nat) -> Bool
-natLess <-
-  (@Z, @Z) => False
-  <| (@Z, @S(_)) => True
-  <| (@S(_), @Z) => False
-  <| (@S(a), @S(b)) => natLess(a, b)
-
-natSub: (Nat, Nat) -> Nat
-natSub <- (@Z, _) => Z <| (@S(a), @Z) => S(a) <| (@S(a), @S(b)) => natSub(a, b)
-
-nthItem: <A: Type>(Nat, FingerTreeItem(A)) -> Maybe(A)
-nthItem <- <A: Type>(
-  (@Z, @FTVal(x)) => Some(x)
-  <| (@S(_), @FTVal(_)) => None
-  <| (k, @FTNode2(a, b)) =>
-    (let s = itemSize<A>(a) in
-    if natLess(k, s) then nthItem<A>(k, a) else nthItem<A>(natSub(k, s), b))
-  <| (k, @FTNode3(a, b, c)) =>
-    let sa = itemSize<A>(a) in
-    if natLess(k, sa) then
-      nthItem<A>(k, a)
+joinTrees: <A: Type>(SeqTree(A), SeqTree(A)) -> SeqTree(A)
+joinTrees <- <A: Type>(
+  (@SEmpty, right) => right
+  <| (left, @SEmpty) => left
+  <| (left, right) =>
+    let hl = heightOf<A>(left) in
+    let hr = heightOf<A>(right) in
+    if hl > hr + 1 then
+      left |> (
+        (@SEmpty) => right
+        <| (@SNode(_, _, v, ll, lr)) =>
+          balanceSeq<A>(v, ll, joinTrees<A>(lr, right))
+      )
+    else if hr > hl + 1 then
+      right |> (
+        (@SEmpty) => left
+        <| (@SNode(_, _, v, rl, rr)) =>
+          balanceSeq<A>(v, joinTrees<A>(left, rl), rr)
+      )
     else
-      let k1 = natSub(k, sa) in
-      let sb = itemSize<A>(b) in
-      if natLess(k1, sb) then
-        nthItem<A>(k1, b)
-      else
-        nthItem<A>(natSub(k1, sb), c)
+      popMinTree<A>(right) |> (
+        (@Some(m)) => balanceSeq<A>(m.value, left, m.rest)
+        <| (@None) => left
+      )
 )
 
-nthItems: <A: Type>(Nat, List(FingerTreeItem(A))) -> Maybe(A)
-nthItems <- <A: Type>(
-  (_, @Nil) => None
-  <| (k, @Cons(item, rest)) =>
-    let s = itemSize<A>(item) in
-    if natLess(k, s) then
-      nthItem<A>(k, item)
-    else
-      nthItems<A>(natSub(k, s), rest)
+indexTree: <A: Type>(Int, SeqTree(A)) -> Maybe(A)
+indexTree <- <A: Type>(
+  (k, @SEmpty) => None
+  <| (k, @SNode(_, _, v, left, right)) =>
+    let ls = sizeOf<A>(left) in
+    if k < 0 then
+      None
+    else if k < ls then
+      indexTree<A>(k, left)
+    else if k == ls then Some(v) else indexTree<A>(k - ls - 1, right)
 )
 
-nthInTree: <A: Type>(Nat, FingerTree(A)) -> Maybe(A)
-nthInTree <- <A: Type>(
-  (_, @FTEmpty) => None
-  <| (k, @FTSingle(item)) => nthItem<A>(k, item)
-  <| (k, @FTDeep(_, left, mid, right)) =>
-    let ls = digitSize<A>(left) in
-    if natLess(k, ls) then
-      nthItems<A>(k, digitItems<A>(left))
+SplitSeq: (A: Type) -> Type
+SplitSeq = (A: Type) => { left: SeqTree(A), right: SeqTree(A) }
+
+splitSeqOf: <A: Type>(SeqTree(A), SeqTree(A)) -> SplitSeq(A)
+splitSeqOf = <A: Type>(left, right) => { left = left, right = right }
+
+splitTree: <A: Type>(Int, SeqTree(A)) -> SplitSeq(A)
+splitTree <- <A: Type>(
+  (k, @SEmpty) => splitSeqOf<A>(SEmpty, SEmpty)
+  <| (k, @SNode(_, _, v, left, right)) =>
+    let ls = sizeOf<A>(left) in
+    let treeLen = ls + 1 + sizeOf<A>(right) in
+    if k <= 0 then
+      splitSeqOf<A>(SEmpty, makeSeqNode<A>(v, left, right))
+    else if k >= treeLen then
+      splitSeqOf<A>(makeSeqNode<A>(v, left, right), SEmpty)
+    else if k <= ls then
+      let part = splitTree<A>(k, left) in
+      splitSeqOf<A>(part.left, joinTrees<A>(part.right, consTree<A>(v, right)))
+    else if k == ls + 1 then
+      splitSeqOf<A>(snocTree<A>(v, left), right)
     else
-      let k1 = natSub(k, ls) in
-      let ms = treeSize<A>(mid) in
-      if natLess(k1, ms) then
-        nthInTree<A>(k1, mid)
-      else
-        nthItems<A>(natSub(k1, ms), digitItems<A>(right))
+      let part = splitTree<A>(k - ls - 1, right) in
+      splitSeqOf<A>(joinTrees<A>(snocTree<A>(v, left), part.left), part.right)
+)
+
+toListAcc: <A: Type>(SeqTree(A), List(A)) -> List(A)
+toListAcc <- <A: Type>(
+  (@SEmpty, acc) => acc
+  <| (@SNode(_, _, v, left, right), acc) =>
+    let rest = toListAcc<A>(right, acc) in
+    toListAcc<A>(left, Cons(v, rest))
 )
 
 empty: <A: Type>() -> FingerTree(A)
-empty = <A: Type>() => FTEmpty
+empty = <A: Type>() => seqFromTree<A>(SEmpty)
 
 cons: <A: Type>(A, FingerTree(A)) -> FingerTree(A)
-cons = <A: Type>(x, tree) => consItem<A>(FTVal(x), tree)
+cons = <A: Type>(x, tree) => seqFromTree<A>(consTree<A>(x, seqTree<A>(tree)))
 
 snoc: <A: Type>(FingerTree(A), A) -> FingerTree(A)
-snoc = <A: Type>(tree, x) => snocItem<A>(FTVal(x), tree)
+snoc = <A: Type>(tree, x) => seqFromTree<A>(snocTree<A>(x, seqTree<A>(tree)))
+
+append: <A: Type>(FingerTree(A), FingerTree(A)) -> FingerTree(A)
+append = <A: Type>(left, right) =>
+  seqFromTree<A>(joinTrees<A>(seqTree<A>(left), seqTree<A>(right)))
 
 head: <A: Type>(FingerTree(A)) -> Maybe(A)
-head = <A: Type>(tree) =>
-  viewL<A>(tree) |> (
-    (@None) => None
-    <| (@Some(r)) => valueOf<A>(r.head)
-  )
+head = <A: Type>(tree) => headTree<A>(seqTree<A>(tree))
 
 tail: <A: Type>(FingerTree(A)) -> Maybe(FingerTree(A))
 tail = <A: Type>(tree) =>
-  viewL<A>(tree) |> (
-    (@None) => None
-    <| (@Some(r)) => Some(r.tail)
+  tailTree<A>(seqTree<A>(tree)) |> (
+    (@Some(next)) => Some(seqFromTree<A>(next))
+    <| (@None) => None
   )
 
 toList: <A: Type>(FingerTree(A)) -> List(A)
-toList = <A: Type>(tree) => treeToList<A>(tree)
+toList = <A: Type>(tree) => toListAcc<A>(seqTree<A>(tree), Nil)
 
 fromList: <A: Type>(List(A)) -> FingerTree(A)
 fromList = <A: Type>(xs) =>
-  fromItems<A>(mapList<A, FingerTreeItem(A)>(x => FTVal(x), xs))
+  seqFromTree<A>(
+    foldl<A, SeqTree(A)>(
+      (acc: SeqTree(A), x: A) => consTree<A>(x, acc),
+      SEmpty,
+      reverse<A>(xs)
+    )
+  )
 
 length: <A: Type>(FingerTree(A)) -> Nat
-length = <A: Type>(tree) => treeSize<A>(tree)
+length = <A: Type>(tree) => intMeasure(sizeOf<A>(seqTree<A>(tree)))
 
 index: <A: Type>(Nat, FingerTree(A)) -> Maybe(A)
-index = <A: Type>(n, tree) => nthInTree<A>(n, tree)
+index = <A: Type>(n, tree) => indexTree<A>(natToInt(n), seqTree<A>(tree))
 
 splitAt: <A: Type>(Nat, FingerTree(A)) ->
   { left: FingerTree(A), right: FingerTree(A) }
 splitAt = <A: Type>(n, tree) =>
-  let xs = treeToList<A>(tree) in
-  { left = fromList<A>(take<A>(n, xs)), right = fromList<A>(drop<A>(n, xs)) }
+  let part = splitTree<A>(natToInt(n), seqTree<A>(tree)) in
+  { left = seqFromTree<A>(part.left), right = seqFromTree<A>(part.right) }
 
 export {
   FingerTree,

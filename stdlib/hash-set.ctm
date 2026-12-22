@@ -1,91 +1,91 @@
+HM = import("std/hash-map")
+
 HashSet: (A: Type) -> Type
-HashSet <- (A: Type) => choice { MkHashSet(List(A)) }
+HashSet = (A: Type) => newtype HM.HashMap(A, Unit)
+
+hashSetMap: <A: Type>(HashSet(A)) -> HM.HashMap(A, Unit)
+hashSetMap = <A: Type>(s) => s as HM.HashMap(A, Unit)
+
+hashSetFromMap: <A: Type>(HM.HashMap(A, Unit)) -> HashSet(A)
+hashSetFromMap = <A: Type>(m) => m as HashSet(A)
 
 hashSetItems: <A: Type>(HashSet(A)) -> List(A)
-hashSetItems <- <A: Type>(
-  (@MkHashSet(xs)) => xs
-)
+hashSetItems = <A: Type>(s) =>
+  mapList<Pair(A, Unit), A>(
+    (p: Pair(A, Unit)) => p.first,
+    HM.toList<A, Unit>(hashSetMap<A>(s))
+  )
 
-memberList: <A: Type | Hash(A)>(A, List(A)) -> Bool
-memberList <- <A: Type | Hash(A)>(
-  (x, @Nil) => False
-  <| (x, @Cons(y, ys)) => if eq(x, y) then True else memberList<A>(x, ys)
-)
-
-insertList: <A: Type | Hash(A)>(A, List(A)) -> List(A)
-insertList <- <A: Type | Hash(A)>(
-  (x, @Nil) => Cons(x, Nil)
-  <| (x, @Cons(y, ys)) =>
-    if eq(x, y) then Cons(x, ys) else Cons(y, insertList<A>(x, ys))
-)
-
-deleteList: <A: Type | Hash(A)>(A, List(A)) -> List(A)
-deleteList <- <A: Type | Hash(A)>(
-  (x, @Nil) => Nil
-  <| (x, @Cons(y, ys)) => if eq(x, y) then ys else Cons(y, deleteList<A>(x, ys))
-)
-
-unionList: <A: Type | Hash(A)>(List(A), List(A)) -> List(A)
-unionList <- <A: Type | Hash(A)>(
-  (@Nil, ys) => ys
-  <| (@Cons(x, xs), ys) => unionList<A>(xs, insertList<A>(x, ys))
-)
-
-intersectionList: <A: Type | Hash(A)>(List(A), List(A)) -> List(A)
-intersectionList <- <A: Type | Hash(A)>(
-  (@Nil, _) => Nil
-  <| (@Cons(x, xs), ys) =>
-    if memberList<A>(x, ys) then
-      Cons(x, intersectionList<A>(xs, ys))
-    else
-      intersectionList<A>(xs, ys)
-)
-
-differenceList: <A: Type | Hash(A)>(List(A), List(A)) -> List(A)
-differenceList <- <A: Type | Hash(A)>(
-  (@Nil, _) => Nil
-  <| (@Cons(x, xs), ys) =>
-    if memberList<A>(x, ys) then
-      differenceList<A>(xs, ys)
-    else
-      Cons(x, differenceList<A>(xs, ys))
-)
-
-fromListList: <A: Type | Hash(A)>(List(A)) -> List(A)
-fromListList <- <A: Type | Hash(A)>(
-  (@Nil) => Nil
-  <| (@Cons(x, xs)) => insertList<A>(x, fromListList<A>(xs))
-)
+emptyBy: <A: Type>((A, A) -> Bool, A -> Int) -> HashSet(A)
+emptyBy = <A: Type>(same, hashKey) =>
+  hashSetFromMap<A>(HM.emptyBy<A, Unit>(same, hashKey))
 
 empty: <A: Type | Hash(A)>() -> HashSet(A)
-empty = <A: Type>() => MkHashSet(Nil)
+empty = <A: Type>() => hashSetFromMap<A>(HM.empty<A, Unit>())
 
-insert: <A: Type | Hash(A)>(A, HashSet(A)) -> HashSet(A)
-insert = <A: Type>(x, s) => MkHashSet(insertList<A>(x, hashSetItems<A>(s)))
+insert: <A: Type>(A, HashSet(A)) -> HashSet(A)
+insert = <A: Type>(x, s) =>
+  hashSetFromMap<A>(HM.insert<A, Unit>(x, {}, hashSetMap<A>(s)))
 
-delete: <A: Type | Hash(A)>(A, HashSet(A)) -> HashSet(A)
-delete = <A: Type>(x, s) => MkHashSet(deleteList<A>(x, hashSetItems<A>(s)))
+delete: <A: Type>(A, HashSet(A)) -> HashSet(A)
+delete = <A: Type>(x, s) =>
+  hashSetFromMap<A>(HM.delete<A, Unit>(x, hashSetMap<A>(s)))
 
-member: <A: Type | Hash(A)>(A, HashSet(A)) -> Bool
-member = <A: Type>(x, s) => memberList<A>(x, hashSetItems<A>(s))
+member: <A: Type>(A, HashSet(A)) -> Bool
+member = <A: Type>(x, s) => HM.member<A, Unit>(x, hashSetMap<A>(s))
 
-union: <A: Type | Hash(A)>(HashSet(A), HashSet(A)) -> HashSet(A)
-union = <A: Type>(left, right) =>
-  MkHashSet(unionList<A>(hashSetItems<A>(left), hashSetItems<A>(right)))
-
-intersection: <A: Type | Hash(A)>(HashSet(A), HashSet(A)) -> HashSet(A)
-intersection = <A: Type>(left, right) =>
-  MkHashSet(intersectionList<A>(hashSetItems<A>(left), hashSetItems<A>(right)))
-
-difference: <A: Type | Hash(A)>(HashSet(A), HashSet(A)) -> HashSet(A)
-difference = <A: Type>(left, right) =>
-  MkHashSet(differenceList<A>(hashSetItems<A>(left), hashSetItems<A>(right)))
-
-toList: <A: Type | Hash(A)>(HashSet(A)) -> List(A)
+toList: <A: Type>(HashSet(A)) -> List(A)
 toList = <A: Type>(s) => hashSetItems<A>(s)
 
+isEmpty: <A: Type>(HashSet(A)) -> Bool
+isEmpty = <A: Type>(s) => HM.isEmpty<A, Unit>(hashSetMap<A>(s))
+
+filterSet: <A: Type>(A -> Bool, HashSet(A)) -> HashSet(A)
+filterSet = <A: Type>(p, s) =>
+  hashSetFromMap<A>(
+    HM.filterEntries<A, Unit>(
+      (entry: Pair(A, Unit)) => p(entry.first),
+      hashSetMap<A>(s)
+    )
+  )
+
+fromListBy: <A: Type>((A, A) -> Bool, A -> Int, List(A)) -> HashSet(A)
+fromListBy = <A: Type>(same, hashKey, xs) =>
+  foldr<A, HashSet(A)>(
+    (x: A, acc: HashSet(A)) => insert<A>(x, acc),
+    emptyBy<A>(same, hashKey),
+    xs
+  )
+
 fromList: <A: Type | Hash(A)>(List(A)) -> HashSet(A)
-fromList = <A: Type>(xs) => MkHashSet(fromListList<A>(xs))
+fromList = <A: Type>(xs) =>
+  fromListBy<A>((left: A, right: A) => eq(left, right), (x: A) => hash(x), xs)
+
+union: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
+union = <A: Type>(left, right) =>
+  foldl<A, HashSet(A)>(
+    (acc: HashSet(A), x: A) => insert<A>(x, acc),
+    right,
+    hashSetItems<A>(left)
+  )
+
+intersection: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
+intersection = <A: Type>(left, right) =>
+  foldl<A, HashSet(A)>(
+    (acc: HashSet(A), x: A) =>
+      if member<A>(x, right) then acc else delete<A>(x, acc),
+    left,
+    hashSetItems<A>(left)
+  )
+
+difference: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
+difference = <A: Type>(left, right) =>
+  foldl<A, HashSet(A)>(
+    (acc: HashSet(A), x: A) =>
+      if member<A>(x, right) then delete<A>(x, acc) else acc,
+    left,
+    hashSetItems<A>(left)
+  )
 
 Sized(HashSet(A)) = impl <A: Type> {
   length = s => lengthList<A>(hashSetItems<A>(s))
@@ -97,7 +97,9 @@ Listable(HashSet(A), A) = impl <A: Type> {
 
 export {
   HashSet,
+  emptyBy,
   empty,
+  isEmpty,
   insert,
   delete,
   member,
@@ -105,7 +107,9 @@ export {
   intersection,
   difference,
   toList,
-  fromList
+  fromListBy,
+  fromList,
+  filterSet
 }
 
 exportImpl { <A: Type> Sized(HashSet(A)), <A: Type> Listable(HashSet(A), A) }

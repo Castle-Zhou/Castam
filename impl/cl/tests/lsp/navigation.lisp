@@ -720,7 +720,7 @@ main = w =>
                      (castam::json-object-get
                       completion-response "result")))
                   (by-label (make-hash-table :test #'equal)))
-             (is (= 21 (length items)))
+             (is (= 23 (length items)))
              (dolist (item items)
                (setf (gethash (castam::json-object-get item "label")
                               by-label)
@@ -3407,8 +3407,8 @@ main: () -> Int = () => PIN.answer + PIN.double(1)"))
                (let ((int-hover (hover-value 1))
                      (pin-hover (hover-value 2)))
                  (is (not (null int-hover)))
-                 (is (search "namespace Int: { parse: String -> Maybe(Int) }"
-                             int-hover))
+                 (is (search "namespace Int: {" int-hover))
+                 (is (search "parse: String -> Maybe(Int)" int-hover))
                  (is (not (null pin-hover)))
                  (is (search "namespace PIN: { answer: Int, double: Int -> Int }"
                              pin-hover)))))
