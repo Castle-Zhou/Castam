@@ -490,20 +490,7 @@
 
 
 
-(defun oracle-invoke-runtime-function (function arguments term &optional exec)
-  (unless (runtime-exec-context exec)
-    (signal-runtime-error :internal-invariant
-                          "runtime function invocation requires an active runtime context"
-                          :term term))
-  (eval-erased-term
-   (make-erased-app
-    :function (make-erased-runtime-value :value function)
-    :arguments (mapcar (lambda (argument)
-                         (make-erased-runtime-value :value argument))
-                       arguments)
-    :span term)
-   (runtime-context-program (runtime-exec-context exec))
-   nil exec))
+
 
 (defun oracle-unpack-handler-result (value term)
   (unless (and (rt-record-p value)
@@ -679,21 +666,7 @@
       :tag 0 :name "FS" :unique-id nil
       :slots (list (oracle-rt-fin (1- index) (1- depth) term))))))
 
-(defun oracle-list-from-values (values)
-  (let ((result
-          (make-rt-constructor
-           :tag 1
-           :name "Nil"
-           :unique-id nil
-           :slots nil)))
-    (loop for index from (1- (length values)) downto 0
-          do (setf result
-                   (make-rt-constructor
-                    :tag 0
-                    :name "Cons"
-                    :unique-id nil
-                    :slots (list (aref values index) result))))
-    result))
+
 
 (defun oracle-list-from-strings (strings)
   (let ((result
@@ -1328,57 +1301,6 @@
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-char
         :value (pr:chr-to-lower (oracle-char-argument arguments 0 term))))
-      ((string= name "std:lengthVect")
-       (oracle-require-arguments-count arguments 1 term)
-       (oracle-rt-nat
-        (length (oracle-vect-elements (nth 0 arguments) term))))
-      ((string= name "std:headVect")
-       (oracle-require-arguments-count arguments 1 term)
-       (let ((elements (oracle-vect-elements (nth 0 arguments) term)))
-         (if (plusp (length elements))
-             (oracle-rt-maybe-some (aref elements 0))
-             (oracle-rt-maybe-none))))
-      ((string= name "std:toListVect")
-       (oracle-require-arguments-count arguments 1 term)
-       (oracle-list-from-values
-        (oracle-vect-elements (nth 0 arguments) term)))
-      ((string= name "std:appendVect")
-       (oracle-require-arguments-count arguments 2 term)
-       (let* ((left (oracle-vect-elements (nth 0 arguments) term))
-              (right (oracle-vect-elements (nth 1 arguments) term))
-              (combined (make-array (+ (length left) (length right)))))
-         (replace combined left)
-         (replace combined right :start1 (length left))
-         (oracle-rt-vect combined)))
-      ((string= name "std:tailVect")
-       (oracle-require-arguments-count arguments 1 term)
-       (let* ((elements (oracle-vect-elements (nth 0 arguments) term))
-              (tail-elements (subseq elements 1)))
-         (oracle-rt-vect tail-elements)))
-      ((string= name "std:mapVect")
-       (oracle-require-arguments-count arguments 2 term)
-       (let* ((function (nth 0 arguments))
-              (elements (oracle-vect-elements (nth 1 arguments) term))
-              (mapped (make-array (length elements))))
-         (loop for index below (length elements)
-               do (setf (aref mapped index)
-                        (oracle-invoke-runtime-function
-                         function (list (aref elements index)) term exec)))
-         (oracle-rt-vect mapped)))
-      ((string= name "std:zipWithVect")
-       (oracle-require-arguments-count arguments 3 term)
-       (let* ((function (nth 0 arguments))
-              (left (oracle-vect-elements (nth 1 arguments) term))
-              (right (oracle-vect-elements (nth 2 arguments) term))
-              (count (min (length left) (length right)))
-              (mapped (make-array count)))
-         (loop for index below count
-               do (setf (aref mapped index)
-                        (oracle-invoke-runtime-function
-                         function
-                         (list (aref left index) (aref right index))
-                         term exec)))
-         (oracle-rt-vect mapped)))
       ((string= name "std:decPositive")
        (oracle-require-arguments-count arguments 1 term)
        (let ((value (oracle-int-argument arguments 0 term)))

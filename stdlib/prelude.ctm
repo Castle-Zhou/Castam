@@ -694,14 +694,26 @@ namespace Char = {
   oracle fromInt: Int -> Maybe(Char)
 }
 
-oracle lengthVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
+lengthVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
+lengthVect <- <A: Type, n: erase Nat>(
+  (@Nil) => Z
+  <| (@Cons(x, rest)) => S(lengthVect(rest))
+)
 
 lengthArray: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
 lengthArray = <A: Type, n: erase Nat>(arr) => lengthVect(Array.toVect(arr))
 
-oracle headVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A)
+headVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A)
+headVect <- <A: Type, n: erase Nat>(
+  (@Nil) => None
+  <| (@Cons(x, rest)) => Some(x)
+)
 
-oracle toListVect: <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
+toListVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
+toListVect <- <A: Type, n: erase Nat>(
+  (@Nil) => Nil
+  <| (@Cons(x, rest)) => Cons(x, toListVect(rest))
+)
 
 integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
 integerToFin <- (i, @Z) => None
@@ -719,17 +731,29 @@ namespace Array = {
     r |> ((@Some(fi)) => Some(Array.at(fi, arr)) <| (@None) => None)
 }
 
-oracle tailVect: <A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A)
+tailVect: total <A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A)
+tailVect <- <A: Type, n: erase Nat>(
+  (@Cons(x, rest)) => rest
+)
 
-oracle mapVect: <A: Type, B: Type, n: erase Nat>(A -> B, Vect(n, A)) ->
+mapVect: total <A: Type, B: Type, n: erase Nat>(A -> B, Vect(n, A)) ->
   Vect(n, B)
+mapVect <- <A: Type, B: Type, n: erase Nat>(
+  (f, @Nil) => Nil
+  <| (f, @Cons(x, rest)) => Cons(f(x), mapVect(f, rest))
+)
 
-oracle zipWithVect: <A: Type, B: Type, C: Type, n: erase Nat>(
+zipWithVect: total <A: Type, B: Type, C: Type, n: erase Nat>(
   (A, B) -> C,
   Vect(n, A),
   Vect(n, B)
 ) ->
   Vect(n, C)
+zipWithVect <- <A: Type, B: Type, C: Type, n: erase Nat>(
+  (f, @Nil, @Nil) => Nil
+  <| (f, @Cons(x, rest), @Cons(y, rest2)) =>
+    Cons(f(x, y), zipWithVect(f, rest, rest2))
+)
 
 plus: (Nat, Nat) -> Nat
 plus <- (@Z, b) => b <| (@S(a), b) => S(plus(a, b))
@@ -745,8 +769,12 @@ Mul(Nat) = impl {
   mul = (left, right) => mulNat(left, right)
 }
 
-oracle appendVect: <A: Type, n: erase Nat, m: erase Nat>(Vect(n, A), Vect(m, A)) ->
+appendVect: total <A: Type, n: erase Nat, m: erase Nat>(Vect(n, A), Vect(m, A)) ->
   Vect(plus(n, m), A)
+appendVect <- <A: Type, n: erase Nat, m: erase Nat>(
+  (@Nil, ys) => ys
+  <| (@Cons(x, rest), ys) => Cons(x, appendVect(rest, ys))
+)
 
 namespace Array = {
   concat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->

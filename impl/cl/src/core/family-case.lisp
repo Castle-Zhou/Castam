@@ -46,15 +46,20 @@
                      (sem-neutral-spine value)
                      (every #'sem-neutral-app-p (sem-neutral-spine value)))
           (return-from family-case-schemas nil))
-        (let* ((family-id (sem-neutral-head-value (sem-neutral-head value)))
-               (definition (lookup-core-definition global-env family-id))
-               (spine-args
-                 (loop for frame in (sem-neutral-spine value)
-                       append (sem-neutral-app-arguments frame)))
-               (slot-count (length spine-args)))
+        (family-case-schemas-for-spine
+         global-env
+         (sem-neutral-head-value (sem-neutral-head value))
+         (loop for frame in (sem-neutral-spine value)
+               append (sem-neutral-app-arguments frame))))
+    (error () nil)))
+
+(defun family-case-schemas-for-spine (global-env family-id spine-args)
+  (handler-case
+      (let* ((definition (lookup-core-definition global-env family-id))
+             (slot-count (length spine-args)))
           (unless (and definition (core-definition-body definition)
                        (plusp slot-count))
-            (return-from family-case-schemas nil))
+            (return-from family-case-schemas-for-spine nil))
           (let ((node (core-definition-body definition))
                 (param-binders nil))
             (loop while (and (core-lam-group-p node)
@@ -63,7 +68,7 @@
                            (append param-binders (core-lam-group-binders node)))
                      (setf node (core-lam-group-body node)))
             (unless (= (length param-binders) slot-count)
-              (return-from family-case-schemas nil))
+              (return-from family-case-schemas-for-spine nil))
             (let ((initial-neutrals
                     (loop for i from 0 below slot-count
                           collect (make-sem-neutral-var i)))
@@ -164,7 +169,7 @@
                        (t nil))))
                 (let ((schemas (walk node env nil nil 1000000)))
                   (unless (and schemas (every #'core-family-schema-p schemas))
-                    (return-from family-case-schemas nil))
+                    (return-from family-case-schemas-for-spine nil))
                   (let ((names
                           (loop for s in schemas
                                 append (mapcar #'core-constructor-spec-name
@@ -172,11 +177,11 @@
                                                 (core-family-schema-choice-type s))))))
                     (unless (= (length names)
                                (length (remove-duplicates names :test #'string=)))
-                      (return-from family-case-schemas nil))
+                      (return-from family-case-schemas-for-spine nil))
                     (make-core-family-info
                      :family-id family-id
                      :spine-args spine-args
-                     :schemas schemas))))))))
+                     :schemas schemas)))))))
     (error () nil)))
 
 (defun family-case-all-candidates (info)
@@ -277,15 +282,30 @@
   (let ((index-binders (core-case-alternative-index-binders alternative)))
     (unless index-binders
       (return-from case-alternative-index-values nil))
-    (let* ((info (and scrutinee-type-value
-                      (family-case-schemas global-env scrutinee-type-value)))
-           (plan (and info
-                      (family-case-branch-plan
-                       info
-                       (core-case-alternative-constructor-name alternative)
-                       (core-case-alternative-constructor-unique-id alternative)
-                       base-level))))
-      (if plan
-          (nth-value 3 (family-case-unify-branch plan (core-family-info-spine-args info) base-level))
-          (nth-value 0 (case-branch-fresh-values
-                        base-level (length index-binders) 0))))))
+    (let* ((stv (and scrutinee-type-value (force-semantic-value scrutinee-type-value)))
+           (info nil)
+           (spine-args nil))
+      (cond
+        ((and stv (sem-neutral-p stv))
+         (setf info (family-case-schemas global-env stv))
+         (when info (setf spine-args (core-family-info-spine-args info))))
+        ((and stv (sem-choice-type-p stv)
+              (sem-choice-type-source-global-id stv))
+         (let ((args (sem-choice-type-source-args stv))
+               (fid (sem-choice-type-source-global-id stv)))
+           (when args
+             (setf info (family-case-schemas-for-spine global-env fid args)
+                   spine-args args)))))
+      (let ((plan (and info
+                       (family-case-branch-plan
+                        info
+                        (core-case-alternative-constructor-name alternative)
+                        (core-case-alternative-constructor-unique-id alternative)
+                        base-level))))
+        (if (and plan spine-args
+                 (= (length spine-args)
+                    (length (core-family-schema-slot-values
+                             (first (core-family-info-schemas info))))))
+            (nth-value 3 (family-case-unify-branch plan spine-args base-level))
+            (nth-value 0 (case-branch-fresh-values
+                          base-level (length index-binders) 0)))))))

@@ -103,8 +103,6 @@
     "String.toUpper" "String.toLower" "String.contains"
     "Char.isDigit" "Char.isAlpha" "Char.isSpace" "Char.toUpper" "Char.toLower"
     "Char.toInt" "Char.fromInt"
-    "lengthVect" "headVect" "toListVect" "tailVect"
-    "mapVect" "zipWithVect" "appendVect"
     "decPositive" "intMeasure" "intMeasureStep"))
 
 (defun prelude-oracle-semantics-domain (qualified-name)

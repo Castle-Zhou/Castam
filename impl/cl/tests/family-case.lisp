@@ -190,3 +190,44 @@
   (is (null
        (fc-check-code
         (format nil "myLen: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%myLen <- <A: Type, n: erase Nat>(~% (@Nil) => Z~% <| (@Cons(x, rest)) => S(myLen(rest)))~%proof: Equal<Nat>(myLen<Int, 2>(Cons(5, Cons(6, Nil))), S(S(Z))) = Refl~%main: () -> Int = () => 0~%")))))
+
+(defun fc-binder-relevance (term binder-name)
+  (when (typep term 'castam::core-pi-group)
+    (let ((hit (find binder-name (castam::core-pi-group-binders term)
+                     :key #'castam::core-binder-name :test #'equal)))
+      (or (and hit (castam::core-binder-relevance hit))
+          (fc-binder-relevance (castam::core-pi-group-result term) binder-name)))))
+
+(test v-sunk-pure-functions-inventory-and-signatures
+  (is (null (castam::validate-oracle-inventory)))
+  (is (= 188 (hash-table-count castam::*oracle-runtime-handlers*)))
+  (let* ((ge (castam::prelude-oracle-environment))
+         (expected-arities '(("lengthVect" . 1) ("headVect" . 1) ("toListVect" . 1)
+                             ("tailVect" . 1) ("mapVect" . 2) ("zipWithVect" . 3)
+                             ("appendVect" . 2))))
+    (dolist (entry expected-arities)
+      (let* ((name (car entry))
+             (id (concatenate 'string "std:" name))
+             (def (castam::lookup-core-definition ge id)))
+        (is (null (gethash id castam::*oracle-runtime-handlers*)))
+        (is (not (null def)))
+        (is (member (castam::core-definition-kind def) '(:function :recursive-function)))
+        (is (eq t (castam::core-definition-total-p def)))
+        (is (eq t (castam::core-definition-pure-p def)))
+        (is (eq t (castam::core-definition-coverage-complete-p def)))
+        (is (= (cdr entry)
+               (castam::core-signature-runtime-binder-count
+                (castam::core-definition-signature def))))
+        (is (eq :erased
+                (fc-binder-relevance (castam::core-definition-signature def) "n")))))))
+
+(test v-sunk-pure-functions-type-level-reduction
+  (dolist (body
+           '("proof: Equal<Nat>(lengthVect<Int, 2>(Cons(5, Cons(6, Nil))), S(S(Z))) = Refl"
+             "proof: Equal<Maybe(Int)>(headVect<Int, 1>(Cons(5, Nil)), Some(5)) = Refl"
+             "proof: Equal<Vect(1, Int)>(tailVect<Int, 1>(Cons(5, Cons(6, Nil))), Cons(6, Nil)) = Refl"
+             "proof: Equal<List(Int)>(toListVect<Int, 2>(Cons(5, Cons(6, Nil))), Cons(5, Cons(6, Nil))) = Refl"
+             "proof: Equal<Vect(2, Int)>(appendVect<Int, 1, 1>(Cons(1, Nil), Cons(2, Nil)), Cons(1, Cons(2, Nil))) = Refl"
+             "f: Nat -> Nat = (x) => S(x)~%proof: Equal<Vect(2, Nat)>(mapVect<Nat, Nat, 2>(f, Cons(S(Z), Cons(Z, Nil))), Cons(S(S(Z)), Cons(S(Z), Nil))) = Refl"
+             "proof: Equal<Vect(2, Nat)>(zipWithVect<Nat, Nat, Nat, 2>((a, b) => plus(a, b), Cons(S(Z), Cons(Z, Nil)), Cons(S(S(Z)), Cons(S(Z), Nil))), Cons(S(S(S(Z))), Cons(S(Z), Nil))) = Refl"))
+    (is (null (fc-check-code (format nil "~A~%main: () -> Int = () => 0~%" (format nil body)))))))
