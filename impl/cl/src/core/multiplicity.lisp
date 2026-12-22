@@ -237,16 +237,20 @@
                  (list (cons prefix inherited))
                  (progn
                    (setf (gethash key visited) t)
-                   (mc-record-type-leaves
-                    value prefix inherited visited depth)))))
+                   (unwind-protect
+                       (mc-record-type-leaves
+                        value prefix inherited visited depth)
+                     (remhash key visited))))))
           ((sem-choice-type-p value)
            (let ((key (mc-type-key value)))
              (if (gethash key visited)
                  nil
                  (progn
                    (setf (gethash key visited) t)
-                   (mc-choice-type-leaves
-                    value prefix inherited visited depth)))))
+                   (unwind-protect
+                       (mc-choice-type-leaves
+                        value prefix inherited visited depth)
+                     (remhash key visited))))))
           (t
            (if (or (eq inherited :default) (eq inherited :erased))
                nil

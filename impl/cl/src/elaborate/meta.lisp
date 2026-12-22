@@ -6,13 +6,8 @@
   span
   origin)
 
-(defvar *solving-meta-stack* nil)
-
-(defun meta-cell-solved-p (cell)
-  (eq (meta-cell-status cell) :solved))
-
 (defun fresh-elab-meta (state type-semantic context span &optional reason)
-  (let* ((id (incf (elaboration-state-meta-counter state)))
+  (let* ((id (allocate-meta-cell-id))
          (depth (kernel-context-depth context))
          (type-core (readback-value type-semantic depth))
          (cell (make-meta-cell
@@ -40,13 +35,13 @@
                0
                (lambda (meta depth)
                  (declare (ignore depth))
-                 (when (eq (core-meta-cell meta) cell)
+                 (when (meta-cell-same-p (core-meta-cell meta) cell)
                    (setf found t))
                  meta))
     found))
 
 (defun semantic-contains-meta-cell-p (value cell)
-  (let ((visited (make-hash-table :test #'eq)))
+  (let ((visited (make-hash-table :test #'eql)))
     (labels ((visit (value)
                (setf value (force-semantic-value value))
                (cond
@@ -55,11 +50,11 @@
                   nil)
                  ((sem-meta-p value)
                   (let ((other (sem-meta-cell value)))
-                    (or (eq other cell)
-                        (when (gethash other visited)
+                    (or (meta-cell-same-p other cell)
+                        (when (gethash (meta-cell-id other) visited)
                           nil)
                         (progn
-                          (setf (gethash other visited) t)
+                          (setf (gethash (meta-cell-id other) visited) t)
                           (when (and (meta-cell-solved-p other)
                                      (visit (meta-cell-solution-value other)))
                             t)
@@ -231,8 +226,10 @@
       (unify-elab-values state
                          (meta-cell-solution-value cell) value
                          context depth span)))
-  (when (member cell *solving-meta-stack* :test #'eq)
-    (return-from solve-meta-cell (values nil :meta-cycle)))
+  (let ((cell-id (meta-cell-id cell)))
+    (when (member cell-id (elaboration-state-solving-meta-stack state)
+                  :test #'eql)
+      (return-from solve-meta-cell (values nil :meta-cycle))))
   (when (semantic-contains-meta-cell-p value cell)
     (return-from solve-meta-cell (values nil :occurs-check)))
   (when (semantic-contains-out-of-scope-level-p value (meta-cell-depth cell))
@@ -249,15 +246,19 @@
                  (values nil (or (core-type-error-reason condition)
                                  :meta-type-mismatch))))
              (core-eval-error () (values nil :meta-type-mismatch)))))
-    (let ((*solving-meta-stack* (cons cell *solving-meta-stack*)))
-      (multiple-value-bind (ok reason)
-          (unify-elab-types-compatible state
-                                       candidate-type
-                                       (meta-cell-type-semantic cell)
-                                       cell-context meta-depth span)
-        (unless ok
-          (return-from solve-meta-cell
-            (values nil (or reason :meta-type-mismatch))))))
+    (let ((previous-stack (elaboration-state-solving-meta-stack state)))
+      (setf (elaboration-state-solving-meta-stack state)
+            (cons (meta-cell-id cell) previous-stack))
+      (unwind-protect
+          (multiple-value-bind (ok reason)
+              (unify-elab-types-compatible state
+                                           candidate-type
+                                           (meta-cell-type-semantic cell)
+                                           cell-context meta-depth span)
+            (unless ok
+              (return-from solve-meta-cell
+                (values nil (or reason :meta-type-mismatch)))))
+        (setf (elaboration-state-solving-meta-stack state) previous-stack)))
     (setf (meta-cell-status cell) :solved
           (meta-cell-solution-value cell) value
           (meta-cell-solution-core cell) value-core)
@@ -456,7 +457,7 @@
          (right-cell (sem-meta-cell right))
          (left-args (sem-meta-arguments left))
          (right-args (sem-meta-arguments right)))
-    (when (and (eq left-cell right-cell)
+    (when (and (meta-cell-same-p left-cell right-cell)
                (= (length left-args) (length right-args)))
       (loop for left-arg in left-args
             for right-arg in right-args
@@ -1106,7 +1107,8 @@
                0
                (lambda (meta depth)
                  (declare (ignore depth))
-                 (pushnew (core-meta-cell meta) cells :test #'eq)
+                 (pushnew (core-meta-cell meta) cells
+                          :key #'meta-cell-id :test #'eql)
                  meta))
     cells))
 

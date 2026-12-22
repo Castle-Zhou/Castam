@@ -191,6 +191,18 @@
   span
   reason)
 
+(defvar *meta-cell-id-sequence* 0)
+
+(defun allocate-meta-cell-id ()
+  (incf *meta-cell-id-sequence*))
+
+(defun meta-cell-same-p (left right)
+  (and left right
+       (eql (meta-cell-id left) (meta-cell-id right))))
+
+(defun meta-cell-solved-p (cell)
+  (eq (meta-cell-status cell) :solved))
+
 (defstruct sem-meta
   cell
   arguments

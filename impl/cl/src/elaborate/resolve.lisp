@@ -644,7 +644,8 @@
   (unique-constructors (initial-unique-constructors))
   (poisoned-names nil)
   (semantic-occurrences nil)
-  (semantic-definitions nil))
+  (semantic-definitions nil)
+  (solving-meta-stack nil))
 
 (defstruct elaboration-state-snapshot
   module-name

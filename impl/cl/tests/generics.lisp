@@ -562,3 +562,70 @@ f: <A: Type>(A) -> A = <A>(x) => useU(x)")))
     (is (null (castam::erased-lam-params outer)))
     (is (castam::erased-lam-p inner))
     (is (equal '("x") (castam::erased-lam-params inner)))))
+
+(test meta-ids-and-unsolved-meta-predicate
+  (let* ((env (castam::standard-core-environment))
+         (state-a (castam::make-elaboration-state :module-name "a" :global-env env))
+         (state-b (castam::make-elaboration-state :module-name "b" :global-env env))
+         (type-type (castam::eval-core
+                     (castam::make-core-universe
+                      :level (castam::make-core-global :id "std:Z"))
+                     nil env))
+         (ctx (castam::empty-kernel-context))
+         (m1 (castam::fresh-elab-meta state-a type-type ctx nil :test))
+         (m2 (castam::fresh-elab-meta state-b type-type ctx nil :test)))
+    (is (not (castam::meta-cell-same-p
+              (castam::core-meta-cell m1) (castam::core-meta-cell m2))))
+    (is (not (= (castam::meta-cell-id (castam::core-meta-cell m1))
+                (castam::meta-cell-id (castam::core-meta-cell m2)))))
+    (is (castam::core-term-has-meta-p m1))
+    (is (castam::core-term-has-unsolved-meta-p m1))
+    (let ((cell (castam::core-meta-cell m1)))
+      (setf (castam::meta-cell-status cell) :solved
+            (castam::meta-cell-solution-core cell) (core-test-global "std:Int"))
+      (is (not (castam::core-term-has-unsolved-meta-p m1)))
+      (is (castam::core-term-has-meta-p m1)))))
+
+(test semantic-size-and-leaves-ignore-sibling-sharing
+  (let* ((checked (castam:check-source "main = 1"))
+         (env (castam::checked-program-global-env checked))
+         (maybe-int-core
+           (castam::make-core-app-group
+            :function (castam::make-core-global :id "std:Maybe")
+            :arguments (list (castam::make-core-global :id "std:Int"))))
+         (arg1 (castam::eval-core maybe-int-core nil env))
+         (arg2 (castam::eval-core maybe-int-core nil env))
+         (shared-neutral
+           (castam::make-sem-neutral
+            :head (castam::make-sem-neutral-head :kind :global :value "std:List")
+            :spine (list (castam::make-sem-neutral-app
+                          :arguments (list arg1 arg1)))
+            :global-env env))
+         (distinct-neutral
+           (castam::make-sem-neutral
+            :head (castam::make-sem-neutral-head :kind :global :value "std:List")
+            :spine (list (castam::make-sem-neutral-app
+                          :arguments (list arg1 arg2)))
+            :global-env env))
+         (field-type maybe-int-core)
+         (single-record
+           (castam::eval-core
+            (castam::make-core-record-type
+             :fields (list (castam::make-core-field :name "f1" :type field-type)))
+            nil env))
+         (double-record
+           (castam::eval-core
+            (castam::make-core-record-type
+             :fields (list (castam::make-core-field :name "f1" :type field-type)
+                           (castam::make-core-field :name "f2" :type field-type)))
+            nil env))
+         (single-leaves
+           (castam::mc-type-leaves single-record nil :linear
+                                   (make-hash-table :test #'equal) 0))
+         (double-leaves
+           (castam::mc-type-leaves double-record nil :linear
+                                   (make-hash-table :test #'equal) 0)))
+    (is (= (castam::semantic-type-size shared-neutral)
+           (castam::semantic-type-size distinct-neutral)))
+    (is (plusp (length single-leaves)))
+    (is (= (* 2 (length single-leaves)) (length double-leaves)))))

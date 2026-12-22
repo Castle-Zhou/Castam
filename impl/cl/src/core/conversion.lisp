@@ -215,7 +215,7 @@
          (otherwise nil))))
 
 (defun %convert-meta (left right context)
-  (unless (eq (sem-meta-cell left) (sem-meta-cell right))
+  (unless (meta-cell-same-p (sem-meta-cell left) (sem-meta-cell right))
     (return-from %convert-meta (values nil :meta-mismatch)))
   (let ((left-args (sem-meta-arguments left))
         (right-args (sem-meta-arguments right)))

@@ -3305,6 +3305,27 @@
                  meta))
     found))
 
+(defun core-term-has-unsolved-meta-p (term &optional (seen-ids nil))
+  (block found-unsolved
+    (labels ((check-term (core)
+               (core-walk
+                core
+                (lambda (var depth) (declare (ignore depth)) var)
+                0
+                (lambda (meta depth)
+                  (declare (ignore depth))
+                  (let* ((cell (core-meta-cell meta))
+                         (id (meta-cell-id cell)))
+                    (unless (member id seen-ids :test #'eql)
+                      (setf seen-ids (cons id seen-ids))
+                      (unless (meta-cell-solved-p cell)
+                        (return-from found-unsolved t))
+                      (when (meta-cell-solution-core cell)
+                        (check-term (meta-cell-solution-core cell)))))
+                  meta))))
+      (check-term term)
+      nil)))
+
 (defun check-core-definition (global-env definition)
   (let* ((id (core-definition-id definition))
          (kind (core-definition-kind definition))
