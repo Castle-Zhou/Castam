@@ -14,13 +14,21 @@
   leaves
   span)
 
+(defstruct mc-session
+  global-env
+  definition-id
+  (root-counter 0))
+
 (defstruct mc-context
   kernel
-  roots)
+  roots
+  session)
 
-(defvar *mc-root-counter* 0)
-(defvar *mc-definition-id* nil)
-(defvar *mc-global-env* nil)
+(defun mc-context-global-env (context)
+  (mc-session-global-env (mc-context-session context)))
+
+(defun mc-context-definition-id (context)
+  (mc-session-definition-id (mc-context-session context)))
 
 (defun mc-join (left right)
   (cond
@@ -270,8 +278,8 @@
              (list (cons prefix effective))
              leaves))))))
 
-(defun new-mc-context ()
-  (make-mc-context :kernel (empty-kernel-context) :roots nil))
+(defun new-mc-context (session)
+  (make-mc-context :kernel (empty-kernel-context) :roots nil :session session))
 
 (defun mc-context-depth (context)
   (kernel-context-depth (mc-context-kernel context)))
@@ -280,7 +288,8 @@
                           &key definition span)
   (let* ((effective
            (if (eq relevance :erased) :erased multiplicity))
-         (root-id (incf *mc-root-counter*))
+         (root-id (incf (mc-session-root-counter
+                         (mc-context-session context))))
          (stored-multiplicity
            (if (eq effective :erased) :default effective))
          (kernel
@@ -301,7 +310,8 @@
             :span span)))
     (make-mc-context
      :kernel kernel
-     :roots (cons root (mc-context-roots context)))))
+     :roots (cons root (mc-context-roots context))
+     :session (mc-context-session context))))
 
 (defun mc-context-root-at (context index term)
   (let ((roots (mc-context-roots context)))
@@ -321,7 +331,7 @@
 (defun mc-usage-find (map path)
   (find path map :key #'mc-usage-entry-path :test #'equal))
 
-(defun mc-usage-add (map path status mult span)
+(defun mc-usage-add (map path status mult span context)
   (let ((existing (mc-usage-find map path)))
     (when existing
       (kernel-error
@@ -331,12 +341,12 @@
                path)
        :span span
        :term nil
-       :id *mc-definition-id*
+       :id (mc-context-definition-id context)
        :reason (list :previous-span (mc-usage-entry-span existing)
                      :previous-status (mc-usage-entry-status existing))))
     (cons (mc-usage-make-entry path status mult span) map)))
 
-(defun mc-usage-merge-sequential (first second)
+(defun mc-usage-merge-sequential (first second context)
   (let ((result first))
     (dolist (entry second result)
       (setf result
@@ -345,24 +355,14 @@
              (mc-usage-entry-path entry)
              (mc-usage-entry-status entry)
              (mc-usage-entry-mult entry)
-             (mc-usage-entry-span entry))))))
-
-(defun mc-usage-consume-leaves (map leaves span)
-  (let ((result map))
-    (dolist (leaf leaves result)
-      (setf result
-            (mc-usage-add
-             result
-             (car leaf)
-             :definite
-             (cdr leaf)
-             span)))))
+             (mc-usage-entry-span entry)
+             context)))))
 
 (defun mc-path-under-p (path prefix)
   (and (>= (length path) (length prefix))
        (equal (subseq path 0 (length prefix)) prefix)))
 
-(defun mc-consume-leaves-under (map all-leaves prefix span)
+(defun mc-consume-leaves-under (map all-leaves prefix span context)
   (let ((result map))
     (dolist (leaf all-leaves result)
       (when (mc-path-under-p (car leaf) prefix)
@@ -372,7 +372,8 @@
                (car leaf)
                :definite
                (cdr leaf)
-               span))))))
+               span
+               context))))))
 
 (defun mc-usage-merge-branches (maps)
   (let ((paths nil)
@@ -417,7 +418,7 @@
 (defun mc-usage-join-multiplicity (map)
   (mc-join-all (mapcar #'mc-usage-entry-mult map)))
 
-(defun mc-check-roots (roots usage)
+(defun mc-check-roots (roots usage context)
   (dolist (root roots)
     (dolist (leaf (mc-root-leaves root))
       (let* ((path (car leaf))
@@ -433,13 +434,13 @@
                      (mc-root-name root))
              :span (mc-root-span root)
              :term nil
-             :id *mc-definition-id*
+             :id (mc-context-definition-id context)
              :reason (list :root (mc-root-name root)
                            :path path
                            :status (when entry
                                      (mc-usage-entry-status entry))))))))))
 
-(defun mc-check-compatible (actual required term what)
+(defun mc-check-compatible (actual required term what context)
   (unless (multiplicity-compatible-p actual required)
     (kernel-error
      :multiplicity-mismatch
@@ -449,7 +450,7 @@
      :term term
      :expected required
      :actual actual
-     :id *mc-definition-id*))
+     :id (mc-context-definition-id context)))
   t)
 
 (defun mc-required-result-multiplicity (type)
@@ -460,7 +461,7 @@
 (defun mc-eval-binder-type (context binder)
   (handler-case
       (kernel-evaluate-type
-       *mc-global-env*
+       (mc-context-global-env context)
        (mc-context-kernel context)
        (core-binder-type binder))
     (core-eval-error () nil)))
@@ -493,7 +494,7 @@
 
 (defun mc-type-for-term (context term)
   (handler-case
-      (infer-core-term *mc-global-env* (mc-context-kernel context) term)
+      (infer-core-term (mc-context-global-env context) (mc-context-kernel context) term)
     (core-type-error () nil)
     (core-eval-error () nil)))
 
@@ -575,7 +576,7 @@
               "erased value or field is used in a runtime projection"
               :span (core-projection-span term)
               :term term
-              :id *mc-definition-id*))
+              :id (mc-context-definition-id context)))
             (t
              (let* ((target-prefix
                       (append (list (mc-root-id root)) keys))
@@ -594,7 +595,7 @@
                     (usage (when runtime-p
                              (mc-consume-leaves-under
                               nil selected target-prefix
-                              (core-projection-span term)))))
+                              (core-projection-span term) context))))
                (values
                 (cond
                   ((and (not (eq leaf-mult :default))
@@ -627,7 +628,7 @@
                  "erased field is used in a runtime projection"
                  :span (core-projection-span term)
                  :term term
-                 :id *mc-definition-id*))
+                 :id (mc-context-definition-id context)))
               (values
                (cond
                  ((not (eq field-mult :default)) field-mult)
@@ -640,7 +641,7 @@
 
 (defun mc-analyze-lambda
     (context term runtime-p expected-type)
-  (let* ((global-env *mc-global-env*)
+  (let* ((global-env (mc-context-global-env context))
          (expected
            (or (and expected-type
                     (handler-case
@@ -713,11 +714,11 @@
           (mc-check-compatible
            body-actual result-mult
            (core-lam-group-body term)
-           "function result")
+           "function result" context)
           (let* ((local-roots (reverse roots))
                  (remaining
                    (mc-usage-strip-roots body-usage local-roots)))
-            (mc-check-roots local-roots body-usage)
+            (mc-check-roots local-roots body-usage context)
             (values
              (mc-usage-join-multiplicity remaining)
              remaining)))))))
@@ -737,7 +738,7 @@
             (multiple-value-bind (aa au)
                 (mc-analyze context argument runtime-p nil)
               (declare (ignore aa))
-              (setf usage (mc-usage-merge-sequential usage au))))
+              (setf usage (mc-usage-merge-sequential usage au context))))
           (values :default usage))))
     (let* ((pi-term (sem-pi-group-term function-type))
            (binders (core-pi-group-binders pi-term))
@@ -747,7 +748,7 @@
       (multiple-value-bind (function-actual function-usage)
           (mc-analyze context function-term runtime-p function-type)
         (declare (ignore function-actual))
-        (setf usage (mc-usage-merge-sequential usage function-usage)))
+        (setf usage (mc-usage-merge-sequential usage function-usage context)))
       (loop for binder in binders
             for argument in arguments
             do (let* ((domain
@@ -762,9 +763,9 @@
                      (mc-check-compatible
                       arg-actual required argument
                       (format nil "argument for ~A"
-                              (core-binder-name binder))))
+                              (core-binder-name binder)) context))
                    (setf usage
-                         (mc-usage-merge-sequential usage arg-usage)))
+                         (mc-usage-merge-sequential usage arg-usage context)))
                  (setf prior-values
                        (append prior-values
                                (list (make-sem-neutral-var
@@ -843,9 +844,9 @@
                           entry-actual field-required
                           (core-record-entry-value entry)
                           (format nil "field ~A"
-                                  (core-record-entry-name entry))))
+                                  (core-record-entry-name entry)) context))
                        (setf usage
-                             (mc-usage-merge-sequential usage entry-usage))
+                             (mc-usage-merge-sequential usage entry-usage context))
                        (when (and runtime-p
                                   (not (eq field-mult :erased))
                                   (not (eq entry-actual :erased)))
@@ -862,7 +863,7 @@
 (defun mc-analyze-constructor
     (context term runtime-p expected-type)
   (declare (ignore expected-type))
-  (let* ((global-env *mc-global-env*)
+  (let* ((global-env (mc-context-global-env context))
          (owner-term (core-constructor-owner term))
          (owner-value
            (handler-case
@@ -915,9 +916,9 @@
                          (mc-check-compatible
                           arg-actual effective argument
                           (format nil "payload for constructor ~A"
-                                  (core-constructor-name term))))
+                                  (core-constructor-name term)) context))
                        (setf usage (mc-usage-merge-sequential
-                                    usage arg-usage))
+                                    usage arg-usage context))
                        (when (and runtime-p
                                   (not (eq effective :erased))
                                   (not (eq arg-actual :erased)))
@@ -952,7 +953,7 @@
                          (multiplicity-compatible-p
                           value-actual type-leaf-join))
               (mc-check-compatible value-actual required value-term
-                                   "let value")))))
+                                   "let value" context)))))
       (let* ((inner
                (mc-context-extend
                 context
@@ -968,31 +969,31 @@
             (mc-analyze inner (core-let-body term)
                         runtime-p expected-type)
           (when runtime-p
-            (mc-check-roots (list root) body-usage))
+            (mc-check-roots (list root) body-usage context))
           (let* ((remaining
                    (mc-usage-strip-roots body-usage (list root)))
                  (usage
-                   (mc-usage-merge-sequential value-usage remaining)))
+                   (mc-usage-merge-sequential value-usage remaining context)))
             (values body-actual usage)))))))
 
-(defun mc-var-occasion-usage (root term runtime-p)
+(defun mc-var-occasion-usage (root term runtime-p context)
   (if (not runtime-p)
       nil
       (mc-consume-leaves-under
        nil
        (mc-root-leaves root)
        (list (mc-root-id root))
-       (core-var-span term))))
+       (core-var-span term) context)))
 
-(defun mc-global-occasion-usage (id term runtime-p)
+(defun mc-global-occasion-usage (id term runtime-p context)
   (if (not runtime-p)
       nil
       (multiple-value-bind (leaves type)
-          (mc-global-leaves *mc-global-env* id)
+          (mc-global-leaves (mc-context-global-env context) id)
         (declare (ignore type))
         (mc-consume-leaves-under
          nil leaves (list (list :global id))
-         (core-global-span term)))))
+         (core-global-span term) context))))
 
 (defun mc-analyze-case
     (context term runtime-p expected-type)
@@ -1036,7 +1037,7 @@
                            (when result-term
                              (handler-case
                                  (kernel-evaluate-type
-                                  *mc-global-env*
+                                  (mc-context-global-env context)
                                   (mc-context-kernel branch-context)
                                   result-term)
                                (core-eval-error () nil)))))
@@ -1047,7 +1048,7 @@
                                   runtime-p branch-expected)
                     (let ((roots (reverse branch-roots)))
                       (when runtime-p
-                        (mc-check-roots roots body-usage))
+                        (mc-check-roots roots body-usage context))
                       (let ((remaining
                               (mc-usage-strip-roots
                                body-usage roots)))
@@ -1058,7 +1059,7 @@
                   (nreverse branch-maps)))
                (usage
                  (mc-usage-merge-sequential
-                  scrutinee-usage merged-branches))
+                  scrutinee-usage merged-branches context))
                (actual (mc-join-all branch-actuals)))
           (values actual usage))))))
 
@@ -1071,7 +1072,7 @@
     (dolist (entry entries)
       (let ((type-value
               (handler-case
-                  (kernel-evaluate-type *mc-global-env*
+                  (kernel-evaluate-type (mc-context-global-env context)
                                         (mc-context-kernel cur)
                                         (core-rec-entry-type entry))
                 (core-eval-error () nil))))
@@ -1086,7 +1087,7 @@
       (dolist (entry entries)
         (let ((entry-type
                 (handler-case
-                    (kernel-evaluate-type *mc-global-env*
+                    (kernel-evaluate-type (mc-context-global-env context)
                                           (mc-context-kernel cur)
                                           (core-rec-entry-type entry))
                   (core-eval-error () nil))))
@@ -1094,7 +1095,7 @@
               (mc-analyze cur (core-rec-entry-body entry)
                           runtime-p entry-type)
             (setf usage
-                  (mc-usage-merge-sequential usage entry-usage))
+                  (mc-usage-merge-sequential usage entry-usage context))
             (push (if (eq entry-actual :erased)
                       :default
                       entry-actual)
@@ -1121,7 +1122,7 @@
         (mc-analyze context (core-wf-rec-index term) runtime-p nil)
       (declare (ignore index-actual))
       (values :default
-              (mc-usage-merge-sequential step-usage index-usage)))))
+              (mc-usage-merge-sequential step-usage index-usage context)))))
 
 (defun mc-analyze (context term runtime-p expected-type)
   (etypecase term
@@ -1137,7 +1138,7 @@
           "erased variable is used at runtime"
           :span (core-var-span term)
           :term term
-          :id *mc-definition-id*))
+          :id (mc-context-definition-id context)))
        (when (and runtime-p
                   (not (eq effective :erased))
                   (mc-erased-type-p (mc-root-type root)))
@@ -1146,15 +1147,15 @@
           "proof or type value is used at runtime"
           :span (core-var-span term)
           :term term
-          :id *mc-definition-id*))
+          :id (mc-context-definition-id context)))
        (values actual
-               (mc-var-occasion-usage root term runtime-p))))
+               (mc-var-occasion-usage root term runtime-p context))))
     (core-global
      (let* ((id (core-global-id term))
-            (usage (mc-global-occasion-usage id term runtime-p)))
+            (usage (mc-global-occasion-usage id term runtime-p context)))
        (values
         (multiple-value-bind (leaves type)
-            (mc-global-leaves *mc-global-env* id)
+            (mc-global-leaves (mc-context-global-env context) id)
           (mc-global-actual-multiplicity type leaves))
         usage)))
     (core-literal
@@ -1214,10 +1215,7 @@
          (id (core-definition-id definition)))
     (when (member kind '(:inductive :nominal :oracle))
       (return-from check-core-definition-multiplicity definition))
-    (let* ((*mc-global-env* global-env)
-           (*mc-definition-id* id)
-           (*mc-root-counter* 0)
-           (signature (core-definition-signature definition))
+    (let* ((signature (core-definition-signature definition))
            (body (core-definition-body definition))
            (declared-type
              (handler-case (eval-core signature nil global-env)
@@ -1230,7 +1228,11 @@
              (and (not (eq value-mult :erased))
                   (not (eq required :erased))
                   (not (mc-erased-type-p declared-type))))
-           (context (new-mc-context)))
+           (session (make-mc-session
+                     :global-env global-env
+                     :definition-id id
+                     :root-counter 0))
+           (context (new-mc-context session)))
       (when (and body declared-type)
         (multiple-value-bind (actual usage)
             (mc-analyze context body runtime-p declared-type)
@@ -1238,5 +1240,5 @@
           (when runtime-p
             (mc-check-compatible
              actual required body
-             "definition body"))))
+             "definition body" context))))
       definition)))

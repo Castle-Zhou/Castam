@@ -14,16 +14,17 @@
   coverage-ok
   initial-outer-frames)
 
-(defvar *total-nodes* nil)
-(defvar *total-edges* nil)
-(defvar *total-global-env* nil)
-(defvar *total-current-node* nil)
-(defvar *total-failure* nil)
-(defvar *total-current-definition-id* nil)
+(defstruct totality-context
+  nodes
+  (edges nil)
+  global-env
+  current-node
+  failure
+  definition-id)
 
-(defun total-record-failure (&rest details)
-  (unless *total-failure*
-    (setf *total-failure* details))
+(defun total-record-failure (tctx &rest details)
+  (unless (totality-context-failure tctx)
+    (setf (totality-context-failure tctx) details))
   nil)
 
 (defun total-relation-better-p (candidate current)
@@ -125,21 +126,24 @@
          (t nil))))
     (t nil)))
 
-(defun total-check-external-global (id &optional span)
-  (let ((definition (lookup-core-definition *total-global-env* id))
-        (caller (and *total-current-node*
-                     (total-node-key *total-current-node*))))
+(defun total-check-external-global (tctx id &optional span)
+  (let ((definition (lookup-core-definition (totality-context-global-env tctx) id))
+        (caller (and (totality-context-current-node tctx)
+                     (total-node-key (totality-context-current-node tctx)))))
     (cond
       ((null definition)
        (total-record-failure
+        tctx
         :reason :unknown-global :caller caller :callee id
         :call-span span))
       ((not (core-definition-pure-p definition))
        (total-record-failure
+        tctx
         :reason :impure-call :caller caller :callee id
         :call-span span))
       ((not (core-definition-total-p definition))
        (total-record-failure
+        tctx
         :reason :external-non-total :caller caller :callee id
         :call-span span))
       (t nil))))
@@ -151,10 +155,10 @@
              :test #'string=))
           args))
 
-(defun total-make-matrix (node args stack)
-  (let* ((target (gethash node *total-nodes*))
+(defun total-make-matrix (tctx node args stack)
+  (let* ((target (gethash node (totality-context-nodes tctx)))
          (arity (if target (total-node-arity target) (length args)))
-         (caller-arity (total-node-arity *total-current-node*))
+         (caller-arity (total-node-arity (totality-context-current-node tctx)))
          (rows nil))
     (dotimes (index arity)
       (let* ((argument (nth index args))
@@ -167,34 +171,34 @@
         (push row rows)))
     (nreverse rows)))
 
-(defun total-record-call (target-key args stack &optional span)
-  (let ((callee (gethash target-key *total-nodes*)))
+(defun total-record-call (tctx target-key args stack &optional span)
+  (let ((callee (gethash target-key (totality-context-nodes tctx))))
     (if (not callee)
-        (total-check-external-global target-key span)
-        (let ((matrix (total-make-matrix target-key args stack))
+        (total-check-external-global tctx target-key span)
+        (let ((matrix (total-make-matrix tctx target-key args stack))
               (contexts (total-argument-contexts args stack)))
-          (push (list (total-node-key *total-current-node*)
+          (push (list (total-node-key (totality-context-current-node tctx))
                       target-key
                       matrix
                       span
                       contexts)
-                *total-edges*)))))
+                (totality-context-edges tctx))))))
 
-(defun total-walk-binder-list (binders stack)
+(defun total-walk-binder-list (tctx binders stack)
   (let ((current stack))
     (dolist (binder binders)
-      (total-walk-term (core-binder-type binder) current)
+      (total-walk-term tctx (core-binder-type binder) current)
       (push (make-total-frame :relations nil :call-target nil) current))
     current))
 
-(defun total-walk-pi-group (term stack)
+(defun total-walk-pi-group (tctx term stack)
   (let ((current stack))
     (dolist (binder (core-pi-group-binders term))
-      (total-walk-term (core-binder-type binder) current)
+      (total-walk-term tctx (core-binder-type binder) current)
       (push (make-total-frame :relations nil :call-target nil) current))
-    (total-walk-term (core-pi-group-result term) current)))
+    (total-walk-term tctx (core-pi-group-result term) current)))
 
-(defun total-walk-let (term stack)
+(defun total-walk-let (tctx term stack)
   (let* ((value (core-let-value term))
          (relations (total-term-relations value stack))
          (acc-below-p (total-term-acc-below-p value stack))
@@ -202,18 +206,18 @@
                      (total-call-target value stack)
                    (declare (ignore kind))
                    key)))
-    (total-walk-term value stack)
+    (total-walk-term tctx value stack)
     (let ((frame (make-total-frame :relations relations
                                    :call-target target
                                    :acc-below-p acc-below-p)))
-      (total-walk-term (core-let-body term) (cons frame stack)))))
+      (total-walk-term tctx (core-let-body term) (cons frame stack)))))
 
-(defun total-walk-case (term stack)
-  (total-walk-term (core-case-scrutinee term) stack)
-  (total-walk-term (core-case-scrutinee-type term) stack)
-  (total-walk-term (core-case-result-type term) stack)
+(defun total-walk-case (tctx term stack)
+  (total-walk-term tctx (core-case-scrutinee term) stack)
+  (total-walk-term tctx (core-case-scrutinee-type term) stack)
+  (total-walk-term tctx (core-case-result-type term) stack)
   (when (core-case-motive term)
-    (total-walk-term (core-case-motive term) stack))
+    (total-walk-term tctx (core-case-motive term) stack))
   (let* ((relations (total-term-relations (core-case-scrutinee term) stack))
          (strict-relations
            (mapcar (lambda (entry)
@@ -225,7 +229,7 @@
       (unless (core-case-alternative-impossible-p alternative)
         (let ((current stack))
           (dolist (binder (core-case-alternative-binders alternative))
-            (total-walk-term (core-binder-type binder) current)
+            (total-walk-term tctx (core-binder-type binder) current)
             (push (make-total-frame
                    :relations strict-relations
                    :call-target nil
@@ -235,65 +239,66 @@
                   current))
           (when (core-case-alternative-body alternative)
             (total-walk-term
-             (core-case-alternative-body alternative) current)))))))
+             tctx (core-case-alternative-body alternative) current)))))))
 
-(defun total-walk-choice (term stack)
+(defun total-walk-choice (tctx term stack)
   (dolist (spec (core-choice-constructors term))
     (dolist (payload (core-constructor-spec-payload-types spec))
-      (total-walk-term payload stack))))
+      (total-walk-term tctx payload stack))))
 
-(defun total-walk-record-type (term stack)
+(defun total-walk-record-type (tctx term stack)
   (let ((current stack))
     (dolist (field (core-record-type-fields term))
-      (total-walk-term (core-field-type field) current)
+      (total-walk-term tctx (core-field-type field) current)
       (push (make-total-frame :relations nil :call-target nil) current))))
 
-(defun total-walk-rec-group (term stack)
+(defun total-walk-rec-group (tctx term stack)
   (let* ((entries (core-rec-group-entries term))
          (group-frames
            (loop for entry in entries
                  for key = (format nil "~A#~A"
-                                   (or *total-current-definition-id* "group")
+                                   (or (totality-context-definition-id tctx) "group")
                                    (core-rec-entry-name entry))
                  collect (make-total-frame
                           :relations nil
                           :call-target key)))
          (outer (append (reverse group-frames) stack)))
     (dolist (entry entries)
-      (total-walk-term (core-rec-entry-type entry) stack)
+      (total-walk-term tctx (core-rec-entry-type entry) stack)
       (let* ((value (total-flatten-lambda (core-rec-entry-body entry)))
              (binders (first value))
              (inner (rest value))
              (param-frames
                (total-parameter-frames binders)))
-        (total-walk-term inner (append param-frames outer))))))
+        (total-walk-term tctx inner (append param-frames outer))))))
 
-(defun total-walk-term (term stack)
+(defun total-walk-term (tctx term stack)
   (etypecase term
     (core-var nil)
     (core-global
      (let ((id (core-global-id term)))
-       (if (gethash id *total-nodes*)
-           (when (or (null *total-current-node*)
-                     (string= id (total-node-key *total-current-node*)))
+       (if (gethash id (totality-context-nodes tctx))
+           (when (or (null (totality-context-current-node tctx))
+                     (string= id (total-node-key (totality-context-current-node tctx))))
              (total-record-failure
+              tctx
               :reason :unapplied-recursion
-              :caller (and *total-current-node*
-                           (total-node-key *total-current-node*))
+              :caller (and (totality-context-current-node tctx)
+                           (total-node-key (totality-context-current-node tctx)))
               :callee id
               :call-span (core-global-span term)))
            (total-check-external-global
-            id (core-global-span term)))))
+            tctx id (core-global-span term)))))
     (core-universe
-     (total-walk-term (core-universe-level term) stack))
+     (total-walk-term tctx (core-universe-level term) stack))
     (core-literal nil)
     (core-meta nil)
     (core-pi-group
-     (total-walk-pi-group term stack))
+     (total-walk-pi-group tctx term stack))
     (core-lam-group
      (let ((current (total-walk-binder-list
-                     (core-lam-group-binders term) stack)))
-       (total-walk-term (core-lam-group-body term) current)))
+                     tctx (core-lam-group-binders term) stack)))
+       (total-walk-term tctx (core-lam-group-body term) current)))
     (core-app-group
      (multiple-value-bind (function arguments)
          (total-flatten-application term)
@@ -303,68 +308,68 @@
          (if target
              (progn
                (dolist (argument arguments)
-                 (total-walk-term argument stack))
+                 (total-walk-term tctx argument stack))
                (total-record-call
-                target arguments stack (core-app-group-span term)))
+                tctx target arguments stack (core-app-group-span term)))
              (progn
-               (total-walk-term function stack)
+               (total-walk-term tctx function stack)
                (dolist (argument arguments)
-                 (total-walk-term argument stack)))))))
+                 (total-walk-term tctx argument stack)))))))
     (core-record-type
-     (total-walk-record-type term stack))
+     (total-walk-record-type tctx term stack))
     (core-record-value
      (dolist (entry (core-record-value-entries term))
-       (total-walk-term (core-record-entry-value entry) stack)))
+       (total-walk-term tctx (core-record-entry-value entry) stack)))
     (core-projection
-     (total-walk-term (core-projection-object term) stack))
+     (total-walk-term tctx (core-projection-object term) stack))
     (core-let
-     (total-walk-let term stack))
+     (total-walk-let tctx term stack))
     (core-choice
-     (total-walk-choice term stack))
+     (total-walk-choice tctx term stack))
     (core-constructor-spec
      (dolist (payload (core-constructor-spec-payload-types term))
-       (total-walk-term payload stack)))
+       (total-walk-term tctx payload stack)))
     (core-constructor
-     (total-walk-term (core-constructor-owner term) stack)
+     (total-walk-term tctx (core-constructor-owner term) stack)
      (dolist (argument (core-constructor-arguments term))
-       (total-walk-term argument stack)))
+       (total-walk-term tctx argument stack)))
     (core-case-alternative
      (when (core-case-alternative-body term)
-       (total-walk-term (core-case-alternative-body term) stack)))
+       (total-walk-term tctx (core-case-alternative-body term) stack)))
     (core-case
-     (total-walk-case term stack))
+     (total-walk-case tctx term stack))
     (core-rec-entry
-     (total-walk-term (core-rec-entry-type term) stack)
-     (total-walk-term (core-rec-entry-body term) stack))
+     (total-walk-term tctx (core-rec-entry-type term) stack)
+     (total-walk-term tctx (core-rec-entry-body term) stack))
     (core-rec-group
-     (total-walk-rec-group term stack))
+     (total-walk-rec-group tctx term stack))
     (core-newtype
-     (total-walk-term (core-newtype-underlying term) stack))
+     (total-walk-term tctx (core-newtype-underlying term) stack))
     (core-coerce
-     (total-walk-term (core-coerce-term term) stack)
-     (total-walk-term (core-coerce-type term) stack))
+     (total-walk-term tctx (core-coerce-term term) stack)
+     (total-walk-term tctx (core-coerce-type term) stack))
     (core-multiplicity
-     (total-walk-term (core-multiplicity-type term) stack))
+     (total-walk-term tctx (core-multiplicity-type term) stack))
     (core-refl
-     (total-walk-term (core-refl-type term) stack)
-     (total-walk-term (core-refl-value term) stack))
+     (total-walk-term tctx (core-refl-type term) stack)
+     (total-walk-term tctx (core-refl-value term) stack))
     (core-rewrite
-     (total-walk-term (core-rewrite-motive term) stack)
-     (total-walk-term (core-rewrite-proof term) stack)
-     (total-walk-term (core-rewrite-value term) stack))
+     (total-walk-term tctx (core-rewrite-motive term) stack)
+     (total-walk-term tctx (core-rewrite-proof term) stack)
+     (total-walk-term tctx (core-rewrite-value term) stack))
     (core-acc
-     (total-walk-term (core-acc-type term) stack)
-     (total-walk-term (core-acc-relation term) stack)
-     (total-walk-term (core-acc-index term) stack))
+     (total-walk-term tctx (core-acc-type term) stack)
+     (total-walk-term tctx (core-acc-relation term) stack)
+     (total-walk-term tctx (core-acc-index term) stack))
     (core-acc-intro
-     (total-walk-term (core-acc-intro-type term) stack)
-     (total-walk-term (core-acc-intro-relation term) stack)
-     (total-walk-term (core-acc-intro-index term) stack)
-     (total-walk-term (core-acc-intro-below term) stack))
+     (total-walk-term tctx (core-acc-intro-type term) stack)
+     (total-walk-term tctx (core-acc-intro-relation term) stack)
+     (total-walk-term tctx (core-acc-intro-index term) stack)
+     (total-walk-term tctx (core-acc-intro-below term) stack))
     (core-wf-rec
-     (total-walk-term (core-wf-rec-evidence term) stack)
-     (total-walk-term (core-wf-rec-step term) stack)
-     (total-walk-term (core-wf-rec-index term) stack))))
+     (total-walk-term tctx (core-wf-rec-evidence term) stack)
+     (total-walk-term tctx (core-wf-rec-step term) stack)
+     (total-walk-term tctx (core-wf-rec-index term) stack))))
 
 (defun total-flatten-lambda (term)
   (let ((binders nil)
@@ -635,30 +640,32 @@
          (table (make-hash-table :test #'equal)))
     (dolist (node nodes)
       (setf (gethash (total-node-key node) table) node))
-    (let ((*total-nodes* table)
-          (*total-edges* nil)
-          (*total-global-env* global-env)
-          (*total-failure* nil)
-          (*total-current-definition-id* (core-definition-id definition)))
+    (let ((tctx (make-totality-context
+                 :nodes table
+                 :edges nil
+                 :global-env global-env
+                 :current-node nil
+                 :failure nil
+                 :definition-id (core-definition-id definition))))
       (dolist (node nodes)
         (when (total-node-coverage-ok node)
-          (let* ((*total-current-node* node)
-                 (param-frames (total-parameter-frames
+          (let* ((param-frames (total-parameter-frames
                                 (total-node-binders node)))
                  (stack (append param-frames
                                 (total-node-initial-outer-frames node))))
-            (total-walk-term (total-node-inner node) stack))))
+            (setf (totality-context-current-node tctx) node)
+            (total-walk-term tctx (total-node-inner node) stack))))
       (let ((failure
               (cond
-                (*total-failure* *total-failure*)
+                ((totality-context-failure tctx) (totality-context-failure tctx))
                 ((not (every #'total-node-coverage-ok nodes))
                  (list :reason :coverage-incomplete))
                 (t
                  (multiple-value-bind (valid witness)
-                     (total-edges-valid-p nodes *total-edges*)
+                     (total-edges-valid-p nodes (totality-context-edges tctx))
                    (unless valid
                      (total-failure-from-witness
-                      nodes *total-edges* witness)))))))
+                      nodes (totality-context-edges tctx) witness)))))))
         (values (null failure) failure)))))
 
 (defun core-type-requires-total-p (type)

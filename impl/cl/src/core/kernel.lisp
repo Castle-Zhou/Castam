@@ -38,7 +38,9 @@
 
 (defstruct kernel-context
   (bindings nil)
-  (depth 0))
+  (depth 0)
+  (allowed-definition-id nil)
+  (type-position-global-env nil))
 
 (defstruct checked-program
   definitions
@@ -86,7 +88,9 @@
             :dictionary-arguments dictionary-arguments
             :span span)
            (kernel-context-bindings context))
-     :depth (1+ (kernel-context-depth context)))))
+     :depth (1+ (kernel-context-depth context))
+     :allowed-definition-id (kernel-context-allowed-definition-id context)
+     :type-position-global-env (kernel-context-type-position-global-env context))))
 
 (defun kernel-env-for-depth (depth)
   (loop for level from (1- depth) downto 0
@@ -286,37 +290,32 @@
       (reduce #'make-sem-level-max (rest levels)
               :initial-value (first levels))))
 
-(defvar *kernel-type-position-global-env* nil)
-(defvar *kernel-type-position-allowed-id* nil)
-
-(defun kernel-check-type-term-globals (term)
-  (let ((global-env *kernel-type-position-global-env*)
-        (allowed-id *kernel-type-position-allowed-id*))
-    (when global-env
-      (dolist (entry global-env)
-        (let* ((definition (cdr entry))
-               (id (core-definition-id definition)))
-          (when (and (not (equal id allowed-id))
-                     (or (not (core-definition-pure-p definition))
-                         (not (core-definition-total-p definition)))
-                     (core-term-contains-global-p term id))
-            (kernel-error
-             (if (not (core-definition-pure-p definition))
-                 :impure-in-type
-                 :non-total-in-type)
-             (if (not (core-definition-pure-p definition))
-                 (format nil
-                         "definition ~S is not pure and cannot be used in a type-level computation"
-                         id)
-                 (format nil
-                         "definition ~S lacks a termination proof and cannot be used in a type-level computation"
-                         id))
-             :span (core-term-span term)
-             :term term
-             :id id))))))
+(defun kernel-check-type-term-globals (term global-env &optional allowed-id)
+  (when global-env
+    (dolist (entry global-env)
+      (let* ((definition (cdr entry))
+             (id (core-definition-id definition)))
+        (when (and (not (equal id allowed-id))
+                   (or (not (core-definition-pure-p definition))
+                       (not (core-definition-total-p definition)))
+                   (core-term-contains-global-p term id))
+          (kernel-error
+           (if (not (core-definition-pure-p definition))
+               :impure-in-type
+               :non-total-in-type)
+           (if (not (core-definition-pure-p definition))
+               (format nil
+                       "definition ~S is not pure and cannot be used in a type-level computation"
+                       id)
+               (format nil
+                       "definition ~S lacks a termination proof and cannot be used in a type-level computation"
+                       id))
+           :span (core-term-span term)
+           :term term
+           :id id)))))
   term)
 
-(defun kernel-require-universe (type term)
+(defun kernel-require-universe (type term context)
   (unless (sem-universe-p type)
     (kernel-error :not-a-type
                   "expected a term of a universe type"
@@ -324,7 +323,11 @@
                   :term term
                   :actual type
                   :reason :not-a-type))
-  (kernel-check-type-term-globals term)
+  (when context
+    (kernel-check-type-term-globals
+     term
+     (kernel-context-type-position-global-env context)
+     (kernel-context-allowed-definition-id context)))
   type)
 
 (defun kernel-check-compatible (actual expected term &optional context)
@@ -394,7 +397,7 @@
                         :expected nil
                         :actual nil))
         (let ((universe-type (infer-core-term global-env cur binder-type)))
-          (kernel-require-universe universe-type binder-type)
+          (kernel-require-universe universe-type binder-type context)
           (push (sem-universe-level universe-type) levels))
         (let ((domain (kernel-evaluate-type global-env cur binder-type)))
           (setf cur
@@ -414,7 +417,7 @@
                     :term term))
     (let* ((result (core-pi-group-result term))
            (result-type (infer-core-term global-env cur result)))
-      (kernel-require-universe result-type result)
+      (kernel-require-universe result-type result context)
       (let ((all-levels
               (append (nreverse levels)
                       (list (sem-universe-level result-type)))))
@@ -433,7 +436,7 @@
                         :span (core-binder-span binder)
                         :term binder))
         (let ((universe-type (infer-core-term global-env cur binder-type)))
-          (kernel-require-universe universe-type binder-type))
+          (kernel-require-universe universe-type binder-type context))
         (let ((domain (kernel-evaluate-type global-env cur binder-type)))
           (setf cur
                 (kernel-context-extend
@@ -507,7 +510,7 @@
                         :span (core-field-span field)
                         :term field))
         (let ((universe-type (infer-core-term global-env cur field-type)))
-          (kernel-require-universe universe-type field-type)
+          (kernel-require-universe universe-type field-type context)
           (push (sem-universe-level universe-type) levels))
         (let ((domain (kernel-evaluate-type global-env cur field-type)))
           (setf cur
@@ -597,16 +600,16 @@
 (defun kernel-infer-newtype (global-env context term)
   (let* ((underlying-term (core-newtype-underlying term))
          (underlying-type (infer-core-term global-env context underlying-term)))
-    (kernel-require-universe underlying-type underlying-term)
+    (kernel-require-universe underlying-type underlying-term context)
     underlying-type))
 
 (defun kernel-infer-multiplicity-type (global-env context term)
   (let* ((type-term (core-multiplicity-type term))
          (type-universe
            (progn
-             (kernel-check-type-term-globals type-term)
+             (kernel-check-type-term-globals type-term (kernel-context-type-position-global-env context) (kernel-context-allowed-definition-id context))
              (infer-core-term global-env context type-term))))
-    (kernel-require-universe type-universe type-term)
+    (kernel-require-universe type-universe type-term context)
     (unless (member (core-multiplicity-kind term)
                     '(:default :affine :linear :erased))
       (kernel-error :invalid-multiplicity
@@ -620,7 +623,7 @@
      :span (core-multiplicity-span term))))
 
 (defun kernel-infer-coerce (global-env context term)
-  (kernel-check-type-term-globals (core-coerce-type term))
+  (kernel-check-type-term-globals (core-coerce-type term) (kernel-context-type-position-global-env context) (kernel-context-allowed-definition-id context))
   (let* ((inner-term (core-coerce-term term))
          (source-type (infer-core-term global-env context inner-term))
          (target-term (core-coerce-type term))
@@ -647,7 +650,7 @@
                     :span (core-binder-span binder)
                     :term term))
     (let ((universe-type (infer-core-term global-env context binder-type-term)))
-      (kernel-require-universe universe-type binder-type-term))
+      (kernel-require-universe universe-type binder-type-term context))
     (let* ((binder-type (kernel-evaluate-type
                          global-env context binder-type-term))
            (outer-depth (kernel-context-depth context))
@@ -722,7 +725,7 @@
                  (core-constructor-spec-payload-types spec))
           (let ((universe-type
                   (infer-core-term global-env context payload-type)))
-            (kernel-require-universe universe-type payload-type)
+            (kernel-require-universe universe-type payload-type context)
             (push (sem-universe-level universe-type) levels)))))
     (make-sem-universe
      :level (kernel-level-max-list (nreverse levels))
@@ -730,7 +733,7 @@
      :span (core-choice-span term))))
 
 (defun kernel-infer-constructor (global-env context term)
-  (kernel-check-type-term-globals (core-constructor-owner term))
+  (kernel-check-type-term-globals (core-constructor-owner term) (kernel-context-type-position-global-env context) (kernel-context-allowed-definition-id context))
   (let* ((owner-term (core-constructor-owner term))
          (owner-value
            (kernel-resolve-choice-value
@@ -954,6 +957,8 @@
          (bindings (kernel-context-bindings context)))
     (make-kernel-context
      :depth depth
+     :allowed-definition-id (kernel-context-allowed-definition-id context)
+     :type-position-global-env (kernel-context-type-position-global-env context)
      :bindings
      (loop for binding in bindings
            for index from 0
@@ -1064,7 +1069,7 @@
                                     context
                                     (core-binder-type binder))))
              (kernel-require-universe binder-universe
-                                      (core-binder-type binder)))
+                                      (core-binder-type binder) context))
            (let ((binder-domain
                    (kernel-evaluate-type global-env
                                          context
@@ -1365,7 +1370,7 @@
                       :term term))
       (let ((declared-universe
               (infer-core-term global-env context declared-term)))
-        (kernel-require-universe declared-universe declared-term))
+        (kernel-require-universe declared-universe declared-term context))
       (let ((declared-value
               (kernel-evaluate-type global-env context declared-term)))
         (multiple-value-bind (ok reason)
@@ -1387,7 +1392,7 @@
                       :term term))
       (let ((result-universe
               (infer-core-term global-env context result-term)))
-        (kernel-require-universe result-universe result-term))
+        (kernel-require-universe result-universe result-term context))
       (let* ((result-type
                (kernel-evaluate-type global-env context result-term))
              (motive-term (core-case-motive term))
@@ -1395,7 +1400,7 @@
              (depth (kernel-context-depth context))
              (seen nil))
         (when motive-term
-          (kernel-check-type-term-globals motive-term)
+          (kernel-check-type-term-globals motive-term (kernel-context-type-position-global-env context) (kernel-context-allowed-definition-id context))
           (let ((motive-type
                   (infer-core-term global-env context motive-term)))
             (unless (sem-pi-group-p motive-type)
@@ -1723,7 +1728,7 @@
                           :term entry))
           (let ((universe-type
                   (infer-core-term global-env context type-term)))
-            (kernel-require-universe universe-type type-term))
+            (kernel-require-universe universe-type type-term context))
           (push (kernel-evaluate-type global-env context type-term)
                 type-values)))
       (setf type-values (nreverse type-values))
@@ -1789,10 +1794,10 @@
 (defun kernel-infer-refl (global-env context term)
   (let* ((type-term (core-refl-type term))
          (type-universe (infer-core-term global-env context type-term)))
-    (kernel-require-universe type-universe type-term)
+    (kernel-require-universe type-universe type-term context)
     (let* ((domain (kernel-evaluate-type global-env context type-term))
            (value-term (core-refl-value term)))
-      (kernel-check-type-term-globals value-term)
+      (kernel-check-type-term-globals value-term (kernel-context-type-position-global-env context) (kernel-context-allowed-definition-id context))
       (check-core-term global-env context value-term domain)
       (let ((value (kernel-evaluate-type global-env context value-term)))
         (make-sem-equal-type
@@ -1818,7 +1823,7 @@
            (right (sem-equal-type-right proof-type))
            (motive-term (core-rewrite-motive term))
            (motive-type (progn
-                          (kernel-check-type-term-globals motive-term)
+                          (kernel-check-type-term-globals motive-term (kernel-context-type-position-global-env context) (kernel-context-allowed-definition-id context))
                           (infer-core-term global-env context motive-term))))
       (unless (sem-pi-group-p motive-type)
         (kernel-error :invalid-motive
@@ -1862,7 +1867,7 @@
 
 (defun kernel-validate-acc-relation
     (global-env context relation-term domain span term)
-  (kernel-check-type-term-globals relation-term)
+  (kernel-check-type-term-globals relation-term (kernel-context-type-position-global-env context) (kernel-context-allowed-definition-id context))
   (let ((relation-type (infer-core-term global-env context relation-term)))
     (unless (sem-pi-group-p relation-type)
       (kernel-error :invalid-acc-relation
@@ -1908,12 +1913,12 @@
 (defun kernel-infer-acc (global-env context term)
   (let* ((type-term (core-acc-type term))
          (type-universe (infer-core-term global-env context type-term)))
-    (kernel-require-universe type-universe type-term)
+    (kernel-require-universe type-universe type-term context)
     (let ((domain (kernel-evaluate-type global-env context type-term)))
       (kernel-validate-acc-relation
        global-env context (core-acc-relation term) domain
        (core-acc-span term) term)
-      (kernel-check-type-term-globals (core-acc-index term))
+      (kernel-check-type-term-globals (core-acc-index term) (kernel-context-type-position-global-env context) (kernel-context-allowed-definition-id context))
       (let ((index-type
               (infer-core-term global-env context (core-acc-index term))))
         (multiple-value-bind (ok reason)
@@ -1934,7 +1939,7 @@
 (defun kernel-infer-acc-intro (global-env context term)
   (let* ((type-term (core-acc-intro-type term))
          (type-universe (infer-core-term global-env context type-term)))
-    (kernel-require-universe type-universe type-term)
+    (kernel-require-universe type-universe type-term context)
     (let* ((domain (kernel-evaluate-type global-env context type-term))
            (relation-value
              (kernel-validate-acc-relation
@@ -1942,7 +1947,7 @@
               (core-acc-intro-span term) term))
            (index-term (core-acc-intro-index term))
            (index-type (progn
-                         (kernel-check-type-term-globals index-term)
+                         (kernel-check-type-term-globals index-term (kernel-context-type-position-global-env context) (kernel-context-allowed-definition-id context))
                          (infer-core-term global-env context index-term))))
       (multiple-value-bind (ok reason)
           (convert-type index-type domain)
@@ -2294,7 +2299,7 @@
                                  :term binder))
                  (let ((universe-type
                          (infer-core-term global-env cur binder-type)))
-                   (kernel-require-universe universe-type binder-type))
+                   (kernel-require-universe universe-type binder-type context))
                  (let ((lambda-domain
                          (kernel-evaluate-type global-env cur binder-type)))
                    (multiple-value-bind (ok reason)
@@ -2380,7 +2385,7 @@
                     :span (core-binder-span binder)
                     :term term))
     (let ((universe-type (infer-core-term global-env context binder-type-term)))
-      (kernel-require-universe universe-type binder-type-term))
+      (kernel-require-universe universe-type binder-type-term context))
     (let* ((binder-type (kernel-evaluate-type
                          global-env context binder-type-term))
            (value-term (core-let-value term)))
@@ -3372,11 +3377,12 @@
                (if placeholder
                    (acons id placeholder global-env)
                    global-env)))
-        (let ((*kernel-type-position-global-env* check-env)
-              (*kernel-type-position-allowed-id* id))
+        (let ((context (make-kernel-context
+                        :allowed-definition-id id
+                        :type-position-global-env check-env)))
           (let ((signature-type
                   (infer-core-term check-env context signature)))
-            (kernel-require-universe signature-type signature))
+            (kernel-require-universe signature-type signature context))
           (when (eq kind :oracle)
             (when (core-definition-body definition)
               (kernel-error :invalid-oracle-definition

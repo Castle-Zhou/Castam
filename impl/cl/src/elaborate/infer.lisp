@@ -967,10 +967,9 @@
                       :actual type
                       :term core))
     (resolve-surface-type-literal-constraints state)
-    (let ((*kernel-type-position-global-env*
-            (elaboration-state-global-env state))
-          (*kernel-type-position-allowed-id* (elaboration-state-current-definition-id state)))
-      (kernel-check-type-term-globals core))
+    (kernel-check-type-term-globals
+     core (elaboration-state-global-env state)
+     (elaboration-state-current-definition-id state))
     (values core
             (kernel-evaluate-type
              (elaboration-state-global-env state)
@@ -6460,9 +6459,8 @@
                          (surface-span surface) surface))
                       (values inferred-core prop-type dec-of-prop))))))
         (handler-case
-            (let ((*kernel-type-position-global-env* global-env)
-                  (*kernel-type-position-allowed-id* (elaboration-state-current-definition-id state)))
-              (kernel-check-type-term-globals dec-core))
+            (kernel-check-type-term-globals
+             dec-core global-env (elaboration-state-current-definition-id state))
           (core-type-error (condition)
             (elaborate-fail
              (core-type-error-code condition)
