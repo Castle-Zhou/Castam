@@ -417,7 +417,7 @@ f = <A, n>(x) => x"))
                                castam::*lsp-semantic-token-types*
                                :test #'string=))
                    (decoded (nreverse decoded)))
-               (dolist (position '((0 4) (0 13) (1 5) (1 8) (1 11) (1 17)))
+               (dolist (position '((0 4) (0 13) (0 27) (0 33) (1 5) (1 8) (1 11) (1 17)))
                  (let ((token
                          (find-if
                           (lambda (token)

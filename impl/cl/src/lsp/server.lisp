@@ -4668,11 +4668,20 @@
                 (when (and (listp details)
                            (or (getf details :parameter-p)
                                (getf details :local-binding-p)))
-                  (setf (gethash (lsp-occurrence-span-key span)
-                                 local-declaration-kinds)
-                        (if (getf details :parameter-p)
-                            :parameter
-                            :local-binding))))))
+                  (let ((declaration-kind
+                          (if (getf details :parameter-p)
+                              :parameter
+                              :local-binding))
+                        (definition-span
+                          (semantic-occurrence-definition-span occurrence)))
+                    (setf (gethash (lsp-occurrence-span-key span)
+                                   local-declaration-kinds)
+                          declaration-kind)
+                    (when definition-span
+                      (setf (gethash
+                             (lsp-occurrence-span-key definition-span)
+                             local-declaration-kinds)
+                            declaration-kind)))))))
           (multiple-value-bind (tokens docs errors)
               (tokenize-recovering source)
             (declare (ignore docs errors))
