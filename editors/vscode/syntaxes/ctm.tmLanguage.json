@@ -1,0 +1,279 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Castam",
+  "scopeName": "source.ctm",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#characters"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#constructors"
+    },
+    {
+      "include": "#functions"
+    },
+    {
+      "include": "#bindings"
+    },
+    {
+      "include": "#wildcard"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    },
+    {
+      "include": "#invalid"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.documentation.ctm",
+          "begin": "/\\*\\*(?!/)",
+          "end": "\\*/"
+        },
+        {
+          "name": "comment.block.ctm",
+          "begin": "/\\*",
+          "end": "\\*/"
+        },
+        {
+          "name": "comment.line.double-slash.ctm",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.ctm",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.ctm",
+              "match": "\\\\[\\\\\"'nt]"
+            },
+            {
+              "name": "invalid.illegal.escape.ctm",
+              "match": "\\\\[^\\\\\"'nt]"
+            }
+          ]
+        }
+      ]
+    },
+    "characters": {
+      "patterns": [
+        {
+          "name": "invalid.illegal.character.ctm",
+          "match": "''"
+        },
+        {
+          "name": "string.quoted.single.ctm",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.ctm",
+              "match": "\\\\[\\\\\"'nt]"
+            },
+            {
+              "name": "invalid.illegal.escape.ctm",
+              "match": "\\\\[^\\\\\"'nt]"
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.ctm",
+          "match": "\\b[0-9]+(?:\\.[0-9]*)?"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.ctm",
+          "match": "\\b(?:if|then)\\b"
+        },
+        {
+          "name": "keyword.control.ctm",
+          "match": "\\b(?:else!|else)(?![A-Za-z0-9_])"
+        },
+        {
+          "name": "keyword.other.ctm",
+          "match": "\\b(?:let!|let)(?![A-Za-z0-9_])"
+        },
+        {
+          "name": "keyword.other.ctm",
+          "match": "\\b(?:where|do|in|as|module)\\b"
+        },
+        {
+          "name": "storage.type.ctm",
+          "match": "\\b(?:choice|newtype|total|interface|impl|mutual|impossible|oracle|namespace)\\b"
+        },
+        {
+          "name": "keyword.control.import.ctm",
+          "match": "\\b(?:import|importImpl|export|exportImpl)\\b"
+        },
+        {
+          "name": "storage.modifier.ctm",
+          "match": "\\b(?:affine|linear|erase)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.ctm",
+          "match": "\\b(?:TypeUniverse|Type|Unit|Void|Bool|Nat|Int|Float|String|Char|Int8|Int16|Int32|Int64|UInt8|UInt16|UInt32|UInt64|Float32|Float64|Equal)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.ctm",
+          "match": "\\b(?:True|False)\\b"
+        }
+      ]
+    },
+    "constructors": {
+      "patterns": [
+        {
+          "name": "meta.constructor.ctm",
+          "match": "(@)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.pattern.ctm"
+            },
+            "2": {
+              "name": "entity.name.type.constructor.ctm"
+            }
+          }
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "name": "entity.name.function.ctm",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+        }
+      ]
+    },
+    "bindings": {
+      "patterns": [
+        {
+          "name": "variable.other.binding.ctm",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*(?::(?!=)|=(?![=>])|<-))"
+        }
+      ]
+    },
+    "wildcard": {
+      "patterns": [
+        {
+          "name": "variable.language.wildcard.ctm",
+          "match": "\\b_\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.arrow.ctm",
+          "match": "=>|->|<-"
+        },
+        {
+          "name": "keyword.operator.pipe.ctm",
+          "match": "\\|>|<\\|"
+        },
+        {
+          "name": "keyword.operator.logical.ctm",
+          "match": "==|!=|<=|>=|&&|\\|\\|"
+        },
+        {
+          "name": "keyword.operator.ctm",
+          "match": "[+\\-*/%&|<>=!]"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.separator.ctm",
+          "match": "[.,:]"
+        },
+        {
+          "name": "punctuation.section.block.begin.ctm",
+          "match": "\\{"
+        },
+        {
+          "name": "punctuation.section.block.end.ctm",
+          "match": "\\}"
+        },
+        {
+          "name": "punctuation.section.parens.begin.ctm",
+          "match": "\\("
+        },
+        {
+          "name": "punctuation.section.parens.end.ctm",
+          "match": "\\)"
+        },
+        {
+          "name": "punctuation.section.brackets.begin.ctm",
+          "match": "\\["
+        },
+        {
+          "name": "punctuation.section.brackets.end.ctm",
+          "match": "\\]"
+        },
+        {
+          "name": "punctuation.definition.pattern.ctm",
+          "match": "@"
+        },
+        {
+          "name": "punctuation.definition.section.ctm",
+          "match": "`"
+        },
+        {
+          "name": "constant.other.hole.ctm",
+          "match": "\\?"
+        }
+      ]
+    },
+    "invalid": {
+      "patterns": [
+        {
+          "name": "invalid.illegal.ctm",
+          "match": "[$#;~\\\\^]"
+        }
+      ]
+    }
+  }
+}

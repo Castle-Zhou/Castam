@@ -1,0 +1,150 @@
+{
+  "name": "castam",
+  "displayName": "Castam",
+  "description": "Castam language support for Visual Studio Code",
+  "version": "0.1.0",
+  "publisher": "zhouchenyu",
+  "license": "MIT",
+  "icon": "icons/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Castle-Zhou/Castam.git"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:ctm",
+    "onCommand:castam.restartServer"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "ctm",
+        "aliases": [
+          "Castam",
+          "ctm"
+        ],
+        "extensions": [
+          ".ctm"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/ctm-light.svg",
+          "dark": "./icons/ctm-dark.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "ctm",
+        "scopeName": "source.ctm",
+        "path": "./syntaxes/ctm.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "castam.restartServer",
+        "title": "Castam: Restart Language Server"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "ctm",
+        "scopes": {
+          "namespace": [
+            "entity.name.namespace.ctm"
+          ],
+          "type": [
+            "entity.name.type.ctm"
+          ],
+          "class": [
+            "entity.name.type.class.ctm"
+          ],
+          "enum": [
+            "entity.name.type.enum.ctm"
+          ],
+          "interface": [
+            "entity.name.type.interface.ctm"
+          ],
+          "struct": [
+            "entity.name.type.struct.ctm"
+          ],
+          "typeParameter": [
+            "entity.name.type.parameter.ctm"
+          ],
+          "parameter": [
+            "variable.parameter.ctm"
+          ],
+          "variable": [
+            "variable.other.readwrite.ctm"
+          ],
+          "property": [
+            "variable.other.property.ctm"
+          ],
+          "enumMember": [
+            "variable.other.enummember.ctm"
+          ],
+          "function": [
+            "entity.name.function.ctm"
+          ],
+          "method": [
+            "entity.name.function.member.ctm"
+          ],
+          "keyword": [
+            "keyword.control.ctm"
+          ],
+          "string": [
+            "string.quoted.double.ctm"
+          ],
+          "number": [
+            "constant.numeric.ctm"
+          ],
+          "operator": [
+            "keyword.operator.ctm"
+          ],
+          "constructor": [
+            "meta.function-call.constructor.ctm"
+          ]
+        }
+      }
+    ],
+    "configuration": {
+      "title": "Castam",
+      "properties": {
+        "castam.server.path": {
+          "type": "string",
+          "default": "castam",
+          "description": "Path to the castam executable used to launch `castam lsp`."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[ctm]": {
+        "editor.tabSize": 2,
+        "editor.insertSpaces": true
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "esbuild src/extension.ts --bundle --format=cjs --platform=node --target=node20 --external:vscode --outfile=out/extension.js",
+    "watch": "npm run compile -- --watch",
+    "check": "tsc --noEmit",
+    "package": "npm run check && npm run compile && vsce package --no-dependencies"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.91.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.7.3"
+  }
+}
