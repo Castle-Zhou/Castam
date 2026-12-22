@@ -137,17 +137,7 @@
           (t (return (values nil nil))))))))
 
 (defun oracle-format-float-value (value)
-  (cond
-    ((sb-ext:float-nan-p value) (oracle-semantics-option :float :display-nan))
-    ((sb-ext:float-infinity-p value)
-     (if (minusp value)
-         (oracle-semantics-option :float :display-neg-inf)
-         (oracle-semantics-option :float :display-pos-inf)))
-    (t
-     (let ((*read-default-float-format*
-             (if (typep value 'single-float) 'single-float 'double-float)))
-       (format nil (oracle-semantics-option :float :fixed-format-control)
-               value)))))
+  (pr:format-float value (oracle-semantics-entry :float)))
 
 (defun cl-format-value (value)
   (typecase value
@@ -333,6 +323,14 @@
                           :value value))
   value)
 
+(defun oracle-pr-runtime-result (value err term)
+  (when err
+    (signal-runtime-error (getf err :code)
+                          (getf err :message)
+                          :term term
+                          :value (getf err :value)))
+  value)
+
 (defun oracle-int-argument (arguments index term)
   (rt-integer-value
    (oracle-require-kind (nth index arguments) #'rt-integer-p
@@ -455,108 +453,9 @@
                            "expected a Fin value"
                            :term term :value value))))
 
-(defun oracle-parse-integer-string (string)
-  (let ((length (length string)))
-    (when (zerop length)
-      (return-from oracle-parse-integer-string (values nil nil)))
-    (let ((start 0)
-          (sign 1))
-      (cond
-        ((char= (char string 0) #\-)
-         (setf sign -1 start 1))
-        ((char= (char string 0) #\+)
-         (setf start 1)))
-      (when (>= start length)
-        (return-from oracle-parse-integer-string (values nil nil)))
-      (let ((value 0))
-        (loop for index from start below length
-              do (let ((digit (digit-char-p (char string index) 10)))
-                   (unless digit
-                     (return-from oracle-parse-integer-string
-                       (values nil nil)))
-                   (setf value (+ (* value 10) digit))))
-        (values t (* sign value))))))
-
 (defun oracle-parse-float-string (string)
-  (let ((length (length string))
-        (index 0)
-        (negative nil)
-        (mantissa 0)
-        (digit-count 0)
-        (fraction-digits 0)
-        (exponent 0)
-        (exponent-sign 1))
-    (when (zerop length)
-      (return-from oracle-parse-float-string (values nil nil)))
-    (let ((first-char (char string 0)))
-      (cond
-        ((char= first-char #\-)
-         (setf negative t index 1))
-        ((char= first-char #\+)
-         (setf index 1))))
-    (loop while (and (< index length)
-                     (digit-char-p (char string index) 10))
-          do (setf mantissa (+ (* mantissa 10)
-                               (digit-char-p (char string index) 10)))
-             (incf digit-count)
-             (incf index))
-    (when (and (< index length) (char= (char string index) #\.))
-      (incf index)
-      (loop while (and (< index length)
-                       (digit-char-p (char string index) 10))
-            do (setf mantissa (+ (* mantissa 10)
-                                 (digit-char-p (char string index) 10)))
-               (incf digit-count)
-               (incf fraction-digits)
-               (incf index)))
-    (when (zerop digit-count)
-      (return-from oracle-parse-float-string (values nil nil)))
-    (when (and (< index length)
-               (or (char= (char string index) #\e)
-                   (char= (char string index) #\E)))
-      (incf index)
-      (when (and (< index length)
-                 (or (char= (char string index) #\-)
-                     (char= (char string index) #\+)))
-        (when (char= (char string index) #\-)
-          (setf exponent-sign -1))
-        (incf index))
-      (let ((exponent-digits 0))
-        (loop while (and (< index length)
-                         (digit-char-p (char string index) 10))
-              do (when (< exponent 100000)
-                   (setf exponent (+ (* exponent 10)
-                                     (digit-char-p (char string index) 10))))
-                 (incf exponent-digits)
-                 (incf index))
-        (when (zerop exponent-digits)
-          (return-from oracle-parse-float-string (values nil nil)))))
-    (unless (= index length)
-      (return-from oracle-parse-float-string (values nil nil)))
-    (let* ((signed-exp (* exponent-sign exponent))
-           (magnitude-order (+ signed-exp (- fraction-digits) digit-count))
-           (signed-zero (if negative -0.0d0 0.0d0)))
-      (cond
-        ((zerop mantissa) (values t signed-zero))
-        ((> magnitude-order 310) (values nil nil))
-        ((< magnitude-order -340) (values t signed-zero))
-        (t
-         (let* ((scale (+ signed-exp (- fraction-digits)))
-                (rational-value
-                  (if (minusp scale)
-                      (/ mantissa (expt 10 (- scale)))
-                      (* mantissa (expt 10 scale))))
-                (signed-rational (if negative (- rational-value) rational-value)))
-           (handler-case
-               (let ((result
-                       (builtin-float-operation
-                        (lambda ()
-                          (coerce signed-rational 'double-float)))))
-                 (if (or (sb-ext:float-infinity-p result)
-                         (sb-ext:float-nan-p result))
-                     (values nil nil)
-                     (values t result)))
-             (arithmetic-error () (values nil nil)))))))))
+  (multiple-value-bind (value ok) (pr:parse-float string)
+    (values ok value)))
 
 (defun oracle-rt-maybe-none ()
   (make-rt-constructor
@@ -589,32 +488,7 @@
    :tag 2 :name "Line" :unique-id nil
    :slots (list (make-rt-string :value line))))
 
-(defparameter *oracle-seed-mask*
-  (oracle-semantics-option :seed-prng :mask))
 
-(defun oracle-seed-next-state (state)
-  (let* ((mask (oracle-semantics-option :seed-prng :mask))
-         (s1 (oracle-semantics-option :seed-prng :shift1))
-         (s2 (oracle-semantics-option :seed-prng :shift2))
-         (s3 (oracle-semantics-option :seed-prng :shift3))
-         (state (logand (+ state (oracle-semantics-option :seed-prng :gamma))
-                        mask))
-         (z (logand (* (logxor state (ash state (- s1)))
-                       (oracle-semantics-option :seed-prng :mult1))
-                    mask))
-         (z (logand (* (logxor z (ash z (- s2)))
-                       (oracle-semantics-option :seed-prng :mult2))
-                    mask))
-         (value (logand (logxor z (ash z (- s3))) mask)))
-    (values state value)))
-
-(defun oracle-finite-float-round (value operation term)
-  (when (or (sb-ext:float-nan-p value) (sb-ext:float-infinity-p value))
-    (signal-runtime-error
-     (oracle-semantics-option :float :non-finite-round-error)
-     "Float.floor, Float.ceil, and Float.round require a finite Float"
-     :term term))
-  (builtin-float-operation (lambda () (funcall operation value))))
 
 (defun oracle-invoke-runtime-function (function arguments term &optional exec)
   (unless (runtime-exec-context exec)
@@ -930,14 +804,7 @@
       (t value))))
 
 (defun builtin-float-operation (operation)
-  (sb-int:with-float-traps-masked
-      (:divide-by-zero :invalid :overflow :underflow)
-    (funcall operation)))
-
-(defun builtin-numeric-operation (kind operation)
-  (if (eq kind :float)
-      (builtin-float-operation operation)
-      (funcall operation)))
+  (pr:call-with-float-traps-masked operation))
 
 (defun builtin-numeric-argument (arguments index descriptor term)
   (ecase (getf descriptor :kind)
@@ -964,84 +831,21 @@
                  (coerce value 'double-float))))))
 
 (defun builtin-numeric-operator-handler (type-descriptor op)
-  (let ((kind (getf type-descriptor :kind)))
-    (ecase op
-      (:eq
-       (lambda (arguments term)
-         (oracle-rt-boolean
-          (builtin-numeric-operation
-           kind
-           (lambda ()
-             (= (builtin-numeric-argument arguments 0 type-descriptor term)
-                (builtin-numeric-argument arguments 1 type-descriptor term)))))))
-      (:lt
-       (lambda (arguments term)
-         (oracle-rt-boolean
-          (builtin-numeric-operation
-           kind
-           (lambda ()
-             (< (builtin-numeric-argument arguments 0 type-descriptor term)
-                (builtin-numeric-argument arguments 1 type-descriptor term)))))))
-      (:add
-       (lambda (arguments term)
-         (builtin-numeric-result
-          (builtin-numeric-operation
-           kind
-           (lambda ()
-             (+ (builtin-numeric-argument arguments 0 type-descriptor term)
-                (builtin-numeric-argument arguments 1 type-descriptor term))))
-          type-descriptor)))
-      (:mul
-       (lambda (arguments term)
-         (builtin-numeric-result
-          (builtin-numeric-operation
-           kind
-           (lambda ()
-             (* (builtin-numeric-argument arguments 0 type-descriptor term)
-                (builtin-numeric-argument arguments 1 type-descriptor term))))
-          type-descriptor)))
-      (:neg
-       (lambda (arguments term)
-         (builtin-numeric-result
-          (builtin-numeric-operation
-           kind
-           (lambda ()
-             (- (builtin-numeric-argument arguments 0 type-descriptor term))))
-          type-descriptor)))
-      (:div
-       (lambda (arguments term)
-         (let ((left (builtin-numeric-argument arguments 0 type-descriptor term))
-               (right (builtin-numeric-argument arguments 1 type-descriptor term)))
-           (if (eq kind :integer)
-               (progn
-                 (when (zerop right)
-                   (signal-runtime-error
-                    :division-by-zero
-                    "integer division by zero"
-                    :term term))
-                 (builtin-numeric-result
-                  (truncate left right)
-                  type-descriptor))
-               (builtin-numeric-result
-                (builtin-float-operation (lambda () (/ left right)))
-                type-descriptor)))))
-      (:mod
-       (lambda (arguments term)
-         (let ((left (builtin-numeric-argument arguments 0 type-descriptor term))
-               (right (builtin-numeric-argument arguments 1 type-descriptor term)))
-           (when (zerop right)
-             (signal-runtime-error
-              :division-by-zero
-              "integer modulo by zero"
-              :term term))
-           (builtin-numeric-result (rem left right) type-descriptor))))
-      (:show
-       (lambda (arguments term)
-         (let ((value (builtin-numeric-argument arguments 0 type-descriptor term)))
-           (make-rt-string
-            :value (if (eq kind :integer)
-                       (format nil "~D" value)
-                       (oracle-format-float-value value)))))))))
+  (let ((kind (getf type-descriptor :kind))
+        (arg-count (if (member op '(:neg :show) :test #'eq) 1 2)))
+    (lambda (arguments term)
+      (let ((args (loop for i below arg-count
+                        collect (builtin-numeric-argument
+                                 arguments i type-descriptor term)))
+            (params (and (eq kind :float) (oracle-semantics-entry :float))))
+        (multiple-value-bind (value err)
+            (pr:numeric-op op kind args params)
+          (setf value (oracle-pr-runtime-result value err term))
+          (ecase op
+            ((:eq :lt) (oracle-rt-boolean value))
+            (:show (make-rt-string :value value))
+            ((:add :mul :neg :div :mod)
+             (builtin-numeric-result value type-descriptor))))))))
 
 (defun builtin-conversion-handler (descriptor)
   (let ((op (getf descriptor :op))
@@ -1052,55 +856,18 @@
             (and arg-types
                  (builtin-numeric-type-descriptor-by-id
                   (first arg-types))))))
-    (ecase op
-      (:int-to-float
-       (lambda (arguments term)
-         (builtin-numeric-result
-          (oracle-int-argument arguments 0 term)
-          target)))
-      (:float-to-float
-       (lambda (arguments term)
-         (let ((raw (oracle-float-argument arguments 0 term)))
-           (builtin-numeric-result
-            (if (eql (getf source :bits) 32)
-                (coerce raw 'single-float)
-                (coerce raw 'double-float))
-            target))))
-      (:fixed-to-int
-       (lambda (arguments term)
-         (let* ((raw (oracle-int-argument arguments 0 term))
-                (value
-                  (builtin-fixed-integer-wrap
-                   raw (getf target :bits) (getf target :signed))))
-           (make-rt-integer :value value))))
-      (:int-to-fixed
-       (lambda (arguments term)
-         (builtin-numeric-result
-          (oracle-int-argument arguments 0 term)
-          target))))))
-
-(defun oracle-format-fixed-float (value digits term)
-  (let ((value (coerce value 'double-float)))
-    (cond
-      ((sb-ext:float-nan-p value) (oracle-semantics-option :float :display-nan))
-      ((sb-ext:float-infinity-p value)
-       (if (minusp value)
-           (oracle-semantics-option :float :display-neg-inf)
-           (oracle-semantics-option :float :display-pos-inf)))
-      (t
-       (let* ((negative (or (< value 0)
-                            (and (zerop value)
-                                 (minusp (float-sign value)))))
-              (magnitude (abs (rational value)))
-              (scale (expt 10 digits))
-              (scaled (round (* magnitude scale)))
-              (integer-part (truncate scaled scale))
-              (fraction-part (mod scaled scale)))
-         (if (zerop digits)
-             (format nil "~A~D" (if negative "-" "") integer-part)
-             (format nil "~A~D.~v,'0D"
-                     (if negative "-" "")
-                     integer-part digits fraction-part)))))))
+    (lambda (arguments term)
+      (let* ((raw (if (eq op :float-to-float)
+                      (oracle-float-argument arguments 0 term)
+                      (oracle-int-argument arguments 0 term)))
+             (result
+               (pr:conversion-op op raw
+                                 (and source (getf source :bits))
+                                 (getf target :bits)
+                                 (getf target :signed))))
+        (if (member op '(:int-to-float :float-to-float) :test #'eq)
+            (make-rt-float :value result)
+            (make-rt-integer :value result))))))
 
 (defun builtin-extra-operator-handler (descriptor)
   (case (getf descriptor :op)
@@ -1126,7 +893,8 @@
        (let ((value (oracle-float-argument arguments 0 term))
              (digits (oracle-nat-value (nth 1 arguments) term)))
          (make-rt-string
-          :value (oracle-format-fixed-float value digits term)))))
+          :value (pr:format-fixed-float value digits
+                                        (oracle-semantics-entry :float))))))
     (:eq-char
      (lambda (arguments term)
        (oracle-rt-boolean
@@ -1999,34 +1767,35 @@
       ((string= name "std:Int.parse")
        (oracle-require-arguments-count arguments 1 term)
        (let ((string (oracle-string-argument arguments 0 term)))
-         (multiple-value-bind (ok value)
-             (oracle-parse-integer-string string)
+         (multiple-value-bind (value ok) (pr:parse-int string)
            (if ok
                (oracle-rt-maybe-some (make-rt-integer :value value))
                (oracle-rt-maybe-none)))))
       ((string= name "std:Float.parse")
        (oracle-require-arguments-count arguments 1 term)
        (let ((string (oracle-string-argument arguments 0 term)))
-         (multiple-value-bind (ok value)
-             (oracle-parse-float-string string)
+         (multiple-value-bind (value ok) (pr:parse-float string)
            (if ok
                (oracle-rt-maybe-some (make-rt-float :value value))
                (oracle-rt-maybe-none)))))
       ((string= name "std:Float.floor")
        (oracle-require-arguments-count arguments 1 term)
-       (make-rt-integer
-        :value (oracle-finite-float-round (oracle-float-argument arguments 0 term)
-                                          #'floor term)))
+       (multiple-value-bind (value err)
+           (pr:float-round (oracle-float-argument arguments 0 term) :floor
+                           (oracle-semantics-entry :float))
+         (make-rt-integer :value (oracle-pr-runtime-result value err term))))
       ((string= name "std:Float.ceil")
        (oracle-require-arguments-count arguments 1 term)
-       (make-rt-integer
-        :value (oracle-finite-float-round (oracle-float-argument arguments 0 term)
-                                          #'ceiling term)))
+       (multiple-value-bind (value err)
+           (pr:float-round (oracle-float-argument arguments 0 term) :ceil
+                           (oracle-semantics-entry :float))
+         (make-rt-integer :value (oracle-pr-runtime-result value err term))))
       ((string= name "std:Float.round")
        (oracle-require-arguments-count arguments 1 term)
-       (make-rt-integer
-        :value (oracle-finite-float-round (oracle-float-argument arguments 0 term)
-                                          #'round term)))
+       (multiple-value-bind (value err)
+           (pr:float-round (oracle-float-argument arguments 0 term) :round
+                           (oracle-semantics-entry :float))
+         (make-rt-integer :value (oracle-pr-runtime-result value err term))))
       ((string= name "std:Char.toInt")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-integer
@@ -2043,14 +1812,14 @@
       ((string= name "std:Seed.fromInt")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-seed
-        :state (logand (oracle-int-argument arguments 0 term)
-                       *oracle-seed-mask*)))
+        :state (pr:seed-from-int (oracle-int-argument arguments 0 term)
+                                 (oracle-semantics-entry :seed-prng))))
       ((string= name "std:Seed.next")
        (oracle-require-arguments-count arguments 1 term)
        (let* ((seed (oracle-require-seed (nth 0 arguments) term))
               (state (rt-seed-state seed)))
          (multiple-value-bind (next-state value)
-             (oracle-seed-next-state state)
+             (pr:seed-next state (oracle-semantics-entry :seed-prng))
            (make-rt-record
             :slots (list (make-rt-integer :value value)
                          (make-rt-seed :state next-state))))))
