@@ -279,7 +279,7 @@ export { Color }
 
 ### 工具链支持
 
-`castam test` 和 `castam fmt` 支持 `.d.ctm` 文件，`castam fmt` 会按统一的 80 列 Castam 规则格式化声明文件。直接对 `.d.ctm` 运行 `castam test` 时会收集配对 `.ctm` 与声明文件的双文件诊断，`castam run` 则要求声明文件存在可运行的 `.ctm` 实现。
+`castam check` 和 `castam fmt` 支持 `.d.ctm` 文件，`castam fmt` 会按统一的 80 列 Castam 规则格式化声明文件。直接对 `.d.ctm` 运行 `castam check` 时会收集配对 `.ctm` 与声明文件的双文件诊断，`castam run` 则要求声明文件存在可运行的 `.ctm` 实现。
 
 LSP 打开 `.d.ctm` 时会结合配对 `.ctm` 分析，诊断按实际文件归属发布，hover、跳转、引用和重命名可以在声明与实现之间联动。修改声明文件会刷新受影响的打开文档。内建的只读声明文档则使用虚拟路径 `builtins.d.ctm`，打开时不发布诊断，hover 与跳转从内建声明条目构造。
 
@@ -368,7 +368,7 @@ start: affine OSWorld(Ready)
 
 ```text
 castam run path/to/main.ctm [--entry NAME] [-- ARGS...]
-castam test path/to/main.ctm
+castam check path/to/main.ctm
 ```
 
 单文件不在当前项目清单上下文中时，文件所在目录作为模块搜索根，文件名（去掉 `.ctm`）作为模块名。当前目录有 `project.ctm` 且文件位于该项目内时，沿用清单的 `root`、`lib` 与 `entry`，命令行文件覆盖清单的 `main`。

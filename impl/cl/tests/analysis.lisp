@@ -257,7 +257,7 @@ useValue: Int = depValue")
 b: Bool = 1")))
            (declare (ignore main))
            (multiple-value-bind (code output error-output)
-               (cli-run-command (list "test" (namestring root)))
+               (cli-run-command (list "check" (namestring root)))
              (is (= 1 code))
              (is (equal "" output))
              (is (= 2 (analysis-count-message

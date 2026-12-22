@@ -62,7 +62,7 @@
                     "main: () -> Int = () => 7")
     (unwind-protect
          (multiple-value-bind (code output error-output)
-             (cli-run-command (list "test" (namestring root)))
+             (cli-run-command (list "check" (namestring root)))
            (is (= 0 code))
            (is (equal (format nil "ok~%") output))
            (is (equal "" error-output)))

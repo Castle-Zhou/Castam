@@ -6,7 +6,7 @@
 (defun cli-usage (stream)
   (write-line "Usage:" stream)
   (write-line "  castam run [project-root | file.ctm] [--module NAME] [--entry NAME] [-- ARGS...]" stream)
-  (write-line "  castam test [project-root | file.ctm] [--module NAME]" stream)
+  (write-line "  castam check [project-root | file.ctm] [--module NAME]" stream)
   (write-line "  castam repl [project-root] [--module NAME]" stream)
   (write-line "  castam fmt [--check] <file.ctm | directory>..." stream)
   (write-line "  castam lsp [--stdio]" stream)
@@ -225,7 +225,7 @@
                    :prompt-p t
                    :project-root root
                    :module-name (or module "main"))))
-      ((string= command "test")
+      ((string= command "check")
        (let ((root nil)
              (module nil)
              (index 0))

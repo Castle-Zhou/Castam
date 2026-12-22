@@ -22,7 +22,7 @@ sbcl --noinform --non-interactive \
   --eval '(asdf:test-system :castam/tests)'
 ```
 
-测试由 FiveAM 单元测试与 `tests/conformance/` 下的一致性测试组成：`accept/` 检查应通过的输入，`reject/` 检查应报出的诊断，`eval/` 检查求值结果与退出码。检查项目或单文件使用 `castam test <path>`。
+测试由 FiveAM 单元测试与 `tests/conformance/` 下的一致性测试组成：`accept/` 检查应通过的输入，`reject/` 检查应报出的诊断，`eval/` 检查求值结果与退出码。检查项目或单文件使用 `castam check <path>`。
 
 ## 运行
 
@@ -46,7 +46,7 @@ $ ./impl/cl/dist/castam repl
 | 命令 | 说明 |
 | --- | --- |
 | `castam run [project-root \| file.ctm] [--module NAME] [--entry NAME] [-- ARGS...]` | 运行项目或单文件；`--` 后的参数传给程序 |
-| `castam test [project-root \| file.ctm] [--module NAME]` | 对项目或文件做静态检查，通过时输出 `ok` |
+| `castam check [project-root \| file.ctm] [--module NAME]` | 对项目或文件做静态检查，通过时输出 `ok` |
 | `castam repl [project-root] [--module NAME]` | 启动交互式 REPL，`:help` 查看可用命令 |
 | `castam fmt [--check] <file.ctm \| directory>...` | 格式化 `.ctm` 源码；`--check` 只检查不修改 |
 | `castam lsp [--stdio]` | 在标准输入输出上启动 LSP 服务器；`--stdio` 为兼容标准编辑器客户端可接受 |

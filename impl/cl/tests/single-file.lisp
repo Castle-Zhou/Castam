@@ -92,7 +92,7 @@ main = (w0) =>
            (let ((output (make-string-output-stream))
                  (error-output (make-string-output-stream)))
              (is (= 0 (castam:run-cli
-                       (list "test" (namestring hello))
+                       (list "check" (namestring hello))
                        :output output :error-output error-output)))
              (is (equal (format nil "ok~%")
                         (get-output-stream-string output)))
