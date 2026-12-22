@@ -351,17 +351,25 @@
     ((core-lam-group-p term)
      (ftext (format nil "~S" (core-term->s-expression term))))
     ((core-app-group-p term)
-     (let* ((function (core-app-group-function term))
-            (function-doc
-              (let ((doc (repl-core-term-doc function)))
-                (if (core-pi-group-p function)
-                    (fconcat (ftext "(") doc (ftext ")"))
-                    doc))))
-       (fconcat
-        function-doc
-        (repl-doc-delimited
-         "(" ")"
-         (mapcar #'repl-core-term-doc (core-app-group-arguments term))))))
+     (if (core-equal-application-p term)
+         (destructuring-bind (left right) (core-app-group-arguments term)
+           (fconcat
+            (ftext "Equal")
+            (repl-doc-delimited
+             "(" ")"
+             (list (repl-core-term-doc left)
+                   (repl-core-term-doc right)))))
+         (let* ((function (core-app-group-function term))
+                (function-doc
+                  (let ((doc (repl-core-term-doc function)))
+                    (if (core-pi-group-p function)
+                        (fconcat (ftext "(") doc (ftext ")"))
+                        doc))))
+           (fconcat
+            function-doc
+            (repl-doc-delimited
+             "(" ")"
+             (mapcar #'repl-core-term-doc (core-app-group-arguments term)))))))
     ((core-constructor-p term)
      (let ((nat (repl-core-nat-integer term)))
        (cond
@@ -413,13 +421,6 @@
         (:string (format nil "~S" (core-literal-value term)))
         (:character (oracle-format-character (core-literal-value term)))
         (otherwise (format nil "~S" (core-literal-value term))))))
-    ((core-equal-p term)
-     (fconcat
-      (ftext "Equal")
-      (repl-doc-delimited
-       "(" ")"
-       (list (repl-core-term-doc (core-equal-left term))
-             (repl-core-term-doc (core-equal-right term))))))
     ((core-refl-p term)
      (ftext "Refl"))
     ((core-meta-p term)

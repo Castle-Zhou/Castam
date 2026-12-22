@@ -1184,8 +1184,6 @@
                  runtime-p expected-type))
     (core-multiplicity
      (values :erased nil))
-    (core-equal
-     (values :erased nil))
     (core-refl
      (values :default nil))
     (core-rewrite

@@ -127,11 +127,24 @@
   cell
   span)
 
-(defstruct core-equal
-  type
-  left
-  right
-  span)
+(defun make-equal-type-application (type-core left-core right-core &optional span)
+  (make-core-app-group
+   :function (make-core-app-group
+              :function (make-core-global :id *equal-type-id* :span span)
+              :arguments (list type-core)
+              :span span)
+   :arguments (list left-core right-core)
+   :span span))
+
+(defun core-equal-application-p (term)
+  (and (core-app-group-p term)
+       (= (length (core-app-group-arguments term)) 2)
+       (let ((outer (core-app-group-function term)))
+         (and (core-app-group-p outer)
+              (= (length (core-app-group-arguments outer)) 1)
+              (let ((head (core-app-group-function outer)))
+                (and (core-global-p head)
+                     (string= (core-global-id head) *equal-type-id*)))))))
 
 (defstruct core-refl
   type
@@ -409,12 +422,6 @@
      (if *core-meta-transform*
          (funcall *core-meta-transform* term depth)
          term))
-    (core-equal
-     (make-core-equal
-      :type (core-walk (core-equal-type term) on-var depth)
-      :left (core-walk (core-equal-left term) on-var depth)
-      :right (core-walk (core-equal-right term) on-var depth)
-      :span (core-equal-span term)))
     (core-refl
      (make-core-refl
       :type (core-walk (core-refl-type term) on-var depth)

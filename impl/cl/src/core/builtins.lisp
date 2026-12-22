@@ -348,7 +348,42 @@
      :total-p t
      :pure-p t)))
 
+(defun builtin-equal-type-definition ()
+  (let ((type-term (builtin-type-zero-term)))
+    (make-core-definition
+     :id *equal-type-id*
+     :kind :oracle
+     :signature
+     (make-core-pi-group
+      :binders (list (make-core-binder
+                      :name "A"
+                      :type (builtin-type-zero-term)
+                      :multiplicity :default
+                      :visibility :implicit
+                      :relevance :erased))
+      :result
+      (make-core-pi-group
+       :binders (list (make-core-binder
+                       :name "x"
+                       :type (make-core-var :index 0)
+                       :multiplicity :default
+                       :visibility :explicit
+                       :relevance :runtime)
+                      (make-core-binder
+                       :name "y"
+                       :type (make-core-var :index 1)
+                       :multiplicity :default
+                       :visibility :explicit
+                       :relevance :runtime))
+       :result type-term
+       :total-p nil)
+      :total-p nil)
+     :body nil
+     :total-p t
+     :pure-p t)))
+
 (defun builtin-core-definitions ()
   (append
+   (list (builtin-equal-type-definition))
    (mapcar #'builtin-numeric-type-definition *builtin-numeric-types*)
    (mapcar #'builtin-operator-definition (builtin-core-operator-descriptors))))

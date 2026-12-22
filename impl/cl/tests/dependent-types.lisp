@@ -184,6 +184,24 @@ main: () -> Nat = () => useProof(2, 3, plusComm(2, 3))"))))
 
 (test dependent-equality-explicit-type-argument
   (is (eq :ok
+          (dependent-code "f: <A: Type>(A, A) -> Type = Equal")))
+  (is (eq :ok
+          (dependent-code
+           "keepRel: (r: (<A: Type>(A, A) -> Type)) -> (<A: Type>(A, A) -> Type) = (r) => r
+f: <A: Type>(A, A) -> Type = keepRel(Equal)")))
+  (let* ((program (dependent-ok "p: Equal(1, 1) = Refl"))
+         (def (dependent-definition program "main:p"))
+         (sig (castam::core-definition-signature def))
+         (env (castam::checked-program-global-env program))
+         (value (castam::eval-core sig nil env))
+         (readback (castam::readback-value value 0)))
+    (is (castam::core-equal-application-p sig))
+    (is (castam::sem-equal-type-p value))
+    (is (castam::core-equal-application-p readback))
+    (is (equal "Equal(1, 1)"
+               (castam::repl-format-doc-string
+                (castam::repl-core-term-doc readback)))))
+  (is (eq :ok
           (dependent-code "p: Equal<Int>(1, 1) = Refl")))
   (is (eq :ok
           (dependent-code "eqOne: (Int) -> Type = (x) => Equal<Int>(x, 1)")))
@@ -191,6 +209,8 @@ main: () -> Nat = () => useProof(2, 3, plusComm(2, 3))"))))
           (dependent-code "p: Equal<Int>(True, True) = Refl")))
   (is (eq :type-mismatch
           (dependent-code "p: Equal<Int>(1, 2) = Refl")))
+  (is (eq :type-mismatch
+          (dependent-code "p: Equal(1, 2) = Refl")))
   (is (eq :arity-mismatch
           (dependent-code "p: Equal<Int, Int>(1, 1) = Refl")))
   (is (eq :arity-mismatch
@@ -450,10 +470,6 @@ bad = (n) => loop(n)"))
                   (walk (castam::core-coerce-type node)))
                  (castam::core-multiplicity
                   (walk (castam::core-multiplicity-type node)))
-                 (castam::core-equal
-                  (walk (castam::core-equal-type node))
-                  (walk (castam::core-equal-left node))
-                  (walk (castam::core-equal-right node)))
                  (castam::core-refl
                   (walk (castam::core-refl-type node))
                   (walk (castam::core-refl-value node)))
@@ -581,8 +597,8 @@ main: () -> Nat = () => countdown(3)")))
                :owner nat :name "S" :unique-id "std:Nat:ctor:S"
                :arguments (list zero)))
          (refl (castam::make-core-refl :type nat :value one))
-         (equality (castam::make-core-equal
-                    :type nat :left zero :right one)))
+         (equality (castam::make-equal-type-application
+                    nat zero one)))
     (is (eq :type-mismatch
             (kt-error-code
              (lambda ()

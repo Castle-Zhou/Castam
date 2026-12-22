@@ -3414,3 +3414,80 @@ main: () -> Int = () => PIN.answer + PIN.double(1)"))
                              pin-hover)))))
         (uiop:delete-directory-tree root :validate t
                                     :if-does-not-exist :ignore)))))
+
+(test lsp-builtin-equal-hover-and-definition
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (local-line "f: (Int) -> Int = (Equal) => Equal")
+         (source (format nil "p: Equal(1, 1) = Refl~%q: Equal<Int>(1, 1) = Refl~%~A~%" local-line)))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-request
+                1 "initialize"
+                (castam::lsp-json-object
+                 "rootUri" (castam::lsp-file-uri (namestring root))))
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri "version" 1 "text" source)))
+               (lsp-test-request
+                2 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object "line" 0 "character" 4)))
+               (lsp-test-request
+                3 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object "line" 1 "character" 4)))
+               (lsp-test-request
+                4 "textDocument/definition"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object "line" 0 "character" 4)))
+               (lsp-test-request
+                5 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 2
+                             "character" (search "Equal" local-line :start2 18))))))
+           (declare (ignore code error-output))
+           (flet ((response-result (id)
+                    (let ((resp (find id messages
+                                      :key (lambda (m)
+                                             (castam::json-object-get m "id")))))
+                      (and resp (castam::json-object-get resp "result"))))
+                  (hover-value (result)
+                    (when (and result (not (eq result :null)))
+                      (castam::json-object-get
+                       (castam::json-object-get result "contents")
+                       "value"))))
+             (let ((implicit-hover (hover-value (response-result 2)))
+                   (explicit-hover (hover-value (response-result 3)))
+                   (definition (response-result 4))
+                   (local-hover (hover-value (response-result 5))))
+               (is (and implicit-hover
+                        (search "Equal: <A: Type>" implicit-hover)))
+               (is (and explicit-hover
+                        (search "Equal: <A: Type>" explicit-hover)))
+               (is (and definition (not (eq definition :null))))
+               (when (and definition
+                          (typep definition 'castam::json-array)
+                          (plusp (length (castam::json-array-items definition))))
+                 (is (search "builtins.d.ctm"
+                             (castam::json-object-get
+                              (first (castam::json-array-items definition))
+                              "uri"))))
+               (is (and local-hover
+                        (search "Int" local-hover)
+                        (not (search "<A: Type>" local-hover)))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))

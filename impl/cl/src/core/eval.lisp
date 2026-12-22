@@ -89,6 +89,25 @@
                (null (sem-neutral-spine value)))
       (sem-neutral-head-value (sem-neutral-head value)))))
 
+(defun equal-type-from-saturated-application (value)
+  (when (and (sem-neutral-p value)
+             (eq (sem-neutral-head-kind (sem-neutral-head value)) :global)
+             (string= (sem-neutral-head-value (sem-neutral-head value))
+                      *equal-type-id*))
+    (let ((spine (sem-neutral-spine value)))
+      (when (and (= (length spine) 2)
+                 (every #'sem-neutral-app-p spine))
+        (let ((type-args (sem-neutral-app-arguments (first spine)))
+              (endpoint-args (sem-neutral-app-arguments (second spine))))
+          (when (and (= (length type-args) 1)
+                     (= (length endpoint-args) 2))
+            (return-from equal-type-from-saturated-application
+              (make-sem-equal-type
+               :type (force-semantic-value (first type-args))
+               :left (force-semantic-value (first endpoint-args))
+               :right (force-semantic-value (second endpoint-args)))))))))
+  nil)
+
 (defun apply-semantic-function (function arguments)
   (let ((function (force-semantic-value function)))
     (cond
@@ -113,12 +132,15 @@
                              (list (make-sem-neutral-app
                                     :arguments arguments)))
               :global-env (sem-neutral-global-env function))))
-       (if (semantic-type-source function)
-           (semantic-type-append-source-arguments
-            (semantic-type-copy-with-source
-             result (semantic-type-source function))
-            arguments)
-           result)))
+       (let ((applied
+               (if (semantic-type-source function)
+                   (semantic-type-append-source-arguments
+                    (semantic-type-copy-with-source
+                     result (semantic-type-source function))
+                    arguments)
+                   result)))
+         (or (equal-type-from-saturated-application applied)
+             applied))))
     ((sem-meta-p function)
      (make-sem-meta
       :cell (sem-meta-cell function)
@@ -446,16 +468,6 @@
       :arguments nil
       :term term
       :span (core-meta-span term)))
-    (core-equal
-     (make-sem-equal-type
-      :type (force-semantic-value
-             (eval-core (core-equal-type term) env global-env))
-      :left (force-semantic-value
-             (eval-core (core-equal-left term) env global-env))
-      :right (force-semantic-value
-              (eval-core (core-equal-right term) env global-env))
-      :term term
-      :span (core-equal-span term)))
     (core-refl
      (make-sem-refl
       :type (force-semantic-value

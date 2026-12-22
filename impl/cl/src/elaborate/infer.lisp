@@ -949,6 +949,15 @@
      :fields (nreverse fields)
      :span (surface-combination-type-span node))))
 
+(defun resolve-surface-type-literal-constraints (state)
+  (loop
+    (resolve-ready-constraints state)
+    (unless (some (lambda (constraint)
+                    (default-pending-constraint state constraint))
+                  (elaboration-state-constraints state))
+      (return)))
+  (resolve-ready-constraints state))
+
 (defun elaborate-surface-type (state context surface)
   (multiple-value-bind (core type)
       (elaborate-infer state context surface)
@@ -960,7 +969,7 @@
                       :expected nil
                       :actual type
                       :term core))
-    (resolve-ready-constraints state)
+    (resolve-surface-type-literal-constraints state)
     (let ((*kernel-type-position-global-env*
             (elaboration-state-global-env state))
           (*kernel-type-position-allowed-id* *current-definition-id*))
@@ -1748,18 +1757,6 @@
                     :type type
                     :span (core-multiplicity-span node))
                    replaced)))
-               (core-equal
-                (multiple-value-bind (type t-replaced)
-                    (rec (core-equal-type node) current-depth)
-                  (multiple-value-bind (left l-replaced)
-                      (rec (core-equal-left node) current-depth)
-                    (multiple-value-bind (right r-replaced)
-                        (rec (core-equal-right node) current-depth)
-                      (values
-                       (make-core-equal
-                        :type type :left left :right right
-                        :span (core-equal-span node))
-                       (or t-replaced l-replaced r-replaced))))))
                (core-refl
                 (multiple-value-bind (type t-replaced)
                     (rec (core-refl-type node) current-depth)
@@ -1945,47 +1942,6 @@
         (let ((arguments (surface-application-arguments surface)))
           (when (= (length arguments) 2)
             (values (first arguments) (second arguments) t)))))))
-
-(defun elaborate-equal-application-infer
-    (state context node type-surface left-surface right-surface span)
-  (let* ((global-env (elaboration-state-global-env state))
-         (depth (kernel-context-depth context)))
-    (multiple-value-bind (type-core type-semantic)
-        (if type-surface
-            (elaborate-surface-type state context type-surface)
-            (values nil nil))
-      (if type-semantic
-          (let ((left-core (elaborate-check state context
-                                            left-surface type-semantic))
-                (right-core (elaborate-check state context
-                                             right-surface type-semantic)))
-            (let* ((type-term (or type-core
-                                  (readback-value type-semantic depth)))
-                   (core (make-core-equal
-                          :type type-term
-                          :left left-core
-                          :right right-core
-                          :span span))
-                   (inferred
-                     (progn
-                       (resolve-ready-constraints state)
-                       (infer-core-term global-env context core))))
-              (values core inferred)))
-          (multiple-value-bind (left-core left-type)
-              (elaborate-infer state context left-surface)
-            (let* ((type-term (readback-value left-type depth))
-                   (right-core (elaborate-check state context
-                                                right-surface left-type))
-                   (core (make-core-equal
-                          :type type-term
-                          :left left-core
-                          :right right-core
-                          :span span))
-                   (inferred
-                     (progn
-                       (resolve-ready-constraints state)
-                       (infer-core-term global-env context core))))
-              (values core inferred)))))))
 
 (defun elaborate-refl-check (state context node expected-type)
   (let ((forced (force-semantic-value expected-type)))
@@ -2733,16 +2689,6 @@
                 state context
                 (first arguments) (second arguments)
                 (surface-span node))))
-            ((string= name "Equal")
-             (unless (= (length arguments) 2)
-               (elaborate-fail :arity-mismatch
-                               "Equal expects two endpoints"
-                               node))
-             (return-from elaborate-application-infer
-               (elaborate-equal-application-infer
-                state context node nil
-                (first arguments) (second arguments)
-                (surface-span node))))
             ((string= name "rewrite")
              (unless (= (length arguments) 2)
                (elaborate-fail :arity-mismatch
@@ -2758,7 +2704,7 @@
                 (surface-implicit-application-function function-surface)))
       (let ((name (surface-variable-name
                    (surface-implicit-application-function function-surface))))
-        (when (and (or (string= name "Equal") (string= name "Acc"))
+        (when (and (string= name "Acc")
                    (surface-special-name-free-p state context name))
           (let ((implicit-arguments
                   (surface-implicit-application-arguments
@@ -2773,17 +2719,11 @@
                               (format nil "~A expects two arguments" name)
                               node))
             (return-from elaborate-application-infer
-              (if (string= name "Equal")
-                  (elaborate-equal-application-infer
-                   state context node
-                   (first implicit-arguments)
-                   (first arguments) (second arguments)
-                   (surface-span node))
-                  (elaborate-acc-type-core
-                   state context node
-                   (first implicit-arguments)
-                   (first arguments) (second arguments)
-                   (surface-span node)))))))))
+              (elaborate-acc-type-core
+               state context node
+               (first implicit-arguments)
+               (first arguments) (second arguments)
+               (surface-span node)))))))
   (let* ((global-env (elaboration-state-global-env state))
          (depth (kernel-context-depth context))
          (function-surface (surface-application-function node))
@@ -2907,7 +2847,7 @@
                   (elaborate-threaded-saturate
                    state context result-core result-type
                    (surface-span node))
-                  (values result-core result-type))))))))))
+                  (values result-core result-type)))))))))))
 
 (defun namespace-combination-type (state target-name span)
   (multiple-value-bind (members target-id found)

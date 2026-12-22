@@ -345,10 +345,6 @@
      (total-walk-term (core-coerce-type term) stack))
     (core-multiplicity
      (total-walk-term (core-multiplicity-type term) stack))
-    (core-equal
-     (total-walk-term (core-equal-type term) stack)
-     (total-walk-term (core-equal-left term) stack)
-     (total-walk-term (core-equal-right term) stack))
     (core-refl
      (total-walk-term (core-refl-type term) stack)
      (total-walk-term (core-refl-value term) stack))

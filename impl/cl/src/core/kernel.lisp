@@ -121,7 +121,6 @@
     (core-newtype (core-newtype-span term))
     (core-coerce (core-coerce-span term))
     (core-multiplicity (core-multiplicity-span term))
-    (core-equal (core-equal-span term))
     (core-refl (core-refl-span term))
     (core-rewrite (core-rewrite-span term))
     (core-acc (core-acc-span term))
@@ -1584,13 +1583,6 @@
     (core-multiplicity
      (core-term-target-var-occurs-p
       (core-multiplicity-type term) targets depth))
-    (core-equal
-     (or (core-term-target-var-occurs-p
-          (core-equal-type term) targets depth)
-         (core-term-target-var-occurs-p
-          (core-equal-left term) targets depth)
-         (core-term-target-var-occurs-p
-          (core-equal-right term) targets depth)))
     (core-refl
      (or (core-term-target-var-occurs-p
           (core-refl-type term) targets depth)
@@ -1778,30 +1770,6 @@
          :env (kernel-env-for-context context)
          :global-env global-env
          :span (core-rec-group-span term))))))
-
-(defun kernel-infer-equal (global-env context term)
-  (let* ((type-term (core-equal-type term))
-         (type-universe (infer-core-term global-env context type-term)))
-    (kernel-require-universe type-universe type-term)
-    (let ((domain (kernel-evaluate-type global-env context type-term)))
-      (dolist (endpoint (list (core-equal-left term)
-                              (core-equal-right term)))
-        (kernel-check-type-term-globals endpoint)
-        (let ((endpoint-type (infer-core-term global-env context endpoint)))
-          (multiple-value-bind (ok reason)
-              (convert-type endpoint-type domain)
-            (unless ok
-              (kernel-error :type-mismatch
-                            "equality endpoint type does not match equality type"
-                            :span (core-equal-span term)
-                            :term endpoint
-                            :expected domain
-                            :actual endpoint-type
-                            :reason reason)))))
-      (make-sem-universe
-       :level (sem-universe-level type-universe)
-       :term term
-       :span (core-equal-span term)))))
 
 (defun kernel-infer-refl (global-env context term)
   (let* ((type-term (core-refl-type term))
@@ -2262,8 +2230,6 @@
        (kernel-infer-coerce global-env context term))
       (core-multiplicity
        (kernel-infer-multiplicity-type global-env context term))
-      (core-equal
-       (kernel-infer-equal global-env context term))
       (core-refl
        (kernel-infer-refl global-env context term))
       (core-rewrite
@@ -2891,10 +2857,6 @@
                     (contains (core-coerce-type node))))
                (core-multiplicity
                 (contains (core-multiplicity-type node)))
-               (core-equal
-                (or (contains (core-equal-type node))
-                    (contains (core-equal-left node))
-                    (contains (core-equal-right node))))
                (core-refl
                 (or (contains (core-refl-type node))
                     (contains (core-refl-value node))))
@@ -3050,13 +3012,6 @@
     (core-multiplicity
      (core-term-contains-parameter-index-p
       (core-multiplicity-type term) param-index depth))
-    (core-equal
-     (or (core-term-contains-parameter-index-p
-          (core-equal-type term) param-index depth)
-         (core-term-contains-parameter-index-p
-          (core-equal-left term) param-index depth)
-         (core-term-contains-parameter-index-p
-          (core-equal-right term) param-index depth)))
     (core-refl
      (or (core-term-contains-parameter-index-p
           (core-refl-type term) param-index depth)

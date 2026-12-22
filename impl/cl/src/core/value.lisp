@@ -1,6 +1,7 @@
 (in-package #:castam)
 
 (defparameter *bool-type-id* "std:Bool")
+(defparameter *equal-type-id* "std:Equal")
 (defparameter *true-constructor-name* "True")
 (defparameter *false-constructor-name* "False")
 (defparameter *true-constructor-unique-id* "std:True")

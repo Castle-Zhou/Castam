@@ -301,11 +301,11 @@
       :level (level->core-at (sem-universe-level value) depth)
       :span (sem-universe-span value)))
     ((sem-equal-type-p value)
-     (make-core-equal
-      :type (readback-value (sem-equal-type-type value) depth)
-      :left (readback-value (sem-equal-type-left value) depth)
-      :right (readback-value (sem-equal-type-right value) depth)
-      :span (sem-equal-type-span value)))
+     (make-equal-type-application
+      (readback-value (sem-equal-type-type value) depth)
+      (readback-value (sem-equal-type-left value) depth)
+      (readback-value (sem-equal-type-right value) depth)
+      (sem-equal-type-span value)))
     ((sem-refl-p value)
      (make-core-refl
       :type (readback-value (sem-refl-type value) depth)

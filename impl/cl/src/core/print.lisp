@@ -136,11 +136,6 @@
        ,(core-term->s-expression (core-multiplicity-type term))))
     (core-meta
      `(:meta ,(meta-cell-id (core-meta-cell term))))
-    (core-equal
-     `(:equal
-       ,(core-term->s-expression (core-equal-type term))
-       ,(core-term->s-expression (core-equal-left term))
-       ,(core-term->s-expression (core-equal-right term))))
     (core-refl
      `(:refl
        ,(core-term->s-expression (core-refl-type term))

@@ -737,11 +737,6 @@
                             (sem-acc-type-type evidence-type)
                             global-env)
         :span (core-wf-rec-span term))))
-    (core-equal
-     (erasure-error :type-term-in-runtime
-                    "equality type term reached runtime erasure"
-                    :span (core-equal-span term)
-                    :term term))
     (core-refl
      (erasure-error :proof-term-in-runtime
                     "Refl proof term reached runtime erasure"
@@ -834,7 +829,7 @@
 
 (defun core-signature-proof-result-p (term)
   (cond
-    ((or (core-equal-p term) (core-acc-p term)) t)
+    ((or (core-equal-application-p term) (core-acc-p term)) t)
     ((core-pi-group-p term)
      (core-signature-proof-result-p (core-pi-group-result term)))
     ((core-lam-group-p term)

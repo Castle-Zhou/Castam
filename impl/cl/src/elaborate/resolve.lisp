@@ -446,7 +446,8 @@
          (cons "Unit" "std:Unit")
          (cons "IO" "std:IO")
          (cons "World" "std:World")
-         (cons "TypeUniverse" "std:TypeUniverse"))))
+         (cons "TypeUniverse" "std:TypeUniverse")
+         (cons "Equal" *equal-type-id*))))
 
 (defparameter *builtin-value-names* nil)
 
