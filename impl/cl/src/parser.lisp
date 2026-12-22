@@ -140,7 +140,7 @@
              (token-lexeme (parser-peek parser))))))
 
 (defparameter *surface-keywords*
-  '("affine" "as" "choice" "do" "else" "erase" "export" "exportImpl"
+  '("affine" "as" "choice" "decide" "do" "else" "erase" "export" "exportImpl"
     "if" "impl" "import" "importImpl" "impossible" "in" "interface"
     "let" "linear" "mutual" "namespace" "newtype" "oracle" "rewrite"
     "then" "total" "where"))
@@ -1296,6 +1296,11 @@
             (make-surface-variable
              :name "rewrite"
              :span (token-span token)))))
+     ((parser-keyword-p parser "decide")
+      (let ((token (parser-consume parser)))
+        (make-surface-variable
+         :name "decide"
+         :span (token-span token))))
      ((parser-keyword-p parser "interface")
       (parse-interface parser))
      ((parser-keyword-p parser "mutual")

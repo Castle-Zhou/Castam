@@ -418,7 +418,7 @@
    (list (make-core-global :id global-id :span span))))
 
 (defun pattern-binding-relevance (binding)
-  (if (or (sem-universe-p (pattern-binding-type binding))
+  (if (or (mc-erased-type-p (pattern-binding-type binding))
           (eq (pattern-binding-multiplicity binding) :erased))
       :erased
       :runtime))
@@ -1222,7 +1222,7 @@
                            value-type (kernel-context-depth cur)))
                (value-multiplicity
                  (core-expression-known-multiplicity state cur core-value))
-               (relevance (if (sem-universe-p value-type)
+               (relevance (if (mc-erased-type-p value-type)
                               :erased
                               :runtime))
                (binder (make-core-binder
@@ -4368,7 +4368,7 @@
              (type-term (readback-value
                          value-type (kernel-context-depth cur)))
              (relevance
-               (if (sem-universe-p value-type) :erased :runtime))
+               (if (mc-erased-type-p value-type) :erased :runtime))
              (definition
                (safe-evaluate-core-in-env core-value nil global-env))
              (binder
@@ -4600,7 +4600,7 @@
         (let* ((name (surface-binding-name binding))
                (type-term (readback-value
                            value-type (kernel-context-depth cur)))
-               (relevance (if (sem-universe-p value-type)
+               (relevance (if (mc-erased-type-p value-type)
                               :erased
                               :runtime))
                (binder (make-core-binder
@@ -6285,7 +6285,7 @@
             (setf group-context
                   (kernel-context-extend
                    group-context name type-semantic
-                   :relevance (if (sem-universe-p type-semantic)
+                   :relevance (if (mc-erased-type-p type-semantic)
                                   :erased
                                   :runtime)
                    :span (surface-binding-span binding)))))
@@ -6388,6 +6388,142 @@
                :arguments (list step result)
                :span (surface-span step)))))))
 
+(defun decide-application-p (state context surface)
+  (and (surface-application-p surface)
+       (surface-variable-p (surface-application-function surface))
+       (string= (surface-variable-name
+                 (surface-application-function surface))
+                "decide")
+       (surface-special-name-free-p state context "decide")))
+
+(defun prelude-dec-type (global-env proposition-type)
+  (handler-case
+      (let* ((definition (lookup-core-definition global-env "std:Dec"))
+             (body (and definition (core-definition-body definition))))
+        (when body
+          (let ((dec-fun (force-semantic-value (eval-core body nil global-env))))
+            (force-semantic-value
+             (apply-semantic-function dec-fun (list proposition-type))))))
+    (error () nil)))
+
+(defun elaborate-decide (state context surface expected-type)
+  (let ((arguments (surface-application-arguments surface))
+        (global-env (elaboration-state-global-env state))
+        (context (ensure-kernel-context context)))
+    (unless (= (length arguments) 1)
+      (elaborate-fail :arity-mismatch
+                      "decide expects exactly one Dec argument"
+                      surface))
+    (let ((dec-surface (first arguments))
+          (depth (kernel-context-depth context)))
+      (multiple-value-bind (dec-core prop-type dec-of-prop)
+          (let ((forced-expected (and expected-type
+                                      (force-semantic-value expected-type))))
+            (if (and forced-expected (not (sem-meta-p forced-expected)))
+                (let ((expected-dec (prelude-dec-type global-env forced-expected)))
+                  (unless (and expected-dec (sem-choice-type-p expected-dec))
+                    (elaborate-fail :type-mismatch
+                                    "decide could not form a Dec target type"
+                                    surface))
+                  (values (elaborate-check state context dec-surface expected-dec)
+                          forced-expected
+                          expected-dec))
+                (multiple-value-bind (inferred-core inferred-type)
+                    (elaborate-infer state context dec-surface)
+                  (let ((forced-type (force-semantic-value inferred-type)))
+                    (unless (sem-choice-type-p forced-type)
+                      (elaborate-fail :type-mismatch
+                                      "decide expects an argument of type Dec(P)"
+                                      dec-surface
+                                      :actual inferred-type))
+                    (let* ((yes-spec
+                             (find-if
+                              (lambda (spec)
+                                (string= (core-constructor-spec-name spec)
+                                         "Yes"))
+                              (sem-choice-constructor-specs forced-type)))
+                           (payloads
+                             (and yes-spec
+                                  (eval-choice-payload-types forced-type yes-spec)))
+                           (prop-type
+                             (and payloads
+                                  (force-semantic-value (first payloads))))
+                           (dec-of-prop
+                             (and prop-type
+                                  (prelude-dec-type global-env prop-type))))
+                      (unless (and (listp payloads)
+                                   (= (length payloads) 1)
+                                   dec-of-prop
+                                   (convert-type forced-type dec-of-prop))
+                        (elaborate-fail :type-mismatch
+                                        "decide expects an argument of type Dec(P)"
+                                        dec-surface
+                                        :actual inferred-type))
+                      (when expected-type
+                        (ensure-elaborate-type-compatible
+                         state expected-type prop-type context depth
+                         (surface-span surface) surface))
+                      (values inferred-core prop-type dec-of-prop))))))
+        (handler-case
+            (let ((*kernel-type-position-global-env* global-env)
+                  (*kernel-type-position-allowed-id* *current-definition-id*))
+              (kernel-check-type-term-globals dec-core))
+          (core-type-error (condition)
+            (elaborate-fail
+             (core-type-error-code condition)
+             (core-type-error-message condition)
+             dec-surface)))
+        (let* ((value
+                 (handler-case
+                     (force-semantic-value
+                      (kernel-evaluate-type global-env context dec-core))
+                   (core-eval-error (condition)
+                     (elaborate-fail
+                      :decide-stuck
+                      (format nil "decide evaluation failed: ~A"
+                              (core-eval-error-message condition))
+                      dec-surface))))
+               (ctor-name (and (sem-constructor-p value)
+                               (sem-constructor-name value)))
+               (spec (and ctor-name
+                          (find-choice-constructor-spec-by-key
+                           dec-of-prop ctor-name
+                           (sem-constructor-unique-id value))))
+               (owner-ok (and spec
+                              (convert-type (sem-constructor-owner value)
+                                            dec-of-prop))))
+          (unless (and ctor-name spec owner-ok)
+            (elaborate-fail :decide-stuck
+                            "decide failed: decider did not reduce to a Dec constructor"
+                            dec-surface))
+          (cond
+            ((string= ctor-name "No")
+             (elaborate-fail :decide-refuted
+                             "decide failed: proposition was refuted by decider"
+                             dec-surface))
+            ((string= ctor-name "Yes")
+             (let ((args (sem-constructor-arguments value)))
+               (unless (= (length args) 1)
+                 (elaborate-fail :decide-stuck
+                                 "decide failed: unexpected Dec payload arity"
+                                 dec-surface))
+               (let ((proof-core (readback-value (first args) depth)))
+                 (handler-case
+                     (check-core-term global-env context proof-core prop-type)
+                   (core-type-error (condition)
+                     (elaborate-fail
+                      :type-mismatch
+                      (format nil "decide proof failed type check: ~A"
+                              (core-type-error-message condition))
+                      surface)))
+                 (if expected-type
+                     proof-core
+                     (values proof-core prop-type)))))
+            (t
+             (elaborate-fail :decide-stuck
+                             "decide failed: unexpected Dec constructor"
+                             dec-surface))))))))
+
 (defun elaborate-infer-raw (state context surface)
   (when (surface-rewrite-block-p surface)
     (return-from elaborate-infer-raw
@@ -6399,6 +6535,8 @@
        (elaborate-variable-infer state context surface))
       ((surface-literal-p surface)
        (elaborate-literal-infer state context surface))
+      ((decide-application-p state context surface)
+       (elaborate-decide state context surface nil))
       ((surface-application-p surface)
        (elaborate-application-infer state context surface))
       ((surface-projection-p surface)
@@ -6588,6 +6726,8 @@
        :type expected-type
        :context context))
     (cond
+      ((decide-application-p state context surface)
+       (elaborate-decide state context surface expected-type))
       ((and (surface-infix-p surface)
             (string= (surface-infix-operator surface) "|>"))
        (elaborate-pipe-check state context surface expected-type))

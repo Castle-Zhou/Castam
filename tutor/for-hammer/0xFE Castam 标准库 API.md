@@ -108,6 +108,18 @@ Less = (m, n) => {
 decLess: (m: Nat, n: Nat) -> Dec(Less(m, n))
 wfNatLess: erase WellFounded(Less)
 
+decEqNat: (n: Nat, m: Nat) -> Dec(Equal(n, m))
+decEqBool: (x: Bool, y: Bool) -> Dec(Equal(x, y))
+
+DecEq = interface (A: Type) => {
+  decEq: (x: A, y: A) -> Dec(Equal(x, y))
+}
+decEqList: <A: Type | DecEq(A)>(xs: List(A), ys: List(A)) -> Dec(Equal(xs, ys))
+```
+
+等式判定另提供接口 `DecEq(A)`（方法 `decEq`），内置实例有 `DecEq(Nat)`、`DecEq(Bool)` 和 `DecEq(List(A))`（需 `A` 满足 `DecEq(A)`）。编译期证明指令 `decide(expr)` 用 `Dec` 结果直接证明当前目标命题（详见 [0x0E](<0x0E Castam 证明与等式.md>)“DecEq 与 decide”）。
+
+```ctm
 Pred: (Nat, Nat) -> Type
 Pred = (y, x) => Equal(S(y), x)
 wfPred: (n: Nat) -> Acc(Pred, n)

@@ -1,6 +1,6 @@
 # 0x0E Castam 证明与等式
 
-> 核心 prelude 已提供本章用到的 `plus`、`cong`、`sym`、`trans`、`plusZLeft`、`plusZRight`、`plusS`、`plusComm`、`Dec`、`noZS`、`noSZ` 与 `sInjective`，`Equal`、`Refl`、`rewrite` 是核心内建定义。下面为了讲解证明过程会写出它们的定义或片段；实际程序中直接使用这些名字即可，不要重复声明。
+> 核心 prelude 已提供本章用到的 `plus`、`cong`、`sym`、`trans`、`plusZLeft`、`plusZRight`、`plusS`、`plusComm`、`Dec`、`decEqNat`、`DecEq`、`decEq`、`noZS`、`noSZ` 与 `sInjective`，`Equal`、`Refl` 是核心内建定义，`rewrite`、`decide` 是核心关键字。下面为了讲解证明过程会写出它们的定义或片段；实际程序中直接使用这些名字即可，不要重复声明。
 
 ## 命题即类型
 
@@ -272,19 +272,17 @@ decEq12: Dec(Equal(1, 2))
 decEq12 = No(no12)
 ```
 
-`noZS`、`noSZ`、`sInjective` 已由标准库提供，下面展示它们的证明思路。先写两个“构造子不同”的反证：
+`noZS`、`noSZ`、`sInjective` 已由标准库提供。注意 prelude 中的精确签名如下：`noZS` 处理 `Equal(S(n), Z)`，`noSZ` 处理 `Equal(Z, S(n))`，两者都把自然数 `n` 和证明 `p` 作为两个显式参数接收：
 
 ```ctm
-noZS: (k: Nat) -> Equal(Z, S(k)) -> Void
-noZS = (k, @Refl) => impossible
+noZS: (n: Nat, Equal(S(n), Z)) -> Void
+noZS = (n, p) => p |> ((@Refl) => impossible)
 
-noSZ: (k: Nat) -> Equal(S(k), Z) -> Void
-noSZ = (k, @Refl) => impossible
+noSZ: (n: Nat, Equal(Z, S(n))) -> Void
+noSZ = (n, p) => p |> ((@Refl) => impossible)
 ```
 
-`@Refl` 匹配 `Equal(Z, S(k))` 或 `Equal(S(k), Z)` 时，`Z` 和 `S(k)` 归约后不同，这个分支不可能，所以用 `impossible`。
-
-`S(k)` 和 `S(j)` 的分支要先知道 `S` 是单射：
+`@Refl` 匹配时 `Z` 和 `S(k)` 归约后不同，这个分支不可能，所以用 `impossible`。`sInjective` 则说明 `S` 是单射（证明思路如下）：
 
 ```ctm
 sInjective: <k: Nat, j: Nat>(Equal(S(k), S(j))) -> Equal(k, j)
@@ -293,31 +291,66 @@ sInjective = <k, j>(@Refl) => Refl
 
 如果 `S(k)` 等于 `S(j)`，`@Refl` 模式会让 `S(k)` 和 `S(j)` 统一，`k` 和 `j` 也跟着统一。所以分支里的 `Refl` 就是 `Equal(k, j)` 的证明。
 
-有了 `sInjective`，`noSS` 可以写成：
-
-```ctm
-noSS: <k: Nat, j: Nat>(c: Equal(k, j) -> Void)
-   -> Equal(S(k), S(j)) -> Void
-noSS = <k, j>(c, p) => c(sInjective(p))
-```
-
-`p` 是 `Equal(S(k), S(j))` 的证明，`sInjective(p)` 把它变成 `Equal(k, j)`，再交给 `c`，得到 `Void`。
-
-现在 `decEqNat` 可以写完整：
+prelude 中的 `decEqNat` 组合这几个引理和 `cong` 完成自然数等式判定（以下即 prelude 中的实际定义）：
 
 ```ctm
 decEqNat: (n: Nat, m: Nat) -> Dec(Equal(n, m))
-decEqNat <- (@Z, Z) => Yes(Refl)
-  <| (@Z, S(k)) => No(noZS(k))
-  <| (@S(k), Z) => No(noSZ(k))
-  <| (@S(k), S(j)) =>
+decEqNat <-
+  (@Z, @Z) => Yes(Refl)
+  <| (@Z, @S(k)) => No(p => noSZ(k, p))
+  <| (@S(k), @Z) => No(p => noZS(k, p))
+  <| (@S(k), @S(j)) =>
     decEqNat(k, j) |> (
       (@Yes(p)) => Yes(cong(S, p))
-      <| (@No(c)) => No(noSS(c))
+      <| (@No(c)) => No(p2 => c(sInjective(p2)))
     )
 ```
 
-`Z` / `Z` 直接 `Yes(Refl)`。`Z` / `S(k)` 和 `S(k)` / `Z` 用 `noZS` / `noSZ`。`S(k)` / `S(j)` 先递归判定 `k` 和 `j`。`Yes(p)` 时用 `cong(S, p)` 得到 `Equal(S(k), S(j))` 的证明。`No(c)` 时用 `noSS(c)` 得到反证。
+`Z` / `Z` 直接 `Yes(Refl)`。`Z` / `S(k)` 和 `S(k)` / `Z` 分别用 `noSZ` / `noZS` 包装反证。`S(k)` / `S(j)` 先递归判定 `k` 和 `j`。`Yes(p)` 时用 `cong(S, p)` 得到 `Equal(S(k), S(j))` 的证明；`No(c)` 时用 `sInjective` 从 `Equal(S(k), S(j))` 反证中提取 `Equal(k, j)` 交给 `c`，得到 `Void`。
+
+## DecEq 与 decide
+
+自然数、布尔等类型的相等可以用 `Dec(Equal(x, y))` 表达可判定性。为了让等式判定也能按接口组合和泛型调用，prelude 提供 `DecEq` 接口及 `decEq` 方法：
+
+```ctm
+DecEq = interface (A: Type) => {
+  decEq: (x: A, y: A) -> Dec(Equal(x, y))
+}
+```
+
+prelude 已提供 `DecEq(Nat)`、`DecEq(Bool)` 实例，以及 `DecEq(List(A))` 实例（当 `A` 满足 `DecEq(A)` 约束时可用，方法由 `decEqList` 提供）。`Nat` 实例的方法体就是 `decEqNat`。在顶层有具体类型实例时可直接调用 `decEq(...)`，在泛型函数中也可以用约束调用：
+
+```ctm
+viaInst: Dec(Equal<Nat>(3, 3))
+viaInst = decEq(3, 3)
+
+genDec: <A: Type | DecEq(A)>(x: A, y: A) -> Dec(Equal(x, y))
+genDec = (x, y) => decEq(x, y)
+```
+
+写类型注解时注意：数字字面量默认类型是 `Int`，而 `decEqNat` 作用在 `Nat` 上；给自然数等式写注解时使用 `Equal<Nat>(x, y)`（或给元素使用带 `Nat` 类型的列表），避免默认成 `Int` 导致类型域不一致。
+
+`decide(expr)` 是核心关键字形式的特殊指令，用 `Dec` 判定器在编译期直接交出当前命题的证明，省去手动从 `Yes`/`No` 分支里拆证明的过程：
+
+```ctm
+lessExample: Less(2, 5)
+lessExample = decide(decLess(2, 5))
+
+eqExample: Equal<Nat>(2, 2)
+eqExample = decide(decEq(2, 2))
+
+listEqExample: Equal<List(Nat)>([2, 3], [2, 3])
+listEqExample = decide(decEq([2, 3], [2, 3]))
+```
+
+`decide(expr)` 的规则如下：
+
+- 必须恰好接收 1 个参数，且参数类型是 `Dec(P)`（缺省或多传参数报 `arity-mismatch`，非 `Dec` 参数报 `type-mismatch`）。在已知目标类型 `P` 的位置，`P` 取自期望类型；没有类型注解的位置会从参数的 `Dec(P)` 类型推断出 `P`，例如 `x = decide(decLess(1, 3))` 得到 `Less(1, 3)`。
+- 参数的 core 项引用的全局定义必须 pure 且 total（复用类型级计算门禁）；不满足时报相应的 `non-total-in-type` / 纯度错误，判定不会执行死循环。
+- 编译器在类型检查时把参数求值到结果：得到 `Yes(p)` 时，把 `p` 作为证明项交给内核按目标类型 `P` 再做一次类型检查，通过后作为整个 `decide(expr)` 表达式的结果；得到 `No(...)` 时报 `decide-refuted`（命题被判定为假）。
+- 如果参数是未绑定的局部判定变量，或者含自由变量导致判定器无法归约成 `Yes` / `No`，报 `decide-stuck`。因此 `decide` 适合判定器能算完的具体命题；`Equal(plus(n, Z), n)` 这类含自由变量的引理仍需用归纳引理 `plusZRight(n)` 或显式等式推导。
+
+`decide` 产出的仍是普通的 `Equal` / `P` 证明项，运行时照常擦除，不会给程序增加判定器或证明的运行时开销。
 
 ## 等式理论约定
 

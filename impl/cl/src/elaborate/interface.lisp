@@ -404,7 +404,8 @@
               (declare (ignore type-semantic))
               (push (make-interface-method
                      :name method-name
-                     :type-core type-core
+                     :type-core (zonk-core-term type-core state
+                                               (kernel-context-depth cur))
                      :span (surface-span signature))
                     methods)
               (record-semantic-definition

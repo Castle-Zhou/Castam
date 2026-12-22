@@ -1,0 +1,2 @@
+bad: (n: Nat, d: Dec(Less(n, 5))) -> Less(n, 5)
+bad = (n, d) => decide(d)

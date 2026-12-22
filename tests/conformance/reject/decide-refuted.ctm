@@ -1,0 +1,2 @@
+bad: Equal<Nat>(2, 3)
+bad = decide(decEqNat(2, 3))

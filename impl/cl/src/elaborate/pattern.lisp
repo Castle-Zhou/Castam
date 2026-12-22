@@ -205,7 +205,7 @@
     (t nil)))
 
 (defun match-binding-relevance (binding)
-  (if (or (sem-universe-p (pattern-binding-type binding))
+  (if (or (mc-erased-type-p (pattern-binding-type binding))
           (eq (pattern-binding-multiplicity binding) :erased))
       :erased
       :runtime))
@@ -351,7 +351,7 @@
            :type (readback-value subject-type depth)
            :multiplicity :default
            :visibility :explicit
-           :relevance (if (sem-universe-p subject-type)
+           :relevance (if (mc-erased-type-p subject-type)
                           :erased
                           :runtime)
            :span span)))
@@ -459,7 +459,10 @@
                  (loop for index from 0 below payload-count
                        for payload-type in payload-types
                        for payload-mult =
-                         (core-constructor-payload-multiplicity spec index)
+                         (effective-constructor-payload-multiplicity
+                          payload-type
+                          (core-constructor-payload-multiplicity
+                           spec index))
                        collect (make-core-binder
                                 :name (format nil "$pattern-payload~D" index)
                                 :type (readback-value payload-type depth)
@@ -467,7 +470,7 @@
                                 (stored-multiplicity payload-mult)
                                 :visibility :explicit
                                 :relevance
-                                (if (or (sem-universe-p payload-type)
+                                (if (or (mc-erased-type-p payload-type)
                                         (eq payload-mult :erased))
                                     :erased
                                     :runtime))))
@@ -531,8 +534,10 @@
                                        (apply-match-refinements
                                         payload-type refinements)
                                        (make-sem-neutral-var (+ depth index))
-                                       (core-constructor-payload-multiplicity
-                                        spec index)))))
+                                       (effective-constructor-payload-multiplicity
+                                        payload-type
+                                        (core-constructor-payload-multiplicity
+                                         spec index))))))
             (multiple-value-bind (matched-core matched-type)
                 (compile-pattern-items
                  state refined-alt-context items shifted-bindings
@@ -573,7 +578,7 @@
                                                :multiplicity :default
                                                :visibility :explicit
                                                :relevance
-                                               (if (sem-universe-p
+                                               (if (mc-erased-type-p
                                                     payload-type)
                                                    :erased
                                                    :runtime))))
@@ -1479,14 +1484,17 @@
                  (loop for index from 0 below payload-count
                        for payload-type in payload-types
                        for payload-mult =
-                         (core-constructor-payload-multiplicity spec index)
+                         (effective-constructor-payload-multiplicity
+                          payload-type
+                          (core-constructor-payload-multiplicity
+                           spec index))
                        collect (make-core-binder
                                 :name (format nil "$branch-payload~D" index)
                                 :type (readback-value payload-type depth)
                                 :multiplicity (stored-multiplicity payload-mult)
                                 :visibility :explicit
                                 :relevance
-                                (if (or (sem-universe-p payload-type)
+                                (if (or (mc-erased-type-p payload-type)
                                         (eq payload-mult :erased))
                                     :erased
                                     :runtime)
@@ -1537,8 +1545,10 @@
                                          payload-type refinements)
                                   :value payload-value
                                   :multiplicity
-                                  (core-constructor-payload-multiplicity
-                                   spec index))))
+                                  (effective-constructor-payload-multiplicity
+                                   payload-type
+                                   (core-constructor-payload-multiplicity
+                                    spec index)))))
                  (new-rest-columns
                    (mapcar (lambda (rest-column)
                              (shift-refine-column

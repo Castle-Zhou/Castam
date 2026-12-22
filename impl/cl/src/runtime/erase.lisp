@@ -156,8 +156,11 @@
 
 (defun constructor-payload-erased-p (binder payload-type spec index)
   (or (core-binder-erased-p binder payload-type)
-      (eq (core-constructor-payload-multiplicity spec index) :erased)
-      (sem-universe-p payload-type)))
+      (eq (effective-constructor-payload-multiplicity
+           payload-type
+           (core-constructor-payload-multiplicity spec index))
+          :erased)
+      (mc-erased-type-p payload-type)))
 
 (defun erase-variable-index (context index term)
   (let ((flags (erase-context-erased-flags context)))
@@ -490,10 +493,11 @@
         (loop for argument in arguments
               for payload-type in payload-types
               for index from 0
-              do (unless (or (sem-universe-p payload-type)
-                             (eq (core-constructor-payload-multiplicity
-                                  spec index)
-                                 :erased))
+              do (unless (eq (effective-constructor-payload-multiplicity
+                              payload-type
+                              (core-constructor-payload-multiplicity
+                               spec index))
+                             :erased)
                    (push (erase-check context argument
                                       payload-type global-env)
                          erased-arguments)))

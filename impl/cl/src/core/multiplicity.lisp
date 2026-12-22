@@ -67,6 +67,12 @@
        (null (sem-choice-constructor-specs value)))
       (t nil))))
 
+(defun effective-constructor-payload-multiplicity (payload-type payload-mult)
+  (if (and (not (eq payload-mult :erased))
+           (mc-erased-type-p payload-type))
+      :erased
+      payload-mult))
+
 (defun semantic-value-kind-tag (value)
   (cond
     ((sem-pi-group-p value) :pi)
@@ -878,8 +884,10 @@
                 for payload-type in payload-types
                 for index from 0
                 do (let* ((payload-mult
-                            (core-constructor-payload-multiplicity
-                             spec index))
+                            (effective-constructor-payload-multiplicity
+                             payload-type
+                             (core-constructor-payload-multiplicity
+                              spec index)))
                           (universe-p
                             (handler-case
                                 (sem-universe-p

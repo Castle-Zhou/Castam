@@ -131,7 +131,7 @@
         },
         {
           "name": "keyword.other.ctm",
-          "match": "\\b(?:where|do|in|as|rewrite)\\b"
+          "match": "\\b(?:where|do|in|as|rewrite|decide)\\b"
         },
         {
           "name": "storage.type.ctm",

@@ -1,0 +1,10 @@
+lessA: Less(2, 5) = decide(decLess(2, 5))
+
+eqA: Equal<Nat>(2, 2) = decide(decEqNat(2, 2))
+
+viaIface: Equal<Nat>(3, 3) = decide(decEq(3, 3))
+
+viaList: Equal<List(Nat)>([2, 3], [2, 3]) = decide(decEq([2, 3], [2, 3]))
+
+inferred = decide(decLess(1, 3))
+inferredCheck: Less(1, 3) = inferred

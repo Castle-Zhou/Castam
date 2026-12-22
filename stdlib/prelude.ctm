@@ -2006,6 +2006,81 @@ decLess <-
       <| (@No(f)) => No(p => f({ k = p.k, proof = sInjective(p.proof) }))
     )
 
+decEqNat: (n: Nat, m: Nat) -> Dec(Equal(n, m))
+decEqNat <-
+  (@Z, @Z) => Yes(Refl)
+  <| (@Z, @S(k)) => No(p => noSZ(k, p))
+  <| (@S(k), @Z) => No(p => noZS(k, p))
+  <| (@S(k), @S(j)) =>
+    decEqNat(k, j) |> (
+      (@Yes(p)) => Yes(cong(S, p))
+      <| (@No(c)) => No(p2 => c(sInjective(p2)))
+    )
+
+decEqBool: (x: Bool, y: Bool) -> Dec(Equal(x, y))
+decEqBool <-
+  (@True, @True) => Yes(Refl)
+  <| (@False, @False) => Yes(Refl)
+  <| (@True, @False) => No(p => p |> ((@Refl) => impossible))
+  <| (@False, @True) => No(p => p |> ((@Refl) => impossible))
+
+DecEq = interface (A: Type) => { decEq: (x: A, y: A) -> Dec(Equal(x, y)) }
+
+DecEq(Nat) = impl {
+  decEq = decEqNat
+}
+
+DecEq(Bool) = impl {
+  decEq = decEqBool
+}
+
+listConsCong: <A: Type, x: A, y: A, xs: List(A), ys: List(A)>(
+  p: Equal(x, y),
+  q: Equal(xs, ys)
+) ->
+  Equal<List(A)>(Cons(x, xs), Cons(y, ys))
+listConsCong = (@Refl, @Refl) => Refl
+
+listEqHead: <A: Type, x: A, y: A, xs: List(A), ys: List(A)>(
+  Equal<List(A)>(Cons(x, xs), Cons(y, ys))
+) ->
+  Equal(x, y)
+listEqHead = p => p |> ((@Refl) => Refl)
+
+listEqTail: <A: Type, x: A, y: A, xs: List(A), ys: List(A)>(
+  Equal<List(A)>(Cons(x, xs), Cons(y, ys))
+) ->
+  Equal(xs, ys)
+listEqTail = p => p |> ((@Refl) => Refl)
+
+noNilCons: <A: Type, h: A, t: List(A)>(erase Equal<List(A)>(Nil, Cons(h, t))) ->
+  Void
+noNilCons = p => p |> ((@Refl) => impossible)
+
+noConsNil: <A: Type, h: A, t: List(A)>(erase Equal<List(A)>(Cons(h, t), Nil)) ->
+  Void
+noConsNil = p => p |> ((@Refl) => impossible)
+
+decEqList: <A: Type | DecEq(A)>(xs: List(A), ys: List(A)) -> Dec(Equal(xs, ys))
+decEqList <- <A: Type | DecEq(A)>(
+  (@Nil, @Nil) => Yes(Refl)
+  <| (@Nil, @Cons(b, bs)) => No(p => noNilCons(p))
+  <| (@Cons(a, rest), @Nil) => No(p => noConsNil(p))
+  <| (@Cons(a, rest), @Cons(b, bs)) =>
+    decEq(a, b) |> (
+      (@Yes(p)) =>
+        decEqList<A>(rest, bs) |> (
+          (@Yes(q)) => Yes(listConsCong(p, q))
+          <| (@No(c)) => No(r => c(listEqTail(r)))
+        )
+      <| (@No(c)) => No(r => c(listEqHead(r)))
+    )
+)
+
+DecEq(List(A)) = impl <A: Type | DecEq(A)> {
+  decEq = (left, right) => decEqList<A>(left, right)
+}
+
 accPlus: (y: Nat, k: Nat, h: Acc(Less, plus(y, k))) -> Acc(Less, y)
 accPlus <-
   (y, @Z, h) => rewrite(sym(plusZRight(y)), h)

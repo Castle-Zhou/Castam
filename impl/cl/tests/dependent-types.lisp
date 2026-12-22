@@ -809,3 +809,59 @@ withLet <-
 v = r.as + r.let
 "))
       "keyword record field keys remain allowed"))
+
+(test dependent-decide-and-deceq
+  (dolist (source
+           (list
+            "lessA: Less(2, 5) = decide(decLess(2, 5))"
+            "eqA: Equal<Nat>(2, 2) = decide(decEqNat(2, 2))"
+            "viaIface: Equal<Nat>(3, 3) = decide(decEq(3, 3))"
+            "viaList: Equal<List(Nat)>([2, 3], [2, 3]) = decide(decEq([2, 3], [2, 3]))"
+            "inferred = decide(decLess(1, 3))
+checkT: Less(1, 3) = inferred"
+            "genUse: (n: Nat, m: Nat) -> Dec(Equal(n, m))
+genUse = (n, m) => decEq(n, m)"
+            "eqMeth: (n: Nat, m: Nat) -> Dec(Equal(n, m))
+eqMeth = (n, m) => decEq(n, m)"
+            "SelfEqI = interface (A: Type) => { selfEq: (x: A) -> Equal(x, x) }
+SelfEqI(Nat) = impl { selfEq = x => Refl }
+tUse: (x: Nat) -> Equal(x, x)
+tUse = x => selfEq(x)"
+            "forwardDec: (d: Dec(Equal<Nat>(1, 1))) -> Dec(Equal<Nat>(1, 1))
+forwardDec = d => d |> ((@Yes(p)) => Yes(p) <| (@No(c)) => No(c))"))
+    (is (eq :ok (dependent-raw-code source)))))
+
+(test dependent-decide-diagnostics
+  (is (eq :decide-refuted
+          (dependent-raw-code "bad: Equal<Nat>(2, 3) = decide(decEqNat(2, 3))")))
+  (is (eq :decide-refuted
+          (dependent-raw-code "bad: Less(5, 2) = decide(decLess(5, 2))")))
+  (is (eq :decide-stuck
+          (dependent-raw-code
+           "bad: (n: Nat, d: Dec(Less(n, 5))) -> Less(n, 5) = (n, d) => decide(d)")))
+  (is (eq :type-mismatch (dependent-raw-code "bad = decide(1)")))
+  (is (eq :arity-mismatch (dependent-raw-code "bad = decide()")))
+  (is (eq :arity-mismatch
+          (dependent-raw-code "bad = decide(decLess(1, 2), decLess(1, 2))")))
+  (is (eq :non-total-in-type
+          (dependent-raw-code
+           "loopDec: (n: Nat) -> Dec(Equal<Nat>(n, n))
+loopDec <- n => loopDec(n)
+bad: Equal<Nat>(1, 1) = decide(loopDec(1))"))))
+
+(test dependent-decide-runtime-erasure
+  (let ((program (dependent-ok
+                  "eqP: Equal<Nat>(2, 2) = decide(decEqNat(2, 2))")))
+    (let* ((erased (castam::erase-program program))
+           (ids (mapcar #'castam::erased-definition-id
+                        (castam::erased-program-definitions erased))))
+      (is (not (member "main:eqP" ids :test #'string=)))))
+  (is (equal "2"
+             (dependent-format
+              "yesTag: (d: Dec(Equal<Nat>(2, 2))) -> Bool
+yesTag = d => d |> ((@Yes(p)) => True <| (@No(c)) => False)
+noTag: (d: Dec(Equal<Nat>(3, 2))) -> Bool
+noTag = d => d |> ((@Yes(p)) => False <| (@No(c)) => True)
+lessK: (d: Dec(Less(2, 5))) -> Nat
+lessK = d => d |> ((@Yes(p)) => p.k <| (@No(c)) => 99)
+main: () -> Nat = () => if yesTag(decEq(2, 2)) && noTag(decEq(3, 2)) then lessK(decLess(2, 5)) else 99"))))
