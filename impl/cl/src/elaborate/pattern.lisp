@@ -1095,7 +1095,67 @@
        (coverage-acc-covered-p
         state matrix first-type rest-types rest-values next-level nil))
       (t
-       nil))))
+       (coverage-family-covered-p
+        state matrix first-type rest-types rest-values next-level)))))
+
+(defun coverage-family-covered-p
+    (state matrix first-type rest-types rest-values next-level)
+  (let* ((global-env (elaboration-state-global-env state))
+         (info (family-case-schemas global-env first-type)))
+    (unless info
+      (return-from coverage-family-covered-p nil))
+    (let* ((candidates (family-case-all-candidates info))
+           (names (mapcar (lambda (c) (core-constructor-spec-name (cdr c)))
+                          candidates)))
+      (dolist (row matrix)
+        (let ((pat (unwrap-pattern-named (first row))))
+          (when (and (surface-constructor-pattern-p pat)
+                     (not (member (surface-constructor-pattern-name pat) names
+                                  :test #'string=)))
+            (elaborate-fail :unknown-constructor
+                            (format nil "indexed family has no constructor ~S"
+                                    (surface-constructor-pattern-name pat))
+                            pat))))
+      (if (null candidates)
+          t
+          (let ((all-ok t)
+                (spine-args (core-family-info-spine-args info)))
+            (dolist (candidate candidates)
+              (let* ((spec (cdr candidate))
+                     (name (core-constructor-spec-name spec))
+                     (uid (core-constructor-spec-unique-id spec))
+                     (plan (family-case-branch-plan info name uid next-level)))
+                (multiple-value-bind (status context-substitutions all-substs index-values)
+                    (family-case-unify-branch plan spine-args next-level)
+                  (declare (ignore index-values))
+                  (unless (eq status :impossible)
+                    (let* ((payload-types
+                             (family-case-plan-payload-types plan all-substs))
+                           (bc (length (core-family-branch-plan-index-binder-types plan)))
+                           (payload-count (length payload-types))
+                           (payloads
+                             (loop for j from 0 below payload-count
+                                   collect (make-sem-neutral-var (+ next-level bc j))))
+                           (refined-rest-types
+                             (mapcar (lambda (ty)
+                                       (apply-match-refinements ty context-substitutions))
+                                     rest-types))
+                           (refined-rest-values
+                             (mapcar (lambda (val)
+                                       (apply-match-refinements val context-substitutions))
+                                     rest-values))
+                           (specialized
+                             (coverage-specialize-constructor
+                              matrix name payload-count
+                              (or (core-constructor-spec-span spec) nil))))
+                      (unless (patterns-covered-p
+                               state
+                               (append payload-types refined-rest-types)
+                               (append payloads refined-rest-values)
+                               specialized
+                               (+ next-level bc payload-count))
+                        (setf all-ok nil)))))))
+            all-ok)))))
 
 (defun branch-patterns-covered-p
     (state parameter-types parameter-values pattern-rows next-level)
@@ -1105,7 +1165,8 @@
 (defun pattern-exhaustive-p (state context pattern subject-type)
   (let ((global-env (elaboration-state-global-env state)))
     (when (and (pattern-contains-constructor-p pattern)
-               (not (kernel-resolve-choice-value global-env subject-type)))
+               (not (or (kernel-resolve-choice-value global-env subject-type)
+                        (family-case-schemas global-env subject-type))))
       (elaborate-fail :not-a-choice
                       "constructor pattern requires a choice type"
                       pattern
@@ -1907,6 +1968,189 @@
      (nreverse specialized-rows)
      result-type-value span)))
 
+(defun compile-branch-family-column
+    (state context info column rest-columns rows result-type-value span)
+  (let* ((candidates (family-case-all-candidates info))
+         (spine-args (core-family-info-spine-args info))
+         (depth (kernel-context-depth context))
+         (subject-core (branch-column-core column))
+         (subject-type (branch-column-type column))
+         (alternatives nil))
+    (dolist (candidate candidates)
+      (let* ((spec (cdr candidate))
+             (name (core-constructor-spec-name spec))
+             (uid (core-constructor-spec-unique-id spec))
+             (plan (family-case-branch-plan info name uid depth)))
+        (multiple-value-bind (status context-substitutions all-substs index-values)
+            (family-case-unify-branch plan spine-args depth)
+          (declare (ignore index-values))
+          (unless (eq status :impossible)
+            (let* ((bc (length (core-family-branch-plan-index-binder-types plan)))
+                   (payload-types
+                     (family-case-plan-payload-types plan all-substs))
+                   (payload-count (length payload-types))
+                   (refined-outer
+                     (family-case-context-refine context context-substitutions))
+                   (plan-index-types
+                     (family-case-plan-index-binder-types plan all-substs))
+                   (index-binders nil)
+                   (idx-context refined-outer))
+              (loop for ty in plan-index-types
+                    for j from 0
+                    do (let ((b (make-core-binder
+                                 :name (format nil "$index-binder~D" j)
+                                 :type (readback-value ty (+ depth j))
+                                 :multiplicity :default
+                                 :visibility :explicit
+                                 :relevance :erased
+                                 :span span)))
+                         (setf index-binders (append index-binders (list b)))
+                         (setf idx-context
+                               (kernel-context-extend
+                                idx-context (core-binder-name b) ty
+                                :multiplicity :default :visibility :explicit
+                                :relevance :erased :span span))))
+              (let ((binders nil)
+                    (branch-context idx-context))
+                (loop for payload-type in payload-types
+                      for index from 0
+                      do (let* ((payload-mult
+                                  (effective-constructor-payload-multiplicity
+                                   payload-type
+                                   (core-constructor-payload-multiplicity
+                                    spec index)))
+                                (b (make-core-binder
+                                    :name (format nil "$branch-payload~D" index)
+                                    :type (readback-value payload-type (+ depth bc index))
+                                    :multiplicity (stored-multiplicity payload-mult)
+                                    :visibility :explicit
+                                    :relevance
+                                    (if (or (mc-erased-type-p payload-type)
+                                            (eq payload-mult :erased))
+                                        :erased
+                                        :runtime)
+                                    :span span)))
+                           (setf binders (append binders (list b)))
+                           (setf branch-context
+                                 (kernel-context-extend
+                                  branch-context (core-binder-name b) payload-type
+                                  :multiplicity (core-binder-multiplicity b)
+                                  :visibility (core-binder-visibility b)
+                                  :relevance (core-binder-relevance b)
+                                  :span span))))
+                (let* ((payload-columns
+                         (loop for index from 0 below payload-count
+                               for payload-type in payload-types
+                               for b in binders
+                               collect (make-branch-column
+                                        :core (make-core-var
+                                               :index (- payload-count 1 index)
+                                               :span span)
+                                        :type payload-type
+                                        :value (make-sem-neutral-var (+ depth bc index))
+                                        :multiplicity
+                                        (core-effective-binder-multiplicity b))))
+                       (new-rest-columns
+                         (mapcar
+                          (lambda (rest-column)
+                            (make-branch-column
+                             :core (core-shift (branch-column-core rest-column)
+                                               (+ payload-count bc) 0)
+                             :type (apply-match-refinements
+                                    (branch-column-type rest-column)
+                                    context-substitutions)
+                             :value (apply-match-refinements
+                                     (branch-column-value rest-column)
+                                     context-substitutions)
+                             :multiplicity (branch-column-multiplicity rest-column)))
+                          rest-columns))
+                       (refined-result-type
+                         (apply-match-refinements result-type-value context-substitutions))
+                       (specialized-rows nil))
+                  (dolist (row rows)
+                    (let* ((pattern (first (branch-row-patterns row)))
+                           (pinfo (branch-pattern-decompose
+                                   pattern subject-core subject-type
+                                   (branch-column-multiplicity column)))
+                           (kind (branch-pattern-info-kind pinfo))
+                           (shifted-info-bindings
+                             (mapcar (lambda (binding)
+                                       (refine-pattern-binding-for-branch
+                                        binding (+ payload-count bc)
+                                        context-substitutions))
+                                     (branch-pattern-info-bindings pinfo)))
+                           (shifted-row-bindings
+                             (mapcar (lambda (binding)
+                                       (refine-pattern-binding-for-branch
+                                        binding (+ payload-count bc)
+                                        context-substitutions))
+                                     (branch-row-bindings row)))
+                           (row-branch (branch-row-branch row)))
+                      (cond
+                        ((and (eq kind :constructor)
+                              (branch-constructor-pattern-matches-p
+                               (branch-pattern-info-pattern pinfo) spec))
+                         (let* ((constructor-pattern
+                                  (branch-pattern-info-pattern pinfo))
+                                (arguments
+                                  (surface-constructor-pattern-arguments
+                                   constructor-pattern)))
+                           (when (= (length arguments) payload-count)
+                             (push (make-branch-row
+                                    :patterns (append arguments
+                                                      (rest (branch-row-patterns row)))
+                                    :bindings (merge-row-bindings
+                                               shifted-row-bindings
+                                               shifted-info-bindings pattern)
+                                    :branch row-branch)
+                                   specialized-rows))))
+                        ((eq kind :irrefutable)
+                         (push (make-branch-row
+                                :patterns
+                                (append (make-list payload-count
+                                                   :initial-element
+                                                   (make-surface-wildcard-pattern
+                                                    :span span))
+                                        (rest (branch-row-patterns row)))
+                                :bindings (merge-row-bindings
+                                           shifted-row-bindings
+                                           shifted-info-bindings pattern)
+                                :branch row-branch)
+                               specialized-rows)))))
+                  (when specialized-rows
+                    (record-semantic-occurrence
+                     state :name name
+                     :span (prefix-span span (length name) 1)
+                     :target-kind :constructor
+                     :target-id (core-constructor-spec-unique-id spec)
+                     :type (constructor-callable-type
+                            state refined-outer
+                            (core-family-branch-plan-choice-type plan)
+                            spec payload-types)
+                     :context refined-outer)
+                    (push
+                     (make-core-case-alternative
+                      :constructor-name name
+                      :constructor-unique-id uid
+                      :binders binders
+                      :index-binders index-binders
+                      :body (compile-branch-matrix
+                             state branch-context
+                             (append payload-columns new-rest-columns)
+                             (nreverse specialized-rows)
+                             refined-result-type span)
+                      :span span)
+                     alternatives)))))))))
+    (let* ((result-term (readback-value result-type-value depth))
+           (motive (make-case-motive subject-core subject-type result-term depth span)))
+      (make-core-case
+       :scrutinee subject-core
+       :scrutinee-type (readback-value subject-type depth)
+       :result-type result-term
+       :motive motive
+       :alternatives (nreverse alternatives)
+       :span span))))
+
 (defun compile-branch-matrix
     (state context columns rows result-type-value span)
   (cond
@@ -1963,11 +2207,19 @@
                  state context column (rest columns) rows
                  result-type-value span))
                (t
-                (elaborate-fail :not-a-choice
-                                "constructor pattern requires a choice type"
-                                nil
-                                :span span
-                                :actual subject-type)))))))))
+                (let ((info (and (sem-neutral-p forced-type)
+                                 (family-case-schemas
+                                  (elaboration-state-global-env state)
+                                  forced-type))))
+                  (if info
+                      (compile-branch-family-column
+                       state context info column (rest columns) rows
+                       result-type-value span)
+                      (elaborate-fail :not-a-choice
+                                      "constructor pattern requires a choice type"
+                                      nil
+                                      :span span
+                                      :actual subject-type)))))))))))
 
 (defun branch-pattern-matrix-rows (branches param-count)
   (mapcar

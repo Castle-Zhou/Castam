@@ -193,8 +193,11 @@
                              :value function)))))
 
 (defun runtime-case-alternative-matches-p (alternative constructor)
-  (equal (erased-case-alternative-tag alternative)
-         (rt-constructor-tag constructor)))
+  (and (equal (erased-case-alternative-tag alternative)
+              (rt-constructor-tag constructor))
+       (let ((alt-name (erased-case-alternative-constructor-name alternative))
+             (ctor-name (rt-constructor-name constructor)))
+         (or (null alt-name) (null ctor-name) (string= alt-name ctor-name)))))
 
 (defstruct runtime-queue
   (head nil)

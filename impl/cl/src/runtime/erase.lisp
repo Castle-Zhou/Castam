@@ -578,6 +578,102 @@
                                           (core-case-result-type term)))))))
         (values extended constructor-value branch-result-type)))))
 
+(defun erase-family-case-alternative
+    (context term family-info result-type motive-value alternative global-env)
+  (let* ((kernel-context (erase-context-kernel-context context))
+         (depth (kernel-context-depth kernel-context))
+         (name (core-case-alternative-constructor-name alternative))
+         (unique-id (core-case-alternative-constructor-unique-id alternative))
+         (binders (core-case-alternative-binders alternative))
+         (index-binders (core-case-alternative-index-binders alternative))
+         (bc (length index-binders))
+         (plan (family-case-branch-plan family-info name unique-id depth)))
+    (unless plan
+      (erasure-error :internal-invariant
+                     "family case alternative constructor is missing"
+                     :span (core-case-alternative-span alternative) :term alternative))
+    (multiple-value-bind (status context-substitutions all-substs index-values)
+        (family-case-unify-branch plan (core-family-info-spine-args family-info) depth)
+      (declare (ignore index-values))
+      (when (or (eq status :impossible)
+                (core-case-alternative-impossible-p alternative))
+        (erasure-error :internal-invariant
+                       "impossible family case alternative reached erasure"
+                       :span (core-case-alternative-span alternative)
+                       :term alternative))
+      (let* ((branch-choice
+               (family-apply-substs (core-family-branch-plan-choice-type plan)
+                                    all-substs))
+             (spec (core-family-branch-plan-spec plan))
+             (payload-types (family-case-plan-payload-types plan all-substs))
+             (plan-index-types
+               (family-case-plan-index-binder-types plan all-substs))
+             (refined-kctx
+               (family-case-context-refine kernel-context context-substitutions))
+             (cur-context
+               (make-erase-context
+                :kernel-context refined-kctx
+                :erased-flags (erase-context-erased-flags context))))
+        (loop for ib in index-binders
+              for ib-type in plan-index-types
+              do (setf cur-context (erase-kernel-extend cur-context ib ib-type t)))
+        (let ((runtime-binders nil))
+          (loop for binder in binders
+                for payload-type in payload-types
+                for index from 0
+                do (let ((erased-p
+                           (constructor-payload-erased-p
+                            binder payload-type spec index)))
+                     (unless erased-p
+                       (push (core-binder-name binder) runtime-binders))
+                     (setf cur-context
+                           (erase-kernel-extend cur-context binder payload-type erased-p))))
+          (let* ((payload-neutrals
+                   (loop for j from 0 below (length binders)
+                         collect (make-sem-neutral-var (+ depth bc j))))
+                 (constructor-value
+                   (make-sem-constructor
+                    :owner branch-choice :owner-term nil
+                    :name name :unique-id unique-id
+                    :arguments payload-neutrals :term nil
+                    :span (core-case-alternative-span alternative)))
+                 (branch-type
+                   (if motive-value
+                       (apply-semantic-function motive-value (list constructor-value))
+                       (kernel-evaluate-type global-env refined-kctx
+                                             (core-case-result-type term)))))
+            (dolist (sub all-substs)
+              (setf branch-type
+                    (kernel-subst-semantic branch-type (car sub) (cdr sub))))
+            (make-erased-case-alternative
+             :tag (erase-choice-constructor-tag branch-choice spec)
+             :constructor-name name
+             :constructor-unique-id unique-id
+             :binders (nreverse runtime-binders)
+             :body (erase-check cur-context
+                                (core-case-alternative-body alternative)
+                                (or branch-type result-type) global-env)
+             :span (core-case-alternative-span alternative))))))))
+
+(defun erase-family-case-infer (context term global-env family-info)
+  (let* ((kernel-context (erase-context-kernel-context context))
+         (result-type (infer-core-term global-env kernel-context term))
+         (scrutinee-term (core-case-scrutinee term))
+         (scrutinee-type (infer-core-term global-env kernel-context scrutinee-term))
+         (scrutinee (erase-check context scrutinee-term scrutinee-type global-env))
+         (motive-term (core-case-motive term))
+         (motive-value (when motive-term
+                         (kernel-evaluate-type global-env kernel-context motive-term)))
+         (alternatives nil))
+    (dolist (alternative (core-case-alternatives term))
+      (push (erase-family-case-alternative
+             context term family-info result-type motive-value alternative global-env)
+            alternatives))
+    (make-erased-case
+     :scrutinee scrutinee
+     :alternatives (nreverse alternatives)
+     :span (core-case-span term))))
+
 (defun erase-case-infer (context term global-env)
   (let* ((kernel-context (erase-context-kernel-context context))
          (result-type (infer-core-term global-env kernel-context term))
@@ -586,10 +682,14 @@
                                           scrutinee-term))
          (choice (kernel-resolve-choice-value global-env scrutinee-type)))
     (unless choice
-      (erasure-error :internal-invariant
-                     "case scrutinee is not a choice"
-                     :span (core-case-span term)
-                     :term term))
+      (let ((family-info (family-case-schemas global-env scrutinee-type)))
+        (if family-info
+            (return-from erase-case-infer
+              (erase-family-case-infer context term global-env family-info))
+            (erasure-error :internal-invariant
+                           "case scrutinee is not a choice"
+                           :span (core-case-span term)
+                           :term term))))
     (let ((scrutinee (erase-check context scrutinee-term
                                   scrutinee-type global-env))
           (alternatives nil))

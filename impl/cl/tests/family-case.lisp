@@ -133,3 +133,60 @@
       (is (not (null (kt-error-code
                       (lambda ()
                         (castam::infer-core-term ge ctx3 (funcall make-case (list nil-alt bad-alt))))))))))))
+
+(defun fc-run-format (src)
+  (let ((r (castam:run-source src)))
+    (if (castam::diagnostic-p r)
+        (list :diagnostic (castam::diagnostic-code r) (castam::diagnostic-message r))
+        (castam::oracle-format-value r))))
+
+(defun fc-check-code (src)
+  (let ((r (castam:check-source src)))
+    (and (castam::diagnostic-p r) (castam::diagnostic-code r))))
+
+(test indexed-family-erase-pattern-v1-functions
+  (is (equal "0"
+             (fc-run-format
+              (format nil "f: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%f <- <A: Type, n: erase Nat>(~% (@Nil) => Z~% <| (@Cons(x, rest)) => S(f(rest)))~%main: () -> Nat = () => f(replicate(0, 5))~%"))))
+  (is (equal "3"
+             (fc-run-format
+              (format nil "f: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%f <- <A: Type, n: erase Nat>(~% (@Nil) => Z~% <| (@Cons(x, rest)) => S(f(rest)))~%main: () -> Nat = () => f(replicate(3, 5))~%"))))
+  (is (equal "Some(5)"
+             (fc-run-format
+              (format nil "f: total <A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A)~%f <- <A: Type, n: erase Nat>(~% (@Nil) => None~% <| (@Cons(x, rest)) => Some(x))~%main: () -> Maybe(Int) = () => f(replicate(3, 5))~%"))))
+  (is (equal "1"
+             (fc-run-format
+              (format nil "f: total <A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A)~%f <- <A: Type, n: erase Nat>(~% (@Cons(x, rest)) => rest)~%main: () -> Nat = () => lengthVect(f(replicate(2, 7)))~%"))))
+  (is (equal "2"
+             (fc-run-format
+              (format nil "f: total <A: Type, B: Type, n: erase Nat>(A -> B, Vect(n, A)) -> Vect(n, B)~%f <- <A: Type, B: Type, n: erase Nat>(~% (g, @Nil) => Nil~% <| (g, @Cons(x, rest)) => Cons(g(x), f(g, rest)))~%main: () -> Nat = () => lengthVect(f((x) => addInt(x, 1), replicate(2, 7)))~%"))))
+  (is (equal "[9, 9]"
+             (fc-run-format
+              (format nil "f: total <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)~%f <- <A: Type, n: erase Nat>(~% (@Nil) => Nil~% <| (@Cons(x, rest)) => Cons(x, f(rest)))~%main: () -> List(Int) = () => f(replicate(2, 9))~%"))))
+  (is (equal "2"
+             (fc-run-format
+              (format nil "f: total <A: Type, B: Type, C: Type, n: erase Nat>((A, B) -> C, Vect(n, A), Vect(n, B)) -> Vect(n, C)~%f <- <A: Type, B: Type, C: Type, n: erase Nat>(~% (g, @Nil, @Nil) => Nil~% <| (g, @Cons(x, rest), @Cons(y, rest2)) => Cons(g(x, y), f(g, rest, rest2)))~%main: () -> Nat = () => lengthVect(f((a, b) => addInt(a, b), replicate(2, 3), replicate(2, 4)))~%"))))
+  (is (equal "5"
+             (fc-run-format
+              (format nil "f: total <A: Type, n: erase Nat, m: erase Nat>(Vect(n, A), Vect(m, A)) -> Vect(plus(n, m), A)~%f <- <A: Type, n: erase Nat, m: erase Nat>(~% (@Nil, ys) => ys~% <| (@Cons(x, rest), ys) => Cons(x, f(rest, ys)))~%main: () -> Nat = () => lengthVect(f(replicate(2, 1), replicate(3, 2)))~%")))))
+
+(test indexed-family-user-defined-mvect
+  (is (equal "4"
+             (fc-run-format
+              (format nil "MyV: (Nat, Type) -> Type~%MyV <- (@Z, A) => choice { VNil } <| (@S(k), A) => choice { VCons(A, MyV(k, A)) }~%f: total <A: Type, n: erase Nat>(MyV(n, A)) -> Nat~%f <- <A: Type, n: erase Nat>(~% (@VNil) => Z~% <| (@VCons(x, rest)) => S(f(rest)))~%rep: <A: Type>(n: Nat, x: A) -> MyV(n, A)~%rep <- (@Z, x) => VNil <| (@S(k), x) => VCons(x, rep(k, x))~%main: () -> Nat = () => f(rep(4, 1))~%"))))
+  (is (equal "2"
+             (fc-run-format
+              (format nil "MyV: (Nat, Type) -> Type~%MyV <- (@Z, A) => choice { VNil } <| (@S(k), A) => choice { VCons(A, MyV(k, A)) }~%f: total <A: Type, B: Type, n: erase Nat>(A -> B, MyV(n, A)) -> MyV(n, B)~%f <- <A: Type, B: Type, n: erase Nat>(~% (g, @VNil) => VNil~% <| (g, @VCons(x, rest)) => VCons(g(x), f(g, rest)))~%rep: <A: Type>(n: Nat, x: A) -> MyV(n, A)~%rep <- (@Z, x) => VNil <| (@S(k), x) => VCons(x, rep(k, x))~%cnt: total <n: erase Nat>(MyV(n, Int)) -> Nat~%cnt <- <n: erase Nat>(~% (@VNil) => Z~% <| (@VCons(x, rest)) => S(cnt(rest)))~%main: () -> Nat = () => cnt(f((x) => addInt(x, 1), rep(2, 3)))~%")))))
+
+(test indexed-family-negative-and-boundary-cases
+  (is (eq :not-total
+          (fc-check-code
+           (format nil "f: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%f <- <A: Type, n: erase Nat>(~% (@Nil) => Z)~%main: () -> Int = () => 0~%"))))
+  (is (eq :not-a-choice
+          (fc-check-code
+           (format nil "f: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%f = <A: Type, n: erase Nat>(xs) => let @Cons(x, rest) = xs else Z in Z~%main: () -> Int = () => 0~%")))))
+
+(test indexed-family-type-level-reduction
+  (is (null
+       (fc-check-code
+        (format nil "myLen: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%myLen <- <A: Type, n: erase Nat>(~% (@Nil) => Z~% <| (@Cons(x, rest)) => S(myLen(rest)))~%proof: Equal<Nat>(myLen<Int, 2>(Cons(5, Cons(6, Nil))), S(S(Z))) = Refl~%main: () -> Int = () => 0~%")))))
