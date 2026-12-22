@@ -41,7 +41,8 @@
   (multiplicity :default)
   definition-path
   definition-span
-  details)
+  details
+  context-binders)
 
 (defstruct semantic-definition
   name
@@ -61,10 +62,23 @@
      :end-line (span-start-line span)
      :end-column (+ (span-start-column span) start-offset length))))
 
+(defvar *semantic-occurrence-context* nil)
+
+(defun context-binder-names (context)
+  (when context
+    (mapcar (lambda (binding)
+              (let ((name (kernel-binding-name binding)))
+                (and name
+                     (plusp (length name))
+                     (not (char= (char name 0) #\$))
+                     name)))
+            (kernel-context-bindings
+             (ensure-kernel-context context)))))
+
 (defun record-semantic-occurrence
     (state &key name span target-kind target-id type
            (multiplicity :default)
-           definition-path definition-span details)
+           definition-path definition-span details context)
   (when state
     (push (make-semantic-occurrence
            :name name
@@ -76,11 +90,15 @@
            :multiplicity multiplicity
            :definition-path definition-path
            :definition-span definition-span
-           :details details)
+           :details details
+           :context-binders
+           (context-binder-names
+            (or context *semantic-occurrence-context*)))
           (elaboration-state-semantic-occurrences state))))
 
 (defun record-parameter-occurrence
-    (state name span type definition-span &key (multiplicity :default))
+    (state name span type definition-span
+           &key (multiplicity :default) context)
   (record-semantic-occurrence
    state
    :name name
@@ -91,10 +109,12 @@
    :multiplicity multiplicity
    :definition-path *diagnostic-path*
    :definition-span definition-span
-   :details (list :parameter-p t)))
+   :details (list :parameter-p t)
+   :context context))
 
 (defun record-local-binding-occurrence
-    (state name span type definition-span &key (multiplicity :default))
+    (state name span type definition-span
+           &key (multiplicity :default) context)
   (record-semantic-occurrence
    state
    :name name
@@ -105,7 +125,8 @@
    :multiplicity multiplicity
    :definition-path *diagnostic-path*
    :definition-span definition-span
-   :details (list :local-binding-p t)))
+   :details (list :local-binding-p t)
+   :context context))
 
 (defun span-equal-p (left right)
   (and left right
@@ -125,7 +146,7 @@
                 (<= (span-end-column inner)
                     (span-end-column outer))))))
 
-(defun record-pattern-binding (state binding)
+(defun record-pattern-binding (state binding &optional context)
   (let ((span (pattern-binding-span binding)))
     (record-local-binding-occurrence
      state
@@ -133,13 +154,14 @@
      span
      (pattern-binding-type binding)
      span
-     :multiplicity (pattern-binding-multiplicity binding))))
+     :multiplicity (pattern-binding-multiplicity binding)
+     :context context)))
 
-(defun record-pattern-plan-bindings (state plan pattern)
+(defun record-pattern-plan-bindings (state plan pattern &optional context)
   (let ((outer (surface-span pattern)))
     (dolist (binding (pattern-plan-bindings plan))
       (when (span-contained-p (pattern-binding-span binding) outer)
-        (record-pattern-binding state binding)))))
+        (record-pattern-binding state binding context)))))
 
 (defun constructor-callable-type
     (state context choice-type spec &optional payload-types)
@@ -269,29 +291,107 @@
          :span span :path path :documentation documentation))
       (when (surface-binding-p item)
         (record-surface-choice-definitions
-         state (surface-binding-value item) path)))))
+         state (surface-binding-value item) path resolved-definition)))))
 
-(defun record-surface-choice-definitions (state node path)
+(defun constructor-definition-signature (definition spec)
+  (let* ((id (and definition (core-definition-id definition)))
+         (body (and definition (core-definition-body definition)))
+         (outer-binders nil)
+         (span (core-constructor-spec-span spec)))
+    (when (and id body)
+      (loop while (core-lam-group-p body)
+            do (setf outer-binders
+                     (append outer-binders
+                             (core-lam-group-binders body))
+                     body (core-lam-group-body body)))
+      (loop while (core-newtype-p body)
+            do (setf body (core-newtype-underlying body)))
+      (when (core-choice-p body)
+        (let* ((outer-count (length outer-binders))
+               (payload-types
+                 (core-constructor-spec-payload-types spec))
+               (payload-count (length payload-types))
+               (outer-pi-binders
+                 (mapcar (lambda (binder)
+                           (let ((copy (copy-core-binder binder)))
+                             (setf (core-binder-visibility copy) :implicit)
+                             copy))
+                         outer-binders))
+               (payload-binders
+                 (loop for payload-type in payload-types
+                       for index from 0
+                       for payload-multiplicity =
+                         (core-constructor-payload-multiplicity spec index)
+                       collect (make-core-binder
+                                :name (format nil "$constructor-arg~D" index)
+                                :type (core-shift payload-type index 0)
+                                :multiplicity
+                                (if (eq payload-multiplicity :erased)
+                                    :default
+                                    payload-multiplicity)
+                                :visibility :explicit
+                                :relevance
+                                (if (eq payload-multiplicity :erased)
+                                    :erased
+                                    :runtime)
+                                :span span)))
+               (result-term
+                 (if (null outer-binders)
+                     (make-core-global :id id :span span)
+                     (make-core-app-group
+                      :function (make-core-global :id id :span span)
+                      :arguments
+                      (loop for index from 0 below outer-count
+                            collect (make-core-var
+                                     :index (+ (- outer-count 1 index)
+                                               payload-count)
+                                     :span span))
+                      :span span))))
+          (make-core-pi-group
+           :binders (append outer-pi-binders payload-binders)
+           :result result-term
+           :total-p nil
+           :span span))))))
+
+(defun record-surface-choice-definitions (state node path &optional definition)
   (cond
     ((surface-choice-p node)
-     (dolist (constructor (surface-choice-constructors node))
-       (let* ((name (surface-constructor-name constructor))
-              (unique (lookup-unique-constructor state name)))
-         (record-semantic-definition
-          state :name name :id (when unique
-                                 (unique-constructor-entry-unique-id unique))
-          :kind :constructor :signature nil
-          :span (surface-span constructor) :path path
-          :documentation nil))))
+     (let* ((body (and definition (core-definition-body definition))))
+       (loop while (core-lam-group-p body)
+             do (setf body (core-lam-group-body body)))
+       (loop while (core-newtype-p body)
+             do (setf body (core-newtype-underlying body)))
+       (let ((specs (when (core-choice-p body)
+                      (core-choice-constructors body))))
+         (dolist (constructor (surface-choice-constructors node))
+           (let* ((name (surface-constructor-name constructor))
+                  (unique (lookup-unique-constructor state name))
+                  (spec (find-if
+                         (lambda (candidate)
+                           (string= (core-constructor-spec-name candidate)
+                                    name))
+                         specs)))
+             (record-semantic-definition
+              state :name name :id (when unique
+                                     (unique-constructor-entry-unique-id
+                                      unique))
+              :kind :constructor
+              :signature (and spec
+                              (constructor-definition-signature
+                               definition spec))
+              :span (prefix-span (surface-span constructor)
+                                 (length name))
+              :path path
+              :documentation nil))))))
     ((surface-newtype-p node)
      (record-surface-choice-definitions
-      state (surface-newtype-type node) path))
+      state (surface-newtype-type node) path definition))
     ((surface-lambda-p node)
      (record-surface-choice-definitions
-      state (surface-lambda-body node) path))
+      state (surface-lambda-body node) path definition))
     ((surface-branches-p node)
      (dolist (branch (surface-branches-branches node))
-       (record-surface-choice-definitions state branch path)))))
+       (record-surface-choice-definitions state branch path definition)))))
 
 (define-condition castam-elaboration-error (error)
   ((diagnostic

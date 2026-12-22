@@ -3536,3 +3536,70 @@ plusCommBlock <-
            (is (member "rewrite" castam::*lsp-keywords* :test #'string=)))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-hover-generic-constructor-types
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "Deque = (A: Type) => choice { MkDeque(List(A)) }
+dequeItems: <A: Type>(Deque(A)) -> List(A)
+dequeItems <- <A: Type>(
+  (@MkDeque(xs)) => xs
+)
+f: <A: Type>(A) -> Maybe({ value: A, next: List(A) }) = <A>(x) =>
+  Some({ value = x, next = Nil })"))
+    (flet ((at (needle offset)
+             (let* ((position (lsp-test-position-of source needle))
+                    (line (castam::json-object-get position "line"))
+                    (character
+                      (+ (castam::json-object-get position "character")
+                         offset)))
+               (castam::lsp-json-object
+                "line" line "character" character))))
+      (unwind-protect
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "choice { MkDeque" 9)))
+                 (lsp-test-request
+                  2 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "@MkDeque" 1)))
+                 (lsp-test-request
+                  3 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "Some({ value = x" 0)))
+                 (lsp-test-request 4 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (flet ((hover-value (id)
+                      (let* ((response
+                               (lsp-test-response-by-id messages id))
+                             (hover (and response
+                                         (castam::json-object-get
+                                          response "result"))))
+                        (and hover
+                             (castam::json-object-get
+                              (castam::json-object-get hover "contents")
+                              "value")))))
+               (let ((definition-hover (hover-value 1))
+                     (usage-hover (hover-value 2))
+                     (some-hover (hover-value 3)))
+                 (is (search "MkDeque: <A: Type>(List(A)) -> Deque(A)"
+                             definition-hover))
+                 (is (search "MkDeque: List(A) -> Deque(A)"
+                             usage-hover))
+                 (is (search "Some: { value: A, next: List(A) } -> Maybe({ value: A, next: List(A) })"
+                             some-hover)))))
+        (uiop:delete-directory-tree root :validate t
+                                    :if-does-not-exist :ignore)))))

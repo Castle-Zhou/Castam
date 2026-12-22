@@ -249,19 +249,24 @@
           :inner-space t)))))
 
 (defun repl-record-type-doc (term)
-  (let ((fields (core-record-type-fields term)))
+  (let ((fields (core-record-type-fields term))
+        (scope *repl-binder-scope*)
+        (docs nil))
     (if (null fields)
         (ftext "Unit")
-        (repl-doc-delimited
-         "{" "}"
-         (loop for field in fields
-               collect (fconcat
-                        (ftext (core-field-name field))
-                        (ftext ": ")
-                        (repl-annotated-type-doc
-                         (core-field-type field)
-                         (core-effective-field-multiplicity field))))
-         :inner-space t))))
+        (progn
+          (dolist (field fields)
+            (let ((*repl-binder-scope* scope))
+              (push (fconcat
+                     (ftext (core-field-name field))
+                     (ftext ": ")
+                     (repl-annotated-type-doc
+                      (core-field-type field)
+                      (core-effective-field-multiplicity field)))
+                    docs))
+            (setf scope (cons (core-field-name field) scope)))
+          (repl-doc-delimited "{" "}" (nreverse docs)
+                              :inner-space t)))))
 
 (defun repl-core-head-global-id (term)
   (cond

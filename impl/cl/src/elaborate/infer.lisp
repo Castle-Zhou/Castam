@@ -196,7 +196,8 @@
                   (surface-variable-pattern-span pattern)
                   type-semantic
                   (surface-pattern-parameter-span parameter)
-                  :multiplicity multiplicity)
+                  :multiplicity multiplicity
+                  :context cur)
                  (push (make-core-binder
                         :name name
                         :type type-core
@@ -388,7 +389,8 @@
              :target-kind :constructor
              :target-id (core-constructor-spec-unique-id spec)
              :type (constructor-callable-type
-                    state context choice-type spec payload-types))
+                    state context choice-type spec payload-types)
+             :context context)
             (values
              (make-core-constructor
               :owner owner-term
@@ -826,7 +828,8 @@
                (surface-variable-pattern-span pattern)
                type-semantic
                (surface-pattern-parameter-span parameter)
-               :multiplicity (stored-multiplicity multiplicity)))))))
+               :multiplicity (stored-multiplicity multiplicity)
+               :context cur))))))
     (multiple-value-bind (constraint-binders constraint-context)
         (elaborate-implicit-constraint-binders
          state cur implicit-constraints node)
@@ -859,7 +862,8 @@
                             (length name))
                type-semantic
                (surface-parameter-span parameter)
-               :multiplicity multiplicity))
+               :multiplicity multiplicity
+               :context cur))
             (push (make-core-binder
                    :name name
                    :type type-core
@@ -1050,7 +1054,8 @@
            :target-kind :local :target-id index
            :type type
            :definition-path *diagnostic-path*
-           :definition-span (kernel-binding-span binding))
+           :definition-span (kernel-binding-span binding)
+           :context context)
           (return-from elaborate-variable-infer
             (values core type)))))
     (let ((id (lookup-surface-global
@@ -1064,7 +1069,8 @@
            :target-kind :global :target-id id
            :type type
            :definition-span (when definition
-                              (core-definition-span definition)))
+                              (core-definition-span definition))
+           :context context)
           (return-from elaborate-variable-infer
             (values core type)))))
     (let ((value-id (cdr (assoc name *builtin-value-names* :test #'string=))))
@@ -1077,7 +1083,8 @@
            :target-kind :global :target-id value-id
            :type type
            :definition-span (when definition
-                              (core-definition-span definition)))
+                              (core-definition-span definition))
+           :context context)
           (return-from elaborate-variable-infer (values core type)))))
     (let ((unique (lookup-unique-constructor state name)))
       (when unique
@@ -1088,7 +1095,8 @@
            state :name name :span span
            :target-kind :constructor
            :target-id (unique-constructor-entry-unique-id unique)
-           :type type)
+           :type type
+           :context context)
           (return-from elaborate-variable-infer (values core type)))))
     (let ((type-id (cdr (assoc name *builtin-type-names* :test #'string=))))
       (cond
@@ -1097,7 +1105,8 @@
                 (type (infer-core-term global-env context core)))
            (record-semantic-occurrence
             state :name name :span span
-            :target-kind :type :target-id type-id :type type)
+            :target-kind :type :target-id type-id :type type
+            :context context)
            (values core type)))
         ((string= name "Type")
          (let* ((core (make-core-universe
@@ -1106,7 +1115,8 @@
                 (type (infer-core-term global-env context core)))
            (record-semantic-occurrence
             state :name name :span span
-            :target-kind :type :target-id "std:Type" :type type)
+            :target-kind :type :target-id "std:Type" :type type
+            :context context)
            (values core type)))
         (t
          (let ((oracle-id
@@ -1116,7 +1126,8 @@
                       (type (infer-core-term global-env context core)))
                  (record-semantic-occurrence
                   state :name name :span span
-                  :target-kind :oracle :target-id oracle-id :type type)
+                  :target-kind :oracle :target-id oracle-id :type type
+                  :context context)
                  (values core type))
                (multiple-value-bind (method-core method-type found)
                    (elaborate-method-reference state context name)
@@ -1125,7 +1136,8 @@
                        (record-semantic-occurrence
                         state :name name :span span
                         :target-kind :method :target-id name
-                        :type method-type)
+                        :type method-type
+                        :context context)
                        (values method-core method-type))
                      (if (poisoned-name-p state name)
                          (signal-poisoned-reference name)
@@ -1155,7 +1167,8 @@
      :span (surface-span node)
      :target-kind :literal
      :target-id (surface-literal-kind node)
-     :type type)
+     :type type
+     :context context)
     (values core type)))
 
 (defun record-value-bindings (node)
@@ -2877,7 +2890,7 @@
            target-id))))))
 
 (defun record-namespace-object-occurrence
-    (state object-surface object-name)
+    (state context object-surface object-name)
   (when (surface-variable-p object-surface)
     (multiple-value-bind (type target-id)
         (namespace-combination-type
@@ -2890,7 +2903,8 @@
          :target-kind :type
          :target-id target-id
          :type type
-         :details (list :namespace-p t))))))
+         :details (list :namespace-p t)
+         :context context)))))
 
 (defun elaborate-projection-infer (state context node)
   (let* ((global-env (elaboration-state-global-env state))
@@ -2922,9 +2936,10 @@
                state :name key
                :span key-span
                :target-kind :oracle :target-id oracle-id
-               :type type))
+               :type type
+               :context context))
             (record-namespace-object-occurrence
-             state object-surface object-name)
+             state context object-surface object-name)
             (return-from elaborate-projection-infer
               (values core type)))))
       (when (and (string= (surface-variable-name object-surface) "std")
@@ -2945,7 +2960,8 @@
                  state :name key
                  :span key-span
                  :target-kind :global :target-id target
-                 :type type))
+                 :type type
+                 :context context))
               (return-from elaborate-projection-infer
                 (values core type))))))
       (multiple-value-bind (core type found)
@@ -2957,7 +2973,8 @@
              state :name key
              :span key-span
              :target-kind :method :target-id key
-             :type type))
+             :type type
+             :context context))
           (return-from elaborate-projection-infer
             (values core type)))))
     (multiple-value-bind (core-object raw-object-type)
@@ -3000,7 +3017,8 @@
                :target-kind :field :target-id key
                :type field-type
                :multiplicity (core-effective-field-multiplicity field)
-               :definition-span (core-field-span field)))
+               :definition-span (core-field-span field)
+               :context context))
             (values
              (make-core-projection
               :object core-object
@@ -3256,7 +3274,7 @@
       (format nil "$pattern-param~D" index)))
 
 (defun record-lambda-parameter-occurrences
-    (state parameter pattern plan type-semantic multiplicity)
+    (state context parameter pattern plan type-semantic multiplicity)
   (if (surface-variable-pattern-p pattern)
       (record-parameter-occurrence
        state
@@ -3264,7 +3282,8 @@
        (surface-variable-pattern-span pattern)
        type-semantic
        (surface-pattern-parameter-span parameter)
-       :multiplicity multiplicity)
+       :multiplicity multiplicity
+       :context context)
       (dolist (binding (pattern-plan-bindings plan))
         (record-parameter-occurrence
          state
@@ -3272,7 +3291,8 @@
          (pattern-binding-span binding)
          (pattern-binding-type binding)
          (pattern-binding-span binding)
-         :multiplicity (pattern-binding-multiplicity binding)))))
+         :multiplicity (pattern-binding-multiplicity binding)
+         :context context))))
 
 (defun extend-context-with-lambda-leading-lets (context leading-specs)
   (let ((current context))
@@ -3409,7 +3429,8 @@
                  (surface-variable-pattern-span pattern)
                  domain
                  (core-binder-span binder)
-                 :multiplicity (core-binder-multiplicity expected-binder))))
+                 :multiplicity (core-binder-multiplicity expected-binder)
+                 :context cur)))
             (setf cur
                   (kernel-context-extend
                    cur binder-name domain
@@ -3545,7 +3566,7 @@
                           (lambda-parameter-binder-name pattern index))
                         (relevance (if erased :erased :runtime)))
                    (record-lambda-parameter-occurrences
-                    state parameter pattern plan type-semantic multiplicity)
+                    state cur parameter pattern plan type-semantic multiplicity)
                    (setf seen
                          (check-new-pattern-binding-names
                           (ensure-lambda-pattern-irrefutable
@@ -3787,7 +3808,7 @@
                               :erased
                               :runtime)))
                    (record-lambda-parameter-occurrences
-                    state parameter pattern plan domain
+                    state cur parameter pattern plan domain
                     (core-effective-binder-multiplicity expected-binder))
                    (setf seen
                          (check-new-pattern-binding-names
@@ -4446,7 +4467,7 @@
                     state context pattern value-type
                     (core-expression-known-multiplicity
                      state context core-value))))
-        (record-pattern-plan-bindings state plan pattern)
+        (record-pattern-plan-bindings state plan pattern context)
         (check-pattern-exhaustiveness plan else-surface node)
         (let* ((rhs-mult
                  (core-expression-known-multiplicity
@@ -4512,7 +4533,7 @@
                     state context pattern value-type
                     (core-expression-known-multiplicity
                      state context core-value))))
-        (record-pattern-plan-bindings state plan pattern)
+        (record-pattern-plan-bindings state plan pattern context)
         (check-pattern-exhaustiveness plan else-surface node)
         (let* ((rhs-mult
                  (core-expression-known-multiplicity
@@ -4595,7 +4616,8 @@
            name
            (prefix-span (surface-span binding) (length name))
            value-type
-           (surface-span binding))
+           (surface-span binding)
+           :context cur)
           (setf cur
                 (kernel-context-extend
                  cur name value-type
@@ -4833,7 +4855,8 @@
             (record-local-binding-occurrence
              state name span type
              (kernel-binding-span binding)
-             :multiplicity multiplicity)
+             :multiplicity multiplicity
+             :context context)
             (push (make-threaded-token
                    :name name
                    :type type
@@ -5219,7 +5242,7 @@
                (rhs-mult
                  (core-expression-known-multiplicity
                   state context core-value)))
-          (record-pattern-plan-bindings state plan pattern)
+          (record-pattern-plan-bindings state plan pattern context)
           (check-pattern-exhaustiveness plan else-surface node)
           (let* ((body-context
                    (extend-context-with-subject-and-pattern
@@ -5286,7 +5309,7 @@
                (rhs-mult
                  (core-expression-known-multiplicity
                   state context core-value)))
-          (record-pattern-plan-bindings state plan pattern)
+          (record-pattern-plan-bindings state plan pattern context)
           (check-pattern-exhaustiveness plan else-surface node)
           (let* ((body-context
                    (extend-context-with-subject-and-pattern
@@ -5345,7 +5368,7 @@
            (token-plan
              (elaborate-pattern
               state context token-pattern rhs-type rhs-mult)))
-      (record-pattern-plan-bindings state token-plan token-pattern)
+      (record-pattern-plan-bindings state token-plan token-pattern context)
       (let* ((body-context
                (extend-context-with-subject-and-pattern
                 context rhs-type token-plan span))
@@ -5502,7 +5525,7 @@
            (token-plan
              (elaborate-pattern
               state context token-pattern rhs-type rhs-mult)))
-      (record-pattern-plan-bindings state token-plan token-pattern)
+      (record-pattern-plan-bindings state token-plan token-pattern context)
       (let* ((body-context
                (extend-context-with-subject-and-pattern
                 context rhs-type token-plan span))
@@ -5648,7 +5671,7 @@
          :unsupported-choice-pattern
          "refutable patterns are not supported in let! bindings"
          node))
-      (record-pattern-plan-bindings state plan synth-pattern)
+      (record-pattern-plan-bindings state plan synth-pattern context)
       (let* ((body-context
                (extend-context-with-subject-and-pattern
                 context rhs-type plan span))
@@ -5690,7 +5713,7 @@
          :unsupported-choice-pattern
          "refutable patterns are not supported in let! bindings"
          node))
-      (record-pattern-plan-bindings state plan synth-pattern)
+      (record-pattern-plan-bindings state plan synth-pattern context)
       (let* ((body-context
                (extend-context-with-subject-and-pattern
                 context rhs-type plan span))
@@ -6149,7 +6172,8 @@
                  (surface-variable-pattern-span pattern)
                  type-semantic
                  (surface-pattern-parameter-span parameter)
-                 :multiplicity multiplicity)
+                 :multiplicity multiplicity
+                 :context cur)
                 (push (make-core-binder
                        :name name
                        :type type-core
@@ -6531,13 +6555,14 @@
                        surface)))))
 
 (defun elaborate-infer (state context surface)
-  (multiple-value-bind (core type)
-      (elaborate-infer-raw state context surface)
-    (if *threaded-allow-implicit*
-        (elaborate-threaded-saturate
-         state (ensure-kernel-context context)
-         core type (surface-span surface))
-        (values core type))))
+  (let ((*semantic-occurrence-context* (ensure-kernel-context context)))
+    (multiple-value-bind (core type)
+        (elaborate-infer-raw state context surface)
+      (if *threaded-allow-implicit*
+          (elaborate-threaded-saturate
+           state (ensure-kernel-context context)
+           core type (surface-span surface))
+          (values core type)))))
 
 (defun elaborate-default-check (state context surface expected-type)
   (multiple-value-bind (core actual)
@@ -6548,9 +6573,9 @@
      (surface-span surface) surface)
     core))
 
-(defun elaborate-check (state context surface expected-type)
+(defun elaborate-check-raw (state context surface expected-type)
   (when (surface-rewrite-block-p surface)
-    (return-from elaborate-check
+    (return-from elaborate-check-raw
       (elaborate-check state context (desugar-rewrite-block surface)
                        expected-type)))
   (let ((context (ensure-kernel-context context)))
@@ -6560,7 +6585,8 @@
        :span (surface-span surface)
        :target-kind :literal
        :target-id (surface-literal-kind surface)
-       :type expected-type))
+       :type expected-type
+       :context context))
     (cond
       ((and (surface-infix-p surface)
             (string= (surface-infix-operator surface) "|>"))
@@ -6691,6 +6717,10 @@
                   state context surface expected-type)))))
       (t
        (elaborate-default-check state context surface expected-type)))))
+
+(defun elaborate-check (state context surface expected-type)
+  (let ((*semantic-occurrence-context* (ensure-kernel-context context)))
+    (elaborate-check-raw state context surface expected-type)))
 
 (defun elaborate-toplevel-constructor-pattern-binding
     (state item pending)

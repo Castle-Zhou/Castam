@@ -862,12 +862,15 @@
           (lsp-workspace-entries index (subseq name (1+ dot)))))))
 
 (defun lsp-format-semantic-type
-    (type module-name &key (multiplicity :default) (expand nil))
+    (type module-name &key (multiplicity :default) (expand nil)
+                         context-binders)
   (handler-case
       (let* ((*repl-format-module-name* (or module-name "main"))
+             (depth (length context-binders))
              (term (if expand
-                       (readback-value-expanded type 0)
-                       (readback-value type 0))))
+                       (readback-value-expanded type depth)
+                       (readback-value type depth)))
+             (*repl-binder-scope* context-binders))
         (repl-format-doc-string
          (repl-annotated-type-doc term multiplicity)))
     (error () nil)))
@@ -878,7 +881,9 @@
      (semantic-occurrence-type occurrence)
      module-name
      :multiplicity (semantic-occurrence-multiplicity occurrence)
-     :expand expand)))
+     :expand expand
+     :context-binders
+     (semantic-occurrence-context-binders occurrence))))
 
 (defun lsp-format-core-signature (signature module-name)
   (handler-case

@@ -440,7 +440,8 @@
          :target-kind :constructor
          :target-id (core-constructor-spec-unique-id spec)
          :type (constructor-callable-type
-                state context choice-type spec payload-types))
+                state context choice-type spec payload-types)
+         :context context)
         (let* ((depth (kernel-context-depth context))
                (payload-count (length payload-types))
                (binders
@@ -624,7 +625,8 @@
         :type subject-type
         :multiplicity multiplicity
         :definition-path *diagnostic-path*
-        :definition-span span)
+        :definition-span span
+        :context context)
        (let ((binding (make-pattern-binding
                        :name name
                        :type subject-type
@@ -646,7 +648,8 @@
         :type subject-type
         :multiplicity multiplicity
         :definition-path *diagnostic-path*
-        :definition-span (prefix-span span (length name)))
+        :definition-span (prefix-span span (length name))
+        :context context)
        (let ((binding (make-pattern-binding
                        :name name
                        :type subject-type
@@ -685,7 +688,8 @@
                 :span (prefix-span (surface-span entry) (length key))
                 :target-kind :field :target-id key
                 :type field-type
-                :multiplicity field-multiplicity)
+                :multiplicity field-multiplicity
+                :context context)
                (push (list (surface-record-pattern-entry-pattern entry)
                            (make-core-projection
                             :object subject-core
@@ -715,7 +719,8 @@
             :type subject-type
             :multiplicity multiplicity
             :definition-path *diagnostic-path*
-            :definition-span span))
+            :definition-span span
+            :context context))
          (push (make-pattern-binding
                 :name whole-name
                 :type subject-type
@@ -1217,11 +1222,11 @@
        (string= (surface-constructor-pattern-name pattern)
                 (core-constructor-spec-name spec))))
 
-(defun record-branch-row-bindings (state row)
+(defun record-branch-row-bindings (state row context)
   (let ((outer (surface-span (branch-row-branch row))))
     (dolist (binding (branch-row-bindings row))
       (when (span-contained-p (pattern-binding-span binding) outer)
-        (record-pattern-binding state binding)))))
+        (record-pattern-binding state binding context)))))
 
 (defun branch-compile-leaft-row
     (state context row result-type-value)
@@ -1234,7 +1239,7 @@
          (body-context (extend-match-context state context bindings))
          (raw-body
            (progn
-             (record-branch-row-bindings state row)
+             (record-branch-row-bindings state row context)
              (elaborate-check state body-context
                               (surface-lambda-body
                                (branch-row-branch row))
@@ -1448,10 +1453,11 @@
                    state :name name
                    :span (prefix-span (surface-span constructor-pattern)
                                       (length name) 1)
-                   :target-kind :constructor
+                    :target-kind :constructor
                    :target-id (core-constructor-spec-unique-id spec)
                    :type (constructor-callable-type
-                          state context choice-type spec payload-types))))))))
+                          state context choice-type spec payload-types)
+                   :context context)))))))
       (dolist (spec specs)
         (let* ((payload-types (eval-choice-payload-types choice-type spec))
                (payload-count (length payload-types))
