@@ -182,9 +182,43 @@
   (is (eq :not-total
           (fc-check-code
            (format nil "f: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%f <- <A: Type, n: erase Nat>(~% (@Nil) => Z)~%main: () -> Int = () => 0~%"))))
-  (is (eq :not-a-choice
+  (is (eq :non-exhaustive-pattern
           (fc-check-code
-           (format nil "f: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%f = <A: Type, n: erase Nat>(xs) => let @Cons(x, rest) = xs else Z in Z~%main: () -> Int = () => 0~%")))))
+           (format nil "f: total <n: erase Nat>(Vect(n, Int)) -> Int~%f = <n: erase Nat>(xs) => let @Cons(h, t) = xs in h~%main: () -> Int = () => 0~%"))))
+  (is (eq :unknown-constructor
+          (fc-check-code
+           (format nil "f: <n: erase Nat>(Vect(n, Int)) -> Int~%f = <n: erase Nat>(xs) => let @Bogus(h) = xs else 0 in h~%main: () -> Int = () => 0~%")))))
+
+(test let-pattern-on-indexed-family
+  (is (equal "0"
+             (fc-run-format
+              (format nil "f: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%f = <A: Type, n: erase Nat>(xs) => let @Cons(x, rest) = xs else Z in S(Z)~%main: () -> Nat = () => f<Int, 0>(Nil)~%"))))
+  (is (equal "1"
+             (fc-run-format
+              (format nil "f: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%f = <A: Type, n: erase Nat>(xs) => let @Cons(x, rest) = xs else Z in S(Z)~%main: () -> Nat = () => f<Int, 2>(Cons(5, Cons(6, Nil)))~%"))))
+  (is (equal "7"
+             (fc-run-format
+              (format nil "f: total <n: erase Nat>(Vect(n, Int)) -> Int~%f = <n: erase Nat>(xs) => let @Cons(h, _) = xs else 99 in h~%main: () -> Int = () => f<2>(Cons(7, Cons(8, Nil)))~%"))))
+  (is (equal "99"
+             (fc-run-format
+              (format nil "f: total <n: erase Nat>(Vect(n, Int)) -> Int~%f = <n: erase Nat>(xs) => let @Cons(h, _) = xs else 99 in h~%main: () -> Int = () => f<0>(Nil)~%"))))
+  (is (equal "42"
+             (fc-run-format
+              (format nil "f: total <A: Type, n: erase Nat>(Vect(S(n), A)) -> A~%f = <A: Type, n: erase Nat>(xs) => let @Cons(h, t) = xs in h~%main: () -> Int = () => f<Int, 0>(replicate<Int>(1, 42))~%"))))
+  (is (equal "42"
+             (fc-run-format
+              (format nil "f: total <n: erase Nat>(Vect(n, Maybe(Int))) -> Int~%f = <n: erase Nat>(xs) => let @Cons(@Some(v), rest) = xs else 0 in v~%main: () -> Int = () => f<1>(Cons(Some(42), Nil))~%"))))
+  (is (equal "31"
+             (fc-run-format
+              (format nil "MyV: (Nat, Type) -> Type~%MyV <- (@Z, A) => choice { VNil } <| (@S(k), A) => choice { VCons(A, MyV(k, A)) }~%rep: <A: Type>(n: Nat, x: A) -> MyV(n, A)~%rep <- (@Z, x) => VNil <| (@S(k), x) => VCons(x, rep(k, x))~%f: total <n: erase Nat>(MyV(n, Int)) -> Int~%f = <n: erase Nat>(v) => let @VCons(h, t) = v else 0 in h~%main: () -> Int = () => f<2>(rep(2, 31))~%")))))
+
+(test let-pattern-generic-single-constructor-regression
+  (is (equal "7"
+             (fc-run-format
+              (format nil "Box = (A: Type) => choice { BoxV(A) }~%f: <A: Type>(Box(A)) -> A~%f = <A: Type>(b) => let @BoxV(v) = b in v~%main: () -> Int = () => f<Int>(BoxV(7))~%"))))
+  (is (null
+       (fc-check-code
+        (format nil "letHead: total <n: erase Nat>(Vect(n, Int)) -> Maybe(Int)~%letHead = <n: erase Nat>(xs) => let @Cons(h, _) = xs else None in Some(h)~%proof: Equal<Maybe(Int)>(letHead<1>(Cons(5, Nil)), Some(5)) = Refl~%main: () -> Int = () => 0~%")))))
 
 (test indexed-family-type-level-reduction
   (is (null

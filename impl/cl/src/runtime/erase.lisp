@@ -572,9 +572,9 @@
                                               (list constructor-value)))
                    (let ((result-term (core-case-result-type term)))
                      (if result-term
-                         (kernel-evaluate-type global-env new-kernel-context
+                         (kernel-evaluate-type global-env kernel-context
                                                result-term)
-                         (infer-core-term global-env new-kernel-context
+                         (infer-core-term global-env kernel-context
                                           (core-case-result-type term)))))))
         (values extended constructor-value branch-result-type)))))
 

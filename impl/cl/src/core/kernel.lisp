@@ -1128,7 +1128,7 @@
                        (apply-semantic-function motive-value
                                                 (list constructor-value))
                        (if result-term
-                           (kernel-evaluate-type global-env branch-context
+                           (kernel-evaluate-type global-env context
                                                  result-term)
                            result-type))))
              (unless (core-case-alternative-body alternative)
