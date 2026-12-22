@@ -1311,7 +1311,8 @@
         (kernel-reversible-unify
          (sem-equal-type-type equality-type)
          (sem-equal-type-left equality-type)
-         (sem-equal-type-right equality-type))
+         (sem-equal-type-right equality-type)
+         :variable-types (kernel-context-variable-types context))
       (let* ((result-term (readback-value result-type-value depth))
              (motive (make-case-motive
                       subject-core subject-type result-term depth span))

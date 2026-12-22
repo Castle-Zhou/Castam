@@ -726,3 +726,42 @@ bad = f(f)")))
           (dependent-code
            "highId = <T: TypeUniverse(1)>(x: T) => x
 bad = highId(Type)"))))
+
+(test dependent-equal-proof-irrelevance
+  (is (eq :ok
+          (dependent-code
+           "kProof: (n: Nat, p: Equal(n, n)) -> Equal(p, Refl) = (n, p) => Refl")))
+  (is (eq :ok
+          (dependent-code
+           "uipProof: <A: Type, x: A, y: A>(p: Equal(x, y), q: Equal(x, y)) -> Equal(p, q) = (p, q) => Refl")))
+  (is (eq :ok
+          (dependent-code
+           "pathProof: (n: Nat) -> Equal(sym(sym(plusZRight(n))), plusZRight(n)) = n => Refl")))
+  (is (eq :ok
+          (dependent-code
+           "eraseProofEq: (n: Nat, p: erase Equal(plus(n, Z), n), q: erase Equal(plus(n, Z), n)) -> Equal(p, q)
+eraseProofEq = (n, p, q) => Refl")))
+  (is (eq :ok
+          (dependent-code
+           "metaChain: (n: Nat) -> Equal(plus(n, Z), n)
+metaChain = n => trans(Refl, plusZRight(n))")))
+  (is (eq :ok
+          (dependent-code
+           "localSwap: (n: Nat, P: (Equal(plus(n, Z), n)) -> Type, p: Equal(plus(n, Z), n), q: Equal(plus(n, Z), n), v: P(p)) -> P(q)
+localSwap = (n, P, p, q, v) => v")))
+  (is (eq :ok
+          (dependent-code
+           "recordSwap: (n: Nat, P: (Equal(plus(n, Z), n)) -> Type, p: Equal(plus(n, Z), n), q: Equal(plus(n, Z), n), r: { v: P(p) }) -> { v: P(q) }
+recordSwap = (n, P, p, q, r) => r")))
+  (is (eq :type-mismatch
+          (dependent-code "bad: Equal(1, 2) = Refl")))
+  (is (eq :type-mismatch
+          (dependent-code "bad: (n: Nat, p: Equal(plus(n, Z), n)) -> Equal(n, plus(n, Z)) = (n, p) => Refl"))))
+
+(test dependent-equal-proof-irrelevance-keeps-proof-erasure
+  (let* ((program (dependent-ok
+                   "pLocal: (n: Nat, p: Equal(n, n)) -> Equal(p, Refl) = (n, p) => Refl"))
+         (erased (castam::erase-program program))
+         (ids (mapcar #'castam::erased-definition-id
+                      (castam::erased-program-definitions erased))))
+    (is (not (member "pLocal" ids :test #'string=)))))

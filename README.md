@@ -79,7 +79,7 @@ $ ./impl/cl/dist/castam run shape.ctm
 
 当前实现包含：
 
-- 类型系统：函数、组合、`choice` 变体与模式匹配、泛型与类型擦除、接口与泛型实现；索引族（`Vect`、`Fin`）、依赖组合、`Equal` 等式与证明擦除。
+- 类型系统：函数、组合、`choice` 变体与模式匹配、泛型与类型擦除、接口与泛型实现；索引族（`Vect`、`Fin`）、依赖组合、`Equal` 等式、证明定义性无关与证明擦除。
 - 终止性：`total` 函数保证正常返回，支持结构递归、良基递归（`wfRec`、`measureRec`）与视图。
 - 多重性：默认无限制，`affine` 至多使用一次，`linear` 恰好使用一次，`erase` 仅在编译期存在。
 - 效应与并发：`World(M)(s)` 状态机令牌、`OSWorld` 与 `affine IO`；`Actor`、`Sender` / `Receiver` 提供消息传递并发。当前参考运行时内置 `OSWorld` 与 `os` 操作。

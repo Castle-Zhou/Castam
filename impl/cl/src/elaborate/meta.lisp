@@ -220,7 +220,9 @@
       (visit value))))
 
 (declaim (ftype (function (t t t t t t) (values t t)) unify-elab-types)
-         (ftype (function (t t t t t t) (values t t)) unify-elab-values))
+         (ftype (function (t t t t t t &key (:type t) (:variable-types t))
+                          (values t t))
+                unify-elab-values))
 
 (defun solve-meta-cell (state cell value context depth span &key value-core)
   (when (meta-cell-solved-p cell)
@@ -547,9 +549,14 @@
                      (values nil (or reason :source-argument-mismatch))))))
       (values t :equal))))
 
-(defun unify-elab-values (state raw-left raw-right context depth span)
+(defun unify-elab-values (state raw-left raw-right context depth span
+                         &key type variable-types)
   (let ((left (elaborate-normalize-value raw-left))
-        (right (elaborate-normalize-value raw-right)))
+        (right (elaborate-normalize-value raw-right))
+        (variable-types
+          (append variable-types
+                  (and (kernel-context-p context)
+                       (kernel-context-variable-types context)))))
     (cond
       ((eq left right) (values t :equal))
       ((and (sem-meta-p left) (sem-meta-p right))
@@ -566,6 +573,8 @@
            (try-solve-meta-pattern state (sem-meta-cell right)
                                    (sem-meta-arguments right) left
                                    context depth span)))
+      ((equal-proof-domain-p type)
+       (values t :equal))
       ((and (sem-universe-p left) (sem-universe-p right))
        (if (and (eq (level-leq (sem-universe-level left)
                                (sem-universe-level right))
@@ -732,14 +741,18 @@
            (unify-elab-values state
                               (sem-equal-type-left left)
                               (sem-equal-type-left right)
-                              context depth span)
+                              context depth span
+                              :type (sem-equal-type-type left)
+                              :variable-types variable-types)
          (unless ok
            (return-from unify-elab-values
              (values nil (or reason :equal-left-mismatch)))))
        (unify-elab-values state
                           (sem-equal-type-right left)
                           (sem-equal-type-right right)
-                          context depth span))
+                          context depth span
+                          :type (sem-equal-type-type left)
+                          :variable-types variable-types))
       ((or (sem-equal-type-p left) (sem-equal-type-p right))
        (values nil :head-mismatch))
       ((and (sem-refl-p left) (sem-refl-p right))
@@ -849,25 +862,41 @@
                            (sem-neutral-head-value (sem-neutral-head right))))
          (return-from unify-elab-values (values nil :head-mismatch)))
        (let ((left-spine (sem-neutral-spine left))
-             (right-spine (sem-neutral-spine right)))
+             (right-spine (sem-neutral-spine right))
+             (left-domain-frames
+               (neutral-spine-argument-domains left variable-types))
+             (right-domain-frames
+               (neutral-spine-argument-domains right variable-types)))
          (unless (= (length left-spine) (length right-spine))
            (return-from unify-elab-values (values nil :spine-mismatch)))
          (loop for lf in left-spine
                for rf in right-spine
+               for ldf in left-domain-frames
+               for rdf in right-domain-frames
                do (cond
                     ((and (sem-neutral-app-p lf) (sem-neutral-app-p rf))
                      (unless (= (length (sem-neutral-app-arguments lf))
                                 (length (sem-neutral-app-arguments rf)))
                        (return-from unify-elab-values
                          (values nil :spine-mismatch)))
-                     (loop for la in (sem-neutral-app-arguments lf)
-                           for ra in (sem-neutral-app-arguments rf)
-                           do (multiple-value-bind (ok reason)
-                                  (unify-elab-values state la ra
-                                                     context depth span)
-                                (unless ok
-                                  (return-from unify-elab-values
-                                    (values nil (or reason :spine-mismatch)))))))
+                     (let ((args (sem-neutral-app-arguments lf))
+                           (ras (sem-neutral-app-arguments rf))
+                           (ld (if (eq ldf :unknown) nil ldf))
+                           (rd (if (eq rdf :unknown) nil rdf)))
+                       (loop for la in args
+                             for ra in ras
+                             for ld1 in (or ld (make-list (length args)))
+                             for rd1 in (or rd (make-list (length ras)))
+                             for domain = (or ld1 rd1)
+                             do (multiple-value-bind (ok reason)
+                                    (unify-elab-values state la ra
+                                                       context depth span
+                                                       :type domain
+                                                       :variable-types
+                                                       variable-types)
+                                  (unless ok
+                                    (return-from unify-elab-values
+                                      (values nil (or reason :spine-mismatch))))))))
                     ((and (sem-neutral-projection-p lf)
                           (sem-neutral-projection-p rf))
                      (unless (equal (sem-neutral-projection-key lf)

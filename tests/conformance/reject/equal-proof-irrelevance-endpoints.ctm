@@ -1,0 +1,2 @@
+badEndpoints: (n: Nat, p: Equal(plus(n, Z), n)) -> Equal(n, plus(n, Z))
+badEndpoints = (n, p) => Refl

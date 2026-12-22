@@ -54,6 +54,15 @@
       context
       (make-kernel-context)))
 
+(defun kernel-context-variable-types (context)
+  (let* ((context (ensure-kernel-context context))
+         (bindings (kernel-context-bindings context))
+         (depth (length bindings)))
+    (loop for binding in bindings
+          for level from (1- depth) downto 0
+          when (kernel-binding-type binding)
+          collect (cons level (kernel-binding-type binding)))))
+
 (defun kernel-context-extend (context name type
                               &key
                                 (multiplicity :default)
@@ -318,9 +327,12 @@
   (kernel-check-type-term-globals term)
   type)
 
-(defun kernel-check-compatible (actual expected term)
+(defun kernel-check-compatible (actual expected term &optional context)
   (multiple-value-bind (ok reason)
-      (type-compatible actual expected)
+      (type-compatible actual expected
+                       :variable-types
+                       (and (kernel-context-p context)
+                            (kernel-context-variable-types context)))
     (unless (eq ok :yes)
       (let ((code (cond
                     ((eq reason :total-direction) :total-direction)
@@ -854,13 +866,13 @@
     ((member :unresolved statuses) :unresolved)
     (t :ok)))
 
-(defun kernel-reversible-unify (type left right)
+(defun kernel-reversible-unify (type left right &key variable-types)
   (let ((left (force-semantic-value left))
         (right (force-semantic-value right)))
     (multiple-value-bind (ok reason)
         (if type
-            (convert-value type left right)
-            (convert-canonical left right))
+            (convert-value type left right :variable-types variable-types)
+            (convert-canonical left right :variable-types variable-types))
       (declare (ignore reason))
       (when ok
         (return-from kernel-reversible-unify (values :ok nil))))
@@ -907,7 +919,8 @@
                      do (multiple-value-bind (status subs)
                             (kernel-reversible-unify
                              (nth index payload-types)
-                             left-arg right-arg)
+                             left-arg right-arg
+                             :variable-types variable-types)
                           (push status statuses)
                           (setf substitutions
                                 (append substitutions subs))))
@@ -926,7 +939,8 @@
              (kernel-reversible-unify
               (sem-refl-type left)
               (sem-refl-value left)
-              (sem-refl-value right))
+              (sem-refl-value right)
+              :variable-types variable-types)
            (values status subs)))
         ((or (sem-constructor-p left) (sem-constructor-p right)
              (sem-literal-p left) (sem-literal-p right)
@@ -1267,7 +1281,8 @@
         (kernel-reversible-unify
          (sem-equal-type-type equality-type)
          (sem-equal-type-left equality-type)
-         (sem-equal-type-right equality-type))
+         (sem-equal-type-right equality-type)
+         :variable-types (kernel-context-variable-types context))
       (cond
         ((eq status :impossible)
          (unless (core-case-alternative-impossible-p alternative)
@@ -2447,7 +2462,8 @@
              (kernel-check-compatible
               (infer-core-term global-env context term)
               expected-type
-              term)
+              term
+              context)
              term)))
       ((core-record-value-p term)
        (if (sem-record-type-p expected-type)
@@ -2456,7 +2472,8 @@
              (kernel-check-compatible
               (infer-core-term global-env context term)
               expected-type
-              term)
+              term
+              context)
              term)))
       ((core-let-p term)
        (kernel-check-let global-env context term expected-type))
@@ -2470,13 +2487,15 @@
                (kernel-check-compatible
                 (infer-core-term global-env context term)
                 expected-type
-                term)
+                term
+                context)
                term))))
       (t
        (kernel-check-compatible
         (infer-core-term global-env context term)
         expected-type
-        term)
+        term
+        context)
        term))))
 
 (defun kernel-copy-neutral-frame (frame target replacement)

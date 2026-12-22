@@ -1955,10 +1955,10 @@
            (left (sem-equal-type-left forced))
            (right (sem-equal-type-right forced))
            (depth (kernel-context-depth context)))
-      (declare (ignore domain))
       (multiple-value-bind (ok reason)
           (unify-elab-values state left right context depth
-                             (surface-span node))
+                             (surface-span node)
+                             :type domain)
         (unless ok
           (elaborate-fail
            :type-mismatch

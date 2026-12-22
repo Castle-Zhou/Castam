@@ -36,6 +36,69 @@
       (sem-multiplicity-type-p value)
       (sem-meta-p value)))
 
+(defun %peel-multiplicity-type (value)
+  (let ((value (force-semantic-value value)))
+    (loop while (sem-multiplicity-type-p value)
+          do (setf value (force-semantic-value
+                          (sem-multiplicity-type-type value))))
+    value))
+
+(defun equal-proof-domain-p (value)
+  (sem-equal-type-p (%peel-multiplicity-type value)))
+
+(defun %neutral-head-type (neutral variable-types)
+  (let ((head (sem-neutral-head neutral)))
+    (case (sem-neutral-head-kind head)
+      (:var
+       (cdr (assoc (sem-neutral-head-value head) variable-types)))
+      (:global
+       (handler-case
+           (let* ((global-env (sem-neutral-global-env neutral))
+                  (definition
+                    (and global-env
+                         (lookup-core-definition
+                          global-env (sem-neutral-head-value head))))
+                  (signature
+                    (and definition (core-definition-signature definition))))
+             (when signature
+               (force-semantic-value
+                (eval-core signature nil global-env))))
+         (error () nil)))
+      (t nil))))
+
+(defun neutral-spine-argument-domains (neutral variable-types)
+  (handler-case
+      (let ((current-type (%neutral-head-type neutral variable-types))
+            (results nil))
+        (dolist (frame (sem-neutral-spine neutral) (nreverse results))
+          (let ((current-type
+                  (and current-type (force-semantic-value current-type))))
+            (cond
+              ((and (sem-pi-group-p current-type)
+                    (sem-neutral-app-p frame))
+               (let* ((arguments (sem-neutral-app-arguments frame))
+                      (binders (%pi-group-binders current-type)))
+                 (if (= (length arguments) (length binders))
+                     (let ((prior nil)
+                           (domains nil))
+                       (dolist (argument arguments)
+                         (let ((domain
+                                 (instantiate-pi-domain current-type prior)))
+                           (push domain domains)
+                           (setf prior (append prior (list argument)))))
+                       (push (nreverse domains) results)
+                       (setf current-type
+                             (instantiate-pi-result current-type prior)))
+                     (progn
+                       (push :unknown results)
+                       (setf current-type nil)))))
+              (t
+               (push :unknown results)
+               (setf current-type nil))))))
+    (error ()
+      (make-list (length (sem-neutral-spine neutral))
+                 :initial-element :unknown))))
+
 (defun %convert-blocked-rewrite (left right context)
   (multiple-value-bind (ok reason)
       (%convert-canonical (sem-blocked-rewrite-motive left)
@@ -172,6 +235,8 @@
         left (force-semantic-value left)
         right (force-semantic-value right))
   (cond
+    ((equal-proof-domain-p type)
+     (values t :equal))
     ((sem-pi-group-p type)
      (let ((reason (%check-pi-value type left)))
        (unless (null reason)
@@ -179,11 +244,16 @@
      (let ((reason (%check-pi-value type right)))
        (unless (null reason)
          (return-from %convert-value (values nil reason))))
-     (let* ((fresh-variables
-              (loop repeat (length (%pi-group-binders type))
-                    collect (compare-fresh-variable context)))
+     (let* ((fresh-variables nil)
+            (prior-domains nil)
             (left-applied nil)
             (right-applied nil))
+       (loop repeat (length (%pi-group-binders type))
+             do (let* ((domain (instantiate-pi-domain type prior-domains))
+                       (fresh (compare-fresh-variable context domain)))
+                  (push fresh fresh-variables)
+                  (setf prior-domains (append prior-domains (list fresh)))))
+       (setf fresh-variables (nreverse fresh-variables))
        (multiple-value-bind (value ok)
            (%safe-apply left fresh-variables)
          (unless ok
@@ -283,20 +353,6 @@
        ((and (sem-neutral-p left) (sem-neutral-p right))
         (%convert-neutral left right context))
        (t (%convert-canonical left right context))))
-    ((sem-equal-type-p type)
-     (cond
-       ((and (sem-refl-p left) (sem-refl-p right))
-        (%convert-value (sem-equal-type-type type)
-                        (sem-refl-value left)
-                        (sem-refl-value right)
-                        context))
-       ((and (sem-blocked-rewrite-p left)
-             (sem-blocked-rewrite-p right))
-        (%convert-blocked-rewrite left right context))
-       ((and (sem-neutral-p left) (sem-neutral-p right))
-        (%convert-neutral left right context))
-       (t
-        (%convert-canonical left right context))))
     ((sem-newtype-type-p type)
      (%convert-value (sem-newtype-type-underlying type)
                      left right context))
@@ -407,18 +463,19 @@
      (let ((prior-values nil)
            (binder-count (length (%pi-group-binders left))))
        (loop for index from 0 below binder-count
-             do (let ((left-domain
-                        (instantiate-pi-domain left prior-values))
-                      (right-domain
-                        (instantiate-pi-domain right prior-values)))
+             do (let* ((left-domain
+                         (instantiate-pi-domain left prior-values))
+                       (right-domain
+                         (instantiate-pi-domain right prior-values)))
                   (multiple-value-bind (ok reason)
                       (%convert-type left-domain right-domain context)
                     (unless ok
                       (return-from %convert-type
-                        (values nil reason)))))
-                (setf prior-values
-                      (append prior-values
-                              (list (compare-fresh-variable context)))))
+                        (values nil reason))))
+                  (setf prior-values
+                        (append prior-values
+                                (list (compare-fresh-variable
+                                       context left-domain))))))
        (let ((left-result (instantiate-pi-result left prior-values))
              (right-result (instantiate-pi-result right prior-values)))
          (%convert-type left-result right-result context))))
@@ -773,59 +830,86 @@
     (return-from %convert-neutral (values nil :head-mismatch)))
   (let ((left-head (sem-neutral-head left))
         (right-head (sem-neutral-head right)))
-    (unless (and (eq (sem-neutral-head-kind left-head)
-                     (sem-neutral-head-kind right-head))
-                 (equal (sem-neutral-head-value left-head)
-                        (sem-neutral-head-value right-head)))
+    (unless
+        (and
+         (eq (sem-neutral-head-kind left-head)
+             (sem-neutral-head-kind right-head))
+         (equal (sem-neutral-head-value left-head)
+                (sem-neutral-head-value right-head)))
       (return-from %convert-neutral (values nil :head-mismatch))))
-  (let ((left-spine (sem-neutral-spine left))
-        (right-spine (sem-neutral-spine right)))
+  (let* ((left-spine (sem-neutral-spine left))
+         (right-spine (sem-neutral-spine right))
+         (variable-types
+          (and (compare-context-p context)
+               (compare-context-variable-types context)))
+         (left-domain-frames
+          (neutral-spine-argument-domains left variable-types))
+         (right-domain-frames
+          (neutral-spine-argument-domains right variable-types)))
     (unless (= (length left-spine) (length right-spine))
       (return-from %convert-neutral (values nil :spine-mismatch)))
     (loop for left-frame in left-spine
           for right-frame in right-spine
+          for left-df in left-domain-frames
+          for right-df in right-domain-frames
           do (cond
-               ((and (sem-neutral-app-p left-frame)
-                     (sem-neutral-app-p right-frame))
-                (let ((left-arguments
-                        (sem-neutral-app-arguments left-frame))
-                      (right-arguments
-                        (sem-neutral-app-arguments right-frame)))
-                  (unless (= (length left-arguments)
-                             (length right-arguments))
-                    (return-from %convert-neutral
-                      (values nil :spine-mismatch)))
-                  (loop for left-argument in left-arguments
-                        for right-argument in right-arguments
-                        do (multiple-value-bind (ok reason)
-                               (%convert-canonical left-argument
-                                                   right-argument
-                                                   context)
-                             (declare (ignore reason))
-                             (unless ok
-                               (return-from %convert-neutral
-                                 (values nil :spine-mismatch)))))))
-               ((and (sem-neutral-projection-p left-frame)
-                     (sem-neutral-projection-p right-frame))
-                (unless (equal (sem-neutral-projection-key left-frame)
-                               (sem-neutral-projection-key right-frame))
-                  (return-from %convert-neutral
-                    (values nil :spine-mismatch))))
-               (t
-                (return-from %convert-neutral
-                  (values nil :spine-mismatch))))))
+              ((and (sem-neutral-app-p left-frame)
+                    (sem-neutral-app-p right-frame))
+               (let* ((left-arguments (sem-neutral-app-arguments left-frame))
+                      (right-arguments (sem-neutral-app-arguments right-frame))
+                      (arg-count (length left-arguments))
+                      (use-left
+                       (and (listp left-df) (= (length left-df) arg-count)
+                            (not (eq left-df :unknown))))
+                      (use-right
+                       (and (listp right-df) (= (length right-df) arg-count)
+                            (not (eq right-df :unknown))))
+                      (ldom
+                       (if use-left
+                           left-df
+                           (make-list arg-count)))
+                      (rdom
+                       (if use-right
+                           right-df
+                           (make-list arg-count))))
+                 (unless (= arg-count (length right-arguments))
+                   (return-from %convert-neutral (values nil :spine-mismatch)))
+                 (loop for left-argument in left-arguments
+                       for right-argument in right-arguments
+                       for left-domain in ldom
+                       for right-domain in rdom
+                       for domain = (cond (use-left left-domain)
+                                          (use-right right-domain) (t nil))
+                       do (multiple-value-bind (ok reason)
+                              (if domain
+                                  (%convert-value domain left-argument
+                                   right-argument context)
+                                  (%convert-canonical left-argument
+                                   right-argument context))
+                            (declare (ignore reason))
+                            (unless ok
+                              (return-from %convert-neutral
+                                (values nil :spine-mismatch)))))))
+              ((and (sem-neutral-projection-p left-frame)
+                    (sem-neutral-projection-p right-frame))
+               (unless
+                   (equal (sem-neutral-projection-key left-frame)
+                          (sem-neutral-projection-key right-frame))
+                 (return-from %convert-neutral (values nil :spine-mismatch))))
+              (t
+               (return-from %convert-neutral (values nil :spine-mismatch))))))
   (values t :equal))
 
-(defun convert-value (type left right)
-  (let ((context (make-compare-context)))
+(defun convert-value (type left right &key variable-types)
+  (let ((context (make-compare-context :variable-types variable-types)))
     (%convert-value type left right context)))
 
-(defun convert-type (left right)
-  (let ((context (make-compare-context)))
+(defun convert-type (left right &key variable-types)
+  (let ((context (make-compare-context :variable-types variable-types)))
     (%convert-type left right context)))
 
-(defun convert-canonical (left right)
-  (let ((context (make-compare-context)))
+(defun convert-canonical (left right &key variable-types)
+  (let ((context (make-compare-context :variable-types variable-types)))
     (%convert-canonical left right context)))
 
 (defun convert-neutral (left right)
@@ -849,9 +933,9 @@
         (convert-type left right)
       (values ok reason))))
 
-(defun type-compatible (actual expected)
+(defun type-compatible (actual expected &key variable-types)
   (multiple-value-bind (equal reason)
-      (convert-type actual expected)
+      (convert-type actual expected :variable-types variable-types)
     (when equal
       (return-from type-compatible (values :yes :equal)))
     (when (and (sem-universe-p actual) (sem-universe-p expected))
@@ -869,7 +953,8 @@
       (let ((stripped-actual (%pi-group-with-total actual nil))
             (stripped-expected (%pi-group-with-total expected nil)))
         (multiple-value-bind (ok sub-reason)
-            (convert-type stripped-actual stripped-expected)
+            (convert-type stripped-actual stripped-expected
+                          :variable-types variable-types)
           (if ok
               (return-from type-compatible (values :yes :total-subsumption))
               (return-from type-compatible (values :no sub-reason))))))

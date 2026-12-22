@@ -17,11 +17,14 @@
   value)
 
 (defstruct compare-context
-  (next-level -1))
+  (next-level -1)
+  (variable-types nil))
 
-(defun compare-fresh-variable (context)
+(defun compare-fresh-variable (context &optional variable-type)
   (let ((level (compare-context-next-level context)))
     (setf (compare-context-next-level context) (1- level))
+    (when variable-type
+      (push (cons level variable-type) (compare-context-variable-types context)))
     (make-sem-neutral-var level)))
 
 (defun %level-equal-p (left right context)

@@ -441,3 +441,26 @@
     (is (equal (castam::core-term->s-expression blocked)
                (castam::core-term->s-expression
                 (castam::normalize-core blocked blocked-env))))))
+
+(test core-conversion-equal-proof-irrelevance
+  (let* ((domain (castam::make-sem-neutral-var 0))
+         (p (castam::make-sem-neutral-var 10))
+         (q (castam::make-sem-neutral-var 11))
+         (proof-type (castam::make-sem-equal-type
+                      :type domain :left p :right q)))
+    (multiple-value-bind (ok reason)
+        (castam::convert-value proof-type p q)
+      (declare (ignore reason))
+      (is (eq t ok)))
+    (let ((other-proof-type (castam::make-sem-equal-type
+                             :type domain :left q :right q))
+          (different-left (castam::make-sem-equal-type
+                           :type domain :left q :right p)))
+      (multiple-value-bind (ok reason)
+          (castam::convert-type proof-type other-proof-type)
+        (is (not ok))
+        (is (not (null reason))))
+      (multiple-value-bind (ok reason)
+          (castam::convert-type proof-type different-left)
+        (is (not ok))
+        (is (not (null reason)))))))

@@ -319,9 +319,19 @@ decEqNat <- (@Z, Z) => Yes(Refl)
 
 Castam 的等式是 intensional 的。
 
-- 不引入 K 公理，不引入 UIP，不引入一般证明无关性。
-- `Equal(x, y)` 的形成不要求 `x ≡ y`。只有构造 `Refl` 时才要求两边定义性相等。
-- `Equal(x, y)` 的不同证明不自动定义性相等。`Eq(A)` 接口中的 `eq` 是普通函数，不影响定义性等式。
+- `Equal` 的证明在类型检查中定义性无关：若 `p` 和 `q` 都是同一类型 `Equal(x, y)` 的证明，则 `p ≡ q`。因此 `Equal(p, q)` 可以直接用 `Refl` 证明，K 和 UIP 对 `Equal` 的证明定义性成立；这里没有引入独立的 K/UIP 公理值。
+- 证明无关仅限 `Equal` 的证明。普通 `Type` 数据、非 `Equal` 命题和 `Eq(A)` 接口中的 `eq` 结果仍按各自的构造与值区分；不引入 `propext` 或 univalence。
+- `Equal(x, y)` 的形成不要求 `x ≡ y`。构造 `Refl` 仍要求两个端点定义性相等。证明定义性无关不会让 `plus(n, Z)` 和 `n` 这样的不同端点变成定义性相等。
+
+例如，同一等式的两条不同推导路径可以直接互证：
+
+```ctm
+proofIrrel: <A: Type, x: A, y: A>(p: Equal(x, y), q: Equal(x, y)) -> Equal(p, q)
+proofIrrel = (p, q) => Refl
+
+proofPathEq: (n: Nat) -> Equal(sym(sym(plusZRight(n))), plusZRight(n))
+proofPathEq = n => Refl
+```
 
 匹配 `Equal(x, y)` 上的 `@Refl` 时，只使用可逆的索引细化。
 
