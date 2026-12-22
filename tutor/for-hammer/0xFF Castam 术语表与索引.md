@@ -42,7 +42,7 @@
 | `cong`                  | 等式两边套函数                                       | congruence，同余                                      |
 | `sym`                   | 交换等式两边                                         | symmetry，对称                                        |
 | `trans`                 | 连接两条等式                                         | transitivity，传递                                    |
-| `rewrite`               | 用等式改写目标                                       | `rewrite(proof, expr)`                                |
+| `rewrite`               | 用等式改写目标                                       | `rewrite(proof, expr)` 或顺序块 `rewrite { p1, ..., x }` |
 | `Dec`                   | 可判定。`Yes(proof)` / `No(contra)`                  | 不是 `Bool`                                           |
 | `impossible`            | 不可能分支的标记                                     | 编译器检查分支不可达                                  |
 | `Rel`                   | 类型上的递归关系                                     | `total ((A, A) -> Type)`                              |
@@ -60,7 +60,7 @@
 | `export` / `exportImpl` | 导出值和实现                                         | 模块最后                                              |
 | `import` / `importImpl` | 导入值和实现                                         | 字符串路径                                            |
 | `project.ctm`           | 项目清单                                             | 根目录、库、入口                                      |
-| `castam`                | Castam 的统一命令行工具                              | 编译、运行、测试和包管理                              |
+| `castam`                | Castam 的统一命令行工具                              | `run`（运行）、`check`（静态检查）、`repl`、`fmt` 与 `lsp` |
 
 ## 关键字
 

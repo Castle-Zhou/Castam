@@ -346,7 +346,7 @@ listEqExample = decide(decEq([2, 3], [2, 3]))
 `decide(expr)` 的规则如下：
 
 - 必须恰好接收 1 个参数，且参数类型是 `Dec(P)`（缺省或多传参数报 `arity-mismatch`，非 `Dec` 参数报 `type-mismatch`）。在已知目标类型 `P` 的位置，`P` 取自期望类型；没有类型注解的位置会从参数的 `Dec(P)` 类型推断出 `P`，例如 `x = decide(decLess(1, 3))` 得到 `Less(1, 3)`。
-- 参数的 core 项引用的全局定义必须 pure 且 total（复用类型级计算门禁）；不满足时报相应的 `non-total-in-type` / 纯度错误，判定不会执行死循环。
+- 参数的 core 项引用的全局定义必须 pure 且 total（复用类型级计算门禁）；不满足时报 `:non-total-in-type` 或 `:impure-in-type`，判定不会执行死循环。
 - 编译器在类型检查时把参数求值到结果：得到 `Yes(p)` 时，把 `p` 作为证明项交给内核按目标类型 `P` 再做一次类型检查，通过后作为整个 `decide(expr)` 表达式的结果；得到 `No(...)` 时报 `decide-refuted`（命题被判定为假）。
 - 如果参数是未绑定的局部判定变量，或者含自由变量导致判定器无法归约成 `Yes` / `No`，报 `decide-stuck`。因此 `decide` 适合判定器能算完的具体命题；`Equal(plus(n, Z), n)` 这类含自由变量的引理仍需用归纳引理 `plusZRight(n)` 或显式等式推导。
 

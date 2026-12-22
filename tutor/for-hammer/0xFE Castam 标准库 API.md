@@ -4,7 +4,7 @@
 
 普通函数签名也可能导出编译器推断出的 total 属性。本附录在需要强调公开契约时显式写出 `total`，不把它当成每个非递归函数都必须重复的标注。
 
-核心与内建神谕的签名同时汇总在编辑器的只读虚拟声明文档 `builtins.d.ctm` 中，供 hover、跳转和语义高亮使用。该虚拟文档不是可导入模块，也不会发布诊断。
+编译器内建的类型名（含 `Type`，在文档中显示为 `TypeUniverse(0)`）和 106 个核心数值运算/转换内建算子的签名汇总在编辑器的只读虚拟声明文档 `builtins.d.ctm` 中。prelude 的 `oracle` 声明（如 `String.length`、`Int.parse`、`eqString`）和 prelude 普通定义则收录在 prelude 模块（`std`）的工作区索引里，跳转会进入只读的 `prelude.ctm`。这些虚拟文档都不是可导入模块，也不会发布诊断。
 
 ## 失败约定
 
@@ -45,9 +45,11 @@ TypeUniverse: (i: Nat) -> TypeUniverse(S(i))
 
 固定宽度整数 `Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 采用二进制补码表示；`Add`、`Mul`、`Neg` 溢出时按位宽回绕，`Div` 除零报运行时错误、有符号除法向零截断，`Mod` 与 `Div` 配套且余数符号跟随被除数，除数为 0 时同样报运行时错误。显式数值转换为 total：目标 `UIntN` 取低 N 位（补 0），目标 `IntN` 取低 N 位后按补码解释（符号扩展或截断）。字面量在编译期做范围检查。
 
-`Float` 采用 IEEE-754 binary64；`Float64` 是 `Float` 的别名。`Float32` 采用 IEEE-754 binary32。浮点除零按 IEEE-754 返回带符号无穷或 NaN，不报运行时错误。`NaN` 的比较与相等、`+0.0` 与 `-0.0` 的行为按 IEEE-754 规则定义。如果为浮点类型提供 `Ord` 实现，需要单独定义其全序语义。
+`Float` 采用 IEEE-754 binary64；`Float64` 是 `Float` 的别名。`Float32` 采用 IEEE-754 binary32。浮点除零按 IEEE-754 返回带符号无穷或 NaN，不报运行时错误。`NaN` 的比较与相等、`+0.0` 与 `-0.0` 的行为按 IEEE-754 规则定义。prelude 已经提供 `Ord(Float)` 和 `Ord(Float32)` 实例，其 `less` 直接用底层 `<`：由于 `NaN` 下 `<` 双向为假且 `==` 为假，这不是数学意义上的全序，调用方遇到 `NaN` 时需自行处理。
 
-`Char` 表示 Unicode 标量值，是内建原语类型，不是 `newtype String`。字符字面量用单引号，例如 `'a'`，支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义；`String` 表示不可变字符串。两者之间通过 `String.toChars` / `String.fromChars` 转换，不能用 `as`。长度、下标、切片、规范化和格式化等宿主相关细节由版本化神谕语义表定义。
+`Char` 表示 Unicode 标量值，是内建原语类型，不是 `newtype String`。字符字面量用单引号，例如 `'a'`，支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义；`String` 表示不可变字符串。两者之间通过 `String.toChars` / `String.fromChars` 转换，不能用 `as`。长度、下标、切片、空白和格式化等规则由编译器中的版本化神谕语义表（`*oracle-semantics-versions*`，当前版本标识 `:string-code-point-v1`、`:ieee-binary64-v1`、`:splitmix64-v1`、`:effect-random-v1`）固定并驱动运行时行为，具体契约写在下面对应段落中。
+
+字符串与位置的横向单位要分清三套约定：`String.length` 和 `String.charAt`/`String.substring` 使用 **Unicode 码点**（0 起始下标）；编译器内部源码 `span` 使用 **1 起始行号与 1 起始码点列号**；LSP 线协议的 `position.character` 使用 **0 起始 UTF-16 code unit**（LSP 层在两者之间做显式双向换算，遇到 emoji 等增补平面字符时码点宽为 1、UTF-16 宽为 2）。
 
 ## 等式与证明
 
@@ -72,6 +74,8 @@ rewrite: <A: Type, x: A, y: A, P: A -> Type>(
 Dec: (A: Type) -> Type
 Dec = (A: Type) => choice { Yes(A), No((A) -> Void) }
 ```
+
+上面 `rewrite` 写的是二元函数类型签名。Surface 另有顺序块语法糖 `rewrite { p1, p2, finalExpr }`（逗号分隔、允许尾逗号、至少 2 项），详尽化时展开为右嵌套的二元 `rewrite`，见 `0x0E`。编译期判定指令 `decide(expr)` 与 `DecEq` 接口见 `0x0E` 对应专节。
 
 ## 良基递归
 
@@ -268,7 +272,7 @@ Hash = interface (A: Type | Eq(A)) => {
 
 `Show` 用作调试和规范文本表示（类似 Haskell 的 `Show`）：`String` 输出带引号和转义的字符串字面量，`Char` 输出带单引号的字符字面量；内置数值类型以及 `Bool`、`Nat`、`Unit`、`List(A)`、`Maybe(A)`、`Result(A, E)`、`Pair(A, B)`、`Fin(n)`、`IOError`、`ReadLine`、`Vect(n, A)`、`Array(n, A)` 都有 `Show` 实例（复合类型需要元素类型也有 `Show` 实例）。`natToInt` 提供 `Nat` 到 `Int` 的转换。
 
-`Eq`、`Ord` 覆盖 `Char`、`Bool`、`Nat`、`Unit`，以及 `List(A)`、`Maybe(A)`、`Result(A, E)`、`Pair(A, B)`、`Vect(n, A)`、`Array(n, A)`、`IOError`、`ReadLine`；`Hash` 还覆盖 `Nat`、`Unit`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64`、`Float32`，以及 `List(A)`、`Maybe(A)`、`Result(A, E)`、`Pair(A, B)`。`Add`、`Mul`、`Num` 也覆盖 `Nat`；`Num(Nat).fromInt` 使用 `intMeasure` 的语义，负数映射为 `Z`。`Cast` 提供总能成功的数值转换实例：`Cast(Int, Float)`、`Cast(Int, Float32)`、`Cast(Float32, Float)`、`Cast(Float, Float32)`，以及 `Int` 与各固定宽度整数之间的双向转换。数值 `Cast` 使用补 0、符号扩展和截断语义。
+`Eq` 覆盖 `Int`、`Float`、`String`、`Bool`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64`、`Float32`、`Nat`、`Unit`、`Char`，以及 `List(A)`、`Maybe(A)`、`Result(A, E)`、`Pair(A, B)`、`Vect(n, A)`、`Array(n, A)`、`IOError`、`ReadLine`。`Ord` 覆盖 `Int`、`Float`、`String`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64`、`Float32`、`Nat`、`Bool`、`Char`，以及 `List(A)`、`Maybe(A)`、`Result(A, E)`、`Pair(A, B)`（注意 `Ord` 没有 `Unit`、`Vect`、`Array`、`IOError`、`ReadLine` 实例）。`Hash` 还覆盖 `Nat`、`Unit`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64`、`Float32`，以及 `List(A)`、`Maybe(A)`、`Result(A, E)`、`Pair(A, B)`。`Add`、`Mul`、`Num` 也覆盖 `Nat`；`Num(Nat).fromInt` 使用 `intMeasure` 的语义，负数映射为 `Z`。`Cast` 提供总能成功的数值转换实例：`Cast(Int, Float)`、`Cast(Int, Float32)`、`Cast(Float32, Float)`、`Cast(Float, Float32)`，以及 `Int` 与各固定宽度整数之间的双向转换。数值 `Cast` 使用补 0、符号扩展和截断语义。
 
 `Num` 为 `Int`、`Float`、`Float32`、`Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 提供 `fromInt` 实例。`Num(A)` 只表示类型支持整数字面量转换，不继承 `Add(A)`；需要做加法时还要显式声明 `Add(A)` 约束。当整数字面量的期望类型是受 `Num(A)` 约束的类型变量时，编译器会自动用 `Num` 字典解析字面量：
 
@@ -758,6 +762,7 @@ TreeZipper: (A: Type) -> Type
 Char: Type
 String: Type
 
+String.length: String -> Nat
 String.charAt: (Nat, String) -> Maybe(Char)
 String.toChars: (String) -> List(Char)
 String.fromChars: (List(Char)) -> String
@@ -781,7 +786,7 @@ String.padEnd: (String, Nat, String) -> String
 String.concat: List(String) -> String
 ```
 
-`length` 见 `Sized(String)`。String 的函数都在 `String` 命名空间下。常用操作不必每次都写 `String.`。`@ = String` 把名字全部拿进来，`@{ trim, toLower } = String` 只拿两个。不需要额外的模块。
+`String.length` 直接给出字符串的码点数（如 `"😀"` 的 `length` 为 1），`Sized(String)` 实例同样提供 `length`。`String.charAt(i, s)` 按 **0 起始码点下标** 取字符，越界返回 `None`；`String.substring(start, len, s)` 第二个参数是**长度**而非结束下标，结束位置截断到字符串末尾，`start` 超出末尾时返回 `""`。`String.words` 和 `String.trim` 识别的空白只有四个 ASCII 字符：空格（32）、制表符（9）、换行 LF（10）、回车 CR（13），不含其他 Unicode 空白。`String.lines` 只按 `\n` 切分，不剥离 `\r`（如 `"a\r\nb"` 第一段为 `"a\r"`），并保留末尾空串（`"a\n"` 得到 `["a", ""]`）；`Reader.readLine` 的行尾 `\r` 处理与 `String.lines` 不同。`String.split` 的分隔串为空串时按单码点拆分。`toUpper`/`toLower` 使用宿主的 Unicode 大小写映射。String 的函数都在 `String` 命名空间下。常用操作不必每次都写 `String.`。`@ = String` 把名字全部拿进来，`@{ trim, toLower } = String` 只拿两个。不需要额外的模块。
 
 ```ctm
 Char.isDigit: (Char) -> Bool
@@ -840,7 +845,9 @@ Float.min: (Float, Float) -> Float
 Float.max: (Float, Float) -> Float
 ```
 
-`Float.parse` 接受标准十进制浮点语法：可选正负号、十进制数字、可选小数点与数字、可选 `e`/`E` 指数及其正负号；不识别十六进制或其他宿主数字字面量。`Float.round` 使用 round-half-to-even 语义，`Char.fromInt` 拒绝负数和 surrogate 码点。
+`Float.parse` 接受严格十进制浮点语法：可选 `+` 或 `-` 符号、十进制数字序列（至少 1 位数字，因此 `.5` 和 `1.` 合法，单独的 `.` 不合法）、可选 `.` 与小数数字、可选 `e`/`E` 加可选正负号的整数指数；不接受首尾空白、`NaN`/`Infinity` 字样、`#x10` 等 Lisp reader 语法、`1d3` 或多余尾部字符，失败返回 `None`。数值转换先把整数和小数位精确累加为任意精度整数，构造精确有理数后一次性按 IEEE round-to-nearest-even 舍入为 binary64（例如 `"0.1"` 精确等于字面量 `0.1`，长十进制位不会在乘指数前提前丢精度）。结果超出 binary64 最大有限值（如 `1e309`）时返回 `None`；过小正数下溢按最近舍入到 subnormal（如 `"5e-324"` 返回最小的正 subnormal）或带符号零。
+
+`Float.floor` 向 `-∞` 取整、`Float.ceil` 向 `+∞` 取整、`Float.round` 使用 round-half-to-even（如 `0.5` 舍入为 `0`、`2.5` 舍入为 `2`），三者都返回任意精度 `Int`；输入为 `NaN` 或 `±Infinity` 时报 `:invalid-argument` 运行时错误（不会抛出宿主 Lisp 异常）。浮点的规范 `Show` 文本：有限值用可往返（round-trip）的定点十进制（不带指数记法，整数浮点带 `.0`），特殊值固定输出 `NaN`、`Infinity`、`-Infinity`，负零输出 `-0.0`。`formatFloatFixed`（`std/format` 的 `formatFixed`）先取该二进制浮点的精确有理数值，乘 `10^digits` 后按 round-half-even 舍入（所以 `2.675` 保留 2 位是 `"2.67"`），负零保留负号（如 `digits=2` 时输出 `"-0.00"`）。`Char.fromInt` 拒绝负数和 surrogate 码点。
 
 ## 固定宽度数值类型
 
@@ -1003,7 +1010,9 @@ println: String -> affine IO -> affine IO
 printlnErr: String -> affine IO -> affine IO
 ```
 
-`os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数。`print`、`readLine`、`randomInt` 挂在 `IO` 上。`exit` 正常退出，退出码为 0。`exitWithCode(code)` 以显式退出码退出，允许 0。`exitFailure(code)` 以非零失败码退出，运行时收到 0 会报运行时错误。它们同时消费 `affine IO` 与 `OSWorld` 令牌。
+`os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数列表。`print`、`readLine`、`randomInt` 等都是组合值 `os` 的字段，接收 `affine IO` 令牌（结果放在返回组合的 `result`/`io` 字段里），并不挂在 `IO` 类型上。`os.randomInt(lo, hi)` 返回**闭区间 `[lo, hi]`**（含两端）内的随机 `Int`（`lo > hi` 时报 `:invalid-argument` 运行时错误）；它是非确定性效果操作，**不使用 `Seed` 算法**，也不承诺跨运行可复现。
+
+纯随机序列用 `Seed`：`Seed.fromInt: Int -> Seed` 取 `Int` 的低 64 位（模 `2^64`）作为初始状态，`Seed.next: Seed -> { result: Int, seed: Seed }` 按版本化 SplitMix64 算法（版本 `:splitmix64-v1`，64 位无符号回绕）推进一步，`result` 返回 `[0, 2^64 - 1]` 范围内的无符号 64 位整数，`seed` 是推进后的下一个种子。`Seed` 是纯函数，给定相同种子结果完全确定，并且种子变化显式通过返回值传递。`os.exit` 以退出码 0 退出，`exitWithCode(code)` 允许退出码 `0–255`，`exitFailure(code)` 要求退出码 `1–255`（收到 0 或范围外退出码报 `:invalid-argument` 运行时错误）；这三个退出函数同时消费 `affine IO` 与 `OSWorld` 令牌。
 
 `os.stdin`、`os.stdout`、`os.stderr` 返回标准流的仿射视图。`openRead` 以只读方式打开文件，`openWrite` 创建或截断文件后写入，`openAppend` 创建文件或追加到末尾。`readFile`、`writeFile`、`appendFile` 按 UTF-8 读写整个文件。`exists` 检查路径是否存在，`listDir` 返回目录项名称列表，不包含 `.` 和 `..`，按 Unicode 标量顺序排序。`getEnv` 在变量不存在时返回 `None`。`currentTimeMillis` 返回 Unix 纪元以来的毫秒数。`printErr` 向标准错误输出，不追加换行。
 

@@ -100,9 +100,9 @@ os.exitWithCode: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(D
 os.exitFailure: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Done)
 ```
 
-`os.exit` 表示正常退出，退出码为 0。`os.exitWithCode(code)` 以显式给定的退出码退出，`code` 可以是 0。`os.exitFailure(code)` 表示失败退出，`code` 必须是非零失败退出码；运行时收到 0 会报 `:invalid-argument` 运行时错误。它们同时消费 `affine IO` 和 `OSWorld(Running)`，退出后没有 `affine IO` 令牌可用，不能再执行需要 `IO` 的操作。正常退出写 `w |> os.exit(io)`，显式退出码写 `w |> os.exitWithCode(code, io)`，失败退出写 `w |> os.exitFailure(code, io)`。
+`os.exit` 表示正常退出，退出码为 0。`os.exitWithCode(code)` 以显式给定的退出码退出，`code` 允许 `0–255`。`os.exitFailure(code)` 表示失败退出，`code` 要求 `1–255`；超出范围或收到 0 会报 `:invalid-argument` 运行时错误。它们同时消费 `affine IO` 和 `OSWorld(Running)`，退出后没有 `affine IO` 令牌可用，不能再执行需要 `IO` 的操作。正常退出写 `w |> os.exit(io)`，显式退出码写 `w |> os.exitWithCode(code, io)`，失败退出写 `w |> os.exitFailure(code, io)`。
 
-控制台和随机数属于挂在 `IO` 上的共享服务：
+控制台和效果随机操作是 prelude 组合值 `os` 的字段（下面是字段签名，不是挂在 `IO` 类型上的方法）：
 
 ```ctm
 os.print: String -> affine IO -> affine IO
@@ -487,7 +487,11 @@ main = (w0) =>
 
 神谕按操作形式分为集合形式和令牌形式两类。
 
-集合形式神谕以“内建值 + 纯函数”的形式提供，操作只返回新值，不消费令牌，不改变已有值，遵守持久语义。`Int`、`Float`、`Char`、`String` 的运算、`Array` 的持久操作和纯随机函数都属于这一类。声明为 `total` 的纯操作可以参与类型级计算。
+集合形式神谕以“内建值 + 纯函数”的形式提供，操作只返回新值，不消费令牌，不改变已有值，遵守持久语义。`Int`、`Float`、`Char`、`String` 的运算、`Array` 的底层原语和纯随机 `Seed` 都属于这一类。这里要区分“能通过类型级 pure/total 门禁”和“能在类型层实际归约”两件事：
+
+- prelude 中的非效果 `oracle` 声明自动获得定义级 `pure-p = t` 和 `total-p = t`（普通用户模块里的纯 FFI oracle 默认 `pure-p = t` 但 `total-p = nil`）。凡 `pure-p` 与 `total-p` 都为 `t` 的全局定义都能通过类型级 pure/total 门禁。
+- 但 `oracle` 是黑盒原语声明，内核求值器 `eval-core` 不会展开它的 `:oracle` 定义体，它的运行时 handler 也不会在类型检查期执行；所以像 `String.length("abc")` 这样的表达式在类型层仍是卡住的中性项，写 `Refl` 证明它等于 `3` 不会成功。
+- 真正的普通 `.ctm` 纯函数（`:function` kind）会由 total 检查器分析函数体，通过后可以在类型层对具体参数归约。prelude 已把一批纯包装下沉为普通 Castam 函数，例如 `eqBool`、`showBool`、`integerToFin`、`lengthArray`、`Array.getAt`、`Array.concat`，它们既能通过门禁也能在类型层归约；其余纯 oracle 仍保持黑盒原语。纯 `Seed` PRNG（SplitMix64）与 `os.randomInt` 效果随机相互独立，后者的行为规则见 `0xFE` 的版本化神谕语义表说明。
 
 令牌形式神谕的操作消费并返回线性或仿射令牌，用来表达外部效果和顺序。它们在严格求值下立即执行，只允许出现在值层，不参与类型级归约。`World(M)(s)` 是独占状态令牌，负责资源和协议状态。`affine IO` 是环境能力令牌，`spawn` 是它唯一显式的分叉点。`OSWorld(Ready / Running / Done)` 是进程生命周期令牌，`os.start` 进入运行期，`os.exit`、`os.exitWithCode` 和 `os.exitFailure` 结束运行期。
 

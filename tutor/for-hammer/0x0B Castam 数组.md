@@ -110,7 +110,7 @@ integerToFin(6, 5) // None
 integerToFin(-1, 5) // None
 ```
 
-把 `Int` 下标转换成 `Fin(n)`，再用 `Array.at` 读取数组，就得到了 `Array.getAt`：
+把 `Int` 下标转换成 `Fin(n)`，再用 `Array.at` 读取数组，就得到了 `Array.getAt`。下面逻辑正是 prelude 当前的真实纯函数实现（`Array.getAt` 已从 `oracle` 下沉为普通 `.ctm` 纯函数，`integerToFin` 也是纯 `.ctm` 递归函数）：
 
 ```ctm
 Array.getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)

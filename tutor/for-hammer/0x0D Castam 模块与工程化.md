@@ -345,7 +345,7 @@ export {
 
 如果 `entry` 省略，入口文件的 `export` 值本身就应是入口函数。把上面的 `export { main }` 换成 `export main`，再删掉 `project.ctm` 里的 `entry`，效果一样。
 
-入口函数的类型统一是 `affine OSWorld(Ready) -> affine OSWorld(Done)`。运行时把 `affine OSWorld(Ready)` 令牌交给它，执行返回的 `affine OSWorld(Done)` 链。
+入口函数支持两种类型之一：零参数函数 `() -> ...`（不限制返回类型），或者 `affine OSWorld(Ready) -> affine OSWorld(Done)`。后一种情况下运行时把 `affine OSWorld(Ready)` 令牌交给它，执行返回的 `affine OSWorld(Done)` 链；前一种情况下入口直接以无参调用执行，不要求返回 `OSWorld(Done)`。
 
 `World(M)(s)` 和 `IO` 是原语。`OSState`、`OSWorld` 和 `os` 组合值由核心 prelude 提供，`os` 提供进程控制、标准流、文件和系统查询字段。`Ready` / `Running` / `Done` 是 `OSState` 的三个状态。
 
@@ -356,11 +356,11 @@ start: affine OSWorld(Ready)
   -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
 ```
 
-`os.print`、`os.readLine`、`os.randomInt` 挂在 `IO` 上，例如 `print: String -> affine IO -> affine IO`。`os.exit` 以退出码 0 结束，`os.exitWithCode(code)` 允许显式指定任意退出码（包括 0），`os.exitFailure(code)` 以非零失败码结束（收到 0 会报运行时错误）。它们都同时消费 `affine IO` 与 `OSWorld` 令牌，退出后不能再执行需要 `IO` 的操作。
+`os.print`、`os.readLine`、`os.randomInt` 是 prelude 组合值 `os` 的字段（`os.print` 类型为 `String -> affine IO -> affine IO`）。`os.exit` 以退出码 0 结束，`os.exitWithCode(code)` 允许显式指定退出码（范围 `0–255`），`os.exitFailure(code)` 以非零失败码结束（`1–255`，收到 0 或超范围码报 `:invalid-argument` 运行时错误）。`os.exit` 消费 `affine IO` 与 `OSWorld` 令牌并终止进程，不能再执行需要 `IO` 的操作。
 
-业务状态机（如 `ATMWorl`）是独立的令牌族，不能直接接 `OSWorld`。入口只负责 OS 层。要把业务状态机接到入口，需要运行时提供显式的桥接操作，或者把业务状态机作为独立程序入口。
+业务状态机（如 `ATMWorld`）是独立的令牌族，不能直接接 `OSWorld`。入口只负责 OS 层。要把业务状态机接到入口，需要运行时提供显式的桥接操作，或者把业务状态机作为独立程序入口。
 
-`entry` 写的名字在入口文件的 `export` 组合里找不到，或者类型不是 `affine OSWorld(Ready) -> affine OSWorld(Done)`，都会在编译时报错。
+`entry` 写的名字在入口文件的 `export` 组合里找不到，或者入口值既不是零参数函数也不是 `affine OSWorld(Ready) -> affine OSWorld(Done)`，都会在检查或运行准备时报错。
 
 `main` 省略时，`castam run` 必须显式给入口文件。`entry` 仍然按上面的规则生效。命令行显式给了文件时，以命令行为准，`main` 被覆盖，`entry` 仍然生效。
 
@@ -405,13 +405,13 @@ castam fmt [--check] <file.ctm | directory>...
 
 遇到词法或语法错误时，`castam fmt` 报告诊断并保持该文件不变，不做部分格式化。
 
-## 包管理
+## 命令行与项目清单
 
-`castam` 是统一的命令行工具，编译、运行、测试和包管理都通过它的子命令提供。现有的 `castam run` 用于运行项目，`castam repl` 提供交互式检查和求值入口（支持 `:type`、`:load`、`:reload`、`:run`、`:with-world`、`:reset`、`:paste`、`:quit` 等命令，并按项目搜索根解析 `import`），构建、发布、升级和接口差异检查也都从 `castam` 进入。REPL 行编辑支持左右键在当前行移动光标、上下键切换历史输入或跳转多行输入；多行输入时上下键在输入行之间移动，行内支持 Backspace、Delete、Home 与 End 等基础编辑键。Enter 提交当前输入，源码尚不完整时会自动续行；Shift+Enter 或 Ctrl-J 强制插入换行而不提交，适合提前输入跨行分支（部分终端可能无法区分 Shift+Enter 与 Enter，可使用 Ctrl-J 或在终端设置中把 Shift+Enter 映射为发送 ESC Enter）。
+`castam` 当前提供五个子命令：`castam run`（运行文件或项目）、`castam check`（只做静态检查，原名 `castam test` 已改名）、`castam repl`（交互式检查和求值，支持 `:type`、`:load`、`:reload`、`:run`、`:with-world`、`:reset`、`:paste`、`:quit` 等命令，并按项目搜索根解析 `import`）、`castam fmt`（源码格式化，支持 `--check`）和 `castam lsp`（LSP 服务）。`castam` 目前没有 `test`、`build`、`publish`、`upgrade` 子命令；包拉取、发布、版本升级命令以及工具链安装布局尚未实现。REPL 行编辑支持左右键在当前行移动光标、上下键切换历史输入或跳转多行输入；多行输入时上下键在输入行之间移动，行内支持 Backspace、Delete、Home 与 End 等基础编辑键。Enter 提交当前输入，源码尚不完整时会自动续行；Shift+Enter 或 Ctrl-J 强制插入换行而不提交，适合提前输入跨行分支（部分终端可能无法区分 Shift+Enter 与 Enter，可使用 Ctrl-J 或在终端设置中把 Shift+Enter 映射为发送 ESC Enter）。
 
-项目可以作为包发布。`project.ctm` 描述怎样构建项目，`castam` 在此基础上管理包的获取和版本。
+`project.ctm` 当前是项目清单文件（本身是导出一个组合值的 `.ctm` 模块），上面例子使用的字段为 `root`、`main` 和可选的 `entry`：`root` 指定源码搜索根，`main` 指定入口模块相对路径，`entry` 指定入口导出名。`castam run`、`castam check` 在项目根目录下可读取 `project.ctm`，也可以用 `check-project` / `run-project` 指定目录和模块。清单不要求 `.d.ctm` 或包发布元数据字段。
 
-发布或升级包时，`castam` 比较两个版本的导出接口。比较的是编译器产生的接口，不是源码文本。函数体改变而导出类型、构造子和 total 属性不变，不影响调用方。
+编译器内部已经实现了公开接口兼容性比较（比较编译器产出的接口而非源码文本）：比较导出名、签名、total 属性、choice 构造子变化及接口方法的调用者/实现者影响。函数体改变而导出类型、构造子和 total 属性不变，不影响调用方。该比较能力有测试覆盖，但还没有接成 `publish`/`upgrade` 这样的命令行发布子命令。
 
 total 属性的变化需要特别注意：
 
@@ -423,7 +423,7 @@ total 属性的变化需要特别注意：
 
 显式标注的增删本身不一定改变接口。如果删去标注后编译器仍能推断 total，导出属性就不变。如果推断失败，调用方看到的就是 total 到普通函数的变化。
 
-`castam` 在发布和升级检查中报告这些差异。按语义化版本发布时，丢失 total 通常属于破坏性变化，增加 total 则是兼容的能力增强。这样，普通运行时测试没有覆盖到的接口变化也能被发现。
+接口兼容性报告区分调用者与实现者两侧影响。按语义化版本解释接口差异时，丢失 total 通常属于破坏性变化，增加 total 则是对调用方兼容的能力增强。这样，普通运行时测试没有覆盖到的接口变化也能被结构化比较发现。
 
 ### 调用者与实现者
 
