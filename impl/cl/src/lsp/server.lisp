@@ -297,7 +297,7 @@
                (declare (ignore uri))
                (push document documents))
              (lsp-server-documents server))
-    (nreverse documents)))
+    (sort documents #'string< :key #'lsp-document-uri)))
 
 (defun lsp-diagnostic-identities (diagnostics)
   (mapcar #'diagnostic-identity-key diagnostics))
@@ -390,7 +390,7 @@
       (when documents
         (let ((affected nil)
               (seen (make-hash-table :test #'equal)))
-          (dolist (document (nreverse documents))
+          (dolist (document (sort documents #'string< :key #'lsp-document-uri))
             (unless (gethash (lsp-document-uri document) seen)
               (setf (gethash (lsp-document-uri document) seen) t)
               (push document affected))
@@ -2148,29 +2148,33 @@
                      (setf (gethash path-key by-path) entry)
                      (push entry positions))
                    (push occurrence (getf entry :occurrences)))))))
-      (maphash
-       (lambda (uri analysis)
-         (let ((document (lsp-document-lookup server uri)))
-           (when document
-             (let ((info (analysis-result-semantic-info analysis))
-                   (fallback-path (lsp-document-path document))
-                   (fallback-source (lsp-document-text document)))
-               (when info
-                 (dolist (occurrence (semantic-info-occurrences info))
-                   (add occurrence fallback-path fallback-source)))))))
-       (lsp-server-analyses server))
+      (let ((analyses nil))
+        (maphash (lambda (uri analysis) (push (cons uri analysis) analyses))
+                 (lsp-server-analyses server))
+        (dolist (pair (sort analyses #'string< :key (lambda (entry) (princ-to-string (car entry)))))
+          (let ((uri (car pair))
+                (analysis (cdr pair)))
+            (let ((document (lsp-document-lookup server uri)))
+              (when document
+                (let ((info (analysis-result-semantic-info analysis))
+                      (fallback-path (lsp-document-path document))
+                      (fallback-source (lsp-document-text document)))
+                  (when info
+                    (dolist (occurrence (semantic-info-occurrences info))
+                      (add occurrence fallback-path fallback-source)))))))))
       (when (lsp-server-workspace server)
-        (maphash
-         (lambda (name info)
-           (declare (ignore name))
-           (let ((path (workspace-module-info-path info))
-                 (source (workspace-module-info-source info))
-                 (semantic-info
-                   (workspace-module-info-semantic-info info)))
-             (when semantic-info
-               (dolist (occurrence (semantic-info-occurrences semantic-info))
-                 (add occurrence path source)))))
-         (lsp-workspace-index-modules (lsp-server-workspace server)))))
+        (let ((modules nil))
+          (maphash (lambda (name info) (push (cons name info) modules))
+                   (lsp-workspace-index-modules (lsp-server-workspace server)))
+          (dolist (pair (sort modules #'string< :key (lambda (entry) (princ-to-string (car entry)))))
+            (let ((info (cdr pair)))
+              (let ((path (workspace-module-info-path info))
+                    (source (workspace-module-info-source info))
+                    (semantic-info
+                      (workspace-module-info-semantic-info info)))
+                (when semantic-info
+                  (dolist (occurrence (semantic-info-occurrences semantic-info))
+                    (add occurrence path source)))))))))
     (mapcar
      (lambda (entry)
        (setf (getf entry :occurrences)

@@ -629,3 +629,65 @@ f: <A: Type>(A) -> A = <A>(x) => useU(x)")))
            (castam::semantic-type-size distinct-neutral)))
     (is (plusp (length single-leaves)))
     (is (= (* 2 (length single-leaves)) (length double-leaves)))))
+
+(test state-slot-macros-and-repeat-elaboration-determinism
+  (let ((s (castam::make-elaboration-state :module-name "t")))
+    (is (eq :ok
+            (castam::with-elaboration-state-slots
+                s ((castam::elaboration-state-current-definition-id "outer"))
+              (castam::with-elaboration-state-slots
+                  s ((castam::elaboration-state-current-definition-id
+                      (concatenate 'string
+                                   (castam::elaboration-state-current-definition-id s)
+                                   "-inner")))
+                (unless (equal "outer-inner" (castam::elaboration-state-current-definition-id s))
+                  (error "parallel binding leaked"))
+                :ok))))
+    (is (null (castam::elaboration-state-current-definition-id s)))
+    (block outer-block
+      (castam::with-elaboration-state-slots
+          s ((castam::elaboration-state-current-definition-id "ret"))
+        (return-from outer-block :returned)))
+    (is (null (castam::elaboration-state-current-definition-id s)))
+    (handler-case
+        (castam::with-elaboration-state-slots*
+            s ((castam::elaboration-state-current-definition-id "seq1")
+               (castam::elaboration-state-threaded-token-scope
+                (list (castam::elaboration-state-current-definition-id s))))
+          (unless (equal '("seq1") (castam::elaboration-state-threaded-token-scope s))
+            (error "sequential slot value not visible"))
+          (error "stop"))
+      (error () nil))
+    (is (null (castam::elaboration-state-current-definition-id s)))
+    (is (null (castam::elaboration-state-threaded-token-scope s))))
+  (dolist (name '("*CURRENT-DEFINITION-ID*" "*CURRENT-CHOICE-NOMINAL-ID*"
+                  "*DEFINITION-COVERAGE-COMPLETE-P*" "*THREADED-TOKEN-SCOPE*"
+                  "*THREADED-ALLOW-IMPLICIT*" "*ELABORATION-FALLBACK-LEVEL*"
+                  "*SOLVING-META-STACK*" "*MC-GLOBAL-ENV*" "*MC-ROOT-COUNTER*"
+                  "*MC-DEFINITION-ID*" "*KERNEL-TYPE-POSITION-GLOBAL-ENV*"
+                  "*KERNEL-TYPE-POSITION-ALLOWED-ID*" "*CORE-META-TRANSFORM*"
+                  "*TOTAL-NODES*" "*TOTAL-EDGES*" "*TOTAL-CURRENT-NODE*"))
+    (let ((symbol (find-symbol name :castam)))
+      (when symbol
+        (is (not (boundp symbol))))))
+  (let* ((source "id: <A: Type>(A) -> A
+id <- <A>(x) => x
+main: Int = id(5)
+")
+         (first-run (elab-source source))
+         (failing-run (castam:check-source "bad: MissingUnknownType = 1\n"))
+         (second-run (elab-source source))
+         (canonical
+           (lambda (program)
+             (mapcar (lambda (d)
+                       (list (castam::core-definition-id d)
+                             (castam::core-term->canonical-sexpr
+                              (castam::core-definition-signature d))
+                             (when (castam::core-definition-body d)
+                               (castam::core-term->canonical-sexpr
+                                (castam::core-definition-body d)))))
+                     (castam::checked-program-definitions program)))))
+    (declare (ignorable failing-run))
+    (is (castam::checked-program-p first-run))
+    (is (castam::checked-program-p second-run))
+    (is (equal (funcall canonical first-run) (funcall canonical second-run)))))

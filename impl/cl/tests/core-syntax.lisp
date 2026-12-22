@@ -378,3 +378,132 @@
        (push (castam::meta-cell-id (castam::core-meta-cell meta)) visited-ids)
        meta))
     (is (equal '(900001) visited-ids))))
+
+(defun canonical-test-binder (name)
+  (castam::make-core-binder
+   :name name
+   :type (core-test-global "std:Type")
+   :multiplicity :affine
+   :visibility :implicit
+   :relevance :erased
+   :role :proof
+   :role-data (list :interface-id "std:Example"
+                    :arg-cores (list (core-test-var 0)))))
+
+(test canonical-core-serialization-roundtrip-and-fidelity
+  (let* ((binder (canonical-test-binder "p"))
+         (other-name-binder (canonical-test-binder "q"))
+         (rich-body
+           (castam::make-core-app-group
+            :function
+            (castam::make-core-lam-group
+             :binders (list binder)
+             :body
+             (castam::make-core-let
+              :binder (canonical-test-binder "$let")
+              :value (castam::make-core-literal :kind :float :value 1.25d0)
+              :body
+              (castam::make-core-case
+               :scrutinee (core-test-var 1)
+               :scrutinee-type (core-test-global "std:Bool")
+               :result-type (core-test-global "std:Type")
+               :motive (core-test-global "std:Id")
+               :alternatives
+               (list
+                (castam::make-core-case-alternative
+                 :constructor-name "True"
+                 :constructor-unique-id "std:Bool:True"
+                 :binders nil
+                 :impossible-p nil
+                 :body (castam::make-core-refl
+                        :type (core-test-global "std:Int")
+                        :value (castam::make-core-literal :kind :integer :value 1)))
+                (castam::make-core-case-alternative
+                 :constructor-name "False"
+                 :constructor-unique-id "std:Bool:False"
+                 :binders nil
+                 :impossible-p t
+                 :body nil)))))
+            :arguments
+            (list
+             (castam::make-core-literal :kind :float :value 0.5)
+             (castam::make-core-literal :kind :character :value #\λ)
+             (castam::make-core-literal :kind :string :value "hi")
+             (castam::make-core-choice
+              :nominal-id "std:Maybe"
+              :constructors
+              (list (castam::make-core-constructor-spec
+                     :name "Just"
+                     :unique-id "u1"
+                     :payload-types (list (core-test-global "std:Int"))
+                     :payload-multiplicities (list :linear))))
+             (castam::make-core-constructor
+              :owner (core-test-global "std:Bool")
+              :name "True"
+              :unique-id "std:Bool:True"
+              :arguments nil)
+             (castam::make-core-projection
+              :object (core-test-global "std:r") :key "field")
+             (castam::make-core-coerce
+              :term (core-test-var 0) :type (core-test-global "std:Int"))
+             (castam::make-core-multiplicity :kind :linear :type (core-test-global "std:Int"))
+             (castam::make-core-rewrite
+              :motive (core-test-var 0)
+              :proof (castam::make-core-acc-intro
+                      :type (core-test-global "std:Nat")
+                      :relation (core-test-global "std:Less")
+                      :index (core-test-var 0)
+                      :below (core-test-var 0))
+              :value (core-test-var 1))
+             (castam::make-core-acc
+              :type (core-test-global "std:Nat")
+              :relation (core-test-global "std:Less")
+              :index (core-test-var 0))
+             (castam::make-core-wf-rec
+              :evidence (core-test-var 0)
+              :step (core-test-var 1)
+              :index (core-test-var 2))
+             (castam::make-core-rec-group
+              :entries (list (castam::make-core-rec-entry
+                              :name "f"
+                              :type (core-test-global "std:Int")
+                              :body (core-test-var 0))))
+             (castam::make-core-newtype :nominal-id "std:N" :underlying (core-test-global "std:Int")))))
+         (term
+           (castam::make-core-pi-group
+            :binders (list binder)
+            :result rich-body
+            :total-p t
+            :result-relevance :runtime
+            :result-multiplicity :affine
+            :multiplicity :default))
+         (pi-alt
+           (castam::make-core-pi-group
+            :binders (list binder)
+            :result (core-test-global "std:Nat")
+            :total-p t))
+         (pi-alt2
+           (castam::make-core-pi-group
+            :binders (list binder)
+            :result (core-test-global "std:Nat")
+            :total-p t
+            :result-relevance :erased)))
+    (let* ((sexpr (castam::core-term->canonical-sexpr term :strip-names nil))
+           (roundtrip (castam::canonical-sexpr->core-term sexpr))
+           (printed (write-to-string sexpr :readably t))
+           (reread (let ((*read-eval* nil)) (read-from-string printed))))
+      (is (equal sexpr (castam::core-term->canonical-sexpr roundtrip :strip-names nil)))
+      (is (equal sexpr reread))
+      (is (equal (castam::core-term->canonical-sexpr roundtrip)
+                 (castam::core-term->canonical-sexpr
+                  (castam::canonical-sexpr->core-term
+                   (castam::core-term->canonical-sexpr term))
+                  ))))
+    (is (equal (castam::core-term->canonical-sexpr (castam::make-core-pi-group :binders (list binder) :result (core-test-global "std:Type")) :strip-names t)
+               (castam::core-term->canonical-sexpr (castam::make-core-pi-group :binders (list other-name-binder) :result (core-test-global "std:Type")) :strip-names t)))
+    (is (not (equal (castam::core-term->canonical-sexpr (castam::make-core-pi-group :binders (list binder) :result (core-test-global "std:Type")) :strip-names nil)
+                    (castam::core-term->canonical-sexpr (castam::make-core-pi-group :binders (list other-name-binder) :result (core-test-global "std:Type")) :strip-names nil))))
+    (is (not (castam::core-term-same-shape-p pi-alt pi-alt2)))
+    (let ((meta-term (castam::make-core-meta :cell (castam::make-meta-cell :id 777001))))
+      (signals castam::core-syntax-error (castam::core-term->canonical-sexpr meta-term))
+      (is (equal `(:meta-id 777001) (castam::core-term->canonical-sexpr meta-term :allow-meta t))))))

@@ -18,6 +18,7 @@
                                (:file "syntax")
                                (:file "env")
                                (:file "print")
+                               (:file "serialize")
                                (:file "level")
                                (:file "builtins")
                                (:file "eval")

@@ -103,18 +103,21 @@
       (when term (core-term-meta-cells term)))))
 
 (defun write-diagnostic-meta-types (stream cells)
+  (dolist (cell cells)
+    (when *meta-display-table*
+      (repl-meta-display-label cell)))
   (let ((pending
-          (sort (remove-duplicates cells :test #'eq)
-                (lambda (left right)
-                  (< (or (gethash left *meta-display-table*) 0)
-                     (or (gethash right *meta-display-table*) 0)))))
-        (seen (make-hash-table :test #'eq)))
+          (stable-sort (remove-duplicates cells :key #'meta-cell-id :test #'eql)
+                       (lambda (left right)
+                         (< (or (gethash left *meta-display-table*) 0)
+                            (or (gethash right *meta-display-table*) 0)))))
+        (seen (make-hash-table :test #'eql)))
     (when pending
       (format stream "  metas:~%")
       (loop while pending
             do (let ((cell (pop pending)))
-                 (unless (gethash cell seen)
-                   (setf (gethash cell seen) t)
+                 (unless (gethash (meta-cell-id cell) seen)
+                   (setf (gethash (meta-cell-id cell) seen) t)
                    (let* ((id (repl-meta-display-label cell))
                           (context (meta-cell-context cell))
                           (type-term
@@ -133,8 +136,9 @@
                                 "?")))
                      (format stream "    ?~D: ~A~%" id type-text)
                      (dolist (new-cell (diagnostic-meta-cells-of-term type-term))
-                       (unless (or (gethash new-cell seen)
-                                   (member new-cell pending :test #'eq))
+                       (unless (or (gethash (meta-cell-id new-cell) seen)
+                                   (member new-cell pending
+                                           :key #'meta-cell-id :test #'eql))
                          (setf pending
                                (append pending (list new-cell))))))))))))
 

@@ -1498,10 +1498,8 @@
     (t (mapcar #'strip-binder-names-from-sexpr sexpr))))
 
 (defun core-term-same-shape-p (left right)
-  (equal (strip-binder-names-from-sexpr
-          (core-term->s-expression left))
-         (strip-binder-names-from-sexpr
-          (core-term->s-expression right))))
+  (equal (core-term->canonical-sexpr left :strip-names t :allow-meta t)
+         (core-term->canonical-sexpr right :strip-names t :allow-meta t)))
 
 (defun core-abstract-subterm (term target-core depth)
   (labels

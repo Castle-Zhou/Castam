@@ -1,5 +1,14 @@
 (in-package #:castam-tests)
 
+;; Dual-implementation conformance contract:
+;; - accept: succeeds iff checking produces no diagnostic; an optional `status`
+;;   key must equal "ok" after normalization.
+;; - reject: requires `code`; compares normalized code and (when present)
+;;   normalized `phase` only. Messages, spans, and host condition text are never
+;;   compared. Normalization strips leading ':' and downcases.
+;; - eval: compares `oracle-format-value` output against `value`, or the
+;;   OSWorld exit code against `exit-code`.
+
 (defun conformance-root ()
   (asdf:system-relative-pathname "castam" "../../tests/conformance/"))
 
@@ -65,7 +74,7 @@
       nil))
 
 (defun conformance-normalize-code (value)
-  (string-downcase (string-left-trim ":" value)))
+  (string-downcase (string-left-trim ":" (string value))))
 
 (defun conformance-format-value (value)
   (castam::oracle-format-value value))
@@ -117,7 +126,12 @@
            (castam:run-source source :entry entry))))))
 
 (defun conformance-run-accept-case (category source expected)
-  (let ((mode (conformance-option expected "mode" "source")))
+  (let ((status (conformance-option expected "status"))
+        (mode (conformance-option expected "mode" "source")))
+    (when (and status
+               (not (string= (conformance-normalize-code status) "ok")))
+      (return-from conformance-run-accept-case
+        (format nil "unsupported accept expectation status ~S" status)))
     (if (string= mode "project")
         (conformance-run-project
          source expected
@@ -129,8 +143,12 @@
 (defun conformance-run-reject-case (category source expected)
   (let* ((mode (conformance-option expected "mode" "source"))
          (execution (conformance-option expected "execution" "check"))
-         (expected-phase (conformance-option expected "phase"))
-         (expected-code (conformance-option expected "code"))
+         (expected-phase
+           (let ((phase (conformance-option expected "phase")))
+             (when phase (conformance-normalize-code phase))))
+         (expected-code
+           (let ((code (conformance-option expected "code")))
+             (when code (conformance-normalize-code code))))
          (entry (conformance-option expected "entry" "main")))
     (unless expected-code
       (return-from conformance-run-reject-case
@@ -155,11 +173,9 @@
           (format nil "expected diagnostic ~A, but case passed"
                   expected-code)
           (let ((actual-code
-                  (conformance-normalize-code
-                   (symbol-name (castam:diagnostic-code result))))
+                  (conformance-normalize-code (castam:diagnostic-code result)))
                 (actual-phase
-                  (conformance-normalize-code
-                   (symbol-name (castam:diagnostic-phase result)))))
+                  (conformance-normalize-code (castam:diagnostic-phase result))))
             (cond
               ((not (string= actual-code expected-code))
                (format nil "expected diagnostic code ~S, got ~S (~A)"
