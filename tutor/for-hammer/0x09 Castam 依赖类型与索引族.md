@@ -120,7 +120,7 @@ append <- <A: Type>(
 长度本身也可以单独取出来。`lengthVect` 已由标准库提供，下面展示它的定义：
 
 ```ctm
-lengthVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
+lengthVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
 lengthVect <- <A: Type, n: erase Nat>(
   (@Nil) => Z
   <| (@Cons(_, cdr)) => S(lengthVect(cdr))
@@ -138,7 +138,7 @@ lengthVect <- <A: Type, n: erase Nat>(
 Vect: (Nat, Type) -> Type
 
 // lengthVect 的值参数：只用于类型，显式 erase
-lengthVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
+lengthVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
 
 // replicate 的值参数：运行时要用，不能 erase
 replicate: <A: Type>(n: Nat, x: A) -> Vect(n, A)
@@ -146,7 +146,7 @@ replicate: <A: Type>(n: Nat, x: A) -> Vect(n, A)
 
 `Vect` 的 `n` 根本就不会进运行时。`lengthVect` 的 `n` 是值参数，但会被 `erase` 显式擦掉。`replicate` 的 `n` 要用来决定复制几次，所以留着。
 
-`index` 和 `append` 的 `n` 也是值参数，但它们参与了 `@Z` / `@S(k)` 模式匹配，不能标 `erase`。`erase` 的值不能在运行时匹配。
+`erase` 参数本身不能在运行时直接匹配（不能对 `n` 直接写 `@Z` / `@S(k)`，因为运行时没有 `n` 这个值）。但是**类型里引用了 `n` 的运行时值可以直接匹配构造子**，例如直接对 `xs: Vect(n, A)` 写 `(@Nil) => ... <| (@Cons(x, rest)) => ...`，无需把 `n` 变成运行时参数：编译器会在分支内精化下标（`Nil` 分支 `n ≡ Z`，`Cons` 分支 `n ≡ S(k)` 并恢复下标关系），分支返回类型也随之精化，`rest` 仍被识别为 `xs` 的子项，因此可以写 `total` 递归。用户自定义的同构索引族 `MyVect` 同样适用。若像上面的 `index` 示例那样直接对 `n` 写 `@Z` / `@S(k)` 模式，则仍需保留 `n` 为运行时下标参数。
 
 `Fin` 的索引也一样，只用来限制取值范围，运行时只剩 `FZ` / `FS` 的整数表示。
 

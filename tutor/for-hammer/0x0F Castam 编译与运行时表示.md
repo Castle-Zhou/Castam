@@ -53,7 +53,7 @@ plusComm: (n: Nat, m: Nat) -> erase Equal(plus(n, m), plus(m, n))
 `erase` 值参数运行时也不存在：
 
 ```ctm
-lengthVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
+lengthVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
 ```
 
 `n` 只用于类型，运行时不需要。
@@ -159,7 +159,7 @@ backend 接口只服务值层执行。类型检查、内核转换检查和类型
 `lengthVect` 的 `n` 被擦除，运行时只能沿 `Nil` / `Cons` 重新数长度，O(n)：
 
 ```ctm
-lengthVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
+lengthVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
 ```
 
 `SizedVect` 把 `n` 留在组合里，`size` 直接读 `n`，O(1)，但每个值多存一个 `Nat`。

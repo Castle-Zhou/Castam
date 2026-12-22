@@ -325,12 +325,12 @@ Append(List(A)) = impl <A: Type> { append = appendList }
 
 ```ctm
 lengthList: <A: Type>(List(A)) -> Nat
-lengthVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
+lengthVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
 lengthArray: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
 lengthString: (String) -> Nat
 
 headList: <A: Type>(List(A)) -> Maybe(A)
-headVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A)
+headVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A)
 
 tailList: <A: Type>(List(A)) -> Maybe(List(A))
 appendList: <A: Type>(List(A), List(A)) -> List(A)
@@ -362,7 +362,7 @@ Listable(Array(n, A), A) = impl <n: Nat, A: Type> {
 可选标准库容器也都有 `Listable` 实例：`Set(A)`、`Map(K, V)`、`HashMap(K, V)`、`HashSet(A)`、`Heap(A)`、`Queue(A)`、`Deque(A)`、`Stack(A)`、`Sequence(A)` 和 `ListZipper(A)`。这些实例在各自模块里，通过 `importImpl` 导出后才能在泛型上下文中使用。具体函数：
 
 ```ctm
-toListVect: <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
+toListVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
 
 foreachList: <A: Type>((A) -> affine IO -> affine IO, List(A)) -> affine IO -> affine IO
 foreach: <T: Type, A: Type | Listable(T, A)>(
@@ -405,7 +405,7 @@ Monad((A: Type) => Result(A, E)) = impl <E: Type> { flatMap = flatMapResult }
 `List`、`Maybe`、`Result`、`Vect(n)` 都有 `Applicative` 实例。`Vect` 在标准库里没有 `Monad`，但用户可以用对角线自己实现一个。具体函数：
 
 ```ctm
-mapVect: <A: Type, B: Type, n: erase Nat>((A) -> B, Vect(n, A)) -> Vect(n, B)
+mapVect: total <A: Type, B: Type, n: erase Nat>((A) -> B, Vect(n, A)) -> Vect(n, B)
 mapResult: <A: Type, B: Type, E: Type>((A) -> B, Result(A, E)) -> Result(B, E)
 
 flatMapList: <A: Type, B: Type>((A) -> List(B), List(A)) -> List(B)
@@ -439,24 +439,26 @@ zipWithList: <A: Type, B: Type, C: Type>(
   (A, B) -> C, List(A), List(B)
 ) -> List(C)
 
-zipWithVect: <A: Type, B: Type, C: Type, n: erase Nat>(
+zipWithVect: total <A: Type, B: Type, C: Type, n: erase Nat>(
   (A, B) -> C, Vect(n, A), Vect(n, B)
 ) -> Vect(n, C)
 ```
 
 ## Vect
 
+Vect 族函数（`lengthVect`、`headVect`、`toListVect`、`tailVect`、`mapVect`、`zipWithVect`、`appendVect`）都是 `total` 纯函数（`.ctm` 定义，非原生 `oracle`），在类型层遇到具体向量参数也能归约（`n: erase Nat` 下可直接匹配 `Vect` 构造子分支）。
+
 ```ctm
 Vect: (Nat, Type) -> Type
 Vect <- (@Z, A) => choice { Nil }
   <| (@S(k), A) => choice { Cons(A, Vect(k, A)) }
 
-tailVect: <A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A)
+tailVect: total <A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A)
 index: <A: Type>(n: erase Nat, i: Fin(n), vec: Vect(n, A)) -> A
 replicate: <A: Type>(n: Nat, A) -> Vect(n, A)
-appendVect: <A: Type>(n: erase Nat, m: erase Nat, Vect(n, A), Vect(m, A))
+appendVect: total <A: Type, n: erase Nat, m: erase Nat>(Vect(n, A), Vect(m, A))
   -> Vect(plus(n, m), A)
-toListVect: <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
+toListVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
 ```
 
 `length` 见 `Sized`，`head` 见 `Head`，`map` 见 `Functor`，`zipWith` 见 `Zip`，`toList` 见 `Listable`。

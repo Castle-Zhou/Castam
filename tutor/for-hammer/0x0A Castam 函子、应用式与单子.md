@@ -51,8 +51,8 @@ map(`_ * 2`, Some(1)) // Some(2)
 Vect 不是 `Type -> Type`。它的类型是 `(Nat, Type) -> Type`，有两个参数。要把一个确定长度，泛型类型的 `Vect` 填进 `F`，就需要用到类型级 lambda：
 
 ```ctm
-mapVect: <A: Type, B: Type, n: Nat>((A) -> B, Vect(n, A)) -> Vect(n, B)
-mapVect <- <A: Type, B: Type, n: Nat>(
+mapVect: total <A: Type, B: Type, n: erase Nat>((A) -> B, Vect(n, A)) -> Vect(n, B)
+mapVect <- <A: Type, B: Type, n: erase Nat>(
   (f, @Nil) => Nil
   <| (f, @Cons(car, cdr)) => Cons(f(car), mapVect(f, cdr))
 )
@@ -106,11 +106,11 @@ zipWithList <- <A: Type, B: Type, C: Type>(
 `Vect` 的 `zipWith` 要求两个向量长度相同：
 
 ```ctm
-zipWithVect: <A: Type, B: Type, C: Type, n: Nat>(
+zipWithVect: total <A: Type, B: Type, C: Type, n: erase Nat>(
   (A, B) -> C, Vect(n, A), Vect(n, B)
 ) -> Vect(n, C)
 
-zipWithVect <- <A: Type, B: Type, C: Type, n: Nat>(
+zipWithVect <- <A: Type, B: Type, C: Type, n: erase Nat>(
   (f, @Nil, @Nil) => Nil
   <| (f, @Cons(a, as), @Cons(b, bs)) =>
     Cons(f(a, b), zipWithVect(f, as, bs))
@@ -243,8 +243,10 @@ Monad((A: Type) => Result(A, E)) = impl <E: Type> { flatMap = flatMapResult }
 Castam 标准库没有给 `Vect` 实现 `Monad`。按 `List` 直觉，每个元素展开成一个新的 `Vect` 后拼接，长度会变成 `n * m`。如果强行给固定长度的 `Vect` 写 `Monad`，只能取对角线，即把 `Vect(n, Vect(n, A))` 的对角线取出来。这不是标准库想默认提供的语义。下面是一个自己实现的对角 `Monad`：
 
 ```ctm
-tailVect: <A: Type, n: Nat>(Vect(S(n), A)) -> Vect(n, A)
-tailVect = (@Cons(_, cdr)) => cdr
+tailVect: total <A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A)
+tailVect <- <A: Type, n: erase Nat>(
+  (@Cons(_, cdr)) => cdr
+)
 
 diagonal: <A: Type, n: Nat>(Vect(n, Vect(n, A))) -> Vect(n, A)
 diagonal <- <A: Type, n: Nat>(
