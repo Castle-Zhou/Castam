@@ -51,13 +51,13 @@
   (runtime-backend-call #'runtime-backend-resolve-primitive
                         :resolve-primitive id))
 
-(defun apply-oracle-primitive (primitive arguments term)
+(defun apply-oracle-primitive (primitive arguments term &optional exec)
   (runtime-backend-call #'runtime-backend-invoke-primitive
-                        :invoke-primitive primitive arguments term))
+                        :invoke-primitive primitive arguments term exec))
 
-(defun apply-foreign-oracle (foreign arguments term)
+(defun apply-foreign-oracle (foreign arguments term &optional exec)
   (runtime-backend-call #'runtime-backend-invoke-foreign
-                        :invoke-foreign foreign arguments term))
+                        :invoke-foreign foreign arguments term exec))
 
 (defun register-foreign-effect-adapter (library symbol function)
   (runtime-backend-call #'runtime-backend-register-foreign-adapter
@@ -87,19 +87,19 @@
   (runtime-backend-call #'runtime-backend-values-equal-p
                         :values-equal-p left right))
 
-(defun release-runtime-value (value)
+(defun release-runtime-value (value &optional exec)
   (runtime-backend-call #'runtime-backend-release-value
-                        :release-value value))
+                        :release-value value exec))
 
 (defun runtime-make-io-witness ()
   (runtime-backend-call #'runtime-backend-make-io-witness
                         :make-io-witness))
 
-(defun runtime-make-osworld-handle (state &key exit-code token)
+(defun runtime-make-osworld-handle (state &key exit-code token exec)
   (runtime-backend-call #'runtime-backend-make-osworld-handle
                         :make-osworld-handle state
-                        :exit-code exit-code :token token))
+                        :exit-code exit-code :token token :exec exec))
 
-(defun runtime-eval-term (term program &optional env)
+(defun runtime-eval-term (term program &optional env exec)
   (runtime-backend-call #'runtime-backend-eval-term
-                        :eval-term term program env))
+                        :eval-term term program env exec))

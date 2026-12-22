@@ -591,8 +591,8 @@
          (value (logand (logxor z (ash z -31)) *oracle-seed-mask*)))
     (values state value)))
 
-(defun oracle-invoke-runtime-function (function arguments term)
-  (unless *runtime-context*
+(defun oracle-invoke-runtime-function (function arguments term &optional exec)
+  (unless (runtime-exec-context exec)
     (signal-runtime-error :internal-invariant
                           "runtime function invocation requires an active runtime context"
                           :term term))
@@ -603,7 +603,8 @@
                          (make-erased-runtime-value :value argument))
                        arguments)
     :span term)
-   nil))
+   (runtime-context-program (runtime-exec-context exec))
+   nil exec))
 
 (defun oracle-unpack-handler-result (value term)
   (unless (and (rt-record-p value)
@@ -878,15 +879,20 @@
 (defun cl-make-io-witness ()
   (make-rt-io-witness))
 
-(defun cl-make-osworld-handle (state &key exit-code token)
-  (make-rt-handle
-   :token (or token (format nil "os-world-~D" (incf *os-world-counter*)))
-   :representation :os-world
-   :state state
-   :exit-code exit-code))
+(defun cl-make-osworld-handle (state &key exit-code token exec)
+  (let ((session (runtime-exec-session exec)))
+    (make-rt-handle
+     :token (or token
+                (format nil "os-world-~D"
+                        (if session
+                            (incf (runtime-session-os-world-counter session))
+                            0)))
+     :representation :os-world
+     :state state
+     :exit-code exit-code)))
 
-(defun oracle-next-osworld-handle (state &optional exit-code)
-  (runtime-make-osworld-handle state :exit-code exit-code))
+(defun oracle-next-osworld-handle (state &optional exit-code exec)
+  (runtime-make-osworld-handle state :exit-code exit-code :exec exec))
 
 (defun oracle-os-argument (arguments index term)
   (let ((value (nth index arguments)))
@@ -1648,7 +1654,7 @@
     (t
      (values nil nil))))
 
-(defun cl-apply-oracle-primitive (primitive arguments term)
+(defun cl-apply-oracle-primitive (primitive arguments term &optional exec)
   (let ((name (rt-primitive-name primitive))
         (arity (rt-primitive-arity primitive)))
     (unless (= arity (length arguments))
@@ -1827,7 +1833,7 @@
          (loop for index below (length elements)
                do (setf (aref mapped index)
                         (oracle-invoke-runtime-function
-                         function (list (aref elements index)) term)))
+                         function (list (aref elements index)) term exec)))
          (oracle-rt-vect mapped)))
       ((string= name "std:zipWithVect")
        (oracle-require-arguments-count arguments 3 term)
@@ -1841,7 +1847,7 @@
                         (oracle-invoke-runtime-function
                          function
                          (list (aref left index) (aref right index))
-                         term)))
+                         term exec)))
          (oracle-rt-vect mapped)))
       ((string= name "std:Array.concat")
        (oracle-require-arguments-count arguments 4 term)
@@ -1892,23 +1898,31 @@
                                  :term term))
          (make-rt-record
           :slots (list (make-rt-integer
-                        :value (+ lo (random (1+ (- hi lo)))))
+                        :value (+ lo (random (1+ (- hi lo))
+                                              (if (runtime-exec-session exec)
+                                                  (runtime-session-random-state
+                                                   (runtime-exec-session exec))
+                                                  *random-state*))))
                        io))))
       ((string= name "std:osStart")
        (oracle-require-arguments-count arguments 1 term)
        (let ((world (oracle-require-handle (nth 0 arguments) :ready term)))
          (declare (ignore world))
          (make-rt-record
-          :slots (list (oracle-next-osworld-handle :running)
+          :slots (list (oracle-next-osworld-handle :running nil exec)
                        (runtime-make-io-witness)
-                       (oracle-list-from-strings *program-arguments*)))))
+                       (oracle-list-from-strings
+                        (if (runtime-exec-session exec)
+                            (runtime-session-program-arguments
+                             (runtime-exec-session exec))
+                            nil))))))
       ((string= name "std:osExit")
        (oracle-require-arguments-count arguments 2 term)
        (let ((io (oracle-require-io (nth 0 arguments) term))
              (world (oracle-require-handle (nth 1 arguments)
                                            :running term)))
          (declare (ignore io world))
-         (oracle-next-osworld-handle :done 0)))
+         (oracle-next-osworld-handle :done 0 exec)))
       ((string= name "std:osExitWithCode")
        (oracle-require-arguments-count arguments 3 term)
        (let ((code (oracle-int-argument arguments 0 term))
@@ -1921,7 +1935,7 @@
             :invalid-argument
             "exitWithCode requires an exit code between 0 and 255"
             :term term :value code))
-         (oracle-next-osworld-handle :done code)))
+         (oracle-next-osworld-handle :done code exec)))
       ((string= name "std:osExitFailure")
        (oracle-require-arguments-count arguments 3 term)
        (let ((code (oracle-int-argument arguments 0 term))
@@ -1934,7 +1948,7 @@
             :invalid-argument
             "exitFailure requires an exit code between 1 and 255"
             :term term :value code))
-         (oracle-next-osworld-handle :done code)))
+         (oracle-next-osworld-handle :done code exec)))
       ((string= name "std:Array.fromVect")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-array
@@ -2052,24 +2066,26 @@
              (initial-state (nth 1 arguments))
              (handler (nth 2 arguments)))
          (declare (ignore io))
-         (runtime-spawn-actor initial-state handler)))
+         (runtime-spawn-actor initial-state handler (runtime-exec-session exec))))
       ((string= name "std:actorSend")
        (oracle-require-arguments-count arguments 3 term)
        (let* ((actor (oracle-require-actor-handle (nth 0 arguments) term))
               (message (nth 1 arguments))
               (io (oracle-require-io (nth 2 arguments) term)))
-         (runtime-actor-send (runtime-current-scheduler) actor message io)))
+         (runtime-actor-send (runtime-current-scheduler exec) actor message io
+                             (and exec (runtime-exec-current-task exec)))))
       ((string= name "std:actorStop")
        (oracle-require-arguments-count arguments 2 term)
        (let* ((actor (oracle-require-actor-handle (nth 0 arguments) term))
               (io (oracle-require-io (nth 1 arguments) term)))
-         (runtime-actor-stop (runtime-current-scheduler) actor)
+         (runtime-actor-stop (runtime-current-scheduler exec) actor)
          io))
       ((string= name "std:actorJoin")
        (oracle-require-arguments-count arguments 2 term)
        (let* ((join (oracle-require-join-handle (nth 0 arguments) term))
               (io (oracle-require-io (nth 1 arguments) term)))
-         (runtime-actor-join (runtime-current-scheduler) join io term)))
+         (runtime-actor-join (runtime-current-scheduler exec) join io term
+                             (and exec (runtime-exec-current-task exec)))))
       ((string= name "std:channel")
        (oracle-require-arguments-count arguments 2 term)
        (let* ((capacity (oracle-nat-value (nth 0 arguments) term))
@@ -2086,13 +2102,15 @@
               (sender (oracle-require-sender (nth 1 arguments) term))
               (message (nth 2 arguments)))
          (runtime-channel-send-message
-          (runtime-current-scheduler) sender message io)))
+          (runtime-current-scheduler exec) sender message io
+          (and exec (runtime-exec-current-task exec)))))
       ((string= name "std:channelRecv")
        (oracle-require-arguments-count arguments 2 term)
        (let* ((io (oracle-require-io (nth 0 arguments) term))
               (receiver (oracle-require-receiver (nth 1 arguments) term)))
          (runtime-channel-receive-message
-          (runtime-current-scheduler) receiver io)))
+          (runtime-current-scheduler exec) receiver io
+          (and exec (runtime-exec-current-task exec)))))
       (t
        (signal-runtime-error :unknown-global
                              (format nil "unknown oracle primitive ~S" name)
@@ -2140,7 +2158,6 @@
      (equal (rt-handle-token left) (rt-handle-token right)))
     (t nil)))
 
-(defvar *ffi-handle-counter* 0)
 (defvar *foreign-effect-adapters* (make-hash-table :test #'equal))
 
 (defun cl-register-foreign-effect-adapter (library symbol function)
@@ -2268,7 +2285,7 @@
                              "expected floating-point argument"
                              :term term :value value))))
 
-(defun foreign-descriptor-wrap-result (value descriptor)
+(defun foreign-descriptor-wrap-result (value descriptor &optional session)
   (cond
     ((and (consp descriptor)
           (eq (first descriptor) :handle))
@@ -2281,7 +2298,9 @@
                      ((rt-string-p value) (rt-string-value value))
                      ((stringp value) value)
                      (t (format nil "ffi-handle-~D"
-                                (incf *ffi-handle-counter*))))
+                                (if session
+                                    (incf (runtime-session-ffi-handle-counter session))
+                                    0))))
             :representation type-name
             :state :live))))
     ((string= descriptor "f64")
@@ -2323,7 +2342,7 @@
     (nth (car entry) arguments)))
 
 (defun foreign-effect-wrap-result
-    (raw layout result-descriptor arguments token-args term)
+    (raw layout result-descriptor arguments token-args term &optional session)
   (let ((kind (if layout (getf layout :kind) :value)))
     (case kind
       (:token
@@ -2347,7 +2366,7 @@
                  "effect FFI record result has multiple value fields"
                  :term term))
               (push (foreign-descriptor-wrap-result
-                     raw result-descriptor)
+                     raw result-descriptor session)
                     slots))
              (otherwise
               (signal-runtime-error
@@ -2356,13 +2375,13 @@
                :term term))))
          (make-rt-record :slots (nreverse slots))))
       (:value
-       (foreign-descriptor-wrap-result raw result-descriptor))
+       (foreign-descriptor-wrap-result raw result-descriptor session))
       (otherwise
        (signal-runtime-error :internal-invariant
                              "unknown effect FFI result layout"
                              :term term)))))
 
-(defun apply-pure-foreign-oracle (foreign binding arguments term)
+(defun apply-pure-foreign-oracle (foreign binding arguments term &optional exec)
   (let ((descriptors (getf binding :args))
         (result-descriptor (getf binding :result))
         (symbol (getf binding :symbol)))
@@ -2394,7 +2413,7 @@
               (mapcar #'foreign-coerced-raw-value coerced)))
         (handler-case
             (foreign-descriptor-wrap-result
-             (apply host raw-arguments) result-descriptor)
+             (apply host raw-arguments) result-descriptor (runtime-exec-session exec))
           (runtime-error (condition) (error condition))
           (error (condition)
             (signal-runtime-error :foreign-call-failed
@@ -2402,7 +2421,7 @@
                                           symbol condition)
                                   :term term)))))))
 
-(defun apply-effect-foreign-oracle (foreign binding arguments term)
+(defun apply-effect-foreign-oracle (foreign binding arguments term &optional exec)
   (let* ((id (rt-foreign-id foreign))
          (descriptors (getf binding :args))
          (result-descriptor (getf binding :result))
@@ -2455,16 +2474,17 @@
                               symbol library condition)
                       :term term)))))
           (foreign-effect-wrap-result
-           raw layout result-descriptor arguments expected-token-args term))))))
+           raw layout result-descriptor arguments expected-token-args term
+           (runtime-exec-session exec)))))))
 
-(defun cl-apply-foreign-oracle (foreign arguments term)
+(defun cl-apply-foreign-oracle (foreign arguments term &optional exec)
   (let* ((binding (rt-foreign-binding foreign))
          (purity (getf binding :purity)))
     (cond
       ((equal purity "pure")
-       (apply-pure-foreign-oracle foreign binding arguments term))
+       (apply-pure-foreign-oracle foreign binding arguments term exec))
       ((equal purity "effect")
-       (apply-effect-foreign-oracle foreign binding arguments term))
+       (apply-effect-foreign-oracle foreign binding arguments term exec))
       (t
        (signal-runtime-error
         :invalid-argument

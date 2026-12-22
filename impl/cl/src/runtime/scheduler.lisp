@@ -1,12 +1,13 @@
 (in-package #:castam)
 
-(defvar *program-arguments* nil)
-(defvar *os-world-counter* 0)
-(defvar *actor-counter* 0)
 (defvar *mailbox-capacity* 1)
-(defvar *runtime-context* nil)
-(defvar *scheduler* nil)
-(defvar *current-task* nil)
+
+(defstruct runtime-session
+  (program-arguments nil)
+  (actor-counter 0)
+  (os-world-counter 0)
+  (ffi-handle-counter 0)
+  (random-state (make-random-state t)))
 
 (define-condition runtime-error (error)
   ((code :initarg :code :reader runtime-error-code)
@@ -87,13 +88,23 @@
 (defstruct runtime-context
   program
   definitions
-  global-cells)
+  global-cells
+  session)
 
-(defun new-runtime-context (program)
+(defstruct runtime-exec
+  context
+  scheduler
+  current-task)
+
+(defun runtime-exec-session (exec)
+  (and exec (runtime-context-session (runtime-exec-context exec))))
+
+(defun new-runtime-context (program &key session)
   (make-runtime-context
    :program program
    :definitions (runtime-definition-table program)
-   :global-cells (make-hash-table :test #'equal)))
+   :global-cells (make-hash-table :test #'equal)
+   :session (or session (make-runtime-session))))
 
 (defun runtime-environment-lookup (env index term)
   (unless (and (integerp index)
@@ -110,7 +121,7 @@
       (setf (gethash (erased-definition-id definition) table)
             definition))))
 
-(defun runtime-force-cell (cell)
+(defun runtime-force-cell (cell &optional exec)
   (case (rt-cell-state cell)
     (:ready (rt-cell-value cell))
     (:evaluating
@@ -123,7 +134,8 @@
      (setf (rt-cell-state cell) :evaluating)
      (let ((value (eval-erased-term (rt-cell-body cell)
                                     (rt-cell-program cell)
-                                    (rt-cell-env cell))))
+                                    (rt-cell-env cell)
+                                    exec)))
        (setf (rt-cell-value cell) value
              (rt-cell-state cell) :ready)
        value))
@@ -131,9 +143,9 @@
      (signal-runtime-error :internal-invariant
                            "runtime cell has an invalid state"))))
 
-(defun runtime-apply-step (function arguments term)
+(defun runtime-apply-step (function arguments term &optional exec)
   (let ((function (if (rt-cell-p function)
-                      (runtime-force-cell function)
+                      (runtime-force-cell function exec)
                       function)))
     (cond
       ((rt-closure-p function)
@@ -159,9 +171,9 @@
                       :arity arity
                       :arguments supplied))
              (values nil nil t
-                     (apply-oracle-primitive function supplied term)))))
+                     (apply-oracle-primitive function supplied term exec)))))
       ((rt-foreign-p function)
-       (values nil nil t (apply-foreign-oracle function arguments term)))
+       (values nil nil t (apply-foreign-oracle function arguments term exec)))
       ((rt-wf-rec-p function)
        (unless (= 1 (length arguments))
          (signal-runtime-error :arity-mismatch
@@ -173,7 +185,7 @@
           (list (first arguments)
                 (make-rt-wf-rec :step step
                                 :span (rt-wf-rec-span function)))
-          term)))
+          term exec)))
       (t
        (signal-runtime-error :not-a-function
                              "attempted to call a non-function value"
@@ -241,15 +253,14 @@
 (define-condition runtime-task-suspend (condition)
   ())
 
-(defun suspend-current-task ()
-  (let ((task *current-task*))
-    (unless task
-      (signal-runtime-error :internal-invariant
-                            "blocking operation requires an active runtime task"))
-    (setf (runtime-task-status task) :blocked
-          (runtime-task-returning task) t
-          (runtime-task-value task) nil)
-    (throw 'runtime-task-suspend nil)))
+(defun suspend-current-task (task)
+  (unless task
+    (signal-runtime-error :internal-invariant
+                          "blocking operation requires an active runtime task"))
+  (setf (runtime-task-status task) :blocked
+        (runtime-task-returning task) t
+        (runtime-task-value task) nil)
+  (throw 'runtime-task-suspend nil))
 
 (defun runtime-wake-task (scheduler task value)
   (unless (eq (runtime-task-status task) :blocked)
@@ -268,41 +279,42 @@
   (setf (runtime-task-value task) value
         (runtime-task-returning task) t))
 
-(defun cl-release-runtime-value (value)
-  (cond
-    ((rt-sender-p value)
-     (when (fboundp 'runtime-close-channel-sender)
-       (runtime-close-channel-sender value))
-     nil)
-    ((rt-receiver-p value)
-     (when (fboundp 'runtime-close-channel-receiver)
-       (runtime-close-channel-receiver value))
-     nil)
-    ((rt-reader-p value)
-     (when (and (not (rt-reader-standard-p value))
-                (not (rt-reader-closed value)))
-       (ignore-errors (close (rt-reader-stream value)))
-       (setf (rt-reader-closed value) t))
-     nil)
-    ((rt-writer-p value)
-     (when (and (not (rt-writer-standard-p value))
-                (not (rt-writer-closed value)))
-       (ignore-errors (finish-output (rt-writer-stream value)))
-       (ignore-errors (close (rt-writer-stream value)))
-       (setf (rt-writer-closed value) t))
-     nil)
-    ((rt-record-p value)
-     (dolist (slot (rt-record-slots value))
-       (cl-release-runtime-value slot)))
-    ((rt-constructor-p value)
-     (dolist (slot (rt-constructor-slots value))
-       (cl-release-runtime-value slot)))
-    ((rt-array-p value)
-     (loop for element across (rt-array-elements value)
-           do (cl-release-runtime-value element)))
-    (t nil)))
+(defun cl-release-runtime-value (value &optional exec)
+  (let ((scheduler (and exec (runtime-exec-scheduler exec))))
+    (cond
+      ((rt-sender-p value)
+       (when (fboundp 'runtime-close-channel-sender)
+         (runtime-close-channel-sender value scheduler))
+       nil)
+      ((rt-receiver-p value)
+       (when (fboundp 'runtime-close-channel-receiver)
+         (runtime-close-channel-receiver value scheduler))
+       nil)
+      ((rt-reader-p value)
+       (when (and (not (rt-reader-standard-p value))
+                  (not (rt-reader-closed value)))
+         (ignore-errors (close (rt-reader-stream value)))
+         (setf (rt-reader-closed value) t))
+       nil)
+      ((rt-writer-p value)
+       (when (and (not (rt-writer-standard-p value))
+                  (not (rt-writer-closed value)))
+         (ignore-errors (finish-output (rt-writer-stream value)))
+         (ignore-errors (close (rt-writer-stream value)))
+         (setf (rt-writer-closed value) t))
+       nil)
+      ((rt-record-p value)
+       (dolist (slot (rt-record-slots value))
+         (cl-release-runtime-value slot exec)))
+      ((rt-constructor-p value)
+       (dolist (slot (rt-constructor-slots value))
+         (cl-release-runtime-value slot exec)))
+      ((rt-array-p value)
+       (loop for element across (rt-array-elements value)
+             do (cl-release-runtime-value element exec)))
+      (t nil))))
 
-(defun complete-runtime-task (task value)
+(defun complete-runtime-task (task value scheduler)
   (setf (runtime-task-status task) :done
         (runtime-task-result task) value)
   (when (eq (runtime-task-kind task) :actor-handler)
@@ -312,11 +324,11 @@
         (setf (rt-actor-state-state actor) new-state
               (rt-actor-state-io actor) new-io
               (rt-actor-state-busy actor) nil))
-      (runtime-actor-drain *scheduler* actor)))
+      (runtime-actor-drain scheduler actor)))
   value)
 
-(defun runtime-current-scheduler ()
-  (or *scheduler*
+(defun runtime-current-scheduler (exec)
+  (or (and exec (runtime-exec-scheduler exec))
       (signal-runtime-error :internal-invariant
                             "concurrency primitive requires an active scheduler")))
 
@@ -347,27 +359,27 @@
         :slots (list (runtime-choice-result "Closed" 0 nil)
                      (rt-channel-recv-wait-io wait)))))))
 
-(defun runtime-channel-close-tx (channel)
+(defun runtime-channel-close-tx (channel &optional scheduler)
   (unless (runtime-channel-closed-p channel)
     (setf (rt-channel-tx-closed channel) t)
-    (when *scheduler*
-      (runtime-channel-wake-all-waiters *scheduler* channel)))
+    (when scheduler
+      (runtime-channel-wake-all-waiters scheduler channel)))
   nil)
 
-(defun runtime-channel-close-rx (channel)
+(defun runtime-channel-close-rx (channel &optional scheduler)
   (unless (runtime-channel-closed-p channel)
     (setf (rt-channel-rx-closed channel) t)
-    (when *scheduler*
-      (runtime-channel-wake-all-waiters *scheduler* channel)))
+    (when scheduler
+      (runtime-channel-wake-all-waiters scheduler channel)))
   nil)
 
-(defun runtime-close-channel-sender (sender)
-  (runtime-channel-close-tx (rt-sender-channel sender)))
+(defun runtime-close-channel-sender (sender &optional scheduler)
+  (runtime-channel-close-tx (rt-sender-channel sender) scheduler))
 
-(defun runtime-close-channel-receiver (receiver)
-  (runtime-channel-close-rx (rt-receiver-channel receiver)))
+(defun runtime-close-channel-receiver (receiver &optional scheduler)
+  (runtime-channel-close-rx (rt-receiver-channel receiver) scheduler))
 
-(defun runtime-channel-send-message (scheduler sender message io)
+(defun runtime-channel-send-message (scheduler sender message io &optional task)
   (let ((channel (rt-sender-channel sender)))
     (cond
       ((runtime-channel-closed-p channel)
@@ -399,13 +411,13 @@
                      io)))
       (t
        (let ((wait (make-rt-channel-send-wait
-                    :task *current-task*
+                    :task task
                     :sender sender
                     :message message
                     :io io)))
          (setf (rt-channel-waiting-senders channel)
                (append (rt-channel-waiting-senders channel) (list wait)))
-         (suspend-current-task))))))
+         (suspend-current-task task))))))
 
 (defun runtime-channel-admit-one-sender (scheduler channel)
   (when (and (rt-channel-waiting-senders channel)
@@ -423,7 +435,7 @@
                       "Sent" 1 (list (make-rt-sender :channel channel)))
                      (rt-channel-send-wait-io wait)))))))
 
-(defun runtime-channel-receive-message (scheduler receiver io)
+(defun runtime-channel-receive-message (scheduler receiver io &optional task)
   (let ((channel (rt-receiver-channel receiver)))
     (cond
       ((runtime-channel-closed-p channel)
@@ -455,12 +467,12 @@
                        io))))
       (t
        (let ((wait (make-rt-channel-recv-wait
-                    :task *current-task*
+                    :task task
                     :receiver receiver
                     :io io)))
          (setf (rt-channel-waiting-receivers channel)
                (append (rt-channel-waiting-receivers channel) (list wait)))
-         (suspend-current-task))))))
+         (suspend-current-task task))))))
 
 (defun runtime-actor-wake-blocked-senders (scheduler actor)
   (let ((waits (rt-actor-state-waiting-senders actor)))
@@ -540,10 +552,11 @@
     (runtime-actor-wake-blocked-senders scheduler actor)
     (runtime-actor-drain scheduler actor)))
 
-(defun runtime-spawn-actor (initial handler)
+(defun runtime-spawn-actor (initial handler &optional session)
   (let ((actor
           (make-rt-actor-state
-           :id (incf *actor-counter*)
+           :id (incf (runtime-session-actor-counter
+                      (or session (make-runtime-session))))
            :handler handler
            :state initial
            :io (runtime-make-io-witness)
@@ -553,7 +566,7 @@
                   (make-rt-actor-handle :actor actor)
                   (make-rt-join-handle :actor actor)))))
 
-(defun runtime-actor-send (scheduler actor message io)
+(defun runtime-actor-send (scheduler actor message io &optional task)
   (let ((actor-state (rt-actor-handle-actor actor)))
     (cond
       ((or (rt-actor-state-stopped actor-state)
@@ -570,19 +583,19 @@
         :slots (list (runtime-choice-result "Sent" 1 nil) io)))
       (t
        (let ((wait (make-rt-actor-send-wait
-                    :task *current-task*
+                    :task task
                     :message message
                     :io io)))
          (setf (rt-actor-state-waiting-senders actor-state)
                (append (rt-actor-state-waiting-senders actor-state)
                        (list wait)))
-         (suspend-current-task))))))
+         (suspend-current-task task))))))
 
 (defun runtime-actor-stop (scheduler actor)
   (runtime-actor-request-stop scheduler (rt-actor-handle-actor actor))
   nil)
 
-(defun runtime-actor-join (scheduler join io term)
+(defun runtime-actor-join (scheduler join io term &optional task)
   (when (rt-join-handle-consumed join)
     (signal-runtime-error :invalid-join-token
                           "Join handle has already been consumed"
@@ -601,16 +614,19 @@
                 (make-rt-record
                  :slots (list (rt-actor-state-state actor) io)))
               (let ((wait (make-rt-actor-join-wait
-                           :task *current-task*
+                           :task task
                            :join join
                            :io io)))
                 (setf (rt-actor-state-waiting-joiners actor)
                       (append (rt-actor-state-waiting-joiners actor)
                               (list wait)))
-                (suspend-current-task)))))))
+                (suspend-current-task task)))))))
 
-(defun execute-runtime-task (task)
-  (let ((*current-task* task))
+(defun execute-runtime-task (task scheduler)
+  (let ((exec (make-runtime-exec
+               :context (runtime-scheduler-context scheduler)
+               :scheduler scheduler
+               :current-task task)))
     (setf (runtime-task-status task) :running)
     (catch 'runtime-task-suspend
       (loop
@@ -624,18 +640,18 @@
                    (runtime-task-produce
                     task
                     (if (rt-cell-p raw)
-                        (runtime-force-cell raw)
+                        (runtime-force-cell raw exec)
                         raw))))
                 (erased-global
                  (let ((id (erased-global-id control)))
                    (let ((definition
                            (gethash id
                                     (runtime-context-definitions
-                                     *runtime-context*))))
+                                     (runtime-exec-context exec)))))
                      (cond
                        (definition
                         (let ((cell (or (gethash id (runtime-context-global-cells
-                                                     *runtime-context*))
+                                                     (runtime-exec-context exec)))
                                         (let ((new-cell
                                                 (make-rt-cell
                                                  :name id
@@ -643,22 +659,22 @@
                                                  :body (erased-definition-body
                                                         definition)
                                                  :program (runtime-context-program
-                                                           *runtime-context*)
+                                                           (runtime-exec-context exec))
                                                  :span (erased-global-span
                                                         control))))
                                           (setf (gethash id
                                                          (runtime-context-global-cells
-                                                          *runtime-context*))
+                                                          (runtime-exec-context exec)))
                                                 new-cell)
                                           new-cell))))
                           (runtime-task-produce
-                           task (runtime-force-cell cell))))
+                           task (runtime-force-cell cell exec))))
                        (t
                         (let ((oracle
                                 (assoc id
                                        (erased-program-oracles
                                         (runtime-context-program
-                                         *runtime-context*))
+                                         (runtime-exec-context exec)))
                                        :test #'string=)))
                           (if oracle
                               (runtime-task-produce
@@ -729,13 +745,13 @@
                               :name (erased-rec-entry-name entry)
                               :state :uninitialized
                               :body (erased-rec-entry-body entry)
-                              :program (runtime-context-program *runtime-context*)
+                              :program (runtime-context-program (runtime-exec-context exec))
                               :span (erased-rec-entry-span entry)))
                            entries))
                         (group-env (append (reverse group-cells) env)))
                    (dolist (cell group-cells)
                      (setf (rt-cell-env cell) group-env))
-                   (let ((slots (mapcar #'runtime-force-cell group-cells)))
+                   (let ((slots (mapcar (lambda (cell) (runtime-force-cell cell exec)) group-cells)))
                      (runtime-task-produce
                       task (make-rt-record :slots slots)))))
                 (erased-record-value
@@ -788,7 +804,7 @@
             (let ((continuation (runtime-task-continuation task)))
               (if (null continuation)
                   (return (complete-runtime-task
-                           task (runtime-task-value task)))
+                           task (runtime-task-value task) scheduler))
                   (let ((frame (pop (runtime-task-continuation task))))
                     (typecase frame
                       (continuation-app-function
@@ -801,7 +817,7 @@
                                    (next-term next-env produced-p produced)
                                  (runtime-apply-step
                                   (runtime-task-value task) nil
-                                  (continuation-app-function-span frame))
+                                  (continuation-app-function-span frame) exec)
                                (if produced-p
                                    (runtime-task-produce task produced)
                                    (runtime-task-enter task next-term next-env)))
@@ -843,7 +859,7 @@
                                  (runtime-apply-step
                                   (continuation-app-argument-function frame)
                                   evaluated
-                                  (continuation-app-argument-span frame))
+                                  (continuation-app-argument-span frame) exec)
                                (if produced-p
                                    (runtime-task-produce task produced)
                                    (runtime-task-enter task next-term next-env))))))
@@ -969,7 +985,7 @@
                          (runtime-task-enter
                           task (continuation-let-body frame) new-env)))
                       (continuation-release
-                       (release-runtime-value (continuation-release-value frame))
+                       (release-runtime-value (continuation-release-value frame) exec)
                        (runtime-task-produce task (runtime-task-value task)))
                       (continuation-wf-rec-step
                        (push (make-continuation-wf-rec-index
@@ -990,7 +1006,7 @@
                                   (make-rt-wf-rec
                                    :step (continuation-wf-rec-index-step frame)
                                    :span (continuation-wf-rec-index-span frame)))
-                            (continuation-wf-rec-index-span frame))
+                            (continuation-wf-rec-index-span frame) exec)
                          (if produced-p
                              (runtime-task-produce task produced)
                              (runtime-task-enter task next-term next-env))))
@@ -1009,20 +1025,17 @@
          :scheduler-deadlock
          "all runtime tasks are blocked; no runnable task remains"
          :value target))
-      (execute-runtime-task next))))
+      (execute-runtime-task next scheduler))))
 
-(defun eval-erased-term-in-scheduler (term program env)
-  (let ((*runtime-context* (or *runtime-context* (new-runtime-context program))))
-    (if *scheduler*
-        (let* ((scheduler *scheduler*)
-               (parent *current-task*)
-               (task (runtime-create-task scheduler term env :kind :nested)))
-          (runtime-enqueue-ready scheduler task)
-          (unwind-protect
-               (run-scheduler-until scheduler task)
-            (setf *current-task* parent)))
-        (let* ((scheduler (make-runtime-scheduler :context *runtime-context*))
-               (*scheduler* scheduler)
-               (task (runtime-create-task scheduler term env :kind :main)))
-          (runtime-enqueue-ready scheduler task)
-          (run-scheduler-until scheduler task)))))
+(defun eval-erased-term-in-scheduler (term program env &optional exec)
+  (if (and exec (runtime-exec-scheduler exec))
+      (let* ((scheduler (runtime-exec-scheduler exec))
+             (task (runtime-create-task scheduler term env :kind :nested)))
+        (runtime-enqueue-ready scheduler task)
+        (run-scheduler-until scheduler task))
+      (let* ((context (or (and exec (runtime-exec-context exec))
+                          (new-runtime-context program)))
+             (scheduler (make-runtime-scheduler :context context))
+             (task (runtime-create-task scheduler term env :kind :main)))
+        (runtime-enqueue-ready scheduler task)
+        (run-scheduler-until scheduler task))))

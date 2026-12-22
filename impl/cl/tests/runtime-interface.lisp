@@ -200,13 +200,16 @@
               (castam::make-rt-handle :token "h2"))))))
 
 (test runtime-interface-effect-token-and-osworld-contract
-  (let* ((castam::*program-arguments* (list "arg1"))
+  (let* ((exec (castam::make-runtime-exec
+                :context (castam::make-runtime-context
+                          :session (castam::make-runtime-session
+                                    :program-arguments (list "arg1")))))
          (world (castam::runtime-make-osworld-handle :ready :token "w-init"))
          (io (castam::runtime-make-io-witness)))
     (let* ((start
              (castam::apply-oracle-primitive
               (castam::lookup-oracle-primitive "std:osStart")
-              (list world) nil))
+              (list world) nil exec))
            (slots (castam::rt-record-slots start))
            (running-world (first slots))
            (io1 (second slots))

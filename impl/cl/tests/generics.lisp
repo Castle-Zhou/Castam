@@ -691,3 +691,20 @@ main: Int = id(5)
     (is (castam::checked-program-p first-run))
     (is (castam::checked-program-p second-run))
     (is (equal (funcall canonical first-run) (funcall canonical second-run)))))
+
+(test runtime-session-counters-and-state-are-explicit
+  (let ((session-a (castam::make-runtime-session))
+        (session-b (castam::make-runtime-session)))
+    (is (= 1 (incf (castam::runtime-session-actor-counter session-a))))
+    (is (= 2 (incf (castam::runtime-session-actor-counter session-a))))
+    (is (= 1 (incf (castam::runtime-session-actor-counter session-b))))
+    (is (= 1 (incf (castam::runtime-session-os-world-counter session-a))))
+    (is (= 0 (castam::runtime-session-os-world-counter session-b)))
+    (is (= 1 (incf (castam::runtime-session-ffi-handle-counter session-b))))
+    (is (= 0 (castam::runtime-session-ffi-handle-counter session-a))))
+  (dolist (name '("*RUNTIME-CONTEXT*" "*SCHEDULER*" "*CURRENT-TASK*"
+                  "*PROGRAM-ARGUMENTS*" "*OS-WORLD-COUNTER*" "*ACTOR-COUNTER*"
+                  "*FFI-HANDLE-COUNTER*"))
+    (let ((symbol (find-symbol name :castam)))
+      (when symbol
+        (is (not (boundp symbol)))))))

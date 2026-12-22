@@ -401,12 +401,18 @@
                             :ready :token "os-world-0")))
                          nil))
                    (value
-                     (let ((*program-arguments* args))
+                     (let* ((session (make-runtime-session
+                                      :program-arguments args))
+                            (context (new-runtime-context
+                                      erased-program :session session))
+                            (exec (make-runtime-exec
+                                   :context context :scheduler nil
+                                   :current-task nil)))
                        (eval-erased-term
                         (make-erased-app
                          :function function-term
                          :arguments entry-arguments)
-                        erased-program))))
+                        erased-program nil exec))))
               (when (eq kind :osworld)
                 (unless (and (rt-handle-p value)
                              (eq (rt-handle-state value) :done))
