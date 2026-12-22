@@ -2752,7 +2752,7 @@
                (elaborate-rewrite-infer
                 state context
                 (first arguments) (second arguments)
-                (surface-span node)))))))
+                (surface-span node))))))))
     (when (and (surface-implicit-application-p function-surface)
                (surface-variable-p
                 (surface-implicit-application-function function-surface)))
@@ -2783,7 +2783,7 @@
                    state context node
                    (first implicit-arguments)
                    (first arguments) (second arguments)
-                   (surface-span node))))))))))
+                   (surface-span node)))))))))
   (let* ((global-env (elaboration-state-global-env state))
          (depth (kernel-context-depth context))
          (function-surface (surface-application-function node))

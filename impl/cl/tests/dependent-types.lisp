@@ -182,6 +182,20 @@ useProof: (a: Nat, b: Nat, erase Equal(plus(a, b), plus(b, a))) -> Nat
 useProof = (a, b, _) => plus(a, b)
 main: () -> Nat = () => useProof(2, 3, plusComm(2, 3))"))))
 
+(test dependent-equality-explicit-type-argument
+  (is (eq :ok
+          (dependent-code "p: Equal<Int>(1, 1) = Refl")))
+  (is (eq :ok
+          (dependent-code "eqOne: (Int) -> Type = (x) => Equal<Int>(x, 1)")))
+  (is (eq :type-mismatch
+          (dependent-code "p: Equal<Int>(True, True) = Refl")))
+  (is (eq :type-mismatch
+          (dependent-code "p: Equal<Int>(1, 2) = Refl")))
+  (is (eq :arity-mismatch
+          (dependent-code "p: Equal<Int, Int>(1, 1) = Refl")))
+  (is (eq :arity-mismatch
+          (dependent-code "p: Equal<Int>(1, 1, 1) = Refl"))))
+
 (test dependent-positivity-and-totality
   (is (eq :ok
           (dependent-raw-code "
