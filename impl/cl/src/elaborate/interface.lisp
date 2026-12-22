@@ -278,7 +278,6 @@
          (global-env (elaboration-state-global-env state))
          (cur (empty-kernel-context))
          (param-binders nil)
-         (param-infos nil)
          (seen-params nil))
     (dolist (parameter (surface-interface-parameters surface-interface))
       (let ((pname (surface-parameter-name parameter))
@@ -309,14 +308,8 @@
                     :multiplicity (stored-multiplicity multiplicity)
                     :visibility :explicit
                     :relevance relevance
-                    :span (surface-parameter-span parameter)))
-                 (param-info
-                   (make-interface-param
-                    :name pname
-                    :type-core type-core
-                    :binder binder)))
+                    :span (surface-parameter-span parameter))))
             (push binder param-binders)
-            (push param-info param-infos)
             (setf cur
                   (kernel-context-extend
                    cur pname type-semantic
@@ -325,7 +318,6 @@
                    :relevance relevance
                    :span (surface-parameter-span parameter)))))))
     (let ((param-binders (nreverse param-binders))
-          (param-infos (nreverse param-infos))
           (superconstraints nil)
           (super-fields nil)
           (seen-supers nil)
@@ -385,6 +377,7 @@
       (setf superconstraints (nreverse superconstraints)
             super-fields (nreverse super-fields))
       (let ((methods nil)
+            (method-signatures nil)
             (method-fields nil)
             (seen-methods nil))
         (dolist (signature (surface-interface-method-signatures surface-interface))
@@ -404,23 +397,10 @@
               (declare (ignore type-semantic))
               (push (make-interface-method
                      :name method-name
-                     :type-core (zonk-core-term type-core state
-                                               (kernel-context-depth cur))
+                     :type-core type-core
                      :span (surface-span signature))
                     methods)
-              (record-semantic-definition
-               state
-               :name method-name
-               :id nil
-               :kind :method
-               :signature
-               (interface-method-display-signature
-                param-binders type-core (surface-span signature))
-               :span (prefix-span (surface-span signature)
-                                  (length method-name))
-               :path *diagnostic-path*
-               :documentation
-               (surface-signature-documentation signature))
+              (push signature method-signatures)
               (push (make-core-field
                      :name method-name
                      :type type-core
@@ -429,6 +409,7 @@
                      :span (surface-span signature))
                     method-fields))))
         (setf methods (nreverse methods)
+              method-signatures (nreverse method-signatures)
               method-fields (nreverse method-fields))
         (let* ((fields
                  (loop for field in (append super-fields method-fields)
@@ -474,19 +455,68 @@
                   (cons (cons name id) (elaboration-state-names state))
                   (elaboration-state-definitions state)
                   (cons checked (elaboration-state-definitions state)))
-            (let ((info
-                    (make-interface-info
-                     :id id
-                     :name name
-                     :parameters param-infos
-                     :superconstraints superconstraints
-                     :methods methods
-                     :signature-core signature-core
-                     :span span)))
-              (setf (elaboration-state-interfaces state)
-                    (append (elaboration-state-interfaces state)
-                            (list info)))
-              checked)))))))
+            (let* ((checked-signature (core-definition-signature checked))
+                   (checked-param-binders
+                     (core-pi-group-binders checked-signature))
+                   (param-count (length checked-param-binders))
+                   (zonked-params
+                     (mapcar (lambda (binder)
+                               (make-interface-param
+                                :name (core-binder-name binder)
+                                :type-core (core-binder-type binder)
+                                :binder binder))
+                             checked-param-binders))
+                   (zonked-supers
+                     (mapcar
+                      (lambda (spec)
+                        (let ((copy (copy-interface-constraint-spec spec)))
+                          (setf (interface-constraint-spec-arg-cores copy)
+                                (mapcar (lambda (arg-core)
+                                          (zonk-core-term arg-core state param-count))
+                                        (interface-constraint-spec-arg-cores spec)))
+                          copy))
+                      superconstraints))
+                   (zonked-methods
+                     (mapcar
+                      (lambda (method)
+                        (let ((copy (copy-interface-method method)))
+                          (setf (interface-method-type-core copy)
+                                (zonk-core-term
+                                 (interface-method-type-core method)
+                                 state param-count))
+                          copy))
+                      methods)))
+              (mapc
+               (lambda (method signature)
+                 (record-semantic-definition
+                  state
+                  :name (interface-method-name method)
+                  :id nil
+                  :kind :method
+                  :signature
+                  (interface-method-display-signature
+                   checked-param-binders
+                   (interface-method-type-core method)
+                   (surface-span signature))
+                  :span (prefix-span (surface-span signature)
+                                     (length (interface-method-name method)))
+                  :path *diagnostic-path*
+                  :documentation
+                  (surface-signature-documentation signature)))
+               zonked-methods method-signatures)
+              (let ((info
+                      (make-interface-info
+                       :id id
+                       :name name
+                       :parameters zonked-params
+                       :superconstraints zonked-supers
+                       :methods zonked-methods
+                       :signature-core checked-signature
+                       :span span)))
+                (setf (elaboration-state-interfaces state)
+                      (append (elaboration-state-interfaces state)
+                              (list info)))
+                checked))))))))
 
 (defun interface-info-field-names (interface)
   (append (mapcar #'interface-constraint-spec-field-name
@@ -787,7 +817,9 @@
                (prefix-env (kernel-env-for-depth prefix-depth))
                (arg-values
                  (mapcar (lambda (arg-core)
-                           (eval-core arg-core prefix-env global-env))
+                           (eval-core (zonk-core-term-maybe arg-core state
+                                                          prefix-depth)
+                                      prefix-env global-env))
                          arg-cores)))
           (push (list interface-id arg-values) subgoals)))
       (incf prefix-depth))
@@ -971,7 +1003,9 @@
               (let* ((pattern-env (kernel-env-for-depth context-depth))
                      (head-arg-patterns
                        (mapcar (lambda (core)
-                                 (eval-core core pattern-env global-env))
+                                 (eval-core
+                                  (zonk-core-term-maybe core state context-depth)
+                                  pattern-env global-env))
                                head-arg-cores))
                      (var-level-map
                        (loop for index from 0 below type-param-count
@@ -1050,7 +1084,18 @@
                           (cons checked
                                 (elaboration-state-definitions state)))
                     (let ((info (copy-instance-info instance)))
-                      (setf (instance-info-id info) id)
+                      (setf (instance-info-id info) id
+                            (instance-info-head-args info)
+                            (mapcar
+                             (lambda (core)
+                               (eval-core
+                                (zonk-core-term-maybe core state context-depth)
+                                (kernel-env-for-depth context-depth)
+                                global-env))
+                             head-arg-cores)
+                            (instance-info-subgoals info)
+                            (instance-binder-subgoals state implicit-binders
+                                                     global-env))
                       (setf (elaboration-state-instances state)
                             (append (elaboration-state-instances state)
                                     (list info))))
@@ -1210,7 +1255,9 @@
               (let* ((pattern-env (kernel-env-for-depth context-depth))
                      (head-arg-patterns
                        (mapcar (lambda (core)
-                                 (eval-core core pattern-env global-env))
+                                 (eval-core
+                                  (zonk-core-term-maybe core state context-depth)
+                                  pattern-env global-env))
                                head-arg-cores))
                      (var-level-map
                        (loop for index from 0 below type-param-count

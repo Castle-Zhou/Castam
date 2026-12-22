@@ -3295,13 +3295,14 @@
      (not (core-term-contains-global-p term target-id)))))
 
 (defun core-term-has-meta-p (term)
-  (let* ((found nil)
-        (*core-meta-transform*
-          (lambda (meta depth)
-            (declare (ignore depth))
-            (setf found t)
-            meta)))
-    (core-walk term (lambda (var depth) (declare (ignore depth)) var) 0)
+  (let ((found nil))
+    (core-walk term
+               (lambda (var depth) (declare (ignore depth)) var)
+               0
+               (lambda (meta depth)
+                 (declare (ignore depth))
+                 (setf found t)
+                 meta))
     found))
 
 (defun check-core-definition (global-env definition)

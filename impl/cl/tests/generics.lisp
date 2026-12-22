@@ -17,6 +17,47 @@
       (error "expected runtime diagnostic for ~S, got ~S" source value))
     (castam::diagnostic-code value)))
 
+(test interface-templates-zonk-all-stored-core
+  (let* ((source "LocalOrd = interface (A: Type | Eq(A)) => {
+  eqProof: (x: A) -> Equal(x, x)
+  lt2: (x: A, y: A) -> Bool
+}
+LocalOrd(Int) = impl {
+  eqProof = x => Refl
+  lt2 = (x, y) => True
+}
+export { LocalOrd }
+")
+         (result (castam::analyze-source source :module-name "main"))
+         (diagnostics (castam::analysis-result-diagnostics result)))
+    (is (null diagnostics))
+    (unless diagnostics
+      (let* ((checked (castam::analysis-result-checked-program result))
+             (interface (castam::analysis-result-interface result))
+             (global-env (castam::checked-program-global-env checked)))
+        (dolist (entry global-env)
+          (let ((def (cdr entry)))
+            (is (not (castam::core-term-has-meta-p
+                      (castam::core-definition-signature def))))
+            (when (castam::core-definition-body def)
+              (is (not (castam::core-term-has-meta-p
+                        (castam::core-definition-body def)))))))
+        (dolist (iface (castam::module-interface-interfaces interface))
+          (is (not (castam::core-term-has-meta-p
+                    (castam::interface-info-signature-core iface))))
+          (dolist (param (castam::interface-info-parameters iface))
+            (is (not (castam::core-term-has-meta-p
+                      (castam::interface-param-type-core param))))
+            (is (not (castam::core-term-has-meta-p
+                      (castam::core-binder-type
+                       (castam::interface-param-binder param))))))
+          (dolist (spec (castam::interface-info-superconstraints iface))
+            (dolist (arg (castam::interface-constraint-spec-arg-cores spec))
+              (is (not (castam::core-term-has-meta-p arg)))))
+          (dolist (method (castam::interface-info-methods iface))
+            (is (not (castam::core-term-has-meta-p
+                      (castam::interface-method-type-core method))))))))))
+
 (test generics-implicit-grouped-branch-syntax
   (is (castam::checked-program-p
        (elab-ok "f: <A: Type>(Maybe(A)) -> Maybe(A)

@@ -7981,7 +7981,9 @@
               (elaboration-state-definitions state)
               (cons checked (elaboration-state-definitions state)))
         (values (make-core-global :id export-id)
-                type
+                (eval-core (core-definition-signature checked)
+                           nil
+                           (elaboration-state-global-env state))
                 (surface-export-name-id-alist
                  state (surface-export-value export-node)))))))
 

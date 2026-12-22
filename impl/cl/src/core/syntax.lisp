@@ -231,36 +231,47 @@
     ((eq right :erased) :erased)
     (t :default)))
 
-(defvar *core-meta-transform* nil)
-
 (define-condition core-syntax-error (error)
   ((message :initarg :message :reader core-syntax-error-message))
   (:report (lambda (condition stream)
              (write-string (core-syntax-error-message condition) stream))))
 
-(defun core-walk-binders (binders on-var depth)
+(defun core-walk-role-data (role-data on-var depth on-meta)
+  (when role-data
+    (loop for (key value) on role-data by #'cddr
+          append (list key
+                       (if (eq key :arg-cores)
+                           (mapcar (lambda (arg)
+                                     (core-walk arg on-var depth on-meta))
+                                   value)
+                           value)))))
+
+(defun core-walk-binders (binders on-var depth &optional on-meta)
   (if (null binders)
       (values nil depth)
       (let* ((binder (first binders))
-             (type (core-walk (core-binder-type binder) on-var depth))
+             (type (core-walk (core-binder-type binder) on-var depth on-meta))
+             (role-data (core-walk-role-data
+                         (core-binder-role-data binder) on-var depth on-meta))
              (copy (copy-core-binder binder)))
-        (setf (core-binder-type copy) type)
+        (setf (core-binder-type copy) type
+              (core-binder-role-data copy) role-data)
         (multiple-value-bind (rest-binders inner-depth)
-            (core-walk-binders (rest binders) on-var (1+ depth))
+            (core-walk-binders (rest binders) on-var (1+ depth) on-meta)
           (values (cons copy rest-binders) inner-depth)))))
 
-(defun core-walk-fields (fields on-var depth)
+(defun core-walk-fields (fields on-var depth &optional on-meta)
   (if (null fields)
       (values nil depth)
       (let* ((field (first fields))
-             (type (core-walk (core-field-type field) on-var depth))
+             (type (core-walk (core-field-type field) on-var depth on-meta))
              (copy (copy-core-field field)))
         (setf (core-field-type copy) type)
         (multiple-value-bind (rest-fields inner-depth)
-            (core-walk-fields (rest fields) on-var (1+ depth))
+            (core-walk-fields (rest fields) on-var (1+ depth) on-meta)
           (values (cons copy rest-fields) inner-depth)))))
 
-(defun core-walk (term on-var depth)
+(defun core-walk (term on-var depth &optional on-meta)
   (etypecase term
     (core-var
      (funcall on-var term depth))
@@ -268,14 +279,14 @@
      term)
     (core-universe
      (make-core-universe
-      :level (core-walk (core-universe-level term) on-var depth)
+      :level (core-walk (core-universe-level term) on-var depth on-meta)
       :span (core-universe-span term)))
     (core-pi-group
      (multiple-value-bind (binders inner-depth)
-         (core-walk-binders (core-pi-group-binders term) on-var depth)
+         (core-walk-binders (core-pi-group-binders term) on-var depth on-meta)
        (make-core-pi-group
         :binders binders
-        :result (core-walk (core-pi-group-result term) on-var inner-depth)
+        :result (core-walk (core-pi-group-result term) on-var inner-depth on-meta)
         :total-p (core-pi-group-total-p term)
         :result-relevance (core-pi-group-result-relevance term)
         :result-multiplicity (core-pi-group-result-multiplicity term)
@@ -283,21 +294,21 @@
         :span (core-pi-group-span term))))
     (core-lam-group
      (multiple-value-bind (binders inner-depth)
-         (core-walk-binders (core-lam-group-binders term) on-var depth)
+         (core-walk-binders (core-lam-group-binders term) on-var depth on-meta)
        (make-core-lam-group
         :binders binders
-        :body (core-walk (core-lam-group-body term) on-var inner-depth)
+        :body (core-walk (core-lam-group-body term) on-var inner-depth on-meta)
         :span (core-lam-group-span term))))
     (core-app-group
      (make-core-app-group
-      :function (core-walk (core-app-group-function term) on-var depth)
+      :function (core-walk (core-app-group-function term) on-var depth on-meta)
       :arguments (mapcar (lambda (argument)
-                           (core-walk argument on-var depth))
+                           (core-walk argument on-var depth on-meta))
                          (core-app-group-arguments term))
       :span (core-app-group-span term)))
     (core-record-type
      (multiple-value-bind (fields inner-depth)
-         (core-walk-fields (core-record-type-fields term) on-var depth)
+         (core-walk-fields (core-record-type-fields term) on-var depth on-meta)
        (declare (ignore inner-depth))
        (make-core-record-type
         :fields fields
@@ -309,24 +320,28 @@
                   (make-core-record-entry
                    :name (core-record-entry-name entry)
                    :value (core-walk (core-record-entry-value entry)
-                                     on-var depth)
+                                     on-var depth on-meta)
                    :span (core-record-entry-span entry)))
                 (core-record-value-entries term))
       :span (core-record-value-span term)))
     (core-projection
      (make-core-projection
-      :object (core-walk (core-projection-object term) on-var depth)
+      :object (core-walk (core-projection-object term) on-var depth on-meta)
       :key (core-projection-key term)
       :span (core-projection-span term)))
     (core-let
      (let ((binder (copy-core-binder (core-let-binder term))))
        (setf (core-binder-type binder)
              (core-walk (core-binder-type (core-let-binder term))
-                        on-var depth))
+                        on-var depth on-meta)
+             (core-binder-role-data binder)
+             (core-walk-role-data
+              (core-binder-role-data (core-let-binder term))
+              on-var depth on-meta))
        (make-core-let
         :binder binder
-        :value (core-walk (core-let-value term) on-var depth)
-        :body (core-walk (core-let-body term) on-var (1+ depth))
+        :value (core-walk (core-let-value term) on-var depth on-meta)
+        :body (core-walk (core-let-body term) on-var (1+ depth) on-meta)
         :span (core-let-span term))))
     (core-literal
      term)
@@ -334,7 +349,7 @@
      (make-core-constructor-spec
       :name (core-constructor-spec-name term)
       :payload-types (mapcar (lambda (payload)
-                               (core-walk payload on-var depth))
+                               (core-walk payload on-var depth on-meta))
                              (core-constructor-spec-payload-types term))
       :payload-multiplicities
       (copy-list (core-constructor-spec-payload-multiplicities term))
@@ -343,23 +358,23 @@
     (core-choice
      (make-core-choice
       :constructors (mapcar (lambda (constructor)
-                              (core-walk constructor on-var depth))
+                              (core-walk constructor on-var depth on-meta))
                             (core-choice-constructors term))
       :nominal-id (core-choice-nominal-id term)
       :span (core-choice-span term)))
     (core-constructor
      (make-core-constructor
-      :owner (core-walk (core-constructor-owner term) on-var depth)
+      :owner (core-walk (core-constructor-owner term) on-var depth on-meta)
       :name (core-constructor-name term)
       :unique-id (core-constructor-unique-id term)
       :arguments (mapcar (lambda (argument)
-                           (core-walk argument on-var depth))
+                           (core-walk argument on-var depth on-meta))
                          (core-constructor-arguments term))
       :span (core-constructor-span term)))
     (core-case-alternative
      (multiple-value-bind (binders inner-depth)
          (core-walk-binders (core-case-alternative-binders term)
-                            on-var depth)
+                            on-var depth on-meta)
        (make-core-case-alternative
         :constructor-name (core-case-alternative-constructor-name term)
         :constructor-unique-id (core-case-alternative-constructor-unique-id term)
@@ -367,26 +382,26 @@
         :refinements (core-case-alternative-refinements term)
         :impossible-p (core-case-alternative-impossible-p term)
         :body (core-walk (core-case-alternative-body term)
-                         on-var inner-depth)
+                         on-var inner-depth on-meta)
         :span (core-case-alternative-span term))))
     (core-case
      (make-core-case
-      :scrutinee (core-walk (core-case-scrutinee term) on-var depth)
+      :scrutinee (core-walk (core-case-scrutinee term) on-var depth on-meta)
       :scrutinee-type (core-walk (core-case-scrutinee-type term)
-                                 on-var depth)
+                                 on-var depth on-meta)
       :result-type (core-walk (core-case-result-type term)
-                              on-var depth)
+                              on-var depth on-meta)
       :motive (when (core-case-motive term)
-                (core-walk (core-case-motive term) on-var depth))
+                (core-walk (core-case-motive term) on-var depth on-meta))
       :alternatives (mapcar (lambda (alternative)
-                              (core-walk alternative on-var depth))
+                              (core-walk alternative on-var depth on-meta))
                             (core-case-alternatives term))
       :span (core-case-span term)))
     (core-rec-entry
      (make-core-rec-entry
       :name (core-rec-entry-name term)
-      :type (core-walk (core-rec-entry-type term) on-var depth)
-      :body (core-walk (core-rec-entry-body term) on-var depth)
+      :type (core-walk (core-rec-entry-type term) on-var depth on-meta)
+      :body (core-walk (core-rec-entry-body term) on-var depth on-meta)
       :span (core-rec-entry-span term)))
     (core-rec-group
      (let* ((entries (core-rec-group-entries term))
@@ -397,60 +412,60 @@
                     (make-core-rec-entry
                      :name (core-rec-entry-name entry)
                      :type (core-walk (core-rec-entry-type entry)
-                                      on-var depth)
+                                      on-var depth on-meta)
                      :body (core-walk (core-rec-entry-body entry)
-                                      on-var inner-depth)
+                                      on-var inner-depth on-meta)
                      :span (core-rec-entry-span entry)))
                   entries)
         :span (core-rec-group-span term))))
     (core-newtype
      (make-core-newtype
       :nominal-id (core-newtype-nominal-id term)
-      :underlying (core-walk (core-newtype-underlying term) on-var depth)
+      :underlying (core-walk (core-newtype-underlying term) on-var depth on-meta)
       :span (core-newtype-span term)))
     (core-coerce
      (make-core-coerce
-      :term (core-walk (core-coerce-term term) on-var depth)
-      :type (core-walk (core-coerce-type term) on-var depth)
+      :term (core-walk (core-coerce-term term) on-var depth on-meta)
+      :type (core-walk (core-coerce-type term) on-var depth on-meta)
       :span (core-coerce-span term)))
     (core-multiplicity
      (make-core-multiplicity
       :kind (core-multiplicity-kind term)
-      :type (core-walk (core-multiplicity-type term) on-var depth)
+      :type (core-walk (core-multiplicity-type term) on-var depth on-meta)
       :span (core-multiplicity-span term)))
     (core-meta
-     (if *core-meta-transform*
-         (funcall *core-meta-transform* term depth)
+     (if on-meta
+         (funcall on-meta term depth)
          term))
     (core-refl
      (make-core-refl
-      :type (core-walk (core-refl-type term) on-var depth)
-      :value (core-walk (core-refl-value term) on-var depth)
+      :type (core-walk (core-refl-type term) on-var depth on-meta)
+      :value (core-walk (core-refl-value term) on-var depth on-meta)
       :span (core-refl-span term)))
     (core-rewrite
      (make-core-rewrite
-      :motive (core-walk (core-rewrite-motive term) on-var depth)
-      :proof (core-walk (core-rewrite-proof term) on-var depth)
-      :value (core-walk (core-rewrite-value term) on-var depth)
+      :motive (core-walk (core-rewrite-motive term) on-var depth on-meta)
+      :proof (core-walk (core-rewrite-proof term) on-var depth on-meta)
+      :value (core-walk (core-rewrite-value term) on-var depth on-meta)
       :span (core-rewrite-span term)))
     (core-acc
      (make-core-acc
-      :type (core-walk (core-acc-type term) on-var depth)
-      :relation (core-walk (core-acc-relation term) on-var depth)
-      :index (core-walk (core-acc-index term) on-var depth)
+      :type (core-walk (core-acc-type term) on-var depth on-meta)
+      :relation (core-walk (core-acc-relation term) on-var depth on-meta)
+      :index (core-walk (core-acc-index term) on-var depth on-meta)
       :span (core-acc-span term)))
     (core-acc-intro
      (make-core-acc-intro
-      :type (core-walk (core-acc-intro-type term) on-var depth)
-      :relation (core-walk (core-acc-intro-relation term) on-var depth)
-      :index (core-walk (core-acc-intro-index term) on-var depth)
-      :below (core-walk (core-acc-intro-below term) on-var depth)
+      :type (core-walk (core-acc-intro-type term) on-var depth on-meta)
+      :relation (core-walk (core-acc-intro-relation term) on-var depth on-meta)
+      :index (core-walk (core-acc-intro-index term) on-var depth on-meta)
+      :below (core-walk (core-acc-intro-below term) on-var depth on-meta)
       :span (core-acc-intro-span term)))
     (core-wf-rec
      (make-core-wf-rec
-      :evidence (core-walk (core-wf-rec-evidence term) on-var depth)
-      :step (core-walk (core-wf-rec-step term) on-var depth)
-      :index (core-walk (core-wf-rec-index term) on-var depth)
+      :evidence (core-walk (core-wf-rec-evidence term) on-var depth on-meta)
+      :step (core-walk (core-wf-rec-step term) on-var depth on-meta)
+      :index (core-walk (core-wf-rec-index term) on-var depth on-meta)
       :span (core-wf-rec-span term)))))
 
 (defun core-shift (term delta cutoff)

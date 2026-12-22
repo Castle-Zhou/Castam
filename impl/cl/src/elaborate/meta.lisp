@@ -34,14 +34,15 @@
                  :span span))
 
 (defun core-term-contains-meta-cell-p (term cell)
-  (let* ((found nil)
-        (*core-meta-transform*
-          (lambda (meta depth)
-            (declare (ignore depth))
-            (when (eq (core-meta-cell meta) cell)
-              (setf found t))
-            meta)))
-    (core-walk term (lambda (var depth) (declare (ignore depth)) var) 0)
+  (let ((found nil))
+    (core-walk term
+               (lambda (var depth) (declare (ignore depth)) var)
+               0
+               (lambda (meta depth)
+                 (declare (ignore depth))
+                 (when (eq (core-meta-cell meta) cell)
+                   (setf found t))
+                 meta))
     found))
 
 (defun semantic-contains-meta-cell-p (value cell)
@@ -1001,33 +1002,54 @@
     state))
 
 (defun zonk-core-term (term state &optional (depth 0))
-  (let ((*core-meta-transform*
-          (lambda (meta depth)
-            (let* ((cell (core-meta-cell meta))
-                   (solution (meta-cell-solution-core cell)))
-              (unless (and (meta-cell-solved-p cell) solution)
-                (elaborate-fail
-                 :unsolved-metavariable
-                 (format nil "unsolved metavariable ?~D"
-                         (meta-cell-id cell))
-                 nil
-                 :span (or (core-meta-span meta) (meta-cell-span cell))
-                 :details (list :meta-id (meta-cell-id cell)
-                                :reason (meta-cell-reason cell))))
-              (let ((shift (- depth (meta-cell-depth cell))))
-                (when (minusp shift)
-                  (elaborate-fail
-                   :meta-scope-error
-                   "metavariable solution appears in a context shallower than its creation"
-                   nil
-                   :span (core-meta-span meta)
-                   :details (list :meta-id (meta-cell-id cell))))
-                (zonk-core-term
-                 (if (zerop shift)
-                     solution
-                     (core-shift solution shift 0))
-                 state depth))))))
-    (core-walk term (lambda (var depth) (declare (ignore depth)) var) depth)))
+  (core-walk
+   term
+   (lambda (var depth) (declare (ignore depth)) var)
+   depth
+   (lambda (meta depth)
+     (let* ((cell (core-meta-cell meta))
+            (solution (meta-cell-solution-core cell)))
+       (unless (and (meta-cell-solved-p cell) solution)
+         (elaborate-fail
+          :unsolved-metavariable
+          (format nil "unsolved metavariable ?~D"
+                  (meta-cell-id cell))
+          nil
+          :span (or (core-meta-span meta) (meta-cell-span cell))
+          :details (list :meta-id (meta-cell-id cell)
+                         :reason (meta-cell-reason cell))))
+       (let ((shift (- depth (meta-cell-depth cell))))
+         (when (minusp shift)
+           (elaborate-fail
+            :meta-scope-error
+            "metavariable solution appears in a context shallower than its creation"
+            nil
+            :span (core-meta-span meta)
+            :details (list :meta-id (meta-cell-id cell))))
+         (zonk-core-term
+          (if (zerop shift)
+              solution
+              (core-shift solution shift 0))
+          state depth))))))
+
+(defun zonk-core-term-maybe (term state &optional (depth 0))
+  (core-walk
+   term
+   (lambda (var depth) (declare (ignore depth)) var)
+   depth
+   (lambda (meta depth)
+     (let* ((cell (core-meta-cell meta))
+            (solution (meta-cell-solution-core cell)))
+       (if (and (meta-cell-solved-p cell)
+                solution
+                (>= depth (meta-cell-depth cell)))
+           (let ((shift (- depth (meta-cell-depth cell))))
+             (zonk-core-term-maybe
+              (if (zerop shift)
+                  solution
+                  (core-shift solution shift 0))
+              state depth))
+           meta)))))
 
 (defun zonk-core-definition (state definition)
   (let* ((signature (core-definition-signature definition))
@@ -1078,13 +1100,14 @@
   t)
 
 (defun core-term-meta-cells (term)
-  (let* ((cells nil)
-         (*core-meta-transform*
-          (lambda (meta depth)
-            (declare (ignore depth))
-            (pushnew (core-meta-cell meta) cells :test #'eq)
-            meta)))
-    (core-walk term (lambda (var depth) (declare (ignore depth)) var) 0)
+  (let ((cells nil))
+    (core-walk term
+               (lambda (var depth) (declare (ignore depth)) var)
+               0
+               (lambda (meta depth)
+                 (declare (ignore depth))
+                 (pushnew (core-meta-cell meta) cells :test #'eq)
+                 meta))
     cells))
 
 (defun interface-constraint-display-name (interface-id)

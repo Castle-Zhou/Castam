@@ -342,3 +342,39 @@
                (castam::core-term->s-expression group)))
     (is (= 0 (castam::core-var-index (first arguments))))
     (is (= 3 (castam::core-var-index (second arguments))))))
+
+(test core-binder-role-data-walk-shift-and-meta-callback
+  (let* ((arg (castam::make-core-app-group
+               :function (core-test-global "std:Id")
+               :arguments (list (core-test-var 0))))
+         (meta-node (castam::make-core-meta
+                     :cell (castam::make-meta-cell :id 900001)))
+         (binder (castam::make-core-binder
+                  :name "$d"
+                  :type (core-test-global "std:Type")
+                  :role :dictionary
+                  :role-data (list :interface-id "std:Id"
+                                   :arg-cores (list arg meta-node))))
+         (pi-term (castam::make-core-pi-group
+                   :binders (list binder)
+                   :result (core-test-var 1)
+                   :total-p nil))
+         (shifted (castam::core-shift pi-term 3 0))
+         (shifted-binder (first (castam::core-pi-group-binders shifted)))
+         (shifted-args (getf (castam::core-binder-role-data shifted-binder)
+                             :arg-cores))
+         (visited-ids nil))
+    (is (= 3 (castam::core-var-index
+              (first (castam::core-app-group-arguments
+                      (first shifted-args))))))
+    (is (= 4 (castam::core-var-index
+              (castam::core-pi-group-result shifted))))
+    (castam::core-walk
+     pi-term
+     (lambda (var depth) (declare (ignore depth)) var)
+     0
+     (lambda (meta depth)
+       (declare (ignore depth))
+       (push (castam::meta-cell-id (castam::core-meta-cell meta)) visited-ids)
+       meta))
+    (is (equal '(900001) visited-ids))))
