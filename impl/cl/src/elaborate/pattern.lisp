@@ -798,7 +798,7 @@
                            spec index))
                        collect (make-core-binder
                                 :name (format nil "$pattern-payload~D" index)
-                                :type (readback-value payload-type depth)
+                                :type (readback-value payload-type (+ depth index))
                                 :multiplicity
                                 (stored-multiplicity payload-mult)
                                 :visibility :explicit
@@ -949,7 +949,7 @@
                                                        "$pattern-other~D"
                                                        index)
                                                :type
-                                               (readback-value payload-type depth)
+                                               (readback-value payload-type (+ depth index))
                                                :multiplicity :default
                                                :visibility :explicit
                                                :relevance
@@ -1962,7 +1962,7 @@
                            spec index))
                        collect (make-core-binder
                                 :name (format nil "$branch-payload~D" index)
-                                :type (readback-value payload-type depth)
+                                :type (readback-value payload-type (+ depth index))
                                 :multiplicity (stored-multiplicity payload-mult)
                                 :visibility :explicit
                                 :relevance

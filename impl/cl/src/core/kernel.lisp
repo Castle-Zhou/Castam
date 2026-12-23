@@ -1126,33 +1126,44 @@
                   :term alternative
                   :expected (length payload-types)
                   :actual (length binders)))
-  (loop for binder in binders
-        for payload-type in payload-types
-        do (unless (core-binder-type binder)
-             (kernel-error :missing-binder-type
-                           "case payload binder has no type"
-                           :span (core-binder-span binder)
-                           :term binder))
-           (let ((binder-universe
-                   (infer-core-term global-env
-                                    context
-                                    (core-binder-type binder))))
-             (kernel-require-universe binder-universe
-                                      (core-binder-type binder) context))
-           (let ((binder-domain
-                   (kernel-evaluate-type global-env
-                                         context
-                                         (core-binder-type binder))))
-             (multiple-value-bind (ok reason)
-                 (convert-type binder-domain payload-type)
-               (unless ok
-                 (kernel-error :binder-type-mismatch
-                               "case payload binder type does not match constructor payload"
-                               :span (core-binder-span binder)
-                               :term (core-binder-type binder)
-                               :expected payload-type
-                               :actual binder-domain
-                               :reason reason))))))
+  (let ((cur-context context))
+    (loop for binder in binders
+          for payload-type in payload-types
+          do (unless (core-binder-type binder)
+               (kernel-error :missing-binder-type
+                             "case payload binder has no type"
+                             :span (core-binder-span binder)
+                             :term binder))
+             (let ((binder-universe
+                     (infer-core-term global-env
+                                      cur-context
+                                      (core-binder-type binder))))
+               (kernel-require-universe binder-universe
+                                        (core-binder-type binder) cur-context))
+             (let ((binder-domain
+                     (kernel-evaluate-type global-env
+                                           cur-context
+                                           (core-binder-type binder))))
+               (multiple-value-bind (ok reason)
+                   (convert-type binder-domain payload-type)
+                 (unless ok
+                   (kernel-error :binder-type-mismatch
+                                 "case payload binder type does not match constructor payload"
+                                 :span (core-binder-span binder)
+                                 :term (core-binder-type binder)
+                                 :expected payload-type
+                                 :actual binder-domain
+                                 :reason reason)))
+               (setf cur-context
+                     (kernel-context-extend
+                      cur-context
+                      (core-binder-name binder)
+                      payload-type
+                      :multiplicity (core-binder-multiplicity binder)
+                      :visibility (core-binder-visibility binder)
+                      :relevance (core-binder-relevance binder)
+                      :span (core-binder-span binder)))))
+    cur-context))
 
 (defun kernel-check-case-alternative
     (global-env context scrutinee choice-type result-type result-term
