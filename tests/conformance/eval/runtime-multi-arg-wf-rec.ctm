@@ -1,0 +1,60 @@
+LexNat: (Nat, Nat, Nat, Nat) -> Type
+LexNat = (m1, n1, m2, n2) =>
+  choice {
+    LexLeft(erase Equal(S(m1), m2)),
+    LexRight(erase Equal(m1, m2), erase Equal(S(n1), n2))
+  }
+
+wfLexZero: total ((n: Nat) -> Acc(LexNat, Z, n))
+wfLexZero <-
+  (@Z) =>
+    AccIntro((y1, y2, p) =>
+      p |> (
+        (@LexLeft(e)) => e |> ((@Refl) => impossible)
+        <| (@LexRight(_, e)) => e |> ((@Refl) => impossible)
+      ))
+  <| (@S(n)) =>
+    AccIntro((y1, y2, p) =>
+      p |> (
+        (@LexLeft(e)) => e |> ((@Refl) => impossible)
+        <| (@LexRight(em, en)) =>
+          rewrite(sym(em), rewrite(sym(sInjective(en)), wfLexZero(n)))
+      ))
+
+wfLexStep: (m: Nat, ihM: total ((n: Nat) -> Acc(LexNat, m, n)), n: Nat) -> Acc(LexNat, S(m), n)
+wfLexStep <-
+  (m, ihM, @Z) =>
+    AccIntro((y1, y2, p) =>
+      p |> (
+        (@LexLeft(e)) => rewrite(sym(sInjective(e)), ihM(y2))
+        <| (@LexRight(_, e)) => e |> ((@Refl) => impossible)
+      ))
+  <| (m, ihM, @S(n)) =>
+    AccIntro((y1, y2, p) =>
+      p |> (
+        (@LexLeft(e)) => rewrite(sym(sInjective(e)), ihM(y2))
+        <| (@LexRight(em, en)) =>
+          rewrite(sym(em), rewrite(sym(sInjective(en)), wfLexStep(m, ihM, n)))
+      ))
+
+wfLexNat: total ((m: Nat, n: Nat) -> Acc(LexNat, m, n))
+wfLexNat <-
+  (@Z, n) => wfLexZero(n)
+  <| (@S(m), n) => wfLexStep(m, (y2) => wfLexNat(m, y2), n)
+
+ack: total ((Nat, Nat) -> Nat)
+ack = wfRec(
+  wfLexNat,
+  (m, n, rec) =>
+    m |> (
+      (@Z) => S(n)
+      <| (@S(m1)) =>
+        n |> (
+          (@Z) => rec(m1, S(Z), LexLeft(Refl))
+          <| (@S(n1)) =>
+            rec(m1, rec(S(m1), n1, LexRight(Refl, Refl)), LexLeft(Refl))
+        )
+    )
+)
+
+main: () -> Nat = () => ack(2, 2)

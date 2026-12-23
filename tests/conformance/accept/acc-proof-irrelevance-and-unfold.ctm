@@ -1,0 +1,18 @@
+accIrrel: (n: Nat, p: Acc(Less, n), q: Acc(Less, n)) -> Equal(p, q)
+accIrrel = (n, p, q) => Refl
+
+cdStep: total ((x: Nat, rec: (y: Nat, erase Equal(S(y), x)) -> Nat) -> Nat)
+cdStep = (x, rec) =>
+  x |> (
+    (@Z) => Z
+    <| (@S(k)) => S(rec(k, Refl))
+  )
+
+cd: total (Nat -> Nat)
+cd = wfRec(wfPred, cdStep)
+
+cdUnfold: (n: Nat) -> Equal(cd(n), cdStep(n, (y, p) => cd(y)))
+cdUnfold = (n) => wfRecUnfold(wfPred, cdStep, n)
+
+cdSuccEq: (k: Nat) -> Equal(cd(S(k)), S(cd(k)))
+cdSuccEq = (k) => Refl

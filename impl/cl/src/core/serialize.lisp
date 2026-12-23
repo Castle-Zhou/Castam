@@ -200,20 +200,20 @@
              (rec (core-rewrite-value term))))
       (core-acc
        (list :acc
-             (rec (core-acc-type term))
+             (mapcar #'rec (core-acc-types term))
              (rec (core-acc-relation term))
-             (rec (core-acc-index term))))
+             (mapcar #'rec (core-acc-indices term))))
       (core-acc-intro
        (list :acc-intro
-             (rec (core-acc-intro-type term))
+             (mapcar #'rec (core-acc-intro-types term))
              (rec (core-acc-intro-relation term))
-             (rec (core-acc-intro-index term))
+             (mapcar #'rec (core-acc-intro-indices term))
              (rec (core-acc-intro-below term))))
       (core-wf-rec
        (list :wf-rec
              (rec (core-wf-rec-evidence term))
              (rec (core-wf-rec-step term))
-             (rec (core-wf-rec-index term)))))))
+             (mapcar #'rec (core-wf-rec-indices term)))))))
 
 (defun canonical-sexpr->core-term (sexpr)
   (unless (consp sexpr)
@@ -323,19 +323,19 @@
         :value (canonical-sexpr->core-term (fourth sexpr))))
       (:acc
        (make-core-acc
-        :type (canonical-sexpr->core-term (second sexpr))
+        :types (terms (second sexpr))
         :relation (canonical-sexpr->core-term (third sexpr))
-        :index (canonical-sexpr->core-term (fourth sexpr))))
+        :indices (terms (fourth sexpr))))
       (:acc-intro
        (make-core-acc-intro
-        :type (canonical-sexpr->core-term (second sexpr))
+        :types (terms (second sexpr))
         :relation (canonical-sexpr->core-term (third sexpr))
-        :index (canonical-sexpr->core-term (fourth sexpr))
+        :indices (terms (fourth sexpr))
         :below (canonical-sexpr->core-term (fifth sexpr))))
       (:wf-rec
        (make-core-wf-rec
         :evidence (canonical-sexpr->core-term (second sexpr))
         :step (canonical-sexpr->core-term (third sexpr))
-        :index (canonical-sexpr->core-term (fourth sexpr))))
+        :indices (terms (fourth sexpr))))
       (:meta-id
        (error 'core-syntax-error :message "canonical wire format does not deserialize process-local meta IDs")))))

@@ -464,3 +464,39 @@
           (castam::convert-type proof-type different-left)
         (is (not ok))
         (is (not (null reason)))))))
+
+(test core-conversion-acc-proof-irrelevance
+  (let* ((domain (castam::make-sem-neutral-var 0))
+         (rel (castam::make-sem-neutral-var 1))
+         (x (castam::make-sem-neutral-var 2))
+         (y (castam::make-sem-neutral-var 3))
+         (p (castam::make-sem-neutral-var 10))
+         (q (castam::make-sem-neutral-var 11))
+         (step (castam::make-sem-neutral-var 12))
+         (other-step (castam::make-sem-neutral-var 13))
+         (acc-type (castam::make-sem-acc-type
+                    :types (list domain) :relation rel :indices (list x)))
+         (other-acc-type (castam::make-sem-acc-type
+                          :types (list domain) :relation rel :indices (list y))))
+    ;; Any two proofs of the same Acc(R, x) are definitionally equal
+    (multiple-value-bind (ok reason)
+        (castam::convert-value acc-type p q)
+      (declare (ignore reason))
+      (is (eq t ok)))
+    ;; Different indices produce distinct Acc types
+    (multiple-value-bind (ok reason)
+        (castam::convert-type acc-type other-acc-type)
+      (is (not ok))
+      (is (not (null reason))))
+    ;; Blocked wf-rec terms differing only in Acc evidence are equal
+    (let ((wf1 (castam::make-sem-blocked-wf-rec
+                :evidence p :step step :indices (list x)))
+          (wf2 (castam::make-sem-blocked-wf-rec
+                :evidence q :step step :indices (list x)))
+          (wf-diff-idx (castam::make-sem-blocked-wf-rec
+                        :evidence p :step step :indices (list y)))
+          (wf-diff-step (castam::make-sem-blocked-wf-rec
+                         :evidence p :step other-step :indices (list x))))
+      (is (eq t (castam::convert-canonical wf1 wf2)))
+      (is (not (castam::convert-canonical wf1 wf-diff-idx)))
+      (is (not (castam::convert-canonical wf1 wf-diff-step))))))

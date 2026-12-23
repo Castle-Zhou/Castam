@@ -2189,6 +2189,31 @@ measureRec: <A: Type, B: A -> Type>(
 measureRec = <A: Type, B: A -> Type>(measure, step) =>
   wfRec(wfMeasure(measure), step)
 
+wfRecAccUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type>(
+  wf: (z: A) -> Acc(R, z),
+  step: (x: A, rec: (y: A, erase R(y, x)) -> B(y)) -> B(x),
+  x: A,
+  ev: Acc(R, x)
+) ->
+  Equal(
+    wfRecAcc(ev, step, x),
+    step(x, (y, p) => wfRec(wf, step)(y))
+  )
+wfRecAccUnfold = <A: Type, R: (A, A) -> Type, B: A -> Type>(wf, step, x, ev) =>
+  ev |> ((@AccIntro(below)) => Refl)
+
+wfRecUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type>(
+  wf: (z: A) -> Acc(R, z),
+  step: (x: A, rec: (y: A, erase R(y, x)) -> B(y)) -> B(x),
+  x: A
+) ->
+  Equal(
+    wfRec(wf, step)(x),
+    step(x, (y, p) => wfRec(wf, step)(y))
+  )
+wfRecUnfold = <A: Type, R: (A, A) -> Type, B: A -> Type>(wf, step, x) =>
+  wfRecAccUnfold<A, R, B>(wf, step, x, wf(x))
+
 oracle Positive: Int -> Type
 
 oracle decPositive: (n: Int) -> Dec(Positive(n))

@@ -150,36 +150,45 @@
       :term (sem-meta-term function)
       :span (sem-meta-span function)))
     ((sem-wf-rec-closure-p function)
-     (unless (= 2 (length arguments))
-       (error 'core-eval-error
-              :kind :arity-mismatch
-              :message "well-founded recursive function expects two arguments"))
-     (let* ((below (sem-wf-rec-closure-below function))
-            (step (sem-wf-rec-closure-step function))
-            (index (first arguments))
-            (proof (second arguments))
-            (evidence (apply-semantic-function below (list index proof))))
-       (eval-wf-rec-value evidence step index
-                          (sem-wf-rec-closure-span function))))
+     (let ((arity (sem-wf-rec-closure-arity function)))
+       (unless (= (1+ arity) (length arguments))
+         (error 'core-eval-error
+                :kind :arity-mismatch
+                :message (format nil
+                                 "well-founded recursive function expects ~D argument~:P, got ~D"
+                                 (1+ arity)
+                                 (length arguments))))
+       (let* ((below (sem-wf-rec-closure-below function))
+              (step (sem-wf-rec-closure-step function))
+              (indices (butlast arguments))
+              (evidence (apply-semantic-function below arguments)))
+         (eval-wf-rec-value evidence step indices
+                            (sem-wf-rec-closure-span function)))))
     (t
      (error 'core-eval-error
             :kind :not-a-function
             :message "attempted to apply a non-function semantic value")))))
 
-(defun eval-wf-rec-value (evidence step index span)
+(defun eval-wf-rec-value (evidence step indices span)
   (let ((evidence (force-semantic-value evidence))
         (step (force-semantic-value step))
-        (index (force-semantic-value index)))
+        (indices (mapcar #'force-semantic-value indices)))
     (if (sem-acc-intro-p evidence)
         (let* ((below (sem-acc-intro-below evidence))
                (recursive-function
                  (make-sem-wf-rec-closure
-                  :below below :step step :span span)))
-          (apply-semantic-function step (list index recursive-function)))
+                  :below below
+                  :step step
+                  :arity (length indices)
+                  :types (sem-acc-intro-types evidence)
+                  :relation (sem-acc-intro-relation evidence)
+                  :indices indices
+                  :span span)))
+          (apply-semantic-function step (append indices (list recursive-function))))
         (make-sem-blocked-wf-rec
          :evidence evidence
          :step step
-         :index index
+         :indices indices
          :term nil
          :span span))))
 
@@ -508,22 +517,30 @@
             :span (core-rewrite-span term)))))
     (core-acc
      (make-sem-acc-type
-      :type (force-semantic-value
-             (eval-core (core-acc-type term) env global-env))
+      :types (mapcar (lambda (type-term)
+                       (force-semantic-value
+                        (eval-core type-term env global-env)))
+                     (core-acc-types term))
       :relation (force-semantic-value
                  (eval-core (core-acc-relation term) env global-env))
-      :index (force-semantic-value
-              (eval-core (core-acc-index term) env global-env))
+      :indices (mapcar (lambda (index-term)
+                         (force-semantic-value
+                          (eval-core index-term env global-env)))
+                       (core-acc-indices term))
       :term term
       :span (core-acc-span term)))
     (core-acc-intro
      (make-sem-acc-intro
-      :type (force-semantic-value
-             (eval-core (core-acc-intro-type term) env global-env))
+      :types (mapcar (lambda (type-term)
+                       (force-semantic-value
+                        (eval-core type-term env global-env)))
+                     (core-acc-intro-types term))
       :relation (force-semantic-value
                  (eval-core (core-acc-intro-relation term) env global-env))
-      :index (force-semantic-value
-              (eval-core (core-acc-intro-index term) env global-env))
+      :indices (mapcar (lambda (index-term)
+                         (force-semantic-value
+                          (eval-core index-term env global-env)))
+                       (core-acc-intro-indices term))
       :below (force-semantic-value
               (eval-core (core-acc-intro-below term) env global-env))
       :term term
@@ -534,9 +551,11 @@
                                  env global-env)))
            (step (force-semantic-value
                   (eval-core (core-wf-rec-step term) env global-env)))
-           (index (force-semantic-value
-                   (eval-core (core-wf-rec-index term) env global-env))))
-       (eval-wf-rec-value evidence step index
+           (indices (mapcar (lambda (index-term)
+                              (force-semantic-value
+                               (eval-core index-term env global-env)))
+                            (core-wf-rec-indices term))))
+       (eval-wf-rec-value evidence step indices
                           (core-wf-rec-span term))))
     (core-rec-group
      (let* ((entries (core-rec-group-entries term))

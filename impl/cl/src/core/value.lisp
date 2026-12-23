@@ -243,17 +243,17 @@
   span)
 
 (defstruct sem-acc-type
-  type
+  types
   relation
-  index
+  indices
   term
   source
   span)
 
 (defstruct sem-acc-intro
-  type
+  types
   relation
-  index
+  indices
   below
   term
   span)
@@ -261,13 +261,17 @@
 (defstruct sem-blocked-wf-rec
   evidence
   step
-  index
+  indices
   term
   span)
 
 (defstruct sem-wf-rec-closure
   below
   step
+  (arity 1)
+  types
+  relation
+  indices
   span)
 
 (defun semantic-type-source (value)

@@ -1126,11 +1126,28 @@
   (multiple-value-bind (step-actual step-usage)
       (mc-analyze context (core-wf-rec-step term) runtime-p nil)
     (declare (ignore step-actual))
-    (multiple-value-bind (index-actual index-usage)
-        (mc-analyze context (core-wf-rec-index term) runtime-p nil)
-      (declare (ignore index-actual))
-      (values :default
-              (mc-usage-merge-sequential step-usage index-usage context)))))
+    (let* ((global-env (mc-context-global-env context))
+           (step-type (handler-case
+                          (force-semantic-value
+                           (infer-core-term global-env
+                                            (mc-context-kernel context)
+                                            (core-wf-rec-step term)))
+                        (error () nil)))
+           (step-binders (when (sem-pi-group-p step-type)
+                           (core-pi-group-binders (sem-pi-group-term step-type))))
+           (usage step-usage))
+      (loop for index-term in (core-wf-rec-indices term)
+            for idx from 0
+            for binder = (and step-binders (nth idx step-binders))
+            for idx-runtime-p = (and runtime-p
+                                     (not (and binder
+                                               (eq (core-effective-binder-multiplicity binder)
+                                                   :erased))))
+            do (multiple-value-bind (index-actual index-usage)
+                   (mc-analyze context index-term idx-runtime-p nil)
+                 (declare (ignore index-actual))
+                 (setf usage (mc-usage-merge-sequential usage index-usage context))))
+      (values :default usage))))
 
 (defun mc-analyze (context term runtime-p expected-type)
   (etypecase term

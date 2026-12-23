@@ -365,18 +365,23 @@
      (total-walk-term tctx (core-rewrite-proof term) stack)
      (total-walk-term tctx (core-rewrite-value term) stack))
     (core-acc
-     (total-walk-term tctx (core-acc-type term) stack)
+     (dolist (type-term (core-acc-types term))
+       (total-walk-term tctx type-term stack))
      (total-walk-term tctx (core-acc-relation term) stack)
-     (total-walk-term tctx (core-acc-index term) stack))
+     (dolist (index-term (core-acc-indices term))
+       (total-walk-term tctx index-term stack)))
     (core-acc-intro
-     (total-walk-term tctx (core-acc-intro-type term) stack)
+     (dolist (type-term (core-acc-intro-types term))
+       (total-walk-term tctx type-term stack))
      (total-walk-term tctx (core-acc-intro-relation term) stack)
-     (total-walk-term tctx (core-acc-intro-index term) stack)
+     (dolist (index-term (core-acc-intro-indices term))
+       (total-walk-term tctx index-term stack))
      (total-walk-term tctx (core-acc-intro-below term) stack))
     (core-wf-rec
      (total-walk-term tctx (core-wf-rec-evidence term) stack)
      (total-walk-term tctx (core-wf-rec-step term) stack)
-     (total-walk-term tctx (core-wf-rec-index term) stack))))
+     (dolist (index-term (core-wf-rec-indices term))
+       (total-walk-term tctx index-term stack)))))
 
 (defun total-flatten-lambda (term)
   (let ((binders nil)

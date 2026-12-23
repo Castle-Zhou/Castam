@@ -159,22 +159,22 @@
   span)
 
 (defstruct core-acc
-  type
+  types
   relation
-  index
+  indices
   span)
 
 (defstruct core-acc-intro
-  type
+  types
   relation
-  index
+  indices
   below
   span)
 
 (defstruct core-wf-rec
   evidence
   step
-  index
+  indices
   span)
 
 (defstruct core-newtype
@@ -455,22 +455,32 @@
       :span (core-rewrite-span term)))
     (core-acc
      (make-core-acc
-      :type (core-walk (core-acc-type term) on-var depth on-meta)
+      :types (mapcar (lambda (type-term)
+                       (core-walk type-term on-var depth on-meta))
+                     (core-acc-types term))
       :relation (core-walk (core-acc-relation term) on-var depth on-meta)
-      :index (core-walk (core-acc-index term) on-var depth on-meta)
+      :indices (mapcar (lambda (index-term)
+                         (core-walk index-term on-var depth on-meta))
+                       (core-acc-indices term))
       :span (core-acc-span term)))
     (core-acc-intro
      (make-core-acc-intro
-      :type (core-walk (core-acc-intro-type term) on-var depth on-meta)
+      :types (mapcar (lambda (type-term)
+                       (core-walk type-term on-var depth on-meta))
+                     (core-acc-intro-types term))
       :relation (core-walk (core-acc-intro-relation term) on-var depth on-meta)
-      :index (core-walk (core-acc-intro-index term) on-var depth on-meta)
+      :indices (mapcar (lambda (index-term)
+                         (core-walk index-term on-var depth on-meta))
+                       (core-acc-intro-indices term))
       :below (core-walk (core-acc-intro-below term) on-var depth on-meta)
       :span (core-acc-intro-span term)))
     (core-wf-rec
      (make-core-wf-rec
       :evidence (core-walk (core-wf-rec-evidence term) on-var depth on-meta)
       :step (core-walk (core-wf-rec-step term) on-var depth on-meta)
-      :index (core-walk (core-wf-rec-index term) on-var depth on-meta)
+      :indices (mapcar (lambda (index-term)
+                         (core-walk index-term on-var depth on-meta))
+                       (core-wf-rec-indices term))
       :span (core-wf-rec-span term)))))
 
 (defun core-shift (term delta cutoff)

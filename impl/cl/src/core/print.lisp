@@ -151,17 +151,17 @@
        ,(core-term->s-expression (core-rewrite-value term))))
     (core-acc
      `(:acc
-       ,(core-term->s-expression (core-acc-type term))
+       ,(mapcar #'core-term->s-expression (core-acc-types term))
        ,(core-term->s-expression (core-acc-relation term))
-       ,(core-term->s-expression (core-acc-index term))))
+       ,(mapcar #'core-term->s-expression (core-acc-indices term))))
     (core-acc-intro
      `(:acc-intro
-       ,(core-term->s-expression (core-acc-intro-type term))
+       ,(mapcar #'core-term->s-expression (core-acc-intro-types term))
        ,(core-term->s-expression (core-acc-intro-relation term))
-       ,(core-term->s-expression (core-acc-intro-index term))
+       ,(mapcar #'core-term->s-expression (core-acc-intro-indices term))
        ,(core-term->s-expression (core-acc-intro-below term))))
     (core-wf-rec
      `(:wf-rec
        ,(core-term->s-expression (core-wf-rec-evidence term))
        ,(core-term->s-expression (core-wf-rec-step term))
-       ,(core-term->s-expression (core-wf-rec-index term))))))
+       ,(mapcar #'core-term->s-expression (core-wf-rec-indices term))))))

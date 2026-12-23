@@ -1774,43 +1774,68 @@
                         :span (core-rewrite-span node))
                        (or m-replaced p-replaced v-replaced))))))
                (core-acc
-                (multiple-value-bind (type t-replaced)
-                    (rec (core-acc-type node) current-depth)
+                (let ((types nil)
+                      (indices nil)
+                      (t-replaced nil)
+                      (i-replaced nil))
+                  (dolist (type-term (core-acc-types node))
+                    (multiple-value-bind (zonked rep) (rec type-term current-depth)
+                      (push zonked types)
+                      (when rep (setf t-replaced t))))
                   (multiple-value-bind (relation r-replaced)
                       (rec (core-acc-relation node) current-depth)
-                    (multiple-value-bind (index i-replaced)
-                        (rec (core-acc-index node) current-depth)
-                      (values
-                       (make-core-acc
-                        :type type :relation relation :index index
-                        :span (core-acc-span node))
-                       (or t-replaced r-replaced i-replaced))))))
+                    (dolist (index-term (core-acc-indices node))
+                      (multiple-value-bind (zonked rep) (rec index-term current-depth)
+                        (push zonked indices)
+                        (when rep (setf i-replaced t))))
+                    (values
+                     (make-core-acc
+                      :types (nreverse types)
+                      :relation relation
+                      :indices (nreverse indices)
+                      :span (core-acc-span node))
+                     (or t-replaced r-replaced i-replaced)))))
                (core-acc-intro
-                (multiple-value-bind (type t-replaced)
-                    (rec (core-acc-intro-type node) current-depth)
+                (let ((types nil)
+                      (indices nil)
+                      (t-replaced nil)
+                      (i-replaced nil))
+                  (dolist (type-term (core-acc-intro-types node))
+                    (multiple-value-bind (zonked rep) (rec type-term current-depth)
+                      (push zonked types)
+                      (when rep (setf t-replaced t))))
                   (multiple-value-bind (relation r-replaced)
                       (rec (core-acc-intro-relation node) current-depth)
-                    (multiple-value-bind (index i-replaced)
-                        (rec (core-acc-intro-index node) current-depth)
-                      (multiple-value-bind (below b-replaced)
-                          (rec (core-acc-intro-below node) current-depth)
-                        (values
-                         (make-core-acc-intro
-                          :type type :relation relation
-                          :index index :below below
-                          :span (core-acc-intro-span node))
-                         (or t-replaced r-replaced i-replaced
-                             b-replaced)))))))
+                    (dolist (index-term (core-acc-intro-indices node))
+                      (multiple-value-bind (zonked rep) (rec index-term current-depth)
+                        (push zonked indices)
+                        (when rep (setf i-replaced t))))
+                    (multiple-value-bind (below b-replaced)
+                        (rec (core-acc-intro-below node) current-depth)
+                      (values
+                       (make-core-acc-intro
+                        :types (nreverse types)
+                        :relation relation
+                        :indices (nreverse indices)
+                        :below below
+                        :span (core-acc-intro-span node))
+                       (or t-replaced r-replaced i-replaced b-replaced))))))
                (core-wf-rec
                 (multiple-value-bind (evidence e-replaced)
                     (rec (core-wf-rec-evidence node) current-depth)
                   (multiple-value-bind (step s-replaced)
                       (rec (core-wf-rec-step node) current-depth)
-                    (multiple-value-bind (index i-replaced)
-                        (rec (core-wf-rec-index node) current-depth)
+                    (let ((indices nil)
+                          (i-replaced nil))
+                      (dolist (index-term (core-wf-rec-indices node))
+                        (multiple-value-bind (zonked rep) (rec index-term current-depth)
+                          (push zonked indices)
+                          (when rep (setf i-replaced t))))
                       (values
                        (make-core-wf-rec
-                        :evidence evidence :step step :index index
+                        :evidence evidence
+                        :step step
+                        :indices (nreverse indices)
                         :span (core-wf-rec-span node))
                        (or e-replaced s-replaced i-replaced)))))))))
        (rec-binder (binder current-depth)
@@ -2133,9 +2158,14 @@
            :span span))))))
 
 (defun elaborate-acc-type-core
-    (state context node type-surface relation-surface index-surface span)
+    (state context node type-surfaces relation-surface index-surfaces span)
   (let* ((global-env (elaboration-state-global-env state))
-         (depth (kernel-context-depth context)))
+         (depth (kernel-context-depth context))
+         (arity (length index-surfaces)))
+    (unless (plusp arity)
+      (elaborate-fail :arity-mismatch
+                      "Acc requires a relation and at least one index"
+                      node))
     (multiple-value-bind (relation-core relation-type)
         (elaborate-infer state context relation-surface)
       (let ((forced-relation-type (force-semantic-value relation-type)))
@@ -2147,44 +2177,74 @@
            :actual forced-relation-type))
         (let* ((binders (core-pi-group-binders
                           (sem-pi-group-term forced-relation-type))))
-          (unless (>= (length binders) 1)
+          (unless (= (length binders) (* 2 arity))
             (elaborate-fail
              :invalid-acc-relation
-             "Acc relation must take arguments"
+             (format nil "Acc relation must take ~D arguments" (* 2 arity))
              relation-surface))
-          (let ((inferred-domain
-                  (instantiate-pi-domain forced-relation-type nil)))
-            (multiple-value-bind (type-core domain)
-                (if type-surface
-                    (elaborate-surface-type state context type-surface)
-                    (values (readback-value inferred-domain depth)
-                            inferred-domain))
-              (let ((index-core
-                      (elaborate-check state context
-                                       index-surface domain)))
+          (let ((inferred-domains nil)
+                (prior nil))
+            (loop for i from 0 below arity
+                  do (let ((dom (instantiate-pi-domain forced-relation-type prior)))
+                       (push dom inferred-domains)
+                       (setf prior (append prior
+                                           (list (make-sem-neutral-var (+ depth i)))))))
+            (setf inferred-domains (nreverse inferred-domains))
+            (let ((type-cores nil)
+                  (domains nil))
+              (if type-surfaces
+                  (progn
+                    (unless (= (length type-surfaces) arity)
+                      (elaborate-fail
+                       :arity-mismatch
+                       (format nil "Acc expects ~D implicit type argument~:P" arity)
+                       node))
+                    (dolist (type-surface type-surfaces)
+                      (multiple-value-bind (tc dom)
+                          (elaborate-surface-type state context type-surface)
+                        (push tc type-cores)
+                        (push dom domains)))
+                    (setf type-cores (nreverse type-cores)
+                          domains (nreverse domains)))
+                  (setf type-cores (mapcar (lambda (dom)
+                                             (readback-value dom depth))
+                                           inferred-domains)
+                        domains inferred-domains))
+              (let ((index-cores
+                      (loop for index-surface in index-surfaces
+                            for domain in domains
+                            collect (elaborate-check state context
+                                                     index-surface domain))))
                 (let ((core (make-core-acc
-                             :type type-core
+                             :types type-cores
                              :relation relation-core
-                             :index index-core
+                             :indices index-cores
                              :span span)))
                   (values core
                           (infer-core-term global-env context core)))))))))))
 
 (defun make-acc-below-type
-    (state context domain relation index depth span)
+    (state context domains relation indices depth span)
   (declare (ignore state))
-  (let* ((binder-y
-           (make-core-binder
-            :name "$acc-y"
-            :type (readback-value domain depth)
-            :multiplicity :default
-            :visibility :explicit
-            :relevance :runtime
-            :span span))
-         (y-value (make-sem-neutral-var depth))
+  (let* ((arity (length domains))
+         (y-binders
+           (loop for domain in domains
+                 for i from 0
+                 collect (make-core-binder
+                          :name (if (= arity 1)
+                                    "$acc-y"
+                                    (format nil "$acc-y~D" i))
+                          :type (readback-value domain (+ depth i))
+                          :multiplicity :default
+                          :visibility :explicit
+                          :relevance :runtime
+                          :span span)))
+         (y-values
+           (loop for i from 0 below arity
+                 collect (make-sem-neutral-var (+ depth i))))
          (relation-result
            (handler-case
-               (apply-semantic-function relation (list y-value index))
+               (apply-semantic-function relation (append y-values indices))
              (core-eval-error (condition)
                (elaborate-fail :invalid-acc-relation
                                (core-eval-error-message condition)
@@ -2192,21 +2252,21 @@
          (binder-proof
            (make-core-binder
             :name "$acc-proof"
-            :type (readback-value relation-result (1+ depth))
+            :type (readback-value relation-result (+ depth arity))
             :multiplicity :default
             :visibility :explicit
             :relevance :erased
             :span span))
          (result-type
            (make-sem-acc-type
-            :type domain
+            :types domains
             :relation relation
-            :index y-value
+            :indices y-values
             :term nil
             :span span)))
     (make-core-pi-group
-     :binders (list binder-y binder-proof)
-     :result (readback-value result-type (+ depth 2))
+     :binders (append y-binders (list binder-proof))
+     :result (readback-value result-type (+ depth arity 1))
      :total-p t
      :span span)))
 
@@ -2221,20 +2281,20 @@
        "AccIntro requires an Acc expected type"
        node
        :expected expected-type))
-    (let* ((domain (sem-acc-type-type forced))
+    (let* ((domains (sem-acc-type-types forced))
            (relation (sem-acc-type-relation forced))
-           (index (sem-acc-type-index forced))
+           (indices (sem-acc-type-indices forced))
            (below-type-core
              (make-acc-below-type
-              state context domain relation index depth span))
+              state context domains relation indices depth span))
            (below-type
              (kernel-evaluate-type global-env context below-type-core))
            (below-core
              (elaborate-check state context below-surface below-type))
            (core (make-core-acc-intro
-                  :type (readback-value domain depth)
+                  :types (mapcar (lambda (d) (readback-value d depth)) domains)
                   :relation (readback-value relation depth)
-                  :index (readback-value index depth)
+                  :indices (mapcar (lambda (idx) (readback-value idx depth)) indices)
                   :below below-core
                   :span span)))
       (values core (infer-core-term global-env context core)))))
@@ -2250,15 +2310,6 @@
        "wfRec result must be a function type"
        node
        :expected expected-type))
-    (let ((expected-binders
-            (core-pi-group-binders
-             (sem-pi-group-term forced-expected))))
-      (unless (= 1 (length expected-binders))
-        (elaborate-fail
-         :type-mismatch
-         "wfRec result function must take one index argument"
-         node
-         :expected expected-type)))
     (multiple-value-bind (wf-core wf-type)
         (elaborate-infer state context wf-surface)
       (let ((forced-wf (force-semantic-value wf-type)))
@@ -2268,120 +2319,182 @@
            "wfRec well-founded argument must be a function"
            wf-surface
            :actual forced-wf))
-        (let* ((domain (instantiate-pi-domain forced-wf nil))
-               (x-probe (make-sem-neutral-var depth))
-               (result-acc
-                 (force-semantic-value
-                  (instantiate-pi-result forced-wf (list x-probe)))))
-          (unless (sem-acc-type-p result-acc)
+        (let* ((wf-binders
+                 (core-pi-group-binders (sem-pi-group-term forced-wf)))
+               (arity (length wf-binders))
+               (domains nil)
+               (x-probes nil))
+          (unless (plusp arity)
             (elaborate-fail
              :invalid-wf-rec
-             "wfRec well-founded argument must return accessibility evidence"
-             wf-surface
-             :actual result-acc))
-          (let* ((relation (sem-acc-type-relation result-acc))
-                 (expected-domain
-                   (instantiate-pi-domain forced-expected nil)))
-            (multiple-value-bind (ok reason)
-                (convert-type domain expected-domain)
-              (unless ok
+             "wfRec well-founded argument must take at least one index argument"
+             wf-surface))
+          (loop for i from 0 below arity
+                do (let ((dom (instantiate-pi-domain forced-wf x-probes)))
+                     (push dom domains)
+                     (setf x-probes
+                           (append x-probes
+                                   (list (make-sem-neutral-var (+ depth i)))))))
+          (setf domains (nreverse domains))
+          (let ((result-acc
+                  (force-semantic-value
+                   (instantiate-pi-result forced-wf x-probes))))
+            (unless (sem-acc-type-p result-acc)
+              (elaborate-fail
+               :invalid-wf-rec
+               "wfRec well-founded argument must return accessibility evidence"
+               wf-surface
+               :actual result-acc))
+            (let* ((relation (sem-acc-type-relation result-acc))
+                   (expected-binders
+                     (core-pi-group-binders
+                      (sem-pi-group-term forced-expected))))
+              (unless (= arity (length expected-binders))
                 (elaborate-fail
                  :type-mismatch
-                 "wfRec expected result domain does not match indexed type"
+                 (format nil "wfRec result function must take ~D index argument~:P" arity)
                  node
-                 :expected expected-domain
-                 :actual domain
-                 :details (list :reason reason))))
-            (let* ((x-neutral (make-sem-neutral-var depth))
-                   (y-neutral (make-sem-neutral-var (1+ depth)))
-                   (relation-yx
-                     (handler-case
-                         (apply-semantic-function
-                          relation (list y-neutral x-neutral))
-                       (core-eval-error (condition)
-                         (elaborate-fail
-                          :invalid-wf-rec
-                          (core-eval-error-message condition)
-                          nil :span span))))
-                   (rec-type-term
-                     (make-core-pi-group
-                      :binders
-                      (list
-                       (make-core-binder
-                        :name "$wf-y"
-                        :type (readback-value domain (1+ depth))
-                        :multiplicity :default
-                        :visibility :explicit
-                        :relevance :runtime
-                        :span span)
-                       (make-core-binder
-                        :name "$wf-proof"
-                        :type (readback-value relation-yx (+ depth 2))
-                        :multiplicity :default
-                        :visibility :explicit
-                        :relevance :erased
-                        :span span))
-                      :result
-                      (readback-value
-                       (instantiate-pi-result forced-expected
-                                              (list y-neutral))
-                       (+ depth 3))
-                      :total-p nil
-                      :span span))
-                   (step-type-term
-                     (make-core-pi-group
-                      :binders
-                      (list
-                       (make-core-binder
-                        :name "$wf-x"
-                        :type (readback-value expected-domain depth)
-                        :multiplicity :default
-                        :visibility :explicit
-                        :relevance :runtime
-                        :span span)
-                       (make-core-binder
-                        :name "$wf-rec"
-                        :type rec-type-term
-                        :multiplicity :default
-                        :visibility :explicit
-                        :relevance :runtime
-                        :span span))
-                      :result
-                      (readback-value
-                       (instantiate-pi-result forced-expected
-                                              (list x-neutral))
-                       (+ depth 2))
-                      :total-p t
-                      :span span))
-                   (step-type
-                     (kernel-evaluate-type global-env context
-                                           step-type-term))
-                   (step-core
-                     (elaborate-check state context step-surface
-                                      step-type))
-                   (binder-x
-                     (make-core-binder
-                      :name "$wf-index"
-                      :type (readback-value expected-domain depth)
-                      :multiplicity :default
-                      :visibility :explicit
-                      :relevance :runtime
-                      :span span))
-                   (index-var (make-core-var :index 0 :span span))
-                   (body
-                     (make-core-wf-rec
-                      :evidence
-                      (make-core-app-group
-                       :function (core-shift wf-core 1 0)
-                       :arguments (list index-var)
-                       :span span)
-                      :step (core-shift step-core 1 0)
-                      :index index-var
-                      :span span)))
-              (make-core-lam-group
-               :binders (list binder-x)
-               :body body
-               :span span))))))))
+                 :expected expected-type))
+              (let ((expected-domains nil)
+                    (expected-probes nil))
+                (loop for i from 0 below arity
+                      for domain in domains
+                      do (let ((expected-domain
+                                 (instantiate-pi-domain forced-expected expected-probes)))
+                           (multiple-value-bind (ok reason)
+                               (convert-type domain expected-domain)
+                             (unless ok
+                               (elaborate-fail
+                                :type-mismatch
+                                "wfRec expected result domain does not match indexed type"
+                                node
+                                :expected expected-domain
+                                :actual domain
+                                :details (list :reason reason))))
+                           (push expected-domain expected-domains)
+                           (setf expected-probes
+                                 (append expected-probes
+                                         (list (make-sem-neutral-var (+ depth i)))))))
+                (setf expected-domains (nreverse expected-domains))
+                (let* ((x-neutrals
+                         (loop for i from 0 below arity
+                               collect (make-sem-neutral-var (+ depth i))))
+                       (y-neutrals
+                         (loop for i from 0 below arity
+                               collect (make-sem-neutral-var (+ depth arity i))))
+                       (relation-yx
+                         (handler-case
+                             (apply-semantic-function
+                              relation (append y-neutrals x-neutrals))
+                           (core-eval-error (condition)
+                             (elaborate-fail
+                              :invalid-wf-rec
+                              (core-eval-error-message condition)
+                              nil :span span))))
+                       (rec-y-binders
+                         (loop for domain in domains
+                               for i from 0
+                               collect (make-core-binder
+                                        :name (if (= arity 1)
+                                                  "$wf-y"
+                                                  (format nil "$wf-y~D" i))
+                                        :type (readback-value domain (+ depth arity i))
+                                        :multiplicity :default
+                                        :visibility :explicit
+                                        :relevance (if (sem-universe-p domain)
+                                                       :erased
+                                                       :runtime)
+                                        :span span)))
+                       (rec-type-term
+                         (make-core-pi-group
+                          :binders
+                          (append
+                           rec-y-binders
+                           (list
+                            (make-core-binder
+                             :name "$wf-proof"
+                             :type (readback-value relation-yx (+ depth (* 2 arity)))
+                             :multiplicity :default
+                             :visibility :explicit
+                             :relevance :erased
+                             :span span)))
+                          :result
+                          (readback-value
+                           (instantiate-pi-result forced-expected y-neutrals)
+                           (+ depth (* 2 arity) 1))
+                          :total-p nil
+                          :span span))
+                       (step-x-binders
+                         (loop for expected-domain in expected-domains
+                               for i from 0
+                               collect (make-core-binder
+                                        :name (if (= arity 1)
+                                                  "$wf-x"
+                                                  (format nil "$wf-x~D" i))
+                                        :type (readback-value expected-domain (+ depth i))
+                                        :multiplicity :default
+                                        :visibility :explicit
+                                        :relevance (if (sem-universe-p expected-domain)
+                                                       :erased
+                                                       :runtime)
+                                        :span span)))
+                       (step-type-term
+                         (make-core-pi-group
+                          :binders
+                          (append
+                           step-x-binders
+                           (list
+                            (make-core-binder
+                             :name "$wf-rec"
+                             :type rec-type-term
+                             :multiplicity :default
+                             :visibility :explicit
+                             :relevance :runtime
+                             :span span)))
+                          :result
+                          (readback-value
+                           (instantiate-pi-result forced-expected x-neutrals)
+                           (+ depth arity 1))
+                          :total-p t
+                          :span span))
+                       (step-type
+                         (kernel-evaluate-type global-env context
+                                               step-type-term))
+                       (step-core
+                         (elaborate-check state context step-surface
+                                          step-type))
+                       (outer-binders
+                         (loop for expected-domain in expected-domains
+                               for i from 0
+                               collect (make-core-binder
+                                        :name (if (= arity 1)
+                                                  "$wf-index"
+                                                  (format nil "$wf-index~D" i))
+                                        :type (readback-value expected-domain (+ depth i))
+                                        :multiplicity :default
+                                        :visibility :explicit
+                                        :relevance (if (sem-universe-p expected-domain)
+                                                       :erased
+                                                       :runtime)
+                                        :span span)))
+                       (index-vars
+                         (loop for i from 0 below arity
+                               collect (make-core-var :index (- arity 1 i)
+                                                      :span span)))
+                       (body
+                         (make-core-wf-rec
+                          :evidence
+                          (make-core-app-group
+                           :function (core-shift wf-core arity 0)
+                           :arguments index-vars
+                           :span span)
+                          :step (core-shift step-core arity 0)
+                          :indices index-vars
+                          :span span)))
+                  (make-core-lam-group
+                   :binders outer-binders
+                   :body body
+                   :span span))))))))))
 
 (defun elaborate-wf-rec-infer
     (state context wf-surface step-surface span)
@@ -2396,68 +2509,122 @@
            "wfRec well-founded argument must be a function"
            wf-surface
            :actual forced-wf-type))
-        (let* ((domain (instantiate-pi-domain forced-wf-type nil))
-               (x-neutral (make-sem-neutral-var depth))
-               (result-acc
-                 (force-semantic-value
-                  (instantiate-pi-result forced-wf-type
-                                         (list x-neutral)))))
-          (unless (sem-acc-type-p result-acc)
+        (let* ((wf-binders
+                 (core-pi-group-binders (sem-pi-group-term forced-wf-type)))
+               (arity (length wf-binders))
+               (domains nil)
+               (x-neutrals nil))
+          (unless (plusp arity)
             (elaborate-fail
              :invalid-wf-rec
-             "wfRec well-founded argument must return accessibility evidence"
-             wf-surface
-             :actual result-acc))
+             "wfRec well-founded argument must take at least one index argument"
+             wf-surface))
+          (loop for i from 0 below arity
+                do (let ((dom (instantiate-pi-domain forced-wf-type x-neutrals)))
+                     (push dom domains)
+                     (setf x-neutrals
+                           (append x-neutrals
+                                   (list (make-sem-neutral-var (+ depth i)))))))
+          (setf domains (nreverse domains))
+          (let ((result-acc
+                  (force-semantic-value
+                   (instantiate-pi-result forced-wf-type x-neutrals))))
+            (unless (sem-acc-type-p result-acc)
+              (elaborate-fail
+               :invalid-wf-rec
+               "wfRec well-founded argument must return accessibility evidence"
+               wf-surface
+               :actual result-acc))
+            (multiple-value-bind (step-core step-type)
+                (elaborate-infer state context step-surface)
+              (declare (ignore step-type))
+              (let* ((binders
+                       (loop for domain in domains
+                             for i from 0
+                             collect (make-core-binder
+                                      :name (if (= arity 1)
+                                                "$wf-index"
+                                                (format nil "$wf-index~D" i))
+                                      :type (readback-value domain (+ depth i))
+                                      :multiplicity :default
+                                      :visibility :explicit
+                                      :relevance (if (sem-universe-p domain)
+                                                     :erased
+                                                     :runtime)
+                                      :span span)))
+                     (index-vars
+                       (loop for i from 0 below arity
+                             collect (make-core-var :index (- arity 1 i)
+                                                    :span span)))
+                     (shifted-wf (core-shift wf-core arity 0))
+                     (shifted-step (core-shift step-core arity 0))
+                     (body
+                       (make-core-wf-rec
+                        :evidence
+                        (make-core-app-group
+                         :function shifted-wf
+                         :arguments index-vars
+                         :span span)
+                        :step shifted-step
+                        :indices index-vars
+                        :span span))
+                     (lambda-core
+                       (make-core-lam-group
+                        :binders binders
+                        :body body
+                        :span span)))
+                (let* ((type-value
+                         (infer-core-term global-env context lambda-core))
+                       (pi-term
+                         (copy-core-pi-group
+                          (sem-pi-group-term type-value))))
+                  (unless (sem-pi-group-p type-value)
+                    (elaborate-fail
+                     :invalid-wf-rec
+                     "wfRec did not produce a function type"
+                     nil :span span))
+                  (setf (core-pi-group-total-p pi-term) t)
+                  (let ((total-type
+                          (make-sem-pi-group
+                           :term pi-term
+                           :env (sem-pi-group-env type-value)
+                           :global-env (sem-pi-group-global-env type-value)
+                           :span (sem-pi-group-span type-value))))
+                    (values lambda-core total-type)))))))))))
+
+(defun elaborate-wf-rec-acc-infer
+    (state context node ev-surface step-surface index-surfaces span)
+  (let ((global-env (elaboration-state-global-env state)))
+    (multiple-value-bind (ev-core ev-type)
+        (elaborate-infer state context ev-surface)
+      (let ((forced-ev (force-semantic-value ev-type)))
+        (unless (sem-acc-type-p forced-ev)
+          (elaborate-fail
+           :not-an-acc-proof
+           "wfRecAcc first argument must have an Acc type"
+           ev-surface
+           :actual forced-ev))
+        (let ((domains (sem-acc-type-types forced-ev)))
+          (unless (= (length domains) (length index-surfaces))
+            (elaborate-fail
+             :arity-mismatch
+             (format nil "wfRecAcc expects ~D index argument~:P, got ~D"
+                     (length domains) (length index-surfaces))
+             node))
           (multiple-value-bind (step-core step-type)
               (elaborate-infer state context step-surface)
             (declare (ignore step-type))
-            (let* ((domain-core (readback-value domain depth))
-                   (binder
-                     (make-core-binder
-                      :name "$wf-index"
-                      :type domain-core
-                      :multiplicity :default
-                      :visibility :explicit
-                      :relevance (if (sem-universe-p domain)
-                                     :erased
-                                     :runtime)
-                      :span span))
-                   (index-var (make-core-var :index 0 :span span))
-                   (shifted-wf (core-shift wf-core 1 0))
-                   (shifted-step (core-shift step-core 1 0))
-                   (body
-                     (make-core-wf-rec
-                      :evidence
-                      (make-core-app-group
-                       :function shifted-wf
-                       :arguments (list index-var)
-                       :span span)
-                      :step shifted-step
-                      :index index-var
-                      :span span))
-                   (lambda-core
-                     (make-core-lam-group
-                      :binders (list binder)
-                      :body body
-                      :span span)))
-              (let* ((type-value
-                       (infer-core-term global-env context lambda-core))
-                     (pi-term
-                       (copy-core-pi-group
-                        (sem-pi-group-term type-value))))
-                (unless (sem-pi-group-p type-value)
-                  (elaborate-fail
-                   :invalid-wf-rec
-                   "wfRec did not produce a function type"
-                   nil :span span))
-                (setf (core-pi-group-total-p pi-term) t)
-                (let ((total-type
-                        (make-sem-pi-group
-                         :term pi-term
-                         :env (sem-pi-group-env type-value)
-                         :global-env (sem-pi-group-global-env type-value)
-                         :span (sem-pi-group-span type-value))))
-                  (values lambda-core total-type))))))))))
+            (let* ((index-cores
+                     (loop for index-surface in index-surfaces
+                           for domain in domains
+                           collect (elaborate-check state context
+                                                    index-surface domain)))
+                   (core (make-core-wf-rec
+                          :evidence ev-core
+                          :step step-core
+                          :indices index-cores
+                          :span span)))
+              (values core (infer-core-term global-env context core)))))))))
 
 (defun direct-lambda-application-lambda
     (state context node)
@@ -2664,14 +2831,14 @@
         (when (surface-special-name-free-p state context name)
           (cond
             ((string= name "Acc")
-             (unless (= (length arguments) 2)
+             (unless (>= (length arguments) 2)
                (elaborate-fail :arity-mismatch
-                               "Acc expects a relation and an index"
+                               "Acc expects a relation and at least one index"
                                node))
              (return-from elaborate-application-infer
                (elaborate-acc-type-core
                 state context node nil
-                (first arguments) (second arguments)
+                (first arguments) (rest arguments)
                 (surface-span node))))
             ((string= name "wfRec")
              (unless (= (length arguments) 2)
@@ -2682,6 +2849,16 @@
                (elaborate-wf-rec-infer
                 state context
                 (first arguments) (second arguments)
+                (surface-span node))))
+            ((string= name "wfRecAcc")
+             (unless (>= (length arguments) 3)
+               (elaborate-fail :arity-mismatch
+                               "wfRecAcc expects an Acc proof, a step, and at least one index"
+                               node))
+             (return-from elaborate-application-infer
+               (elaborate-wf-rec-acc-infer
+                state context node
+                (first arguments) (second arguments) (cddr arguments)
                 (surface-span node))))
             ((string= name "rewrite")
              (unless (= (length arguments) 2)
@@ -2703,20 +2880,21 @@
           (let ((implicit-arguments
                   (surface-implicit-application-arguments
                    function-surface)))
-            (unless (= (length implicit-arguments) 1)
+            (unless (>= (length implicit-arguments) 1)
               (elaborate-fail :arity-mismatch
-                              (format nil "~A expects one implicit type argument"
+                              (format nil "~A expects at least one implicit type argument"
                                       name)
                               node))
-            (unless (= (length arguments) 2)
+            (unless (= (length arguments) (1+ (length implicit-arguments)))
               (elaborate-fail :arity-mismatch
-                              (format nil "~A expects two arguments" name)
+                              (format nil "~A expects a relation and ~D index argument~:P"
+                                      name (length implicit-arguments))
                               node))
             (return-from elaborate-application-infer
               (elaborate-acc-type-core
                state context node
-               (first implicit-arguments)
-               (first arguments) (second arguments)
+               implicit-arguments
+               (first arguments) (rest arguments)
                (surface-span node)))))))
   (let* ((global-env (elaboration-state-global-env state))
          (depth (kernel-context-depth context))

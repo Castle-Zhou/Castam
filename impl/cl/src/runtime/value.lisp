@@ -107,6 +107,7 @@
 
 (defstruct rt-wf-rec
   step
+  (arity 1)
   span)
 
 (defstruct rt-io-witness)

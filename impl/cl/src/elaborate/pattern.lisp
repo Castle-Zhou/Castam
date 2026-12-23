@@ -1247,11 +1247,11 @@
 (defun coverage-acc-covered-p
     (state matrix first-type rest-types rest-values next-level span)
   (let* ((global-env (elaboration-state-global-env state))
-         (domain (sem-acc-type-type first-type))
+         (domains (sem-acc-type-types first-type))
          (relation (sem-acc-type-relation first-type))
-         (index (sem-acc-type-index first-type))
+         (indices (sem-acc-type-indices first-type))
          (below-core (make-acc-below-type
-                      state nil domain relation index next-level span))
+                      state nil domains relation indices next-level span))
          (below-type (eval-core below-core
                                 (kernel-env-for-depth next-level)
                                 global-env))
@@ -1960,9 +1960,9 @@
     (state context column rest-columns rows result-type-value span)
   (let* ((global-env (elaboration-state-global-env state))
          (acc-type (force-semantic-value (branch-column-type column)))
-         (domain (sem-acc-type-type acc-type))
+         (domains (sem-acc-type-types acc-type))
          (relation (sem-acc-type-relation acc-type))
-         (index (sem-acc-type-index acc-type))
+         (indices (sem-acc-type-indices acc-type))
          (subject-core (branch-column-core column))
          (subject-type (branch-column-type column))
          (depth (kernel-context-depth context))
@@ -1971,7 +1971,7 @@
              (- depth 1 (core-var-index subject-core))))
          (below-type-core
            (make-acc-below-type
-            state context domain relation index depth span))
+            state context domains relation indices depth span))
          (below-type
            (kernel-evaluate-type global-env context below-type-core))
          (binder
@@ -1992,9 +1992,9 @@
             :span span))
          (constructor-value
            (make-sem-acc-intro
-            :type domain
+            :types domains
             :relation relation
-            :index index
+            :indices indices
             :below below-value
             :term nil
             :span span))

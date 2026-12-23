@@ -450,19 +450,20 @@
              (castam::make-core-rewrite
               :motive (core-test-var 0)
               :proof (castam::make-core-acc-intro
-                      :type (core-test-global "std:Nat")
+                      :types (list (core-test-global "std:Nat"))
                       :relation (core-test-global "std:Less")
-                      :index (core-test-var 0)
+                      :indices (list (core-test-var 0))
                       :below (core-test-var 0))
               :value (core-test-var 1))
              (castam::make-core-acc
-              :type (core-test-global "std:Nat")
-              :relation (core-test-global "std:Less")
-              :index (core-test-var 0))
+              :types (list (core-test-global "std:Nat")
+                           (core-test-global "std:Nat"))
+              :relation (core-test-global "std:LexNat")
+              :indices (list (core-test-var 0) (core-test-var 1)))
              (castam::make-core-wf-rec
               :evidence (core-test-var 0)
               :step (core-test-var 1)
-              :index (core-test-var 2))
+              :indices (list (core-test-var 2) (core-test-var 3)))
              (castam::make-core-rec-group
               :entries (list (castam::make-core-rec-entry
                               :name "f"

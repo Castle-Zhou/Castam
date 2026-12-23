@@ -545,7 +545,7 @@
          "Type" "TypeUniverse"
          *true-constructor-name* *false-constructor-name*
          "Z" "S" "Equal" *refl-constructor-name* "rewrite"
-         "Acc" *acc-intro-constructor-name* "wfRec")))
+         "Acc" *acc-intro-constructor-name* "wfRec" "wfRecAcc")))
 
 (defstruct unique-constructor-entry
   name

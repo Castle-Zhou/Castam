@@ -1142,46 +1142,54 @@
                               branch-type))))))))
 
 (defun kernel-acc-below-type (global-env context acc-type)
-  (let* ((domain (sem-acc-type-type acc-type))
+  (let* ((domains (sem-acc-type-types acc-type))
          (relation (sem-acc-type-relation acc-type))
-         (index (sem-acc-type-index acc-type))
+         (indices (sem-acc-type-indices acc-type))
          (span (sem-acc-type-span acc-type))
          (depth (kernel-context-depth context))
-         (y-neutral (make-sem-neutral-var depth))
+         (arity (length domains))
+         (y-neutrals
+           (loop for i from 0 below arity
+                 collect (make-sem-neutral-var (+ depth i))))
          (relation-result
            (handler-case
-               (apply-semantic-function relation (list y-neutral index))
+               (apply-semantic-function
+                relation (append y-neutrals indices))
              (core-eval-error (condition)
                (kernel-error :invalid-acc-type
                              (core-eval-error-message condition)
                              :span span :term acc-type))))
-         (binder-y
-           (make-core-binder
-            :name "$acc-y"
-            :type (readback-value domain depth)
-            :multiplicity :default
-            :visibility :explicit
-            :relevance :runtime
-            :span span))
+         (y-binders
+           (loop for domain in domains
+                 for i from 0
+                 collect (make-core-binder
+                          :name (if (= arity 1)
+                                    "$acc-y"
+                                    (format nil "$acc-y~D" i))
+                          :type (readback-value domain (+ depth i))
+                          :multiplicity :default
+                          :visibility :explicit
+                          :relevance :runtime
+                          :span span)))
          (binder-proof
            (make-core-binder
             :name "$acc-proof"
-            :type (readback-value relation-result (1+ depth))
+            :type (readback-value relation-result (+ depth arity))
             :multiplicity :default
             :visibility :explicit
             :relevance :erased
             :span span))
          (result-type
            (make-sem-acc-type
-            :type domain
+            :types domains
             :relation relation
-            :index y-neutral
+            :indices y-neutrals
             :term nil
             :span span))
          (pi-term
            (make-core-pi-group
-            :binders (list binder-y binder-proof)
-            :result (readback-value result-type (+ depth 2))
+            :binders (append y-binders (list binder-proof))
+            :result (readback-value result-type (+ depth arity 1))
             :total-p t
             :span span)))
     (kernel-evaluate-type global-env context pi-term)))
@@ -1233,9 +1241,9 @@
                (if matched
                    scrutinee-value
                    (make-sem-acc-intro
-                    :type (sem-acc-type-type acc-type)
+                    :types (sem-acc-type-types acc-type)
                     :relation (sem-acc-type-relation acc-type)
-                    :index (sem-acc-type-index acc-type)
+                    :indices (sem-acc-type-indices acc-type)
                     :below below-value
                     :term nil
                     :span (core-case-alternative-span alternative))))
@@ -1765,19 +1773,23 @@
          (core-term-target-var-occurs-p
           (core-rewrite-value term) targets depth)))
     (core-acc
-     (or (core-term-target-var-occurs-p
-          (core-acc-type term) targets depth)
+     (or (some (lambda (type-term)
+                 (core-term-target-var-occurs-p type-term targets depth))
+               (core-acc-types term))
          (core-term-target-var-occurs-p
           (core-acc-relation term) targets depth)
-         (core-term-target-var-occurs-p
-          (core-acc-index term) targets depth)))
+         (some (lambda (index-term)
+                 (core-term-target-var-occurs-p index-term targets depth))
+               (core-acc-indices term))))
     (core-acc-intro
-     (or (core-term-target-var-occurs-p
-          (core-acc-intro-type term) targets depth)
+     (or (some (lambda (type-term)
+                 (core-term-target-var-occurs-p type-term targets depth))
+               (core-acc-intro-types term))
          (core-term-target-var-occurs-p
           (core-acc-intro-relation term) targets depth)
-         (core-term-target-var-occurs-p
-          (core-acc-intro-index term) targets depth)
+         (some (lambda (index-term)
+                 (core-term-target-var-occurs-p index-term targets depth))
+               (core-acc-intro-indices term))
          (core-term-target-var-occurs-p
           (core-acc-intro-below term) targets depth)))
     (core-wf-rec
@@ -1785,8 +1797,9 @@
           (core-wf-rec-evidence term) targets depth)
          (core-term-target-var-occurs-p
           (core-wf-rec-step term) targets depth)
-         (core-term-target-var-occurs-p
-          (core-wf-rec-index term) targets depth)))))
+         (some (lambda (index-term)
+                 (core-term-target-var-occurs-p index-term targets depth))
+               (core-wf-rec-indices term))))))
 
 (defun core-mutual-positive-p (term targets depth)
   (etypecase term
@@ -2014,176 +2027,227 @@
         (check-core-term global-env context value-term left-type)
         right-type))))
 
+(defun kernel-erased-type-p (value)
+  (let ((value (handler-case (force-semantic-value value)
+                 (core-eval-error () nil))))
+    (cond
+      ((null value) nil)
+      ((sem-universe-p value) t)
+      ((sem-equal-type-p value) t)
+      ((sem-acc-type-p value) t)
+      ((sem-multiplicity-type-p value)
+       (or (eq (sem-multiplicity-type-multiplicity value) :erased)
+           (kernel-erased-type-p (sem-multiplicity-type-type value))))
+      ((sem-newtype-type-p value)
+       (kernel-erased-type-p (sem-newtype-type-underlying value)))
+      ((sem-choice-type-p value)
+       (null (sem-choice-constructor-specs value)))
+      (t nil))))
+
 (defun kernel-validate-acc-relation
-    (global-env context relation-term domain span term)
+    (global-env context relation-term domains span term)
   (kernel-check-type-term-globals relation-term (kernel-context-type-position-global-env context) (kernel-context-allowed-definition-id context))
-  (let ((relation-type (infer-core-term global-env context relation-term)))
-    (unless (sem-pi-group-p relation-type)
+  (let ((arity (length domains)))
+    (unless (plusp arity)
       (kernel-error :invalid-acc-relation
-                    "Acc relation must have a function type"
-                    :span span :term term :actual relation-type))
-    (let ((binders
-            (core-pi-group-binders (sem-pi-group-term relation-type))))
-      (unless (= 2 (length binders))
+                    "Acc requires at least one indexed domain"
+                    :span span :term term))
+    (let ((relation-type (infer-core-term global-env context relation-term)))
+      (unless (sem-pi-group-p relation-type)
         (kernel-error :invalid-acc-relation
-                      "Acc relation must take two arguments"
-                      :span span :term term)))
-    (multiple-value-bind (ok reason)
-        (convert-type (instantiate-pi-domain relation-type nil) domain)
-      (unless ok
-        (kernel-error :invalid-acc-relation
-                      "Acc relation domain does not match indexed type"
-                      :span span :term term
-                      :expected domain
-                      :actual (instantiate-pi-domain relation-type nil)
-                      :reason reason)))
-    (let ((fresh (make-sem-neutral-var (kernel-context-depth context))))
-      (multiple-value-bind (ok reason)
-          (convert-type (instantiate-pi-domain relation-type (list fresh))
-                        domain)
-        (unless ok
+                      "Acc relation must have a function type"
+                      :span span :term term :actual relation-type))
+      (let ((binders
+              (core-pi-group-binders (sem-pi-group-term relation-type))))
+        (unless (= (* 2 arity) (length binders))
           (kernel-error :invalid-acc-relation
-                        "Acc relation second domain does not match indexed type"
-                        :span span :term term
-                        :expected domain
-                        :actual (instantiate-pi-domain relation-type
-                                                      (list fresh))
-                        :reason reason)))
-      (let ((fresh2 (make-sem-neutral-var
-                     (1+ (kernel-context-depth context)))))
-        (unless (sem-universe-p
-                 (instantiate-pi-result relation-type
-                                        (list fresh fresh2)))
+                        (format nil "Acc relation must take ~D arguments" (* 2 arity))
+                        :span span :term term)))
+      (let ((depth (kernel-context-depth context))
+            (prior nil))
+        (loop for i from 0 below (* 2 arity)
+              for expected-domain = (nth (mod i arity) domains)
+              do (let ((actual-domain (instantiate-pi-domain relation-type prior)))
+                   (multiple-value-bind (ok reason)
+                       (convert-type actual-domain expected-domain)
+                     (unless ok
+                       (kernel-error :invalid-acc-relation
+                                     "Acc relation domain does not match indexed type"
+                                     :span span :term term
+                                     :expected expected-domain
+                                     :actual actual-domain
+                                     :reason reason))))
+                 (setf prior (append prior (list (make-sem-neutral-var (+ depth i))))))
+        (unless (sem-universe-p (instantiate-pi-result relation-type prior))
           (kernel-error :invalid-acc-relation
                         "Acc relation result must be a type"
-                        :span span :term term))))
-    (kernel-evaluate-type global-env context relation-term)))
+                        :span span :term term)))
+      (kernel-evaluate-type global-env context relation-term))))
 
 (defun kernel-infer-acc (global-env context term)
-  (let* ((type-term (core-acc-type term))
-         (type-universe (infer-core-term global-env context type-term)))
-    (kernel-require-universe type-universe type-term context)
-    (let ((domain (kernel-evaluate-type global-env context type-term)))
+  (let ((type-terms (core-acc-types term))
+        (index-terms (core-acc-indices term)))
+    (unless (and (plusp (length type-terms))
+                 (= (length type-terms) (length index-terms)))
+      (kernel-error :invalid-acc-type
+                    "Acc types and indices must be non-empty and have matching arity"
+                    :span (core-acc-span term)
+                    :term term))
+    (let ((levels nil)
+          (domains nil))
+      (dolist (type-term type-terms)
+        (let ((type-universe (infer-core-term global-env context type-term)))
+          (kernel-require-universe type-universe type-term context)
+          (push (sem-universe-level type-universe) levels)
+          (push (kernel-evaluate-type global-env context type-term) domains)))
+      (setf domains (nreverse domains)
+            levels (nreverse levels))
       (kernel-validate-acc-relation
-       global-env context (core-acc-relation term) domain
+       global-env context (core-acc-relation term) domains
        (core-acc-span term) term)
-      (kernel-check-type-term-globals (core-acc-index term) (kernel-context-type-position-global-env context) (kernel-context-allowed-definition-id context))
-      (let ((index-type
-              (infer-core-term global-env context (core-acc-index term))))
-        (multiple-value-bind (ok reason)
-            (convert-type index-type domain)
-          (unless ok
-            (kernel-error :type-mismatch
-                          "Acc index does not match indexed type"
-                          :span (core-acc-span term)
-                          :term (core-acc-index term)
-                          :expected domain
-                          :actual index-type
-                          :reason reason))))
+      (loop for index-term in index-terms
+            for domain in domains
+            do (kernel-check-type-term-globals
+                index-term
+                (kernel-context-type-position-global-env context)
+                (kernel-context-allowed-definition-id context))
+               (let ((index-type (infer-core-term global-env context index-term)))
+                 (multiple-value-bind (ok reason)
+                     (convert-type index-type domain)
+                   (unless ok
+                     (kernel-error :type-mismatch
+                                   "Acc index does not match indexed type"
+                                   :span (core-acc-span term)
+                                   :term index-term
+                                   :expected domain
+                                   :actual index-type
+                                   :reason reason)))))
       (make-sem-universe
-       :level (sem-universe-level type-universe)
+       :level (kernel-level-max-list levels)
        :term term
        :span (core-acc-span term)))))
 
 (defun kernel-infer-acc-intro (global-env context term)
-  (let* ((type-term (core-acc-intro-type term))
-         (type-universe (infer-core-term global-env context type-term)))
-    (kernel-require-universe type-universe type-term context)
-    (let* ((domain (kernel-evaluate-type global-env context type-term))
-           (relation-value
-             (kernel-validate-acc-relation
-              global-env context (core-acc-intro-relation term) domain
-              (core-acc-intro-span term) term))
-           (index-term (core-acc-intro-index term))
-           (index-type (progn
-                         (kernel-check-type-term-globals index-term (kernel-context-type-position-global-env context) (kernel-context-allowed-definition-id context))
-                         (infer-core-term global-env context index-term))))
-      (multiple-value-bind (ok reason)
-          (convert-type index-type domain)
-        (unless ok
-          (kernel-error :type-mismatch
-                        "AccIntro index does not match indexed type"
-                        :span (core-acc-intro-span term)
-                        :term index-term
-                        :expected domain
-                        :actual index-type
-                        :reason reason)))
-      (let* ((index-value (kernel-evaluate-type global-env context index-term))
-             (below-term (core-acc-intro-below term))
-             (below-type (infer-core-term global-env context below-term))
-             (depth (kernel-context-depth context)))
-        (unless (sem-pi-group-p below-type)
-          (kernel-error :invalid-acc-intro
-                        "AccIntro below argument must be a function"
-                        :span (core-acc-intro-span term)
-                        :term below-term
-                        :actual below-type))
-        (let ((binders (core-pi-group-binders
-                        (sem-pi-group-term below-type))))
-          (unless (= 2 (length binders))
+  (let ((type-terms (core-acc-intro-types term))
+        (index-terms (core-acc-intro-indices term)))
+    (unless (and (plusp (length type-terms))
+                 (= (length type-terms) (length index-terms)))
+      (kernel-error :invalid-acc-intro
+                    "AccIntro types and indices must be non-empty and have matching arity"
+                    :span (core-acc-intro-span term)
+                    :term term))
+    (let ((domains nil))
+      (dolist (type-term type-terms)
+        (let ((type-universe (infer-core-term global-env context type-term)))
+          (kernel-require-universe type-universe type-term context)
+          (push (kernel-evaluate-type global-env context type-term) domains)))
+      (setf domains (nreverse domains))
+      (let ((relation-value
+              (kernel-validate-acc-relation
+               global-env context (core-acc-intro-relation term) domains
+               (core-acc-intro-span term) term))
+            (index-values nil)
+            (arity (length domains)))
+        (loop for index-term in index-terms
+              for domain in domains
+              do (kernel-check-type-term-globals
+                  index-term
+                  (kernel-context-type-position-global-env context)
+                  (kernel-context-allowed-definition-id context))
+                 (let ((index-type (infer-core-term global-env context index-term)))
+                   (multiple-value-bind (ok reason)
+                       (convert-type index-type domain)
+                     (unless ok
+                       (kernel-error :type-mismatch
+                                     "AccIntro index does not match indexed type"
+                                     :span (core-acc-intro-span term)
+                                     :term index-term
+                                     :expected domain
+                                     :actual index-type
+                                     :reason reason))))
+                 (push (kernel-evaluate-type global-env context index-term)
+                       index-values))
+        (setf index-values (nreverse index-values))
+        (let* ((below-term (core-acc-intro-below term))
+               (below-type (infer-core-term global-env context below-term))
+               (depth (kernel-context-depth context)))
+          (unless (sem-pi-group-p below-type)
             (kernel-error :invalid-acc-intro
-                          "AccIntro below function must take index and relation proof"
-                          :span (core-acc-intro-span term)
-                          :term below-term)))
-        (multiple-value-bind (ok reason)
-            (convert-type (instantiate-pi-domain below-type nil) domain)
-          (unless ok
-            (kernel-error :invalid-acc-intro
-                          "AccIntro below domain does not match indexed type"
+                          "AccIntro below argument must be a function"
                           :span (core-acc-intro-span term)
                           :term below-term
-                          :expected domain
-                          :actual (instantiate-pi-domain below-type nil)
-                          :reason reason)))
-        (let* ((y-neutral (make-sem-neutral-var depth))
-               (proof-neutral (make-sem-neutral-var (1+ depth)))
-               (binder1-domain
-                 (instantiate-pi-domain below-type (list y-neutral)))
-               (expected-relation
-                 (handler-case
-                     (apply-semantic-function
-                      relation-value (list y-neutral index-value))
-                   (core-eval-error (condition)
-                     (kernel-error :invalid-acc-relation
-                                   (core-eval-error-message condition)
-                                   :span (core-acc-intro-span term)
-                                   :term term)))))
-          (multiple-value-bind (ok reason)
-              (convert-type binder1-domain expected-relation)
-            (unless ok
+                          :actual below-type))
+          (let ((binders (core-pi-group-binders
+                          (sem-pi-group-term below-type))))
+            (unless (= (1+ arity) (length binders))
               (kernel-error :invalid-acc-intro
-                            "AccIntro relation proof type does not match relation"
+                            "AccIntro below function must take indices and relation proof"
                             :span (core-acc-intro-span term)
-                            :term below-term
-                            :expected expected-relation
-                            :actual binder1-domain
-                            :reason reason)))
-          (let* ((result-type
-                   (instantiate-pi-result
-                    below-type (list y-neutral proof-neutral)))
-                 (expected-result
-                   (make-sem-acc-type
-                    :type domain
-                    :relation relation-value
-                    :index y-neutral
-                    :term nil
-                    :span (core-acc-intro-span term))))
-            (multiple-value-bind (ok reason)
-                (convert-type result-type expected-result)
-              (unless ok
-                (kernel-error :invalid-acc-intro
-                              "AccIntro below result must be Acc at the smaller index"
-                              :span (core-acc-intro-span term)
-                              :term below-term
-                              :expected expected-result
-                              :actual result-type
-                              :reason reason)))
-            (make-sem-acc-type
-             :type domain
-             :relation relation-value
-             :index index-value
-             :term term
-             :span (core-acc-intro-span term))))))))
+                            :term below-term)))
+          (let ((y-neutrals nil))
+            (loop for domain in domains
+                  for i from 0
+                  do (let ((actual-domain (instantiate-pi-domain below-type y-neutrals)))
+                       (multiple-value-bind (ok reason)
+                           (convert-type actual-domain domain)
+                         (unless ok
+                           (kernel-error :invalid-acc-intro
+                                         "AccIntro below domain does not match indexed type"
+                                         :span (core-acc-intro-span term)
+                                         :term below-term
+                                         :expected domain
+                                         :actual actual-domain
+                                         :reason reason))))
+                     (setf y-neutrals
+                           (append y-neutrals
+                                   (list (make-sem-neutral-var (+ depth i))))))
+            (let* ((proof-neutral (make-sem-neutral-var (+ depth arity)))
+                   (proof-domain (instantiate-pi-domain below-type y-neutrals))
+                   (expected-relation
+                     (handler-case
+                         (apply-semantic-function
+                          relation-value (append y-neutrals index-values))
+                       (core-eval-error (condition)
+                         (kernel-error :invalid-acc-relation
+                                       (core-eval-error-message condition)
+                                       :span (core-acc-intro-span term)
+                                       :term term)))))
+              (multiple-value-bind (ok reason)
+                  (convert-type proof-domain expected-relation)
+                (unless ok
+                  (kernel-error :invalid-acc-intro
+                                "AccIntro relation proof type does not match relation"
+                                :span (core-acc-intro-span term)
+                                :term below-term
+                                :expected expected-relation
+                                :actual proof-domain
+                                :reason reason)))
+              (let* ((result-type
+                       (instantiate-pi-result
+                        below-type (append y-neutrals (list proof-neutral))))
+                     (expected-result
+                       (make-sem-acc-type
+                        :types domains
+                        :relation relation-value
+                        :indices y-neutrals
+                        :term nil
+                        :span (core-acc-intro-span term))))
+                (multiple-value-bind (ok reason)
+                    (convert-type result-type expected-result)
+                  (unless ok
+                    (kernel-error :invalid-acc-intro
+                                  "AccIntro below result must be Acc at the smaller index"
+                                  :span (core-acc-intro-span term)
+                                  :term below-term
+                                  :expected expected-result
+                                  :actual result-type
+                                  :reason reason)))
+                (make-sem-acc-type
+                 :types domains
+                 :relation relation-value
+                 :indices index-values
+                 :term term
+                 :span (core-acc-intro-span term))))))))))
 
 (defun kernel-infer-wf-rec (global-env context term)
   (let* ((evidence-term (core-wf-rec-evidence term))
@@ -2196,32 +2260,45 @@
                     :span (core-wf-rec-span term)
                     :term evidence-term
                     :actual evidence-type))
-    (let* ((domain (sem-acc-type-type evidence-type))
+    (let* ((domains (sem-acc-type-types evidence-type))
            (relation (sem-acc-type-relation evidence-type))
-           (evidence-index (sem-acc-type-index evidence-type))
-           (index-term (core-wf-rec-index term))
-           (index-type (infer-core-term global-env context index-term)))
-      (multiple-value-bind (ok reason)
-          (convert-type index-type domain)
-        (unless ok
-          (kernel-error :type-mismatch
-                        "wfRec index does not match indexed type"
-                        :span (core-wf-rec-span term)
-                        :term index-term
-                        :expected domain
-                        :actual index-type
-                        :reason reason)))
-      (let ((index-value (kernel-evaluate-type global-env context index-term)))
-        (multiple-value-bind (ok reason)
-            (convert-value domain evidence-index index-value)
-          (unless ok
-            (kernel-error :wf-rec-index-mismatch
-                          "wfRec evidence does not prove accessibility at index"
-                          :span (core-wf-rec-span term)
-                          :term term
-                          :expected evidence-index
-                          :actual index-value
-                          :reason reason)))
+           (evidence-indices (sem-acc-type-indices evidence-type))
+           (index-terms (core-wf-rec-indices term))
+           (arity (length domains)))
+      (unless (= arity (length index-terms))
+        (kernel-error :wf-rec-arity-mismatch
+                      (format nil "wfRec expects ~D index argument~:P, got ~D"
+                              arity (length index-terms))
+                      :span (core-wf-rec-span term)
+                      :term term))
+      (let ((index-values nil))
+        (loop for index-term in index-terms
+              for domain in domains
+              for evidence-index in evidence-indices
+              do (let ((index-type (infer-core-term global-env context index-term)))
+                   (multiple-value-bind (ok reason)
+                       (convert-type index-type domain)
+                     (unless ok
+                       (kernel-error :type-mismatch
+                                     "wfRec index does not match indexed type"
+                                     :span (core-wf-rec-span term)
+                                     :term index-term
+                                     :expected domain
+                                     :actual index-type
+                                     :reason reason))))
+                 (let ((index-value (kernel-evaluate-type global-env context index-term)))
+                   (multiple-value-bind (ok reason)
+                       (convert-value domain evidence-index index-value)
+                     (unless ok
+                       (kernel-error :wf-rec-index-mismatch
+                                     "wfRec evidence does not prove accessibility at index"
+                                     :span (core-wf-rec-span term)
+                                     :term term
+                                     :expected evidence-index
+                                     :actual index-value
+                                     :reason reason)))
+                   (push index-value index-values)))
+        (setf index-values (nreverse index-values))
         (let* ((step-term (core-wf-rec-step term))
                (step-type (infer-core-term global-env context step-term)))
           (unless (sem-pi-group-p step-type)
@@ -2230,79 +2307,136 @@
                           :span (core-wf-rec-span term)
                           :term step-term
                           :actual step-type))
-          (let ((binders
-                  (core-pi-group-binders (sem-pi-group-term step-type))))
-            (unless (= 2 (length binders))
+          (let* ((step-pi-term (sem-pi-group-term step-type))
+                 (binders (core-pi-group-binders step-pi-term)))
+            (unless (= (1+ arity) (length binders))
               (kernel-error :invalid-wf-rec-step
-                            "wfRec step must take index and recursive function"
+                            "wfRec step must take indices and recursive function"
+                            :span (core-wf-rec-span term)
+                            :term step-term))
+            (when (core-term-target-var-occurs-p
+                   (core-pi-group-result step-pi-term) '(0) 0)
+              (kernel-error :invalid-wf-rec-step
+                            "wfRec step result type cannot depend on recursive function"
                             :span (core-wf-rec-span term)
                             :term step-term)))
-          (multiple-value-bind (ok reason)
-              (convert-type (instantiate-pi-domain step-type nil) domain)
-            (unless ok
-              (kernel-error :invalid-wf-rec-step
-                            "wfRec step domain does not match indexed type"
-                            :span (core-wf-rec-span term)
-                            :term step-term
-                            :expected domain
-                            :actual (instantiate-pi-domain step-type nil)
-                            :reason reason)))
-          (let* ((depth (kernel-context-depth context))
-                 (rec-type
-                   (instantiate-pi-domain step-type (list index-value))))
-            (unless (sem-pi-group-p rec-type)
-              (kernel-error :invalid-wf-rec-step
-                            "wfRec recursive argument must be a function type"
-                            :span (core-wf-rec-span term)
-                            :term step-term
-                            :actual rec-type))
-            (let ((rec-binders
-                    (core-pi-group-binders
-                     (sem-pi-group-term rec-type))))
-              (unless (= 2 (length rec-binders))
+          (let ((depth (kernel-context-depth context))
+                (x-neutrals nil))
+            (loop for domain in domains
+                  for i from 0
+                  do (let ((actual-domain (instantiate-pi-domain step-type x-neutrals)))
+                       (multiple-value-bind (ok reason)
+                           (convert-type actual-domain domain)
+                         (unless ok
+                           (kernel-error :invalid-wf-rec-step
+                                         "wfRec step domain does not match indexed type"
+                                         :span (core-wf-rec-span term)
+                                         :term step-term
+                                         :expected domain
+                                         :actual actual-domain
+                                         :reason reason))))
+                     (setf x-neutrals
+                           (append x-neutrals
+                                   (list (make-sem-neutral-var (+ depth i))))))
+            (let ((rec-type (instantiate-pi-domain step-type x-neutrals)))
+              (unless (sem-pi-group-p rec-type)
                 (kernel-error :invalid-wf-rec-step
-                              "wfRec recursive function must take index and proof"
-                              :span (core-wf-rec-span term)
-                              :term step-term)))
-            (multiple-value-bind (ok reason)
-                (convert-type (instantiate-pi-domain rec-type nil) domain)
-              (unless ok
-                (kernel-error :invalid-wf-rec-step
-                              "wfRec recursive function domain mismatch"
+                              "wfRec recursive argument must be a function type"
                               :span (core-wf-rec-span term)
                               :term step-term
-                              :expected domain
-                              :actual (instantiate-pi-domain rec-type nil)
-                              :reason reason)))
-            (let* ((y-neutral (make-sem-neutral-var depth))
-                   (rec-proof-domain
-                     (instantiate-pi-domain rec-type (list y-neutral)))
-                   (expected-proof-domain
-                     (handler-case
-                         (apply-semantic-function
-                          relation (list y-neutral index-value))
-                       (core-eval-error (condition)
-                         (kernel-error :invalid-acc-relation
-                                       (core-eval-error-message condition)
-                                       :span (core-wf-rec-span term)
-                                       :term term)))))
-              (multiple-value-bind (ok reason)
-                  (convert-type rec-proof-domain expected-proof-domain)
-                (unless ok
+                              :actual rec-type))
+              (let ((rec-binders
+                      (core-pi-group-binders (sem-pi-group-term rec-type))))
+                (unless (= (1+ arity) (length rec-binders))
                   (kernel-error :invalid-wf-rec-step
-                                "wfRec recursive proof domain does not match relation"
+                                "wfRec recursive function must take indices and proof"
                                 :span (core-wf-rec-span term)
-                                :term step-term
-                                :expected expected-proof-domain
-                                :actual rec-proof-domain
-                                :reason reason)))
-              (instantiate-pi-result
-               step-type
-               (list index-value
-                     (make-sem-wf-rec-closure
-                      :below (make-sem-neutral-var (+ depth 2))
-                      :step (make-sem-neutral-var (+ depth 2))
-                      :span (core-wf-rec-span term)))))))))))
+                                :term step-term))
+                (let ((y-neutrals nil))
+                  (loop for domain in domains
+                        for i from 0
+                        do (let ((actual-domain (instantiate-pi-domain rec-type y-neutrals)))
+                             (multiple-value-bind (ok reason)
+                                 (convert-type actual-domain domain)
+                               (unless ok
+                                 (kernel-error :invalid-wf-rec-step
+                                               "wfRec recursive function domain mismatch"
+                                               :span (core-wf-rec-span term)
+                                               :term step-term
+                                               :expected domain
+                                               :actual actual-domain
+                                               :reason reason))))
+                           (setf y-neutrals
+                                 (append y-neutrals
+                                         (list (make-sem-neutral-var
+                                                (+ depth arity i))))))
+                  (let* ((rec-proof-domain
+                           (instantiate-pi-domain rec-type y-neutrals))
+                         (expected-proof-domain
+                           (handler-case
+                               (apply-semantic-function
+                                relation (append y-neutrals x-neutrals))
+                             (core-eval-error (condition)
+                               (kernel-error :invalid-acc-relation
+                                             (core-eval-error-message condition)
+                                             :span (core-wf-rec-span term)
+                                             :term term))))
+                         (proof-binder (car (last rec-binders)))
+                         (p-level (+ depth (* 2 arity)))
+                         (p-neutral (make-sem-neutral-var p-level))
+                         (var-types
+                           (append
+                            (loop for i from 0 below arity
+                                  for d in domains
+                                  collect (cons (+ depth i) d))
+                            (loop for i from 0 below arity
+                                  for d in domains
+                                  collect (cons (+ depth arity i) d))
+                            (list (cons p-level expected-proof-domain))
+                            (kernel-context-variable-types context))))
+                    (multiple-value-bind (ok reason)
+                        (convert-type rec-proof-domain expected-proof-domain
+                                      :variable-types var-types)
+                      (unless ok
+                        (kernel-error :invalid-wf-rec-step
+                                      "wfRec recursive proof domain does not match relation"
+                                      :span (core-wf-rec-span term)
+                                      :term step-term
+                                      :expected expected-proof-domain
+                                      :actual rec-proof-domain
+                                      :reason reason)))
+                    (unless (or (eq (core-effective-binder-multiplicity proof-binder) :erased)
+                                (kernel-erased-type-p expected-proof-domain))
+                      (kernel-error :invalid-wf-rec-step
+                                    "wfRec recursive proof parameter must be erased"
+                                    :span (core-wf-rec-span term)
+                                    :term step-term))
+                    (let* ((dummy-rec
+                             (make-sem-wf-rec-closure
+                              :below (make-sem-neutral-var (1+ p-level))
+                              :step (make-sem-neutral-var (1+ p-level))
+                              :arity arity
+                              :span (core-wf-rec-span term)))
+                           (rec-result
+                             (instantiate-pi-result
+                              rec-type (append y-neutrals (list p-neutral))))
+                           (expected-rec-result
+                             (instantiate-pi-result
+                              step-type (append y-neutrals (list dummy-rec)))))
+                      (multiple-value-bind (ok reason)
+                          (convert-type rec-result expected-rec-result
+                                        :variable-types var-types)
+                        (unless ok
+                          (kernel-error :invalid-wf-rec-step
+                                        "wfRec recursive function result type does not match step result"
+                                        :span (core-wf-rec-span term)
+                                        :term step-term
+                                        :expected expected-rec-result
+                                        :actual rec-result
+                                        :reason reason)))
+                      (instantiate-pi-result
+                       step-type
+                       (append index-values (list dummy-rec))))))))))))))
 
 (defun kernel-infer-meta (global-env context term)
   (let ((cell (core-meta-cell term)))
@@ -2905,42 +3039,56 @@
             :span (sem-blocked-rewrite-span value)))))
     ((sem-acc-type-p value)
      (make-sem-acc-type
-      :type (kernel-subst-semantic
-             (sem-acc-type-type value) target replacement)
+      :types (mapcar (lambda (type-val)
+                       (kernel-subst-semantic type-val target replacement))
+                     (sem-acc-type-types value))
       :relation (kernel-subst-semantic
                  (sem-acc-type-relation value) target replacement)
-      :index (kernel-subst-semantic
-              (sem-acc-type-index value) target replacement)
+      :indices (mapcar (lambda (idx-val)
+                         (kernel-subst-semantic idx-val target replacement))
+                       (sem-acc-type-indices value))
       :term (sem-acc-type-term value)
       :span (sem-acc-type-span value)))
     ((sem-acc-intro-p value)
      (make-sem-acc-intro
-      :type (kernel-subst-semantic
-             (sem-acc-intro-type value) target replacement)
+      :types (mapcar (lambda (type-val)
+                       (kernel-subst-semantic type-val target replacement))
+                     (sem-acc-intro-types value))
       :relation (kernel-subst-semantic
                  (sem-acc-intro-relation value) target replacement)
-      :index (kernel-subst-semantic
-              (sem-acc-intro-index value) target replacement)
+      :indices (mapcar (lambda (idx-val)
+                         (kernel-subst-semantic idx-val target replacement))
+                       (sem-acc-intro-indices value))
       :below (kernel-subst-semantic
               (sem-acc-intro-below value) target replacement)
       :term (sem-acc-intro-term value)
       :span (sem-acc-intro-span value)))
     ((sem-blocked-wf-rec-p value)
-     (make-sem-blocked-wf-rec
-      :evidence (kernel-subst-semantic
-                 (sem-blocked-wf-rec-evidence value) target replacement)
-      :step (kernel-subst-semantic
-             (sem-blocked-wf-rec-step value) target replacement)
-      :index (kernel-subst-semantic
-              (sem-blocked-wf-rec-index value) target replacement)
-      :term (sem-blocked-wf-rec-term value)
-      :span (sem-blocked-wf-rec-span value)))
+     (eval-wf-rec-value
+      (kernel-subst-semantic
+       (sem-blocked-wf-rec-evidence value) target replacement)
+      (kernel-subst-semantic
+       (sem-blocked-wf-rec-step value) target replacement)
+      (mapcar (lambda (idx-val)
+                (kernel-subst-semantic idx-val target replacement))
+              (sem-blocked-wf-rec-indices value))
+      (sem-blocked-wf-rec-span value)))
     ((sem-wf-rec-closure-p value)
      (make-sem-wf-rec-closure
       :below (kernel-subst-semantic
               (sem-wf-rec-closure-below value) target replacement)
       :step (kernel-subst-semantic
              (sem-wf-rec-closure-step value) target replacement)
+      :arity (sem-wf-rec-closure-arity value)
+      :types (mapcar (lambda (type-val)
+                       (kernel-subst-semantic type-val target replacement))
+                     (sem-wf-rec-closure-types value))
+      :relation (and (sem-wf-rec-closure-relation value)
+                     (kernel-subst-semantic
+                      (sem-wf-rec-closure-relation value) target replacement))
+      :indices (mapcar (lambda (idx-val)
+                         (kernel-subst-semantic idx-val target replacement))
+                       (sem-wf-rec-closure-indices value))
       :span (sem-wf-rec-closure-span value)))
     ((sem-neutral-p value)
      (let ((head (sem-neutral-head value))
@@ -3053,18 +3201,18 @@
                     (contains (core-rewrite-proof node))
                     (contains (core-rewrite-value node))))
                (core-acc
-                (or (contains (core-acc-type node))
+                (or (some #'contains (core-acc-types node))
                     (contains (core-acc-relation node))
-                    (contains (core-acc-index node))))
+                    (some #'contains (core-acc-indices node))))
                (core-acc-intro
-                (or (contains (core-acc-intro-type node))
+                (or (some #'contains (core-acc-intro-types node))
                     (contains (core-acc-intro-relation node))
-                    (contains (core-acc-intro-index node))
+                    (some #'contains (core-acc-intro-indices node))
                     (contains (core-acc-intro-below node))))
                (core-wf-rec
                 (or (contains (core-wf-rec-evidence node))
                     (contains (core-wf-rec-step node))
-                    (contains (core-wf-rec-index node)))))))
+                    (some #'contains (core-wf-rec-indices node)))))))
     (contains term)))
 
 (defun core-leading-lambda-parameter-count (term)
@@ -3214,19 +3362,27 @@
          (core-term-contains-parameter-index-p
           (core-rewrite-value term) param-index depth)))
     (core-acc
-     (or (core-term-contains-parameter-index-p
-          (core-acc-type term) param-index depth)
+     (or (some (lambda (type-term)
+                 (core-term-contains-parameter-index-p
+                  type-term param-index depth))
+               (core-acc-types term))
          (core-term-contains-parameter-index-p
           (core-acc-relation term) param-index depth)
-         (core-term-contains-parameter-index-p
-          (core-acc-index term) param-index depth)))
+         (some (lambda (index-term)
+                 (core-term-contains-parameter-index-p
+                  index-term param-index depth))
+               (core-acc-indices term))))
     (core-acc-intro
-     (or (core-term-contains-parameter-index-p
-          (core-acc-intro-type term) param-index depth)
+     (or (some (lambda (type-term)
+                 (core-term-contains-parameter-index-p
+                  type-term param-index depth))
+               (core-acc-intro-types term))
          (core-term-contains-parameter-index-p
           (core-acc-intro-relation term) param-index depth)
-         (core-term-contains-parameter-index-p
-          (core-acc-intro-index term) param-index depth)
+         (some (lambda (index-term)
+                 (core-term-contains-parameter-index-p
+                  index-term param-index depth))
+               (core-acc-intro-indices term))
          (core-term-contains-parameter-index-p
           (core-acc-intro-below term) param-index depth)))
     (core-wf-rec
@@ -3234,8 +3390,10 @@
           (core-wf-rec-evidence term) param-index depth)
          (core-term-contains-parameter-index-p
           (core-wf-rec-step term) param-index depth)
-         (core-term-contains-parameter-index-p
-          (core-wf-rec-index term) param-index depth)))))
+         (some (lambda (index-term)
+                 (core-term-contains-parameter-index-p
+                  index-term param-index depth))
+               (core-wf-rec-indices term))))))
 
 (defun core-parameter-positive-p
     (term param-index depth target-id global-env seen)

@@ -46,6 +46,9 @@
 (defun equal-proof-domain-p (value)
   (sem-equal-type-p (%peel-multiplicity-type value)))
 
+(defun acc-proof-domain-p (value)
+  (sem-acc-type-p (%peel-multiplicity-type value)))
+
 (defun %neutral-head-type (neutral variable-types)
   (let ((head (sem-neutral-head neutral)))
     (case (sem-neutral-head-kind head)
@@ -124,24 +127,38 @@
   (values t :equal))
 
 (defun %convert-acc-type (left right context)
-  (multiple-value-bind (ok reason)
-      (%convert-type (sem-acc-type-type left)
-                     (sem-acc-type-type right)
-                     context)
-    (unless ok
+  (let ((left-types (sem-acc-type-types left))
+        (right-types (sem-acc-type-types right))
+        (left-indices (sem-acc-type-indices left))
+        (right-indices (sem-acc-type-indices right)))
+    (unless (and (= (length left-types) (length right-types))
+                 (= (length left-indices) (length right-indices))
+                 (= (length left-types) (length left-indices)))
       (return-from %convert-acc-type
-        (values nil (or reason :acc-type-mismatch)))))
-  (multiple-value-bind (ok reason)
-      (%convert-canonical (sem-acc-type-relation left)
-                          (sem-acc-type-relation right)
-                          context)
-    (unless ok
-      (return-from %convert-acc-type
-        (values nil (or reason :acc-relation-mismatch)))))
-  (%convert-value (sem-acc-type-type left)
-                  (sem-acc-type-index left)
-                  (sem-acc-type-index right)
-                  context))
+        (values nil :acc-arity-mismatch)))
+    (loop for left-type in left-types
+          for right-type in right-types
+          do (multiple-value-bind (ok reason)
+                 (%convert-type left-type right-type context)
+               (unless ok
+                 (return-from %convert-acc-type
+                   (values nil (or reason :acc-type-mismatch))))))
+    (multiple-value-bind (ok reason)
+        (%convert-canonical (sem-acc-type-relation left)
+                            (sem-acc-type-relation right)
+                            context)
+      (unless ok
+        (return-from %convert-acc-type
+          (values nil (or reason :acc-relation-mismatch)))))
+    (loop for domain in left-types
+          for left-index in left-indices
+          for right-index in right-indices
+          do (multiple-value-bind (ok reason)
+                 (%convert-value domain left-index right-index context)
+               (unless ok
+                 (return-from %convert-acc-type
+                   (values nil (or reason :acc-index-mismatch))))))
+    (values t :equal)))
 
 (defun %convert-equal-type (left right context)
   (multiple-value-bind (ok reason)
@@ -235,7 +252,8 @@
         left (force-semantic-value left)
         right (force-semantic-value right))
   (cond
-    ((equal-proof-domain-p type)
+    ((or (equal-proof-domain-p type)
+         (acc-proof-domain-p type))
      (values t :equal))
     ((sem-pi-group-p type)
      (let ((reason (%check-pi-value type left)))
@@ -321,38 +339,7 @@
        ((and (sem-blocked-case-p left) (sem-blocked-case-p right))
         (%convert-blocked-case left right context))
        (t
-        (values nil :head-mismatch))))
-    ((sem-acc-type-p type)
-     (cond
-       ((and (sem-acc-intro-p left) (sem-acc-intro-p right))
-        (multiple-value-bind (type-ok type-reason)
-            (%convert-type (sem-acc-intro-type left)
-                           (sem-acc-intro-type right)
-                           context)
-          (unless type-ok
-            (return-from %convert-value
-              (values nil (or type-reason :acc-intro-type)))))
-        (multiple-value-bind (rel-ok rel-reason)
-            (%convert-canonical (sem-acc-intro-relation left)
-                                (sem-acc-intro-relation right)
-                                context)
-          (unless rel-ok
-            (return-from %convert-value
-              (values nil (or rel-reason :acc-intro-relation)))))
-        (multiple-value-bind (idx-ok idx-reason)
-            (%convert-value (sem-acc-type-type type)
-                            (sem-acc-intro-index left)
-                            (sem-acc-intro-index right)
-                            context)
-          (unless idx-ok
-            (return-from %convert-value
-              (values nil (or idx-reason :acc-intro-index)))))
-        (%convert-canonical (sem-acc-intro-below left)
-                            (sem-acc-intro-below right)
-                            context))
-       ((and (sem-neutral-p left) (sem-neutral-p right))
-        (%convert-neutral left right context))
-       (t (%convert-canonical left right context))))
+        (%convert-canonical left right context))))
     ((sem-newtype-type-p type)
      (%convert-value (sem-newtype-type-underlying type)
                      left right context))
@@ -390,6 +377,22 @@
        (values t :equal)))
     (t
      (%convert-canonical left right context))))
+
+(defun %unfold-neutral-global-application (neutral)
+  (when (and (sem-neutral-p neutral)
+             (eq (sem-neutral-head-kind (sem-neutral-head neutral)) :global)
+             (sem-neutral-spine neutral)
+             (every #'sem-neutral-app-p (sem-neutral-spine neutral)))
+    (let* ((global-env (sem-neutral-global-env neutral))
+           (id (sem-neutral-head-value (sem-neutral-head neutral)))
+           (definition (and global-env (lookup-core-definition global-env id))))
+      (when (unfold-definition-p definition)
+        (handler-case
+            (let ((val (eval-core (core-definition-body definition) nil global-env)))
+              (dolist (frame (sem-neutral-spine neutral) val)
+                (setf val (apply-semantic-function
+                           val (sem-neutral-app-arguments frame)))))
+          (core-eval-error () nil))))))
 
 (defun %convert-type (left right context)
   (setf left (force-semantic-value left)
@@ -563,6 +566,16 @@
      (%convert-neutral left right context))
     ((and (sem-blocked-case-p left) (sem-blocked-case-p right))
      (%convert-blocked-case left right context))
+    ((and (sem-blocked-case-p left) (sem-neutral-p right))
+     (let ((unfolded (%unfold-neutral-global-application right)))
+       (if (sem-blocked-case-p unfolded)
+           (%convert-blocked-case left unfolded context)
+           (values nil :head-mismatch))))
+    ((and (sem-neutral-p left) (sem-blocked-case-p right))
+     (let ((unfolded (%unfold-neutral-global-application left)))
+       (if (sem-blocked-case-p unfolded)
+           (%convert-blocked-case unfolded right context)
+           (values nil :head-mismatch))))
     (t
      (values nil :type-head-mismatch))))
 
@@ -651,6 +664,16 @@
      (values nil :meta-mismatch))
     ((and (sem-blocked-case-p left) (sem-blocked-case-p right))
      (%convert-blocked-case left right context))
+    ((and (sem-blocked-case-p left) (sem-neutral-p right))
+     (let ((unfolded (%unfold-neutral-global-application right)))
+       (if (sem-blocked-case-p unfolded)
+           (%convert-blocked-case left unfolded context)
+           (values nil :head-mismatch))))
+    ((and (sem-neutral-p left) (sem-blocked-case-p right))
+     (let ((unfolded (%unfold-neutral-global-application left)))
+       (if (sem-blocked-case-p unfolded)
+           (%convert-blocked-case unfolded right context)
+           (values nil :head-mismatch))))
     ((and (sem-constructor-p left) (sem-constructor-p right))
      (let ((left-owner (sem-constructor-owner left))
            (right-owner (sem-constructor-owner right)))
@@ -702,39 +725,39 @@
     ((or (sem-equal-type-p left) (sem-equal-type-p right))
      (values nil :head-mismatch))
     ((and (sem-acc-intro-p left) (sem-acc-intro-p right))
-     (multiple-value-bind (type-ok type-reason)
-         (%convert-type (sem-acc-intro-type left)
-                        (sem-acc-intro-type right)
-                        context)
-       (unless type-ok
+     (let ((left-types (sem-acc-intro-types left))
+           (right-types (sem-acc-intro-types right))
+           (left-indices (sem-acc-intro-indices left))
+           (right-indices (sem-acc-intro-indices right)))
+       (unless (and (= (length left-types) (length right-types))
+                    (= (length left-indices) (length right-indices))
+                    (= (length left-types) (length left-indices)))
          (return-from %convert-canonical
-           (values nil (or type-reason :acc-intro-type)))))
-     (multiple-value-bind (rel-ok rel-reason)
-         (%convert-canonical (sem-acc-intro-relation left)
-                             (sem-acc-intro-relation right)
-                             context)
-       (unless rel-ok
-         (return-from %convert-canonical
-           (values nil (or rel-reason :acc-intro-relation)))))
-     (multiple-value-bind (idx-ok idx-reason)
-         (%convert-value (sem-acc-intro-type left)
-                         (sem-acc-intro-index left)
-                         (sem-acc-intro-index right)
-                         context)
-       (unless idx-ok
-         (return-from %convert-canonical
-           (values nil (or idx-reason :acc-intro-index)))))
-     (%convert-canonical (sem-acc-intro-below left)
-                         (sem-acc-intro-below right)
-                         context))
+           (values nil :acc-intro-arity)))
+       (loop for left-type in left-types
+             for right-type in right-types
+             do (multiple-value-bind (type-ok type-reason)
+                    (%convert-type left-type right-type context)
+                  (unless type-ok
+                    (return-from %convert-canonical
+                      (values nil (or type-reason :acc-intro-type))))))
+       (multiple-value-bind (rel-ok rel-reason)
+           (%convert-canonical (sem-acc-intro-relation left)
+                               (sem-acc-intro-relation right)
+                               context)
+         (unless rel-ok
+           (return-from %convert-canonical
+             (values nil (or rel-reason :acc-intro-relation)))))
+       (loop for domain in left-types
+             for left-index in left-indices
+             for right-index in right-indices
+             do (multiple-value-bind (idx-ok idx-reason)
+                    (%convert-value domain left-index right-index context)
+                  (unless idx-ok
+                    (return-from %convert-canonical
+                      (values nil (or idx-reason :acc-intro-index))))))
+       (values t :equal)))
     ((and (sem-blocked-wf-rec-p left) (sem-blocked-wf-rec-p right))
-     (multiple-value-bind (ok reason)
-         (%convert-canonical (sem-blocked-wf-rec-evidence left)
-                             (sem-blocked-wf-rec-evidence right)
-                             context)
-       (unless ok
-         (return-from %convert-canonical
-           (values nil (or reason :wf-rec-evidence)))))
      (multiple-value-bind (ok reason)
          (%convert-canonical (sem-blocked-wf-rec-step left)
                              (sem-blocked-wf-rec-step right)
@@ -742,17 +765,24 @@
        (unless ok
          (return-from %convert-canonical
            (values nil (or reason :wf-rec-step)))))
-     (%convert-canonical (sem-blocked-wf-rec-index left)
-                         (sem-blocked-wf-rec-index right)
-                         context))
-    ((and (sem-wf-rec-closure-p left) (sem-wf-rec-closure-p right))
-     (multiple-value-bind (ok reason)
-         (%convert-canonical (sem-wf-rec-closure-below left)
-                             (sem-wf-rec-closure-below right)
-                             context)
-       (unless ok
+     (let ((left-indices (sem-blocked-wf-rec-indices left))
+           (right-indices (sem-blocked-wf-rec-indices right)))
+       (unless (= (length left-indices) (length right-indices))
          (return-from %convert-canonical
-           (values nil (or reason :wf-rec-closure-below)))))
+           (values nil :wf-rec-arity)))
+       (loop for left-index in left-indices
+             for right-index in right-indices
+             do (multiple-value-bind (ok reason)
+                    (%convert-canonical left-index right-index context)
+                  (unless ok
+                    (return-from %convert-canonical
+                      (values nil (or reason :wf-rec-index))))))
+       (values t :equal)))
+    ((and (sem-wf-rec-closure-p left) (sem-wf-rec-closure-p right))
+     (unless (= (sem-wf-rec-closure-arity left)
+                (sem-wf-rec-closure-arity right))
+       (return-from %convert-canonical
+         (values nil :wf-rec-arity)))
      (%convert-canonical (sem-wf-rec-closure-step left)
                          (sem-wf-rec-closure-step right)
                          context))
@@ -792,7 +822,8 @@
     ((or (sem-lam-group-p left) (sem-lam-group-p right))
      (let* ((closure (if (sem-lam-group-p left) left right))
             (other (if (sem-lam-group-p left) right left)))
-       (unless (sem-neutral-p other)
+       (unless (or (sem-neutral-p other)
+                   (sem-wf-rec-closure-p other))
          (return-from %convert-canonical
            (values nil :head-mismatch)))
        (let* ((fresh-variables

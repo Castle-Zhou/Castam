@@ -478,18 +478,23 @@ bad = (n) => loop(n)"))
                   (walk (castam::core-rewrite-proof node))
                   (walk (castam::core-rewrite-value node)))
                  (castam::core-acc
-                  (walk (castam::core-acc-type node))
+                  (dolist (ty (castam::core-acc-types node))
+                    (walk ty))
                   (walk (castam::core-acc-relation node))
-                  (walk (castam::core-acc-index node)))
+                  (dolist (idx (castam::core-acc-indices node))
+                    (walk idx)))
                  (castam::core-acc-intro
-                  (walk (castam::core-acc-intro-type node))
+                  (dolist (ty (castam::core-acc-intro-types node))
+                    (walk ty))
                   (walk (castam::core-acc-intro-relation node))
-                  (walk (castam::core-acc-intro-index node))
+                  (dolist (idx (castam::core-acc-intro-indices node))
+                    (walk idx))
                   (walk (castam::core-acc-intro-below node)))
                  (castam::core-wf-rec
                   (walk (castam::core-wf-rec-evidence node))
                   (walk (castam::core-wf-rec-step node))
-                  (walk (castam::core-wf-rec-index node))))))
+                  (dolist (idx (castam::core-wf-rec-indices node))
+                    (walk idx))))))
       (walk term))
     ids))
 
@@ -556,7 +561,7 @@ main: () -> Nat = () => countdown(3)")))
   (let* ((term (castam::make-core-wf-rec
                 :evidence (kt-var 0)
                 :step (kt-var 1)
-                :index (kt-var 2)))
+                :indices (list (kt-var 2))))
          (value (castam::eval-core
                  term
                  (list (castam::make-sem-neutral-var 0)
@@ -848,6 +853,109 @@ forwardDec = d => d |> ((@Yes(p)) => Yes(p) <| (@No(c)) => No(c))"))
            "loopDec: (n: Nat) -> Dec(Equal<Nat>(n, n))
 loopDec <- n => loopDec(n)
 bad: Equal<Nat>(1, 1) = decide(loopDec(1))"))))
+
+(test dependent-acc-irrelevance-wfrec-unfold-and-multi-arg
+  ;; 1. Acc definitional proof irrelevance
+  (is (eq :ok
+          (dependent-code
+           "accIrrel: (n: Nat, p: Acc(Less, n), q: Acc(Less, n)) -> Equal(p, q)
+accIrrel = (n, p, q) => Refl")))
+  ;; 2. wfRecUnfold unfolds symbolic wfRec calls without axioms
+  (is (eq :ok
+          (dependent-code
+           "cdStep: total ((x: Nat, rec: (y: Nat, erase Equal(S(y), x)) -> Nat) -> Nat)
+cdStep = (x, rec) =>
+  x |> (
+    (@Z) => Z
+    <| (@S(k)) => S(rec(k, Refl))
+  )
+
+cd: total (Nat -> Nat)
+cd = wfRec(wfPred, cdStep)
+
+cdUnfold: (n: Nat) -> Equal(cd(n), cdStep(n, (y, p) => cd(y)))
+cdUnfold = (n) => wfRecUnfold(wfPred, cdStep, n)
+
+cdSuccEq: (k: Nat) -> Equal(cd(S(k)), S(cd(k)))
+cdSuccEq = (k) => Refl")))
+  ;; 3. Soundness defense: bad rec return type is rejected
+  (is (eq :invalid-wf-rec-step
+          (dependent-code
+           "BadF: Nat -> Type
+BadF = (n) => n |> ((@Z) => Unit <| (@S(_)) => Void)
+
+badStep: (x: Nat, rec: (y: Nat, erase Equal(S(y), x)) -> Void) -> BadF(x)
+badStep = (x, rec) =>
+  x |> (
+    (@Z) => {}
+    <| (@S(k)) => rec(k, Refl)
+  )
+
+exploit: Void
+exploit = wfRec(wfPred, badStep)(S(Z))")))
+  ;; 4. Multi-argument Acc and wfRec (2-arg Ackermann with lexicographic Acc)
+  (is (equal "7"
+             (dependent-format
+              "LexNat: (Nat, Nat, Nat, Nat) -> Type
+LexNat = (m1, n1, m2, n2) =>
+  choice {
+    LexLeft(erase Equal(S(m1), m2)),
+    LexRight(erase Equal(m1, m2), erase Equal(S(n1), n2))
+  }
+
+wfLexZero: total ((n: Nat) -> Acc(LexNat, Z, n))
+wfLexZero <-
+  (@Z) =>
+    AccIntro((y1, y2, p) =>
+      p |> (
+        (@LexLeft(e)) => e |> ((@Refl) => impossible)
+        <| (@LexRight(_, e)) => e |> ((@Refl) => impossible)
+      ))
+  <| (@S(n)) =>
+    AccIntro((y1, y2, p) =>
+      p |> (
+        (@LexLeft(e)) => e |> ((@Refl) => impossible)
+        <| (@LexRight(em, en)) =>
+          rewrite(sym(em), rewrite(sym(sInjective(en)), wfLexZero(n)))
+      ))
+
+wfLexStep: (m: Nat, ihM: total ((n: Nat) -> Acc(LexNat, m, n)), n: Nat) -> Acc(LexNat, S(m), n)
+wfLexStep <-
+  (m, ihM, @Z) =>
+    AccIntro((y1, y2, p) =>
+      p |> (
+        (@LexLeft(e)) => rewrite(sym(sInjective(e)), ihM(y2))
+        <| (@LexRight(_, e)) => e |> ((@Refl) => impossible)
+      ))
+  <| (m, ihM, @S(n)) =>
+    AccIntro((y1, y2, p) =>
+      p |> (
+        (@LexLeft(e)) => rewrite(sym(sInjective(e)), ihM(y2))
+        <| (@LexRight(em, en)) =>
+          rewrite(sym(em), rewrite(sym(sInjective(en)), wfLexStep(m, ihM, n)))
+      ))
+
+wfLexNat: total ((m: Nat, n: Nat) -> Acc(LexNat, m, n))
+wfLexNat <-
+  (@Z, n) => wfLexZero(n)
+  <| (@S(m), n) => wfLexStep(m, (y2) => wfLexNat(m, y2), n)
+
+ack: total ((Nat, Nat) -> Nat)
+ack = wfRec(
+  wfLexNat,
+  (m, n, rec) =>
+    m |> (
+      (@Z) => S(n)
+      <| (@S(m1)) =>
+        n |> (
+          (@Z) => rec(m1, S(Z), LexLeft(Refl))
+          <| (@S(n1)) =>
+            rec(m1, rec(S(m1), n1, LexRight(Refl, Refl)), LexLeft(Refl))
+        )
+    )
+)
+
+main: () -> Nat = () => ack(2, 2)"))))
 
 (test dependent-decide-runtime-erasure
   (let ((program (dependent-ok

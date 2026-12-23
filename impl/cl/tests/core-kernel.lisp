@@ -1002,3 +1002,100 @@
     (is (eq :invalid-case-index-binders
             (kt-error-code
              (lambda () (castam::infer-core-term env ctx term)))))))
+
+(test kernel-wf-rec-soundness-and-multi-arg
+  (let* ((env (kt-env))
+         (ctx0 (kt-ctx))
+         (nat (kt-global "std:Nat"))
+         (int (kt-global "std:Int"))
+         (bool-t (kt-global "std:Bool"))
+         (rel1 (kt-lam (list (kt-binder "y" nat) (kt-binder "x" nat))
+                       (castam::make-equal-type-application
+                        nat (kt-var 1) (kt-var 0))))
+         (rel2 (kt-lam (list (kt-binder "y1" nat) (kt-binder "y2" nat)
+                             (kt-binder "x1" nat) (kt-binder "x2" nat))
+                       (castam::make-equal-type-application
+                        nat (kt-var 3) (kt-var 1))))
+         (acc1-type (castam::make-core-acc
+                     :types (list nat) :relation rel1 :indices (list (kt-var 0))))
+         (acc2-type (castam::make-core-acc
+                     :types (list nat nat)
+                     :relation rel2
+                     :indices (list (kt-var 1) (kt-var 0)))))
+    ;; 1. Rejects step whose rec result type differs from step result type (Int vs Bool)
+    (let* ((ctx (castam::kernel-context-extend
+                 ctx0 "n" (kt-type-value env ctx0 nat)))
+           (ctx (castam::kernel-context-extend
+                 ctx "ev" (kt-type-value env ctx acc1-type)))
+           (bad-rec-pi
+             (kt-pi (list (kt-binder "y" nat)
+                          (kt-binder "p"
+                                     (castam::make-equal-type-application
+                                      nat (kt-var 0) (kt-var 1))
+                                     :relevance :erased))
+                    bool-t))
+           (bad-step (kt-lam (list (kt-binder "x" nat)
+                                   (kt-binder "rec" bad-rec-pi))
+                             (kt-literal :integer 0)))
+           (bad-wf (castam::make-core-wf-rec
+                    :evidence (kt-var 0)
+                    :step bad-step
+                    :indices (list (kt-var 1)))))
+      (is (eq :invalid-wf-rec-step
+              (kt-error-code
+               (lambda () (castam::infer-core-term env ctx bad-wf))))))
+    ;; 2. Rejects non-erased proof binder with non-erased relation type (Int)
+    (let* ((int-rel (kt-lam (list (kt-binder "y" nat) (kt-binder "x" nat)) int))
+           (acc-int (castam::make-core-acc
+                     :types (list nat) :relation int-rel :indices (list (kt-var 0))))
+           (ctx (castam::kernel-context-extend
+                 ctx0 "n" (kt-type-value env ctx0 nat)))
+           (ctx (castam::kernel-context-extend
+                 ctx "ev" (kt-type-value env ctx acc-int)))
+           (non-erased-rec-pi
+             (kt-pi (list (kt-binder "y" nat)
+                          (kt-binder "p" int :relevance :runtime))
+                    int))
+           (bad-step (kt-lam (list (kt-binder "x" nat)
+                                   (kt-binder "rec" non-erased-rec-pi))
+                             (kt-literal :integer 0)))
+           (bad-wf (castam::make-core-wf-rec
+                    :evidence (kt-var 0)
+                    :step bad-step
+                    :indices (list (kt-var 1)))))
+      (is (eq :invalid-wf-rec-step
+              (kt-error-code
+               (lambda () (castam::infer-core-term env ctx bad-wf))))))
+    ;; 3. Accepts well-typed 2-argument core-acc and core-wf-rec, rejects arity mismatch
+    (let* ((ctx (castam::kernel-context-extend
+                 ctx0 "m" (kt-type-value env ctx0 nat)))
+           (ctx (castam::kernel-context-extend
+                 ctx "n" (kt-type-value env ctx nat)))
+           (ctx (castam::kernel-context-extend
+                 ctx "ev" (kt-type-value env ctx acc2-type)))
+           (rec2-pi
+             (kt-pi (list (kt-binder "y1" nat)
+                          (kt-binder "y2" nat)
+                          (kt-binder "p"
+                                     (castam::make-equal-type-application
+                                      nat (kt-var 1) (kt-var 3))
+                                     :relevance :erased))
+                    int))
+           (good-step2 (kt-lam (list (kt-binder "x1" nat)
+                                     (kt-binder "x2" nat)
+                                     (kt-binder "rec" rec2-pi))
+                               (kt-literal :integer 7)))
+           (good-wf2 (castam::make-core-wf-rec
+                      :evidence (kt-var 0)
+                      :step good-step2
+                      :indices (list (kt-var 2) (kt-var 1))))
+           (bad-arity-wf2 (castam::make-core-wf-rec
+                           :evidence (kt-var 0)
+                           :step good-step2
+                           :indices (list (kt-var 2)))))
+      (is (eq t (castam::convert-type
+                 (castam::infer-core-term env ctx good-wf2)
+                 (kt-type-value env ctx int))))
+      (is (eq :wf-rec-arity-mismatch
+              (kt-error-code
+               (lambda () (castam::infer-core-term env ctx bad-arity-wf2))))))))

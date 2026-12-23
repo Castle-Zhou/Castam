@@ -387,23 +387,79 @@
       :span (sem-blocked-rewrite-span value)))
     ((sem-acc-type-p value)
      (make-core-acc
-      :type (readback-value (sem-acc-type-type value) depth)
+      :types (mapcar (lambda (type-value)
+                       (readback-value type-value depth))
+                     (sem-acc-type-types value))
       :relation (readback-value (sem-acc-type-relation value) depth)
-      :index (readback-value (sem-acc-type-index value) depth)
+      :indices (mapcar (lambda (index-value)
+                         (readback-value index-value depth))
+                       (sem-acc-type-indices value))
       :span (sem-acc-type-span value)))
     ((sem-acc-intro-p value)
      (make-core-acc-intro
-      :type (readback-value (sem-acc-intro-type value) depth)
+      :types (mapcar (lambda (type-value)
+                       (readback-value type-value depth))
+                     (sem-acc-intro-types value))
       :relation (readback-value (sem-acc-intro-relation value) depth)
-      :index (readback-value (sem-acc-intro-index value) depth)
+      :indices (mapcar (lambda (index-value)
+                         (readback-value index-value depth))
+                       (sem-acc-intro-indices value))
       :below (readback-value (sem-acc-intro-below value) depth)
       :span (sem-acc-intro-span value)))
     ((sem-blocked-wf-rec-p value)
      (make-core-wf-rec
       :evidence (readback-value (sem-blocked-wf-rec-evidence value) depth)
       :step (readback-value (sem-blocked-wf-rec-step value) depth)
-      :index (readback-value (sem-blocked-wf-rec-index value) depth)
+      :indices (mapcar (lambda (index-value)
+                         (readback-value index-value depth))
+                       (sem-blocked-wf-rec-indices value))
       :span (sem-blocked-wf-rec-span value)))
+    ((sem-wf-rec-closure-p value)
+     (let* ((domains (sem-wf-rec-closure-types value))
+            (relation (sem-wf-rec-closure-relation value))
+            (indices (sem-wf-rec-closure-indices value))
+            (below (sem-wf-rec-closure-below value))
+            (step (sem-wf-rec-closure-step value))
+            (arity (sem-wf-rec-closure-arity value))
+            (span (sem-wf-rec-closure-span value))
+            (y-neutrals
+              (loop for i from 0 below arity
+                    collect (make-sem-neutral-var (+ depth i))))
+            (y-binders
+              (loop for domain in domains
+                    for i from 0
+                    collect (make-core-binder
+                             :name (if (= arity 1)
+                                       "$wf-y"
+                                       (format nil "$wf-y~D" i))
+                             :type (readback-value domain (+ depth i))
+                             :multiplicity :default
+                             :visibility :explicit
+                             :relevance (if (sem-universe-p domain)
+                                            :erased
+                                            :runtime)
+                             :span span)))
+            (rel-type
+              (apply-semantic-function relation (append y-neutrals indices)))
+            (proof-binder
+              (make-core-binder
+               :name "$wf-proof"
+               :type (readback-value rel-type (+ depth arity))
+               :multiplicity :default
+               :visibility :explicit
+               :relevance :erased
+               :span span))
+            (p-neutral (make-sem-neutral-var (+ depth arity)))
+            (body-val
+              (eval-wf-rec-value
+               (apply-semantic-function below (append y-neutrals (list p-neutral)))
+               step
+               y-neutrals
+               span)))
+       (make-core-lam-group
+        :binders (append y-binders (list proof-binder))
+        :body (readback-value body-val (+ depth arity 1))
+        :span span)))
     ((sem-pi-group-p value)
      (readback-pi-group value depth))
     ((sem-record-type-p value)

@@ -485,8 +485,22 @@
       (ftext "Acc")
       (repl-doc-delimited
        "(" ")"
-       (list (repl-core-term-doc (core-acc-relation term))
-             (repl-core-term-doc (core-acc-index term))))))
+       (cons (repl-core-term-doc (core-acc-relation term))
+             (mapcar #'repl-core-term-doc (core-acc-indices term))))))
+    ((core-acc-intro-p term)
+     (fconcat
+      (ftext "AccIntro")
+      (repl-doc-delimited
+       "(" ")"
+       (list (repl-core-term-doc (core-acc-intro-below term))))))
+    ((core-wf-rec-p term)
+     (fconcat
+      (ftext "wfRecAcc")
+      (repl-doc-delimited
+       "(" ")"
+       (append (list (repl-core-term-doc (core-wf-rec-evidence term))
+                     (repl-core-term-doc (core-wf-rec-step term)))
+               (mapcar #'repl-core-term-doc (core-wf-rec-indices term))))))
     (t
      (ftext (format nil "~S" (core-term->s-expression term))))))
 

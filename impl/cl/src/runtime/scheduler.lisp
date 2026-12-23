@@ -76,12 +76,14 @@
   span)
 
 (defstruct continuation-wf-rec-step
-  index
+  indices
   env
   span)
 
-(defstruct continuation-wf-rec-index
+(defstruct continuation-wf-rec-indices
   step
+  remaining
+  evaluated
   env
   span)
 
@@ -175,17 +177,21 @@
       ((rt-foreign-p function)
        (values nil nil t (apply-foreign-oracle function arguments term exec)))
       ((rt-wf-rec-p function)
-       (unless (= 1 (length arguments))
-         (signal-runtime-error :arity-mismatch
-                               "recursive function expects one argument"
-                               :term term))
-       (let ((step (rt-wf-rec-step function)))
-         (runtime-apply-step
-          step
-          (list (first arguments)
-                (make-rt-wf-rec :step step
-                                :span (rt-wf-rec-span function)))
-          term exec)))
+       (let ((arity (rt-wf-rec-arity function)))
+         (unless (= arity (length arguments))
+           (signal-runtime-error
+            :arity-mismatch
+            (format nil "recursive function expects ~D argument~:P, got ~D"
+                    arity (length arguments))
+            :term term))
+         (let ((step (rt-wf-rec-step function)))
+           (runtime-apply-step
+            step
+            (append arguments
+                    (list (make-rt-wf-rec :step step
+                                          :arity arity
+                                          :span (rt-wf-rec-span function))))
+            term exec))))
       (t
        (signal-runtime-error :not-a-function
                              "attempted to call a non-function value"
@@ -734,7 +740,7 @@
                  (runtime-task-enter task (erased-case-scrutinee control) env))
                 (erased-wf-rec
                  (push (make-continuation-wf-rec-step
-                        :index (erased-wf-rec-index control)
+                        :indices (erased-wf-rec-indices control)
                         :env env
                         :span (erased-wf-rec-span control))
                        (runtime-task-continuation task))
@@ -991,28 +997,63 @@
                        (release-runtime-value (continuation-release-value frame) exec)
                        (runtime-task-produce task (runtime-task-value task)))
                       (continuation-wf-rec-step
-                       (push (make-continuation-wf-rec-index
-                              :step (runtime-task-value task)
-                              :env (continuation-wf-rec-step-env frame)
-                              :span (continuation-wf-rec-step-span frame))
-                             (runtime-task-continuation task))
-                       (runtime-task-enter
-                        task
-                        (continuation-wf-rec-step-index frame)
-                        (continuation-wf-rec-step-env frame)))
-                      (continuation-wf-rec-index
-                       (multiple-value-bind
-                             (next-term next-env produced-p produced)
-                           (runtime-apply-step
-                            (continuation-wf-rec-index-step frame)
-                            (list (runtime-task-value task)
-                                  (make-rt-wf-rec
-                                   :step (continuation-wf-rec-index-step frame)
-                                   :span (continuation-wf-rec-index-span frame)))
-                            (continuation-wf-rec-index-span frame) exec)
-                         (if produced-p
-                             (runtime-task-produce task produced)
-                             (runtime-task-enter task next-term next-env))))
+                       (let ((step-val (runtime-task-value task))
+                             (indices (continuation-wf-rec-step-indices frame))
+                             (frame-env (continuation-wf-rec-step-env frame))
+                             (frame-span (continuation-wf-rec-step-span frame)))
+                         (if (null indices)
+                             (multiple-value-bind
+                                   (next-term next-env produced-p produced)
+                                 (runtime-apply-step
+                                  step-val
+                                  (list (make-rt-wf-rec
+                                         :step step-val
+                                         :arity 0
+                                         :span frame-span))
+                                  frame-span exec)
+                               (if produced-p
+                                   (runtime-task-produce task produced)
+                                   (runtime-task-enter task next-term next-env)))
+                             (progn
+                               (push (make-continuation-wf-rec-indices
+                                      :step step-val
+                                      :remaining (rest indices)
+                                      :evaluated nil
+                                      :env frame-env
+                                      :span frame-span)
+                                     (runtime-task-continuation task))
+                               (runtime-task-enter task (first indices) frame-env)))))
+                      (continuation-wf-rec-indices
+                       (let ((evaluated (cons (runtime-task-value task)
+                                              (continuation-wf-rec-indices-evaluated frame)))
+                             (remaining (continuation-wf-rec-indices-remaining frame))
+                             (step-val (continuation-wf-rec-indices-step frame))
+                             (frame-env (continuation-wf-rec-indices-env frame))
+                             (frame-span (continuation-wf-rec-indices-span frame)))
+                         (if (null remaining)
+                             (let ((args (nreverse evaluated)))
+                               (multiple-value-bind
+                                     (next-term next-env produced-p produced)
+                                   (runtime-apply-step
+                                    step-val
+                                    (append args
+                                            (list (make-rt-wf-rec
+                                                   :step step-val
+                                                   :arity (length args)
+                                                   :span frame-span)))
+                                    frame-span exec)
+                                 (if produced-p
+                                     (runtime-task-produce task produced)
+                                     (runtime-task-enter task next-term next-env))))
+                             (progn
+                               (push (make-continuation-wf-rec-indices
+                                      :step step-val
+                                      :remaining (rest remaining)
+                                      :evaluated evaluated
+                                      :env frame-env
+                                      :span frame-span)
+                                     (runtime-task-continuation task))
+                               (runtime-task-enter task (first remaining) frame-env)))))
                       (t
                        (signal-runtime-error
                         :internal-invariant

@@ -96,7 +96,7 @@
 
 (defstruct erased-wf-rec
   step
-  index
+  indices
   span)
 
 (defstruct erased-definition
@@ -832,14 +832,23 @@
               (force-semantic-value
                (infer-core-term global-env kernel-context evidence-term)))
             (step-term (core-wf-rec-step term))
-            (step-type (infer-core-term global-env kernel-context step-term))
-            (index-term (core-wf-rec-index term))
-            (depth (erase-context-depth context)))
+            (step-type
+              (force-semantic-value
+               (infer-core-term global-env kernel-context step-term)))
+            (step-binders
+              (core-pi-group-binders (sem-pi-group-term step-type)))
+            (domains (sem-acc-type-types evidence-type))
+            (index-terms (core-wf-rec-indices term))
+            (erased-indices nil))
+       (loop for index-term in index-terms
+             for domain in domains
+             for binder in step-binders
+             do (unless (core-binder-erased-p binder domain)
+                  (push (erase-check context index-term domain global-env)
+                        erased-indices)))
        (make-erased-wf-rec
         :step (erase-check context step-term step-type global-env)
-        :index (erase-check context index-term
-                            (sem-acc-type-type evidence-type)
-                            global-env)
+        :indices (nreverse erased-indices)
         :span (core-wf-rec-span term))))
     (core-refl
      (erasure-error :proof-term-in-runtime

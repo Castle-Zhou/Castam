@@ -575,7 +575,8 @@
            (try-solve-meta-pattern state (sem-meta-cell right)
                                    (sem-meta-arguments right) left
                                    context depth span)))
-      ((equal-proof-domain-p type)
+      ((or (equal-proof-domain-p type)
+           (acc-proof-domain-p type))
        (values t :equal))
       ((and (sem-universe-p left) (sem-universe-p right))
        (if (and (eq (level-leq (sem-universe-level left)
@@ -926,6 +927,69 @@
                     (unless ok
                       (return-from unify-elab-values (values nil reason)))))
          (values t :equal)))
+      ((and (sem-acc-type-p left) (sem-acc-type-p right))
+       (let ((left-types (sem-acc-type-types left))
+             (right-types (sem-acc-type-types right))
+             (left-indices (sem-acc-type-indices left))
+             (right-indices (sem-acc-type-indices right)))
+         (unless (and (= (length left-types) (length right-types))
+                      (= (length left-indices) (length right-indices))
+                      (= (length left-types) (length left-indices)))
+           (return-from unify-elab-values
+             (values nil :acc-arity-mismatch)))
+         (loop for lt in left-types
+               for rt in right-types
+               do (multiple-value-bind (ok reason)
+                      (unify-elab-types state lt rt context depth span)
+                    (unless ok
+                      (return-from unify-elab-values
+                        (values nil (or reason :acc-type-mismatch))))))
+         (multiple-value-bind (ok reason)
+             (unify-elab-values state
+                                (sem-acc-type-relation left)
+                                (sem-acc-type-relation right)
+                                context depth span
+                                :variable-types variable-types)
+           (unless ok
+             (return-from unify-elab-values
+               (values nil (or reason :acc-relation-mismatch)))))
+         (loop for domain in left-types
+               for li in left-indices
+               for ri in right-indices
+               do (multiple-value-bind (ok reason)
+                      (unify-elab-values state li ri context depth span
+                                         :type domain
+                                         :variable-types variable-types)
+                    (unless ok
+                      (return-from unify-elab-values
+                        (values nil (or reason :acc-index-mismatch))))))
+         (values t :equal)))
+      ((or (sem-acc-type-p left) (sem-acc-type-p right))
+       (values nil :head-mismatch))
+      ((and (sem-blocked-wf-rec-p left) (sem-blocked-wf-rec-p right))
+       (multiple-value-bind (ok reason)
+           (unify-elab-values state
+                              (sem-blocked-wf-rec-step left)
+                              (sem-blocked-wf-rec-step right)
+                              context depth span
+                              :variable-types variable-types)
+         (unless ok
+           (return-from unify-elab-values
+             (values nil (or reason :wf-rec-step)))))
+       (let ((left-indices (sem-blocked-wf-rec-indices left))
+             (right-indices (sem-blocked-wf-rec-indices right)))
+         (unless (= (length left-indices) (length right-indices))
+           (return-from unify-elab-values
+             (values nil :wf-rec-arity)))
+         (loop for li in left-indices
+               for ri in right-indices
+               do (multiple-value-bind (ok reason)
+                      (unify-elab-values state li ri context depth span
+                                         :variable-types variable-types)
+                    (unless ok
+                      (return-from unify-elab-values
+                        (values nil (or reason :wf-rec-index))))))
+         (values t :equal)))
       ((and (sem-neutral-p left)
             (or (sem-choice-type-p right)
                 (sem-newtype-type-p right))
@@ -940,7 +1004,9 @@
         state right left context depth span))
       (t
        (multiple-value-bind (ok reason)
-           (convert-canonical left right)
+           (if type
+               (convert-value type left right :variable-types variable-types)
+               (convert-canonical left right :variable-types variable-types))
          (values ok (or reason :unify-failed)))))))
 
 (defun unify-elab-types (state left right context depth span)
