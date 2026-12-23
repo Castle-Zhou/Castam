@@ -978,27 +978,59 @@
            (core-signature-proof-result-p
             (sem-pi-group-term declared-type)))))
 
-(defun erase-program (checked-program)
+(defun cached-prelude-snapshot ()
+  (let ((entry (assoc *prelude-source* *prelude-snapshot-cache* :test #'string=)))
+    (when entry (cdr entry))))
+
+(defun erase-core-definition (definition global-env)
+  (let* ((signature (core-definition-signature definition))
+         (declared-type (eval-core signature nil global-env)))
+    (unless (or (eq (core-definition-kind definition) :oracle)
+                (type-level-signature-p declared-type)
+                (core-definition-result-erased-p definition)
+                (erased-result-signature-p declared-type))
+      (let* ((context (make-erase-context))
+             (erased-body
+               (erase-check context
+                            (core-definition-body definition)
+                            declared-type
+                            global-env)))
+        (make-erased-definition
+         :id (core-definition-id definition)
+         :body erased-body)))))
+
+(defun ensure-prelude-erased-definitions (snapshot global-env)
+  (or (prelude-snapshot-erased-definitions snapshot)
+      (let ((table (make-hash-table :test #'eq)))
+        (dolist (definition (prelude-snapshot-definitions snapshot))
+          (let ((erased (erase-core-definition definition global-env)))
+            (setf (gethash definition table) (or erased :erased))))
+        (setf (prelude-snapshot-erased-definitions snapshot) table)
+        table)))
+
+(defun erase-program (checked-program &key definition-cache)
   (let* ((global-env (checked-program-global-env checked-program))
+         (snapshot (cached-prelude-snapshot))
+         (prelude-cache
+           (when snapshot
+             (ensure-prelude-erased-definitions snapshot global-env)))
          (erased-definitions nil))
     (dolist (definition (or (checked-program-runtime-definitions checked-program)
                             (checked-program-definitions checked-program)))
-      (let* ((signature (core-definition-signature definition))
-             (declared-type (eval-core signature nil global-env)))
-        (unless (or (eq (core-definition-kind definition) :oracle)
-                    (type-level-signature-p declared-type)
-                    (core-definition-result-erased-p definition)
-                    (erased-result-signature-p declared-type))
-          (let* ((context (make-erase-context))
-                 (erased-body
-                   (erase-check context
-                                (core-definition-body definition)
-                                declared-type
-                                global-env)))
-            (push (make-erased-definition
-                   :id (core-definition-id definition)
-                   :body erased-body)
-                  erased-definitions)))))
+      (let ((cached (or (when prelude-cache
+                          (gethash definition prelude-cache))
+                        (when definition-cache
+                          (gethash definition definition-cache)))))
+        (cond
+          ((eq cached :erased) nil)
+          (cached (push cached erased-definitions))
+          (t
+           (let ((erased (erase-core-definition definition global-env)))
+             (when definition-cache
+               (setf (gethash definition definition-cache)
+                     (or erased :erased)))
+             (when erased
+               (push erased erased-definitions)))))))
     (make-erased-program
      :definitions (nreverse erased-definitions)
      :oracles (checked-program-oracles checked-program))))

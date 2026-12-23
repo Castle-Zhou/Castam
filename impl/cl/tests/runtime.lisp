@@ -796,3 +796,51 @@ main: () -> Nat = () => ack(2, 2)")
         (no-proof-globals ack-body)))
     (let ((result (castam:run-source source)))
       (is (equal "7" (castam::oracle-format-value result))))))
+
+(test erase-program-caches-prelude-definitions
+  (let* ((checked1 (elab-ok "main: () -> Int = () => 1"))
+         (checked2 (elab-ok "main: () -> Int = () => 2"))
+         (erased1 (castam::erase-program checked1))
+         (erased2 (castam::erase-program checked2))
+         (std-def-1
+           (find-if (lambda (def)
+                      (castam::module-prefix-p
+                       (castam::erased-definition-id def) "std"))
+                    (castam::erased-program-definitions erased1)))
+         (std-def-2
+           (when std-def-1
+             (erased-definition-of
+              erased2 (castam::erased-definition-id std-def-1)))))
+    (is (not (null std-def-1)))
+    (is (eq std-def-1 std-def-2))
+    (is (not (eq (erased-definition-of erased1 "main:main")
+                 (erased-definition-of erased2 "main:main"))))
+    (let ((castam::*prelude-snapshot-cache* nil))
+      (let* ((isolated-checked (elab-ok "main: () -> Int = () => 3"))
+             (isolated-erased (castam::erase-program isolated-checked))
+             (isolated-std-def
+               (erased-definition-of
+                isolated-erased (castam::erased-definition-id std-def-1))))
+        (is (not (null isolated-std-def)))
+        (is (not (eq std-def-1 isolated-std-def)))))
+    (is (equal "1"
+               (castam::oracle-format-value
+                (castam:run-source "main: () -> Int = () => 1"))))
+    (is (equal "True"
+               (castam::oracle-format-value
+                (castam:run-source "main: () -> Bool = () => \"a\" != \"b\""))))))
+
+(test erase-program-definition-cache-reuses-and-isolates
+  (let* ((checked (elab-ok "helper: (x: Int) -> Int = (x: Int) => x + 1
+main: () -> Int = () => helper(41)"))
+         (cache-a (make-hash-table :test #'eq))
+         (cache-b (make-hash-table :test #'eq))
+         (erased1 (castam::erase-program checked :definition-cache cache-a))
+         (erased2 (castam::erase-program checked :definition-cache cache-a))
+         (erased3 (castam::erase-program checked :definition-cache cache-b))
+         (helper1 (erased-definition-of erased1 "main:helper"))
+         (helper2 (erased-definition-of erased2 "main:helper"))
+         (helper3 (erased-definition-of erased3 "main:helper")))
+    (is (not (null helper1)))
+    (is (eq helper1 helper2))
+    (is (not (eq helper1 helper3)))))

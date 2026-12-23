@@ -10037,7 +10037,8 @@
   source
   state
   definitions
-  semantic-info)
+  semantic-info
+  erased-definitions)
 
 (defvar *prelude-snapshot-cache* nil)
 (defvar *prelude-parse-count* 0)

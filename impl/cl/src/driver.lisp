@@ -362,7 +362,7 @@
               nil)))))))
 
 (defun run-checked-program
-    (checked-program module-name entry &key (args nil))
+    (checked-program module-name entry &key (args nil) definition-cache)
   (multiple-value-bind (declared-type function-term diagnostic)
       (resolve-entry-target checked-program module-name entry)
     (when diagnostic
@@ -391,7 +391,9 @@
                      entry-id)
              :details (list :entry entry-id))))
         (handler-case
-            (let* ((erased-program (erase-program checked-program))
+            (let* ((erased-program
+                     (erase-program checked-program
+                                    :definition-cache definition-cache))
                    (entry-arguments
                      (if (eq kind :osworld)
                          (list

@@ -504,3 +504,62 @@ export { inc }" stream))
     (is (search "exited with code 0" output))
     (is (search "7" output))
     (is (search "repl/with-world-entry-type" error-output))))
+
+(test repl-session-caches-program-and-erased-definitions
+  (let ((root (repl-temp-directory)))
+    (unwind-protect
+         (let* ((file (merge-pathnames "defs.ctm" root))
+                (out (make-string-output-stream))
+                (err (make-string-output-stream))
+                (session (castam::make-repl-session
+                          :module-name "repl"
+                          :project-root root
+                          :output out
+                          :error-output err
+                          :counter 0)))
+           (with-open-file (stream file
+                                   :direction :output
+                                   :if-exists :supersede
+                                   :external-format :utf-8)
+             (write-string "addOne: Int -> Int = x => x + 1" stream))
+           (castam::repl-load-file session (namestring file))
+           (let ((program-after-load (castam::repl-session-cached-program session)))
+             (is (not (null program-after-load)))
+             (is (null (castam::repl-session-cached-erased-definitions session)))
+             (castam::repl-execute-pending session "addOne(41)")
+             (let ((cache-after-eval
+                     (castam::repl-session-cached-erased-definitions session)))
+               (is (eq program-after-load
+                       (castam::repl-session-cached-program session)))
+               (is (not (null cache-after-eval)))
+               (is (plusp (hash-table-count cache-after-eval)))
+               (castam::repl-execute-pending session "addOne(10)")
+               (is (eq program-after-load
+                       (castam::repl-session-cached-program session)))
+               (is (eq cache-after-eval
+                       (castam::repl-session-cached-erased-definitions session)))
+               ;; Failed definition rolls back entries without dropping cache
+               (castam::repl-execute-pending session "bad: Int = \"oops\"")
+               (is (eq program-after-load
+                       (castam::repl-session-cached-program session)))
+               (is (eq cache-after-eval
+                       (castam::repl-session-cached-erased-definitions session)))
+               ;; Reload invalidates erased cache and picks up new file content
+               (with-open-file (stream file
+                                       :direction :output
+                                       :if-exists :supersede
+                                       :external-format :utf-8)
+                 (write-string "addOne: Int -> Int = x => x + 100" stream))
+               (castam::repl-reload-files session)
+               (is (not (eq program-after-load
+                            (castam::repl-session-cached-program session))))
+               (is (null (castam::repl-session-cached-erased-definitions session)))
+               (castam::repl-execute-pending session "addOne(1)")))
+           (castam::repl-handle-command session ":reset" "")
+           (is (null (castam::repl-session-cached-program session)))
+           (is (null (castam::repl-session-cached-erased-definitions session)))
+           (let ((output (get-output-stream-string out)))
+             (is (search "42" output))
+             (is (search "11" output))
+             (is (search "101" output))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))

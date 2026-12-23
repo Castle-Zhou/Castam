@@ -388,11 +388,45 @@
   interface
   definitions
   semantic-info
-  oracle-bindings)
+  oracle-bindings
+  erased-definitions)
 
 (defvar *module-analysis-cache* (make-hash-table :test #'equal))
 (defvar *module-analysis-cache-hits* 0)
 (defvar *module-analysis-cache-misses* 0)
+
+(defun build-module-erased-definition-cache (checked)
+  (let ((owner-table (make-hash-table :test #'eq))
+        (cache-table (make-hash-table :test #'eq))
+        (runtime-defs (or (checked-program-runtime-definitions checked)
+                          (checked-program-definitions checked)))
+        (runtime-set (make-hash-table :test #'eq)))
+    (dolist (def runtime-defs)
+      (setf (gethash def runtime-set) t))
+    (maphash (lambda (k entry)
+               (declare (ignore k))
+               (let ((entry-erased
+                       (module-analysis-cache-entry-erased-definitions entry)))
+                 (dolist (def (module-analysis-cache-entry-definitions entry))
+                   (when (gethash def runtime-set)
+                     (setf (gethash def owner-table) entry)
+                     (when entry-erased
+                       (let ((val (gethash def entry-erased)))
+                         (when val
+                           (setf (gethash def cache-table) val))))))))
+             *module-analysis-cache*)
+    (values cache-table owner-table)))
+
+(defun commit-module-erased-definition-cache (cache-table owner-table)
+  (maphash (lambda (def entry)
+             (let ((val (gethash def cache-table)))
+               (when val
+                 (let ((entry-table
+                         (or (module-analysis-cache-entry-erased-definitions entry)
+                             (setf (module-analysis-cache-entry-erased-definitions entry)
+                                   (make-hash-table :test #'eq)))))
+                   (setf (gethash def entry-table) val)))))
+           owner-table))
 
 (defun module-analysis-fingerprint (source fingerprints)
   (let ((path (module-source-analysis-path source)))
@@ -741,18 +775,21 @@
         (unless (core-record-type-p signature)
           (module-fail :invalid-project-manifest
                        "project manifest export must be a configuration record"))
-        (let* ((erased (erase-program checked))
-               (erased-definition
-                 (find "project:$export"
-                       (erased-program-definitions erased)
-                       :key #'erased-definition-id :test #'string=)))
-          (unless erased-definition
-            (module-fail :invalid-project-manifest
-                         "project manifest export has no runtime value"))
-          (let* ((raw (eval-erased-term
-                       (erased-definition-body erased-definition) erased))
-                 (fields (core-record-type-fields signature))
-                 (slots (if (rt-record-p raw) (rt-record-slots raw) nil)))
+        (multiple-value-bind (module-cache owner-table)
+            (build-module-erased-definition-cache checked)
+          (let* ((erased (erase-program checked :definition-cache module-cache))
+                 (erased-definition
+                   (find "project:$export"
+                         (erased-program-definitions erased)
+                         :key #'erased-definition-id :test #'string=)))
+            (commit-module-erased-definition-cache module-cache owner-table)
+            (unless erased-definition
+              (module-fail :invalid-project-manifest
+                           "project manifest export has no runtime value"))
+            (let* ((raw (eval-erased-term
+                         (erased-definition-body erased-definition) erased))
+                   (fields (core-record-type-fields signature))
+                   (slots (if (rt-record-p raw) (rt-record-slots raw) nil)))
             (unless (and (rt-record-p raw)
                          (= (length fields) (length slots)))
               (module-fail :invalid-project-manifest
@@ -814,7 +851,7 @@
                  :main-module main-module
                  :entry entry
                  :manifest-p t
-                 :search-roots search-roots)))))))))
+                 :search-roots search-roots))))))))))
 
 (defun load-project-config (root)
   (let* ((directory-string
@@ -944,9 +981,15 @@
                               (project-config-entry config)
                               (unless (project-config-manifest-p config)
                                 "main"))))
-                    (run-checked-program
-                     checked effective-module effective-entry
-                     :args args))))))
+                    (multiple-value-bind (module-cache owner-table)
+                        (build-module-erased-definition-cache checked)
+                      (unwind-protect
+                           (run-checked-program
+                            checked effective-module effective-entry
+                            :args args
+                            :definition-cache module-cache)
+                        (commit-module-erased-definition-cache
+                         module-cache owner-table))))))))
     (castam-elaboration-error (condition)
       (castam-elaboration-error-diagnostic condition))
     (erasure-error (condition)

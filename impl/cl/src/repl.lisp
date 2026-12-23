@@ -12,7 +12,33 @@
   output
   error-output
   counter
-  history)
+  history
+  cached-source
+  cached-program
+  cached-erased-definitions)
+
+(defun repl-invalidate-cache (session)
+  (setf (repl-session-cached-source session) nil
+        (repl-session-cached-program session) nil
+        (repl-session-cached-erased-definitions session) nil))
+
+(defun repl-update-program-cache (session source program)
+  (setf (repl-session-cached-source session) source
+        (repl-session-cached-program session) program
+        (repl-session-cached-erased-definitions session) nil))
+
+(defun repl-erased-definition-cache (session)
+  (or (repl-session-cached-erased-definitions session)
+      (setf (repl-session-cached-erased-definitions session)
+            (make-hash-table :test #'eq))))
+
+(defun repl-ensure-cached-program (session)
+  (or (repl-session-cached-program session)
+      (let* ((source (repl-session-source session))
+             (program (parse-program-raw source)))
+        (setf (repl-session-cached-source session) source
+              (repl-session-cached-program session) program)
+        program)))
 
 (defparameter *repl-format-module-name* "main")
 (defvar *repl-binder-scope* nil)
@@ -838,7 +864,7 @@
     (nreverse names)))
 
 (defun repl-expression-program (session expression name)
-  (let* ((program (parse-program-raw (repl-session-source session)))
+  (let* ((program (repl-ensure-cached-program session))
          (items (surface-program-items program))
          (binding
            (make-surface-binding
@@ -1084,7 +1110,11 @@
                    (repl-definition-type-doc checked id module-name))
                  (type-string (repl-format-doc-string type-doc)))
             (handler-case
-                (let* ((erased-program (erase-program checked))
+                (let* ((erased-program
+                         (erase-program
+                          checked
+                          :definition-cache
+                          (repl-erased-definition-cache session)))
                        (erased-definition
                          (find id
                                (erased-program-definitions erased-program)
@@ -1277,7 +1307,11 @@
                (repl-session-error-output session))
               (return-from repl-run-with-world-expression))
             (handler-case
-                (let* ((erased-program (erase-program checked))
+                (let* ((erased-program
+                         (erase-program
+                          checked
+                          :definition-cache
+                          (repl-erased-definition-cache session)))
                        (erased-definition
                          (find id
                                (erased-program-definitions erased-program)
@@ -1347,17 +1381,19 @@
             (dolist (diagnostic parse-diagnostics)
               (repl-print-diagnostic diagnostic
                                      (repl-session-error-output session))))
-          (let ((result
-                  (let ((*diagnostic-source*
-                          (repl-session-source session)))
-                    (repl-check-session-program session full-program))))
+          (let* ((full-source (repl-session-source session))
+                 (result
+                   (let ((*diagnostic-source* full-source))
+                     (repl-check-session-program session full-program))))
             (if (repl-print-analysis-diagnostics result session)
                 (setf (repl-session-entries session) old-entries)
-                (let ((names (repl-defined-names program)))
-                  (if names
-                      (repl-write-line (repl-session-output session)
-                                       "defined ~{~A~^, ~}" names)
-                      (repl-write-line (repl-session-output session) "ok")))))))))
+                (progn
+                  (repl-update-program-cache session full-source full-program)
+                  (let ((names (repl-defined-names program)))
+                    (if names
+                        (repl-write-line (repl-session-output session)
+                                         "defined ~{~A~^, ~}" names)
+                        (repl-write-line (repl-session-output session) "ok"))))))))))
 
 (defun repl-execute-pending (session source)
   (multiple-value-bind (kind parsed diagnostic)
@@ -1461,14 +1497,17 @@
                   (dolist (diagnostic parse-diagnostics)
                     (repl-print-diagnostic
                      diagnostic (repl-session-error-output session))))
-                (let ((result
-                        (let ((*diagnostic-source*
-                                (repl-session-source session)))
-                          (repl-check-session-program session full-program))))
+                (let* ((full-source (repl-session-source session))
+                       (result
+                         (let ((*diagnostic-source* full-source))
+                           (repl-check-session-program session full-program))))
                   (if (repl-print-analysis-diagnostics result session)
                       (setf (repl-session-entries session) old-entries)
-                      (repl-write-line (repl-session-output session)
-                                       "loaded ~A" path))))))
+                      (progn
+                        (repl-update-program-cache
+                         session full-source full-program)
+                        (repl-write-line (repl-session-output session)
+                                         "loaded ~A" path)))))))
       (error (condition)
         (repl-write-line (repl-session-error-output session)
                          "cannot read ~A: ~A" path condition)))))
@@ -1502,14 +1541,17 @@
                   (dolist (diagnostic parse-diagnostics)
                     (repl-print-diagnostic
                      diagnostic (repl-session-error-output session))))
-                (let ((result
-                        (let ((*diagnostic-source*
-                                (repl-session-source session)))
-                          (repl-check-session-program session full-program))))
+                (let* ((full-source (repl-session-source session))
+                       (result
+                         (let ((*diagnostic-source* full-source))
+                           (repl-check-session-program session full-program))))
                   (if (repl-print-analysis-diagnostics result session)
                       (setf (repl-session-entries session) old-entries)
-                      (repl-write-line (repl-session-output session)
-                                       "reloaded")))))))))
+                      (progn
+                        (repl-update-program-cache
+                         session full-source full-program)
+                        (repl-write-line (repl-session-output session)
+                                         "reloaded"))))))))))
 
 (defun repl-command-line-p (line)
   (let ((trimmed (repl-trim line)))
@@ -1590,6 +1632,7 @@
     ((string= command ":reset")
      (setf (repl-session-entries session) nil
            (repl-session-counter session) 0)
+     (repl-invalidate-cache session)
      (repl-write-line (repl-session-output session) "reset")
      (values t nil))
     ((string= command ":run")
