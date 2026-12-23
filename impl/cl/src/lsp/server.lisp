@@ -885,6 +885,16 @@
      :context-binders
      (semantic-occurrence-context-binders occurrence))))
 
+(defun lsp-semantic-type-alias-expandable-p (type)
+  (let* ((value (and type
+                     (handler-case
+                         (force-semantic-value type)
+                       (error () nil))))
+         (source (and value (semantic-type-source value))))
+    (and source
+         (eq (sem-type-source-kind source) :alias)
+         (sem-type-source-expandable-p source))))
+
 (defun lsp-format-core-signature (signature module-name)
   (handler-case
       (let ((*repl-format-module-name* (or module-name "main")))
@@ -1288,8 +1298,10 @@
                        (display-type
                          (lsp-format-occurrence-type occurrence module-name))
                        (expanded-type
-                         (lsp-format-occurrence-type
-                          occurrence module-name :expand t))
+                         (when (lsp-semantic-type-alias-expandable-p
+                                (semantic-occurrence-type occurrence))
+                           (lsp-format-occurrence-type
+                            occurrence module-name :expand t)))
                        (occurrence-newtype-expansion
                          (lsp-semantic-newtype-chain-lines
                           (semantic-occurrence-type occurrence) module-name))
@@ -1306,7 +1318,9 @@
                             module-name
                             (list (lsp-workspace-entry-id entry)))))
                        (entry-expansion
-                         (when (and entry-expansion-core
+                         (when (and entry
+                                    (lsp-workspace-entry-type-level-p entry)
+                                    entry-expansion-core
                                     (not (core-newtype-p
                                           entry-expansion-core)))
                            (lsp-format-core-signature
@@ -1364,7 +1378,10 @@
                                     (list (lsp-workspace-entry-id
                                            entry)))))
                                (entry-expansion
-                                 (when (and entry-expansion-core
+                                 (when (and entry
+                                            (lsp-workspace-entry-type-level-p
+                                             entry)
+                                            entry-expansion-core
                                             (not (core-newtype-p
                                                   entry-expansion-core)))
                                    (lsp-format-core-signature
@@ -4567,6 +4584,9 @@
      (lsp-token-type-index "constructor"))
     ((lsp-workspace-entry-type-level-p entry)
      (lsp-token-type-index "type"))
+    ((and (core-pi-group-p (lsp-workspace-entry-signature entry))
+          (not (lsp-workspace-entry-type-level-p entry)))
+     (lsp-token-type-index "function"))
     (t
      (case (lsp-workspace-entry-kind entry)
        ((:inductive :nominal :choice :record-type :builtin-type)

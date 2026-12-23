@@ -390,6 +390,46 @@ named = ?todo"))
     (is (format-source-ast-equal-p source))
     (is (search "else !y" (format-ok source)))))
 
+(test format-import-bindings-stay-adjacent-to-import-impl
+  (is (equal "Q @ { Queue } = import(\"std/queue\")
+importImpl \"std/queue\"
+M = import(\"std/map\")
+importImpl \"std/map\"
+"
+             (format-ok "Q @ { Queue } = import(\"std/queue\")
+importImpl \"std/queue\"
+M = import(\"std/map\")
+importImpl \"std/map\""))))
+
+(test format-infix-operator-breaks
+  (is (equal "dotRowCol: (Matrix, Fin(3), Matrix, Fin(3)) -> Int
+dotRowCol = (a, i, b, j) =>
+  cellAt(a, i, 0) * cellAt(b, 0, j)
+    + cellAt(a, i, 1) * cellAt(b, 1, j)
+    + cellAt(a, i, 2) * cellAt(b, 2, j)
+"
+             (format-ok "dotRowCol: (Matrix, Fin(3), Matrix, Fin(3)) -> Int
+dotRowCol = (a, i, b, j) =>
+  cellAt(a, i, 0) * cellAt(b, 0, j) + cellAt(a, i, 1) * cellAt(b, 1, j) + cellAt(a, i, 2) * cellAt(b, 2, j)
+")))
+  (is (equal "x = superLongFunctionName(aaaaaaaaaaaaaaa, bbbbbbbbbbbbbbb)
+  * anotherLongFunctionName(ccccccccccccccc, ddddddddddddddd)
+  + extraTerm(eeeeeeeeeeeee)
+"
+             (format-ok "x = superLongFunctionName(aaaaaaaaaaaaaaa, bbbbbbbbbbbbbbb) * anotherLongFunctionName(ccccccccccccccc, ddddddddddddddd) + extraTerm(eeeeeeeeeeeee)")))
+  (let ((source "y = a && bbbbbbbbbbbbbbbbbbbbbbbb && cccccccccccccccccccccc && ddddddddddddddddddd
+"))
+    (is (equal "y = a
+  && bbbbbbbbbbbbbbbbbbbbbbbb
+  && cccccccccccccccccccccc
+  && ddddddddddddddddddd
+"
+               (format-ok source)))
+    (is (format-source-ast-equal-p source)))
+  (is (equal "plus = a + b
+"
+             (format-ok "plus = a + b"))))
+
 (test format-rewrite-block
   (let* ((source "f <-
   (@S(k), m) => rewrite { plusComm(k, m), plusS(m, k), Refl }

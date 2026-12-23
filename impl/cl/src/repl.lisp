@@ -62,17 +62,10 @@
   (write-diagnostic-report diagnostic stream))
 
 (defun repl-shorten-global-id (id)
-  (let ((module-prefix (format nil "~A:" *repl-format-module-name*)))
-    (cond
-      ((string= id "std:Type") "Type")
-      ((and (>= (length id) 4)
-            (string= "std:" id :end2 4))
-       (subseq id 4))
-      ((and (>= (length id) (length module-prefix))
-            (string= module-prefix id
-                     :end2 (length module-prefix)))
-       (subseq id (length module-prefix)))
-      (t id))))
+  (let ((colon (position #\: id)))
+    (if colon
+        (subseq id (1+ colon))
+        id)))
 
 (defun repl-multiplicity-prefix (multiplicity)
   (case multiplicity
@@ -226,6 +219,58 @@
                    body
                    (ftext ")"))))))
 
+(defun repl-lam-group-doc (term)
+  (let ((all-binders (core-lam-group-binders term))
+        (scope *repl-binder-scope*)
+        (implicit-docs nil)
+        (explicit-docs nil))
+    (dolist (binder all-binders)
+      (unless (member (core-binder-role binder) '(:dictionary :proof))
+        (let ((doc (let ((*repl-binder-scope* scope))
+                     (repl-binder-doc binder))))
+          (if (eq (core-binder-visibility binder) :implicit)
+              (push doc implicit-docs)
+              (push doc explicit-docs))))
+      (setf scope
+            (cons (unless (repl-binder-anonymous-p binder)
+                    (core-binder-name binder))
+                  scope)))
+    (setf implicit-docs (nreverse implicit-docs)
+          explicit-docs (nreverse explicit-docs))
+    (let* ((prefix
+             (if implicit-docs
+                 (fconcat
+                  (ftext "<")
+                  (fjoin (ftext ", ") implicit-docs)
+                  (ftext ">"))
+                 (fempty)))
+           (parameters
+             (fconcat
+              (ftext "(")
+              (fjoin (ftext ", ") explicit-docs)
+              (ftext ") =>")))
+           (body
+             (let ((*repl-binder-scope* scope))
+               (repl-core-term-doc (core-lam-group-body term)))))
+      (fgroup
+       (fconcat
+        prefix parameters
+        (fnest 2 (fconcat (fline) body)))))))
+
+(defun repl-record-value-doc (term)
+  (let ((entries (core-record-value-entries term)))
+    (if (null entries)
+        (ftext "{}")
+        (repl-doc-delimited
+         "{" "}"
+         (mapcar (lambda (entry)
+                   (fconcat
+                    (ftext (core-record-entry-name entry))
+                    (ftext " = ")
+                    (repl-core-term-doc (core-record-entry-value entry))))
+                 entries)
+         :inner-space t))))
+
 (defun repl-choice-doc (term)
   (let ((constructors (core-choice-constructors term)))
     (if (null constructors)
@@ -354,7 +399,7 @@
     ((core-pi-group-p term)
      (repl-pi-group-doc term))
     ((core-lam-group-p term)
-     (ftext (format nil "~S" (core-term->s-expression term))))
+     (repl-lam-group-doc term))
     ((core-app-group-p term)
      (if (core-equal-application-p term)
          (destructuring-bind (left right) (core-app-group-arguments term)
@@ -367,7 +412,8 @@
          (let* ((function (core-app-group-function term))
                 (function-doc
                   (let ((doc (repl-core-term-doc function)))
-                    (if (core-pi-group-p function)
+                    (if (or (core-pi-group-p function)
+                            (core-lam-group-p function))
                         (fconcat (ftext "(") doc (ftext ")"))
                         doc))))
            (fconcat
@@ -407,6 +453,8 @@
      (repl-choice-doc term))
     ((core-record-type-p term)
      (repl-record-type-doc term))
+    ((core-record-value-p term)
+     (repl-record-value-doc term))
     ((core-newtype-p term)
      (repl-core-term-doc (core-newtype-underlying term)))
     ((core-multiplicity-p term)

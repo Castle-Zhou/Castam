@@ -694,7 +694,7 @@ namespace Char = {
   oracle fromInt: Int -> Maybe(Char)
 }
 
-lengthVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
+lengthVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> Nat)
 lengthVect <- <A: Type, n: erase Nat>(
   (@Nil) => Z
   <| (@Cons(x, rest)) => S(lengthVect(rest))
@@ -703,52 +703,61 @@ lengthVect <- <A: Type, n: erase Nat>(
 lengthArray: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
 lengthArray = <A: Type, n: erase Nat>(arr) => lengthVect(Array.toVect(arr))
 
-headVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A)
+headVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A))
 headVect <- <A: Type, n: erase Nat>(
   (@Nil) => None
   <| (@Cons(x, rest)) => Some(x)
 )
 
-toListVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
+toListVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> List(A))
 toListVect <- <A: Type, n: erase Nat>(
   (@Nil) => Nil
   <| (@Cons(x, rest)) => Cons(x, toListVect(rest))
 )
 
 integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
-integerToFin <- (i, @Z) => None
+integerToFin <-
+  (i, @Z) => None
   <| (i, @S(k)) =>
-    if ltInt(i, 0) then None
-    else if eqInt(i, 0) then Some(FZ)
+    if ltInt(i, 0) then
+      None
+    else if eqInt(i, 0) then
+      Some(FZ)
     else
       let r = integerToFin(addInt(i, negInt(1)), k) in
-      r |> ((@Some(f)) => Some(FS(f)) <| (@None) => None)
+      r |> (
+        (@Some(f)) => Some(FS(f))
+        <| (@None) => None
+      )
 
 namespace Array = {
-  getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
+  getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A),
   getAt = <A: Type>(n, i, arr) =>
     let r = integerToFin(i, n) in
-    r |> ((@Some(fi)) => Some(Array.at(fi, arr)) <| (@None) => None)
+    r |> (
+      (@Some(fi)) => Some(Array.at(fi, arr))
+      <| (@None) => None
+    )
 }
 
-tailVect: total <A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A)
+tailVect: total (<A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A))
 tailVect <- <A: Type, n: erase Nat>(
   (@Cons(x, rest)) => rest
 )
 
-mapVect: total <A: Type, B: Type, n: erase Nat>(A -> B, Vect(n, A)) ->
-  Vect(n, B)
+mapVect: total (<A: Type, B: Type, n: erase Nat>(A -> B, Vect(n, A)) ->
+  Vect(n, B))
 mapVect <- <A: Type, B: Type, n: erase Nat>(
   (f, @Nil) => Nil
   <| (f, @Cons(x, rest)) => Cons(f(x), mapVect(f, rest))
 )
 
-zipWithVect: total <A: Type, B: Type, C: Type, n: erase Nat>(
+zipWithVect: total (<A: Type, B: Type, C: Type, n: erase Nat>(
   (A, B) -> C,
   Vect(n, A),
   Vect(n, B)
 ) ->
-  Vect(n, C)
+  Vect(n, C))
 zipWithVect <- <A: Type, B: Type, C: Type, n: erase Nat>(
   (f, @Nil, @Nil) => Nil
   <| (f, @Cons(x, rest), @Cons(y, rest2)) =>
@@ -769,8 +778,8 @@ Mul(Nat) = impl {
   mul = (left, right) => mulNat(left, right)
 }
 
-appendVect: total <A: Type, n: erase Nat, m: erase Nat>(Vect(n, A), Vect(m, A)) ->
-  Vect(plus(n, m), A)
+appendVect: total (<A: Type, n: erase Nat, m: erase Nat>(Vect(n, A), Vect(m, A)) ->
+  Vect(plus(n, m), A))
 appendVect <- <A: Type, n: erase Nat, m: erase Nat>(
   (@Nil, ys) => ys
   <| (@Cons(x, rest), ys) => Cons(x, appendVect(rest, ys))
@@ -778,7 +787,7 @@ appendVect <- <A: Type, n: erase Nat, m: erase Nat>(
 
 namespace Array = {
   concat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->
-    Array(plus(n, m), A)
+    Array(plus(n, m), A),
   concat = <A: Type, n: Nat, m: Nat>(xs, ys) =>
     Array.fromVect(appendVect(Array.toVect(xs), Array.toVect(ys)))
 }
@@ -1462,10 +1471,12 @@ escapeStringChar = c =>
 
 showStringLiteral: String -> String
 showStringLiteral = s =>
-  showChar('"') + String.join(
-    "",
-    mapList<Char, String>((c: Char) => escapeStringChar(c), String.toChars(s))
-  ) + showChar('"')
+  showChar('"')
+    + String.join(
+      "",
+      mapList<Char, String>((c: Char) => escapeStringChar(c), String.toChars(s))
+    )
+    + showChar('"')
 
 escapeCharChar: Char -> String
 escapeCharChar = c =>

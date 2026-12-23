@@ -404,6 +404,28 @@
     (surface-implicit-application . 80)
     (t . 100)))
 
+(defun fmt-special-pipe-p (node)
+  (and (surface-infix-p node)
+       (string= (surface-infix-operator node) "|>")
+       (or (surface-branches-p (surface-infix-right node))
+           (surface-lambda-p (surface-infix-right node)))))
+
+(defun fmt-infix-chain-doc (node precedence)
+  (let* ((left (surface-infix-left node))
+         (operator (surface-infix-operator node))
+         (right (surface-infix-right node)))
+    (fconcat
+     (if (and (surface-infix-p left)
+              (= (fmt-infix-precedence (surface-infix-operator left)) precedence)
+              (not (fmt-special-pipe-p left)))
+         (fmt-infix-chain-doc left precedence)
+         (fmt-node left precedence))
+     (fnest 2
+            (fconcat
+             (fline)
+             (ftext (format nil "~A " operator))
+             (fmt-node right (1+ precedence)))))))
+
 (defstruct fmt-render-context
   (non-last-p nil))
 
@@ -804,10 +826,7 @@
             (fsoftline)
             (ftext ")"))))
          (t
-          (fconcat
-           (fmt-node left precedence)
-           (ftext (format nil " ~A " operator))
-           (fmt-node right (1+ precedence)))))))
+          (fgroup (fmt-infix-chain-doc node precedence))))))
     (surface-as
      (fconcat
       (fmt-node (surface-as-expression node) 70)
@@ -1039,10 +1058,19 @@
      (fmt-branch-chain-core (surface-branches-branches node)
                             :layout :expand))))
 
+(defun fmt-import-binding-p (item)
+  (cond
+    ((surface-pattern-binding-p item)
+     (surface-import-p (surface-pattern-binding-value item)))
+    ((surface-binding-p item)
+     (surface-import-p (surface-binding-value item)))
+    (t nil)))
+
 (defun fmt-program-item-group (item)
   (cond
     ((or (surface-import-p item)
-         (surface-import-impl-p item))
+         (surface-import-impl-p item)
+         (fmt-import-binding-p item))
      :import)
     ((or (surface-export-p item)
          (surface-export-impl-p item))

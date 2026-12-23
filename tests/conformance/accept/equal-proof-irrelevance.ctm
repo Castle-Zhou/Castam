@@ -7,5 +7,12 @@ uipProof = (p, q) => Refl
 pathProof: (n: Nat) -> Equal(sym(sym(plusZRight(n))), plusZRight(n))
 pathProof = n => Refl
 
-localSwap: (n: Nat, P: (Equal(plus(n, Z), n)) -> Type, p: Equal(plus(n, Z), n), q: Equal(plus(n, Z), n), v: P(p)) -> P(q)
+localSwap: (
+  n: Nat,
+  P: Equal(plus(n, Z), n) -> Type,
+  p: Equal(plus(n, Z), n),
+  q: Equal(plus(n, Z), n),
+  v: P(p)
+) ->
+  P(q)
 localSwap = (n, P, p, q, v) => v

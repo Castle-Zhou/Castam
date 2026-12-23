@@ -14,6 +14,30 @@
   choice-p
   span)
 
+(defun pattern-constructor-at-sign-p (span)
+  (let ((source *diagnostic-source*))
+    (when (and source
+               (span-start-line span)
+               (span-start-column span)
+               (plusp (span-start-line span))
+               (plusp (span-start-column span)))
+      (let ((line-start 0))
+        (dotimes (i (1- (span-start-line span)))
+          (let ((newline (position #\Newline source :start line-start)))
+            (if newline
+                (setf line-start (1+ newline))
+                (return))))
+        (let ((index (1- (+ line-start (span-start-column span)))))
+          (and (>= index 0)
+               (< index (length source))
+               (char= (char source index) #\@)))))))
+
+(defun pattern-constructor-name-span (pattern)
+  (let ((span (surface-constructor-pattern-span pattern))
+        (name (surface-constructor-pattern-name pattern)))
+    (prefix-span span (length name)
+                 (if (pattern-constructor-at-sign-p span) 1 0))))
+
 (defun pattern-projection-core (path span)
   (let ((core (make-core-var :index 0 :span span)))
     (dolist (key path core)
@@ -69,9 +93,10 @@
     ((surface-named-pattern-p pattern)
      (let* ((name (surface-named-pattern-name pattern))
             (span (surface-named-pattern-span pattern))
+            (name-span (prefix-span span (length name)))
             (seen (ensure-unique-pattern-binding name pattern seen))
             (whole (make-pattern-binding-entry
-                    name subject-type path span multiplicity)))
+                    name subject-type path name-span multiplicity)))
        (multiple-value-bind (sub-bindings sub-seen sub-refutable)
            (elaborate-pattern-node
             state
@@ -609,7 +634,7 @@
                                depth on-fail-core fail-depth span))))
                      (record-semantic-occurrence
                       state :name name
-                      :span (prefix-span span (length name) 1)
+                      :span (pattern-constructor-name-span pattern)
                       :target-kind :constructor
                       :target-id (core-constructor-spec-unique-id spec)
                       :type (constructor-callable-type
@@ -676,7 +701,7 @@
                                          :actual (length arguments))))
         (record-semantic-occurrence
          state :name name
-         :span (prefix-span (surface-span pattern) (length name) 1)
+         :span (pattern-constructor-name-span pattern)
          :target-kind :constructor
          :target-id (core-constructor-spec-unique-id spec)
          :type (constructor-callable-type
@@ -898,7 +923,7 @@
                        :type subject-type
                        :core subject-core
                        :multiplicity multiplicity
-                       :span span)))
+                       :span (prefix-span span (length name)))))
          (compile-pattern-match
           state context subject-core subject-type subject-value
           (surface-named-pattern-pattern pattern)
@@ -1468,7 +1493,7 @@
                :type subject-type
                :core subject-core
                :multiplicity multiplicity
-               :span span)
+               :span (prefix-span span (length name)))
               (branch-pattern-info-bindings inner))
         :kind (branch-pattern-info-kind inner)
         :pattern (branch-pattern-info-pattern inner))))
@@ -1755,9 +1780,8 @@
                      constructor-pattern))
                   (record-semantic-occurrence
                    state :name name
-                   :span (prefix-span (surface-span constructor-pattern)
-                                      (length name) 1)
-                    :target-kind :constructor
+                   :span (pattern-constructor-name-span constructor-pattern)
+                   :target-kind :constructor
                    :target-id (core-constructor-spec-unique-id spec)
                    :type (constructor-callable-type
                           state context choice-type spec payload-types)
