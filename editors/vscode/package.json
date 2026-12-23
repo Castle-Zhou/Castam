@@ -2,7 +2,7 @@
   "name": "castam",
   "displayName": "Castam",
   "description": "Castam language support for Visual Studio Code",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "zhouchenyu",
   "license": "MIT",
   "icon": "icons/icon.png",
@@ -44,6 +44,16 @@
         "language": "ctm",
         "scopeName": "source.ctm",
         "path": "./syntaxes/ctm.tmLanguage.json"
+      },
+      {
+        "path": "./syntaxes/markdown-ctm.injection.json",
+        "scopeName": "markdown.ctm.codeblock",
+        "injectTo": [
+          "text.html.markdown"
+        ],
+        "embeddedLanguages": {
+          "meta.embedded.block.ctm": "ctm"
+        }
       }
     ],
     "commands": [
@@ -128,7 +138,8 @@
         "editor.tabSize": 2,
         "editor.insertSpaces": true
       }
-    }
+    },
+    "markdown.markdownItPlugins": true
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",

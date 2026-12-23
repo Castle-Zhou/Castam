@@ -55,7 +55,7 @@ $ ./impl/cl/dist/castam repl
 
 ## 编辑器支持
 
-- VS Code：扩展位于 `editors/vscode/`。在目录中执行 `npm install && npm run package`，再执行 `code --install-extension castam-0.1.0.vsix` 安装。通过设置 `castam.server.path` 指定 `castam` 可执行文件（默认从 `PATH` 查找 `castam`）。
+- VS Code：扩展位于 `editors/vscode/`。在目录中执行 `npm install && npm run package`，再执行 `code --install-extension castam-0.1.1.vsix` 安装。通过设置 `castam.server.path` 指定 `castam` 可执行文件（默认从 `PATH` 查找 `castam`）。
 - Neovim：配置 `cmd = { "castam", "lsp" }` 与 `filetypes = { "ctm" }` 后即可使用 LSP；语法文件可按需放在 Neovim 配置目录。
 
 ## 语言概览

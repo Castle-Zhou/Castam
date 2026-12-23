@@ -5,6 +5,7 @@ Language support for Castam (`.ctm` files), backed by `castam lsp`.
 ## Features
 
 - Syntax highlighting for `.ctm`, `.d.ctm`, and `.ffi.ctm` files
+- Syntax highlighting for `ctm` / `castam` fenced code blocks in Markdown files and the Markdown preview
 - Language configuration for comments, brackets, and auto-closing pairs
 - Diagnostics, completion, hover, definition, references, rename, signature help
 - Document symbols, workspace symbols, formatting, code actions, inlay hints
@@ -36,7 +37,7 @@ To build an installable VSIX:
 
 ```bash
 npm run package
-code --install-extension castam-0.1.0.vsix
+code --install-extension castam-0.1.1.vsix
 ```
 
 Open `editors/vscode` in VS Code and press `F5` to launch the Extension Development Host.

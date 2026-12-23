@@ -7,9 +7,15 @@ import {
   ServerOptions,
   TransportKind
 } from 'vscode-languageclient/node';
+import { extendMarkdownIt } from './markdown';
 
 let client: LanguageClient | undefined;
+let clientStart: Promise<void> | undefined;
 let outputChannel: vscode.LogOutputChannel | undefined;
+
+export interface CastamExtensionApi {
+  extendMarkdownIt: typeof extendMarkdownIt;
+}
 
 function expandConfiguredPath(value: string, folder?: vscode.WorkspaceFolder): string {
   let expanded = value.trim();
@@ -80,19 +86,39 @@ async function stopClient(): Promise<void> {
 
 async function startClient(): Promise<void> {
   await stopClient();
-  client = createClient();
+  const nextClient = createClient();
+  client = nextClient;
   try {
-    await client.start();
+    await nextClient.start();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     outputChannel?.appendLine(`Failed to start Castam language server: ${message}`);
+    if (client === nextClient) {
+      client = undefined;
+    }
     void vscode.window.showErrorMessage(
       `Castam language server failed to start: ${message}. Set "castam.server.path" to the castam executable.`
     );
   }
 }
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+async function ensureClientStarted(): Promise<void> {
+  if (client) {
+    return;
+  }
+  if (!clientStart) {
+    clientStart = startClient().finally(() => {
+      clientStart = undefined;
+    });
+  }
+  return clientStart;
+}
+
+function hasCtmDocument(): boolean {
+  return vscode.workspace.textDocuments.some((document) => document.languageId === 'ctm');
+}
+
+export async function activate(context: vscode.ExtensionContext): Promise<CastamExtensionApi> {
   outputChannel = vscode.window.createOutputChannel('Castam', { log: true });
   context.subscriptions.push(outputChannel);
 
@@ -104,14 +130,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   context.subscriptions.push(
+    vscode.workspace.onDidOpenTextDocument((document) => {
+      if (document.languageId === 'ctm') {
+        void ensureClientStarted();
+      }
+    })
+  );
+
+  context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(async (event) => {
-      if (event.affectsConfiguration('castam.server.path')) {
+      if (
+        event.affectsConfiguration('castam.server.path') &&
+        (client !== undefined || hasCtmDocument())
+      ) {
         await startClient();
       }
     })
   );
 
-  await startClient();
+  if (hasCtmDocument()) {
+    void ensureClientStarted();
+  }
+
+  return { extendMarkdownIt };
 }
 
 export async function deactivate(): Promise<void> {
