@@ -1,40 +1,42 @@
 import("src/report")
+import("std/map")
 
-Tally = { count: Int, remaining: List(String) }
+nextCount: Maybe(Int) -> Int
+nextCount <- (@Some(n)) => n + 1 <| (@None) => 1
 
-run: (String, List(String)) -> Tally
-run <-
-  (word, @Nil) => { count = 1, remaining = Nil }
-  <| (word, @Cons(other, rest)) =>
-    if other == word then
-      let r = run(word, rest) in
-      { count = r.count + 1, remaining = r.remaining }
-    else { count = 1, remaining = Cons(other, rest) }
+addWord: (String, Map(String, Int)) -> Map(String, Int)
+addWord = (word, counts) =>
+  insert<String, Int>(
+    word,
+    nextCount(lookup<String, Int>(word, counts)),
+    counts
+  )
 
 tally: List(String) -> List(Pair(String, Int))
-tally <-
-  (@Nil) => Nil
-  <| (@Cons(word, rest)) =>
-    let r = run(word, rest) in
-    Cons({ first = word, second = r.count }, tally(r.remaining))
+tally = words =>
+  toList<String, Int>(
+    foldl<String, Map(String, Int)>(
+      (counts: Map(String, Int), word: String) => addWord(word, counts),
+      empty<String, Int>(),
+      words
+    )
+  )
 
-isEmpty: List(String) -> Bool
-isEmpty = (@Nil) => True <| (@Cons(_, _)) => False
+isEmptyArgs: List(String) -> Bool
+isEmptyArgs = (@Nil) => True <| (@Cons(_, _)) => False
 
 chooseText: List(String) -> String
 chooseText = args =>
-  if isEmpty(args) then defaultText else String.join(" ", args)
+  if isEmptyArgs(args) then defaultText else String.join(" ", args)
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ world, io, args } = os.start(w0) in
-  let @ = { text = chooseText(args) } in
-  let words = sort<String>(
-    mapList<String, String>(String.toLower, String.words(text))
-  ) in
+  let text = chooseText(args) in
+  let words = mapList<String, String>(String.toLower, String.words(text)) in
   let report = formatCounts(tally(words)) in
   do (io, world) {
-    let! _ = os.print(report + "\n") in
+    let! _ = os.println(report) in
     os.exit
   }
 

@@ -1,0 +1,311 @@
+defaultTodoPath: String = "/tmp/castam-todo.txt"
+
+envOr: (String, Maybe(String)) -> String
+envOr = (default, value) =>
+  value |> (
+    (@Some(path)) => path
+    <| (@None) => default
+  )
+
+TodoItem = { done: Bool, title: String }
+
+TodoList = List(TodoItem)
+
+CommandResult = {
+  success: Bool,
+  changed: Bool,
+  items: TodoList,
+  output: String
+}
+
+parseLine: String -> Maybe(TodoItem)
+parseLine = line =>
+  String.split(line, "\t") |> (
+    (@Cons(flag, @Cons(title, @Nil))) =>
+      Some({ done = flag == "1", title = title })
+    <| _ => None
+  )
+
+parseItems: List(String) -> Result(TodoList, String)
+parseItems <-
+  (@Nil) => Ok(Nil)
+  <| (@Cons(line, rest)) =>
+    if String.trim(line) == "" then
+      parseItems(rest)
+    else
+      parseLine(line) |> (
+        (@Some(item)) =>
+          parseItems(rest) |> (
+            (@Ok(items)) => Ok(Cons(item, items))
+            <| (@Err(message)) => Err(message)
+          )
+        <| (@None) => Err("invalid todo line: " + show(line))
+      )
+
+showItem: (Int, TodoItem) -> String
+showItem = (index, item) =>
+  "["
+    + (if item.done then "x" else " ")
+    + "] "
+    + show(index)
+    + ". "
+    + item.title
+
+renderItems: (Int, TodoList) -> List(String)
+renderItems <-
+  (index, @Nil) => Nil
+  <| (index, @Cons(item, rest)) =>
+    Cons(showItem(index, item), renderItems(index + 1, rest))
+
+hasNoTodos: TodoList -> Bool
+hasNoTodos = (@Nil) => True <| (@Cons(_, _)) => False
+
+renderTodo: TodoList -> String
+renderTodo = items =>
+  if hasNoTodos(items) then
+    "(no todos)"
+  else
+    String.join("\n", renderItems(0, items))
+
+encodeItem: TodoItem -> String
+encodeItem = item => (if item.done then "1" else "0") + "\t" + item.title
+
+encodeItems: TodoList -> List(String)
+encodeItems = items => mapList<TodoItem, String>(encodeItem, items)
+
+encodeTodo: TodoList -> String
+encodeTodo = items => String.join("\n", encodeItems(items))
+
+addItem: (String, TodoList) -> TodoList
+addItem <-
+  (title, @Nil) => Cons({ done = False, title = title }, Nil)
+  <| (title, @Cons(item, rest)) => Cons(item, addItem(title, rest))
+
+markDone: (Int, TodoList) -> { changed: Bool, items: TodoList }
+markDone <-
+  (index, @Nil) => { changed = False, items = Nil }
+  <| (index, @Cons(item, rest)) =>
+    if index == 0 then {
+      changed = True,
+      items = Cons({ done = True, title = item.title }, rest)
+    } else
+      let updated = markDone(index - 1, rest) in
+      { changed = updated.changed, items = Cons(item, updated.items) }
+
+removeAt: (Int, TodoList) -> { changed: Bool, items: TodoList }
+removeAt <-
+  (index, @Nil) => { changed = False, items = Nil }
+  <| (index, @Cons(item, rest)) =>
+    if index == 0 then { changed = True, items = rest } else
+      let updated = removeAt(index - 1, rest) in
+      { changed = updated.changed, items = Cons(item, updated.items) }
+
+commandOf: List(String) -> String
+commandOf = (@Nil) => "list" <| (@Cons(command, _)) => command
+
+restOf: List(String) -> List(String)
+restOf = (@Nil) => Nil <| (@Cons(_, rest)) => rest
+
+titleOf: List(String) -> String
+titleOf = args => String.join(" ", args)
+
+parseIndex: List(String) -> Maybe(Int)
+parseIndex = args =>
+  args |> (
+    (@Nil) => None
+    <| (@Cons(text, _)) =>
+      Int.parse(text) |> (
+        (@Some(index)) => (if index >= 0 then Some(index) else None)
+        <| (@None) => None
+      )
+  )
+
+runCommand: (String, List(String), TodoList) -> CommandResult
+runCommand = (command, args, items) =>
+  if command == "list" then {
+    success = True,
+    changed = False,
+    items = items,
+    output = renderTodo(items)
+  } else if command == "add" then
+    let title = titleOf(args) in
+    if title == "" then {
+      success = False,
+      changed = False,
+      items = items,
+      output = "usage: add <title>"
+    } else
+      let next = addItem(title, items) in
+      {
+        success = True,
+        changed = True,
+        items = next,
+        output = "added \"" + title + "\"\n" + renderTodo(next)
+      }
+  else if command == "done" then
+    parseIndex(args) |> (
+      (@Some(index)) =>
+        (let updated = markDone(index, items) in
+        if updated.changed then {
+          success = True,
+          changed = True,
+          items = updated.items,
+          output = "completed #"
+            + show(index)
+            + "\n"
+            + renderTodo(updated.items)
+        } else {
+          success = False,
+          changed = False,
+          items = items,
+          output = "no todo #" + show(index)
+        })
+      <| (@None) => {
+        success = False,
+        changed = False,
+        items = items,
+        output = "usage: done <index>"
+      }
+    )
+  else if command == "remove" then
+    parseIndex(args) |> (
+      (@Some(index)) =>
+        (let updated = removeAt(index, items) in
+        if updated.changed then {
+          success = True,
+          changed = True,
+          items = updated.items,
+          output = "removed #" + show(index) + "\n" + renderTodo(updated.items)
+        } else {
+          success = False,
+          changed = False,
+          items = items,
+          output = "no todo #" + show(index)
+        })
+      <| (@None) => {
+        success = False,
+        changed = False,
+        items = items,
+        output = "usage: remove <index>"
+      }
+    )
+  else {
+    success = False,
+    changed = False,
+    items = items,
+    output = "unknown command: "
+      + command
+      + "\ncommands: list | add <title> | done <index> | remove <index>"
+  }
+
+saveAndExit: (affine OSWorld(Running), affine IO, String, CommandResult) ->
+  affine OSWorld(Done)
+saveAndExit = (world, io, path, outcome) =>
+  do (io) {
+    let! opened = os.openWrite(path) in
+    opened |> (
+      (@OpenWriterFailed(err)) =>
+        world
+          |> os.exitFailure(
+            1,
+            io |> os.println("cannot write " + path + ": " + show(err))
+          )
+      <| (@OpenedWriter(writer)) =>
+        do (io, writer) {
+          let! writeResult = Writer.writeString(encodeTodo(outcome.items)) in
+          let! _ = Writer.close in
+          writeResult |> (
+            (@Ok(_)) => world |> os.exit(io |> os.println(outcome.output))
+            <| (@Err(err)) =>
+              world
+                |> os.exitFailure(
+                  1,
+                  io |> os.println("write failed: " + show(err))
+                )
+          )
+        }
+    )
+  }
+
+finishCommand: (
+  affine OSWorld(Running),
+  affine IO,
+  String,
+  String,
+  List(String),
+  TodoList
+) ->
+  affine OSWorld(Done)
+finishCommand = (world, io, path, command, args, items) =>
+  let outcome = runCommand(command, args, items) in
+  if !outcome.success then
+    world |> os.exitFailure(1, io |> os.println(outcome.output))
+  else if outcome.changed then
+    saveAndExit(world, io, path, outcome)
+  else
+    world |> os.exit(io |> os.println(outcome.output))
+
+main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ world, io, args } = os.start(w0) in
+  let command = commandOf(args) in
+  let commandArgs = restOf(args) in
+  do (io, world) {
+    let! envPath = os.getEnv("CASTAM_TODO_FILE") in
+    let path = envOr(defaultTodoPath, envPath) in
+    let! existsResult = os.exists(path) in
+    existsResult |> (
+      (@Err(err)) =>
+        world
+          |> os.exitFailure(
+            1,
+            io |> os.println("cannot stat " + path + ": " + show(err))
+          )
+      <| (@Ok(fileExists)) =>
+        if !fileExists then
+          finishCommand(world, io, path, command, commandArgs, Nil)
+        else
+          do (io) {
+            let! opened = os.openRead(path) in
+            opened |> (
+              (@OpenReaderFailed(err)) =>
+                world
+                  |> os.exitFailure(
+                    1,
+                    io |> os.println("cannot read " + path + ": " + show(err))
+                  )
+              <| (@OpenedReader(reader)) =>
+                do (io, reader) {
+                  let! linesResult = Reader.readAllLines in
+                  let! _ = Reader.close in
+                  linesResult |> (
+                    (@Ok(lines)) =>
+                      parseItems(lines) |> (
+                        (@Ok(items)) =>
+                          finishCommand(
+                            world,
+                            io,
+                            path,
+                            command,
+                            commandArgs,
+                            items
+                          )
+                        <| (@Err(message)) =>
+                          world
+                            |> os.exitFailure(
+                              1,
+                              io |> os.println("invalid todo file: " + message)
+                            )
+                      )
+                    <| (@Err(err)) =>
+                      world
+                        |> os.exitFailure(
+                          1,
+                          io |> os.println("read failed: " + show(err))
+                        )
+                  )
+                }
+            )
+          }
+    )
+  }

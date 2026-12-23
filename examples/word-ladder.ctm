@@ -1,0 +1,122 @@
+Q @ { Queue } = import("std/queue")
+importImpl "std/queue"
+SetM @ { Set } = import("std/set")
+importImpl "std/set"
+HS @ { HashSet } = import("std/hash-set")
+HM @ { HashMap } = import("std/hash-map")
+
+mismatchCount: (List(Char), List(Char), Int) -> Int
+mismatchCount <- (left, right, count) =>
+  left |> (
+    (@Nil) => count
+    <| (@Cons(a, restLeft)) =>
+      right |> (
+        (@Nil) => count + 1
+        <| (@Cons(b, restRight)) =>
+          if a == b then
+            mismatchCount(restLeft, restRight, count)
+          else
+            mismatchCount(restLeft, restRight, count + 1)
+      )
+  )
+
+adjacent: (String, String) -> Bool
+adjacent = (left, right) =>
+  natToInt(String.length(left)) == natToInt(String.length(right))
+    && mismatchCount(String.toChars(left), String.toChars(right), 0) == 1
+
+BfsState = {
+  queue: Queue(String),
+  visited: HashSet(String),
+  parent: HashMap(String, String)
+}
+
+popQueue: Queue(String) -> Queue(String)
+popQueue = queue =>
+  tail(queue) |> (
+    (@Some(rest)) => rest
+    <| (@None) => Q.empty<String>()
+  )
+
+enqueueNeighbors: (List(String), String, BfsState) -> BfsState
+enqueueNeighbors <- (words, current, state) =>
+  words |> (
+    (@Nil) => state
+    <| (@Cons(word, rest)) =>
+      if adjacent(current, word) && !HS.member<String>(word, state.visited) then
+        enqueueNeighbors(
+          rest,
+          current,
+          {
+            queue = Q.push<String>(word, state.queue),
+            visited = HS.insert<String>(word, state.visited),
+            parent = HM.insert<String, String>(word, current, state.parent)
+          }
+        )
+      else
+        enqueueNeighbors(rest, current, state)
+  )
+
+search: (List(String), String, BfsState) -> Maybe(HashMap(String, String))
+search <- (words, target, state) =>
+  head(state.queue) |> (
+    (@None) => None
+    <| (@Some(current)) =>
+      if current == target then
+        Some(state.parent)
+      else
+        let nextState = {
+          queue = popQueue(state.queue),
+          visited = state.visited,
+          parent = state.parent
+        } in
+        search(words, target, enqueueNeighbors(words, current, nextState))
+  )
+
+buildPath: (String, String, HashMap(String, String)) -> List(String)
+buildPath <- (word, start, parent) =>
+  if word == start then
+    Cons(word, Nil)
+  else
+    HM.lookup<String, String>(word, parent) |> (
+      (@Some(previous)) => Cons(word, buildPath(previous, start, parent))
+      <| (@None) => Cons(word, Nil)
+    )
+
+wordList: List(String) = [
+  "cold",
+  "cord",
+  "card",
+  "ward",
+  "warm",
+  "word",
+  "worm",
+  "wore",
+  "core",
+  "care",
+  "cart",
+  "part",
+  "park"
+]
+
+startWord: String = "cold"
+
+targetWord: String = "warm"
+
+initialState: BfsState = {
+  queue = Q.fromList<String>([startWord]),
+  visited = HS.fromList<String>([startWord]),
+  parent = HM.empty<String, String>()
+}
+
+dictionary: Set(String) = SetM.fromList<String>(wordList)
+
+main: () -> String = () =>
+  search(toList(dictionary), targetWord, initialState) |> (
+    (@Some(parent)) =>
+      String.join(
+        " -> ",
+        reverse<String>(buildPath(targetWord, startWord, parent))
+      )
+    <| (@None) => "no path found"
+  )

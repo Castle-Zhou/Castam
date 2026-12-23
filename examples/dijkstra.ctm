@@ -1,55 +1,52 @@
-import("std/heap")
+HeapM @ { Heap } = import("std/heap")
 importImpl "std/heap"
+MapM @ { Map } = import("std/map")
 
 Entry = newtype { dist: Int, vertex: Int }
 
-Eq(Entry) = impl {
-  eq = (a, b) => a.dist == b.dist && a.vertex == b.vertex
-}
+Graph = List(List(Pair(Int, Int)))
 
-Ord(Entry) = impl {
-  less = (a, b) =>
-    if a.dist == b.dist then a.vertex < b.vertex else a.dist < b.dist
-}
+RelaxResult = { dists: Map(Int, Int), heap: Heap(Entry) }
 
-INF: Int = 1000000000
+lessEntry: (Entry, Entry) -> Bool
+lessEntry = (a, b) =>
+  if a.dist == b.dist then a.vertex < b.vertex else a.dist < b.dist
 
-rowAt: (Int, List(List(Pair(Int, Int)))) -> List(Pair(Int, Int))
+better: (Int, Maybe(Int)) -> Bool
+better = (candidate, previous) =>
+  previous |> (
+    (@None) => True
+    <| (@Some(value)) => candidate < value
+  )
+
+isCurrent: (Entry, Map(Int, Int)) -> Bool
+isCurrent = (entry, dists) =>
+  MapM.lookup<Int, Int>(entry.vertex, dists) |> (
+    (@Some(value)) => value == entry.dist
+    <| (@None) => False
+  )
+
+rowAt: (Int, Graph) -> List(Pair(Int, Int))
 rowAt <- (n, rows) =>
   rows |> (
     (@Cons(row, rest)) => (if n == 0 then row else rowAt(n - 1, rest))
     <| (@Nil) => Nil
   )
 
-distOf: (Int, List(Pair(Int, Int))) -> Int
-distOf <-
-  (vertex, @Nil) => INF
-  <| (vertex, @Cons(p, rest)) =>
-    if p.first == vertex then p.second else distOf(vertex, rest)
-
-setDist: (Int, Int, List(Pair(Int, Int))) -> List(Pair(Int, Int))
-setDist <-
-  (vertex, value, @Nil) => Cons({ first = vertex, second = value }, Nil)
-  <| (vertex, value, @Cons(p, rest)) =>
-    if p.first == vertex then
-      Cons({ first = vertex, second = value }, rest)
-    else
-      Cons(p, setDist(vertex, value, rest))
-
-relaxEdge: (Entry, Pair(Int, Int), List(Pair(Int, Int)), Heap(Entry)) ->
-  { dists: List(Pair(Int, Int)), heap: Heap(Entry) }
+relaxEdge: (Entry, Pair(Int, Int), Map(Int, Int), Heap(Entry)) -> RelaxResult
 relaxEdge = (current, edge, dists, heap) =>
   let candidate = current.dist + edge.second in
-  if candidate < distOf(edge.first, dists) then {
-    dists = setDist(edge.first, candidate, dists),
-    heap = insert<Entry>(
+  let previous = MapM.lookup<Int, Int>(edge.first, dists) in
+  if better(candidate, previous) then {
+    dists = MapM.insert<Int, Int>(edge.first, candidate, dists),
+    heap = HeapM.insert<Entry>(
       { dist = candidate, vertex = edge.first } as Entry,
       heap
     )
   } else { dists = dists, heap = heap }
 
-relaxNeighbors: (Entry, List(Pair(Int, Int)), List(Pair(Int, Int)), Heap(Entry)) ->
-  { dists: List(Pair(Int, Int)), heap: Heap(Entry) }
+relaxNeighbors: (Entry, List(Pair(Int, Int)), Map(Int, Int), Heap(Entry)) ->
+  RelaxResult
 relaxNeighbors <-
   (current, @Nil, dists, heap) => { dists = dists, heap = heap }
   <| (current, @Cons(edge, rest), dists, heap) =>
@@ -57,35 +54,40 @@ relaxNeighbors <-
     let @{ dists1 = dists, heap1 = heap } = next in
     relaxNeighbors(current, rest, dists1, heap1)
 
-run: (List(List(Pair(Int, Int))), List(Pair(Int, Int)), Heap(Entry)) ->
-  List(Pair(Int, Int))
+run: (Graph, Map(Int, Int), Heap(Entry)) -> Map(Int, Int)
 run <- (graph, dists, heap) =>
-  head<Entry>(heap) |> (
+  head<Heap(Entry), Entry>(heap) |> (
     (@None) => dists
     <| (@Some(current)) =>
-      let @Some(rest) = tail<Entry>(heap) else dists in
-      if current.dist != distOf(current.vertex, dists) then
-        run(graph, dists, rest)
-      else
-        let next = relaxNeighbors(
-          current,
-          rowAt(current.vertex, graph),
-          dists,
-          rest
-        ) in
-        let @{ dists1 = dists, heap1 = heap } = next in
-        run(graph, dists1, heap1)
+      tail<Heap(Entry)>(heap) |> (
+        (@None) => dists
+        <| (@Some(rest)) =>
+          if !isCurrent(current, dists) then
+            run(graph, dists, rest)
+          else
+            let next = relaxNeighbors(
+              current,
+              rowAt(current.vertex, graph),
+              dists,
+              rest
+            ) in
+            let @{ dists1 = dists, heap1 = heap } = next in
+            run(graph, dists1, heap1)
+      )
   )
 
-dijkstra: (List(List(Pair(Int, Int))), Int) -> List(Pair(Int, Int))
+dijkstra: (Graph, Int) -> Map(Int, Int)
 dijkstra = (graph, source) =>
   run(
     graph,
-    Cons({ first = source, second = 0 }, Nil),
-    insert<Entry>({ dist = 0, vertex = source } as Entry, empty<Entry>())
+    MapM.insert<Int, Int>(source, 0, MapM.empty<Int, Int>()),
+    HeapM.insert<Entry>(
+      { dist = 0, vertex = source } as Entry,
+      HeapM.emptyBy<Entry>(lessEntry)
+    )
   )
 
-graph: List(List(Pair(Int, Int))) = [
+graph: Graph = [
   [{ first = 1, second = 4 }, { first = 2, second = 1 }],
   [{ first = 2, second = 2 }, { first = 3, second = 5 }],
   [
@@ -105,9 +107,12 @@ main = w0 =>
   let @{ world, io, _ = args } = os.start(w0) in
   let text = String.join(
     ", ",
-    mapList<Pair(Int, Int), String>(formatDist, dijkstra(graph, 0))
+    mapList<Pair(Int, Int), String>(
+      formatDist,
+      MapM.toList<Int, Int>(dijkstra(graph, 0))
+    )
   ) in
   do (io, world) {
-    let! _ = os.print(text + "\n") in
+    let! _ = os.println(text) in
     os.exit
   }

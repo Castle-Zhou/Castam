@@ -8,7 +8,7 @@ sendCount = (a, m, io) =>
       (@Sent) => io
       <| (@Closed(m1)) =>
         let @Count(_) = m1 in
-        io
+        io |> os.printlnErr("actor closed before receiving message")
     )
   }
 
@@ -29,6 +29,6 @@ main = w0 =>
     let! _ = sendCount(actor, Count(3), io) in
     let @{ st = state, io } = actorJoin<C>(join, io) in
     let @Count(sumTotal) = st in
-    let! _ = os.print("sum = " + show(sumTotal) + "\n") in
+    let! _ = os.println("sum = " + show(sumTotal)) in
     os.exit
   }

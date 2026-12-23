@@ -1,0 +1,92 @@
+Order = {
+  item: String,
+  quantity: Int,
+  price: Int,
+  subtotal: Int,
+  coupon: Maybe(String)
+}
+
+validateItem: String -> Result(String, String)
+validateItem = name =>
+  if String.trim(name) == "" then Err("item is required") else Ok(name)
+
+validateQuantity: Int -> Result(Int, String)
+validateQuantity = quantity =>
+  if quantity <= 0 then Err("quantity must be positive") else Ok(quantity)
+
+validatePrice: Int -> Result(Int, String)
+validatePrice = price =>
+  if price <= 0 then Err("price must be positive") else Ok(price)
+
+subtotalResult: (Int, Int) -> Result(Int, String)
+subtotalResult = (quantity, price) =>
+  ap(
+    map((q: Int) => (p: Int) => q * p, validateQuantity(quantity)),
+    validatePrice(price)
+  )
+
+buildOrder: (String, Int, Int, Int, Maybe(String)) -> Order
+buildOrder = (item, quantity, price, subtotal, coupon) => {
+  item = item,
+  quantity = quantity,
+  price = price,
+  subtotal = subtotal,
+  coupon = coupon
+}
+
+discountOf: Maybe(String) -> Int
+discountOf = coupon =>
+  coupon |> (
+    (@Some(code)) => (if code == "CASTAM10" then 10 else 0)
+    <| (@None) => 0
+  )
+
+validateCoupon: Order -> Result(Order, String)
+validateCoupon = order =>
+  order.coupon |> (
+    (@None) => Ok(order)
+    <| (@Some(code)) =>
+      if discountOf(order.coupon) > 0 then
+        Ok(order)
+      else
+        Err("unknown coupon: " + code)
+  )
+
+validateOrder: (String, Int, Int, Maybe(String)) -> Result(Order, String)
+validateOrder = (item, quantity, price, coupon) =>
+  flatMap(
+    validateCoupon,
+    flatMap(
+      (name: String) =>
+        map(
+          (subtotal: Int) => buildOrder(name, quantity, price, subtotal, coupon),
+          subtotalResult(quantity, price)
+        ),
+      validateItem(item)
+    )
+  )
+
+couponNote: Maybe(String) -> String
+couponNote = coupon =>
+  let discount = discountOf(coupon) in
+  if discount > 0 then " (" + show(discount) + "% off)" else ""
+
+describeOrder: Order -> String
+describeOrder = order =>
+  order.item
+    + " x"
+    + show(order.quantity)
+    + " = "
+    + show(order.subtotal)
+    + couponNote(order.coupon)
+
+describe: Result(Order, String) -> Result(String, String)
+describe = result => map(describeOrder, result)
+
+main: () -> List(String) = () => [
+  show(describe(validateOrder("book", 2, 30, None as Maybe(String)))),
+  show(describe(validateOrder("pen", 3, 5, Some("CASTAM10") as Maybe(String)))),
+  show(describe(validateOrder("", 1, 5, None as Maybe(String)))),
+  show(describe(validateOrder("book", 0, 30, None as Maybe(String)))),
+  show(describe(validateOrder("book", 1, 30, Some("BOGUS") as Maybe(String))))
+]

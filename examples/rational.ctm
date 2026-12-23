@@ -1,0 +1,35 @@
+Rat = newtype { num: Int, den: Int }
+
+gcd: (Int, Int) -> Int
+gcd <- (a, b) => if b == 0 then Int.abs(a) else gcd(b, a % b)
+
+reduceRat: (Int, Int) -> Rat
+reduceRat = (num, den) =>
+  let g = gcd(num, den) in
+  let n = num / g in
+  let d = den / g in
+  if d < 0 then { num = -n, den = -d } as Rat else { num = n, den = d } as Rat
+
+namespace Rat = {
+  zero: Rat = { num = 0, den = 1 } as Rat,
+  make: (Int, Int) -> Maybe(Rat),
+  make = (num, den) => if den == 0 then None else Some(reduceRat(num, den)),
+  add: (Rat, Rat) -> Rat,
+  add = (a, b) => reduceRat(a.num * b.den + b.num * a.den, a.den * b.den),
+  mul: (Rat, Rat) -> Rat,
+  mul = (a, b) => reduceRat(a.num * b.num, a.den * b.den),
+  format: Rat -> String,
+  format = r => show(r.num) + "/" + show(r.den)
+}
+
+harmonic: Nat -> Rat
+harmonic <-
+  (@Z) => Rat.zero
+  <| (@S(n)) =>
+    let previous = harmonic(n) in
+    Rat.make(1, natToInt(S(n))) |> (
+      (@Some(term)) => Rat.add(previous, term)
+      <| (@None) => previous
+    )
+
+main: () -> String = () => "H_10 = " + Rat.format(harmonic(10))

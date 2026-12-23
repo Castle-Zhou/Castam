@@ -1,0 +1,48 @@
+natToBin: total (Nat -> List(Bool))
+natToBin = measureRec(
+  n => n,
+  (n, rec) =>
+    n |> (
+      (@Z) => Nil
+      <| (@S(@Z)) => Cons(True, Nil)
+      <| (whole @ S(@S(k))) => Cons(isOdd(whole), rec(half(whole), halfLess(k)))
+    )
+)
+
+bitText: Bool -> String
+bitText = bit => if bit then "1" else "0"
+
+bitsString: List(Bool) -> String
+bitsString = bits =>
+  bits |> (
+    (@Nil) => "0"
+    <| _ => String.join("", mapList<Bool, String>(bitText, reverse<Bool>(bits)))
+  )
+
+parseInput: List(String) -> Result(Int, String)
+parseInput <-
+  (@Nil) => Ok(13)
+  <| (@Cons(text, _)) =>
+    Int.parse(text) |> (
+      (@Some(value)) =>
+        (if value < 0 then
+          Err("expected a non-negative integer: " + text)
+        else
+          Ok(value))
+      <| (@None) => Err("not an integer: " + text)
+    )
+
+main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ world, io, args } = os.start(w0) in
+  parseInput(args) |> (
+    (@Err(message)) =>
+      world
+        |> os.exitFailure(
+          1,
+          io |> os.println("usage: binary [non-negative-int]\n" + message)
+        )
+    <| (@Ok(value)) =>
+      let text = show(value) + " = " + bitsString(natToBin(intMeasure(value))) in
+      world |> os.exit(io |> os.println(text))
+  )

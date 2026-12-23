@@ -1,5 +1,5 @@
 fail: (affine IO, affine OSWorld(Running)) -> affine OSWorld(Done)
-fail = (io, world) => os.exitWithCode(1, io)(world)
+fail = (io, world) => os.exitFailure(1, io)(world)
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
@@ -10,6 +10,6 @@ main = w0 =>
     let! @Sent(tx2) = channelSend<Int>(io, tx1, 2) else fail(io, world) in
     let! @Msg(a, rx1) = channelRecv<Int>(io, rx) else fail(io, world) in
     let! @Msg(b, rx2) = channelRecv<Int>(io, rx1) else fail(io, world) in
-    let! _ = os.print("buffer sum = " + show(a + b) + "\n") in
+    let! _ = os.println("buffer sum = " + show(a + b)) in
     os.exit
   }

@@ -1,0 +1,24 @@
+plusCommInd: (n: Nat, m: Nat) -> Equal(plus(n, m), plus(m, n))
+plusCommInd <-
+  (@Z, b) => sym(plusZRight(b))
+  <| (@S(k), m) => trans(cong(S, plusCommInd(k, m)), sym(plusS(m, k)))
+
+chain: <A: Type, x: A, y: A, z: A, w: A>(
+  p: Equal(x, y),
+  q: Equal(y, z),
+  r: Equal(z, w)
+) ->
+  Equal(x, w)
+chain = (p, q, r) => rewrite { p, q, r, Refl }
+
+lessProof: Less(2, 5) = decide(decLess(2, 5))
+
+eqProof: Equal<Nat>(2, 2) = decide(decEq(2, 2))
+
+listEqProof: Equal<List(Nat)>([2, 3], [2, 3]) = decide(decEq([2, 3], [2, 3]))
+
+useProof: (a: Nat, b: Nat, erase Equal(plus(a, b), plus(b, a))) -> Nat
+useProof = (a, b, _) => plus(a, b)
+
+main: () -> String = () =>
+  "proofs checked; 2 + 3 = " + show(useProof(2, 3, plusCommInd(2, 3)))
