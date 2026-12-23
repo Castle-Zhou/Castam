@@ -351,17 +351,71 @@
          (repl-doc-delimited
           "{" "}"
           (loop for constructor in constructors
-                collect (let ((name (core-constructor-spec-name constructor))
-                              (payloads
-                                (core-constructor-spec-payload-types
-                                 constructor)))
-                          (if (null payloads)
-                              (ftext name)
-                              (fconcat
-                               (ftext name)
-                               (repl-doc-delimited
-                                "(" ")"
-                                (mapcar #'repl-core-term-doc payloads))))))
+                collect (let* ((name (core-constructor-spec-name constructor))
+                               (payloads
+                                 (core-constructor-spec-payload-types
+                                  constructor))
+                               (payload-names
+                                 (core-constructor-spec-payload-names
+                                  constructor))
+                               (proof-binders
+                                 (core-constructor-spec-proof-binders
+                                  constructor))
+                               (scope *repl-binder-scope*)
+                               (payload-docs nil))
+                          (loop for payload in payloads
+                                for index from 0
+                                for raw-name = (and (< index (length payload-names))
+                                                    (nth index payload-names))
+                                do (let* ((referenced-p
+                                            (and proof-binders
+                                                 (loop for pb in proof-binders
+                                                       for j from 0
+                                                       thereis
+                                                       (core-term-mentions-var-p
+                                                        (core-binder-type pb)
+                                                        (+ (- (length payloads) 1 index) j)))))
+                                          (display-name
+                                            (cond
+                                              ((and (stringp raw-name)
+                                                    (plusp (length raw-name)))
+                                               raw-name)
+                                              (referenced-p
+                                               (repl-synthesize-binder-name
+                                                (format nil "$payload~D" index)
+                                                scope))
+                                              (t nil)))
+                                          (type-doc (repl-core-term-doc payload)))
+                                     (push (if display-name
+                                               (fconcat (ftext display-name)
+                                                        (ftext ": ")
+                                                        type-doc)
+                                               type-doc)
+                                           payload-docs)
+                                     (setf scope (cons display-name scope))))
+                          (setf payload-docs (nreverse payload-docs))
+                          (let ((proof-docs
+                                  (when proof-binders
+                                    (let ((proof-scope scope)
+                                          (docs nil))
+                                      (dolist (pb proof-binders (nreverse docs))
+                                        (let ((*repl-binder-scope* proof-scope))
+                                          (push (repl-core-term-doc
+                                                 (core-binder-type pb))
+                                                docs))
+                                        (setf proof-scope
+                                              (cons (unless (repl-binder-anonymous-p pb)
+                                                      (core-binder-name pb))
+                                                    proof-scope)))))))
+                            (fconcat
+                             (ftext name)
+                             (when payload-docs
+                               (repl-doc-delimited "(" ")" payload-docs))
+                             (when proof-docs
+                               (fconcat
+                                (ftext " proof ")
+                                (repl-doc-delimited "{" "}" proof-docs
+                                                    :inner-space t)))))))
           :inner-space t)))))
 
 (defun repl-record-type-doc (term)

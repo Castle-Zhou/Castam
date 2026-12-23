@@ -165,18 +165,44 @@
      :constructors
      (mapcar
       (lambda (spec)
-        (make-core-constructor-spec
-         :name (core-constructor-spec-name spec)
-         :unique-id (core-constructor-spec-unique-id spec)
-         :payload-multiplicities
-         (copy-list (core-constructor-spec-payload-multiplicities spec))
-         :payload-types
-         (mapcar (lambda (payload-type)
-                   (readback-value
-                    (eval-core payload-type env global-env)
-                    depth))
-                 (core-constructor-spec-payload-types spec))
-         :span (core-constructor-spec-span spec)))
+        (let* ((payload-types
+                 (mapcar (lambda (payload-type)
+                           (readback-value
+                            (eval-core payload-type env global-env)
+                            depth))
+                         (core-constructor-spec-payload-types spec)))
+               (runtime-count (length payload-types))
+               (raw-proof-binders (core-constructor-spec-proof-binders spec))
+               (proof-binders
+                 (when raw-proof-binders
+                   (let* ((runtime-neutrals
+                            (loop for i from 0 below runtime-count
+                                  collect (make-sem-neutral-var (+ depth i))))
+                          (proof-env (semantic-env-extend env runtime-neutrals)))
+                     (loop for binder in raw-proof-binders
+                           for j from 0
+                           collect
+                           (let* ((ty (eval-core (core-binder-type binder)
+                                                 proof-env global-env))
+                                  (ty-term (readback-value
+                                            ty (+ depth runtime-count j)))
+                                  (copy (copy-core-binder binder)))
+                             (setf (core-binder-type copy) ty-term)
+                             (setf proof-env
+                                   (semantic-env-extend
+                                    proof-env
+                                    (list (make-sem-neutral-var
+                                           (+ depth runtime-count j)))))
+                             copy))))))
+          (make-core-constructor-spec
+           :name (core-constructor-spec-name spec)
+           :unique-id (core-constructor-spec-unique-id spec)
+           :payload-multiplicities
+           (copy-list (core-constructor-spec-payload-multiplicities spec))
+           :payload-names (copy-list (core-constructor-spec-payload-names spec))
+           :payload-types payload-types
+           :proof-binders proof-binders
+           :span (core-constructor-spec-span spec))))
       (core-choice-constructors term))
      :nominal-id (sem-choice-type-nominal-id choice)
      :span (sem-choice-type-span choice))))
@@ -210,15 +236,17 @@
                                 (loop for binder in binders
                                       for index from 0
                                       collect
-                                      (let* ((type-value
+                                      (let* ((b-env
+                                               (semantic-env-extend
+                                                base-env
+                                                (subseq fresh-variables 0 index)))
+                                             (type-value
                                                (eval-core (core-binder-type binder)
-                                                          base-env
+                                                          b-env
                                                           global-env))
                                              (type-term
-                                               (core-shift
-                                                (readback-value type-value depth)
-                                                index
-                                                0))
+                                               (readback-value
+                                                type-value (+ depth index)))
                                              (copy (copy-core-binder binder)))
                                         (setf (core-binder-type copy) type-term)
                                         copy)))

@@ -464,8 +464,184 @@
           (values (build-list-constructor-core owner-term all-cores span)
                   list-type))))))
 
+(defun core-term-has-free-var-p (term)
+  (let ((found nil))
+    (core-walk
+     term
+     (lambda (var depth)
+       (when (>= (core-var-index var) depth)
+         (setf found t))
+       var)
+     0)
+    found))
+
+(defun try-solve-proof-goal-from-context (state target context depth span)
+  (let* ((global-env (elaboration-state-global-env state))
+         (var-types (kernel-context-variable-types context))
+         (unwrapped-target (unwrap-semantic-multiplicity target)))
+    (loop for binding in (kernel-context-bindings context)
+          for index from 0 below depth
+          for btype = (kernel-binding-type binding)
+          when btype
+            do (let ((unwrapped-btype
+                       (unwrap-semantic-multiplicity
+                        (force-semantic-value btype))))
+                 (when (nth-value 0 (convert-type unwrapped-btype
+                                                  unwrapped-target
+                                                  :variable-types var-types))
+                   (let ((candidate (make-core-var :index index :span span)))
+                     (when (handler-case
+                               (progn
+                                 (check-core-term global-env context
+                                                  candidate target)
+                                 t)
+                             (core-type-error () nil)
+                             (core-eval-error () nil))
+                       (return-from try-solve-proof-goal-from-context
+                         candidate))))))
+    nil))
+
+(defun try-solve-proof-goal-refl (state target context depth span)
+  (let* ((global-env (elaboration-state-global-env state))
+         (unwrapped (unwrap-semantic-multiplicity target)))
+    (when (sem-equal-type-p unwrapped)
+      (let ((eq-type (sem-equal-type-type unwrapped))
+            (left (sem-equal-type-left unwrapped))
+            (right (sem-equal-type-right unwrapped))
+            (var-types (kernel-context-variable-types context)))
+        (when (nth-value 0 (convert-value eq-type left right
+                                          :variable-types var-types))
+          (let ((refl (make-core-refl
+                       :type (readback-value eq-type depth)
+                       :value (readback-value left depth)
+                       :span span)))
+            (when (handler-case
+                      (progn
+                        (check-core-term global-env context refl target)
+                        t)
+                    (core-type-error () nil)
+                    (core-eval-error () nil))
+              refl)))))))
+
+(defun try-solve-proof-goal-closed-decide (state target context depth span)
+  (let* ((global-env (elaboration-state-global-env state))
+         (unwrapped (unwrap-semantic-multiplicity target)))
+    (when (sem-equal-type-p unwrapped)
+      (let* ((eq-type (sem-equal-type-type unwrapped))
+             (left (sem-equal-type-left unwrapped))
+             (right (sem-equal-type-right unwrapped))
+             (target-core (handler-case (readback-value unwrapped depth)
+                            (error () nil))))
+        (when (and target-core (not (core-term-has-free-var-p target-core)))
+          (handler-case
+              (multiple-value-bind (dict-core status)
+                  (resolve-constraint-goal
+                   state "std:DecEq" (list eq-type) context depth)
+                (when (and (null status) dict-core)
+                  (let* ((dec-call
+                           (make-core-app-group
+                            :function (make-core-projection
+                                       :object dict-core
+                                       :key "decEq"
+                                       :span span)
+                            :arguments (list (readback-value left depth)
+                                             (readback-value right depth))
+                            :span span))
+                         (dec-val
+                           (force-semantic-value
+                            (kernel-evaluate-type global-env context dec-call))))
+                    (when (and (sem-constructor-p dec-val)
+                               (string= (sem-constructor-name dec-val) "Yes")
+                               (= 1 (length (sem-constructor-arguments dec-val))))
+                      (let ((proof-core
+                              (readback-value
+                               (first (sem-constructor-arguments dec-val))
+                               depth)))
+                        (check-core-term global-env context proof-core target)
+                        proof-core)))))
+            (error () nil)))))))
+
+(defun try-solve-proof-goal (state target context depth span)
+  (let ((forced (force-semantic-value target)))
+    (cond
+      ((semantic-has-unsolved-meta-p forced)
+       (values nil :defer))
+      (t
+       (let ((proof-core
+               (or (try-solve-proof-goal-from-context
+                    state forced context depth span)
+                   (try-solve-proof-goal-refl
+                    state forced context depth span)
+                   (try-solve-proof-goal-closed-decide
+                    state forced context depth span))))
+         (if proof-core
+             (values proof-core :solved)
+             (values nil :unsolved)))))))
+
+(defun report-unsolved-proof-goal (state constraint)
+  (let* ((payload (elab-constraint-payload constraint))
+         (cell (getf payload :meta-cell))
+         (target (force-semantic-value (getf payload :target)))
+         (context (getf payload :context))
+         (depth (getf payload :depth))
+         (span (or (getf payload :span)
+                   (elab-constraint-span constraint)))
+         (ctor-name (getf payload :constructor-name))
+         (target-str
+           (handler-case
+               (let ((*repl-binder-scope* (context-binder-names context)))
+                 (repl-format-doc-string
+                  (repl-core-term-doc (readback-value target depth))))
+             (error () "proof obligation"))))
+    (elaborate-fail
+     :unsolved-proof-goal
+     (format nil
+             "could not prove ~A~@[ for constructor ~A~]; supply a proof in scope with `let _ = <proof> in ...`"
+             target-str ctor-name)
+     nil
+     :span span
+     :expected target
+     :details (append (list :meta-id (meta-cell-id cell)
+                            :proof-goal-p t)
+                      (when ctor-name
+                        (list :constructor ctor-name))
+                      (typed-hole-context-details context target)))))
+
 (defun solve-elab-constraint (state constraint)
   (case (elab-constraint-kind constraint)
+    (:proof-goal
+     (let* ((payload (elab-constraint-payload constraint))
+            (cell (getf payload :meta-cell))
+            (target (getf payload :target))
+            (context (getf payload :context))
+            (depth (getf payload :depth))
+            (span (or (getf payload :span)
+                      (elab-constraint-span constraint)))
+            (global-env (elaboration-state-global-env state)))
+       (cond
+         ((meta-cell-solved-p cell) :drop)
+         (t
+          (multiple-value-bind (proof-core status)
+              (try-solve-proof-goal state target context depth span)
+            (case status
+              (:solved
+               (let ((value (eval-core proof-core
+                                       (kernel-env-for-depth depth)
+                                       global-env)))
+                 (multiple-value-bind (ok reason)
+                     (solve-meta-cell state cell value context depth span
+                                      :value-core proof-core)
+                   (if ok
+                       :solved
+                       (elaborate-fail
+                        :meta-solution-failed
+                        (format nil "proof goal solution failed type check (~A)"
+                                reason)
+                        nil
+                        :span span
+                        :details (list :reason reason))))))
+              (:defer :defer)
+              (otherwise :defer)))))))
     (:interface
      (let* ((payload (elab-constraint-payload constraint))
             (interface-id (getf payload :interface-id))

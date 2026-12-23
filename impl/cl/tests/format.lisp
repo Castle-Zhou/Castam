@@ -445,3 +445,22 @@ g <-
   }" formatted))
     (is (equal formatted (format-ok formatted)))
     (is (format-source-ast-equal-p source))))
+
+(test format-constructor-proof-and-pattern
+  (let* ((source "Parity: Nat -> Type
+Parity = (n) => choice {
+  Even(half: Nat) proof { Equal(plus(half, half), n) },
+  Odd(half: Nat) proof { Equal(S(plus(half, half)), n) }
+}
+
+f = (p) =>
+  p |> (
+    (@Even(h) proof { eq }) => h
+    <| (@Odd(h)) => h
+  )
+")
+         (formatted (format-ok source)))
+    (is (search "Even(half: Nat) proof { Equal(plus(half, half), n) }" formatted))
+    (is (search "(@Even(h) proof { eq }) => h" formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))

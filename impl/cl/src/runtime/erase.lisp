@@ -155,7 +155,8 @@
       (and domain (type-level-signature-p domain))))
 
 (defun constructor-payload-erased-p (binder payload-type spec index)
-  (or (core-binder-erased-p binder payload-type)
+  (or (>= index (core-constructor-spec-runtime-arity spec))
+      (core-binder-erased-p binder payload-type)
       (eq (effective-constructor-payload-multiplicity
            payload-type
            (core-constructor-payload-multiplicity spec index))
@@ -404,7 +405,9 @@
             global-env
             kernel-context
             (core-let-value term))))
-    (values binder domain (core-binder-erased-p binder domain)
+    (values binder domain
+            (or (core-binder-erased-p binder domain)
+                (mc-erased-type-p domain))
             value-definition)))
 
 (defun erase-let-infer (context term global-env)
@@ -526,9 +529,18 @@
                (sem-constructor-arguments scrutinee-value)
                (loop for index from 0 below (length binders)
                      collect (make-sem-neutral-var (+ depth index)))))
+         (runtime-arity (length payload-types))
+         (all-payload-types
+           (if (core-constructor-spec-proof-binders spec)
+               (append payload-types
+                       (eval-choice-proof-types
+                        choice spec
+                        (subseq arguments 0 runtime-arity)
+                        (subseq arguments runtime-arity)))
+               payload-types))
          (extended context))
     (loop for binder in binders
-          for payload-type in payload-types
+          for payload-type in all-payload-types
           for argument in arguments
           for index from 0
           do (let ((erased-p
@@ -617,9 +629,21 @@
         (loop for ib in index-binders
               for ib-type in plan-index-types
               do (setf cur-context (erase-kernel-extend cur-context ib ib-type t)))
-        (let ((runtime-binders nil))
+        (let* ((runtime-arity (length payload-types))
+               (payload-neutrals
+                 (loop for j from 0 below (length binders)
+                       collect (make-sem-neutral-var (+ depth bc j))))
+               (all-payload-types
+                 (if (core-constructor-spec-proof-binders spec)
+                     (append payload-types
+                             (eval-choice-proof-types
+                              branch-choice spec
+                              (subseq payload-neutrals 0 runtime-arity)
+                              (subseq payload-neutrals runtime-arity)))
+                     payload-types))
+               (runtime-binders nil))
           (loop for binder in binders
-                for payload-type in payload-types
+                for payload-type in all-payload-types
                 for index from 0
                 do (let ((erased-p
                            (constructor-payload-erased-p
@@ -628,10 +652,7 @@
                        (push (core-binder-name binder) runtime-binders))
                      (setf cur-context
                            (erase-kernel-extend cur-context binder payload-type erased-p))))
-          (let* ((payload-neutrals
-                   (loop for j from 0 below (length binders)
-                         collect (make-sem-neutral-var (+ depth bc j))))
-                 (constructor-value
+          (let* ((constructor-value
                    (make-sem-constructor
                     :owner branch-choice :owner-term nil
                     :name name :unique-id unique-id

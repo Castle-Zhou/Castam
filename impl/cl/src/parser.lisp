@@ -80,6 +80,7 @@
                 ("%" . (60 61))))
 
 (defparameter *infix-terminators* '())
+(defparameter *disallow-branches-p* nil)
 
 (defconstant +branches-priority+ 5)
 (defconstant +where-priority+ 5)
@@ -142,7 +143,7 @@
 (defparameter *surface-keywords*
   '("affine" "as" "choice" "decide" "do" "else" "erase" "export" "exportImpl"
     "if" "impl" "import" "importImpl" "impossible" "in" "interface"
-    "let" "linear" "mutual" "namespace" "newtype" "oracle" "rewrite"
+    "let" "linear" "mutual" "namespace" "newtype" "oracle" "proof" "rewrite"
     "then" "total" "where"))
 
 (defun surface-keyword-name-p (name)
@@ -285,6 +286,7 @@
                (token-lexeme name-token))))
     (parser-consume parser)
     (let ((arguments '())
+          (proof-arguments '())
           (*pattern-nested-constructor-p* t))
       (when (parser-punctuator-p parser "(")
         (parser-consume parser)
@@ -298,9 +300,23 @@
            (parser-consume parser)
            (return)))
         (parser-expect-punctuator parser ")"))
+      (when (parser-keyword-p parser "proof")
+        (parser-consume parser)
+        (parser-expect-punctuator parser "{")
+        (when (parser-punctuator-p parser "}")
+          (signal-parser-error
+           parser
+           "constructor proof pattern must not be empty"))
+        (loop until (parser-punctuator-p parser "}")
+              do (push (parse-pattern parser) proof-arguments)
+                 (if (parser-punctuator-p parser ",")
+                     (parser-consume parser)
+                     (return)))
+        (parser-expect-punctuator parser "}"))
       (make-surface-constructor-pattern
        :name (token-lexeme name-token)
        :arguments (nreverse arguments)
+       :proof-arguments (nreverse proof-arguments)
        :span (span-between start-token (parser-peek parser -1))))))
 
 (defun parse-named-pattern (parser)
@@ -358,7 +374,12 @@
       (make-surface-wildcard-pattern :span (token-span token)))
      ((eq (token-kind token) :identifier)
       (if (and *pattern-nested-constructor-p*
-               (token-punctuator-p (parser-peek parser 1) "("))
+               (or (token-punctuator-p (parser-peek parser 1) "(")
+                   (and (plusp (length (token-lexeme token)))
+                        (upper-case-p (char (token-lexeme token) 0))
+                        (let ((next (parser-peek parser 1)))
+                          (and (eq (token-kind next) :identifier)
+                               (string= (token-lexeme next) "proof"))))))
           (parse-constructor-pattern parser nil)
           (let ((lexeme (token-lexeme token)))
             (parser-consume parser)
@@ -419,7 +440,8 @@
 (defun parse-grouped-expression (parser)
   "parse a single grouped expression"
   (parser-expect-punctuator parser "(")
-  (let ((expression (parse-expression parser)))
+  (let* ((*disallow-branches-p* nil)
+         (expression (parse-expression parser)))
     (parser-expect-punctuator parser ")")
     expression))
 
@@ -724,7 +746,8 @@
 (defun parse-application (parser left start-token)
   "parse a function application after its function expression"
   (parser-expect-punctuator parser "(")
-  (let ((arguments '()))
+  (let ((arguments '())
+        (*disallow-branches-p* nil))
     (unless (parser-punctuator-p parser ")")
       (loop
        (push (parse-expression parser) arguments)
@@ -845,22 +868,57 @@
        parser
        "expected a constructor name after 'newtype'"))
     (parser-consume parser)
-    (let ((payload-types '()))
+    (let ((payload-types '())
+          (payload-names '())
+          (payload-name-spans '())
+          (proof-types '()))
       (when (parser-punctuator-p parser "(")
         (parser-consume parser)
         (when (parser-punctuator-p parser ")")
           (signal-parser-error
            parser
            "payload of the constructor must not be empty"))
-        (loop
-         (push (parse-expression parser) payload-types)
-         (if (parser-punctuator-p parser ",")
-           (parser-consume parser)
-           (return)))
+        (loop until (parser-punctuator-p parser ")")
+              do (if (and (eq (token-kind (parser-peek parser)) :identifier)
+                          (not (surface-keyword-name-p
+                                (token-lexeme (parser-peek parser))))
+                          (token-punctuator-p (parser-peek parser 1) ":"))
+                     (let ((param-token (parser-consume parser)))
+                       (parser-expect-punctuator parser ":")
+                       (push (token-lexeme param-token) payload-names)
+                       (push (token-span param-token) payload-name-spans)
+                       (push (parse-expression parser) payload-types))
+                     (progn
+                       (push nil payload-names)
+                       (push nil payload-name-spans)
+                       (push (parse-expression parser) payload-types)))
+                 (if (parser-punctuator-p parser ",")
+                     (parser-consume parser)
+                     (return)))
         (parser-expect-punctuator parser ")"))
+      (when (parser-keyword-p parser "proof")
+        (parser-consume parser)
+        (parser-expect-punctuator parser "{")
+        (when (parser-punctuator-p parser "}")
+          (signal-parser-error
+           parser
+           "constructor proof block must not be empty"))
+        (loop until (parser-punctuator-p parser "}")
+              do (push (parse-expression parser) proof-types)
+                 (when (parser-punctuator-p parser "=")
+                   (signal-parser-error
+                    parser
+                    "constructor proof declaration cannot have an explicit proof term"))
+                 (if (parser-punctuator-p parser ",")
+                     (parser-consume parser)
+                     (return)))
+        (parser-expect-punctuator parser "}"))
       (make-surface-constructor
        :name (token-lexeme name-token)
        :payload-types (nreverse payload-types)
+       :payload-names (nreverse payload-names)
+       :payload-name-spans (nreverse payload-name-spans)
+       :proof-types (nreverse proof-types)
        :unique-p unique-p
        :span (span-between start-token
                            (parser-peek parser -1))))))
@@ -890,6 +948,7 @@
   "parse combination or its type expression"
   (let ((start-token (parser-expect-punctuator parser "{"))
         (items '())
+        (*disallow-branches-p* nil)
         (*infix-terminators* (remove ">" *infix-terminators*
                                      :test #'string= :count 1)))
     (loop until (parser-punctuator-p parser "}")
@@ -972,6 +1031,7 @@
   "parse a sequence literal"
   (let ((start-token (parser-expect-punctuator parser "["))
         (elements '())
+        (*disallow-branches-p* nil)
         (*infix-terminators* (remove ">" *infix-terminators*
                                      :test #'string= :count 1)))
     (unless (parser-punctuator-p parser "]")
@@ -1089,7 +1149,7 @@
                             :body body
                             :span (span-between start-token (parser-peek parser -1)))))))
 
-(defun parse-let (parser)
+(defun parse-let (parser &optional (min-binding-power 0))
   "parse a let expression"
   (let* ((start-token (parser-expect-keyword parser "let"))
          (threaded-p
@@ -1100,7 +1160,8 @@
              t))
          (pattern (parse-pattern parser :allow-open-p t)))
     (parser-expect-punctuator parser "=")
-    (let* ((value (parse-expression parser))
+    (let* ((value (let ((*disallow-branches-p* nil))
+                    (parse-expression parser)))
            (else-token
              (when (parser-keyword-p parser "else")
                (parser-consume parser)))
@@ -1113,9 +1174,13 @@
                t))
            (else-branch
              (when else-token
-               (parse-expression parser))))
+               (let ((*disallow-branches-p* nil))
+                 (parse-expression parser)))))
       (parser-expect-keyword parser "in")
-      (let ((body (parse-expression parser)))
+      (let ((body (let ((*disallow-branches-p*
+                          (or *disallow-branches-p*
+                              (> min-binding-power +branches-priority+))))
+                    (parse-expression parser))))
         (make-surface-let
          :pattern pattern
          :value value
@@ -1174,7 +1239,8 @@
          "do block requires at least one token name"))
       (parser-expect-punctuator parser ")")
       (parser-expect-punctuator parser "{")
-      (let* ((body (parse-expression parser))
+      (let* ((*disallow-branches-p* nil)
+             (body (parse-expression parser))
              (end-token (parser-expect-punctuator parser "}")))
         (make-surface-do
          :tokens (nreverse tokens)
@@ -1265,7 +1331,7 @@
        :span (span-between operator-token
                            (parser-peek parser -1))))))
 
-(defun parse-prefix (parser)
+(defun parse-prefix (parser &optional (min-binding-power 0))
   "parse prefix expression"
   (let ((token (parser-peek parser)))
     (cond
@@ -1286,7 +1352,7 @@
      ((parser-keyword-p parser "total")
       (parse-total parser))
      ((parser-keyword-p parser "let")
-      (parse-let parser))
+      (parse-let parser min-binding-power))
      ((parser-keyword-p parser "do")
       (parse-do parser))
      ((parser-keyword-p parser "rewrite")
@@ -1372,7 +1438,8 @@
              parser left start-token))))
     (cond
      ((parser-punctuator-p parser "<|")
-      (if (< +branches-priority+ min-binding-power)
+      (if (or *disallow-branches-p*
+              (< +branches-priority+ min-binding-power))
         (values left nil)
         (values (parse-branches parser left start-token) t)))
      ((parser-punctuator-p parser "->")
@@ -1400,7 +1467,7 @@
 (defun parse-expression (parser &optional (min-binding-power 0))
   "parse an expression with the given minimum binding power"
   (let* ((start-token (parser-peek parser))
-         (left (parse-prefix parser)))
+         (left (parse-prefix parser min-binding-power)))
     (loop
      (multiple-value-bind (next continue-p)
                           (parse-expression-step parser left start-token min-binding-power)

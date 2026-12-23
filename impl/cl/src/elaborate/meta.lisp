@@ -77,13 +77,18 @@
                   (or (some #'visit (sem-choice-type-env value))
                       (when (null (sem-choice-type-source-global-id value))
                         (some (lambda (constructor)
-                                (some (lambda (payload)
-                                        (visit (eval-core
-                                                payload
-                                                (sem-choice-type-env value)
-                                                (sem-choice-type-global-env value))))
-                                      (core-constructor-spec-payload-types
-                                       constructor)))
+                                (or (some (lambda (payload)
+                                            (visit (eval-core
+                                                    payload
+                                                    (sem-choice-type-env value)
+                                                    (sem-choice-type-global-env value))))
+                                          (core-constructor-spec-payload-types
+                                           constructor))
+                                    (some (lambda (pb)
+                                            (core-term-contains-meta-cell-p
+                                             (core-binder-type pb) cell))
+                                          (core-constructor-spec-proof-binders
+                                           constructor))))
                               (sem-choice-constructor-specs value)))))
                  ((sem-newtype-type-p value)
                   (or (visit (sem-newtype-type-underlying value))
@@ -172,13 +177,40 @@
                   (or (some #'visit (sem-choice-type-env value))
                       (when (null (sem-choice-type-source-global-id value))
                         (some (lambda (constructor)
-                                (some (lambda (payload)
-                                        (visit (eval-core
-                                                payload
-                                                (sem-choice-type-env value)
-                                                (sem-choice-type-global-env value))))
-                                      (core-constructor-spec-payload-types
-                                       constructor)))
+                                (or (some (lambda (payload)
+                                            (visit (eval-core
+                                                    payload
+                                                    (sem-choice-type-env value)
+                                                    (sem-choice-type-global-env value))))
+                                          (core-constructor-spec-payload-types
+                                           constructor))
+                                    (let* ((runtime-count
+                                             (length (core-constructor-spec-payload-types
+                                                      constructor)))
+                                           (proof-binders
+                                             (core-constructor-spec-proof-binders
+                                              constructor)))
+                                      (when proof-binders
+                                        (let ((penv
+                                                (semantic-env-extend
+                                                 (sem-choice-type-env value)
+                                                 (loop for i from 0 below runtime-count
+                                                       collect (make-sem-neutral-var
+                                                                (+ 800000 i))))))
+                                          (loop for pb in proof-binders
+                                                for j from 0
+                                                thereis
+                                                (prog1
+                                                    (visit
+                                                     (eval-core
+                                                      (core-binder-type pb)
+                                                      penv
+                                                      (sem-choice-type-global-env value)))
+                                                  (setf penv
+                                                        (semantic-env-extend
+                                                         penv
+                                                         (list (make-sem-neutral-var
+                                                                (+ 800000 runtime-count j))))))))))))
                               (sem-choice-constructor-specs value)))))
                  ((sem-newtype-type-p value)
                   (or (visit (sem-newtype-type-underlying value))
@@ -729,7 +761,52 @@
                             (unify-elab-types state l r context depth span)
                           (unless ok
                             (return-from unify-elab-values
-                              (values nil (or reason :constructor-payload)))))))))
+                              (values nil (or reason :constructor-payload))))))
+               (let ((left-proofs (core-constructor-spec-proof-binders left-spec))
+                     (right-proofs (core-constructor-spec-proof-binders right-spec)))
+                 (unless (= (length left-proofs) (length right-proofs))
+                   (return-from unify-elab-values
+                     (values nil :constructor-arity)))
+                 (when left-proofs
+                   (let* ((runtime-count (length left-payloads))
+                          (runtime-vars
+                            (loop for i from 0 below runtime-count
+                                  collect (make-sem-neutral-var (+ depth i))))
+                          (left-env (semantic-env-extend
+                                     (sem-choice-type-env left) runtime-vars))
+                          (right-env (semantic-env-extend
+                                      (sem-choice-type-env right) runtime-vars))
+                          (left-genv (sem-choice-type-global-env left))
+                          (right-genv (sem-choice-type-global-env right))
+                          (inner-ctx context))
+                     (loop for lt in left-payloads
+                           for i from 0
+                           do (setf inner-ctx
+                                    (kernel-context-extend
+                                     inner-ctx (format nil "$unify-p~D" i) lt)))
+                     (loop for lp in left-proofs
+                           for rp in right-proofs
+                           for j from 0
+                           do (let ((ltype (force-semantic-value
+                                            (eval-core (core-binder-type lp)
+                                                       left-env left-genv)))
+                                    (rtype (force-semantic-value
+                                            (eval-core (core-binder-type rp)
+                                                       right-env right-genv))))
+                                (multiple-value-bind (ok reason)
+                                    (unify-elab-types
+                                     state ltype rtype inner-ctx
+                                     (+ depth runtime-count j) span)
+                                  (unless ok
+                                    (return-from unify-elab-values
+                                      (values nil (or reason :constructor-proof)))))
+                                (let ((fresh (make-sem-neutral-var
+                                              (+ depth runtime-count j))))
+                                  (setf left-env (semantic-env-extend left-env (list fresh))
+                                        right-env (semantic-env-extend right-env (list fresh))
+                                        inner-ctx (kernel-context-extend
+                                                   inner-ctx (format nil "$unify-pr~D" j)
+                                                   ltype :relevance :erased)))))))))))
          (values t :equal)))
       ((and (sem-equal-type-p left) (sem-equal-type-p right))
        (multiple-value-bind (ok reason)
@@ -846,13 +923,52 @@
                        (length (sem-constructor-arguments right))))
          (return-from unify-elab-values
            (values nil :constructor-mismatch)))
-       (loop for l in (sem-constructor-arguments left)
-             for r in (sem-constructor-arguments right)
-             do (multiple-value-bind (ok reason)
-                    (unify-elab-values state l r context depth span)
-                  (unless ok
-                    (return-from unify-elab-values
-                      (values nil (or reason :constructor-payload))))))
+       (let* ((left-args (sem-constructor-arguments left))
+              (right-args (sem-constructor-arguments right))
+              (forced-owner (force-semantic-value (sem-constructor-owner left)))
+              (spec (when (sem-choice-type-p forced-owner)
+                      (find-choice-constructor-spec-by-key
+                       forced-owner
+                       (sem-constructor-name left)
+                       (sem-constructor-unique-id left)))))
+         (if (and spec (core-constructor-spec-proof-binders spec))
+             (let* ((payload-types (eval-choice-payload-types forced-owner spec))
+                    (runtime-arity (length payload-types))
+                    (left-runtime (subseq left-args 0 runtime-arity))
+                    (right-runtime (subseq right-args 0 runtime-arity))
+                    (left-proofs (subseq left-args runtime-arity))
+                    (right-proofs (subseq right-args runtime-arity)))
+               (loop for pt in payload-types
+                     for l in left-runtime
+                     for r in right-runtime
+                     do (multiple-value-bind (ok reason)
+                            (unify-elab-values state l r context depth span
+                                               :type pt
+                                               :variable-types variable-types)
+                          (unless ok
+                            (return-from unify-elab-values
+                              (values nil (or reason :constructor-payload))))))
+               (let ((proof-types
+                       (eval-choice-proof-types
+                        forced-owner spec left-runtime left-proofs)))
+                 (loop for pt in proof-types
+                       for l in left-proofs
+                       for r in right-proofs
+                       do (multiple-value-bind (ok reason)
+                              (unify-elab-values state l r context depth span
+                                                 :type pt
+                                                 :variable-types variable-types)
+                            (unless ok
+                              (return-from unify-elab-values
+                                (values nil (or reason :constructor-payload))))))))
+             (loop for l in left-args
+                   for r in right-args
+                   do (multiple-value-bind (ok reason)
+                          (unify-elab-values state l r context depth span
+                                             :variable-types variable-types)
+                        (unless ok
+                          (return-from unify-elab-values
+                            (values nil (or reason :constructor-payload))))))))
        (values t :equal))
       ((and (sem-literal-p left) (sem-literal-p right))
        (if (%literal-values-equal-p left right)
@@ -1049,13 +1165,15 @@
                    remaining)
              nil
              (let ((constraint (first remaining)))
-               (elaborate-fail
-                :unresolved-constraint
-                (format nil "could not solve ~A constraint"
-                        (elab-constraint-kind constraint))
-                nil
-                :span (elab-constraint-span constraint)
-                :details (list :constraint constraint)))))))))
+               (if (eq (elab-constraint-kind constraint) :proof-goal)
+                   (report-unsolved-proof-goal state constraint)
+                   (elaborate-fail
+                    :unresolved-constraint
+                    (format nil "could not solve ~A constraint"
+                            (elab-constraint-kind constraint))
+                    nil
+                    :span (elab-constraint-span constraint)
+                    :details (list :constraint constraint))))))))))
 
 (defun resolve-ready-constraints (state)
   (let ((remaining nil))

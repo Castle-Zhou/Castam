@@ -1019,7 +1019,7 @@
                          :span (core-binder-span ibinder)))))
               (dolist (binder binders)
                 (let* ((binder-type
-                          (mc-eval-binder-type context binder))
+                          (mc-eval-binder-type branch-context binder))
                        (mult
                          (core-effective-binder-multiplicity binder))
                        (relevance

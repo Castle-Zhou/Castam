@@ -973,3 +973,122 @@ noTag = d => d |> ((@Yes(p)) => False <| (@No(c)) => True)
 lessK: (d: Dec(Less(2, 5))) -> Nat
 lessK = d => d |> ((@Yes(p)) => p.k <| (@No(c)) => 99)
 main: () -> Nat = () => if yesTag(decEq(2, 2)) && noTag(decEq(3, 2)) then lessK(decLess(2, 5)) else 99"))))
+
+(test dependent-constructor-proof-tail-and-proof-goal-solver
+  ;; Full Parity view: named runtime payload + fixed-erased proof tail,
+  ;; Refl + local-context `let _ = ...` + bare pattern omission + explicit `proof { p }`
+  (is (elab-ok "Parity: Nat -> Type
+Parity = (n) => choice {
+  Even(half: Nat) proof { Equal(plus(half, half), n) },
+  Odd(half: Nat) proof { Equal(S(plus(half, half)), n) }
+}
+
+parity: (n: Nat) -> Parity(n)
+parity <-
+  (@Z) => Even(Z)
+  <| (@S(Z)) => Odd(Z)
+  <| (@S(S(k))) =>
+    parity(k) |> (
+      (@Even(h) proof { p }) =>
+        let _ = trans(cong(S, plusS(h, h)), cong(S, cong(S, p))) in
+        Even(S(h))
+      <| (@Odd(h) proof { p }) =>
+        let _ = trans(cong(S, cong(S, plusS(h, h))), cong(S, cong(S, p))) in
+        Odd(S(h))
+    )
+
+halfOf: Nat -> Nat
+halfOf = (n) =>
+  parity(n) |> (
+    (@Even(h)) => h
+    <| (@Odd(h)) => h
+  )
+
+// Omitting `proof { ... }` still exposes the hidden proof binder in context for :proof-goal
+repack: (n: Nat, p: Parity(n)) -> Parity(n)
+repack = (n, p) =>
+  p |> (
+    (@Even(h)) => Even(h)
+    <| (@Odd(h)) => Odd(h)
+  )
+
+// Definitional proof irrelevance on constructor proof arguments
+evenDirect: Parity(Z) = Even(Z)
+evenViaSym: Parity(Z) =
+  let p = Refl as Equal(plus(Z, Z), Z) in
+  let _ = sym(p) in
+  Even(Z)
+twoWays: Equal(evenDirect, evenViaSym) = Refl
+
+// Zero-payload constructor with proof + multi-proof constructor
+ZeroOrPair: Nat -> Type
+ZeroOrPair = (n) => choice {
+  IsZero proof { Equal(n, Z) },
+  TwoProofs(x: Nat) proof { Equal(x, x), Equal(plus(x, Z), x) }
+}
+
+mkZero: ZeroOrPair(Z) = IsZero
+mkTwo: (n: Nat) -> ZeroOrPair(n) = n =>
+  let _ = plusZRight(n) in
+  TwoProofs(n)
+
+extractZero: (z: ZeroOrPair(Z)) -> Equal(Z, Z)
+extractZero = z =>
+  z |> (
+    (@IsZero proof { p }) => p
+    <| (@TwoProofs(x) proof { p, _ }) => Refl
+  )
+
+checkSix: Equal(halfOf(6), 3) = Refl
+checkSeven: Equal(halfOf(7), 3) = Refl
+main: () -> Nat = () => halfOf(10)"))
+  ;; Unsolvable proof obligation fails with :unsolved-proof-goal
+  (let ((diag (elab-diagnostic "Parity: Nat -> Type
+Parity = (n) => choice {
+  Even(half: Nat) proof { Equal(plus(half, half), n) },
+  Odd(half: Nat) proof { Equal(S(plus(half, half)), n) }
+}
+bad: Parity(Z) = Even(S(Z))")))
+    (is (not (null diag)))
+    (when diag
+      (is (eq :unsolved-proof-goal (castam:diagnostic-code diag)))
+      (is (search "let _ =" (castam:diagnostic-message diag)))))
+  ;; Wrong proof pattern arity fails with :constructor-arity
+  (is (eq :constructor-arity
+          (elab-code "Parity: Nat -> Type
+Parity = (n) => choice {
+  Even(half: Nat) proof { Equal(plus(half, half), n) },
+  Odd(half: Nat) proof { Equal(S(plus(half, half)), n) }
+}
+bad: (n: Nat, p: Parity(n)) -> Nat = (n, p) =>
+  p |> (
+    (@Even(h) proof { p1, p2 }) => h
+    <| (@Odd(h)) => h
+  )")))
+  ;; Parser rejects explicit `= ...` inside constructor proof declaration
+  (signals castam::parser-error
+    (castam:parse-program-raw "Bad = choice { C(x: Nat) proof { Equal(x, x) = Refl } }"))
+  ;; Parser rejects empty `proof {}`
+  (signals castam::parser-error
+    (castam:parse-program-raw "Bad = choice { C(x: Nat) proof {} }"))
+  ;; Kernel rejects non-erased proof-binder in core-constructor-spec
+  (let* ((bad-pb (castam::make-core-binder
+                  :name "$proof0"
+                  :type (castam::make-core-global :id "std:Nat")
+                  :multiplicity :default
+                  :visibility :implicit
+                  :relevance :runtime))
+         (bad-spec (castam::make-core-constructor-spec
+                    :name "Bad"
+                    :payload-types (list (castam::make-core-global :id "std:Nat"))
+                    :payload-multiplicities (list :default)
+                    :proof-binders (list bad-pb)))
+         (bad-choice (castam::make-core-choice :constructors (list bad-spec))))
+    (handler-case
+        (progn
+          (castam::infer-core-term (castam::standard-core-environment)
+                                   (castam::empty-kernel-context)
+                                   bad-choice)
+          (fail "expected kernel to reject non-erased proof binder"))
+      (castam::core-type-error (c)
+        (is (eq :invalid-multiplicity (castam::core-type-error-code c)))))))

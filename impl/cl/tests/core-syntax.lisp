@@ -543,3 +543,31 @@
            (rt (castam::canonical-sexpr->core-term sexpr)))
       (is (= 1 (length (castam::core-case-alternative-index-binders rt))))
       (is (equal sexpr (castam::core-term->canonical-sexpr rt :strip-names nil))))))
+
+(test core-constructor-spec-proof-binders-walk-and-serialize
+  (let* ((nat (core-test-global "std:Nat"))
+         (pb (castam::make-core-binder
+              :name "$proof0"
+              :type (castam::make-equal-type-application
+                     nat (core-test-var 0) (core-test-var 1))
+              :multiplicity :default
+              :visibility :implicit
+              :relevance :erased))
+         (spec (castam::make-core-constructor-spec
+                :name "Even"
+                :payload-types (list nat)
+                :payload-multiplicities (list :default)
+                :payload-names (list "half")
+                :proof-binders (list pb)))
+         ;; Shifting outer free variable (index 1 inside proof-binder -> index 2;
+         ;; payload var at index 0 stays 0)
+         (shifted (castam::core-shift spec 1 0))
+         (shifted-pb-type (castam::core-binder-type
+                           (first (castam::core-constructor-spec-proof-binders shifted))))
+         (shifted-args (castam::core-app-group-arguments shifted-pb-type)))
+    (is (= 0 (castam::core-var-index (first shifted-args))))
+    (is (= 2 (castam::core-var-index (second shifted-args))))
+    (let* ((sexpr (castam::core-term->canonical-sexpr spec :strip-names t))
+           (rt (castam::canonical-sexpr->core-term sexpr)))
+      (is (= 1 (length (castam::core-constructor-spec-proof-binders rt))))
+      (is (equal sexpr (castam::core-term->canonical-sexpr rt :strip-names t))))))

@@ -721,12 +721,57 @@
                           "constructor payload has an invalid multiplicity"
                           :span (core-constructor-spec-span spec)
                           :term spec)))
-        (dolist (payload-type
-                 (core-constructor-spec-payload-types spec))
-          (let ((universe-type
-                  (infer-core-term global-env context payload-type)))
-            (kernel-require-universe universe-type payload-type context)
-            (push (sem-universe-level universe-type) levels)))))
+        (let ((runtime-types nil))
+          (dolist (payload-type
+                   (core-constructor-spec-payload-types spec))
+            (let ((universe-type
+                    (infer-core-term global-env context payload-type)))
+              (kernel-require-universe universe-type payload-type context)
+              (push (sem-universe-level universe-type) levels)
+              (push (kernel-evaluate-type global-env context payload-type)
+                    runtime-types)))
+          (setf runtime-types (nreverse runtime-types))
+          (let ((proof-binders (core-constructor-spec-proof-binders spec)))
+            (when proof-binders
+              (let ((proof-context context)
+                    (payload-names (core-constructor-spec-payload-names spec)))
+                (loop for rt in runtime-types
+                      for index from 0
+                      for mult = (core-constructor-payload-multiplicity spec index)
+                      for pname = (or (and (< index (length payload-names))
+                                           (nth index payload-names))
+                                      (format nil "$payload~D" index))
+                      do (setf proof-context
+                               (kernel-context-extend
+                                proof-context pname rt
+                                :multiplicity (if (eq mult :erased) :default mult)
+                                :visibility :explicit
+                                :relevance (if (or (eq mult :erased)
+                                                   (sem-universe-p rt))
+                                               :erased
+                                               :runtime)
+                                :span (core-constructor-spec-span spec))))
+                (dolist (pb proof-binders)
+                  (unless (eq (core-binder-relevance pb) :erased)
+                    (kernel-error :invalid-multiplicity
+                                  "constructor proof binder must be erased"
+                                  :span (or (core-binder-span pb)
+                                            (core-constructor-spec-span spec))
+                                  :term pb))
+                  (let* ((pb-type-term (core-binder-type pb))
+                         (universe-type
+                           (infer-core-term global-env proof-context pb-type-term)))
+                    (kernel-require-universe universe-type pb-type-term proof-context)
+                    (push (sem-universe-level universe-type) levels)
+                    (let ((pb-type
+                            (kernel-evaluate-type global-env proof-context pb-type-term)))
+                      (setf proof-context
+                            (kernel-context-extend
+                             proof-context (core-binder-name pb) pb-type
+                             :multiplicity :default
+                             :visibility :implicit
+                             :relevance :erased
+                             :span (core-binder-span pb))))))))))))
     (make-sem-universe
      :level (kernel-level-max-list (nreverse levels))
      :term term
@@ -754,23 +799,47 @@
                       (format nil "choice has no constructor ~S" name)
                       :span (core-constructor-span term)
                       :term term))
-      (let ((payload-types
-              (eval-choice-payload-types owner-value spec))
-            (arguments (core-constructor-arguments term)))
-        (unless (= (length payload-types) (length arguments))
+      (let* ((payload-types
+               (eval-choice-payload-types owner-value spec))
+             (proof-binders (core-constructor-spec-proof-binders spec))
+             (runtime-arity (length payload-types))
+             (total-arity (+ runtime-arity (length proof-binders)))
+             (arguments (core-constructor-arguments term)))
+        (unless (= total-arity (length arguments))
           (kernel-error :constructor-arity
                         (format nil
                                 "constructor ~S expects ~D payload~:P, got ~D"
                                 name
-                                (length payload-types)
+                                total-arity
                                 (length arguments))
                         :span (core-constructor-span term)
                         :term term
-                        :expected (length payload-types)
+                        :expected total-arity
                         :actual (length arguments)))
-        (loop for argument in arguments
-              for payload-type in payload-types
-              do (check-core-term global-env context argument payload-type))
+        (let ((runtime-args (subseq arguments 0 runtime-arity))
+              (proof-args (subseq arguments runtime-arity)))
+          (loop for argument in runtime-args
+                for payload-type in payload-types
+                do (check-core-term global-env context argument payload-type))
+          (when proof-binders
+            (let* ((runtime-values
+                     (mapcar (lambda (arg)
+                               (kernel-evaluate-type global-env context arg))
+                             runtime-args))
+                   (choice-global-env (sem-choice-type-global-env owner-value))
+                   (proof-env (semantic-env-extend
+                               (sem-choice-type-env owner-value)
+                               runtime-values)))
+              (loop for pb in proof-binders
+                    for parg in proof-args
+                    do (let ((ptype (force-semantic-value
+                                     (eval-core (core-binder-type pb)
+                                                proof-env choice-global-env))))
+                         (check-core-term global-env context parg ptype)
+                         (let ((pval (kernel-evaluate-type
+                                      global-env context parg)))
+                           (setf proof-env
+                                 (semantic-env-extend proof-env (list pval)))))))))
         owner-value))))
 
 (defun kernel-semantic-neutral-var-level (value)
@@ -1115,14 +1184,104 @@
                                name)
                        :span (core-case-alternative-span alternative)
                        :term alternative))
-       (let ((payload-types (eval-choice-payload-types choice-type spec))
-             (binders (core-case-alternative-binders alternative)))
-         (kernel-check-case-binders global-env context
-                                    binders payload-types alternative)
-         (multiple-value-bind (branch-context constructor-value)
-             (kernel-case-refine-branch-context
-              global-env context scrutinee choice-type spec binders
-              payload-types (core-case-alternative-span alternative))
+       (let* ((runtime-types (eval-choice-payload-types choice-type spec))
+              (proof-binders (core-constructor-spec-proof-binders spec))
+              (runtime-arity (length runtime-types))
+              (total-arity (+ runtime-arity (length proof-binders)))
+              (binders (core-case-alternative-binders alternative)))
+         (unless (= total-arity (length binders))
+           (kernel-error :case-alternative-arity
+                         (format nil
+                                 "case alternative ~S binds ~D value~:P, constructor has ~D"
+                                 (core-case-alternative-constructor-name alternative)
+                                 (length binders)
+                                 total-arity)
+                         :span (core-case-alternative-span alternative)
+                         :term alternative
+                         :expected total-arity
+                         :actual (length binders)))
+         (let* ((runtime-binders (subseq binders 0 runtime-arity))
+                (tail-binders (subseq binders runtime-arity))
+                (all-payload-types runtime-types))
+           (kernel-check-case-binders global-env context
+                                      runtime-binders runtime-types alternative)
+           (when proof-binders
+             (let* ((depth (kernel-context-depth context))
+                    (check-ctx context)
+                    (runtime-neutrals
+                      (loop for i from 0 below runtime-arity
+                            collect (make-sem-neutral-var (+ depth i))))
+                    (choice-global-env (sem-choice-type-global-env choice-type))
+                    (proof-env (semantic-env-extend
+                                (sem-choice-type-env choice-type)
+                                runtime-neutrals))
+                    (proof-types nil))
+               (loop for binder in runtime-binders
+                     for rtype in runtime-types
+                     do (setf check-ctx
+                              (kernel-context-extend
+                               check-ctx (core-binder-name binder) rtype
+                               :multiplicity (core-binder-multiplicity binder)
+                               :visibility (core-binder-visibility binder)
+                               :relevance (core-binder-relevance binder)
+                               :span (core-binder-span binder))))
+               (loop for pb in proof-binders
+                     for binder in tail-binders
+                     for j from 0
+                     do (let ((expected-proof-type
+                                (force-semantic-value
+                                 (eval-core (core-binder-type pb)
+                                            proof-env choice-global-env))))
+                          (unless (eq (core-binder-relevance binder) :erased)
+                            (kernel-error :invalid-multiplicity
+                                          "case proof binder must be erased"
+                                          :span (core-binder-span binder)
+                                          :term binder))
+                          (unless (core-binder-type binder)
+                            (kernel-error :missing-binder-type
+                                          "case proof binder has no type"
+                                          :span (core-binder-span binder)
+                                          :term binder))
+                          (let ((binder-universe
+                                  (infer-core-term global-env check-ctx
+                                                   (core-binder-type binder))))
+                            (kernel-require-universe binder-universe
+                                                     (core-binder-type binder)
+                                                     check-ctx))
+                          (let ((binder-domain
+                                  (kernel-evaluate-type global-env check-ctx
+                                                        (core-binder-type binder))))
+                            (multiple-value-bind (ok reason)
+                                (convert-type binder-domain expected-proof-type)
+                              (unless ok
+                                (kernel-error
+                                 :binder-type-mismatch
+                                 "case proof binder type does not match constructor proof"
+                                 :span (core-binder-span binder)
+                                 :term (core-binder-type binder)
+                                 :expected expected-proof-type
+                                 :actual binder-domain
+                                 :reason reason))))
+                          (push expected-proof-type proof-types)
+                          (setf check-ctx
+                                (kernel-context-extend
+                                 check-ctx (core-binder-name binder)
+                                 expected-proof-type
+                                 :multiplicity (core-binder-multiplicity binder)
+                                 :visibility (core-binder-visibility binder)
+                                 :relevance :erased
+                                 :span (core-binder-span binder)))
+                          (setf proof-env
+                                (semantic-env-extend
+                                 proof-env
+                                 (list (make-sem-neutral-var
+                                        (+ depth runtime-arity j)))))))
+               (setf all-payload-types
+                     (append runtime-types (nreverse proof-types)))))
+           (multiple-value-bind (branch-context constructor-value)
+               (kernel-case-refine-branch-context
+                global-env context scrutinee choice-type spec binders
+                all-payload-types (core-case-alternative-span alternative))
            (let ((branch-type
                    (if motive-value
                        (apply-semantic-function motive-value
@@ -1139,7 +1298,7 @@
              (check-core-term global-env
                               branch-context
                               (core-case-alternative-body alternative)
-                              branch-type))))))))
+                              branch-type)))))))))
 
 (defun kernel-acc-below-type (global-env context acc-type)
   (let* ((domains (sem-acc-type-types acc-type))
@@ -1436,39 +1595,107 @@
                                :multiplicity :default :visibility :explicit
                                :relevance :erased :definition kval
                                :span (core-binder-span binder))))))
-           (unless (= (length payload-types) pc)
-             (kernel-error :case-alternative-arity
-                           (format nil "case alternative ~S binds ~D values, constructor has ~D"
-                                   name pc (length payload-types))
-                           :span span :term alternative
-                           :expected (length payload-types) :actual pc))
-           (let ((branch-context idx-context))
-             (loop for binder in binders
-                   for payload-type in payload-types
-                   do (let ((bt (core-binder-type binder)))
-                        (unless bt
-                          (kernel-error :missing-binder-type
-                                        "case payload binder has no type"
-                                        :span (core-binder-span binder) :term binder))
-                        (kernel-require-universe
-                         (infer-core-term global-env branch-context bt) bt branch-context)
-                        (let ((binder-domain
-                                (kernel-evaluate-type global-env branch-context bt)))
-                          (multiple-value-bind (ok reason)
-                              (convert-type binder-domain payload-type)
-                            (unless ok
-                              (kernel-error :binder-type-mismatch
-                                            "case payload binder type does not match constructor payload"
-                                            :span (core-binder-span binder)
-                                            :term bt :expected payload-type
-                                            :actual binder-domain :reason reason)))
-                          (setf branch-context
-                                (kernel-context-extend
-                                 branch-context (core-binder-name binder) binder-domain
-                                 :multiplicity (core-binder-multiplicity binder)
-                                 :visibility (core-binder-visibility binder)
-                                 :relevance (core-binder-relevance binder)
-                                 :span (core-binder-span binder))))))
+           (let* ((spec (core-family-branch-plan-spec plan))
+                  (proof-binders (core-constructor-spec-proof-binders spec))
+                  (runtime-arity (length payload-types))
+                  (total-arity (+ runtime-arity (length proof-binders))))
+             (unless (= total-arity pc)
+               (kernel-error :case-alternative-arity
+                             (format nil "case alternative ~S binds ~D values, constructor has ~D"
+                                     name pc total-arity)
+                             :span span :term alternative
+                             :expected total-arity :actual pc))
+             (let ((branch-context idx-context)
+                   (runtime-binders (subseq binders 0 runtime-arity))
+                   (tail-binders (subseq binders runtime-arity)))
+               (loop for binder in runtime-binders
+                     for payload-type in payload-types
+                     do (let ((bt (core-binder-type binder)))
+                          (unless bt
+                            (kernel-error :missing-binder-type
+                                          "case payload binder has no type"
+                                          :span (core-binder-span binder) :term binder))
+                          (kernel-require-universe
+                           (infer-core-term global-env branch-context bt) bt branch-context)
+                          (let ((binder-domain
+                                  (kernel-evaluate-type global-env branch-context bt)))
+                            (multiple-value-bind (ok reason)
+                                (convert-type binder-domain payload-type)
+                              (unless ok
+                                (kernel-error :binder-type-mismatch
+                                              "case payload binder type does not match constructor payload"
+                                              :span (core-binder-span binder)
+                                              :term bt :expected payload-type
+                                              :actual binder-domain :reason reason)))
+                            (setf branch-context
+                                  (kernel-context-extend
+                                   branch-context (core-binder-name binder) binder-domain
+                                   :multiplicity (core-binder-multiplicity binder)
+                                   :visibility (core-binder-visibility binder)
+                                   :relevance (core-binder-relevance binder)
+                                   :span (core-binder-span binder))))))
+               (when proof-binders
+                 (let* ((branch-choice
+                          (family-apply-substs
+                           (core-family-branch-plan-choice-type plan)
+                           all-substs))
+                        (runtime-neutrals
+                          (loop for j from 0 below runtime-arity
+                                collect (make-sem-neutral-var (+ depth bc j))))
+                        (choice-global-env
+                          (sem-choice-type-global-env branch-choice))
+                        (proof-env (semantic-env-extend
+                                    (sem-choice-type-env branch-choice)
+                                    runtime-neutrals)))
+                   (loop for pb in proof-binders
+                         for binder in tail-binders
+                         for j from 0
+                         do (let ((expected-proof-type
+                                    (force-semantic-value
+                                     (eval-core (core-binder-type pb)
+                                                proof-env choice-global-env)))
+                                  (bt (core-binder-type binder)))
+                              (unless (eq (core-binder-relevance binder) :erased)
+                                (kernel-error :invalid-multiplicity
+                                              "case proof binder must be erased"
+                                              :span (core-binder-span binder)
+                                              :term binder))
+                              (unless bt
+                                (kernel-error :missing-binder-type
+                                              "case proof binder has no type"
+                                              :span (core-binder-span binder)
+                                              :term binder))
+                              (kernel-require-universe
+                               (infer-core-term global-env branch-context bt)
+                               bt branch-context)
+                              (let ((binder-domain
+                                      (kernel-evaluate-type
+                                       global-env branch-context bt)))
+                                (multiple-value-bind (ok reason)
+                                    (convert-type binder-domain
+                                                  expected-proof-type)
+                                  (unless ok
+                                    (kernel-error
+                                     :binder-type-mismatch
+                                     "case proof binder type does not match constructor proof"
+                                     :span (core-binder-span binder)
+                                     :term bt
+                                     :expected expected-proof-type
+                                     :actual binder-domain
+                                     :reason reason))))
+                              (setf branch-context
+                                    (kernel-context-extend
+                                     branch-context (core-binder-name binder)
+                                     expected-proof-type
+                                     :multiplicity (core-binder-multiplicity binder)
+                                     :visibility (core-binder-visibility binder)
+                                     :relevance :erased
+                                     :span (core-binder-span binder)))
+                              (setf proof-env
+                                    (semantic-env-extend
+                                     proof-env
+                                     (list (make-sem-neutral-var
+                                            (+ depth bc runtime-arity j)))))))))
              (let* ((payload-neutrals
                       (loop for j from 0 below pc
                             collect (make-sem-neutral-var (+ depth bc j))))
@@ -1491,7 +1718,7 @@
                                :span span :term alternative))
                (check-core-term global-env branch-context
                                 (core-case-alternative-body alternative)
-                                branch-type)))))))))
+                                branch-type))))))))))
 
 (defun kernel-infer-case (global-env context term)
   (let* ((scrutinee-term (core-case-scrutinee term))
@@ -1697,16 +1924,20 @@
           (core-let-body term) targets (1+ depth))))
     (core-choice
      (some (lambda (spec)
-             (some (lambda (payload)
-                     (core-term-target-var-occurs-p
-                      payload targets depth))
-                   (core-constructor-spec-payload-types spec)))
+             (core-term-target-var-occurs-p spec targets depth))
            (core-choice-constructors term)))
     (core-constructor-spec
-     (some (lambda (payload)
-             (core-term-target-var-occurs-p
-              payload targets depth))
-           (core-constructor-spec-payload-types term)))
+     (or (some (lambda (payload)
+                 (core-term-target-var-occurs-p
+                  payload targets depth))
+               (core-constructor-spec-payload-types term))
+         (let ((current (+ depth (length (core-constructor-spec-payload-types term)))))
+           (some (lambda (pb)
+                   (prog1
+                       (core-term-target-var-occurs-p
+                        (core-binder-type pb) targets current)
+                     (incf current)))
+                 (core-constructor-spec-proof-binders term)))))
     (core-constructor
      (or (core-term-target-var-occurs-p
           (core-constructor-owner term) targets depth)
@@ -1850,9 +2081,16 @@
               (core-mutual-positive-p spec targets depth))
             (core-choice-constructors term)))
     (core-constructor-spec
-     (every (lambda (payload)
-              (core-mutual-positive-p payload targets depth))
-            (core-constructor-spec-payload-types term)))
+     (and (every (lambda (payload)
+                   (core-mutual-positive-p payload targets depth))
+                 (core-constructor-spec-payload-types term))
+          (let ((current (+ depth (length (core-constructor-spec-payload-types term)))))
+            (every (lambda (pb)
+                     (prog1
+                         (core-mutual-positive-p
+                          (core-binder-type pb) targets current)
+                       (incf current)))
+                   (core-constructor-spec-proof-binders term)))))
     (core-let
      (and (not (core-term-target-var-occurs-p
                 (core-let-value term) targets depth))
@@ -3163,8 +3401,11 @@
                     (contains (core-let-body node))))
                (core-literal nil)
                (core-constructor-spec
-                (some #'contains
-                      (core-constructor-spec-payload-types node)))
+                (or (some #'contains
+                          (core-constructor-spec-payload-types node))
+                    (some (lambda (pb)
+                            (contains (core-binder-type pb)))
+                          (core-constructor-spec-proof-binders node))))
                (core-choice
                 (some #'contains (core-choice-constructors node)))
                (core-constructor
@@ -3286,16 +3527,20 @@
           (core-let-body term) param-index (1+ depth))))
     (core-choice
      (some (lambda (spec)
-             (some (lambda (payload)
-                     (core-term-contains-parameter-index-p
-                      payload param-index depth))
-                   (core-constructor-spec-payload-types spec)))
+             (core-term-contains-parameter-index-p spec param-index depth))
            (core-choice-constructors term)))
     (core-constructor-spec
-     (some (lambda (payload)
-             (core-term-contains-parameter-index-p
-              payload param-index depth))
-           (core-constructor-spec-payload-types term)))
+     (or (some (lambda (payload)
+                 (core-term-contains-parameter-index-p
+                  payload param-index depth))
+               (core-constructor-spec-payload-types term))
+         (let ((current (+ depth (length (core-constructor-spec-payload-types term)))))
+           (some (lambda (pb)
+                   (prog1
+                       (core-term-contains-parameter-index-p
+                        (core-binder-type pb) param-index current)
+                     (incf current)))
+                 (core-constructor-spec-proof-binders term)))))
     (core-constructor
      (or (core-term-contains-parameter-index-p
           (core-constructor-owner term) param-index depth)
@@ -3459,17 +3704,22 @@
        t))
     (core-choice
      (every (lambda (spec)
-              (every (lambda (payload)
-                       (core-parameter-positive-p
-                        payload param-index depth
-                        target-id global-env seen))
-                     (core-constructor-spec-payload-types spec)))
+              (core-parameter-positive-p
+               spec param-index depth target-id global-env seen))
             (core-choice-constructors term)))
     (core-constructor-spec
-     (every (lambda (payload)
-              (core-parameter-positive-p
-               payload param-index depth target-id global-env seen))
-            (core-constructor-spec-payload-types term)))
+     (and (every (lambda (payload)
+                   (core-parameter-positive-p
+                    payload param-index depth target-id global-env seen))
+                 (core-constructor-spec-payload-types term))
+          (let ((current (+ depth (length (core-constructor-spec-payload-types term)))))
+            (every (lambda (pb)
+                     (prog1
+                         (core-parameter-positive-p
+                          (core-binder-type pb) param-index current
+                          target-id global-env seen)
+                       (incf current)))
+                   (core-constructor-spec-proof-binders term)))))
     (core-let
      (and (not (core-term-contains-parameter-index-p
                 (core-let-value term) param-index depth))
@@ -3511,11 +3761,8 @@
           (cond
             ((core-choice-p inner)
              (every (lambda (spec)
-                      (every (lambda (payload)
-                               (core-parameter-positive-p
-                                payload index param-count id global-env
-                                next-seen))
-                             (core-constructor-spec-payload-types spec)))
+                      (core-parameter-positive-p
+                       spec index param-count id global-env next-seen))
                     (core-choice-constructors inner)))
             ((core-newtype-p inner)
              (core-parameter-positive-p
@@ -3559,10 +3806,18 @@
                spec target-id global-env param-count depth))
             (core-choice-constructors term)))
     (core-constructor-spec
-     (every (lambda (payload)
-              (core-strictly-positive-p
-               payload target-id global-env param-count depth))
-            (core-constructor-spec-payload-types term)))
+     (and (every (lambda (payload)
+                   (core-strictly-positive-p
+                    payload target-id global-env param-count depth))
+                 (core-constructor-spec-payload-types term))
+          (let ((current (+ depth (length (core-constructor-spec-payload-types term)))))
+            (every (lambda (pb)
+                     (prog1
+                         (core-strictly-positive-p
+                          (core-binder-type pb) target-id global-env
+                          param-count current)
+                       (incf current)))
+                   (core-constructor-spec-proof-binders term)))))
     (core-lam-group
      (let ((current depth))
        (dolist (binder (core-lam-group-binders term))

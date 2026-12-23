@@ -435,6 +435,41 @@
               next-result-type shifted-result-term success-fn)))
          (or (fifth item) :default)))))
 
+(defun pattern-constructor-all-arguments (pattern spec span)
+  (let* ((runtime-arity (core-constructor-spec-runtime-arity spec))
+         (proof-arity (core-constructor-spec-proof-arity spec))
+         (runtime-args (surface-constructor-pattern-arguments pattern))
+         (proof-args (surface-constructor-pattern-proof-arguments pattern)))
+    (unless (= (length runtime-args) runtime-arity)
+      (elaborate-fail
+       :constructor-arity
+       (format nil
+               "constructor ~S expects ~D payload~%got ~D pattern arguments"
+               (core-constructor-spec-name spec)
+               runtime-arity
+               (length runtime-args))
+       pattern
+       :details (list :expected runtime-arity
+                      :actual (length runtime-args))))
+    (cond
+      ((null proof-args)
+       (append runtime-args
+               (loop repeat proof-arity
+                     collect (make-surface-wildcard-pattern :span span))))
+      ((= (length proof-args) proof-arity)
+       (append runtime-args proof-args))
+      (t
+       (elaborate-fail
+        :constructor-arity
+        (format nil
+                "constructor ~S expects ~D proof pattern~:P, got ~D"
+                (core-constructor-spec-name spec)
+                proof-arity
+                (length proof-args))
+        pattern
+        :details (list :expected proof-arity
+                       :actual (length proof-args)))))))
+
 (defun family-pattern-branch-context-and-binders
     (context info plan all-substs context-substitutions depth span)
   (declare (ignore info))
@@ -489,7 +524,53 @@
                         :visibility (core-binder-visibility b)
                         :relevance (core-binder-relevance b)
                         :span span))))
-      (values branch-context index-binders binders payload-types))))
+      (let* ((spec (core-family-branch-plan-spec plan))
+             (runtime-count (length payload-types))
+             (proof-binders (core-constructor-spec-proof-binders spec))
+             (all-payload-types payload-types))
+        (when proof-binders
+          (let* ((bc (length index-binders))
+                 (branch-choice
+                   (family-apply-substs
+                    (core-family-branch-plan-choice-type plan) all-substs))
+                 (runtime-neutrals
+                   (loop for i from 0 below runtime-count
+                         collect (make-sem-neutral-var (+ depth bc i))))
+                 (choice-global-env (sem-choice-type-global-env branch-choice))
+                 (proof-env (semantic-env-extend
+                             (sem-choice-type-env branch-choice)
+                             runtime-neutrals))
+                 (proof-types nil))
+            (loop for pb in proof-binders
+                  for j from 0
+                  do (let* ((pty (force-semantic-value
+                                  (eval-core (core-binder-type pb)
+                                             proof-env choice-global-env)))
+                            (b (make-core-binder
+                                :name (format nil "$pattern-proof~D" j)
+                                :type (readback-value
+                                       pty (+ depth bc runtime-count j))
+                                :multiplicity :default
+                                :visibility :explicit
+                                :relevance :erased
+                                :span span)))
+                       (push pty proof-types)
+                       (setf binders (append binders (list b)))
+                       (setf branch-context
+                             (kernel-context-extend
+                              branch-context (core-binder-name b) pty
+                              :multiplicity :default
+                              :visibility :explicit
+                              :relevance :erased
+                              :span span))
+                       (setf proof-env
+                             (semantic-env-extend
+                              proof-env
+                              (list (make-sem-neutral-var
+                                     (+ depth bc runtime-count j)))))))
+            (setf all-payload-types
+                  (append payload-types (nreverse proof-types)))))
+        (values branch-context index-binders binders all-payload-types)))))
 
 (defun family-pattern-type-mentions-branch-level-p (value bc depth target-level)
   (or (loop for j from 0 below bc
@@ -582,8 +663,11 @@
                           (kernel-refine-context base-branch-context target-level constructor-value)
                           base-branch-context))
                     (spec (core-family-branch-plan-spec plan))
+                    (runtime-arity (core-constructor-spec-runtime-arity spec))
+                    (all-arguments
+                      (pattern-constructor-all-arguments pattern spec span))
                     (items
-                      (loop for argument in (surface-constructor-pattern-arguments pattern)
+                      (loop for argument in all-arguments
                             for payload-type in payload-types
                             for index from 0
                             collect
@@ -593,9 +677,11 @@
                                    :span (surface-span argument))
                                   (apply-match-refinements payload-type subject-refinements)
                                   (nth index payload-neutral-values)
-                                  (effective-constructor-payload-multiplicity
-                                   payload-type
-                                   (core-constructor-payload-multiplicity spec index)))))
+                                  (if (>= index runtime-arity)
+                                      :erased
+                                      (effective-constructor-payload-multiplicity
+                                       payload-type
+                                       (core-constructor-payload-multiplicity spec index))))))
                     (shifted-bindings
                       (mapcar (lambda (binding)
                                 (copy-pattern-binding-shifted binding (+ payload-count bc)))
@@ -687,31 +773,24 @@
                         (format nil "choice has no constructor ~S" name)
                         pattern
                         :details (list :name name)))
-      (let* ((payload-types (eval-choice-payload-types choice-type spec))
-             (arguments (surface-constructor-pattern-arguments pattern)))
-        (unless (= (length payload-types) (length arguments))
-          (elaborate-fail :constructor-arity
-                          (format nil
-                                  "constructor ~S expects ~D payload~%got ~D pattern arguments"
-                                  name
-                                  (length payload-types)
-                                  (length arguments))
-                          pattern
-                          :details (list :expected (length payload-types)
-                                         :actual (length arguments))))
+      (let* ((runtime-types (eval-choice-payload-types choice-type spec))
+             (proof-binders (core-constructor-spec-proof-binders spec))
+             (all-arguments
+               (pattern-constructor-all-arguments
+                pattern spec (surface-span pattern))))
         (record-semantic-occurrence
          state :name name
          :span (pattern-constructor-name-span pattern)
          :target-kind :constructor
          :target-id (core-constructor-spec-unique-id spec)
          :type (constructor-callable-type
-                state context choice-type spec payload-types)
+                state context choice-type spec runtime-types)
          :context context)
         (let* ((depth (kernel-context-depth context))
-               (payload-count (length payload-types))
-               (binders
-                 (loop for index from 0 below payload-count
-                       for payload-type in payload-types
+               (runtime-count (length runtime-types))
+               (runtime-binders
+                 (loop for index from 0 below runtime-count
+                       for payload-type in runtime-types
                        for payload-mult =
                          (effective-constructor-payload-multiplicity
                           payload-type
@@ -728,9 +807,11 @@
                                         (eq payload-mult :erased))
                                     :erased
                                     :runtime))))
-               (alt-context context))
-          (loop for binder in binders
-                for payload-type in payload-types
+               (alt-context context)
+               (proof-types nil)
+               (proof-core-binders nil))
+          (loop for binder in runtime-binders
+                for payload-type in runtime-types
                 do (setf alt-context
                          (kernel-context-extend
                           alt-context
@@ -740,7 +821,45 @@
                           :visibility (core-binder-visibility binder)
                           :relevance (core-binder-relevance binder)
                           :span (core-binder-span binder))))
-          (let* ((payload-neutral-values
+          (when proof-binders
+            (let* ((runtime-neutrals
+                     (loop for i from 0 below runtime-count
+                           collect (make-sem-neutral-var (+ depth i))))
+                   (choice-global-env (sem-choice-type-global-env choice-type))
+                   (proof-env (semantic-env-extend
+                               (sem-choice-type-env choice-type)
+                               runtime-neutrals)))
+              (loop for pb in proof-binders
+                    for j from 0
+                    do (let* ((pty (force-semantic-value
+                                    (eval-core (core-binder-type pb)
+                                               proof-env choice-global-env)))
+                              (b (make-core-binder
+                                  :name (format nil "$pattern-proof~D" j)
+                                  :type (readback-value
+                                         pty (+ depth runtime-count j))
+                                  :multiplicity :default
+                                  :visibility :explicit
+                                  :relevance :erased)))
+                         (push pty proof-types)
+                         (push b proof-core-binders)
+                         (setf alt-context
+                               (kernel-context-extend
+                                alt-context (core-binder-name b) pty
+                                :multiplicity :default
+                                :visibility :explicit
+                                :relevance :erased))
+                         (setf proof-env
+                               (semantic-env-extend
+                                proof-env
+                                (list (make-sem-neutral-var
+                                       (+ depth runtime-count j)))))))
+              (setf proof-types (nreverse proof-types)
+                    proof-core-binders (nreverse proof-core-binders))))
+          (let* ((binders (append runtime-binders proof-core-binders))
+                 (payload-types (append runtime-types proof-types))
+                 (payload-count (length payload-types))
+                 (payload-neutral-values
                    (loop for index from 0 below payload-count
                          collect (make-sem-neutral-var (+ depth index))))
                  (constructor-value
@@ -778,7 +897,7 @@
                               binding payload-count))
                            bindings))
                  (items
-                   (loop for argument in arguments
+                   (loop for argument in all-arguments
                          for payload-type in payload-types
                          for index from 0
                          collect (list argument
@@ -788,10 +907,12 @@
                                        (apply-match-refinements
                                         payload-type refinements)
                                        (make-sem-neutral-var (+ depth index))
-                                       (effective-constructor-payload-multiplicity
-                                        payload-type
-                                        (core-constructor-payload-multiplicity
-                                         spec index))))))
+                                       (if (>= index runtime-count)
+                                           :erased
+                                           (effective-constructor-payload-multiplicity
+                                            payload-type
+                                            (core-constructor-payload-multiplicity
+                                             spec index)))))))
             (multiple-value-bind (matched-core matched-type)
                 (compile-pattern-items
                  state refined-alt-context items shifted-bindings
@@ -1078,25 +1199,29 @@
          matrix))
 
 (defun coverage-specialize-constructor
-    (matrix constructor-name payload-count span)
+    (matrix constructor-name runtime-count proof-count span)
   (let ((wildcard (make-surface-wildcard-pattern :span span))
+        (total-count (+ runtime-count proof-count))
         (result nil))
     (dolist (row matrix)
       (let* ((first-pattern (unwrap-pattern-named (first row)))
              (rest-patterns (rest row)))
         (cond
           ((surface-constructor-pattern-p first-pattern)
-           (when (and (string= constructor-name
-                               (surface-constructor-pattern-name first-pattern))
-                      (= payload-count
-                         (length (surface-constructor-pattern-arguments
-                                  first-pattern))))
-             (push (append
-                    (surface-constructor-pattern-arguments first-pattern)
-                    rest-patterns)
-                   result)))
+           (let ((rargs (surface-constructor-pattern-arguments first-pattern))
+                 (pargs (surface-constructor-pattern-proof-arguments first-pattern)))
+             (when (and (string= constructor-name
+                                 (surface-constructor-pattern-name first-pattern))
+                        (= runtime-count (length rargs))
+                        (or (null pargs) (= proof-count (length pargs))))
+               (push (append
+                      rargs
+                      (or pargs
+                          (make-list proof-count :initial-element wildcard))
+                      rest-patterns)
+                     result))))
           ((pattern-irrefutable-p first-pattern)
-           (push (append (make-list payload-count :initial-element wildcard)
+           (push (append (make-list total-count :initial-element wildcard)
                          rest-patterns)
                  result)))))
     (nreverse result)))
@@ -1134,24 +1259,34 @@
 
 (defun coverage-choice-branch
     (state matrix first-type rest-types rest-values next-level spec)
-  (let* ((payload-types (eval-choice-payload-types first-type spec))
-         (payload-count (length payload-types))
+  (let* ((runtime-types (eval-choice-payload-types first-type spec))
+         (runtime-count (length runtime-types))
+         (proof-count (core-constructor-spec-proof-arity spec))
+         (total-count (+ runtime-count proof-count))
          (payloads
-           (loop for index from 0 below payload-count
+           (loop for index from 0 below total-count
                  collect (make-sem-neutral-var (+ next-level index))))
+         (proof-types
+           (when (plusp proof-count)
+             (eval-choice-proof-types
+              first-type spec
+              (subseq payloads 0 runtime-count)
+              (subseq payloads runtime-count))))
+         (payload-types (append runtime-types proof-types))
          (payload-span (or (core-constructor-spec-span spec) nil))
          (specialized
            (coverage-specialize-constructor
             matrix
             (core-constructor-spec-name spec)
-            payload-count
+            runtime-count
+            proof-count
             payload-span)))
     (patterns-covered-p
      state
      (append payload-types rest-types)
      (append payloads rest-values)
      specialized
-     (+ next-level payload-count))))
+     (+ next-level total-count))))
 
 (defun coverage-choice-covered-p
     (state matrix first-type first-value rest-types rest-values next-level)
@@ -1161,12 +1296,21 @@
         t
         (every
          (lambda (spec)
-           (let* ((payload-types (eval-choice-payload-types first-type spec))
-                  (payload-count (length payload-types))
+           (let* ((runtime-types (eval-choice-payload-types first-type spec))
+                  (runtime-count (length runtime-types))
+                  (proof-count (core-constructor-spec-proof-arity spec))
+                  (total-count (+ runtime-count proof-count))
                   (payloads
-                    (loop for index from 0 below payload-count
+                    (loop for index from 0 below total-count
                           collect (make-sem-neutral-var
                                    (+ next-level index))))
+                  (proof-types
+                    (when (plusp proof-count)
+                      (eval-choice-proof-types
+                       first-type spec
+                       (subseq payloads 0 runtime-count)
+                       (subseq payloads runtime-count))))
+                  (payload-types (append runtime-types proof-types))
                   (constructor-value
                     (make-sem-constructor
                      :owner first-type
@@ -1192,7 +1336,8 @@
                     (coverage-specialize-constructor
                      matrix
                      (core-constructor-spec-name spec)
-                     payload-count
+                     runtime-count
+                     proof-count
                      (core-constructor-spec-span spec))))
              (patterns-covered-p
               state
@@ -1202,7 +1347,7 @@
                       refined-rest-types)
               (append payloads refined-rest-values)
               specialized
-              (+ next-level payload-count))))
+              (+ next-level total-count))))
          specs))))
 
 (defun coverage-record-covered-p
@@ -1390,13 +1535,26 @@
                     (family-case-unify-branch plan spine-args next-level)
                   (declare (ignore index-values))
                   (unless (eq status :impossible)
-                    (let* ((payload-types
+                    (let* ((runtime-types
                              (family-case-plan-payload-types plan all-substs))
                            (bc (length (core-family-branch-plan-index-binder-types plan)))
-                           (payload-count (length payload-types))
+                           (runtime-count (length runtime-types))
+                           (proof-count (core-constructor-spec-proof-arity spec))
+                           (total-count (+ runtime-count proof-count))
                            (payloads
-                             (loop for j from 0 below payload-count
+                             (loop for j from 0 below total-count
                                    collect (make-sem-neutral-var (+ next-level bc j))))
+                           (proof-types
+                             (when (plusp proof-count)
+                               (let ((branch-choice
+                                       (family-apply-substs
+                                        (core-family-branch-plan-choice-type plan)
+                                        all-substs)))
+                                 (eval-choice-proof-types
+                                  branch-choice spec
+                                  (subseq payloads 0 runtime-count)
+                                  (subseq payloads runtime-count)))))
+                           (payload-types (append runtime-types proof-types))
                            (refined-rest-types
                              (mapcar (lambda (ty)
                                        (apply-match-refinements ty context-substitutions))
@@ -1407,14 +1565,14 @@
                                      rest-values))
                            (specialized
                              (coverage-specialize-constructor
-                              matrix name payload-count
+                              matrix name runtime-count proof-count
                               (or (core-constructor-spec-span spec) nil))))
                       (unless (patterns-covered-p
                                state
                                (append payload-types refined-rest-types)
                                (append payloads refined-rest-values)
                                specialized
-                               (+ next-level bc payload-count))
+                               (+ next-level bc total-count))
                         (setf all-ok nil)))))))
             all-ok)))))
 
@@ -1775,19 +1933,8 @@
               (when spec
                 (let ((payload-types
                         (eval-choice-payload-types choice-type spec)))
-                  (unless (= (length
-                              (surface-constructor-pattern-arguments
-                               constructor-pattern))
-                             (length payload-types))
-                    (elaborate-fail
-                     :constructor-arity
-                     (format nil
-                             "constructor ~S expects ~D payload~%got ~D pattern arguments"
-                             name (length payload-types)
-                             (length
-                              (surface-constructor-pattern-arguments
-                               constructor-pattern)))
-                     constructor-pattern))
+                  (pattern-constructor-all-arguments
+                   constructor-pattern spec (surface-span constructor-pattern))
                   (record-semantic-occurrence
                    state :name name
                    :span (pattern-constructor-name-span constructor-pattern)
@@ -1797,14 +1944,17 @@
                           state context choice-type spec payload-types)
                    :context context)))))))
       (dolist (spec specs)
-        (let* ((payload-types (eval-choice-payload-types choice-type spec))
-               (payload-count (length payload-types))
+        (let* ((runtime-types (eval-choice-payload-types choice-type spec))
+               (runtime-count (length runtime-types))
+               (proof-binders (core-constructor-spec-proof-binders spec))
+               (proof-count (length proof-binders))
+               (payload-count (+ runtime-count proof-count))
                (payload-values
                  (loop for index from 0 below payload-count
                        collect (make-sem-neutral-var (+ depth index))))
-               (binders
-                 (loop for index from 0 below payload-count
-                       for payload-type in payload-types
+               (runtime-binders
+                 (loop for index from 0 below runtime-count
+                       for payload-type in runtime-types
                        for payload-mult =
                          (effective-constructor-payload-multiplicity
                           payload-type
@@ -1821,9 +1971,11 @@
                                     :erased
                                     :runtime)
                                 :span span)))
-               (extended-context context))
-          (loop for binder in binders
-                for payload-type in payload-types
+               (extended-context context)
+               (proof-types nil)
+               (proof-core-binders nil))
+          (loop for binder in runtime-binders
+                for payload-type in runtime-types
                 do (setf extended-context
                          (kernel-context-extend
                           extended-context
@@ -1833,7 +1985,43 @@
                           :visibility (core-binder-visibility binder)
                           :relevance (core-binder-relevance binder)
                           :span (core-binder-span binder))))
-          (let* ((constructor-value
+          (when proof-binders
+            (let* ((runtime-neutrals (subseq payload-values 0 runtime-count))
+                   (choice-global-env (sem-choice-type-global-env choice-type))
+                   (proof-env (semantic-env-extend
+                               (sem-choice-type-env choice-type)
+                               runtime-neutrals)))
+              (loop for pb in proof-binders
+                    for j from 0
+                    do (let* ((pty (force-semantic-value
+                                    (eval-core (core-binder-type pb)
+                                               proof-env choice-global-env)))
+                              (b (make-core-binder
+                                  :name (format nil "$branch-proof~D" j)
+                                  :type (readback-value
+                                         pty (+ depth runtime-count j))
+                                  :multiplicity :default
+                                  :visibility :explicit
+                                  :relevance :erased
+                                  :span span)))
+                         (push pty proof-types)
+                         (push b proof-core-binders)
+                         (setf extended-context
+                               (kernel-context-extend
+                                extended-context (core-binder-name b) pty
+                                :multiplicity :default
+                                :visibility :explicit
+                                :relevance :erased
+                                :span span))
+                         (setf proof-env
+                               (semantic-env-extend
+                                proof-env
+                                (list (nth (+ runtime-count j) payload-values))))))
+              (setf proof-types (nreverse proof-types)
+                    proof-core-binders (nreverse proof-core-binders))))
+          (let* ((binders (append runtime-binders proof-core-binders))
+                 (payload-types (append runtime-types proof-types))
+                 (constructor-value
                    (make-sem-constructor
                     :owner choice-type
                     :owner-term
@@ -1867,10 +2055,12 @@
                                          payload-type refinements)
                                   :value payload-value
                                   :multiplicity
-                                  (effective-constructor-payload-multiplicity
-                                   payload-type
-                                   (core-constructor-payload-multiplicity
-                                    spec index)))))
+                                  (if (>= index runtime-count)
+                                      :erased
+                                      (effective-constructor-payload-multiplicity
+                                       payload-type
+                                       (core-constructor-payload-multiplicity
+                                        spec index))))))
                  (new-rest-columns
                    (mapcar (lambda (rest-column)
                              (shift-refine-column
@@ -1903,22 +2093,21 @@
                    (let* ((constructor-pattern
                             (branch-pattern-info-pattern info))
                           (arguments
-                            (surface-constructor-pattern-arguments
-                             constructor-pattern)))
-                     (when (= (length arguments) payload-count)
-                       (let ((bindings
-                               (merge-row-bindings
-                                shifted-row-bindings
-                                shifted-info-bindings
-                                pattern)))
-                         (push
-                          (make-branch-row
-                           :patterns
-                           (append arguments
-                                   (rest (branch-row-patterns row)))
-                           :bindings bindings
-                           :branch row-branch)
-                          specialized-rows)))))
+                            (pattern-constructor-all-arguments
+                             constructor-pattern spec span)))
+                     (let ((bindings
+                             (merge-row-bindings
+                              shifted-row-bindings
+                              shifted-info-bindings
+                              pattern)))
+                       (push
+                        (make-branch-row
+                         :patterns
+                         (append arguments
+                                 (rest (branch-row-patterns row)))
+                         :bindings bindings
+                         :branch row-branch)
+                        specialized-rows))))
                   ((eq kind :irrefutable)
                    (let ((bindings
                            (merge-row-bindings
@@ -2255,7 +2444,6 @@
             (let* ((bc (length (core-family-branch-plan-index-binder-types plan)))
                    (payload-types
                      (family-case-plan-payload-types plan all-substs))
-                   (payload-count (length payload-types))
                    (refined-outer
                      (family-case-context-refine context context-substitutions))
                    (plan-index-types
@@ -2277,8 +2465,11 @@
                                 idx-context (core-binder-name b) ty
                                 :multiplicity :default :visibility :explicit
                                 :relevance :erased :span span))))
-              (let ((binders nil)
-                    (branch-context idx-context))
+              (let* ((binders nil)
+                     (branch-context idx-context)
+                     (runtime-count (length payload-types))
+                     (proof-binders (core-constructor-spec-proof-binders spec))
+                     (all-payload-types payload-types))
                 (loop for payload-type in payload-types
                       for index from 0
                       do (let* ((payload-mult
@@ -2305,24 +2496,69 @@
                                   :visibility (core-binder-visibility b)
                                   :relevance (core-binder-relevance b)
                                   :span span))))
-                (let* ((payload-columns
-                         (loop for index from 0 below payload-count
-                               for payload-type in payload-types
+                (when proof-binders
+                  (let* ((branch-choice
+                           (family-apply-substs
+                            (core-family-branch-plan-choice-type plan)
+                            all-substs))
+                         (runtime-neutrals
+                           (loop for i from 0 below runtime-count
+                                 collect (make-sem-neutral-var (+ depth bc i))))
+                         (choice-global-env (sem-choice-type-global-env branch-choice))
+                         (proof-env (semantic-env-extend
+                                     (sem-choice-type-env branch-choice)
+                                     runtime-neutrals))
+                         (proof-types nil))
+                    (loop for pb in proof-binders
+                          for j from 0
+                          do (let* ((pty (force-semantic-value
+                                          (eval-core (core-binder-type pb)
+                                                     proof-env choice-global-env)))
+                                    (b (make-core-binder
+                                        :name (format nil "$branch-proof~D" j)
+                                        :type (readback-value
+                                               pty (+ depth bc runtime-count j))
+                                        :multiplicity :default
+                                        :visibility :explicit
+                                        :relevance :erased
+                                        :span span)))
+                               (push pty proof-types)
+                               (setf binders (append binders (list b)))
+                               (setf branch-context
+                                     (kernel-context-extend
+                                      branch-context (core-binder-name b) pty
+                                      :multiplicity :default
+                                      :visibility :explicit
+                                      :relevance :erased
+                                      :span span))
+                               (setf proof-env
+                                     (semantic-env-extend
+                                      proof-env
+                                      (list (make-sem-neutral-var
+                                             (+ depth bc runtime-count j)))))))
+                    (setf all-payload-types
+                          (append payload-types (nreverse proof-types)))))
+                (let* ((total-count (length all-payload-types))
+                       (payload-columns
+                         (loop for index from 0 below total-count
+                               for payload-type in all-payload-types
                                for b in binders
                                collect (make-branch-column
                                         :core (make-core-var
-                                               :index (- payload-count 1 index)
+                                               :index (- total-count 1 index)
                                                :span span)
                                         :type payload-type
                                         :value (make-sem-neutral-var (+ depth bc index))
                                         :multiplicity
-                                        (core-effective-binder-multiplicity b))))
+                                        (if (>= index runtime-count)
+                                            :erased
+                                            (core-effective-binder-multiplicity b)))))
                        (new-rest-columns
                          (mapcar
                           (lambda (rest-column)
                             (make-branch-column
                              :core (core-shift (branch-column-core rest-column)
-                                               (+ payload-count bc) 0)
+                                               (+ total-count bc) 0)
                              :type (apply-match-refinements
                                     (branch-column-type rest-column)
                                     context-substitutions)
@@ -2343,13 +2579,13 @@
                            (shifted-info-bindings
                              (mapcar (lambda (binding)
                                        (refine-pattern-binding-for-branch
-                                        binding (+ payload-count bc)
+                                        binding (+ total-count bc)
                                         context-substitutions))
                                      (branch-pattern-info-bindings pinfo)))
                            (shifted-row-bindings
                              (mapcar (lambda (binding)
                                        (refine-pattern-binding-for-branch
-                                        binding (+ payload-count bc)
+                                        binding (+ total-count bc)
                                         context-substitutions))
                                      (branch-row-bindings row)))
                            (row-branch (branch-row-branch row)))
@@ -2360,21 +2596,20 @@
                          (let* ((constructor-pattern
                                   (branch-pattern-info-pattern pinfo))
                                 (arguments
-                                  (surface-constructor-pattern-arguments
-                                   constructor-pattern)))
-                           (when (= (length arguments) payload-count)
-                             (push (make-branch-row
-                                    :patterns (append arguments
-                                                      (rest (branch-row-patterns row)))
-                                    :bindings (merge-row-bindings
-                                               shifted-row-bindings
-                                               shifted-info-bindings pattern)
-                                    :branch row-branch)
-                                   specialized-rows))))
+                                  (pattern-constructor-all-arguments
+                                   constructor-pattern spec span)))
+                           (push (make-branch-row
+                                  :patterns (append arguments
+                                                    (rest (branch-row-patterns row)))
+                                  :bindings (merge-row-bindings
+                                             shifted-row-bindings
+                                             shifted-info-bindings pattern)
+                                  :branch row-branch)
+                                 specialized-rows)))
                         ((eq kind :irrefutable)
                          (push (make-branch-row
                                 :patterns
-                                (append (make-list payload-count
+                                (append (make-list total-count
                                                    :initial-element
                                                    (make-surface-wildcard-pattern
                                                     :span span))

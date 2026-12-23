@@ -670,3 +670,70 @@ u: Unique = U(6)"))
                      :unique-id "std:True" :slots nil)))
     (is (eq t (castam::oracle-condition-boolean true-value)))
     (is (equal "True" (castam::oracle-format-value true-value)))))
+
+(test erase-constructor-proof-tail-zero-overhead
+  (let* ((source "Parity: Nat -> Type
+Parity = (n) => choice {
+  Even(half: Nat) proof { Equal(plus(half, half), n) },
+  Odd(half: Nat) proof { Equal(S(plus(half, half)), n) }
+}
+
+parity: (n: Nat) -> Parity(n)
+parity <-
+  (@Z) => Even(Z)
+  <| (@S(Z)) => Odd(Z)
+  <| (@S(S(k))) =>
+    parity(k) |> (
+      (@Even(h) proof { p }) =>
+        let _ = trans(cong(S, plusS(h, h)), cong(S, cong(S, p))) in
+        Even(S(h))
+      <| (@Odd(h) proof { p }) =>
+        let _ = trans(cong(S, cong(S, plusS(h, h))), cong(S, cong(S, p))) in
+        Odd(S(h))
+    )
+
+halfOf: Nat -> Nat
+halfOf = (n) =>
+  parity(n) |> (
+    (@Even(h)) => h
+    <| (@Odd(h)) => h
+  )
+
+main: () -> Nat = () => halfOf(10)")
+         (checked (elab-ok source))
+         (erased (castam::erase-program checked))
+         (half-body (erased-body erased "main:halfOf"))
+         (parity-body (erased-body erased "main:parity")))
+    ;; halfOf case alternatives bind only 1 runtime slot (h), proof binder is erased
+    (is (castam::erased-lam-p half-body))
+    (let ((case-node (castam::erased-lam-body half-body)))
+      (is (castam::erased-case-p case-node))
+      (dolist (alt (castam::erased-case-alternatives case-node))
+        (is (= 1 (length (castam::erased-case-alternative-binders alt))))))
+    ;; All Even/Odd runtime constructors inside parity carry only 1 argument (no proof arg)
+    (labels ((check-ctor-arity (term)
+               (typecase term
+                 (castam::erased-constructor
+                  (when (member (castam::erased-constructor-name term)
+                                '("Even" "Odd") :test #'string=)
+                    (is (= 1 (length (castam::erased-constructor-arguments term)))))
+                  (dolist (a (castam::erased-constructor-arguments term))
+                    (check-ctor-arity a)))
+                 (castam::erased-lam
+                  (check-ctor-arity (castam::erased-lam-body term)))
+                 (castam::erased-let
+                  (check-ctor-arity (castam::erased-let-value term))
+                  (check-ctor-arity (castam::erased-let-body term)))
+                 (castam::erased-case
+                  (check-ctor-arity (castam::erased-case-scrutinee term))
+                  (dolist (alt (castam::erased-case-alternatives term))
+                    (check-ctor-arity (castam::erased-case-alternative-body alt))))
+                 (castam::erased-app
+                  (check-ctor-arity (castam::erased-app-function term))
+                  (dolist (a (castam::erased-app-arguments term))
+                    (check-ctor-arity a)))
+                 (t nil))))
+      (check-ctor-arity parity-body))
+    ;; Runtime evaluation of main() produces 5
+    (let ((result (castam:run-source source)))
+      (is (equal "5" (castam::oracle-format-value result))))))

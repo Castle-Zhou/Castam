@@ -81,8 +81,20 @@
   name
   payload-types
   (payload-multiplicities nil)
+  (payload-names nil)
+  (proof-binders nil)
   unique-id
   span)
+
+(defun core-constructor-spec-runtime-arity (spec)
+  (length (core-constructor-spec-payload-types spec)))
+
+(defun core-constructor-spec-proof-arity (spec)
+  (length (core-constructor-spec-proof-binders spec)))
+
+(defun core-constructor-spec-total-arity (spec)
+  (+ (core-constructor-spec-runtime-arity spec)
+     (core-constructor-spec-proof-arity spec)))
 
 (defstruct core-choice
   constructors
@@ -347,15 +359,28 @@
     (core-literal
      term)
     (core-constructor-spec
-     (make-core-constructor-spec
-      :name (core-constructor-spec-name term)
-      :payload-types (mapcar (lambda (payload)
-                               (core-walk payload on-var depth on-meta))
-                             (core-constructor-spec-payload-types term))
-      :payload-multiplicities
-      (copy-list (core-constructor-spec-payload-multiplicities term))
-      :unique-id (core-constructor-spec-unique-id term)
-      :span (core-constructor-spec-span term)))
+     (let* ((payload-types
+              (mapcar (lambda (payload)
+                        (core-walk payload on-var depth on-meta))
+                      (core-constructor-spec-payload-types term)))
+            (proof-binders
+              (when (core-constructor-spec-proof-binders term)
+                (nth-value
+                 0
+                 (core-walk-binders
+                  (core-constructor-spec-proof-binders term)
+                  on-var
+                  (+ depth (length payload-types))
+                  on-meta)))))
+       (make-core-constructor-spec
+        :name (core-constructor-spec-name term)
+        :payload-types payload-types
+        :payload-multiplicities
+        (copy-list (core-constructor-spec-payload-multiplicities term))
+        :payload-names (copy-list (core-constructor-spec-payload-names term))
+        :proof-binders proof-binders
+        :unique-id (core-constructor-spec-unique-id term)
+        :span (core-constructor-spec-span term))))
     (core-choice
      (make-core-choice
       :constructors (mapcar (lambda (constructor)

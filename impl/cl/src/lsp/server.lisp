@@ -1536,9 +1536,13 @@
                (lsp-pattern-local-bindings
                 (surface-named-pattern-pattern pattern) type-table))))
     ((surface-constructor-pattern-p pattern)
-     (loop for argument
-           in (surface-constructor-pattern-arguments pattern)
-           append (lsp-pattern-local-bindings argument type-table)))
+     (append
+      (loop for argument
+            in (surface-constructor-pattern-arguments pattern)
+            append (lsp-pattern-local-bindings argument type-table))
+      (loop for argument
+            in (surface-constructor-pattern-proof-arguments pattern)
+            append (lsp-pattern-local-bindings argument type-table))))
     ((surface-record-pattern-p pattern)
      (loop for entry
            in (surface-record-pattern-entries pattern)
@@ -1793,7 +1797,8 @@
         ((surface-choice-p node)
          (lsp-first-containing-child
           (loop for constructor in (surface-choice-constructors node)
-                append (surface-constructor-payload-types constructor))
+                append (append (surface-constructor-payload-types constructor)
+                               (surface-constructor-proof-types constructor)))
           env line column type-table))
         ((surface-section-p node)
          (lsp-first-containing-child
@@ -2813,9 +2818,11 @@
      (list (surface-newtype-type node)))
     ((surface-choice-p node)
      (loop for constructor in (surface-choice-constructors node)
-           append (surface-constructor-payload-types constructor)))
+           append (append (surface-constructor-payload-types constructor)
+                          (surface-constructor-proof-types constructor))))
     ((surface-constructor-p node)
-     (surface-constructor-payload-types node))
+     (append (surface-constructor-payload-types node)
+             (surface-constructor-proof-types node)))
     ((surface-interface-p node)
      (list (surface-interface-body node)))
     ((surface-impl-p node)

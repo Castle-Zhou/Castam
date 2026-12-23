@@ -76,7 +76,11 @@
        ,@(when (some (lambda (multiplicity)
                        (not (eq multiplicity :default)))
                      (core-constructor-spec-payload-multiplicities term))
-           (list (core-constructor-spec-payload-multiplicities term)))))
+           (list (core-constructor-spec-payload-multiplicities term)))
+       ,@(when (core-constructor-spec-proof-binders term)
+           (list (cons :proof
+                       (mapcar #'core-binder->s-expression
+                               (core-constructor-spec-proof-binders term)))))))
     (core-choice
      `(:choice
        ,(core-choice-nominal-id term)
@@ -85,7 +89,12 @@
                     ,(core-constructor-spec-name constructor)
                     ,(core-constructor-spec-unique-id constructor)
                     ,(mapcar #'core-term->s-expression
-                             (core-constructor-spec-payload-types constructor))))
+                             (core-constructor-spec-payload-types constructor))
+                    ,@(when (core-constructor-spec-proof-binders constructor)
+                        (list (cons :proof
+                                    (mapcar #'core-binder->s-expression
+                                            (core-constructor-spec-proof-binders
+                                             constructor)))))))
                 (core-choice-constructors term))))
     (core-constructor
      `(:constructor

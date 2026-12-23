@@ -690,7 +690,12 @@
    (ftext (surface-constructor-pattern-name node))
    (let ((arguments (surface-constructor-pattern-arguments node)))
      (when arguments
-       (fmt-delimited-doc "(" ")" arguments :padding :tight)))))
+       (fmt-delimited-doc "(" ")" arguments :padding :tight)))
+   (let ((proof-arguments (surface-constructor-pattern-proof-arguments node)))
+     (when proof-arguments
+       (fconcat
+        (ftext " proof ")
+        (fmt-delimited-doc "{" "}" proof-arguments :padding :space))))))
 
 (defun fmt-export-shorthand-p (key)
   (and (surface-binding-p key)
@@ -1048,9 +1053,26 @@
       (when (surface-constructor-unique-p node)
         (ftext "newtype "))
       (ftext (surface-constructor-name node))
-      (let ((payloads (surface-constructor-payload-types node)))
+      (let ((payloads (surface-constructor-payload-types node))
+            (names (surface-constructor-payload-names node)))
         (when payloads
-          (fmt-delimited-doc "(" ")" payloads :padding :tight)))))
+          (if (some #'identity names)
+              (let ((params
+                      (loop for payload in payloads
+                            for index from 0
+                            for name = (and (< index (length names))
+                                            (nth index names))
+                            collect (make-surface-parameter
+                                     :name name
+                                     :annotation payload
+                                     :span (surface-span payload)))))
+                (fmt-delimited-doc "(" ")" params :padding :tight))
+              (fmt-delimited-doc "(" ")" payloads :padding :tight))))
+      (let ((proof-types (surface-constructor-proof-types node)))
+        (when proof-types
+          (fconcat
+           (ftext " proof ")
+           (fmt-delimited-doc "{" "}" proof-types :padding :space))))))
     (surface-sequence
      (fmt-delimited-doc "[" "]" (surface-sequence-elements node)
                         :padding :tight))

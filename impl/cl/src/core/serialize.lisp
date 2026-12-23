@@ -70,24 +70,38 @@
      :multiplicity mult
      :relevance relevance)))
 
-(defun canonical-spec->sexpr (spec &key allow-meta)
-  (list :constructor-spec
-        (core-constructor-spec-name spec)
-        (core-constructor-spec-unique-id spec)
-        (mapcar (lambda (payload)
-                  (core-term->canonical-sexpr payload :allow-meta allow-meta))
-                (core-constructor-spec-payload-types spec))
-        (copy-list (core-constructor-spec-payload-multiplicities spec))))
+(defun canonical-spec->sexpr (spec &key (strip-names t) allow-meta)
+  (let ((proof-binders (core-constructor-spec-proof-binders spec)))
+    (append
+     (list :constructor-spec
+           (core-constructor-spec-name spec)
+           (core-constructor-spec-unique-id spec)
+           (mapcar (lambda (payload)
+                     (core-term->canonical-sexpr payload
+                                                 :strip-names strip-names
+                                                 :allow-meta allow-meta))
+                   (core-constructor-spec-payload-types spec))
+           (copy-list (core-constructor-spec-payload-multiplicities spec)))
+     (when proof-binders
+       (list (mapcar (lambda (binder)
+                       (canonical-binder->sexpr binder
+                                                :strip-names strip-names
+                                                :allow-meta allow-meta))
+                     proof-binders))))))
 
 (defun canonical-spec-from-sexpr (sexpr)
-  (destructuring-bind (tag name unique-id payloads multiplicities) sexpr
+  (destructuring-bind (tag name unique-id payloads multiplicities
+                       &optional proof-binders)
+      sexpr
     (unless (eq tag :constructor-spec)
       (error 'core-syntax-error :message "invalid canonical constructor spec"))
     (make-core-constructor-spec
      :name name
      :unique-id unique-id
      :payload-types (mapcar #'canonical-sexpr->core-term payloads)
-     :payload-multiplicities multiplicities)))
+     :payload-multiplicities multiplicities
+     :proof-binders (when proof-binders
+                      (mapcar #'canonical-binder-from-sexpr proof-binders)))))
 
 (defun core-term->canonical-sexpr (term &key (strip-names t) (allow-meta nil))
   (labels ((rec (node)
@@ -140,11 +154,14 @@
        (list :literal (core-literal-kind term)
              (canonical-literal-value->sexpr (core-literal-value term))))
       (core-constructor-spec
-       (canonical-spec->sexpr term :allow-meta allow-meta))
+       (canonical-spec->sexpr term :strip-names strip-names :allow-meta allow-meta))
       (core-choice
        (list :choice
              (core-choice-nominal-id term)
-             (mapcar (lambda (spec) (canonical-spec->sexpr spec :allow-meta allow-meta))
+             (mapcar (lambda (spec)
+                       (canonical-spec->sexpr spec
+                                              :strip-names strip-names
+                                              :allow-meta allow-meta))
                      (core-choice-constructors term))))
       (core-constructor
        (list :constructor

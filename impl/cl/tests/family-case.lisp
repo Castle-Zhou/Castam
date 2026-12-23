@@ -218,12 +218,12 @@
               (format nil "Box = (A: Type) => choice { BoxV(A) }~%f: <A: Type>(Box(A)) -> A~%f = <A: Type>(b) => let @BoxV(v) = b in v~%main: () -> Int = () => f<Int>(BoxV(7))~%"))))
   (is (null
        (fc-check-code
-        (format nil "letHead: total <n: erase Nat>(Vect(n, Int)) -> Maybe(Int)~%letHead = <n: erase Nat>(xs) => let @Cons(h, _) = xs else None in Some(h)~%proof: Equal<Maybe(Int)>(letHead<1>(Cons(5, Nil)), Some(5)) = Refl~%main: () -> Int = () => 0~%")))))
+        (format nil "letHead: total <n: erase Nat>(Vect(n, Int)) -> Maybe(Int)~%letHead = <n: erase Nat>(xs) => let @Cons(h, _) = xs else None in Some(h)~%eqProof: Equal<Maybe(Int)>(letHead<1>(Cons(5, Nil)), Some(5)) = Refl~%main: () -> Int = () => 0~%")))))
 
 (test indexed-family-type-level-reduction
   (is (null
        (fc-check-code
-        (format nil "myLen: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%myLen <- <A: Type, n: erase Nat>(~% (@Nil) => Z~% <| (@Cons(x, rest)) => S(myLen(rest)))~%proof: Equal<Nat>(myLen<Int, 2>(Cons(5, Cons(6, Nil))), S(S(Z))) = Refl~%main: () -> Int = () => 0~%")))))
+        (format nil "myLen: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%myLen <- <A: Type, n: erase Nat>(~% (@Nil) => Z~% <| (@Cons(x, rest)) => S(myLen(rest)))~%eqProof: Equal<Nat>(myLen<Int, 2>(Cons(5, Cons(6, Nil))), S(S(Z))) = Refl~%main: () -> Int = () => 0~%")))))
 
 (defun fc-binder-relevance (term binder-name)
   (when (typep term 'castam::core-pi-group)
@@ -257,11 +257,11 @@
 
 (test v-sunk-pure-functions-type-level-reduction
   (dolist (body
-           '("proof: Equal<Nat>(lengthVect<Int, 2>(Cons(5, Cons(6, Nil))), S(S(Z))) = Refl"
-             "proof: Equal<Maybe(Int)>(headVect<Int, 1>(Cons(5, Nil)), Some(5)) = Refl"
-             "proof: Equal<Vect(1, Int)>(tailVect<Int, 1>(Cons(5, Cons(6, Nil))), Cons(6, Nil)) = Refl"
-             "proof: Equal<List(Int)>(toListVect<Int, 2>(Cons(5, Cons(6, Nil))), Cons(5, Cons(6, Nil))) = Refl"
-             "proof: Equal<Vect(2, Int)>(appendVect<Int, 1, 1>(Cons(1, Nil), Cons(2, Nil)), Cons(1, Cons(2, Nil))) = Refl"
-             "f: Nat -> Nat = (x) => S(x)~%proof: Equal<Vect(2, Nat)>(mapVect<Nat, Nat, 2>(f, Cons(S(Z), Cons(Z, Nil))), Cons(S(S(Z)), Cons(S(Z), Nil))) = Refl"
-             "proof: Equal<Vect(2, Nat)>(zipWithVect<Nat, Nat, Nat, 2>((a, b) => plus(a, b), Cons(S(Z), Cons(Z, Nil)), Cons(S(S(Z)), Cons(S(Z), Nil))), Cons(S(S(S(Z))), Cons(S(Z), Nil))) = Refl"))
+           '("eqProof: Equal<Nat>(lengthVect<Int, 2>(Cons(5, Cons(6, Nil))), S(S(Z))) = Refl"
+             "eqProof: Equal<Maybe(Int)>(headVect<Int, 1>(Cons(5, Nil)), Some(5)) = Refl"
+             "eqProof: Equal<Vect(1, Int)>(tailVect<Int, 1>(Cons(5, Cons(6, Nil))), Cons(6, Nil)) = Refl"
+             "eqProof: Equal<List(Int)>(toListVect<Int, 2>(Cons(5, Cons(6, Nil))), Cons(5, Cons(6, Nil))) = Refl"
+             "eqProof: Equal<Vect(2, Int)>(appendVect<Int, 1, 1>(Cons(1, Nil), Cons(2, Nil)), Cons(1, Cons(2, Nil))) = Refl"
+             "f: Nat -> Nat = (x) => S(x)~%eqProof: Equal<Vect(2, Nat)>(mapVect<Nat, Nat, 2>(f, Cons(S(Z), Cons(Z, Nil))), Cons(S(S(Z)), Cons(S(Z), Nil))) = Refl"
+             "eqProof: Equal<Vect(2, Nat)>(zipWithVect<Nat, Nat, Nat, 2>((a, b) => plus(a, b), Cons(S(Z), Cons(Z, Nil)), Cons(S(S(Z)), Cons(S(Z), Nil))), Cons(S(S(S(Z))), Cons(S(Z), Nil))) = Refl"))
     (is (null (fc-check-code (format nil "~A~%main: () -> Int = () => 0~%" (format nil body)))))))

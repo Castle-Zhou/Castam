@@ -1,0 +1,28 @@
+Parity: Nat -> Type
+Parity = (n) => choice {
+  Even(half: Nat) proof { Equal(plus(half, half), n) },
+  Odd(half: Nat) proof { Equal(S(plus(half, half)), n) }
+}
+
+parity: (n: Nat) -> Parity(n)
+parity <-
+  (@Z) => Even(Z)
+  <| (@S(Z)) => Odd(Z)
+  <| (@S(S(k))) =>
+    parity(k) |> (
+      (@Even(h) proof { p }) =>
+        let _ = trans(cong(S, plusS(h, h)), cong(S, cong(S, p))) in
+        Even(S(h))
+      <| (@Odd(h) proof { p }) =>
+        let _ = trans(cong(S, cong(S, plusS(h, h))), cong(S, cong(S, p))) in
+        Odd(S(h))
+    )
+
+halfOf: Nat -> Nat
+halfOf = (n) =>
+  parity(n) |> (
+    (@Even(h)) => h
+    <| (@Odd(h)) => h
+  )
+
+main: () -> Nat = () => plus(halfOf(10), halfOf(7))

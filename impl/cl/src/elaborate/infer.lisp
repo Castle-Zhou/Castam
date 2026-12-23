@@ -63,26 +63,100 @@
                     (multiple-value-bind (core semantic multiplicity erased)
                         (elaborate-surface-type-annotation
                          state context payload)
-                      (declare (ignore semantic))
                       (list (annotation-multiplicity-core core multiplicity)
                             multiplicity
-                            erased)))
+                            erased
+                            semantic)))
                   (surface-constructor-payload-types surface-constructor)))
                (payload-types (mapcar #'first payload-info))
                (payload-multiplicities (mapcar #'second payload-info))
+               (payload-semantics (mapcar #'fourth payload-info))
+               (payload-names
+                 (surface-constructor-payload-names surface-constructor))
+               (payload-name-spans
+                 (surface-constructor-payload-name-spans surface-constructor))
+               (surface-proof-types
+                 (surface-constructor-proof-types surface-constructor))
+               (proof-binders nil)
                (unique-p (surface-constructor-unique-p surface-constructor))
                (unique-id
                  (when unique-p
-                   (format nil "~A:ctor:~A" owner-id name)))
-               (spec (make-core-constructor-spec
-                      :name name
-                      :payload-types payload-types
-                      :payload-multiplicities payload-multiplicities
-                      :unique-id unique-id
-                      :span (surface-constructor-span surface-constructor))))
-          (push spec constructors)
-          (when unique-p
-            (push (list name unique-id) unique-entries)))))
+                   (format nil "~A:ctor:~A" owner-id name))))
+          (let ((seen-param-names nil))
+            (dolist (pname payload-names)
+              (when (and (stringp pname) (plusp (length pname)))
+                (when (member pname seen-param-names :test #'string=)
+                  (elaborate-fail
+                   :duplicate-binding
+                   (format nil "duplicate constructor parameter name ~S" pname)
+                   surface-constructor
+                   :details (list :name pname)))
+                (push pname seen-param-names))))
+          (when (or surface-proof-types (some #'identity payload-names))
+            (let ((proof-context (ensure-kernel-context context)))
+              (loop for psem in payload-semantics
+                    for mult in payload-multiplicities
+                    for index from 0
+                    for pname = (and (< index (length payload-names))
+                                     (nth index payload-names))
+                    for pspan = (and (< index (length payload-name-spans))
+                                     (nth index payload-name-spans))
+                    do (when (and pname pspan)
+                         (record-parameter-occurrence
+                          state pname pspan psem pspan
+                          :multiplicity mult
+                          :context proof-context))
+                       (setf proof-context
+                             (kernel-context-extend
+                              proof-context
+                              (or pname (format nil "$payload~D" index))
+                              psem
+                              :multiplicity (if (eq mult :erased) :default mult)
+                              :visibility :explicit
+                              :relevance (if (or (eq mult :erased)
+                                                 (sem-universe-p psem))
+                                             :erased
+                                             :runtime)
+                              :span (or pspan
+                                        (surface-constructor-span
+                                         surface-constructor)))))
+              (when surface-proof-types
+                (loop for proof-surface in surface-proof-types
+                      for j from 0
+                      do (multiple-value-bind (pcore psem pmult perased)
+                             (elaborate-surface-type-annotation
+                              state proof-context proof-surface)
+                           (declare (ignore pmult perased))
+                           (let ((binder
+                                   (make-core-binder
+                                    :name (format nil "$proof~D" j)
+                                    :type pcore
+                                    :multiplicity :default
+                                    :visibility :implicit
+                                    :relevance :erased
+                                    :span (surface-span proof-surface))))
+                             (push binder proof-binders)
+                             (setf proof-context
+                                   (kernel-context-extend
+                                    proof-context
+                                    (core-binder-name binder)
+                                    psem
+                                    :multiplicity :default
+                                    :visibility :implicit
+                                    :relevance :erased
+                                    :span (core-binder-span binder))))))
+                (setf proof-binders (nreverse proof-binders)))))
+          (let ((spec (make-core-constructor-spec
+                       :name name
+                       :payload-types payload-types
+                       :payload-multiplicities payload-multiplicities
+                       :payload-names payload-names
+                       :proof-binders proof-binders
+                       :unique-id unique-id
+                       :span (surface-constructor-span surface-constructor))))
+            (push spec constructors)
+            (when unique-p
+              (push (list name unique-id) unique-entries))))))
     (let ((core (make-core-choice
                  :constructors (nreverse constructors)
                  :nominal-id nominal-id
@@ -218,6 +292,49 @@
                      "recursive choice definition must return a choice"
                      surface))))
 
+(defun elaborate-constructor-proof-arguments
+    (state context choice-type spec runtime-cores span origin)
+  (let ((proof-binders (core-constructor-spec-proof-binders spec)))
+    (when proof-binders
+      (let* ((context (ensure-kernel-context context))
+             (global-env (elaboration-state-global-env state))
+             (depth (kernel-context-depth context))
+             (runtime-values
+               (mapcar (lambda (arg)
+                         (safe-elaborate-evaluate-core
+                          state arg context global-env))
+                       runtime-cores))
+             (choice-global-env (sem-choice-type-global-env choice-type))
+             (proof-env (semantic-env-extend
+                         (sem-choice-type-env choice-type)
+                         runtime-values))
+             (proof-cores nil))
+        (dolist (pb proof-binders)
+          (let* ((proof-type
+                   (force-semantic-value
+                    (eval-core (core-binder-type pb)
+                               proof-env choice-global-env)))
+                 (proof-meta
+                   (fresh-elab-meta state proof-type context span :proof-goal))
+                 (cell (core-meta-cell proof-meta)))
+            (add-elab-constraint
+             state :proof-goal
+             (list :meta-cell cell
+                   :target proof-type
+                   :context context
+                   :depth depth
+                   :span span
+                   :constructor-name (core-constructor-spec-name spec))
+             :span span
+             :origin origin)
+            (push proof-meta proof-cores)
+            (setf proof-env
+                  (semantic-env-extend
+                   proof-env
+                   (list (meta-semantic-value cell span))))))
+        (resolve-ready-constraints state)
+        (nreverse proof-cores)))))
+
 (defun elaborate-unique-constructor-term (state context name arguments span node)
   (let* ((entry (lookup-unique-constructor state name)))
     (unless entry
@@ -244,7 +361,9 @@
                           (format nil "unknown unique constructor ~S" name)
                           node
                           :details (list :name name)))
-        (when (and (null arguments) (plusp (length payload-types)))
+        (when (and (null arguments)
+                   (or (plusp (length payload-types))
+                       (core-constructor-spec-proof-binders spec)))
           (let* ((depth (kernel-context-depth context))
                  (payload-count (length payload-types))
                  (binders
@@ -260,32 +379,54 @@
                                                  :erased
                                                  :runtime)
                                   :span span)))
-                 (constructor-core
-                   (make-core-constructor
-                    :owner owner
-                    :name name
-                    :unique-id (unique-constructor-entry-unique-id entry)
-                    :arguments
-                    (loop for index from 0 below payload-count
-                          collect (make-core-var
-                                   :index (- payload-count 1 index)
-                                   :span span))
-                    :span span))
-                 (lambda-core
-                   (make-core-lam-group
-                    :binders binders
-                    :body constructor-core
-                    :span span))
-                 (pi-term
-                   (make-core-pi-group
-                    :binders binders
-                    :result (readback-value owner-type
-                                            (+ depth payload-count))
-                    :total-p nil
-                    :span span)))
-            (return-from elaborate-unique-constructor-term
-              (values lambda-core
-                      (kernel-evaluate-type global-env context pi-term)))))
+                 (body-context context))
+            (loop for binder in binders
+                  for payload-type in payload-types
+                  do (setf body-context
+                           (kernel-context-extend
+                            body-context
+                            (core-binder-name binder)
+                            payload-type
+                            :multiplicity :default
+                            :visibility :explicit
+                            :relevance (core-binder-relevance binder)
+                            :span span)))
+            (let* ((runtime-vars
+                     (loop for index from 0 below payload-count
+                           collect (make-core-var
+                                    :index (- payload-count 1 index)
+                                    :span span)))
+                   (proof-cores
+                     (elaborate-constructor-proof-arguments
+                      state body-context owner-type spec runtime-vars
+                      span node))
+                   (constructor-core
+                     (make-core-constructor
+                      :owner (if (zerop payload-count)
+                                 owner
+                                 (core-shift owner payload-count 0))
+                      :name name
+                      :unique-id (unique-constructor-entry-unique-id entry)
+                      :arguments (append runtime-vars proof-cores)
+                      :span span)))
+              (if (zerop payload-count)
+                  (return-from elaborate-unique-constructor-term
+                    (values constructor-core owner-type))
+                  (let ((lambda-core
+                          (make-core-lam-group
+                           :binders binders
+                           :body constructor-core
+                           :span span))
+                        (pi-term
+                          (make-core-pi-group
+                           :binders binders
+                           :result (readback-value owner-type
+                                                   (+ depth payload-count))
+                           :total-p nil
+                           :span span)))
+                    (return-from elaborate-unique-constructor-term
+                      (values lambda-core
+                              (kernel-evaluate-type global-env context pi-term))))))))
         (unless (= (length payload-types) (length arguments))
           (elaborate-fail :constructor-arity
                           (format nil
@@ -296,17 +437,20 @@
                           node
                           :details (list :expected (length payload-types)
                                          :actual (length arguments))))
-        (let ((core-arguments
-                (loop for argument in arguments
-                      for payload-type in payload-types
-                      collect (elaborate-check
-                               state context argument payload-type))))
+        (let* ((runtime-cores
+                 (loop for argument in arguments
+                       for payload-type in payload-types
+                       collect (elaborate-check
+                                state context argument payload-type)))
+               (proof-cores
+                 (elaborate-constructor-proof-arguments
+                  state context owner-type spec runtime-cores span node)))
           (values
            (make-core-constructor
             :owner owner
             :name name
             :unique-id (unique-constructor-entry-unique-id entry)
-            :arguments core-arguments
+            :arguments (append runtime-cores proof-cores)
             :span span)
            owner-type))))))
 
@@ -369,11 +513,16 @@
                       (surface-span
                        (surface-application-function surface)))
                      (t nil)))
-                 (core-arguments
+                 (runtime-cores
                    (loop for argument in arguments
                          for payload-type in payload-types
                          collect (elaborate-check
                                   state context argument payload-type)))
+                 (proof-cores
+                   (elaborate-constructor-proof-arguments
+                    state context choice-type spec runtime-cores
+                    (surface-span surface) surface))
+                 (core-arguments (append runtime-cores proof-cores))
                  (owner-term
                    (readback-value expected-type
                                    (kernel-context-depth context))))
@@ -633,7 +782,8 @@
     (rhs-core rhs-type inner base-depth span
      &optional (multiplicity :default))
   (let* ((erased (or (eq multiplicity :erased)
-                     (sem-universe-p rhs-type)))
+                     (sem-universe-p rhs-type)
+                     (mc-erased-type-p rhs-type)))
          (binder
            (make-core-binder
             :name *pattern-subject-temp-name*
@@ -1602,19 +1752,28 @@
                        (or binders-replaced value-replaced
                            body-replaced))))))
                (core-constructor-spec
-                (multiple-value-bind (payloads replaced)
+                (multiple-value-bind (payloads payloads-replaced)
                     (rec-list (core-constructor-spec-payload-types node)
                               current-depth)
-                  (values
-                   (make-core-constructor-spec
-                    :name (core-constructor-spec-name node)
-                    :payload-types payloads
-                    :payload-multiplicities
-                    (copy-list
-                     (core-constructor-spec-payload-multiplicities node))
-                    :unique-id (core-constructor-spec-unique-id node)
-                    :span (core-constructor-spec-span node))
-                   replaced)))
+                  (multiple-value-bind (proof-binders proofs-replaced)
+                      (if (core-constructor-spec-proof-binders node)
+                          (rec-binders (core-constructor-spec-proof-binders node)
+                                       (+ current-depth (length payloads)))
+                          (values nil nil))
+                    (values
+                     (make-core-constructor-spec
+                      :name (core-constructor-spec-name node)
+                      :payload-types payloads
+                      :payload-multiplicities
+                      (copy-list
+                       (core-constructor-spec-payload-multiplicities node))
+                      :payload-names
+                      (copy-list
+                       (core-constructor-spec-payload-names node))
+                      :proof-binders proof-binders
+                      :unique-id (core-constructor-spec-unique-id node)
+                      :span (core-constructor-spec-span node))
+                     (or payloads-replaced proofs-replaced)))))
                (core-choice
                 (multiple-value-bind (constructors replaced)
                     (rec-list (core-choice-constructors node)

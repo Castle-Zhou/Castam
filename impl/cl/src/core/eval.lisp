@@ -643,3 +643,21 @@
 
 (defun eval-choice-payload-type (choice spec index)
   (nth index (eval-choice-payload-types choice spec)))
+
+(defun eval-choice-proof-types (choice spec runtime-values proof-values)
+  (let ((proof-binders (core-constructor-spec-proof-binders spec)))
+    (when proof-binders
+      (let ((env (semantic-env-extend (sem-choice-type-env choice)
+                                      runtime-values))
+            (global-env (sem-choice-type-global-env choice))
+            (result nil))
+        (loop for binder in proof-binders
+              for index from 0
+              do (let ((ty (force-semantic-value
+                            (eval-core (core-binder-type binder)
+                                       env global-env))))
+                   (push ty result)
+                   (when (< index (length proof-values))
+                     (setf env (semantic-env-extend
+                                env (list (nth index proof-values)))))))
+        (nreverse result)))))

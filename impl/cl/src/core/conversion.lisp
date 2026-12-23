@@ -317,22 +317,41 @@
                (left-args (sem-constructor-arguments left))
                (right-args (sem-constructor-arguments right))
                (payload-types (when spec
-                                (eval-choice-payload-types type spec))))
+                                (eval-choice-payload-types type spec)))
+               (proof-binders (when spec
+                                (core-constructor-spec-proof-binders spec)))
+               (runtime-arity (length payload-types))
+               (total-arity (+ runtime-arity (length proof-binders))))
           (unless spec
             (return-from %convert-value
               (values nil :constructor-mismatch)))
-          (unless (= (length left-args) (length right-args)
-                     (length payload-types))
+          (unless (= (length left-args) (length right-args) total-arity)
             (return-from %convert-value
               (values nil :constructor-arity)))
-          (loop for left-arg in left-args
-                for right-arg in right-args
-                for payload-type in payload-types
-                do (multiple-value-bind (ok reason)
-                       (%convert-value payload-type left-arg right-arg context)
-                     (unless ok
-                       (return-from %convert-value
-                         (values nil (or reason :constructor-payload))))))
+          (let ((left-runtime (subseq left-args 0 runtime-arity))
+                (right-runtime (subseq right-args 0 runtime-arity))
+                (left-proofs (subseq left-args runtime-arity))
+                (right-proofs (subseq right-args runtime-arity)))
+            (loop for left-arg in left-runtime
+                  for right-arg in right-runtime
+                  for payload-type in payload-types
+                  do (multiple-value-bind (ok reason)
+                         (%convert-value payload-type left-arg right-arg context)
+                       (unless ok
+                         (return-from %convert-value
+                           (values nil (or reason :constructor-payload))))))
+            (when proof-binders
+              (let ((proof-types
+                      (eval-choice-proof-types
+                       type spec left-runtime left-proofs)))
+                (loop for left-arg in left-proofs
+                      for right-arg in right-proofs
+                      for proof-type in proof-types
+                      do (multiple-value-bind (ok reason)
+                             (%convert-value proof-type left-arg right-arg context)
+                           (unless ok
+                             (return-from %convert-value
+                               (values nil (or reason :constructor-payload)))))))))
           (values t :equal)))
        ((and (sem-neutral-p left) (sem-neutral-p right))
         (%convert-neutral left right context))
@@ -522,7 +541,39 @@
                           (%convert-type left-payload right-payload context)
                         (unless ok
                           (return-from %convert-type
-                            (values nil reason))))))))
+                            (values nil reason)))))
+             (let ((left-proofs (core-constructor-spec-proof-binders left-spec))
+                   (right-proofs (core-constructor-spec-proof-binders right-spec)))
+               (unless (= (length left-proofs) (length right-proofs))
+                 (return-from %convert-type
+                   (values nil :constructor-arity)))
+               (when left-proofs
+                 (let* ((runtime-vars
+                          (mapcar (lambda (pt)
+                                    (compare-fresh-variable context pt))
+                                  left-payloads))
+                        (left-env (semantic-env-extend
+                                   (sem-choice-type-env left) runtime-vars))
+                        (right-env (semantic-env-extend
+                                    (sem-choice-type-env right) runtime-vars))
+                        (left-genv (sem-choice-type-global-env left))
+                        (right-genv (sem-choice-type-global-env right)))
+                   (loop for lp in left-proofs
+                         for rp in right-proofs
+                         do (let ((ltype (force-semantic-value
+                                          (eval-core (core-binder-type lp)
+                                                     left-env left-genv)))
+                                  (rtype (force-semantic-value
+                                          (eval-core (core-binder-type rp)
+                                                     right-env right-genv))))
+                              (multiple-value-bind (ok reason)
+                                  (%convert-type ltype rtype context)
+                                (unless ok
+                                  (return-from %convert-type
+                                    (values nil reason))))
+                              (let ((fresh (compare-fresh-variable context ltype)))
+                                (setf left-env (semantic-env-extend left-env (list fresh))
+                                      right-env (semantic-env-extend right-env (list fresh))))))))))))
        (values t :equal)))
     ((and (sem-record-type-p left) (sem-record-type-p right))
      (let ((left-fields (%record-type-fields left))
@@ -688,18 +739,50 @@
          (unless owner-ok
            (return-from %convert-canonical
              (values nil (or owner-reason :constructor-owner-mismatch)))))
-       (let ((left-args (sem-constructor-arguments left))
-             (right-args (sem-constructor-arguments right)))
+       (let* ((left-args (sem-constructor-arguments left))
+              (right-args (sem-constructor-arguments right))
+              (forced-owner (force-semantic-value left-owner))
+              (spec (when (sem-choice-type-p forced-owner)
+                      (find-choice-constructor-spec-by-key
+                       forced-owner
+                       (sem-constructor-name left)
+                       (sem-constructor-unique-id left)))))
          (unless (= (length left-args) (length right-args))
            (return-from %convert-canonical
              (values nil :constructor-arity)))
-         (loop for left-arg in left-args
-               for right-arg in right-args
-               do (multiple-value-bind (ok reason)
-                      (%convert-canonical left-arg right-arg context)
-                    (unless ok
-                      (return-from %convert-canonical
-                        (values nil (or reason :constructor-payload))))))
+         (if (and spec (core-constructor-spec-proof-binders spec))
+             (let* ((payload-types (eval-choice-payload-types forced-owner spec))
+                    (runtime-arity (length payload-types))
+                    (left-runtime (subseq left-args 0 runtime-arity))
+                    (right-runtime (subseq right-args 0 runtime-arity))
+                    (left-proofs (subseq left-args runtime-arity))
+                    (right-proofs (subseq right-args runtime-arity)))
+               (loop for pt in payload-types
+                     for larg in left-runtime
+                     for rarg in right-runtime
+                     do (multiple-value-bind (ok reason)
+                            (%convert-value pt larg rarg context)
+                          (unless ok
+                            (return-from %convert-canonical
+                              (values nil (or reason :constructor-payload))))))
+               (let ((proof-types
+                       (eval-choice-proof-types
+                        forced-owner spec left-runtime left-proofs)))
+                 (loop for pt in proof-types
+                       for larg in left-proofs
+                       for rarg in right-proofs
+                       do (multiple-value-bind (ok reason)
+                              (%convert-value pt larg rarg context)
+                            (unless ok
+                              (return-from %convert-canonical
+                                (values nil (or reason :constructor-payload))))))))
+             (loop for left-arg in left-args
+                   for right-arg in right-args
+                   do (multiple-value-bind (ok reason)
+                          (%convert-canonical left-arg right-arg context)
+                        (unless ok
+                          (return-from %convert-canonical
+                            (values nil (or reason :constructor-payload)))))))
          (values t :equal))))
     ((and (sem-literal-p left) (sem-literal-p right))
      (if (%literal-values-equal-p left right)

@@ -33,6 +33,7 @@ const KEYWORDS = new Set([
   "namespace",
   "newtype",
   "oracle",
+  "proof",
   "rewrite",
   "then",
   "total",

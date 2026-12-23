@@ -76,6 +76,9 @@
 (defstruct surface-constructor
   name
   payload-types
+  (payload-names nil)
+  (payload-name-spans nil)
+  (proof-types nil)
   unique-p
   span)
 
@@ -195,6 +198,7 @@
 (defstruct surface-constructor-pattern
   name
   arguments
+  (proof-arguments nil)
   span)
 
 ;; named pattern
@@ -410,7 +414,11 @@
             :constructor)
        ,(surface-constructor-name node)
        ,@(mapcar #'surface-ast->s-expression
-                 (surface-constructor-payload-types node))))
+                 (surface-constructor-payload-types node))
+       ,@(when (surface-constructor-proof-types node)
+           (list (cons :proof
+                       (mapcar #'surface-ast->s-expression
+                               (surface-constructor-proof-types node)))))))
     (surface-literal
      `(:literal
        ,(surface-literal-kind node)
@@ -513,7 +521,11 @@
      `(:constructor-pattern
        ,(surface-constructor-pattern-name node)
        ,@(mapcar #'surface-ast->s-expression
-                 (surface-constructor-pattern-arguments node))))
+                 (surface-constructor-pattern-arguments node))
+       ,@(when (surface-constructor-pattern-proof-arguments node)
+           (list (cons :proof
+                       (mapcar #'surface-ast->s-expression
+                               (surface-constructor-pattern-proof-arguments node)))))))
     (surface-named-pattern
      `(:named-pattern
        ,(surface-named-pattern-name node)

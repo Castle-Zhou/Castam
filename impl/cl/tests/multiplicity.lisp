@@ -381,9 +381,9 @@ f: (x: affine World(M)(S)) -> affine World(M)(S) = x => x" "main:f")))
            "add: (a: Nat, b: Nat) -> Nat
 add <- (@Z, b) => b
      <| (@S(k), b) => S(add(k, b))
-proof: (n: Nat) -> Equal(add(n, Z), n)
-proof <- (@Z) => Refl
-       <| (@S(k)) => cong(S, proof(k))
+addZeroProof: (n: Nat) -> Equal(add(n, Z), n)
+addZeroProof <- (@Z) => Refl
+              <| (@S(k)) => cong(S, addZeroProof(k))
 main: () -> Nat = () => add(2, 3)")
          (checked (multiplicity-ok source))
          (erased (castam::erase-program checked))
