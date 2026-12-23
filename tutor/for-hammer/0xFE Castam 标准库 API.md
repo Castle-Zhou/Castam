@@ -75,7 +75,7 @@ Dec: (A: Type) -> Type
 Dec = (A: Type) => choice { Yes(A), No((A) -> Void) }
 ```
 
-上面 `rewrite` 写的是二元函数类型签名。Surface 另有顺序块语法糖 `rewrite { p1, p2, finalExpr }`（逗号分隔、允许尾逗号、至少 2 项），详尽化时展开为右嵌套的二元 `rewrite`，见 `0x0E`。编译期判定指令 `decide(expr)` 与 `DecEq` 接口见 `0x0E` 对应专节。
+上面 `rewrite` 写的是二元函数类型签名。Surface 另有顺序块语法糖 `rewrite { p1, p2, finalExpr }`（逗号分隔、允许尾逗号、至少 2 项），详尽化时展开为右嵌套的二元 `rewrite`，见 `0x0E`。编译期判定指令 `decide(expr)`、`DecEq` 接口、以及顶层函数证明块 `proof fn = { ensures: ... }`（含可选 `where { ... }`）见 `0x0E` 对应专节；构造子固定擦除证明尾部 `Ctor(...) proof { ... }` 与模式绑定 `@Ctor(...) proof { ... }` 见 `0x11`。
 
 ## 良基递归
 
@@ -143,11 +143,40 @@ measureRec: <i: Nat, j: Nat, A: TypeUniverse(i), B: total ((A) -> TypeUniverse(j
       -> B(x)
   )
 ) -> total ((x: A) -> B(x))
+
+MeasureLess2: <A: Type, B: Type>(
+  measure: total ((A, B) -> Nat), y1: A, y2: B, x1: A, x2: B
+) -> Type
+
+wfMeasure2: <A: Type, B: Type>(measure: total ((A, B) -> Nat)) ->
+  erase total ((x1: A, x2: B) ->
+    Acc((y1: A, y2: B, z1: A, z2: B) =>
+      MeasureLess2<A, B>(measure, y1, y2, z1, z2), x1, x2))
+
+LexNat: (Nat, Nat, Nat, Nat) -> Type
+lexLeft: (m1: Nat, m2: Nat, n1: Nat, n2: Nat, erase Equal(S(m1), m2)) ->
+  erase LexNat(m1, n1, m2, n2)
+lexRight: (m: Nat, n1: Nat, n2: Nat, erase Equal(S(n1), n2)) ->
+  erase LexNat(m, n1, m, n2)
+wfLexNat: erase total ((m: Nat, n: Nat) -> Acc(LexNat, m, n))
+
+wfRecAccUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type>(
+  wf: (z: A) -> Acc(R, z),
+  step: (x: A, rec: (y: A, erase R(y, x)) -> B(y)) -> B(x),
+  x: A,
+  ev: Acc(R, x)
+) -> Equal(wfRecAcc(ev, step, x), step(x, (y, p) => wfRec(wf, step)(y)))
+
+wfRecUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type>(
+  wf: (z: A) -> Acc(R, z),
+  step: (x: A, rec: (y: A, erase R(y, x)) -> B(y)) -> B(x),
+  x: A
+) -> Equal(wfRec(wf, step)(x), step(x, (y, p) => wfRec(wf, step)(y)))
 ```
 
-`wfRec` 是一般良基递归器。`measureRec` 是由它派生的自然数度量形式。这里显式写出了宇宙参数。教程中的签名省略这些参数。`Acc` 和 `WellFounded` 的宇宙由索引类型与关系的层级共同决定。
+`wfRec` 是一般良基递归器（支持单参数与多参数索引）。`measureRec` 是由它派生的单参数自然数度量形式，`wfMeasure2` 与 `wfLexNat` 分别用于二元自然数度量与二元自然数字典序。日常递归可直接写 `<-` 配合紧随其后的 `proof fn = { acc = ... }` 或 `proof fn = { decreases = ... }`（见 `0x10`）。这里显式写出了部分宇宙参数，教程中的签名省略这些参数。`Acc` 和 `WellFounded` 的宇宙由索引类型与关系的层级共同决定。
 
-`Acc`、`AccIntro` 和 `wfRec` 属于核心。`Rel`、`WellFounded`、`Less`、`MeasureLess` 是库定义，`wfNatLess`、`wfPred` 和 `wfMeasure` 是库定理。
+`Acc`、`AccIntro` 和 `wfRec` 属于核心。`Rel`、`WellFounded`、`Less`、`MeasureLess`、`MeasureLess2`、`LexNat` 是库定义，`wfNatLess`、`wfPred`、`wfMeasure`、`wfMeasure2`、`wfLexNat` 与 `wfRecUnfold` 是库定理。
 
 ## 列表类型
 

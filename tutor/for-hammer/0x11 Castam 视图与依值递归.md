@@ -15,33 +15,29 @@ describeHalf = (n) =>
 
 多个中间结果可以先组成组合，再一次解构。嵌套的中间匹配也可以写成嵌套管道。这里不需要额外的匹配语法。
 
-## 视图
+## 视图与构造子 proof 尾部
 
 普通的 `Bool` 只告诉我们是或否。有时还需要知道判断的理由，以及这个理由与原值的关系。视图就是携带这些信息的值。
 
-自然数要么是某个数的两倍，要么是某个数的两倍再加一。用依赖组合和等式，可以把这个事实写成 `Parity`：
+自然数要么是某个数的两倍，要么是某个数的两倍再加一。在 `choice` 中，构造子可以给运行时参数命名，并在括号后面紧跟 `proof { ... }` 挂上与原值相关的性质：
 
 ```ctm
 Parity: Nat -> Type
 Parity = (n) => choice {
-  Even({
-    half: Nat,
-    proof: erase Equal(plus(half, half), n)
-  }),
-  Odd({
-    half: Nat,
-    proof: erase Equal(S(plus(half, half)), n)
-  })
+  Even(half: Nat) proof { Equal(plus(half, half), n) },
+  Odd(half: Nat) proof { Equal(S(plus(half, half)), n) }
 }
 ```
 
-`Even(r)` 不只表示“是偶数”，还给出 `r.half` 和证明：
+`Even(half: Nat)` 括号里是普通的运行时负载，`half` 只是给它起了名字，好让后面的 `proof { ... }` 引用。`proof { ... }` 里面是用逗号分隔的命题列表，全部自动标为 `erase`，不用再手写 `erase`，也不用为了挂证明在构造子里套一层组合（如 `{ half: Nat, proof: erase ... }`）。
+
+`Even(h)` 不只表示“是偶数”，还附带一条编译期证明：
 
 ```ctm
-Equal(plus(r.half, r.half), n)
+Equal(plus(h, h), n)
 ```
 
-`Odd(r)` 则给出 `S(plus(r.half, r.half)) = n` 的证明。原值、分解结果和它们之间的关系都保存在视图里。
+`Odd(h)` 则附带 `Equal(S(plus(h, h)), n)`。运行时这些证明全部擦除，`Even` 和 `Odd` 只保留标签和一个 `Nat`。
 
 ## 覆盖函数
 
@@ -50,43 +46,50 @@ Equal(plus(r.half, r.half), n)
 ```ctm
 parity: (n: Nat) -> Parity(n)
 parity <-
-  (@Z) =>
-    Even({ half = Z, proof = Refl })
-
-  <| (@S(Z)) =>
-    Odd({ half = Z, proof = Refl })
-
+  (@Z) => Even(Z)
+  <| (@S(Z)) => Odd(Z)
   <| (@S(S(k))) =>
     parity(k) |> (
-      (@Even(r)) =>
-        Even({
-          half = S(r.half),
-          proof = trans(
-            cong(S, plusS(r.half, r.half)),
-            cong(S, cong(S, r.proof))
-          )
-        })
-
-      <| (@Odd(r)) =>
-        Odd({
-          half = S(r.half),
-          proof = trans(
-            cong(S, cong(S, plusS(r.half, r.half))),
-            cong(S, cong(S, r.proof))
-          )
-        })
+      (@Even(h) proof { p }) =>
+        let _ = trans(
+          cong(S, plusS(h, h)),
+          cong(S, cong(S, p))
+        ) in
+        Even(S(h))
+      <| (@Odd(h) proof { p }) =>
+        let _ = trans(
+          cong(S, cong(S, plusS(h, h))),
+          cong(S, cong(S, p))
+        ) in
+        Odd(S(h))
     )
 ```
 
-前两个分支直接用 `Refl`。递归分支把 `k` 的视图转换成 `S(S(k))` 的视图。`half` 增加一层，`plusS`、`cong` 和 `trans` 把等式改成新的形状。
+构造调用处只写运行时参数：`Even(Z)`、`Odd(Z)`、`Even(S(h))` 和 `Odd(S(h))`。背后的证明参数由编译器的证明求解器自动填充：
 
-`parity` 在构造子子项 `k` 上递归，因此是 total。证明字段被擦除，运行时只需要视图构造子和 `half`。
+- `@Z` 分支中，`Equal(plus(Z, Z), Z)` 归约后两边相等，求解器直接填上 `Refl`。`@S(Z)` 分支同理。
+- `@S(S(k))` 分支中，模式 `@Even(h) proof { p }` 把构造子里的运行时负载绑到 `h`，把隐藏证明绑到局部擦除变量 `p`。接着用 `let _ = ... in Even(S(h))` 把推出来的等式放进局部上下文，求解器按类型直接命中它。
+
+如果某个函数只关心分解出来的 `h`，不需要在分支里手动操作证明，模式匹配可以省略 `proof { ... }`，就像匹配普通构造子一样：
+
+```ctm
+halfOf: (n: Nat) -> Nat
+halfOf = (n) =>
+  parity(n) |> (
+    (@Even(h)) => h
+    <| (@Odd(h)) => h
+  )
+```
+
+即使省略了 `proof { ... }`，隐藏证明仍然会自动进入该分支的验证上下文：证明求解器可以直接按类型取用它，`impossible` 也能利用它排除不可达分支。
+
+`parity` 在构造子子项 `k` 上递归，因此是 total。构造子里的证明字段和 `let _ = ...` 都在编译期擦除，运行时只剩标签和 `h`。
 
 ## 从视图到递归证据
 
 视图中的等式不仅说明原值的形状，也能用来建立递归关系。
 
-对 `n = S(S(k))`，偶数分支和奇数分支的 `half` 都严格小于 `n`。自然数库提供两条引理：
+对 `n = S(S(k))`，偶数分支和奇数分支的 `half` 都严格小于 `n`。标准库已经提供这两条引理（实际程序中直接使用，无需重复声明）：
 
 ```ctm
 halfLessEven: (k: Nat, h: Nat,
@@ -98,43 +101,48 @@ halfLessOdd: (k: Nat, h: Nat,
 ) -> erase Less(h, S(S(k)))
 ```
 
-匹配视图后，`r.half` 和 `r.proof` 正好可以作为这些引理的参数。这样，视图提供的形状知识就变成了良基递归需要的终止证据。
+匹配视图拿到 `h` 和 `p` 后，把它们传给 `halfLessEven` 或 `halfLessOdd`，视图提供的形状知识就变成了良基递归需要的递减证明。
 
 ## 用视图实现 `natToBin`
 
-仍然使用自然数本身作为度量，递归调用改为从视图中取得折半结果：
+把构造子 `proof` 尾部和上一章的 `proof fn = { decreases = ... }` 配合起来，自然数转二进制可以写成普通的 `<-` 递归：
 
 ```ctm
 natToBinView: total (Nat -> List(Bool))
-natToBinView = measureRec(
-  n => n,
-  (n, rec) =>
-    n |> (
-      (@Z) => Nil
-      <| (@S(Z)) => Cons(True, Nil)
-      <| (whole @ S(S(k))) =>
-        parity(whole) |> (
-          (@Even(r)) =>
-            Cons(False, rec(
-              r.half,
-              halfLessEven(k, r.half, r.proof)
-            ))
-
-          <| (@Odd(r)) =>
-            Cons(True, rec(
-              r.half,
-              halfLessOdd(k, r.half, r.proof)
-            ))
-        )
+natToBinView <-
+  (@Z) => Nil
+  <| (@S(Z)) => Cons(True, Nil)
+  <| (whole @ S(S(k))) =>
+    parity(whole) |> (
+      (@Even(h) proof { p }) =>
+        let _ = halfLessEven(k, h, p) in
+        Cons(False, natToBinView(h))
+      <| (@Odd(h) proof { p }) =>
+        let _ = halfLessOdd(k, h, p) in
+        Cons(True, natToBinView(h))
     )
-)
+
+proof natToBinView = {
+  decreases = (n) => n
+}
+
+natToBinView(6) // [False, True, True]
 ```
 
-`Even` 分支写入最低位 `False`，`Odd` 分支写入 `True`。两个递归调用都使用视图中的 `half`，终止证明则来自视图中的等式。
+`Even` 分支写入最低位 `False`，`Odd` 分支写入 `True`。两个递归调用都直接写 `natToBinView(h)`，不需要改成 `measureRec` 回调，也不需要 `r.half` 和 `r.proof`。底层依然降级为 `wfRec` 并经内核检查。
 
 整个过程分成两步：
 
-- `parity` 观察输入，给出分解结果和等式证据。
-- `measureRec` 使用这些证据，确认递归会正常结束。
+- `parity` 观察输入，给出分解结果 `h` 和擦除等式 `p`。
+- `proof natToBinView = { decreases = (n) => n }` 借助 `halfLessEven` / `halfLessOdd` 确认每次折半都严格变小。
 
-普通中间结果匹配用管道，依值递归用视图和良基递归器。两者可以组合，不需要再引入独立的 `with` 语法。
+普通中间结果匹配用管道，依值递归用视图和良基递归。两者可以直接组合，不需要再引入独立的 `with` 语法。
+
+## 构造子 proof 尾部与依赖组合
+
+构造子括号里的运行时负载彼此独立，不能让后面的运行时参数依赖前面的运行时参数；只有紧跟其后的 `proof { ... }` 可以引用前面的参数，并且固定擦除。
+
+因此两者的分工很清楚：
+
+- 运行时只需要普通数据、只是想附带几条编译期性质（像 `Parity` 这类视图，或带不变量的构造子），用构造子 `proof { ... }` 尾部，运行时没有额外的组合包装。
+- 后一个运行时字段的类型本身依赖前一个运行时字段（像 `SizedVect` 里 `vec: Vect(n, A)` 依赖 `n`），仍然用依赖组合。

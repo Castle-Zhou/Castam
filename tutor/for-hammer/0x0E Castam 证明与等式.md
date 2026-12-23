@@ -397,10 +397,96 @@ one = { value = 1, proof = Refl }
 
 refinement 不需要单独语法。`{ value: A, proof: P(value) }` 就是依赖组合，`proof` 用 `erase`。
 
+## 函数后置条件与 proof 块
+
+依赖组合适合让单个值随身携带性质。但很多时候，我们只想给一个普通函数补上性质证明，不希望改变它的返回类型，也不想让调用方拆一层组合。
+
+Castam 用顶层 `proof` 块把性质证明挂在函数后面，顺序和日常写代码一致：先写签名，再写实现，再写证明。
+
+```ctm
+doubleNat: (n: Nat) -> Nat
+doubleNat <-
+  (@Z) => Z
+  <| (@S(k)) => S(S(doubleNat(k)))
+
+doubleNatIsPlus: (n: Nat) -> erase Equal(doubleNat(n), plus(n, n))
+doubleNatIsPlus <-
+  (@Z) => Refl
+  <| (@S(k)) => rewrite { doubleNatIsPlus(k), plusS(k, k), Refl }
+
+proof doubleNat = {
+  ensures: Equal(result, plus(n, n)) = doubleNatIsPlus
+}
+```
+
+这里 `doubleNat` 的类型仍然是 `(n: Nat) -> Nat`。调用处照常写 `doubleNat(3)`，拿到的就是裸的 `Nat`，不会多出组合壳。
+
+`proof doubleNat = { ... }` 里的 `ensures:` 用来声明后置条件。命题里可以直接引用函数签名的参数名（如 `n`），以及代表返回值的 `result`。`=` 后面给出对应的证明函数或证明表达式。
+
+编译器不会把 `ensures` 当成公理跳过，而是为每条 `ensures` 生成一条普通的内部 `total` 伴随证明函数，交给内核按普通定义检查。
+
+如果某条引理只给当前函数用，不想暴露在模块顶层，可以直接接 Castam 已有的 `where { ... }`：
+
+```ctm
+proof doubleNat = {
+  ensures: Equal(result, plus(n, n)) = lemma
+} where {
+  lemma: (n: Nat) -> erase Equal(doubleNat(n), plus(n, n))
+  lemma <-
+    (@Z) => Refl
+    <| (@S(k)) => rewrite { lemma(k), plusS(k, k), Refl }
+}
+```
+
+如果目标可以直接由归约（`Refl`）、上下文中已有的擦除假设或闭合的 `decide` 解出，也可以省略 `= 证明项`，交给编译器的证明求解器自动填上：
+
+```ctm
+addZero: (n: Nat) -> Nat
+addZero = (n) => plus(Z, n)
+
+proof addZero = {
+  ensures: Equal(result, n)
+}
+```
+
+`plus(Z, n)` 在类型检查时归约成 `n`，目标变成 `Equal(n, n)`，求解器直接填上 `Refl`。如果解不出，编译器不会静默通过，而是报出未解证明目标的诊断，列出目标命题和当前上下文里可用的假设。
+
+如果函数签名里已经有参数叫 `result`，可以在 `ensures` 后面把返回值改个名字，避免遮蔽：
+
+```ctm
+keepResult: (result: Nat) -> Nat
+keepResult = (result) => result
+
+proof keepResult = {
+  ensures (out): Equal(out, result)
+}
+```
+
+函数挂上 `ensures` 之后，其它证明上下文里只要调用了它，对应的伴随证明就会自动进入当前验证上下文，供证明求解器直接取用：
+
+```ctm
+doubleNat2: (n: Nat) -> Nat
+doubleNat2 = (n) => doubleNat(n)
+
+proof doubleNat2 = {
+  ensures: Equal(result, plus(n, n))
+}
+```
+
+这里 `doubleNat2` 的 `proof` 块没有写 `= 证明项`：`doubleNat(n)` 的伴随证明已经自动进入验证上下文，求解器按类型直接命中。
+
+使用 `proof fn = { ensures: ... }` 的几条规则如下：
+
+- 目标函数必须在当前模块定义，并且有显式类型签名；无签名绑定不能挂 `proof` 块。
+- 目标函数必须经编译器确认是纯且 `total` 的（因为后置条件的类型里会出现 `fn(...)`）。
+- 同一块里可以写多条 `ensures`，用逗号分隔；不能只写裸命题，必须带标签 `ensures:`。
+- `ensures` 不是全局关键字，只是 `proof` 块里的子句标签，出了 `proof` 块仍然可以当普通变量名。
+- `proof` 块不把前置条件伪装成普通函数类型。需要调用方提供前置证明的函数，直接把擦除证明参数写在函数签名里，例如 `(n: Nat, erase Equal(...)) -> ...`。
+
 ## 证明擦除
 
-等式的证明运行时不存在。`Refl`、`cong`、`sym`、`trans`、`rewrite` 的证明参数都标 `erase`，`Equal` 的类型索引也在运行时擦除。
+等式的证明运行时不存在。`Refl`、`cong`、`sym`、`trans`、`rewrite` 的证明参数都标 `erase`，`Equal` 的类型索引也在运行时擦除。`proof` 块生成的伴随证明函数同样只在编译期检查，运行时彻底擦除。
 
-所以证明不会给运行时增加开销。`plusComm` 在编译期检查，运行时没有 `plusComm` 这个值。它只影响类型检查。
+所以证明不会给运行时增加开销。`plusComm` 和 `proof doubleNat` 只影响类型检查，运行时没有这些证明值。
 
 公开证明函数可以把 `total` 写成稳定的接口承诺。结构归纳证明通常能自动确认 total，不需要机械地给每个引理加标注。

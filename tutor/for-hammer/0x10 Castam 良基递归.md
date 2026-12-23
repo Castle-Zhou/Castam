@@ -93,9 +93,7 @@ Pred = (y, x) => Equal(S(y), x)
 wfPred: (n: Nat) -> Acc(Pred, n)
 wfPred <-
   (@Z) =>
-    AccIntro((y, p) =>
-      absurd(noSZ(y)(p))
-    )
+    AccIntro((y, p) => p |> ((@Refl) => impossible))
 
   <| (@S(k)) =>
     AccIntro((y, p) =>
@@ -106,7 +104,7 @@ wfPred <-
     )
 ```
 
-在 `Z` 分支，`p: Equal(S(y), Z)` 不可能成立，所以用 `noSZ` 和 `absurd` 消去。在 `S(k)` 分支，`p: Equal(S(y), S(k))`。`sInjective(p)` 给出 `Equal(y, k)`，取对称后改写 `wfPred(k)`，就得到需要的 `Acc(Pred, y)`。
+在 `Z` 分支，`p: Equal(S(y), Z)` 不可能成立，匹配 `@Refl` 直接用 `impossible` 消去。在 `S(k)` 分支，`p: Equal(S(y), S(k))`。`sInjective(p)` 给出 `Equal(y, k)`，取对称后改写 `wfPred(k)`，就得到需要的 `Acc(Pred, y)`。`Pred` 和 `wfPred` 都已由标准库提供，实际程序中直接使用即可。
 
 `wfPred` 自身是构造子子项递归，因此是 total。它也给出了一份 `WellFounded(Pred)` 证据，而不是一条无条件的公理。
 
@@ -148,6 +146,10 @@ wfRec(wf, step)(x)
 `wf(x)` 给出 `Acc(R, x)`，`AccIntro(below)` 暴露出所有前驱的可访问性证据。每次 `rec(y, r)` 都取出 `below(y, r)`，再对这份更小的证据递归。
 
 类型级归约也遵循这个规则。`wf(x)` 能归约为 `AccIntro(below)` 时，`wfRec` 展开一步。`wf(x)` 是变量或其他中性表达式时，`wfRec` 保持阻塞。`rec(y, r)` 只有在对应的 `below(y, r)` 可用时才继续归约，不做无条件的不动点展开。
+
+在内核中，`Acc` 证据与 `Equal` 证明一样具有定义性证明无关：同一类型 `Acc(R, x)` 的任意两份证据都定义性相等。因此标准库无需额外公理就能证明单步展开定理 `wfRecUnfold`，对用 `wfRec` 定义的函数照样可以写等式证明或 `ensures` 后置条件。
+
+`Acc`、`AccIntro` 和 `wfRec` 也直接支持多参数关系，例如二元关系 `R: (A, B, A, B) -> Type` 对应的 `Acc(R, x1, x2)`。不需要为了多参数递归在运行时把参数打成组合。
 
 > 提示：这里的签名省略了宇宙参数。完整的宇宙层级仍按 `TypeUniverse` 的规则计算。
 
@@ -233,6 +235,84 @@ natToBin(4) // [False, False, True]
 
 结果是最低位在前，所以 `4` 表示为 `[False, False, True]`。
 
+## 用 proof 块写良基递归
+
+`wfRec` 和 `measureRec` 把良基递归的原理写得很清楚，但平时写函数时，要把整个函数体改写成 `(x, rec) => ...` 的回调，每次自调用都得拖一个 `rec(y, proof)`。
+
+Castam 允许函数照常写成普通的 `<-` 递归，再在紧随其后的 `proof` 块里用 `acc` 或 `decreases` 给出终止依据。编译器在背后把它降级为 `wfRec`，并把函数体里的直接自调用改写为带递减目标的递归调用。
+
+先看 `acc` 的例子。用前面定义的前驱关系 `Pred` 和良基定理 `wfPred`，把一个自然数递归归零：
+
+```ctm
+toZero: total (Nat -> Nat)
+toZero <-
+  (@Z) => Z
+  <| (@S(k)) => toZero(k)
+
+proof toZero = {
+  acc = wfPred,
+  ensures: Equal(result, Z) = lemma
+} where {
+  lemma: (n: Nat) -> erase Equal(toZero(n), Z)
+  lemma <-
+    (@Z) => Refl
+    <| (@S(k)) => lemma(k)
+}
+```
+
+这里 `toZero` 函数体写的就是普通的 `<-` 递归和自调用 `toZero(k)`。`proof` 块里的 `acc = wfPred` 告诉编译器按 `Pred` 关系检查终止性：在 `@S(k)` 分支，递减目标是 `Pred(k, S(k))`，展开就是 `Equal(S(k), S(k))`，证明求解器直接用 `Refl` 解出。同一块里还可以顺手挂上 `ensures`，一起证明 `toZero(n)` 恒等于 `Z`。
+
+如果只需要自然数度量，可以把 `acc = wfMeasure(m)` 简写成 `decreases = m`。前面用 `measureRec` 写的 `natToBin`，改用 `decreases` 之后就是普通递归：
+
+```ctm
+natToBin: total (Nat -> List(Bool))
+natToBin <-
+  (@Z) => Nil
+  <| (@S(Z)) => Cons(True, Nil)
+  <| (whole @ S(S(k))) =>
+    let _ = halfLess(k) in
+    Cons(isOdd(whole), natToBin(half(whole)))
+
+proof natToBin = {
+  decreases = (n) => n
+}
+```
+
+`natToBin(half(whole))` 产生的递减目标是 `Less(half(S(S(k))), S(S(k)))`。上一行 `let _ = halfLess(k) in ...` 把擦除的证明放进当前局部上下文，证明求解器按类型直接命中它并填入隐藏位置。运行时 `let _ = halfLess(k)` 整条擦除，不产生任何计算。
+
+多参数递归同样直接写。标准库提供了自然数二元字典序关系 `LexNat`、构造引理 `lexLeft` / `lexRight` 与良基定理 `wfLexNat`，用它可以直接写出 `total` 的阿克曼函数：
+
+```ctm
+ack: total ((Nat, Nat) -> Nat)
+ack <-
+  (@Z, n) => S(n)
+  <| (@S(m), @Z) =>
+    let _ = lexLeft(m, S(m), S(Z), Z, Refl) in
+    ack(m, S(Z))
+  <| (@S(m), @S(n)) =>
+    let _ = lexRight(S(m), n, S(n), Refl) in
+    let inner = ack(S(m), n) in
+    let _ = lexLeft(m, S(m), inner, S(n), Refl) in
+    ack(m, inner)
+
+proof ack = {
+  acc = wfLexNat
+}
+
+ack(2, 2) // 7
+```
+
+两个参数 `(m, n)` 直接传给底层多参数 `wfRec`，运行时不会打包成组合。二元自然数度量也可以直接写 `decreases = (a, b) => ...`，编译器会自动展开为标准库的 `wfMeasure2`。
+
+使用 `proof fn = { acc / decreases }` 的规则如下：
+
+- `acc` 或 `decreases` 必须写在紧跟在 `fn <- ...` 之后的下一条顶层项里，且 `fn` 必须有显式签名；同一块中 `acc` 与 `decreases` 互斥，只能选一个。
+- `wf` 或度量函数 `m` 必须纯且 `total`，且不能引用 `fn` 自身。需要局部辅助函数时，可以放在块后的 `where { ... }` 中。
+- `fn` 在函数体内只能以完整自调用 `fn(y...)` 出现，不能作为普通函数值逃逸（例如 `map(fn, xs)` 会被拒绝），因为高阶逃逸处无法静态验证参数递减。
+- 多态函数同样支持 `acc` / `decreases`，但递归调用必须保持同一组类型参数，不允许在递归中改变类型实参。
+- 递减目标由证明求解器按“局部/验证上下文直接匹配 → `Refl` → 闭合 `decide`”依次求解；解不出时会列出目标关系命题和当前上下文可用假设，提示用 `let _ = <证明> in ...` 补上证明。
+- `acc` 和 `decreases` 不是全局关键字，只是 `proof` 块内的子句标签。
+
 ## 良基关系的组合
 
 自然数度量不是唯一的选择。常用的良基关系还有：
@@ -246,9 +326,9 @@ natToBin(4) // [False, False, True]
 
 ## 核心与库
 
-核心只需要 `Acc`、`AccIntro`、`wfRec` 和对 `Acc` 的归约规则。`Rel`、`WellFounded`、`Less` 和 `MeasureLess` 都可以用已有的依赖类型定义。
+核心只需要 `Acc`、`AccIntro`、`wfRec`（均支持单参数与多参数）以及对 `Acc` 的归约与证明无关规则。`Rel`、`WellFounded`、`Less`、`MeasureLess`、`MeasureLess2` 和 `LexNat` 都可以用已有的依赖类型定义。
 
-`wfNatLess`、`wfPred` 和 `wfMeasure` 是库中的定理，不是无条件接受的公理。`measureRec`、反向拉取和字典序也是由核心递归原理派生的工具。
+`wfNatLess`、`wfPred`、`wfMeasure`、`wfMeasure2`、`wfLexNat` 和 `wfRecUnfold` 都是标准库里的定理，不是无条件接受的公理。`measureRec`、`proof fn = { acc / decreases }`、反向拉取和字典序也是由核心递归原理派生的工具。
 
 ## 互递归
 
@@ -375,6 +455,6 @@ factorialTotal = measureRec(
 
 ## 擦除
 
-良基证明、关系证明和 `total` 属性都只用于编译期检查。`Acc` 的证据树、`WellFounded` 的证明以及 `rec` 的关系证明都不会成为运行时数据。
+良基证明、关系证明、`proof` 块中的 `acc` / `decreases` 子句、局部 `let _ = <证明> in ...` 以及 `total` 属性都只用于编译期检查。`Acc` 的证据树、`WellFounded` 的证明以及 `rec` 的关系证明都不会成为运行时数据。
 
-擦除之后，`rec(y, proof)` 只保留对 `y` 的递归调用，不需要运行时比较，也不需要额外的 fuel。安全性来自擦除前完成的检查。
+擦除之后，`rec(y, proof)` 和 `proof` 块里的直接自调用 `f(y)` 都只保留对 `y` 的运行时递归调用，多参数递归也不需要额外打包组合，不需要运行时比较，也不需要额外的 fuel。安全性来自擦除前完成的检查。

@@ -46,10 +46,13 @@
 | `Dec`                   | 可判定。`Yes(proof)` / `No(contra)`                  | 不是 `Bool`                                           |
 | `impossible`            | 不可能分支的标记                                     | 编译器检查分支不可达                                  |
 | `Rel`                   | 类型上的递归关系                                     | `total ((A, A) -> Type)`                              |
-| `Acc`                   | 沿某个关系不会无限递归的证据                         | `Acc(R, x)`                                           |
+| `Acc`                   | 沿某个关系不会无限递归的证据                         | `Acc(R, x)`，支持多参数，定义性证明无关               |
 | `WellFounded`           | 关系中的所有值都可访问                               | `total ((x: A) -> Acc(R, x))`                         |
-| `wfRec`                 | 一般良基递归器                                       | 经 `wfRecAcc` 对 `Acc` 归约                           |
+| `wfRec`                 | 一般良基递归器                                       | 经 `wfRecAcc` 对 `Acc` 归约，支持多参数               |
+| `wfRecUnfold`           | `wfRec` 单步展开定理                                 | 零公理库定理，依赖 `Acc` 定义性无关                   |
 | `measureRec`            | 自然数度量递归器                                     | 由 `wfRec` 派生                                       |
+| `LexNat`                | 二元自然数严格字典序关系                             | 配套 `lexLeft`、`lexRight`、`wfLexNat`                |
+| `proof` 块              | 函数后置条件/良基终止证明块与构造子擦除证明尾部       | `proof fn = { ... }`、`Ctor(...) proof { ... }`       |
 | 视图                    | 携带观察结果及其与原值关系的值                       | `Parity(n)`                                           |
 | 覆盖函数                | 为每个输入构造一个视图值                             | `parity: (n: Nat) -> Parity(n)`                       |
 | `Actor`                 | 并发计算单元                                         | `Actor(M)` 是可复制的发送句柄                         |
@@ -64,7 +67,7 @@
 
 ## 关键字
 
-Castam 的语法关键字共 26 个。它们不能作为变量或参数绑定名（也不可以顶层重定义），但可以用作记录的字段键和投影键（如 `{ as = 1 }`、`r.as`）。模块由 `.ctm` 文件与 `project.ctm` 清单描述，没有 `module` 语句，`module` 不是关键字。
+Castam 的语法关键字共 27 个。它们不能作为变量或参数绑定名（也不可以顶层重定义），但可以用作组合的字段键和投影键（如 `{ as = 1 }`、`r.as`）。模块由 `.ctm` 文件与 `project.ctm` 清单描述，没有 `module` 语句，`module` 不是关键字。
 
 | 关键字                            | 用途                               | 示例                                              |
 | --------------------------------- | ---------------------------------- | ------------------------------------------------- |
@@ -79,6 +82,7 @@ Castam 的语法关键字共 26 个。它们不能作为变量或参数绑定名
 | `do`                              | 令牌穿线块                         | `do (io) { ... }`                                 |
 | `as`                              | 类型标注 / newtype 转换            | `x as Int`                                        |
 | `affine` / `linear` / `erase`     | 多重性                             | `affine World(M)(s)`                              |
+| `proof`                           | 函数证明块与构造子擦除证明尾部      | `proof f = { decreases = n => n }`                |
 | `rewrite`                         | 等式改写与顺序改写块               | `rewrite(p, x)`、`rewrite { p, x }`               |
 | `decide`                          | 用 `Dec` 判定器在编译期交出证明    | `decide(decLess(2, 5))`                           |
 | `impossible`                      | 不可能分支                         | `(@Refl) => impossible`                           |
@@ -90,6 +94,7 @@ Castam 的语法关键字共 26 个。它们不能作为变量或参数绑定名
 | `TypeUniverse`   | 宇宙层级构造器，`TypeUniverse(i): TypeUniverse(S(i))`                  |
 | `Type`           | `TypeUniverse(0)` 的简写                                               |
 | `Equal` / `Refl` | 等式类型与等式证明构造子，证明在类型检查时定义性无关                   |
+| `ensures` / `acc` / `decreases` | 顶层 `proof` 块内的子句标签，非全局关键字，出了块仍可作普通标识符 |
 | `Cast`           | 总能成功的显式类型转换接口，如 `Cast(Int, Int32)`                      |
 | `Show`           | 字符串表示接口，`show: (A) -> String`                                  |
 | 固定宽度整数     | `Int8`..`Int64`、`UInt8`..`UInt64`；转换按位截断或扩展                 |
@@ -177,6 +182,24 @@ erase Nat
 ```ctm
 Eq = interface (A: Type) => { eq: (A, A) -> Bool }
 Eq(Int) = impl { eq = eqInt }
+```
+
+### 证明与契约
+
+```ctm
+Parity: Nat -> Type = (n) => choice {
+  Even(half: Nat) proof { Equal(plus(half, half), n) },
+  Odd(half: Nat) proof { Equal(S(plus(half, half)), n) }
+}
+
+(@Even(h) proof { p }) => ...
+
+proof f = {
+  decreases = (n) => n,
+  ensures: Equal(result, n) = lemma
+} where {
+  lemma = ...
+}
 ```
 
 ### 模块
