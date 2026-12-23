@@ -1601,9 +1601,121 @@
          :annotation annotation
          :span (span-between start-token (parser-peek parser -1)))))))
 
+(defun parse-proof-clause (parser)
+  "parse a clause inside a top-level proof block"
+  (let ((label-token (parser-peek parser)))
+    (unless (eq (token-kind label-token) :identifier)
+      (signal-parser-error
+       parser
+       (format nil
+               "expected 'ensures', 'acc', or 'decreases' clause in proof block, got ~S"
+               (token-lexeme label-token))))
+    (let ((label (token-lexeme label-token))
+          (label-span (token-span label-token)))
+      (cond
+        ((string= label "ensures")
+         (parser-consume parser)
+         (let ((result-name nil)
+               (result-name-span nil))
+           (when (parser-punctuator-p parser "(")
+             (parser-consume parser)
+             (let ((name-token (parser-peek parser)))
+               (unless (and (eq (token-kind name-token) :identifier)
+                            (not (surface-keyword-name-p
+                                  (token-lexeme name-token))))
+                 (signal-parser-error
+                  parser
+                  (format nil
+                          "expected a result binder name in ensures(...), got ~S"
+                          (token-lexeme name-token))))
+               (parser-consume parser)
+               (setf result-name (token-lexeme name-token)
+                     result-name-span (token-span name-token)))
+             (parser-expect-punctuator parser ")"))
+           (parser-expect-punctuator parser ":")
+           (let* ((proposition (parse-expression parser))
+                  (value (when (parser-punctuator-p parser "=")
+                           (parser-consume parser)
+                           (parse-expression parser))))
+             (make-surface-proof-clause
+              :kind :ensures
+              :label-span label-span
+              :result-name result-name
+              :result-name-span result-name-span
+              :proposition proposition
+              :value value
+              :span (span-between label-token (parser-peek parser -1))))))
+        ((or (string= label "acc")
+             (string= label "decreases"))
+         (parser-consume parser)
+         (parser-expect-punctuator parser "=")
+         (let ((value (parse-expression parser)))
+           (make-surface-proof-clause
+            :kind (if (string= label "acc") :acc :decreases)
+            :label-span label-span
+            :result-name nil
+            :result-name-span nil
+            :proposition nil
+            :value value
+            :span (span-between label-token (parser-peek parser -1)))))
+        (t
+         (signal-parser-error
+          parser
+          (format nil
+                  "expected 'ensures', 'acc', or 'decreases' clause in proof block, got ~S"
+                  label)))))))
+
+(defun parse-proof-block (parser)
+  "parse a top-level proof fnName = { ... } [where { ... }] block"
+  (let* ((start-token (parser-expect-keyword parser "proof"))
+         (target-token (parser-peek parser))
+         (*disallow-branches-p* nil)
+         (*infix-terminators* (remove ">" *infix-terminators*
+                                      :test #'string= :count 1)))
+    (unless (and (eq (token-kind target-token) :identifier)
+                 (not (surface-keyword-name-p (token-lexeme target-token))))
+      (signal-parser-error
+       parser
+       (format nil "expected a function name after 'proof', got ~S"
+               (token-lexeme target-token))))
+    (parser-consume parser)
+    (parser-expect-punctuator parser "=")
+    (parser-expect-punctuator parser "{")
+    (when (parser-punctuator-p parser "}")
+      (signal-parser-error parser "proof block must not be empty"))
+    (let ((clauses '())
+          (where-items nil))
+      (loop until (parser-punctuator-p parser "}")
+            do (push (parse-proof-clause parser) clauses)
+               (when (parser-punctuator-p parser ",")
+                 (parser-consume parser)))
+      (parser-expect-punctuator parser "}")
+      (when (parser-keyword-p parser "where")
+        (parser-consume parser)
+        (unless (parser-punctuator-p parser "{")
+          (signal-parser-error
+           parser
+           "proof block where clause expects '{ ... }'"))
+        (parser-consume parser)
+        (let ((items '()))
+          (loop until (parser-punctuator-p parser "}")
+                do (push (parse-item parser) items)
+                   (when (parser-punctuator-p parser ",")
+                     (parser-consume parser)))
+          (parser-expect-punctuator parser "}")
+          (setf where-items (nreverse items))))
+      (make-surface-proof-block
+       :target-name (token-lexeme target-token)
+       :target-span (token-span target-token)
+       :clauses (nreverse clauses)
+       :where-items where-items
+       :span (span-between start-token (parser-peek parser -1))))))
+
 (defun parse-module-item (parser)
   "parse a top-level module item"
   (cond
+   ((parser-keyword-p parser "proof")
+    (parse-proof-block parser))
    ((parser-keyword-p parser "namespace")
     (parse-namespace parser))
    ((parser-keyword-p parser "oracle")
@@ -1767,7 +1879,9 @@
     ((surface-export-p item)
      (setf (surface-export-documentation item) documentation))
     ((surface-export-impl-p item)
-     (setf (surface-export-impl-documentation item) documentation)))
+     (setf (surface-export-impl-documentation item) documentation))
+    ((surface-proof-block-p item)
+     (setf (surface-proof-block-documentation item) documentation)))
   item)
 
 (defun attach-program-documentation (program docs)
@@ -1840,7 +1954,7 @@
                   (next (when (< (1+ index) (length tokens))
                           (aref tokens (1+ index)))))
               (or (member lexeme
-                          '("namespace" "oracle" "import" "importImpl"
+                          '("proof" "namespace" "oracle" "import" "importImpl"
                             "export" "exportImpl")
                           :test #'string=)
                   (and next

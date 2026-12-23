@@ -1431,3 +1431,97 @@ main: () -> Maybe(Int) = () => head<Int>(empty<Int>())"))
     (is (equal "None" (funcall format-result "destructured")))
     (is (equal "None" (funcall format-result "opened")))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(test modules-ensures-contracts-cross-module-and-orphan
+  (let* ((root
+           (modules-make-project
+            "lib"
+            "myRevAcc: <A: Type>(List(A), List(A)) -> List(A)
+myRevAcc <- <A: Type>(
+  (@Nil, acc) => acc
+  <| (@Cons(x, xs), acc) => myRevAcc<A>(xs, Cons(x, acc))
+)
+
+myRev: <A: Type>(xs: List(A)) -> List(A)
+myRev = <A: Type>(xs) => myRevAcc<A>(xs, Nil)
+
+proof myRev = {
+  ensures: Equal(length(result), length(xs)) = revLen
+} where {
+  revAccLen: <A: Type>(xs: List(A), acc: List(A)) -> Equal(length(myRevAcc<A>(xs, acc)), plus(length(xs), length(acc)))
+  revAccLen <- <A: Type>(
+    (@Nil, acc) => Refl
+    <| (@Cons(x, xs), acc) =>
+      trans(revAccLen<A>(xs, Cons(x, acc)), plusS(length(xs), length(acc)))
+  )
+
+  revLen: <A: Type>(xs: List(A)) -> Equal(length(myRev<A>(xs)), length(xs))
+  revLen = <A: Type>(xs) =>
+    trans(revAccLen<A>(xs, Nil), plusZRight(length(xs)))
+}
+
+export { myRev }"
+            "consumer_proj"
+            "L = import(\"lib\")
+SameLen: <A: Type>(List(A)) -> Type
+SameLen = <A: Type>(orig) => choice {
+  MkSameLen(items: List(A)) proof { Equal(length(items), length(orig)) }
+}
+wrap: <A: Type>(xs: List(A)) -> SameLen<A>(xs)
+wrap = <A: Type>(xs) => MkSameLen(L.myRev<A>(xs))
+main: () -> Nat = () =>
+  wrap<Int>([1, 2, 3]) |> ((@MkSameLen(items)) => length(items))"
+            "consumer_dest"
+            "@{ myRev } = import(\"lib\")
+SameLen: <A: Type>(List(A)) -> Type
+SameLen = <A: Type>(orig) => choice {
+  MkSameLen(items: List(A)) proof { Equal(length(items), length(orig)) }
+}
+wrap: <A: Type>(xs: List(A)) -> SameLen<A>(xs)
+wrap = <A: Type>(xs) =>
+  let ys = myRev<A>(xs) in
+  MkSameLen(ys)
+main: () -> Nat = () =>
+  wrap<Int>([1, 2, 3]) |> ((@MkSameLen(items)) => length(items))"
+            "consumer_open"
+            "import(\"lib\")
+SameLen: <A: Type>(List(A)) -> Type
+SameLen = <A: Type>(orig) => choice {
+  MkSameLen(items: List(A)) proof { Equal(length(items), length(orig)) }
+}
+wrap: <A: Type>(xs: List(A)) -> SameLen<A>(xs)
+wrap = <A: Type>(xs) => MkSameLen(myRev<A>(xs))
+main: () -> Nat = () =>
+  wrap<Int>([1, 2, 3]) |> ((@MkSameLen(items)) => length(items))"
+            "orphan"
+            "import(\"lib\")
+proof myRev = {
+  ensures: Equal(result, myRev<A>(xs)) = Refl
+}"))
+         (format-result
+           (lambda (module)
+             (let ((result (castam:run-project root :module module)))
+               (if (castam::diagnostic-p result)
+                   (list :diagnostic
+                         (castam::diagnostic-code result)
+                         (castam::diagnostic-message result))
+                   (castam::oracle-format-value result))))))
+    (is (equal "3" (funcall format-result "consumer_proj")))
+    (is (equal "3" (funcall format-result "consumer_dest")))
+    (is (equal "3" (funcall format-result "consumer_open")))
+    (is (eq :orphan-proof-block
+            (modules-diagnostic-code
+             (castam:check-project root :module "orphan"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  ;; .d.ctm declaration file rejects proof blocks
+  (let ((root (modules-temp-directory)))
+    (modules-write-file root "baddecl.d.ctm"
+                        "f: (n: Nat) -> Nat
+proof f = { ensures: Equal(result, n) = Refl }")
+    (modules-write-file root "baddecl.ctm"
+                        "f = (n) => n
+export { f }")
+    (is (eq :invalid-declaration
+            (modules-diagnostic-code
+             (castam:check-project root :module "baddecl"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))

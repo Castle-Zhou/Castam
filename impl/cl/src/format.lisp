@@ -990,6 +990,53 @@
                (ftext " ="))
       (fmt-node (surface-namespace-body node) 0)
       :style :inline))
+    (surface-proof-clause
+     (ecase (surface-proof-clause-kind node)
+       (:ensures
+        (fconcat
+         (ftext "ensures")
+         (when (surface-proof-clause-result-name node)
+           (fconcat (ftext " (")
+                    (ftext (surface-proof-clause-result-name node))
+                    (ftext ")")))
+         (ftext ": ")
+         (fmt-node (surface-proof-clause-proposition node) 0)
+         (when (surface-proof-clause-value node)
+           (fconcat (ftext " = ")
+                    (fmt-node (surface-proof-clause-value node) 0)))))
+       (:acc
+        (fconcat (ftext "acc = ")
+                 (fmt-node (surface-proof-clause-value node) 0)))
+       (:decreases
+        (fconcat (ftext "decreases = ")
+                 (fmt-node (surface-proof-clause-value node) 0)))))
+    (surface-proof-block
+     (let* ((clauses (surface-proof-block-clauses node))
+            (where-items (surface-proof-block-where-items node))
+            (body-doc
+              (fconcat
+               (ftext "proof ")
+               (ftext (surface-proof-block-target-name node))
+               (ftext " = ")
+               (fmt-delimited-doc "{" "}" clauses
+                                  :padding :space
+                                  :layout :expand))))
+       (if where-items
+           (fconcat
+            body-doc
+            (ftext " where {")
+            (fconcat
+             (fnest 2
+                    (fconcat
+                     (fhardline)
+                     (fmt-stack-doc
+                      where-items
+                      :render (lambda (item)
+                                (fmt-node item 0))
+                      :separator #'fmt-program-separator-doc)))
+             (fhardline)
+             (ftext "}")))
+           body-doc)))
     (surface-mutual
      (fconcat
       (ftext "mutual ")

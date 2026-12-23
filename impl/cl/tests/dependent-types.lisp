@@ -1092,3 +1092,128 @@ bad: (n: Nat, p: Parity(n)) -> Nat = (n, p) =>
           (fail "expected kernel to reject non-erased proof binder"))
       (castam::core-type-error (c)
         (is (eq :invalid-multiplicity (castam::core-type-error-code c)))))))
+
+(test dependent-top-level-proof-ensures
+  ;; 1. Full reverse + where private lemmas + verification context (direct & let) + runtime eval
+  (is (equal "4"
+             (dependent-format
+              "SameLen: <A: Type>(List(A)) -> Type
+SameLen = <A: Type>(orig) => choice {
+  MkSameLen(items: List(A)) proof { Equal(length(items), length(orig)) }
+}
+
+myRevAcc: <A: Type>(List(A), List(A)) -> List(A)
+myRevAcc <- <A: Type>(
+  (@Nil, acc) => acc
+  <| (@Cons(x, xs), acc) => myRevAcc<A>(xs, Cons(x, acc))
+)
+
+myRev: <A: Type>(xs: List(A)) -> List(A)
+myRev = <A: Type>(xs) => myRevAcc<A>(xs, Nil)
+
+proof myRev = {
+  ensures: Equal(length(result), length(xs)) = revLen
+} where {
+  revAccLen: <A: Type>(xs: List(A), acc: List(A)) -> Equal(length(myRevAcc<A>(xs, acc)), plus(length(xs), length(acc)))
+  revAccLen <- <A: Type>(
+    (@Nil, acc) => Refl
+    <| (@Cons(x, xs), acc) =>
+      trans(revAccLen<A>(xs, Cons(x, acc)), plusS(length(xs), length(acc)))
+  )
+
+  revLen: <A: Type>(xs: List(A)) -> Equal(length(myRev<A>(xs)), length(xs))
+  revLen = <A: Type>(xs) =>
+    trans(revAccLen<A>(xs, Nil), plusZRight(length(xs)))
+}
+
+wrapDirect: <A: Type>(xs: List(A)) -> SameLen<A>(xs)
+wrapDirect = <A: Type>(xs) => MkSameLen(myRev<A>(xs))
+
+wrapLet: <A: Type>(xs: List(A)) -> SameLen<A>(xs)
+wrapLet = <A: Type>(xs) =>
+  let ys = myRev<A>(xs) in
+  MkSameLen(ys)
+
+main: () -> Nat = () =>
+  wrapLet<Int>([1, 2, 3, 4]) |> ((@MkSameLen(items)) => length(items))")))
+  ;; 2. Private where lemma does not leak out of proof block
+  (is (eq :unknown-name
+          (elab-code "inc: (n: Nat) -> Nat
+inc = (n) => S(n)
+proof inc = {
+  ensures: Equal(result, S(n)) = privLemma
+} where {
+  privLemma: (n: Nat) -> Equal(inc(n), S(n))
+  privLemma = (n) => Refl
+}
+leaked: Equal(inc(Z), S(Z)) = privLemma(Z)")))
+  ;; 3. Inline Refl, omitted proof (:proof-goal), ensures (r) rename, multiple proof blocks, and wfRecUnfold
+  (is (elab-ok "IsZero: Nat -> Type
+IsZero = (n) => choice { MkZero proof { Equal(n, Z) } }
+
+idResult: (result: Nat) -> Nat
+idResult = (result) => result
+
+proof idResult = {
+  ensures (r): Equal(r, result) = Refl
+}
+
+proof idResult = {
+  ensures (out): Equal(out, result)
+}
+
+cdStep: (x: Nat, rec: (y: Nat, erase Pred(y, x)) -> Nat) -> Nat
+cdStep = (x, rec) =>
+  x |> (
+    (@Z) => Z
+    <| (@S(k)) => rec(k, Refl)
+  )
+
+countDown: total ((n: Nat) -> Nat)
+countDown = (n) => wfRec(wfPred, cdStep)(n)
+
+countDownZero: (n: Nat) -> Equal(countDown(n), Z)
+countDownZero <-
+  (@Z) => Refl
+  <| (@S(k)) => rewrite(wfRecUnfold(wfPred, cdStep, S(k)), countDownZero(k))
+
+proof countDown = {
+  ensures: Equal(result, Z) = countDownZero
+}
+
+mkZeroFromCd: (n: Nat) -> IsZero(countDown(n))
+mkZeroFromCd = (n) => MkZero"))
+  ;; 4. Missing explicit signature rejected
+  (is (eq :missing-annotation
+          (elab-code "inc = (n: Nat) => S(n)
+proof inc = { ensures: Equal(result, S(n)) = Refl }")))
+  ;; 5. Orphan proof block on prelude function rejected
+  (is (eq :orphan-proof-block
+          (elab-code "proof plus = { ensures: Equal(result, result) = Refl }")))
+  ;; 6. Non-total target rejected
+  (is (eq :non-total-proof-target
+          (elab-code "spin: (n: Nat) -> Nat
+spin <- (n) => spin(n)
+proof spin = { ensures: Equal(result, spin(n)) = Refl }")))
+  ;; 7. Non-total proof term rejected (soundness defense)
+  (is (eq :not-total
+          (elab-code "inc: (n: Nat) -> Nat
+inc = (n) => S(n)
+bogus: (n: Nat) -> Equal(inc(n), Z)
+bogus <- (n) => bogus(n)
+proof inc = { ensures: Equal(result, Z) = bogus }")))
+  ;; 8. Result name collision without rename rejected
+  (is (eq :duplicate-binding
+          (elab-code "idResult: (result: Nat) -> Nat
+idResult = (result) => result
+proof idResult = { ensures: Equal(result, result) = Refl }")))
+  ;; 9. Unsolvable omitted ensures fails with :unsolved-proof-goal
+  (is (eq :unsolved-proof-goal
+          (elab-code "inc: (n: Nat) -> Nat
+inc = (n) => S(n)
+proof inc = { ensures: Equal(result, Z) }")))
+  ;; 10. Parser rejects empty proof block and unknown clause label
+  (signals castam::parser-error
+    (castam:parse-program-raw "proof f = {}"))
+  (signals castam::parser-error
+    (castam:parse-program-raw "proof f = { requires: Equal(Z, Z) }")))

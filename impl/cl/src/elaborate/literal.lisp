@@ -561,7 +561,110 @@
                         proof-core)))))
             (error () nil)))))))
 
-(defun try-solve-proof-goal (state target context depth span)
+(defun collect-ensures-candidates-from-core (state term span)
+  "collect companion proof applications for pure+total calls appearing at depth 0 of TERM"
+  (let ((contracts (elaboration-state-ensures-contracts state))
+        (global-env (elaboration-state-global-env state))
+        (candidates nil))
+    (when (and contracts term)
+      (labels ((emit-call (head arg-groups)
+                 (let ((canonical-id (core-call-head-canonical-id global-env head))
+                       (arities (mapcar #'length arg-groups)))
+                   (when canonical-id
+                     (dolist (contract contracts)
+                       (when (and (string= (ensures-contract-target-id contract)
+                                           canonical-id)
+                                  (equal (ensures-contract-group-arities contract)
+                                         arities))
+                         (push (build-core-app-spine
+                                (make-core-global
+                                 :id (ensures-contract-companion-id contract)
+                                 :span span)
+                                arg-groups
+                                span)
+                               candidates))))))
+               (walk (node)
+                 (cond
+                   ((null node) nil)
+                   ((core-app-group-p node)
+                    (multiple-value-bind (head arg-groups)
+                        (core-app-spine-parts node)
+                      (emit-call head arg-groups)
+                      (unless (core-global-p head)
+                        (walk head))
+                      (dolist (group arg-groups)
+                        (dolist (arg group)
+                          (walk arg)))))
+                   ((core-global-p node)
+                    (emit-call node nil))
+                   ((core-constructor-p node)
+                    (walk (core-constructor-owner node))
+                    (dolist (arg (core-constructor-arguments node))
+                      (walk arg)))
+                   ((core-record-value-p node)
+                    (dolist (entry (core-record-value-entries node))
+                      (walk (core-record-entry-value entry))))
+                   ((core-projection-p node)
+                    (walk (core-projection-object node)))
+                   ((core-multiplicity-p node)
+                    (walk (core-multiplicity-type node)))
+                   ((core-case-p node)
+                    (walk (core-case-scrutinee node)))
+                   ((core-acc-p node)
+                    (walk (core-acc-relation node))
+                    (dolist (idx (core-acc-indices node))
+                      (walk idx)))
+                   (t nil))))
+        (walk term)))
+    (nreverse candidates)))
+
+(defun try-solve-proof-goal-from-evidence
+    (state target context depth span evidence)
+  (let* ((global-env (elaboration-state-global-env state))
+         (var-types (kernel-context-variable-types context))
+         (unwrapped-target (unwrap-semantic-multiplicity target))
+         (contracts (elaboration-state-ensures-contracts state)))
+    (when (or evidence contracts)
+      (let ((candidates nil))
+        (dolist (term evidence)
+          (let ((zonked (zonk-core-term-maybe term state depth)))
+            (unless (core-term-has-unsolved-meta-p zonked)
+              (push zonked candidates))))
+        (when contracts
+          (let ((target-core (handler-case (readback-value unwrapped-target depth)
+                               (error () nil))))
+            (when target-core
+              (dolist (cand (collect-ensures-candidates-from-core
+                             state target-core span))
+                (push cand candidates))))
+          (dolist (binding (kernel-context-bindings context))
+            (let ((def-val (kernel-binding-definition binding)))
+              (when def-val
+                (let ((def-core (handler-case (readback-value def-val depth)
+                                  (error () nil))))
+                  (when def-core
+                    (dolist (cand (collect-ensures-candidates-from-core
+                                   state def-core span))
+                      (push cand candidates))))))))
+        (dolist (candidate (nreverse candidates))
+          (unless (core-term-has-unsolved-meta-p candidate)
+            (when (handler-case
+                      (let* ((cand-type (infer-core-term global-env context candidate))
+                             (unwrapped-cand
+                               (unwrap-semantic-multiplicity
+                                (force-semantic-value cand-type))))
+                        (when (nth-value 0 (convert-type unwrapped-cand
+                                                         unwrapped-target
+                                                         :variable-types var-types))
+                          (check-core-term global-env context candidate target)
+                          t))
+                    (core-type-error () nil)
+                    (core-eval-error () nil)
+                    (core-syntax-error () nil))
+              (return-from try-solve-proof-goal-from-evidence candidate))))
+        nil))))
+
+(defun try-solve-proof-goal (state target context depth span &optional evidence)
   (let ((forced (force-semantic-value target)))
     (cond
       ((semantic-has-unsolved-meta-p forced)
@@ -570,6 +673,8 @@
        (let ((proof-core
                (or (try-solve-proof-goal-from-context
                     state forced context depth span)
+                   (try-solve-proof-goal-from-evidence
+                    state forced context depth span evidence)
                    (try-solve-proof-goal-refl
                     state forced context depth span)
                    (try-solve-proof-goal-closed-decide
@@ -587,6 +692,7 @@
          (span (or (getf payload :span)
                    (elab-constraint-span constraint)))
          (ctor-name (getf payload :constructor-name))
+         (ensures-target (getf payload :ensures-target))
          (target-str
            (handler-case
                (let ((*repl-binder-scope* (context-binder-names context)))
@@ -595,9 +701,15 @@
              (error () "proof obligation"))))
     (elaborate-fail
      :unsolved-proof-goal
-     (format nil
-             "could not prove ~A~@[ for constructor ~A~]; supply a proof in scope with `let _ = <proof> in ...`"
-             target-str ctor-name)
+     (cond
+       (ensures-target
+        (format nil
+                "could not prove ~A for ensures clause of ~A; supply an explicit proof term with '= <proof>'"
+                target-str ensures-target))
+       (t
+        (format nil
+                "could not prove ~A~@[ for constructor ~A~]; supply a proof in scope with `let _ = <proof> in ...`"
+                target-str ctor-name)))
      nil
      :span span
      :expected target
@@ -605,6 +717,8 @@
                             :proof-goal-p t)
                       (when ctor-name
                         (list :constructor ctor-name))
+                      (when ensures-target
+                        (list :ensures-target ensures-target))
                       (typed-hole-context-details context target)))))
 
 (defun solve-elab-constraint (state constraint)
@@ -615,6 +729,7 @@
             (target (getf payload :target))
             (context (getf payload :context))
             (depth (getf payload :depth))
+            (evidence (getf payload :evidence))
             (span (or (getf payload :span)
                       (elab-constraint-span constraint)))
             (global-env (elaboration-state-global-env state)))
@@ -622,11 +737,11 @@
          ((meta-cell-solved-p cell) :drop)
          (t
           (multiple-value-bind (proof-core status)
-              (try-solve-proof-goal state target context depth span)
+              (try-solve-proof-goal state target context depth span evidence)
             (case status
               (:solved
                (let ((value (eval-core proof-core
-                                       (kernel-env-for-depth depth)
+                                       (kernel-env-for-context context)
                                        global-env)))
                  (multiple-value-bind (ok reason)
                      (solve-meta-cell state cell value context depth span

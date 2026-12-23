@@ -1,0 +1,5 @@
+inc = (n: Nat) => S(n)
+
+proof inc = {
+  ensures: Equal(result, S(n)) = Refl
+}

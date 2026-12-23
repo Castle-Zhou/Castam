@@ -599,6 +599,12 @@
         (make-unique-constructor-entry
          :name "S" :choice-id "std:Nat" :unique-id "std:Nat:ctor:S")))
 
+(defstruct ensures-contract
+  target-id
+  companion-id
+  group-arities
+  span)
+
 (defstruct module-interface
   name
   path
@@ -609,6 +615,7 @@
   (instances nil)
   (unique-constructors nil)
   (namespaces nil)
+  (ensures-contracts nil)
   (ffi-manifest nil))
 
 (defun module-fail (code message &key span details)
@@ -707,7 +714,10 @@
   (fallback-counter 0)
   (module-effectful-oracle-names nil)
   (module-unrestricted-oracle-names nil)
-  (module-total-oracle-functions-p nil))
+  (module-total-oracle-functions-p nil)
+  (explicit-signature-ids nil)
+  (ensures-contracts nil)
+  (proof-counter 0))
 
 (defstruct elaboration-state-snapshot
   module-name
@@ -731,7 +741,10 @@
   unique-constructors
   poisoned-names
   semantic-occurrences
-  semantic-definitions)
+  semantic-definitions
+  explicit-signature-ids
+  ensures-contracts
+  proof-counter)
 
 (defun capture-elaboration-state (state)
   (make-elaboration-state-snapshot
@@ -756,7 +769,10 @@
    :unique-constructors (elaboration-state-unique-constructors state)
    :poisoned-names (elaboration-state-poisoned-names state)
    :semantic-occurrences (elaboration-state-semantic-occurrences state)
-   :semantic-definitions (elaboration-state-semantic-definitions state)))
+   :semantic-definitions (elaboration-state-semantic-definitions state)
+   :explicit-signature-ids (elaboration-state-explicit-signature-ids state)
+   :ensures-contracts (elaboration-state-ensures-contracts state)
+   :proof-counter (elaboration-state-proof-counter state)))
 
 (defun restore-elaboration-state (state snapshot)
   (setf (elaboration-state-module-name state)
@@ -802,7 +818,13 @@
         (elaboration-state-semantic-occurrences state)
         (elaboration-state-snapshot-semantic-occurrences snapshot)
         (elaboration-state-semantic-definitions state)
-        (elaboration-state-snapshot-semantic-definitions snapshot))
+        (elaboration-state-snapshot-semantic-definitions snapshot)
+        (elaboration-state-explicit-signature-ids state)
+        (elaboration-state-snapshot-explicit-signature-ids snapshot)
+        (elaboration-state-ensures-contracts state)
+        (elaboration-state-snapshot-ensures-contracts snapshot)
+        (elaboration-state-proof-counter state)
+        (elaboration-state-snapshot-proof-counter snapshot))
   state)
 
 (define-condition poisoned-reference (error)

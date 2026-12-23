@@ -1110,9 +1110,84 @@
          (and (>= (length id) (length prefix))
               (string= prefix id :end2 (length prefix))))))
 
+(defun merge-module-ensures-contracts (state interface)
+  (dolist (entry (module-interface-ensures-contracts interface))
+    (unless (find (ensures-contract-companion-id entry)
+                  (elaboration-state-ensures-contracts state)
+                  :key #'ensures-contract-companion-id :test #'string=)
+      (setf (elaboration-state-ensures-contracts state)
+            (append (elaboration-state-ensures-contracts state)
+                    (list entry)))))
+  state)
+
+(defun core-record-field-global-id (global-env body key)
+  "extract the global ID for KEY from a (possibly let-wrapped) core-record-value"
+  (let ((cur body)
+        (let-values nil))
+    (loop while (core-let-p cur)
+          do (push (core-let-value cur) let-values)
+             (setf cur (core-let-body cur)))
+    (when (core-record-value-p cur)
+      (let ((entry (find key (core-record-value-entries cur)
+                         :key #'core-record-entry-name
+                         :test #'string=)))
+        (when entry
+          (let* ((val (core-record-entry-value entry))
+                 (resolved
+                   (if (and (core-var-p val)
+                            (< (core-var-index val) (length let-values)))
+                       (nth (core-var-index val) let-values)
+                       val)))
+            (when (core-global-p resolved)
+              (resolve-canonical-global-id
+               global-env (core-global-id resolved)))))))))
+
+(defun resolve-canonical-global-id (global-env id &optional (fuel 8))
+  "follow pure alias/projection definitions to find the canonical target global ID"
+  (let ((cur id))
+    (dotimes (_ fuel cur)
+      (let* ((def (and cur (lookup-core-definition global-env cur)))
+             (body (and def (core-definition-body def))))
+        (cond
+          ((null body) (return cur))
+          ((core-global-p body)
+           (setf cur (core-global-id body)))
+          ((core-projection-p body)
+           (let* ((obj (core-projection-object body))
+                  (key (core-projection-key body))
+                  (obj-id (and (core-global-p obj)
+                               (resolve-canonical-global-id
+                                global-env (core-global-id obj) (1- fuel))))
+                  (obj-def (and obj-id (lookup-core-definition global-env obj-id)))
+                  (obj-body (and obj-def (core-definition-body obj-def)))
+                  (field-id (and obj-body
+                                 (core-record-field-global-id
+                                  global-env obj-body key))))
+             (if field-id
+                 (setf cur field-id)
+                 (return cur))))
+          (t (return cur)))))))
+
+(defun module-interface-ensures-contracts-for (state exported-ids)
+  (let* ((global-env (elaboration-state-global-env state))
+         (canonical-ids
+           (remove-duplicates
+            (append exported-ids
+                    (mapcar (lambda (id)
+                              (resolve-canonical-global-id global-env id))
+                            exported-ids))
+            :test #'string=)))
+    (remove-if-not
+     (lambda (contract)
+       (member (ensures-contract-target-id contract)
+               canonical-ids
+               :test #'string=))
+     (elaboration-state-ensures-contracts state))))
+
 (defun merge-module-interface-into-state
     (state interface node &key names-p instances-p)
   (when names-p
+    (merge-module-ensures-contracts state interface)
     (dolist (entry (module-interface-exports interface))
       (let* ((name (car entry))
              (id (cdr entry))

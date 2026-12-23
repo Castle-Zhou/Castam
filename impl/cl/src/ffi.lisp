@@ -359,6 +359,12 @@
             "pattern bindings are not allowed in declaration files"
             item
             :details (list :kind :pattern-binding)))
+          ((surface-proof-block-p item)
+           (reject
+            "proof blocks are not allowed in declaration files"
+            item
+            :details (list :kind :proof-block
+                           :name (surface-proof-block-target-name item))))
           ((surface-namespace-p item)
            (let* ((body (surface-namespace-body item))
                   (entries (surface-combination-entries body)))

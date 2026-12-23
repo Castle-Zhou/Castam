@@ -1,0 +1,9 @@
+inc: (n: Nat) -> Nat
+inc = (n) => S(n)
+
+bogus: (n: Nat) -> Equal(inc(n), Z)
+bogus <- (n) => bogus(n)
+
+proof inc = {
+  ensures: Equal(result, Z) = bogus
+}

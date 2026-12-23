@@ -292,6 +292,85 @@
                      "recursive choice definition must return a choice"
                      surface))))
 
+(defvar *verification-evidence* nil)
+
+(defstruct verification-evidence-entry
+  depth
+  companion-call
+  span)
+
+(defun core-call-head-canonical-id (global-env head)
+  "resolve a Core call head (global or module projection) to its canonical global ID"
+  (cond
+    ((core-global-p head)
+     (resolve-canonical-global-id global-env (core-global-id head)))
+    ((core-projection-p head)
+     (let* ((obj (core-projection-object head))
+            (key (core-projection-key head))
+            (obj-id (and (core-global-p obj)
+                         (resolve-canonical-global-id
+                          global-env (core-global-id obj))))
+            (obj-def (and obj-id (lookup-core-definition global-env obj-id)))
+            (obj-body (and obj-def (core-definition-body obj-def))))
+       (when obj-body
+         (core-record-field-global-id global-env obj-body key))))
+    (t nil)))
+
+(defun core-app-spine-parts (term)
+  "unwind nested core-app-group into (values head list-of-argument-lists)"
+  (let ((groups nil)
+        (cur term))
+    (loop while (core-app-group-p cur)
+          do (push (core-app-group-arguments cur) groups)
+             (setf cur (core-app-group-function cur)))
+    (values cur groups)))
+
+(defun build-core-app-spine (head arg-groups span)
+  (let ((cur head))
+    (dolist (args arg-groups cur)
+      (setf cur (make-core-app-group
+                 :function cur
+                 :arguments args
+                 :span span)))))
+
+(defun record-verification-evidence-for-app-core (state context app-core span)
+  (let ((contracts (elaboration-state-ensures-contracts state)))
+    (when contracts
+      (multiple-value-bind (head arg-groups)
+          (core-app-spine-parts app-core)
+        (let* ((global-env (elaboration-state-global-env state))
+               (canonical-id (core-call-head-canonical-id global-env head))
+               (arities (mapcar #'length arg-groups))
+               (depth (kernel-context-depth context)))
+          (when canonical-id
+            (dolist (contract contracts)
+              (when (and (string= (ensures-contract-target-id contract)
+                                  canonical-id)
+                         (equal (ensures-contract-group-arities contract)
+                                arities))
+                (let ((companion-call
+                        (build-core-app-spine
+                         (make-core-global
+                          :id (ensures-contract-companion-id contract)
+                          :span span)
+                         arg-groups
+                         span)))
+                  (push (make-verification-evidence-entry
+                         :depth depth
+                         :companion-call companion-call
+                         :span span)
+                        *verification-evidence*))))))))))
+
+(defun snapshot-verification-evidence (target-depth)
+  (loop for entry in *verification-evidence*
+        for entry-depth = (verification-evidence-entry-depth entry)
+        when (<= entry-depth target-depth)
+          collect (let ((shift (- target-depth entry-depth))
+                        (term (verification-evidence-entry-companion-call entry)))
+                    (if (plusp shift)
+                        (core-shift term shift 0)
+                        term))))
+
 (defun elaborate-constructor-proof-arguments
     (state context choice-type spec runtime-cores span origin)
   (let ((proof-binders (core-constructor-spec-proof-binders spec)))
@@ -299,6 +378,7 @@
       (let* ((context (ensure-kernel-context context))
              (global-env (elaboration-state-global-env state))
              (depth (kernel-context-depth context))
+             (evidence (snapshot-verification-evidence depth))
              (runtime-values
                (mapcar (lambda (arg)
                          (safe-elaborate-evaluate-core
@@ -324,6 +404,7 @@
                    :context context
                    :depth depth
                    :span span
+                   :evidence evidence
                    :constructor-name (core-constructor-spec-name spec))
              :span span
              :origin origin)
@@ -579,19 +660,33 @@
    :relevance (pattern-binding-relevance binding)
    :span (pattern-binding-span binding)))
 
-(defun extend-context-with-pattern-plan (context plan)
+(defun extend-context-with-pattern-plan (context plan &key state global-env
+                                                      propagate-definitions-p)
   (let ((current context))
-    (dolist (binding (pattern-plan-bindings plan) current)
-      (setf current
-            (kernel-context-extend
-             current
-             (pattern-binding-name binding)
-             (pattern-binding-type binding)
-             :multiplicity (pattern-binding-stored-multiplicity binding)
-             :relevance (pattern-binding-relevance binding)
-             :span (pattern-binding-span binding))))))
+    (loop for binding in (pattern-plan-bindings plan)
+          for index from 0
+          do (let ((definition
+                     (when (and propagate-definitions-p state global-env)
+                       (handler-case
+                           (safe-elaborate-evaluate-core
+                            state
+                            (pattern-binding-core-shift binding index)
+                            current
+                            global-env)
+                         (error () nil)))))
+               (setf current
+                     (kernel-context-extend
+                      current
+                      (pattern-binding-name binding)
+                      (pattern-binding-type binding)
+                      :multiplicity (pattern-binding-stored-multiplicity binding)
+                      :relevance (pattern-binding-relevance binding)
+                      :definition definition
+                      :span (pattern-binding-span binding)))))
+    current))
 
-(defun extend-context-with-subject-and-pattern (context subject-type plan span)
+(defun extend-context-with-subject-and-pattern
+    (context subject-type plan span &key subject-definition state global-env)
   (let ((current
           (kernel-context-extend
            context
@@ -600,8 +695,13 @@
            :relevance (if (sem-universe-p subject-type)
                           :erased
                           :runtime)
+           :definition subject-definition
            :span span)))
-    (extend-context-with-pattern-plan current plan)))
+    (extend-context-with-pattern-plan
+     current plan
+     :state state
+     :global-env global-env
+     :propagate-definitions-p (not (null subject-definition)))))
 
 (defun wrap-let-pattern-bindings (inner plan base-depth)
   (let ((specs (loop for binding in (pattern-plan-bindings plan)
@@ -3199,6 +3299,8 @@
                      :span (surface-span node)))
                   (result-type
                     (instantiate-pi-result function-type prior-values)))
+              (record-verification-evidence-for-app-core
+               state context result-core (surface-span node))
               (if threaded-p
                   (elaborate-threaded-saturate
                    state context result-core result-type
@@ -4190,8 +4292,35 @@
              (body-context
                (extend-context-with-lambda-leading-lets cur leading-specs))
              (raw-body
-               (elaborate-check
-                state body-context (surface-lambda-body node) result-type))
+               (let ((*verification-evidence* *verification-evidence*))
+                 (when (and (elaboration-state-ensures-contracts state)
+                            (null leading-specs))
+                   (let* ((pi-env (sem-pi-group-env expected-type))
+                          (pi-env-len (length pi-env)))
+                     (when (and (= (kernel-context-depth cur)
+                                   (+ pi-env-len (length expected-binders)))
+                                (loop for val in (reverse pi-env)
+                                      for lvl from 0
+                                      always (and (sem-neutral-p val)
+                                                  (null (sem-neutral-spine val))
+                                                  (eq (sem-neutral-head-kind
+                                                       (sem-neutral-head val))
+                                                      :var)
+                                                  (= (sem-neutral-head-value
+                                                      (sem-neutral-head val))
+                                                     lvl))))
+                       (let ((result-core
+                               (core-pi-group-result
+                                (sem-pi-group-term expected-type))))
+                         (dolist (cand (collect-ensures-candidates-from-core
+                                        state result-core (surface-span node)))
+                           (push (make-verification-evidence-entry
+                                  :depth (kernel-context-depth cur)
+                                  :companion-call cand
+                                  :span (surface-span node))
+                                 *verification-evidence*))))))
+                 (elaborate-check
+                  state body-context (surface-lambda-body node) result-type)))
              (wrapped-body
                (wrap-lambda-leading-lets
                 raw-body leading-specs outer-depth param-count)))
@@ -4797,7 +4926,8 @@
   (when (pattern-contains-constructor-p (surface-let-pattern node))
     (return-from elaborate-let-infer-node
       (elaborate-let-constructor-infer state context node)))
-  (let* ((global-env (elaboration-state-global-env state))
+  (let* ((*verification-evidence* *verification-evidence*)
+         (global-env (elaboration-state-global-env state))
          (base-depth (kernel-context-depth context))
          (pattern (surface-let-pattern node))
          (else-surface (surface-let-else-branch node))
@@ -4815,9 +4945,18 @@
         (let* ((rhs-mult
                  (core-expression-known-multiplicity
                   state context core-value))
+               (subject-def
+                 (when (null else-surface)
+                   (handler-case
+                       (safe-elaborate-evaluate-core
+                        state core-value context global-env)
+                     (error () nil))))
                (body-context
                  (extend-context-with-subject-and-pattern
-                  context value-type plan (surface-span node)))
+                  context value-type plan (surface-span node)
+                  :subject-definition subject-def
+                  :state state
+                  :global-env global-env))
                (body-core
                  (elaborate-infer state body-context body-surface))
                (wrapped
@@ -4864,7 +5003,9 @@
     (return-from elaborate-let-check-node
       (elaborate-let-constructor-check
        state context node expected-type)))
-  (let* ((base-depth (kernel-context-depth context))
+  (let* ((*verification-evidence* *verification-evidence*)
+         (global-env (elaboration-state-global-env state))
+         (base-depth (kernel-context-depth context))
          (pattern (surface-let-pattern node))
          (else-surface (surface-let-else-branch node))
          (else-handler-p (surface-let-else-handler-p node))
@@ -4881,9 +5022,18 @@
         (let* ((rhs-mult
                  (core-expression-known-multiplicity
                   state context core-value))
+               (subject-def
+                 (when (null else-surface)
+                   (handler-case
+                       (safe-elaborate-evaluate-core
+                        state core-value context global-env)
+                     (error () nil))))
                (body-context
                  (extend-context-with-subject-and-pattern
-                  context value-type plan (surface-span node)))
+                  context value-type plan (surface-span node)
+                  :subject-definition subject-def
+                  :state state
+                  :global-env global-env))
                (body-core
                  (elaborate-check state body-context body-surface expected-type))
                (wrapped
@@ -4969,7 +5119,8 @@
     (values (funcall prepare cur) (nreverse specs))))
 
 (defun elaborate-where-infer (state context node)
-  (ecase (surface-where-kind node)
+  (let ((*verification-evidence* *verification-evidence*))
+    (ecase (surface-where-kind node)
     (:bindings
      (let* ((global-env (elaboration-state-global-env state))
             (bindings (where-binding-entries node)))
@@ -4992,10 +5143,11 @@
                :else-branch nil
                :body (surface-where-body node)
                :span span)))
-       (elaborate-let-infer-node state context let-node)))))
+       (elaborate-let-infer-node state context let-node))))))
 
 (defun elaborate-where-check (state context node expected-type)
-  (ecase (surface-where-kind node)
+  (let ((*verification-evidence* *verification-evidence*))
+    (ecase (surface-where-kind node)
     (:bindings
      (let ((bindings (where-binding-entries node)))
        (multiple-value-bind (body-core specs)
@@ -5016,7 +5168,7 @@
                :body (surface-where-body node)
                :span span)))
        (elaborate-let-check-node
-        state context let-node expected-type)))))
+        state context let-node expected-type))))))
 
 ;;; Threaded do blocks
 
@@ -6970,6 +7122,7 @@
                            (format nil "module ~S has no export" path)
                            surface
                            :details (list :path path)))
+         (merge-module-ensures-contracts state interface)
          (values (core-shift (module-interface-export-core interface) 0 0)
                  (module-interface-export-type interface))))
       ((surface-import-impl-p surface)
@@ -7635,8 +7788,493 @@
                     (elaboration-state-namespaces state))))
         (values top-level-pending nil)))))
 
+(defun extract-proof-target-signature-groups (signature)
+  "extract leading implicit Pi groups plus the first explicit Pi group from a signature"
+  (let ((cur signature)
+        (groups nil))
+    (loop while (core-multiplicity-p cur)
+          do (setf cur (core-multiplicity-type cur)))
+    (loop while (and (core-pi-group-p cur)
+                     (let ((binders (core-pi-group-binders cur)))
+                       (and binders
+                            (every (lambda (b)
+                                     (eq (core-binder-visibility b) :implicit))
+                                   binders))))
+          do (push cur groups)
+             (setf cur (core-pi-group-result cur)))
+    (when (core-pi-group-p cur)
+      (push cur groups)
+      (setf cur (core-pi-group-result cur)))
+    (values (nreverse groups) cur)))
+
+(defun build-proof-param-context (pi-groups global-env span)
+  (let ((ctx (empty-kernel-context))
+        (level-groups nil)
+        (param-names nil))
+    (dolist (group pi-groups)
+      (let ((levels nil))
+        (dolist (binder (core-pi-group-binders group))
+          (let* ((level (kernel-context-depth ctx))
+                 (env (kernel-env-for-depth level))
+                 (domain (force-semantic-value
+                          (eval-core (core-binder-type binder) env global-env)))
+                 (role (core-binder-role binder))
+                 (role-data (core-binder-role-data binder))
+                 (interface-id
+                   (when (member role '(:dictionary :proof))
+                     (getf role-data :interface-id)))
+                 (dict-args
+                   (when interface-id
+                     (mapcar (lambda (arg-core)
+                               (eval-core arg-core env global-env))
+                             (getf role-data :arg-cores))))
+                 (bname (core-binder-name binder)))
+            (when (and (stringp bname)
+                       (plusp (length bname))
+                       (not (char= (char bname 0) #\$)))
+              (push bname param-names))
+            (setf ctx
+                  (kernel-context-extend
+                   ctx bname domain
+                   :multiplicity (core-binder-multiplicity binder)
+                   :visibility (core-binder-visibility binder)
+                   :relevance (core-binder-relevance binder)
+                   :dictionary-interface-id interface-id
+                   :dictionary-arguments dict-args
+                   :span (or (core-binder-span binder) span)))
+            (push level levels)))
+        (push (nreverse levels) level-groups)))
+    (values ctx (nreverse level-groups) (nreverse param-names))))
+
+(defun build-core-vars-for-level-groups (level-groups depth span)
+  (mapcar (lambda (levels)
+            (mapcar (lambda (level)
+                      (make-core-var :index (- depth 1 level) :span span))
+                    levels))
+          level-groups))
+
+(defun build-ensures-pi-signature
+    (pi-groups result-core &key (total-p nil) (result-relevance :runtime) span)
+  (if (null pi-groups)
+      result-core
+      (let ((count (length pi-groups)))
+        (labels ((build (rest index)
+                   (let* ((group (first rest))
+                          (last-p (= index (1- count)))
+                          (inner (if last-p
+                                     result-core
+                                     (build (rest rest) (1+ index)))))
+                     (make-core-pi-group
+                      :binders (mapcar #'copy-core-binder
+                                       (core-pi-group-binders group))
+                      :result inner
+                      :total-p (and total-p (zerop index))
+                      :result-relevance (if last-p result-relevance :runtime)
+                      :result-multiplicity :default
+                      :multiplicity :default
+                      :span (or span (core-pi-group-span group))))))
+          (build pi-groups 0)))))
+
+(defun wrap-ensures-lam-body (pi-groups body-core span)
+  (labels ((wrap (rest)
+             (if (null rest)
+                 body-core
+                 (make-core-lam-group
+                  :binders (mapcar #'copy-core-binder
+                                   (core-pi-group-binders (first rest)))
+                  :body (wrap (rest rest))
+                  :span span))))
+    (wrap pi-groups)))
+
+(defun surface-proof-refers-to-function-p (state surface)
+  (when (surface-variable-p surface)
+    (let* ((id (lookup-surface-global
+                (elaboration-state-names state)
+                (surface-variable-name surface)))
+           (def (and id
+                     (lookup-core-definition
+                      (elaboration-state-global-env state) id)))
+           (sig (and def (core-definition-signature def))))
+      (loop while (core-multiplicity-p sig)
+            do (setf sig (core-multiplicity-type sig)))
+      (core-pi-group-p sig))))
+
+(defun elaborate-ensures-clause
+    (state module-name target-name target-id pi-groups result-core
+     param-ctx level-groups param-names fn-call-core fn-call-sem result-type-sem
+     clause)
+  (declare (ignore result-core))
+  (let* ((global-env (elaboration-state-global-env state))
+         (clause-span (surface-proof-clause-span clause))
+         (explicit-result-name (surface-proof-clause-result-name clause))
+         (result-name (or explicit-result-name "result"))
+         (result-span (or (surface-proof-clause-result-name-span clause)
+                          clause-span))
+         (depth (kernel-context-depth param-ctx)))
+    (when (member result-name param-names :test #'string=)
+      (elaborate-fail
+       :duplicate-binding
+       (if explicit-result-name
+           (format nil
+                   "ensures result name ~S conflicts with parameter name ~S"
+                   result-name result-name)
+           (format nil
+                   "parameter ~S shadows implicit 'result' in ensures clause; rename it with 'ensures (r): ...'"
+                   result-name))
+       clause
+       :span result-span
+       :details (list :name result-name)))
+    (let* ((prop-ctx
+             (kernel-context-extend
+              param-ctx result-name result-type-sem
+              :multiplicity :default
+              :visibility :explicit
+              :relevance :runtime
+              :definition fn-call-sem
+              :span result-span))
+           (prop-surface (surface-proof-clause-proposition clause))
+           (proof-surface (surface-proof-clause-value clause)))
+      (when explicit-result-name
+        (record-local-binding-occurrence
+         state result-name result-span result-type-sem result-span
+         :context param-ctx))
+      (multiple-value-bind (raw-q-core raw-q-sem q-mult q-erased)
+          (elaborate-surface-type-annotation state prop-ctx prop-surface)
+        (declare (ignore raw-q-sem q-erased))
+        (solve-pending-constraints state)
+        (let* ((q-core-at-n1
+                 (zonk-core-term
+                  (annotation-multiplicity-core raw-q-core q-mult)
+                  state (1+ depth)))
+               (q-subst-core (core-subst-many q-core-at-n1 (list fn-call-core)))
+               (q-subst-sem
+                 (force-semantic-value
+                  (eval-core q-subst-core (kernel-env-for-depth depth)
+                             global-env)))
+               (q-sem-at-n1
+                 (force-semantic-value
+                  (eval-core q-core-at-n1 (kernel-env-for-context prop-ctx)
+                             global-env)))
+               (body-at-n
+                 (cond
+                   ((null proof-surface)
+                    (let* ((proof-meta
+                             (fresh-elab-meta
+                              state q-subst-sem param-ctx clause-span
+                              :proof-goal))
+                           (cell (core-meta-cell proof-meta)))
+                      (add-elab-constraint
+                       state :proof-goal
+                       (list :meta-cell cell
+                             :target q-subst-sem
+                             :context param-ctx
+                             :depth depth
+                             :span clause-span
+                             :evidence (snapshot-verification-evidence depth)
+                             :ensures-target target-name)
+                       :span clause-span
+                       :origin clause)
+                      (solve-pending-constraints state)
+                      (zonk-core-term proof-meta state depth)))
+                   (t
+                    (let ((snapshot (capture-elaboration-state state))
+                          (inline-error nil)
+                          (lemma-error nil)
+                          (solved nil))
+                      (handler-case
+                          (let ((inline-core
+                                  (elaborate-check
+                                   state prop-ctx proof-surface q-sem-at-n1)))
+                            (solve-pending-constraints state)
+                            (setf solved
+                                  (core-subst-many
+                                   (zonk-core-term inline-core state (1+ depth))
+                                   (list fn-call-core))))
+                        ((or castam-elaboration-error
+                             castam-multiple-diagnostics-error
+                             core-type-error
+                             core-eval-error)
+                          (condition)
+                          (setf inline-error condition)))
+                      (when (and (null solved) pi-groups)
+                        (flet ((try-whole-lemma (result-rel)
+                                 (restore-elaboration-state state snapshot)
+                                 (let* ((expected-core
+                                          (build-ensures-pi-signature
+                                           pi-groups q-subst-core
+                                           :total-p nil
+                                           :result-relevance result-rel
+                                           :span clause-span))
+                                        (expected-sem
+                                          (eval-core expected-core nil
+                                                     (elaboration-state-global-env state)))
+                                        (lemma-core
+                                          (elaborate-check
+                                           state (empty-kernel-context)
+                                           proof-surface expected-sem)))
+                                   (solve-pending-constraints state)
+                                   (let* ((zonked (zonk-core-term lemma-core state 0))
+                                          (shifted (if (plusp depth)
+                                                       (core-shift zonked depth 0)
+                                                       zonked))
+                                          (var-groups
+                                            (build-core-vars-for-level-groups
+                                             level-groups depth clause-span)))
+                                     (build-core-app-spine
+                                      shifted var-groups clause-span)))))
+                          (handler-case
+                              (setf solved (try-whole-lemma :runtime))
+                            ((or castam-elaboration-error
+                                 castam-multiple-diagnostics-error
+                                 core-type-error
+                                 core-eval-error)
+                              (condition)
+                              (setf lemma-error condition)
+                              (handler-case
+                                  (setf solved (try-whole-lemma :erased))
+                                ((or castam-elaboration-error
+                                     castam-multiple-diagnostics-error
+                                     core-type-error
+                                     core-eval-error)
+                                  (condition2)
+                                  (declare (ignore condition2))
+                                  nil))))))
+                      (unless solved
+                        (restore-elaboration-state state snapshot)
+                        (if (and lemma-error
+                                 (surface-proof-refers-to-function-p
+                                  state proof-surface))
+                            (error lemma-error)
+                            (error (or inline-error lemma-error))))
+                      solved)))))
+          (let* ((companion-id
+                   (format nil "~A:$~A$ensures~D"
+                           module-name target-name
+                           (incf (elaboration-state-proof-counter state))))
+                 (companion-sig
+                   (build-ensures-pi-signature
+                    pi-groups q-subst-core
+                    :total-p t
+                    :result-relevance :erased
+                    :span clause-span))
+                 (companion-body
+                   (wrap-ensures-lam-body pi-groups body-at-n clause-span))
+                 (current-env (elaboration-state-global-env state))
+                 (definition
+                   (make-core-definition
+                    :id companion-id
+                    :kind (if pi-groups :function :alias)
+                    :signature companion-sig
+                    :body companion-body
+                    :total-p t
+                    :pure-p t
+                    :result-erased-p t
+                    :coverage-complete-p t
+                    :span clause-span))
+                 (checked
+                   (finalize-core-definition state definition current-env))
+                 (final-def
+                   (finalize-definition-totality state checked current-env)))
+            (unless (and (core-definition-pure-p final-def)
+                         (core-definition-total-p final-def))
+              (elaborate-fail
+               :non-total-proof-term
+               (format nil "ensures proof for ~S must be pure and total"
+                       target-name)
+               clause
+               :span (or (and proof-surface (surface-span proof-surface))
+                         clause-span)
+               :details (list :target target-name)))
+            (setf (elaboration-state-global-env state)
+                  (register-core-definition current-env final-def)
+                  (elaboration-state-definitions state)
+                  (cons final-def (elaboration-state-definitions state))
+                  (elaboration-state-ensures-contracts state)
+                  (append (elaboration-state-ensures-contracts state)
+                          (list (make-ensures-contract
+                                 :target-id target-id
+                                 :companion-id companion-id
+                                 :group-arities
+                                 (mapcar (lambda (g)
+                                           (length (core-pi-group-binders g)))
+                                         pi-groups)
+                                 :span clause-span))))
+            final-def))))))
+
+(defun elaborate-toplevel-proof-block (state item pending)
+  (let* ((target-name (surface-proof-block-target-name item))
+         (target-span (surface-proof-block-target-span item))
+         (module-name (elaboration-state-module-name state))
+         (target-id (lookup-surface-global
+                     (elaboration-state-names state) target-name)))
+    (unless target-id
+      (elaborate-fail
+       :unknown-proof-target
+       (format nil "unknown function ~S in proof block" target-name)
+       item
+       :span target-span
+       :details (list :name target-name)))
+    (let* ((global-env (elaboration-state-global-env state))
+           (target-def (lookup-core-definition global-env target-id)))
+      (unless target-def
+        (elaborate-fail
+         :unknown-proof-target
+         (format nil "proof target ~S has no checked definition" target-name)
+         item
+         :span target-span
+         :details (list :name target-name)))
+      (record-semantic-occurrence
+       state :name target-name
+       :span target-span
+       :target-kind :definition
+       :target-id target-id
+       :type (eval-core (core-definition-signature target-def) nil global-env)
+       :context (empty-kernel-context))
+      (unless (module-prefix-p target-id module-name)
+        (elaborate-fail
+         :orphan-proof-block
+         (format nil
+                 "proof block for ~S must be declared in the same module as its definition"
+                 target-name)
+         item
+         :span target-span
+         :details (list :name target-name :target-id target-id)))
+      (unless (member target-id (elaboration-state-explicit-signature-ids state)
+                      :test #'string=)
+        (elaborate-fail
+         :missing-annotation
+         (format nil
+                 "proof block for ~S requires an explicit type signature"
+                 target-name)
+         item
+         :span target-span
+         :details (list :name target-name)))
+      (let* ((clauses (surface-proof-block-clauses item))
+             (termination-clauses
+               (remove-if-not
+                (lambda (c)
+                  (member (surface-proof-clause-kind c) '(:acc :decreases)))
+                clauses))
+             (ensures-clauses
+               (remove-if-not
+                (lambda (c) (eq (surface-proof-clause-kind c) :ensures))
+                clauses)))
+        (when (> (length termination-clauses) 1)
+          (elaborate-fail
+           :duplicate-termination-clause
+           (format nil
+                   "proof block for ~S may contain at most one acc or decreases clause"
+                   target-name)
+           (second termination-clauses)))
+        (when termination-clauses
+          (elaborate-fail
+           :misplaced-termination-clause
+           (format nil
+                   "~A clause for ~S must immediately follow its recursive definition (not yet enabled)"
+                   (string-downcase
+                    (symbol-name
+                     (surface-proof-clause-kind (first termination-clauses))))
+                   target-name)
+           (first termination-clauses)))
+        (when ensures-clauses
+          (when (core-signature-ends-in-universe-p
+                 (core-definition-signature target-def))
+            (elaborate-fail
+             :invalid-proof-target
+             (format nil "ensures requires a value-level function, not type ~S"
+                     target-name)
+             item
+             :span target-span
+             :details (list :name target-name)))
+          (unless (core-definition-pure-p target-def)
+            (elaborate-fail
+             :impure-proof-target
+             (format nil "ensures requires a pure function, but ~S is not pure"
+                     target-name)
+             item
+             :span target-span
+             :details (list :name target-name)))
+          (unless (core-definition-total-p target-def)
+            (elaborate-fail
+             :non-total-proof-target
+             (format nil "ensures requires a total function, but ~S is not total"
+                     target-name)
+             item
+             :span target-span
+             :details (list :name target-name)))
+          (let ((saved-names (elaboration-state-names state))
+                (saved-module-name (elaboration-state-module-name state))
+                (where-items (surface-proof-block-where-items item)))
+            (unwind-protect
+                 (progn
+                   (when where-items
+                     (let ((where-pending nil)
+                           (private-prefix
+                             (format nil "~A:$proof$~A$~D"
+                                     saved-module-name target-name
+                                     (incf (elaboration-state-proof-counter state)))))
+                       (setf (elaboration-state-module-name state) private-prefix)
+                       (dolist (witem where-items)
+                         (unless (or (surface-signature-p witem)
+                                     (surface-binding-p witem))
+                           (elaborate-fail
+                            :invalid-proof-where
+                            "proof block where clause only allows signatures and definitions"
+                            witem))
+                         (multiple-value-bind (new-wp wdef)
+                             (elaborate-toplevel-item state witem where-pending)
+                           (declare (ignore wdef))
+                           (setf where-pending new-wp)))
+                       (when where-pending
+                         (let* ((entry (first where-pending))
+                                (span (getf (cdr entry) :span)))
+                           (elaborate-fail
+                            :missing-definition
+                            (format nil
+                                    "signature ~S in proof where clause has no definition"
+                                    (car entry))
+                            nil
+                            :span span
+                            :details (list :name (car entry)))))
+                       (setf (elaboration-state-module-name state)
+                             saved-module-name)))
+                   (let* ((cur-env (elaboration-state-global-env state))
+                          (sig (core-definition-signature target-def)))
+                     (multiple-value-bind (pi-groups result-core)
+                         (extract-proof-target-signature-groups sig)
+                       (multiple-value-bind (param-ctx level-groups param-names)
+                           (build-proof-param-context
+                            pi-groups cur-env target-span)
+                         (let* ((depth (kernel-context-depth param-ctx))
+                                (fn-call-core
+                                  (build-core-app-spine
+                                   (make-core-global :id target-id :span target-span)
+                                   (build-core-vars-for-level-groups
+                                    level-groups depth target-span)
+                                   target-span))
+                                (fn-call-sem
+                                  (force-semantic-value
+                                   (eval-core fn-call-core
+                                              (kernel-env-for-depth depth)
+                                              cur-env)))
+                                (result-type-sem
+                                  (force-semantic-value
+                                   (eval-core result-core
+                                              (kernel-env-for-depth depth)
+                                              cur-env))))
+                           (dolist (clause ensures-clauses)
+                             (elaborate-ensures-clause
+                              state saved-module-name target-name target-id
+                              pi-groups result-core param-ctx level-groups
+                              param-names fn-call-core fn-call-sem
+                              result-type-sem clause)))))))
+              (setf (elaboration-state-names state) saved-names
+                    (elaboration-state-module-name state) saved-module-name)))))
+      (values pending nil))))
+
 (defun elaborate-toplevel-item (state item pending)
-  (with-elaboration-state-slots state ((elaboration-state-definition-coverage-complete-p t))
+  (let ((*verification-evidence* nil))
+    (with-elaboration-state-slots state ((elaboration-state-definition-coverage-complete-p t))
     (cond
     ((surface-signature-p item)
      (let ((name (surface-signature-name item)))
@@ -7808,6 +8446,9 @@
                           (elaboration-state-definitions state)
                           (cons checked-definition
                                 (elaboration-state-definitions state)))
+                    (when has-signature
+                      (pushnew id (elaboration-state-explicit-signature-ids state)
+                               :test #'string=))
                     (values pending checked-definition)))))))
            ((and recursive-p (not (surface-choice-definition-p value)))
             (unless has-signature
@@ -7866,6 +8507,9 @@
                           (elaboration-state-definitions state)
                           (cons checked-definition
                                 (elaboration-state-definitions state)))
+                    (when has-signature
+                      (pushnew id (elaboration-state-explicit-signature-ids state)
+                               :test #'string=))
                     (values pending checked-definition)))))))
            (t
             (with-elaboration-state-slots state ((elaboration-state-current-definition-id id) (elaboration-state-current-choice-nominal-id (when (and (not recursive-p) (surface-nominal-expression-p value)) id)))
@@ -7923,6 +8567,9 @@
                       (elaboration-state-definitions state)
                       (cons checked-definition
                             (elaboration-state-definitions state)))
+                (when has-signature
+                  (pushnew id (elaboration-state-explicit-signature-ids state)
+                           :test #'string=))
                 (values pending checked-definition)))))))))
     ((surface-import-p item)
      (values pending nil))
@@ -7956,11 +8603,13 @@
        (values pending checked)))
     ((surface-namespace-p item)
      (elaborate-toplevel-namespace state item pending))
+    ((surface-proof-block-p item)
+     (elaborate-toplevel-proof-block state item pending))
     ((surface-error-p item)
      (values pending nil))
     (t
      (elaborate-fail :unsupported-syntax
-                     "unsupported top-level item" item)))))
+                     "unsupported top-level item" item))))))
 
 (defun lookup-module-interface (state path)
   (cdr (assoc path (elaboration-state-module-imports state)
@@ -8022,6 +8671,13 @@
     (t nil)))
 
 (defun elaborate-declaration-toplevel-item (state item pending)
+  (when (surface-proof-block-p item)
+    (elaborate-fail
+     :invalid-declaration
+     "proof blocks are only allowed in .ctm implementation modules"
+     item
+     :details (list :name (surface-proof-block-target-name item)
+                    :kind :proof-block)))
   (multiple-value-bind (new-pending definition)
       (elaborate-toplevel-item state item pending)
     (when (and (surface-binding-p item)
@@ -8726,6 +9382,9 @@
                                state module-name (mapcar #'cdr export-names))
                               :namespaces
                               (module-interface-namespaces-for
+                               state (mapcar #'cdr export-names))
+                              :ensures-contracts
+                              (module-interface-ensures-contracts-for
                                state (mapcar #'cdr export-names))
                               :ffi-manifest ffi-manifest)))
                       (values checked-program interface)))))

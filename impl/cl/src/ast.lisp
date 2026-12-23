@@ -347,6 +347,25 @@
   head
   span)
 
+;; top-level proof clause inside proof fnName = { ... }
+(defstruct surface-proof-clause
+  kind
+  label-span
+  result-name
+  result-name-span
+  proposition
+  value
+  span)
+
+;; top-level proof block: proof fnName = { ... } [where { ... }]
+(defstruct surface-proof-block
+  target-name
+  target-span
+  clauses
+  where-items
+  span
+  documentation)
+
 ;;; debugger
 
 (defun surface-node-span (node)
@@ -633,4 +652,24 @@
                 (surface-export-instance-implicit-constraints node))
        ,(surface-ast->s-expression
          (surface-export-instance-head node))))
+    (surface-proof-clause
+     `(:proof-clause
+       ,(surface-proof-clause-kind node)
+       ,@(when (surface-proof-clause-result-name node)
+           (list :result (surface-proof-clause-result-name node)))
+       ,@(when (surface-proof-clause-proposition node)
+           (list (surface-ast->s-expression
+                  (surface-proof-clause-proposition node))))
+       ,@(when (surface-proof-clause-value node)
+           (list := (surface-ast->s-expression
+                     (surface-proof-clause-value node))))))
+    (surface-proof-block
+     `(:proof-block
+       ,(surface-proof-block-target-name node)
+       ,(mapcar #'surface-ast->s-expression
+                (surface-proof-block-clauses node))
+       ,@(when (surface-proof-block-where-items node)
+           (list (cons :where
+                       (mapcar #'surface-ast->s-expression
+                               (surface-proof-block-where-items node)))))))
     ))

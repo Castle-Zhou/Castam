@@ -626,6 +626,10 @@
             (if (lsp-function-type-p (surface-oracle-annotation item))
                 12 13)
             source (surface-oracle-span item))))
+    ((surface-proof-block-p item)
+     (list (lsp-symbol-object
+            (format nil "proof ~A" (surface-proof-block-target-name item))
+            12 source (surface-proof-block-span item))))
     (t nil)))
 
 (defun lsp-symbols-for-items (items source)
@@ -2834,6 +2838,13 @@
     ((surface-namespace-p node)
      (list (surface-namespace-target node)
            (surface-namespace-body node)))
+    ((surface-proof-clause-p node)
+     (remove nil
+             (list (surface-proof-clause-proposition node)
+                   (surface-proof-clause-value node))))
+    ((surface-proof-block-p node)
+     (append (surface-proof-block-clauses node)
+             (surface-proof-block-where-items node)))
     (t nil)))
 
 (defun lsp-collect-nested-as-nodes
@@ -4255,7 +4266,8 @@
        (null (module-interface-instances interface))
        (null (module-interface-interfaces interface))
        (null (module-interface-unique-constructors interface))
-       (null (module-interface-namespaces interface))))
+       (null (module-interface-namespaces interface))
+       (null (module-interface-ensures-contracts interface))))
 
 (defun lsp-import-unused-p (index module-name interface analysis)
   (let ((semantic-info (analysis-result-semantic-info analysis))

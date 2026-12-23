@@ -446,6 +446,26 @@ g <-
     (is (equal formatted (format-ok formatted)))
     (is (format-source-ast-equal-p source))))
 
+(test format-top-level-proof-block
+  (let* ((source "inc: (n: Nat) -> Nat
+inc = (n) => S(n)
+
+proof inc = {
+  ensures: Equal(result, S(n)) = Refl,
+  ensures (r): Equal(r, S(n))
+} where {
+  helper: (n: Nat) -> Equal(inc(n), S(n))
+  helper = (n) => Refl
+}
+")
+         (formatted (format-ok source)))
+    (is (search "proof inc = {" formatted))
+    (is (search "ensures: Equal(result, S(n)) = Refl" formatted))
+    (is (search "ensures (r): Equal(r, S(n))" formatted))
+    (is (search "} where {" formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))
+
 (test format-constructor-proof-and-pattern
   (let* ((source "Parity: Nat -> Type
 Parity = (n) => choice {
@@ -462,5 +482,25 @@ f = (p) =>
          (formatted (format-ok source)))
     (is (search "Even(half: Nat) proof { Equal(plus(half, half), n) }" formatted))
     (is (search "(@Even(h) proof { eq }) => h" formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))
+
+(test format-top-level-proof-block
+  (let* ((source "inc: (n: Nat) -> Nat
+inc = (n) => S(n)
+
+proof inc = {
+  ensures: Equal(result, S(n)) = Refl,
+  ensures (r): Equal(r, S(n))
+} where {
+  helper: (n: Nat) -> Equal(inc(n), S(n))
+  helper = (n) => Refl
+}
+")
+         (formatted (format-ok source)))
+    (is (search "proof inc = {" formatted))
+    (is (search "ensures: Equal(result, S(n)) = Refl" formatted))
+    (is (search "ensures (r): Equal(r, S(n))" formatted))
+    (is (search "} where {" formatted))
     (is (equal formatted (format-ok formatted)))
     (is (format-source-ast-equal-p source))))
