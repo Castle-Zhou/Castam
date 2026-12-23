@@ -135,8 +135,16 @@
                          binders))
              (let ((result-source (semantic-type-source result))
                    (id (sem-type-source-global-id fn-source)))
-               (if (and result-source
-                        (string= id (sem-type-source-global-id result-source)))
+               (if (or (and result-source
+                            (string= id (sem-type-source-global-id result-source)))
+                       (and result-source
+                            (sem-choice-type-p result)
+                            (equal (sem-choice-type-nominal-id result)
+                                   (sem-type-source-global-id result-source)))
+                       (and result-source
+                            (sem-newtype-type-p result)
+                            (equal (sem-newtype-type-nominal-id result)
+                                   (sem-type-source-global-id result-source))))
                    result
                    (semantic-type-attach-source
                     result id
@@ -275,10 +283,14 @@
          ((and (unfold-definition-p definition)
                (core-type-level-result-p
                 (core-definition-signature definition)))
-          (attach-definition-result-source
-           (eval-core body nil global-env)
-           (core-global-id term)
-           definition))
+          (let ((value (eval-core body nil global-env)))
+            (if (and (sem-lam-group-p value)
+                     (sem-lam-group-source value))
+                value
+                (attach-definition-result-source
+                 value
+                 (core-global-id term)
+                 definition))))
          ((unfold-definition-p definition)
           (eval-core body nil global-env))
          ((and (member kind '(:inductive :nominal))
