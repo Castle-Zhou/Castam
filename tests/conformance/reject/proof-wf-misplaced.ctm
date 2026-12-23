@@ -1,0 +1,10 @@
+toZero: total (Nat -> Nat)
+toZero <-
+  (@Z) => Z
+  <| (@S(k)) => toZero(k)
+
+spacer: Nat = Z
+
+proof toZero = {
+  acc = wfPred
+}

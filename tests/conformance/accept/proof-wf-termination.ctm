@@ -1,0 +1,68 @@
+Parity: Nat -> Type
+Parity = (n) => choice {
+  Even(half: Nat) proof { Equal(plus(half, half), n) },
+  Odd(half: Nat) proof { Equal(S(plus(half, half)), n) }
+}
+
+parity: (n: Nat) -> Parity(n)
+parity <-
+  (@Z) => Even(Z)
+  <| (@S(Z)) => Odd(Z)
+  <| (@S(S(k))) =>
+    parity(k) |> (
+      (@Even(h) proof { p }) =>
+        let _ = trans(cong(S, plusS(h, h)), cong(S, cong(S, p))) in
+        Even(S(h))
+      <| (@Odd(h) proof { p }) =>
+        let _ = trans(cong(S, cong(S, plusS(h, h))), cong(S, cong(S, p))) in
+        Odd(S(h))
+    )
+
+natToBin: total (Nat -> List(Bool))
+natToBin <-
+  (@Z) => Nil
+  <| (@S(Z)) => Cons(True, Nil)
+  <| (whole @ S(S(k))) =>
+    parity(whole) |> (
+      (@Even(h) proof { p }) =>
+        let _ = halfLessEven(k, h, p) in
+        Cons(False, natToBin(h))
+      <| (@Odd(h) proof { p }) =>
+        let _ = halfLessOdd(k, h, p) in
+        Cons(True, natToBin(h))
+    )
+
+proof natToBin = {
+  decreases = n => n
+}
+
+toZero: total ((n: Nat) -> Nat)
+toZero <-
+  (@Z) => Z
+  <| (@S(k)) => toZero(k)
+
+proof toZero = {
+  acc = wfPred,
+  ensures: Equal(result, Z) = toZeroZero
+} where {
+  toZeroZero: (n: Nat) -> Equal(toZero(n), Z)
+  toZeroZero <-
+    (@Z) => Refl
+    <| (@S(k)) => toZeroZero(k)
+}
+
+ack: total ((Nat, Nat) -> Nat)
+ack <-
+  (@Z, n) => S(n)
+  <| (@S(m), @Z) =>
+    let _ = lexLeft(m, S(m), S(Z), Z, Refl) in
+    ack(m, S(Z))
+  <| (@S(m), @S(n)) =>
+    let _ = lexRight(S(m), n, S(n), Refl) in
+    let inner = ack(S(m), n) in
+    let _ = lexLeft(m, S(m), inner, S(n), Refl) in
+    ack(m, inner)
+
+proof ack = {
+  acc = wfLexNat
+}

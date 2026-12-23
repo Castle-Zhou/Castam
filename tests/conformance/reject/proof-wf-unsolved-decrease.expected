@@ -1,0 +1,3 @@
+status = reject
+phase = elaborate
+code = unsolved-proof-goal

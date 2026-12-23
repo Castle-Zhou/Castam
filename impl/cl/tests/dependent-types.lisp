@@ -893,54 +893,10 @@ badStep = (x, rec) =>
 
 exploit: Void
 exploit = wfRec(wfPred, badStep)(S(Z))")))
-  ;; 4. Multi-argument Acc and wfRec (2-arg Ackermann with lexicographic Acc)
+  ;; 4. Multi-argument Acc and wfRec (2-arg Ackermann with prelude wfLexNat)
   (is (equal "7"
              (dependent-format
-              "LexNat: (Nat, Nat, Nat, Nat) -> Type
-LexNat = (m1, n1, m2, n2) =>
-  choice {
-    LexLeft(erase Equal(S(m1), m2)),
-    LexRight(erase Equal(m1, m2), erase Equal(S(n1), n2))
-  }
-
-wfLexZero: total ((n: Nat) -> Acc(LexNat, Z, n))
-wfLexZero <-
-  (@Z) =>
-    AccIntro((y1, y2, p) =>
-      p |> (
-        (@LexLeft(e)) => e |> ((@Refl) => impossible)
-        <| (@LexRight(_, e)) => e |> ((@Refl) => impossible)
-      ))
-  <| (@S(n)) =>
-    AccIntro((y1, y2, p) =>
-      p |> (
-        (@LexLeft(e)) => e |> ((@Refl) => impossible)
-        <| (@LexRight(em, en)) =>
-          rewrite(sym(em), rewrite(sym(sInjective(en)), wfLexZero(n)))
-      ))
-
-wfLexStep: (m: Nat, ihM: total ((n: Nat) -> Acc(LexNat, m, n)), n: Nat) -> Acc(LexNat, S(m), n)
-wfLexStep <-
-  (m, ihM, @Z) =>
-    AccIntro((y1, y2, p) =>
-      p |> (
-        (@LexLeft(e)) => rewrite(sym(sInjective(e)), ihM(y2))
-        <| (@LexRight(_, e)) => e |> ((@Refl) => impossible)
-      ))
-  <| (m, ihM, @S(n)) =>
-    AccIntro((y1, y2, p) =>
-      p |> (
-        (@LexLeft(e)) => rewrite(sym(sInjective(e)), ihM(y2))
-        <| (@LexRight(em, en)) =>
-          rewrite(sym(em), rewrite(sym(sInjective(en)), wfLexStep(m, ihM, n)))
-      ))
-
-wfLexNat: total ((m: Nat, n: Nat) -> Acc(LexNat, m, n))
-wfLexNat <-
-  (@Z, n) => wfLexZero(n)
-  <| (@S(m), n) => wfLexStep(m, (y2) => wfLexNat(m, y2), n)
-
-ack: total ((Nat, Nat) -> Nat)
+              "ack: total ((Nat, Nat) -> Nat)
 ack = wfRec(
   wfLexNat,
   (m, n, rec) =>
@@ -1217,3 +1173,181 @@ proof inc = { ensures: Equal(result, Z) }")))
     (castam:parse-program-raw "proof f = {}"))
   (signals castam::parser-error
     (castam:parse-program-raw "proof f = { requires: Equal(Z, Z) }")))
+
+(test dependent-top-level-proof-acc-and-decreases
+  ;; 1. toZero with acc = wfPred + combined ensures in the same proof block
+  (is (elab-ok "IsZero: Nat -> Type
+IsZero = (n) => choice { MkZero proof { Equal(n, Z) } }
+
+toZero: total ((n: Nat) -> Nat)
+toZero <-
+  (@Z) => Z
+  <| (@S(k)) => toZero(k)
+
+proof toZero = {
+  acc = wfPred,
+  ensures: Equal(result, Z) = toZeroZero
+} where {
+  toZeroZero: (n: Nat) -> Equal(toZero(n), Z)
+  toZeroZero <-
+    (@Z) => Refl
+    <| (@S(k)) => toZeroZero(k)
+}
+
+mkZeroFromToZero: (n: Nat) -> IsZero(toZero(n))
+mkZeroFromToZero = (n) => MkZero"))
+  ;; 2. Full Parity view + natToBin with decreases = n => n + runtime eval
+  (is (equal "[False, True, True]"
+             (dependent-format
+              "Parity: Nat -> Type
+Parity = (n) => choice {
+  Even(half: Nat) proof { Equal(plus(half, half), n) },
+  Odd(half: Nat) proof { Equal(S(plus(half, half)), n) }
+}
+
+parity: (n: Nat) -> Parity(n)
+parity <-
+  (@Z) => Even(Z)
+  <| (@S(Z)) => Odd(Z)
+  <| (@S(S(k))) =>
+    parity(k) |> (
+      (@Even(h) proof { p }) =>
+        let _ = trans(cong(S, plusS(h, h)), cong(S, cong(S, p))) in
+        Even(S(h))
+      <| (@Odd(h) proof { p }) =>
+        let _ = trans(cong(S, cong(S, plusS(h, h))), cong(S, cong(S, p))) in
+        Odd(S(h))
+    )
+
+natToBinView: total (Nat -> List(Bool))
+natToBinView <-
+  (@Z) => Nil
+  <| (@S(Z)) => Cons(True, Nil)
+  <| (whole @ S(S(k))) =>
+    parity(whole) |> (
+      (@Even(h) proof { p }) =>
+        let _ = halfLessEven(k, h, p) in
+        Cons(False, natToBinView(h))
+      <| (@Odd(h) proof { p }) =>
+        let _ = halfLessOdd(k, h, p) in
+        Cons(True, natToBinView(h))
+    )
+
+proof natToBinView = {
+  decreases = n => n
+}
+
+main: () -> List(Bool) = () => natToBinView(6)")))
+  ;; 3. Multi-argument Ackermann with acc = wfLexNat + runtime eval
+  (is (equal "7"
+             (dependent-format
+              "ack: total ((Nat, Nat) -> Nat)
+ack <-
+  (@Z, n) => S(n)
+  <| (@S(m), @Z) =>
+    let _ = lexLeft(m, S(m), S(Z), Z, Refl) in
+    ack(m, S(Z))
+  <| (@S(m), @S(n)) =>
+    let _ = lexRight(S(m), n, S(n), Refl) in
+    let inner = ack(S(m), n) in
+    let _ = lexLeft(m, S(m), inner, S(n), Refl) in
+    ack(m, inner)
+
+proof ack = {
+  acc = wfLexNat
+}
+
+main: () -> Nat = () => ack(2, 2)")))
+  ;; 4. Two-argument decreases = (a, b) => plus(a, b) + pre-target where helper
+  (is (equal "5"
+             (dependent-format
+              "sumDown: total ((Nat, Nat) -> Nat)
+sumDown <-
+  (@Z, @Z) => Z
+  <| (@S(a), b) =>
+    let _ = { k = Z, proof = cong(S, plusZRight(plus(a, b))) } as Less(plus(a, b), plus(S(a), b)) in
+    S(sumDown(a, b))
+  <| (@Z, @S(b)) =>
+    let _ = { k = Z, proof = cong(S, plusZRight(b)) } as Less(plus(Z, b), plus(Z, S(b))) in
+    S(sumDown(Z, b))
+
+proof sumDown = {
+  decreases = measureSum
+} where {
+  measureSum: total ((Nat, Nat) -> Nat)
+  measureSum = (a, b) => plus(a, b)
+}
+
+main: () -> Nat = () => sumDown(2, 3)")))
+  ;; 5. Polymorphic decreases on List(A)
+  (is (equal "[1, 3]"
+             (dependent-format
+              "everyOther: total (<A: Type>(List(A)) -> List(A))
+everyOther <- <A: Type>(
+  (@Nil) => Nil
+  <| (@Cons(x, @Nil)) => Cons(x, Nil)
+  <| (@Cons(x, @Cons(_, rest))) =>
+    let _ = { k = S(Z), proof = cong(S, plusS(length(rest), Z)) |> (e => trans(e, cong(S, cong(S, plusZRight(length(rest)))))) } as Less(length(rest), S(S(length(rest)))) in
+    Cons(x, everyOther<A>(rest))
+)
+
+proof everyOther = {
+  decreases = xs => length(xs)
+}
+
+main: () -> List(Int) = () => everyOther<Int>([1, 2, 3, 4])")))
+  ;; 6. Negative: unapplied higher-order escape rejected with :unapplied-recursion
+  (is (eq :unapplied-recursion
+          (elab-code "badEsc: total (Nat -> List(Nat))
+badEsc <-
+  (@Z) => Nil
+  <| (@S(k)) => map((x: Nat) => x, badEsc(k))
+badEsc2: total (Nat -> Nat)
+badEsc2 <-
+  (@Z) => Z
+  <| (@S(k)) =>
+    let f = badEsc2 in
+    f(k)
+proof badEsc2 = { acc = wfPred }")))
+  ;; 7. Negative: misplaced acc/decreases not immediately following <- rejected
+  (is (eq :misplaced-termination-clause
+          (elab-code "toZero: total (Nat -> Nat)
+toZero <-
+  (@Z) => Z
+  <| (@S(k)) => toZero(k)
+spacer: Nat = Z
+proof toZero = { acc = wfPred }")))
+  ;; 8. Negative: both acc and decreases in same proof block rejected
+  (is (eq :duplicate-termination-clause
+          (elab-code "toZero: total (Nat -> Nat)
+toZero <-
+  (@Z) => Z
+  <| (@S(k)) => toZero(k)
+proof toZero = {
+  acc = wfPred,
+  decreases = n => n
+}")))
+  ;; 9. Negative: missing explicit signature rejected
+  (is (eq :missing-annotation
+          (elab-code "toZero <-
+  (@Z) => Z
+  <| (@S(k)) => toZero(k)
+proof toZero = { acc = wfPred }")))
+  ;; 10. Negative: unsolved decrease proof fails with :unsolved-proof-goal
+  (let ((diag (elab-diagnostic "badDec: total (Nat -> Nat)
+badDec <-
+  (@Z) => Z
+  <| (@S(k)) => badDec(S(k))
+proof badDec = { acc = wfPred }")))
+    (is (not (null diag)))
+    (when diag
+      (is (eq :unsolved-proof-goal (castam:diagnostic-code diag)))
+      (is (search "termination relation" (castam:diagnostic-message diag)))))
+  ;; 11. Negative: polymorphic recursion changing implicit type arg rejected
+  (is (eq :polymorphic-wf-recursion
+          (elab-code "badPoly: total (<A: Type>(List(A)) -> Nat)
+badPoly <- <A: Type>(
+  (@Nil) => Z
+  <| (@Cons(_, rest)) => badPoly<List(A)>(Nil)
+)
+proof badPoly = { decreases = xs => length(xs) }"))))

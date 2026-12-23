@@ -737,3 +737,62 @@ main: () -> Nat = () => halfOf(10)")
     ;; Runtime evaluation of main() produces 5
     (let ((result (castam:run-source source)))
       (is (equal "5" (castam::oracle-format-value result))))))
+
+(test erase-wf-termination-proof-block-zero-overhead
+  (let* ((source "ack: total ((Nat, Nat) -> Nat)
+ack <-
+  (@Z, n) => S(n)
+  <| (@S(m), @Z) =>
+    let _ = lexLeft(m, S(m), S(Z), Z, Refl) in
+    ack(m, S(Z))
+  <| (@S(m), @S(n)) =>
+    let _ = lexRight(S(m), n, S(n), Refl) in
+    let inner = ack(S(m), n) in
+    let _ = lexLeft(m, S(m), inner, S(n), Refl) in
+    ack(m, inner)
+
+proof ack = {
+  acc = wfLexNat
+}
+
+main: () -> Nat = () => ack(2, 2)")
+         (checked (elab-ok source))
+         (erased (castam::erase-program checked))
+         (ack-body (erased-body erased "main:ack")))
+    ;; ack lowers to multi-arg erased-wf-rec with 2 runtime indices and no proof lets
+    (is (castam::erased-lam-p ack-body))
+    (is (= 2 (length (castam::erased-lam-params ack-body))))
+    (let ((wf-node (castam::erased-lam-body ack-body)))
+      (is (castam::erased-wf-rec-p wf-node))
+      (is (= 2 (length (castam::erased-wf-rec-indices wf-node))))
+      ;; No erased global references to lexLeft/lexRight/wfLexNat remain at runtime
+      (labels ((no-proof-globals (term)
+                 (typecase term
+                   (castam::erased-global
+                    (is (not (member (castam::erased-global-id term)
+                                     '("std:lexLeft" "std:lexRight" "std:wfLexNat")
+                                     :test #'string=))))
+                   (castam::erased-lam
+                    (no-proof-globals (castam::erased-lam-body term)))
+                   (castam::erased-wf-rec
+                    (no-proof-globals (castam::erased-wf-rec-step term))
+                    (dolist (idx (castam::erased-wf-rec-indices term))
+                      (no-proof-globals idx)))
+                   (castam::erased-let
+                    (no-proof-globals (castam::erased-let-value term))
+                    (no-proof-globals (castam::erased-let-body term)))
+                   (castam::erased-case
+                    (no-proof-globals (castam::erased-case-scrutinee term))
+                    (dolist (alt (castam::erased-case-alternatives term))
+                      (no-proof-globals (castam::erased-case-alternative-body alt))))
+                   (castam::erased-app
+                    (no-proof-globals (castam::erased-app-function term))
+                    (dolist (a (castam::erased-app-arguments term))
+                      (no-proof-globals a)))
+                   (castam::erased-constructor
+                    (dolist (a (castam::erased-constructor-arguments term))
+                      (no-proof-globals a)))
+                   (t nil))))
+        (no-proof-globals ack-body)))
+    (let ((result (castam:run-source source)))
+      (is (equal "7" (castam::oracle-format-value result))))))

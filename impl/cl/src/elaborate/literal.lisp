@@ -693,6 +693,7 @@
                    (elab-constraint-span constraint)))
          (ctor-name (getf payload :constructor-name))
          (ensures-target (getf payload :ensures-target))
+         (decreases-target (getf payload :decreases-target))
          (target-str
            (handler-case
                (let ((*repl-binder-scope* (context-binder-names context)))
@@ -702,6 +703,10 @@
     (elaborate-fail
      :unsolved-proof-goal
      (cond
+       (decreases-target
+        (format nil
+                "could not prove termination relation ~A for recursive call to ~A; supply a proof in scope with `let _ = <proof> in ...`"
+                target-str decreases-target))
        (ensures-target
         (format nil
                 "could not prove ~A for ensures clause of ~A; supply an explicit proof term with '= <proof>'"
@@ -719,6 +724,8 @@
                         (list :constructor ctor-name))
                       (when ensures-target
                         (list :ensures-target ensures-target))
+                      (when decreases-target
+                        (list :decreases-target decreases-target))
                       (typed-hole-context-details context target)))))
 
 (defun solve-elab-constraint (state constraint)

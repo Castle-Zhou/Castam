@@ -293,6 +293,16 @@
                      surface))))
 
 (defvar *verification-evidence* nil)
+(defvar *active-wf-self-recursion* nil)
+
+(defstruct wf-self-recursion-info
+  name
+  target-id
+  rec-var-name
+  arity
+  implicit-levels
+  signature-type
+  span)
 
 (defstruct verification-evidence-entry
   depth
@@ -686,13 +696,16 @@
     current))
 
 (defun extend-context-with-subject-and-pattern
-    (context subject-type plan span &key subject-definition state global-env)
+    (context subject-type plan span
+     &key subject-definition subject-multiplicity state global-env)
   (let ((current
           (kernel-context-extend
            context
            *pattern-subject-temp-name*
            subject-type
-           :relevance (if (sem-universe-p subject-type)
+           :relevance (if (or (eq subject-multiplicity :erased)
+                              (sem-universe-p subject-type)
+                              (mc-erased-type-p subject-type))
                           :erased
                           :runtime)
            :definition subject-definition
@@ -1300,6 +1313,19 @@
            :context context)
           (return-from elaborate-variable-infer
             (values core type)))))
+    (when (and *active-wf-self-recursion*
+               (string= name
+                        (wf-self-recursion-info-name
+                         *active-wf-self-recursion*)))
+      (elaborate-fail
+       :unapplied-recursion
+       (format nil
+               "well-founded recursive function ~S cannot escape unapplied; call it directly with all arguments"
+               name)
+       node
+       :span span
+       :details (list :name name
+                      :reason :unapplied-recursion)))
     (let ((id (lookup-surface-global
                (elaboration-state-names state) name)))
       (when id
@@ -3063,6 +3089,117 @@
                 (semantic-occurrence-definition-path occurrence) path
                 (semantic-occurrence-definition-span occurrence) span))))))
 
+(defun elaborate-wf-self-call (state context node info function-surface arguments)
+  (let* ((global-env (elaboration-state-global-env state))
+         (depth (kernel-context-depth context))
+         (span (surface-span node))
+         (name (wf-self-recursion-info-name info))
+         (expected-arity (wf-self-recursion-info-arity info))
+         (implicit-levels (wf-self-recursion-info-implicit-levels info))
+         (fn-name-span (if (surface-implicit-application-p function-surface)
+                           (surface-span
+                            (surface-implicit-application-function
+                             function-surface))
+                           (surface-span function-surface))))
+    (when (surface-implicit-application-p function-surface)
+      (let ((impl-args (surface-implicit-application-arguments function-surface)))
+        (unless (= (length impl-args) (length implicit-levels))
+          (elaborate-fail
+           :arity-mismatch
+           (format nil
+                   "recursive call to ~S expects ~D implicit argument~:P, got ~D"
+                   name (length implicit-levels) (length impl-args))
+           node
+           :details (list :expected (length implicit-levels)
+                          :actual (length impl-args))))
+        (loop for impl-arg in impl-args
+              for level in implicit-levels
+              do (multiple-value-bind (arg-core arg-type)
+                     (elaborate-infer state context impl-arg)
+                   (declare (ignore arg-type))
+                   (let* ((arg-val (safe-elaborate-evaluate-core
+                                    state arg-core context global-env))
+                          (expected-val (make-sem-neutral-var level)))
+                     (multiple-value-bind (ok reason)
+                         (convert-canonical arg-val expected-val)
+                       (unless ok
+                         (elaborate-fail
+                          :polymorphic-wf-recursion
+                          (format nil
+                                  "well-founded recursive call to ~S cannot change implicit type arguments"
+                                  name)
+                          impl-arg
+                          :details (list :name name :reason reason)))))))))
+    (unless (= (length arguments) expected-arity)
+      (elaborate-fail
+       :arity-mismatch
+       (format nil "recursive call to ~S expects ~D argument~:P, got ~D"
+               name expected-arity (length arguments))
+       node
+       :details (list :expected expected-arity
+                      :actual (length arguments))))
+    (multiple-value-bind (rec-index rec-binding)
+        (elaborate-context-lookup context
+                                  (wf-self-recursion-info-rec-var-name info))
+      (unless rec-binding
+        (elaborate-fail
+         :internal-error
+         (format nil "missing well-founded recursion binder for ~S" name)
+         node))
+      (let* ((rec-type (force-semantic-value (kernel-binding-type rec-binding)))
+             (prior-values nil)
+             (arg-cores nil))
+        (dolist (argument arguments)
+          (let* ((domain (instantiate-pi-domain rec-type prior-values))
+                 (arg-core
+                   (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
+                     (elaborate-check state context argument domain))))
+            (push arg-core arg-cores)
+            (resolve-ready-constraints state)
+            (setf prior-values
+                  (append prior-values
+                          (list (safe-elaborate-evaluate-core
+                                 state arg-core context global-env))))))
+        (let* ((dec-goal-type
+                 (force-semantic-value
+                  (instantiate-pi-domain rec-type prior-values)))
+               (proof-meta
+                 (fresh-elab-meta state dec-goal-type context span :proof-goal))
+               (cell (core-meta-cell proof-meta))
+               (evidence (snapshot-verification-evidence depth)))
+          (add-elab-constraint
+           state :proof-goal
+           (list :meta-cell cell
+                 :target dec-goal-type
+                 :context context
+                 :depth depth
+                 :span span
+                 :evidence evidence
+                 :decreases-target name)
+           :span span
+           :origin node)
+          (resolve-ready-constraints state)
+          (record-semantic-occurrence
+           state :name name
+           :span fn-name-span
+           :target-kind :global
+           :target-id (wf-self-recursion-info-target-id info)
+           :type (wf-self-recursion-info-signature-type info)
+           :definition-span (wf-self-recursion-info-span info)
+           :context context)
+          (let* ((all-args (append (nreverse arg-cores) (list proof-meta)))
+                 (call-core
+                   (make-core-app-group
+                    :function (make-core-var :index rec-index :span fn-name-span)
+                    :arguments all-args
+                    :span span))
+                 (result-type
+                   (instantiate-pi-result
+                    rec-type
+                    (append prior-values
+                            (list (meta-semantic-value cell span))))))
+            (values call-core result-type)))))))
+
 (defun elaborate-application-infer (state context node &optional expected-type)
   (let* ((function-surface (surface-application-function node))
          (arguments (surface-application-arguments node))
@@ -3180,6 +3317,25 @@
                implicit-arguments
                (first arguments) (rest arguments)
                (surface-span node)))))))
+    (when *active-wf-self-recursion*
+      (let* ((wf-info *active-wf-self-recursion*)
+             (wf-name (wf-self-recursion-info-name wf-info))
+             (head-var (cond
+                         ((surface-variable-p function-surface)
+                          function-surface)
+                         ((and (surface-implicit-application-p function-surface)
+                               (surface-variable-p
+                                (surface-implicit-application-function
+                                 function-surface)))
+                          (surface-implicit-application-function
+                           function-surface))
+                         (t nil))))
+        (when (and head-var
+                   (string= (surface-variable-name head-var) wf-name)
+                   (null (elaborate-context-lookup context wf-name)))
+          (return-from elaborate-application-infer
+            (elaborate-wf-self-call
+             state context node wf-info function-surface arguments)))))
   (let* ((global-env (elaboration-state-global-env state))
          (depth (kernel-context-depth context))
          (function-surface (surface-application-function node))
@@ -4955,6 +5111,7 @@
                  (extend-context-with-subject-and-pattern
                   context value-type plan (surface-span node)
                   :subject-definition subject-def
+                  :subject-multiplicity rhs-mult
                   :state state
                   :global-env global-env))
                (body-core
@@ -5032,6 +5189,7 @@
                  (extend-context-with-subject-and-pattern
                   context value-type plan (surface-span node)
                   :subject-definition subject-def
+                  :subject-multiplicity rhs-mult
                   :state state
                   :global-env global-env))
                (body-core
@@ -8101,6 +8259,861 @@
                                  :span clause-span))))
             final-def))))))
 
+(defun surface-mentions-name-p (node name)
+  "conservatively check whether surface AST NODE mentions identifier NAME"
+  (cond
+    ((null node) nil)
+    ((surface-variable-p node)
+     (string= (surface-variable-name node) name))
+    ((surface-binding-p node)
+     (or (surface-mentions-name-p (surface-binding-annotation node) name)
+         (surface-mentions-name-p (surface-binding-value node) name)))
+    ((surface-signature-p node)
+     (surface-mentions-name-p (surface-signature-annotation node) name))
+    ((surface-application-p node)
+     (or (surface-mentions-name-p (surface-application-function node) name)
+         (some (lambda (a) (surface-mentions-name-p a name))
+               (surface-application-arguments node))))
+    ((surface-implicit-application-p node)
+     (or (surface-mentions-name-p (surface-implicit-application-function node) name)
+         (some (lambda (a) (surface-mentions-name-p a name))
+               (surface-implicit-application-arguments node))))
+    ((surface-lambda-p node)
+     (or (some (lambda (p) (surface-mentions-name-p
+                            (surface-pattern-parameter-annotation p) name))
+               (surface-lambda-implicit-parameters node))
+         (some (lambda (c) (surface-mentions-name-p c name))
+               (surface-lambda-implicit-constraints node))
+         (some (lambda (p) (surface-mentions-name-p
+                            (surface-pattern-parameter-annotation p) name))
+               (surface-lambda-parameters node))
+         (surface-mentions-name-p (surface-lambda-result-annotation node) name)
+         (surface-mentions-name-p (surface-lambda-body node) name)))
+    ((surface-branches-p node)
+     (some (lambda (b) (surface-mentions-name-p b name))
+           (surface-branches-branches node)))
+    ((surface-function-type-p node)
+     (or (some (lambda (p) (surface-mentions-name-p
+                            (surface-pattern-parameter-annotation p) name))
+               (surface-function-type-implicit-parameters node))
+         (some (lambda (c) (surface-mentions-name-p c name))
+               (surface-function-type-implicit-constraints node))
+         (some (lambda (p) (surface-mentions-name-p
+                            (surface-parameter-annotation p) name))
+               (surface-function-type-parameters node))
+         (surface-mentions-name-p (surface-function-type-result node) name)))
+    ((surface-let-p node)
+     (or (surface-mentions-name-p (surface-let-value node) name)
+         (surface-mentions-name-p (surface-let-else-branch node) name)
+         (surface-mentions-name-p (surface-let-body node) name)))
+    ((surface-where-p node)
+     (or (surface-mentions-name-p (surface-where-target node) name)
+         (surface-mentions-name-p (surface-where-body node) name)))
+    ((surface-if-p node)
+     (or (surface-mentions-name-p (surface-if-condition node) name)
+         (surface-mentions-name-p (surface-if-then-branch node) name)
+         (surface-mentions-name-p (surface-if-else-branch node) name)))
+    ((surface-infix-p node)
+     (or (surface-mentions-name-p (surface-infix-left node) name)
+         (surface-mentions-name-p (surface-infix-right node) name)))
+    ((surface-prefix-p node)
+     (surface-mentions-name-p (surface-prefix-operand node) name))
+    ((surface-as-p node)
+     (or (surface-mentions-name-p (surface-as-expression node) name)
+         (surface-mentions-name-p (surface-as-type node) name)))
+    ((surface-projection-p node)
+     (surface-mentions-name-p (surface-projection-object node) name))
+    ((surface-combination-p node)
+     (some (lambda (k) (surface-mentions-name-p k name))
+           (surface-combination-keys node)))
+    ((surface-combination-type-p node)
+     (some (lambda (k) (surface-mentions-name-p k name))
+           (surface-combination-type-keys node)))
+    ((surface-sequence-p node)
+     (some (lambda (e) (surface-mentions-name-p e name))
+           (surface-sequence-elements node)))
+    ((surface-rewrite-block-p node)
+     (or (some (lambda (s) (surface-mentions-name-p s name))
+               (surface-rewrite-block-steps node))
+         (surface-mentions-name-p (surface-rewrite-block-final node) name)))
+    ((surface-multiplicity-p node)
+     (surface-mentions-name-p (surface-multiplicity-type node) name))
+    ((surface-total-p node)
+     (surface-mentions-name-p (surface-total-type node) name))
+    ((surface-newtype-p node)
+     (surface-mentions-name-p (surface-newtype-type node) name))
+    ((surface-section-p node)
+     (surface-mentions-name-p (surface-section-body node) name))
+    ((surface-choice-p node)
+     (some (lambda (c)
+             (or (some (lambda (p) (surface-mentions-name-p p name))
+                       (surface-constructor-payload-types c))
+                 (some (lambda (p) (surface-mentions-name-p p name))
+                       (surface-constructor-proof-types c))))
+           (surface-choice-constructors node)))
+    (t nil)))
+
+(defun partition-proof-where-items (where-items target-name)
+  "split WHERE-ITEMS into (values pre-target-items post-target-items)"
+  (let ((post-names nil)
+        (pre-items nil)
+        (post-items nil))
+    (flet ((mentions-post-p (item)
+             (or (surface-mentions-name-p item target-name)
+                 (some (lambda (pn) (surface-mentions-name-p item pn))
+                       post-names))))
+      (dolist (item where-items)
+        (when (mentions-post-p item)
+          (cond
+            ((surface-signature-p item)
+             (pushnew (surface-signature-name item) post-names :test #'string=))
+            ((surface-binding-p item)
+             (pushnew (surface-binding-name item) post-names :test #'string=)))))
+      (loop with changed = t
+            while changed
+            do (setf changed nil)
+               (dolist (item where-items)
+                 (let ((iname (cond
+                                ((surface-signature-p item)
+                                 (surface-signature-name item))
+                                ((surface-binding-p item)
+                                 (surface-binding-name item)))))
+                   (when (and iname
+                              (not (member iname post-names :test #'string=))
+                              (mentions-post-p item))
+                     (push iname post-names)
+                     (setf changed t)))))
+      (dolist (item where-items)
+        (let ((iname (cond
+                       ((surface-signature-p item)
+                        (surface-signature-name item))
+                       ((surface-binding-p item)
+                        (surface-binding-name item)))))
+          (if (and iname (member iname post-names :test #'string=))
+              (push item post-items)
+              (push item pre-items)))))
+    (values (nreverse pre-items) (nreverse post-items))))
+
+(defun termination-proof-pair-p (item next)
+  "return T when ITEM is a recursive value binding immediately followed by its acc/decreases proof block"
+  (and (surface-binding-p item)
+       (surface-binding-recursive-p item)
+       (not (surface-choice-definition-p (surface-binding-value item)))
+       (surface-proof-block-p next)
+       (string= (surface-binding-name item)
+                (surface-proof-block-target-name next))
+       (some (lambda (clause)
+               (member (surface-proof-clause-kind clause) '(:acc :decreases)))
+             (surface-proof-block-clauses next))))
+
+(defun append-wf-rec-param-to-surface-body (value rec-var-name span)
+  "append a synthetic REC-VAR-NAME parameter to a lambda or every branch in a branch chain"
+  (let ((rec-param
+          (make-surface-pattern-parameter
+           :pattern (make-surface-variable-pattern
+                     :name rec-var-name
+                     :span span)
+           :annotation nil
+           :span span)))
+    (cond
+      ((surface-branches-p value)
+       (make-surface-branches
+        :branches
+        (mapcar (lambda (branch)
+                  (let ((copy (copy-surface-lambda branch)))
+                    (setf (surface-lambda-parameters copy)
+                          (append (surface-lambda-parameters copy)
+                                  (list rec-param)))
+                    copy))
+                (surface-branches-branches value))
+        :span (surface-branches-span value)))
+      ((surface-lambda-p value)
+       (let ((copy (copy-surface-lambda value)))
+         (setf (surface-lambda-parameters copy)
+               (append (surface-lambda-parameters copy)
+                       (list rec-param)))
+         copy))
+      (t nil))))
+
+(defun peel-wf-surface-implicit-header (value)
+  "peel optional leading implicit lambda header, returning (values impl-params inner-body)"
+  (cond
+    ((and (surface-lambda-p value)
+          (surface-lambda-grouped-body-p value))
+     (values (surface-lambda-implicit-parameters value)
+             (surface-lambda-body value)))
+    ((and (surface-lambda-p value)
+          (or (surface-lambda-implicit-parameters value)
+              (surface-lambda-implicit-constraints value)))
+     (let ((copy (copy-surface-lambda value)))
+       (setf (surface-lambda-implicit-parameters copy) nil
+             (surface-lambda-implicit-constraints copy) nil)
+       (values (surface-lambda-implicit-parameters value)
+               copy)))
+    (t (values nil value))))
+
+(defun elaborate-wf-termination-clause
+    (state outer-ctx implicit-groups explicit-group explicit-pi-sem
+     explicit-domains x-probes clause target-name)
+  "elaborate an acc = wf or decreases = m clause in OUTER-CTX, returning (values wf-core relation)"
+  (declare (ignore explicit-pi-sem))
+  (let* ((global-env (elaboration-state-global-env state))
+         (depth (kernel-context-depth outer-ctx))
+         (arity (length explicit-domains))
+         (clause-span (surface-proof-clause-span clause))
+         (val-surface (surface-proof-clause-value clause)))
+    (ecase (surface-proof-clause-kind clause)
+      (:acc
+       (multiple-value-bind (wf-core wf-type)
+           (elaborate-infer state outer-ctx val-surface)
+         (let ((cur-core wf-core)
+               (cur-type (unwrap-semantic-multiplicity
+                          (force-semantic-value wf-type))))
+           (loop while (pi-group-implicit-p cur-type)
+                 do (let ((binders (core-pi-group-binders
+                                    (sem-pi-group-term cur-type)))
+                          (prior nil)
+                          (meta-args nil))
+                      (dolist (binder binders)
+                        (multiple-value-bind (mcore mval)
+                            (elaborate-implicit-binder-meta
+                             state outer-ctx cur-type binder prior clause-span)
+                          (push mcore meta-args)
+                          (setf prior (append prior (list mval)))))
+                      (setf cur-core
+                            (make-core-app-group
+                             :function cur-core
+                             :arguments (nreverse meta-args)
+                             :span clause-span)
+                            cur-type
+                            (unwrap-semantic-multiplicity
+                             (force-semantic-value
+                              (instantiate-pi-result cur-type prior))))))
+           (unless (sem-pi-group-p cur-type)
+             (elaborate-fail
+              :invalid-wf-rec
+              (format nil "acc proof for ~S must be a well-founded function returning Acc"
+                      target-name)
+              val-surface
+              :actual cur-type))
+           (let ((wf-binders (core-pi-group-binders (sem-pi-group-term cur-type))))
+             (unless (= (length wf-binders) arity)
+               (elaborate-fail
+                :invalid-wf-rec
+                (format nil
+                        "acc proof for ~S takes ~D index argument~:P, expected ~D"
+                        target-name (length wf-binders) arity)
+                val-surface
+                :details (list :expected arity :actual (length wf-binders))))
+             (let ((wf-probes nil))
+               (loop for i from 0 below arity
+                     for exp-dom in explicit-domains
+                     do (let ((wf-dom (instantiate-pi-domain cur-type wf-probes)))
+                          (multiple-value-bind (ok reason)
+                              (unify-elab-types-compatible
+                               state wf-dom exp-dom outer-ctx depth clause-span)
+                            (unless ok
+                              (elaborate-fail
+                               :type-mismatch
+                               (format nil
+                                       "acc proof domain does not match parameter ~D of ~S"
+                                       (1+ i) target-name)
+                               val-surface
+                               :expected exp-dom
+                               :actual wf-dom
+                               :details (list :reason reason))))
+                          (setf wf-probes
+                                (append wf-probes
+                                        (list (make-sem-neutral-var (+ depth i))))))))
+             (solve-pending-constraints state)
+             (let* ((zonked-wf (zonk-core-term cur-core state depth))
+                    (final-wf-type
+                      (unwrap-semantic-multiplicity
+                       (force-semantic-value
+                        (infer-core-term global-env outer-ctx zonked-wf))))
+                    (result-acc
+                      (force-semantic-value
+                       (instantiate-pi-result final-wf-type x-probes))))
+               (unless (sem-acc-type-p result-acc)
+                 (elaborate-fail
+                  :invalid-wf-rec
+                  (format nil
+                          "acc proof for ~S must return Acc(R, x...)"
+                          target-name)
+                  val-surface
+                  :actual result-acc))
+               (unless (= (length (sem-acc-type-indices result-acc)) arity)
+                 (elaborate-fail
+                  :invalid-wf-rec
+                  (format nil
+                          "acc proof for ~S returns Acc with ~D index argument~:P, expected ~D"
+                          target-name
+                          (length (sem-acc-type-indices result-acc))
+                          arity)
+                  val-surface))
+               (loop for idx in (sem-acc-type-indices result-acc)
+                     for probe in x-probes
+                     for dom in explicit-domains
+                     do (multiple-value-bind (ok reason)
+                            (convert-value dom idx probe)
+                          (unless ok
+                            (elaborate-fail
+                             :invalid-wf-rec
+                             (format nil
+                                     "acc proof for ~S must return Acc(R, x...) on the exact parameters"
+                                     target-name)
+                             val-surface
+                             :details (list :reason reason)))))
+               (values zonked-wf (sem-acc-type-relation result-acc)))))))
+      (:decreases
+       (let* ((measure-pi-core
+                (make-core-pi-group
+                 :binders (mapcar #'copy-core-binder
+                                  (core-pi-group-binders explicit-group))
+                 :result (make-core-global :id "std:Nat" :span clause-span)
+                 :total-p t
+                 :result-relevance :runtime
+                 :result-multiplicity :default
+                 :multiplicity :default
+                 :span clause-span))
+              (measure-pi-sem
+                (eval-core measure-pi-core (kernel-env-for-depth depth) global-env))
+              (m-core nil))
+         (let ((snapshot (capture-elaboration-state state))
+               (inline-error nil))
+           (handler-case
+               (let ((checked-m (elaborate-check state outer-ctx val-surface
+                                                 measure-pi-sem)))
+                 (solve-pending-constraints state)
+                 (setf m-core (zonk-core-term checked-m state depth)))
+             ((or castam-elaboration-error
+                  castam-multiple-diagnostics-error
+                  core-type-error
+                  core-eval-error)
+               (condition)
+               (setf inline-error condition)))
+           (when (and (null m-core) implicit-groups)
+             (restore-elaboration-state state snapshot)
+             (let* ((full-measure-core
+                      (build-ensures-pi-signature
+                       implicit-groups measure-pi-core
+                       :total-p t :result-relevance :runtime :span clause-span))
+                    (full-measure-sem (eval-core full-measure-core nil global-env)))
+               (handler-case
+                   (let ((poly-m (elaborate-check state (empty-kernel-context)
+                                                  val-surface full-measure-sem)))
+                     (solve-pending-constraints state)
+                     (let* ((zonked (zonk-core-term poly-m state 0))
+                            (shifted (if (plusp depth)
+                                         (core-shift zonked depth 0)
+                                         zonked))
+                            (impl-level-groups
+                              (let ((lvl 0))
+                                (mapcar (lambda (g)
+                                          (loop for b in (core-pi-group-binders g)
+                                                collect (prog1 lvl (incf lvl))))
+                                        implicit-groups))))
+                       (setf m-core
+                             (build-core-app-spine
+                              shifted
+                              (build-core-vars-for-level-groups
+                               impl-level-groups depth clause-span)
+                              clause-span))))
+                 ((or castam-elaboration-error
+                      castam-multiple-diagnostics-error
+                      core-type-error
+                      core-eval-error)
+                   (condition2)
+                   (declare (ignore condition2))
+                   (restore-elaboration-state state snapshot)
+                   (error inline-error)))))
+           (unless m-core
+             (restore-elaboration-state state snapshot)
+             (error inline-error)))
+         (let* ((domain-cores
+                  (loop for dom in explicit-domains
+                        for i from 0
+                        collect (readback-value dom (+ depth i))))
+                (wf-core
+                  (cond
+                    ((= arity 1)
+                     (make-core-app-group
+                      :function (make-core-app-group
+                                 :function (make-core-global
+                                            :id "std:wfMeasure"
+                                            :span clause-span)
+                                 :arguments (list (first domain-cores))
+                                 :span clause-span)
+                      :arguments (list m-core)
+                      :span clause-span))
+                    ((= arity 2)
+                     (make-core-app-group
+                      :function (make-core-app-group
+                                 :function (make-core-global
+                                            :id "std:wfMeasure2"
+                                            :span clause-span)
+                                 :arguments (list (first domain-cores)
+                                                  (second domain-cores))
+                                 :span clause-span)
+                      :arguments (list m-core)
+                      :span clause-span))
+                    (t
+                     (elaborate-fail
+                      :unsupported-wf-arity
+                      (format nil
+                              "decreases for ~S currently supports 1 or 2 parameters (got ~D); use 'acc = ...' with a custom WellFounded proof"
+                              target-name arity)
+                      clause))))
+                (wf-type
+                  (unwrap-semantic-multiplicity
+                   (force-semantic-value
+                    (infer-core-term global-env outer-ctx wf-core))))
+                (result-acc
+                  (force-semantic-value
+                   (instantiate-pi-result wf-type x-probes))))
+           (values wf-core (sem-acc-type-relation result-acc))))))))
+
+(defun elaborate-proof-where-subset
+    (state items private-prefix saved-module-name)
+  (when items
+    (let ((where-pending nil))
+      (setf (elaboration-state-module-name state) private-prefix)
+      (dolist (witem items)
+        (unless (or (surface-signature-p witem)
+                    (surface-binding-p witem))
+          (elaborate-fail
+           :invalid-proof-where
+           "proof block where clause only allows signatures and definitions"
+           witem))
+        (multiple-value-bind (new-wp wdef)
+            (elaborate-toplevel-item state witem where-pending)
+          (declare (ignore wdef))
+          (setf where-pending new-wp)))
+      (when where-pending
+        (let* ((entry (first where-pending))
+               (span (getf (cdr entry) :span)))
+          (elaborate-fail
+           :missing-definition
+           (format nil
+                   "signature ~S in proof where clause has no definition"
+                   (car entry))
+           nil
+           :span span
+           :details (list :name (car entry)))))
+      (setf (elaboration-state-module-name state) saved-module-name))))
+
+(defun elaborate-toplevel-wf-termination-pair (state binding-item proof-block pending)
+  "elaborate a recursive binding immediately followed by its proof block with acc or decreases"
+  (let* ((*verification-evidence* nil)
+         (name (surface-binding-name binding-item))
+         (annotation (surface-binding-annotation binding-item))
+         (value (surface-binding-value binding-item))
+         (binding-span (surface-span binding-item))
+         (saved-module-name (elaboration-state-module-name state))
+         (saved-names (elaboration-state-names state))
+         (id (format nil "~A:~A" saved-module-name name)))
+    (when (reserved-surface-name-p name)
+      (elaborate-fail :duplicate-definition
+                      (format nil "cannot redefine built-in name ~S" name)
+                      binding-item))
+    (when (lookup-surface-global saved-names name)
+      (elaborate-fail :duplicate-definition
+                      (format nil "duplicate definition ~S" name)
+                      binding-item))
+    (let* ((pending-entry (assoc name pending :test #'string=))
+           (has-signature nil)
+           (signature-core nil)
+           (signature-erased-p nil)
+           (signature-multiplicity :default)
+           (declared-type nil))
+      (cond
+        (pending-entry
+         (when annotation
+           (elaborate-fail
+            :duplicate-definition
+            (format nil "definition ~S already has a signature" name)
+            binding-item))
+         (setf has-signature t
+               signature-core (getf (cdr pending-entry) :signature)
+               signature-erased-p (getf (cdr pending-entry) :erased)
+               signature-multiplicity
+               (getf (cdr pending-entry) :multiplicity :default)
+               pending (remove name pending :key #'car :test #'string=)))
+        (annotation
+         (with-elaboration-state-slots state ((elaboration-state-current-definition-id id))
+           (multiple-value-bind (core semantic multiplicity erased-p)
+               (elaborate-surface-type-annotation
+                state (empty-kernel-context) annotation)
+             (let* ((adjusted (annotation-multiplicity-core core multiplicity))
+                    (semantic
+                      (if (eq adjusted core)
+                          semantic
+                          (eval-core adjusted nil
+                                     (elaboration-state-global-env state)))))
+               (setf has-signature t
+                     signature-core adjusted
+                     signature-erased-p erased-p
+                     signature-multiplicity multiplicity
+                     declared-type semantic))))))
+      (unless has-signature
+        (elaborate-fail
+         :missing-annotation
+         (format nil "proof block for ~S requires an explicit type signature" name)
+         proof-block
+         :span (surface-proof-block-target-span proof-block)
+         :details (list :name name)))
+      (let* ((clauses (surface-proof-block-clauses proof-block))
+             (termination-clauses
+               (remove-if-not
+                (lambda (c)
+                  (member (surface-proof-clause-kind c) '(:acc :decreases)))
+                clauses))
+             (ensures-clauses
+               (remove-if-not
+                (lambda (c) (eq (surface-proof-clause-kind c) :ensures))
+                clauses)))
+        (when (> (length termination-clauses) 1)
+          (elaborate-fail
+           :duplicate-termination-clause
+           (format nil
+                   "proof block for ~S may contain at most one acc or decreases clause"
+                   name)
+           (second termination-clauses)))
+        (let* ((term-clause (first termination-clauses))
+               (where-items (surface-proof-block-where-items proof-block))
+               (private-prefix
+                 (when where-items
+                   (format nil "~A:$proof$~A$~D"
+                           saved-module-name name
+                           (incf (elaboration-state-proof-counter state)))))
+               (registered-def nil))
+          (multiple-value-bind (pre-where-items post-where-items)
+              (partition-proof-where-items where-items name)
+            (unwind-protect
+                 (progn
+                   (elaborate-proof-where-subset
+                    state pre-where-items private-prefix saved-module-name)
+                   (multiple-value-bind (pi-groups result-core)
+                       (extract-proof-target-signature-groups signature-core)
+                     (declare (ignore result-core))
+                     (when (or (null pi-groups)
+                               (every (lambda (b)
+                                        (eq (core-binder-visibility b) :implicit))
+                                      (core-pi-group-binders (car (last pi-groups)))))
+                       (elaborate-fail
+                        :invalid-wf-rec
+                        (format nil
+                                "acc/decreases for ~S requires a function signature with explicit parameters"
+                                name)
+                        term-clause))
+                     (let* ((implicit-groups (butlast pi-groups))
+                            (explicit-group (car (last pi-groups)))
+                            (explicit-binders (core-pi-group-binders explicit-group))
+                            (arity (length explicit-binders))
+                            (global-env (elaboration-state-global-env state)))
+                       (multiple-value-bind (surface-impl-params inner-surface-body)
+                           (peel-wf-surface-implicit-header value)
+                         (when (and surface-impl-params implicit-groups)
+                           (let ((flat-binders
+                                   (loop for g in implicit-groups
+                                         append (core-pi-group-binders g))))
+                             (loop for sp in surface-impl-params
+                                   for b in flat-binders
+                                   for pat = (surface-pattern-parameter-pattern sp)
+                                   when (surface-variable-pattern-p pat)
+                                     do (setf (core-binder-name b)
+                                              (surface-variable-pattern-name pat)))))
+                         (multiple-value-bind (outer-ctx impl-level-groups impl-names)
+                             (build-proof-param-context
+                              implicit-groups global-env binding-span)
+                           (declare (ignore impl-names))
+                           (let* ((depth (kernel-context-depth outer-ctx))
+                                  (implicit-levels (apply #'append impl-level-groups))
+                                  (explicit-pi-sem
+                                    (force-semantic-value
+                                     (eval-core explicit-group
+                                                (kernel-env-for-depth depth)
+                                                global-env)))
+                                  (explicit-domains nil)
+                                  (x-probes nil))
+                             (loop for i from 0 below arity
+                                   do (let ((dom (instantiate-pi-domain
+                                                  explicit-pi-sem x-probes)))
+                                        (push dom explicit-domains)
+                                        (setf x-probes
+                                              (append x-probes
+                                                      (list (make-sem-neutral-var
+                                                             (+ depth i)))))))
+                             (setf explicit-domains (nreverse explicit-domains))
+                             (multiple-value-bind (wf-core relation)
+                                 (elaborate-wf-termination-clause
+                                  state outer-ctx implicit-groups explicit-group
+                                  explicit-pi-sem explicit-domains x-probes
+                                  term-clause name)
+                               (let* ((cur-env (elaboration-state-global-env state))
+                                      (x-neutrals
+                                        (loop for i from 0 below arity
+                                              collect (make-sem-neutral-var (+ depth i))))
+                                      (y-neutrals
+                                        (loop for i from 0 below arity
+                                              collect (make-sem-neutral-var
+                                                       (+ depth arity i))))
+                                      (relation-yx
+                                        (handler-case
+                                            (apply-semantic-function
+                                             relation (append y-neutrals x-neutrals))
+                                          (core-eval-error (condition)
+                                            (elaborate-fail
+                                             :invalid-wf-rec
+                                             (core-eval-error-message condition)
+                                             term-clause))))
+                                      (rec-y-binders
+                                        (loop for dom in explicit-domains
+                                              for i from 0
+                                              collect (make-core-binder
+                                                       :name (if (= arity 1)
+                                                                 "$wf-y"
+                                                                 (format nil "$wf-y~D" i))
+                                                       :type (readback-value
+                                                              dom (+ depth arity i))
+                                                       :multiplicity :default
+                                                       :visibility :explicit
+                                                       :relevance (if (sem-universe-p dom)
+                                                                      :erased
+                                                                      :runtime)
+                                                       :span binding-span)))
+                                      (rec-type-term
+                                        (make-core-pi-group
+                                         :binders
+                                         (append
+                                          rec-y-binders
+                                          (list
+                                           (make-core-binder
+                                            :name "$wf-proof"
+                                            :type (readback-value
+                                                   relation-yx (+ depth (* 2 arity)))
+                                            :multiplicity :default
+                                            :visibility :explicit
+                                            :relevance :erased
+                                            :span binding-span)))
+                                         :result
+                                         (readback-value
+                                          (instantiate-pi-result
+                                           explicit-pi-sem y-neutrals)
+                                          (+ depth (* 2 arity) 1))
+                                         :total-p nil
+                                         :span binding-span))
+                                      (step-x-binders
+                                        (loop for dom in explicit-domains
+                                              for orig-b in explicit-binders
+                                              for i from 0
+                                              collect (make-core-binder
+                                                       :name (or (core-binder-name orig-b)
+                                                                 (if (= arity 1)
+                                                                     "$wf-x"
+                                                                     (format nil "$wf-x~D" i)))
+                                                       :type (readback-value dom (+ depth i))
+                                                       :multiplicity :default
+                                                       :visibility :explicit
+                                                       :relevance (if (sem-universe-p dom)
+                                                                      :erased
+                                                                      :runtime)
+                                                       :span (or (core-binder-span orig-b)
+                                                                 binding-span))))
+                                      (step-type-term
+                                        (make-core-pi-group
+                                         :binders
+                                         (append
+                                          step-x-binders
+                                          (list
+                                           (make-core-binder
+                                            :name "$wf-rec"
+                                            :type rec-type-term
+                                            :multiplicity :default
+                                            :visibility :explicit
+                                            :relevance :runtime
+                                            :span binding-span)))
+                                         :result
+                                         (readback-value
+                                          (instantiate-pi-result
+                                           explicit-pi-sem x-neutrals)
+                                          (+ depth arity 1))
+                                         :total-p t
+                                         :span binding-span))
+                                      (step-type
+                                        (kernel-evaluate-type
+                                         cur-env outer-ctx step-type-term))
+                                      (step-surface
+                                        (append-wf-rec-param-to-surface-body
+                                         inner-surface-body "$wf-rec" binding-span)))
+                                 (unless step-surface
+                                   (elaborate-fail
+                                    :invalid-wf-rec
+                                    (format nil
+                                            "well-founded recursive definition ~S must be a lambda or branch expression"
+                                            name)
+                                    binding-item))
+                                 (let* ((sig-sem
+                                          (or declared-type
+                                              (eval-core signature-core nil cur-env)))
+                                        (self-info
+                                          (make-wf-self-recursion-info
+                                           :name name
+                                           :target-id id
+                                           :rec-var-name "$wf-rec"
+                                           :arity arity
+                                           :implicit-levels implicit-levels
+                                           :signature-type sig-sem
+                                           :span binding-span))
+                                        (step-core
+                                          (with-elaboration-state-slots
+                                              state ((elaboration-state-current-definition-id id)
+                                                     (elaboration-state-definition-coverage-complete-p t))
+                                            (let ((*active-wf-self-recursion* self-info))
+                                              (let ((raw (elaborate-check
+                                                          state outer-ctx
+                                                          step-surface step-type)))
+                                                (solve-pending-constraints state)
+                                                (zonk-core-term raw state depth)))))
+                                        (outer-binders
+                                          (loop for dom in explicit-domains
+                                                for orig-b in explicit-binders
+                                                for i from 0
+                                                collect (make-core-binder
+                                                         :name (or (core-binder-name orig-b)
+                                                                   (if (= arity 1)
+                                                                       "$wf-index"
+                                                                       (format nil "$wf-index~D" i)))
+                                                         :type (readback-value dom (+ depth i))
+                                                         :multiplicity :default
+                                                         :visibility :explicit
+                                                         :relevance (if (sem-universe-p dom)
+                                                                        :erased
+                                                                        :runtime)
+                                                         :span (or (core-binder-span orig-b)
+                                                                   binding-span))))
+                                        (index-vars
+                                          (loop for i from 0 below arity
+                                                collect (make-core-var
+                                                         :index (- arity 1 i)
+                                                         :span binding-span)))
+                                        (wf-rec-lambda
+                                          (make-core-lam-group
+                                           :binders outer-binders
+                                           :body (make-core-wf-rec
+                                                  :evidence
+                                                  (make-core-app-group
+                                                   :function (core-shift wf-core arity 0)
+                                                   :arguments index-vars
+                                                   :span binding-span)
+                                                  :step (core-shift step-core arity 0)
+                                                  :indices index-vars
+                                                  :span binding-span)
+                                           :span binding-span))
+                                        (full-body
+                                          (wrap-ensures-lam-body
+                                           implicit-groups wf-rec-lambda binding-span))
+                                        (final-env (elaboration-state-global-env state))
+                                        (definition
+                                          (make-core-definition
+                                           :id id
+                                           :kind :function
+                                           :signature signature-core
+                                           :body full-body
+                                           :total-p t
+                                           :pure-p t
+                                           :result-erased-p
+                                           (definition-result-erased-p
+                                            signature-core signature-erased-p
+                                            declared-type final-env)
+                                           :coverage-complete-p
+                                           (elaboration-state-definition-coverage-complete-p state)
+                                           :value-multiplicity signature-multiplicity
+                                           :span binding-span))
+                                        (checked
+                                          (finalize-core-definition
+                                           state definition final-env))
+                                        (checked-definition
+                                          (finalize-definition-totality
+                                           state checked final-env)))
+                                   (unless (and (core-definition-pure-p checked-definition)
+                                                (core-definition-total-p checked-definition))
+                                     (elaborate-fail
+                                      :not-total
+                                      (format nil
+                                              "well-founded definition ~S could not be verified as pure and total"
+                                              name)
+                                      term-clause
+                                      :details (list :name name)))
+                                   (setf (elaboration-state-global-env state)
+                                         (register-core-definition
+                                          final-env checked-definition)
+                                         (elaboration-state-names state)
+                                         (cons (cons name id)
+                                               (elaboration-state-names state))
+                                         (elaboration-state-definitions state)
+                                         (cons checked-definition
+                                               (elaboration-state-definitions state))
+                                         registered-def checked-definition)
+                                   (pushnew id
+                                            (elaboration-state-explicit-signature-ids state)
+                                            :test #'string=)
+                                   (record-semantic-occurrence
+                                    state :name name
+                                    :span (surface-proof-block-target-span proof-block)
+                                    :target-kind :definition
+                                    :target-id id
+                                    :type (eval-core signature-core nil
+                                                     (elaboration-state-global-env state))
+                                    :context (empty-kernel-context))
+                                   (when ensures-clauses
+                                     (elaborate-proof-where-subset
+                                      state post-where-items private-prefix
+                                      saved-module-name)
+                                     (let* ((post-env (elaboration-state-global-env state))
+                                            (sig (core-definition-signature checked-definition)))
+                                       (multiple-value-bind (ens-pi-groups ens-result-core)
+                                           (extract-proof-target-signature-groups sig)
+                                         (multiple-value-bind (param-ctx level-groups param-names)
+                                             (build-proof-param-context
+                                              ens-pi-groups post-env
+                                              (surface-proof-block-target-span proof-block))
+                                           (let* ((pdepth (kernel-context-depth param-ctx))
+                                                  (fn-call-core
+                                                    (build-core-app-spine
+                                                     (make-core-global
+                                                      :id id
+                                                      :span (surface-proof-block-target-span
+                                                             proof-block))
+                                                     (build-core-vars-for-level-groups
+                                                      level-groups pdepth
+                                                      (surface-proof-block-target-span
+                                                       proof-block))
+                                                     (surface-proof-block-target-span
+                                                      proof-block)))
+                                                  (fn-call-sem
+                                                    (force-semantic-value
+                                                     (eval-core fn-call-core
+                                                                (kernel-env-for-depth pdepth)
+                                                                post-env)))
+                                                  (result-type-sem
+                                                    (force-semantic-value
+                                                     (eval-core ens-result-core
+                                                                (kernel-env-for-depth pdepth)
+                                                                post-env))))
+                                             (dolist (eclause ensures-clauses)
+                                               (elaborate-ensures-clause
+                                                state saved-module-name name id
+                                                ens-pi-groups ens-result-core param-ctx
+                                                level-groups param-names fn-call-core
+                                                fn-call-sem result-type-sem eclause))))))))))))))))
+              (setf (elaboration-state-module-name state) saved-module-name
+                    (elaboration-state-names state)
+                    (if registered-def
+                        (cons (cons name id) saved-names)
+                        saved-names)))
+            (values pending registered-def)))))))
+
 (defun elaborate-toplevel-proof-block (state item pending)
   (let* ((target-name (surface-proof-block-target-name item))
          (target-span (surface-proof-block-target-span item))
@@ -8170,7 +9183,7 @@
           (elaborate-fail
            :misplaced-termination-clause
            (format nil
-                   "~A clause for ~S must immediately follow its recursive definition (not yet enabled)"
+                   "~A clause for ~S must immediately follow its recursive '<-' definition"
                    (string-downcase
                     (symbol-name
                      (surface-proof-clause-kind (first termination-clauses))))
@@ -9038,33 +10051,57 @@
             :global-env base-environment))
          (pending nil)
          (diagnostics nil))
-    (dolist (item (surface-program-items program))
-      (if (surface-oracle-p item)
-          (if recover-p
-              (multiple-value-bind (result ok new-diagnostics)
-                  (run-elaboration-step-recovering
-                   diagnostics
-                   (lambda ()
-                     (elaborate-module-declarations
-                      state module-name (list item))
-                     (record-top-level-semantic-definition state item nil)
-                     nil))
-                (declare (ignore result ok))
-                (setf diagnostics new-diagnostics))
-              (progn
-                (elaborate-module-declarations
-                 state module-name (list item))
-                (record-top-level-semantic-definition state item nil)))
-          (if recover-p
-              (multiple-value-bind (new-pending definition new-diagnostics)
-                  (recover-elaboration-item state item pending diagnostics)
-                (declare (ignore definition))
-                (setf pending new-pending
-                      diagnostics new-diagnostics))
-              (multiple-value-bind (new-pending definition)
-                  (elaborate-toplevel-item state item pending)
-                (record-top-level-semantic-definition state item definition)
-                (setf pending new-pending)))))
+    (let ((remaining (surface-program-items program)))
+      (loop while remaining
+            do (let ((item (pop remaining)))
+                 (cond
+                   ((surface-oracle-p item)
+                    (if recover-p
+                        (multiple-value-bind (result ok new-diagnostics)
+                            (run-elaboration-step-recovering
+                             diagnostics
+                             (lambda ()
+                               (elaborate-module-declarations
+                                state module-name (list item))
+                               (record-top-level-semantic-definition state item nil)
+                               nil))
+                          (declare (ignore result ok))
+                          (setf diagnostics new-diagnostics))
+                        (progn
+                          (elaborate-module-declarations
+                           state module-name (list item))
+                          (record-top-level-semantic-definition state item nil))))
+                   ((and remaining (termination-proof-pair-p item (first remaining)))
+                    (let ((proof-block (pop remaining)))
+                      (if recover-p
+                          (multiple-value-bind (new-pending definition new-diagnostics)
+                              (recover-elaboration-item
+                               state item pending diagnostics
+                               :item-elaborator
+                               (lambda (st it pend)
+                                 (elaborate-toplevel-wf-termination-pair
+                                  st it proof-block pend)))
+                            (declare (ignore definition))
+                            (setf pending new-pending
+                                  diagnostics new-diagnostics))
+                          (multiple-value-bind (new-pending definition)
+                              (elaborate-toplevel-wf-termination-pair
+                               state item proof-block pending)
+                            (record-top-level-semantic-definition
+                             state item definition)
+                            (setf pending new-pending)))))
+                   (t
+                    (if recover-p
+                        (multiple-value-bind (new-pending definition new-diagnostics)
+                            (recover-elaboration-item state item pending diagnostics)
+                          (declare (ignore definition))
+                          (setf pending new-pending
+                                diagnostics new-diagnostics))
+                        (multiple-value-bind (new-pending definition)
+                            (elaborate-toplevel-item state item pending)
+                          (record-top-level-semantic-definition
+                           state item definition)
+                          (setf pending new-pending))))))))
     (when pending
       (if recover-p
           (dolist (entry pending)
@@ -9276,18 +10313,40 @@
                  effectful-names recover-p)
               (setf pending new-pending
                     diagnostics new-diagnostics))))
-        (dolist (item implementation-body-items)
-          (if recover-p
-              (multiple-value-bind (new-pending definition new-diagnostics)
-                  (recover-elaboration-item state item pending diagnostics)
-                (declare (ignore definition))
-                (setf pending new-pending
-                      diagnostics new-diagnostics))
-              (multiple-value-bind (new-pending definition)
-                  (elaborate-toplevel-item state item pending)
-                (record-top-level-semantic-definition
-                 state item definition)
-                (setf pending new-pending))))
+        (let ((remaining implementation-body-items))
+          (loop while remaining
+                do (let ((item (pop remaining)))
+                     (if (and remaining
+                              (termination-proof-pair-p item (first remaining)))
+                         (let ((proof-block (pop remaining)))
+                           (if recover-p
+                               (multiple-value-bind (new-pending definition new-diagnostics)
+                                   (recover-elaboration-item
+                                    state item pending diagnostics
+                                    :item-elaborator
+                                    (lambda (st it pend)
+                                      (elaborate-toplevel-wf-termination-pair
+                                       st it proof-block pend)))
+                                 (declare (ignore definition))
+                                 (setf pending new-pending
+                                       diagnostics new-diagnostics))
+                               (multiple-value-bind (new-pending definition)
+                                   (elaborate-toplevel-wf-termination-pair
+                                    state item proof-block pending)
+                                 (record-top-level-semantic-definition
+                                  state item definition)
+                                 (setf pending new-pending))))
+                         (if recover-p
+                             (multiple-value-bind (new-pending definition new-diagnostics)
+                                 (recover-elaboration-item state item pending diagnostics)
+                               (declare (ignore definition))
+                               (setf pending new-pending
+                                     diagnostics new-diagnostics))
+                             (multiple-value-bind (new-pending definition)
+                                 (elaborate-toplevel-item state item pending)
+                               (record-top-level-semantic-definition
+                                state item definition)
+                               (setf pending new-pending)))))))
         (unless declaration-standalone-p
           (when pending
             (if recover-p
