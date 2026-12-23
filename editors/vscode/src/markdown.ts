@@ -60,7 +60,8 @@ const TYPES = new Set([
   "UInt64",
   "Float32",
   "Float64",
-  "Equal"
+  "Equal",
+  "Acc"
 ]);
 
 const BOOLEANS = new Set(["True", "False"]);

@@ -3862,3 +3862,243 @@ f: <A: Type>(A) -> Maybe({ value: A, next: List(A) }) = <A>(x) =>
                              some-hover)))))
         (uiop:delete-directory-tree root :validate t
                                     :if-does-not-exist :ignore)))))
+
+(test lsp-pattern-and-acc-type-display-preserves-names
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "checkEq: (xs: List(Nat), ys: List(Nat)) -> Dec(Equal(xs, ys))
+checkEq <-
+  (@Nil, @Nil) => Yes(Refl)
+  <| (@Nil, @Cons(b, bs)) => No(p => noNilCons(p))
+  <| (@Cons(a, rest), @Nil) => No(p => noConsNil(p))
+  <| (@Cons(a, rest), @Cons(b, bs)) =>
+    decEq(a, b) |> (
+      (@Yes(p)) =>
+        checkEq(rest, bs) |> (
+          (@Yes(q)) => Yes(listConsCong(p, q))
+          <| (@No(c)) => No(r => c(listEqTail(r)))
+        )
+      <| (@No(c)) => No(r => c(listEqHead(r)))
+    )
+
+accStep: (y: Nat, k: Nat, h: Acc(Less, plus(y, k))) -> Acc(Less, y)
+accStep <-
+  (y, @Z, h) => rewrite(sym(plusZRight(y)), h)
+  <| (y, @S(k), h) =>
+    rewrite(plusS(y, k), h) |> (
+      (@AccIntro(below)) => below(y, { k = k, proof = Refl })
+    )
+
+unfoldCheck: <A: Type, R: (A, A) -> Type, B: A -> Type>(
+  wf: (z: A) -> Acc(R, z),
+  step: (x: A, rec: (y: A, erase R(y, x)) -> B(y)) -> B(x),
+  x: A,
+  ev: Acc(R, x)
+) -> Equal(wfRecAcc(ev, step, x), step(x, (y, p) => wfRec(wf, step)(y)))
+unfoldCheck = <A: Type, R: (A, A) -> Type, B: A -> Type>(wf, step, x, ev) =>
+  ev |> ((@AccIntro(below)) => Refl)
+")
+         (range (castam::lsp-json-object
+                 "start" (castam::lsp-json-object "line" 0 "character" 0)
+                 "end" (castam::lsp-json-object "line" 40 "character" 0))))
+    (flet ((at (needle offset)
+             (let* ((position (lsp-test-position-of source needle))
+                    (line (castam::json-object-get position "line"))
+                    (character
+                      (+ (castam::json-object-get position "character")
+                         offset)))
+               (castam::lsp-json-object
+                "line" line "character" character))))
+      (unwind-protect
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/inlayHint"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "range" range))
+                 (lsp-test-request
+                  2 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "(@AccIntro(below)) => below" 11)))
+                 (lsp-test-request
+                  3 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "(@AccIntro(below)) => Refl" 11)))
+                 (lsp-test-request
+                  4 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "unfoldCheck = <A:" 0)))
+                 (lsp-test-request 5 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (let* ((hints-response (lsp-test-response-by-id messages 1))
+                    (hints (castam::json-array-items
+                            (castam::json-object-get hints-response "result")))
+                    (labels (mapcar (lambda (hint)
+                                      (castam::json-object-get hint "label"))
+                                    hints)))
+               (is (plusp (length labels)))
+               (dolist (label labels)
+                 (is (not (search "_0" label)))
+                 (is (not (search "_1" label)))
+                 (is (not (search "_2" label)))
+                 (is (not (search "_3" label)))
+                 (is (not (search "_9" label)))
+                 (is (not (search "Acc( (" label))))
+               (is (member ": Equal(rest, bs) -> Void" labels :test #'string=))
+               (is (member ": Equal(Cons(a, rest), Cons(b, bs))"
+                           labels :test #'string=))
+               (is (member ": Acc(Less, plus(y, 0))" labels :test #'string=))
+               (is (member ": Acc(Less, plus(y, S(k)))" labels :test #'string=)))
+             (labels ((hover-value (id)
+                        (let* ((response
+                                 (lsp-test-response-by-id messages id))
+                               (hover (and response
+                                           (castam::json-object-get
+                                            response "result"))))
+                          (and hover
+                               (castam::json-object-get
+                                (castam::json-object-get hover "contents")
+                                "value")))))
+               (let ((acc-below (hover-value 2))
+                     (unfold-below (hover-value 3))
+                     (unfold-fn (hover-value 4)))
+                 (is (and acc-below
+                          (search "Less(y0, S(plus(y, k)))" acc-below)
+                          (search "Acc(Less, y0)" acc-below)
+                          (not (search "_0" acc-below))
+                          (not (search "_1" acc-below))))
+                 (is (and unfold-below
+                          (search "(y: A, erase R(y, x)) ->" unfold-below)
+                          (search "Acc(R, y)" unfold-below)
+                          (not (search "_0" unfold-below))
+                          (not (search "_1" unfold-below))))
+                 (is (and unfold-fn
+                          (not (search "_0" unfold-fn)))))))
+        (uiop:delete-directory-tree root :validate t
+                                    :if-does-not-exist :ignore)))))
+
+(test lsp-semantic-tokens-branch-parameters-and-acc-builtins
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "accStep: (y: Nat, k: Nat, h: Acc(Less, plus(y, k))) -> Acc(Less, y)
+accStep <-
+  (y, @Z, h) => rewrite(sym(plusZRight(y)), h)
+  <| (y, @S(k), h) =>
+    rewrite(plusS(y, k), h) |> (
+      (@AccIntro(below)) => below(y, { k = k, proof = Refl })
+    )
+
+idWf: (n: Nat) -> Nat
+idWf = wfRec(wfNatLess, (x, rec) => let tmp = x in tmp)
+"))
+    (flet ((at (needle offset)
+             (let* ((position (lsp-test-position-of source needle))
+                    (line (castam::json-object-get position "line"))
+                    (character
+                      (+ (castam::json-object-get position "character")
+                         offset)))
+               (list line character))))
+      (unwind-protect
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/semanticTokens/full"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)))
+                 (lsp-test-request
+                  2 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (let ((p (at "Acc(Less, plus" 0)))
+                                (castam::lsp-json-object
+                                 "line" (first p) "character" (second p)))))
+                 (lsp-test-request
+                  3 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (let ((p (at "wfRec(wfNatLess" 0)))
+                                (castam::lsp-json-object
+                                 "line" (first p) "character" (second p)))))
+                 (lsp-test-request 4 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (multiple-value-bind (published diagnostics)
+                 (lsp-test-published-diagnostics messages uri)
+               (is (not (null published)))
+               (is (= 0 (length diagnostics))))
+             (let* ((tok-response (lsp-test-response-by-id messages 1))
+                    (data (castam::json-array-items
+                           (castam::json-object-get
+                            (castam::json-object-get tok-response "result")
+                            "data")))
+                    (line 0)
+                    (character 0)
+                    (decoded nil))
+               (loop for i from 0 below (length data) by 5 do
+                 (let ((dl (elt data i))
+                       (dc (elt data (+ i 1)))
+                       (len (elt data (+ i 2)))
+                       (ti (elt data (+ i 3))))
+                   (if (zerop dl)
+                       (incf character dc)
+                       (progn (incf line dl) (setf character dc)))
+                   (push (list line character len ti) decoded)))
+               (setf decoded (nreverse decoded))
+               (flet ((token-type-at (pos)
+                        (let ((tok (find-if
+                                    (lambda (entry)
+                                      (and (= (first entry) (first pos))
+                                           (= (second entry) (second pos))))
+                                    decoded)))
+                          (and tok (fourth tok)))))
+                 (let ((type-idx (castam::lsp-token-type-index "type"))
+                       (param-idx (castam::lsp-token-type-index "parameter"))
+                       (var-idx (castam::lsp-token-type-index "variable"))
+                       (ctor-idx (castam::lsp-token-type-index "constructor"))
+                       (fn-idx (castam::lsp-token-type-index "function")))
+                   (is (eql type-idx (token-type-at (at "Acc(Less, plus" 0))))
+                   (is (eql type-idx (token-type-at (at "Acc(Less, y)" 0))))
+                   (is (eql ctor-idx (token-type-at (at "@AccIntro(below)" 1))))
+                   (is (eql fn-idx (token-type-at (at "wfRec(wfNatLess" 0))))
+                   (is (eql param-idx (token-type-at (at "(y, @Z, h)" 1))))
+                   (is (eql param-idx (token-type-at (at "(y, @Z, h)" 8))))
+                   (is (eql param-idx (token-type-at (at "(y, @S(k), h)" 1))))
+                   (is (eql param-idx (token-type-at (at "(y, @S(k), h)" 7))))
+                   (is (eql param-idx (token-type-at (at "(y, @S(k), h)" 11))))
+                   (is (eql param-idx (token-type-at (at "(@AccIntro(below))" 11))))
+                   (is (eql param-idx (token-type-at (at "below(y," 0))))
+                   (is (eql param-idx (token-type-at (at "below(y," 6))))
+                   (is (eql var-idx (token-type-at (at "let tmp = x" 4))))
+                   (is (eql var-idx (token-type-at (at "in tmp)" 3)))))))
+             (flet ((hover-value (id)
+                      (let* ((response (lsp-test-response-by-id messages id))
+                             (hover (and response
+                                         (castam::json-object-get
+                                          response "result"))))
+                        (and hover
+                             (castam::json-object-get
+                              (castam::json-object-get hover "contents")
+                              "value")))))
+               (let ((acc-hover (hover-value 2))
+                     (wfrec-hover (hover-value 3)))
+                 (is (and acc-hover (search "Acc:" acc-hover)))
+                 (is (and wfrec-hover (search "wfRec:" wfrec-hover))))))
+        (uiop:delete-directory-tree root :validate t
+                                    :if-does-not-exist :ignore)))))

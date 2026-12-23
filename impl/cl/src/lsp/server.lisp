@@ -863,9 +863,10 @@
 
 (defun lsp-format-semantic-type
     (type module-name &key (multiplicity :default) (expand nil)
-                         context-binders)
+                         context-binders (single-line nil))
   (handler-case
       (let* ((*repl-format-module-name* (or module-name "main"))
+             (*format-line-width* (if single-line 1000000 *format-line-width*))
              (depth (length context-binders))
              (term (if expand
                        (readback-value-expanded type depth)
@@ -875,7 +876,8 @@
          (repl-annotated-type-doc term multiplicity)))
     (error () nil)))
 
-(defun lsp-format-occurrence-type (occurrence module-name &key (expand nil))
+(defun lsp-format-occurrence-type
+    (occurrence module-name &key (expand nil) (single-line nil))
   (when (and occurrence (semantic-occurrence-type occurrence))
     (lsp-format-semantic-type
      (semantic-occurrence-type occurrence)
@@ -883,7 +885,8 @@
      :multiplicity (semantic-occurrence-multiplicity occurrence)
      :expand expand
      :context-binders
-     (semantic-occurrence-context-binders occurrence))))
+     (semantic-occurrence-context-binders occurrence)
+     :single-line single-line)))
 
 (defun lsp-semantic-type-alias-expandable-p (type)
   (let* ((value (and type
@@ -1252,6 +1255,22 @@
                 (make-json-array :items locations)
                 :null))))))
 
+(defun lsp-builtin-special-hover-info (target-id)
+  (cond
+    ((equal target-id "std:Acc")
+     (values "<A...>(R: (A..., A...) -> Type, x...: A...) -> Type"
+             "Accessibility predicate for well-founded recursion."))
+    ((equal target-id *acc-intro-constructor-unique-id*)
+     (values "(below: (y..., erase R(y..., x...)) -> Acc(R, y...)) -> Acc(R, x...)"
+             "Introduces an accessibility witness Acc(R, x...)."))
+    ((equal target-id "std:wfRec")
+     (values "(wf: (z...) -> Acc(R, z...), step: (x..., rec) -> B(x...)) -> total ((x...) -> B(x...))"
+             "Well-founded recursion over a well-founded relation."))
+    ((equal target-id "std:wfRecAcc")
+     (values "(ev: Acc(R, x...), step: (x..., rec) -> B(x...), x...) -> B(x...)"
+             "Well-founded recursion driven directly by an accessibility proof."))
+    (t (values nil nil))))
+
 (defun lsp-hover-result (server params)
   (multiple-value-bind (uri line character)
       (lsp-params-document-and-position params)
@@ -1325,34 +1344,38 @@
                                           entry-expansion-core)))
                            (lsp-format-core-signature
                             entry-expansion-core module-name))))
-                  (setf name occurrence-name
-                        range-span occurrence-span
-                        namespace-p
-                        (and (listp occurrence-details)
-                             (getf occurrence-details :namespace-p))
-                        type-text
-                        (or display-type
-                            (when (and entry
-                                       (lsp-workspace-entry-signature entry))
-                              (lsp-format-core-signature
-                               (lsp-workspace-entry-signature entry)
-                               module-name)))
-                        expansion-lines
-                        (cond
-                          (occurrence-newtype-expansion
-                           occurrence-newtype-expansion)
-                          (entry-newtype-expansion
-                           entry-newtype-expansion)
-                          ((and display-type expanded-type
-                                (not (equal display-type expanded-type)))
-                           (list (format nil "~A: ~A"
-                                         occurrence-name expanded-type)))
-                          (entry-expansion
-                           (list (format nil "~A = ~A"
-                                         occurrence-name entry-expansion))))
-                        documentation
-                        (when entry
-                          (lsp-workspace-entry-documentation entry))))
+                  (multiple-value-bind (special-type special-doc)
+                      (lsp-builtin-special-hover-info target-id)
+                    (setf name occurrence-name
+                          range-span occurrence-span
+                          namespace-p
+                          (and (listp occurrence-details)
+                               (getf occurrence-details :namespace-p))
+                          type-text
+                          (or display-type
+                              (when (and entry
+                                         (lsp-workspace-entry-signature entry))
+                                (lsp-format-core-signature
+                                 (lsp-workspace-entry-signature entry)
+                                 module-name))
+                              special-type)
+                          expansion-lines
+                          (cond
+                            (occurrence-newtype-expansion
+                             occurrence-newtype-expansion)
+                            (entry-newtype-expansion
+                             entry-newtype-expansion)
+                            ((and display-type expanded-type
+                                  (not (equal display-type expanded-type)))
+                             (list (format nil "~A: ~A"
+                                           occurrence-name expanded-type)))
+                            (entry-expansion
+                             (list (format nil "~A = ~A"
+                                           occurrence-name entry-expansion))))
+                          documentation
+                          (or (when entry
+                                (lsp-workspace-entry-documentation entry))
+                              special-doc))))
                 (let ((identifier
                         (lsp-identifier-under-position
                          source line character)))
@@ -2646,7 +2669,7 @@
                                (not (lsp-binding-annotated-p source span)))
                           (let* ((type
                                    (lsp-format-occurrence-type
-                                    occurrence module-name))
+                                    occurrence module-name :single-line t))
                                  (type-text
                                    (and type
                                         (lsp-inlay-single-line type))))
@@ -4728,6 +4751,13 @@
                                          ((assoc lexeme *builtin-type-names*
                                                  :test #'string=)
                                           (lsp-token-type-index "type"))
+                                         ((string= lexeme "Acc")
+                                          (lsp-token-type-index "type"))
+                                         ((member lexeme '("wfRec" "wfRecAcc")
+                                                  :test #'string=)
+                                          (lsp-token-type-index "function"))
+                                         ((string= lexeme *acc-intro-constructor-name*)
+                                          (lsp-token-type-index "constructor"))
                                          (t (lsp-workspace-token-type-index
                                              server lexeme)))))
                                     ((eq kind :punctuator)

@@ -894,6 +894,9 @@
         :multiplicity multiplicity
         :definition-path *diagnostic-path*
         :definition-span span
+        :details (if *pattern-binding-as-parameter-p*
+                     (list :parameter-p t)
+                     (list :local-binding-p t))
         :context context)
        (let ((binding (make-pattern-binding
                        :name name
@@ -917,6 +920,9 @@
         :multiplicity multiplicity
         :definition-path *diagnostic-path*
         :definition-span (prefix-span span (length name))
+        :details (if *pattern-binding-as-parameter-p*
+                     (list :parameter-p t)
+                     (list :local-binding-p t))
         :context context)
        (let ((binding (make-pattern-binding
                        :name name
@@ -988,6 +994,9 @@
             :multiplicity multiplicity
             :definition-path *diagnostic-path*
             :definition-span span
+            :details (if *pattern-binding-as-parameter-p*
+                         (list :parameter-p t)
+                         (list :local-binding-p t))
             :context context))
          (push (make-pattern-binding
                 :name whole-name
@@ -1552,7 +1561,8 @@
                 (core-constructor-spec-name spec))))
 
 (defun record-branch-row-bindings (state row context)
-  (let ((outer (surface-span (branch-row-branch row))))
+  (let ((outer (surface-span (branch-row-branch row)))
+        (*pattern-binding-as-parameter-p* t))
     (dolist (binding (branch-row-bindings row))
       (when (span-contained-p (pattern-binding-span binding) outer)
         (record-pattern-binding state binding context)))))
@@ -1568,7 +1578,7 @@
          (body-context (extend-match-context state context bindings))
          (raw-body
            (progn
-             (record-branch-row-bindings state row context)
+             (record-branch-row-bindings state row body-context)
              (elaborate-check state body-context
                               (surface-lambda-body
                                (branch-row-branch row))
@@ -2055,6 +2065,12 @@
                 :constructor-arity
                 "AccIntro pattern expects one below argument"
                 constructor-pattern))
+             (record-semantic-occurrence
+              state :name name
+              :span (pattern-constructor-name-span constructor-pattern)
+              :target-kind :constructor
+              :target-id *acc-intro-constructor-unique-id*
+              :context context)
              (push
               (make-branch-row
                :patterns (append arguments

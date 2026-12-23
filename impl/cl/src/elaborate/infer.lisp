@@ -2835,6 +2835,12 @@
                (elaborate-fail :arity-mismatch
                                "Acc expects a relation and at least one index"
                                node))
+             (record-semantic-occurrence
+              state :name "Acc"
+              :span (surface-span function-surface)
+              :target-kind :type
+              :target-id "std:Acc"
+              :context context)
              (return-from elaborate-application-infer
                (elaborate-acc-type-core
                 state context node nil
@@ -2845,6 +2851,12 @@
                (elaborate-fail :arity-mismatch
                                "wfRec expects a well-founded proof and a step"
                                node))
+             (record-semantic-occurrence
+              state :name "wfRec"
+              :span (surface-span function-surface)
+              :target-kind :oracle
+              :target-id "std:wfRec"
+              :context context)
              (return-from elaborate-application-infer
                (elaborate-wf-rec-infer
                 state context
@@ -2855,6 +2867,12 @@
                (elaborate-fail :arity-mismatch
                                "wfRecAcc expects an Acc proof, a step, and at least one index"
                                node))
+             (record-semantic-occurrence
+              state :name "wfRecAcc"
+              :span (surface-span function-surface)
+              :target-kind :oracle
+              :target-id "std:wfRecAcc"
+              :context context)
              (return-from elaborate-application-infer
                (elaborate-wf-rec-acc-infer
                 state context node
@@ -2890,6 +2908,13 @@
                               (format nil "~A expects a relation and ~D index argument~:P"
                                       name (length implicit-arguments))
                               node))
+            (record-semantic-occurrence
+             state :name "Acc"
+             :span (surface-span
+                    (surface-implicit-application-function function-surface))
+             :target-kind :type
+             :target-id "std:Acc"
+             :context context)
             (return-from elaborate-application-infer
               (elaborate-acc-type-core
                state context node
@@ -6906,6 +6931,12 @@
            (elaborate-fail :arity-mismatch
                            "wfRec expects a well-founded proof and a step"
                            surface))
+         (record-semantic-occurrence
+          state :name "wfRec"
+          :span (surface-span (surface-application-function surface))
+          :target-kind :oracle
+          :target-id "std:wfRec"
+          :context context)
          (elaborate-wf-rec-check
           state context surface (first arguments) (second arguments)
           expected-type (surface-span surface))))
@@ -6921,6 +6952,12 @@
            (elaborate-fail :arity-mismatch
                            "AccIntro expects a below function"
                            surface))
+         (record-semantic-occurrence
+          state :name *acc-intro-constructor-name*
+          :span (surface-span (surface-application-function surface))
+          :target-kind :constructor
+          :target-id *acc-intro-constructor-unique-id*
+          :context context)
          (elaborate-acc-intro-check
           state context surface (first arguments)
           expected-type (surface-span surface))))

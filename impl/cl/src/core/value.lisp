@@ -118,6 +118,7 @@
   body
   env
   global-env
+  source
   span)
 
 (defstruct sem-record-entry
@@ -284,6 +285,7 @@
     (sem-multiplicity-type (sem-multiplicity-type-source value))
     (sem-equal-type (sem-equal-type-source value))
     (sem-acc-type (sem-acc-type-source value))
+    (sem-lam-group (sem-lam-group-source value))
     (sem-neutral (sem-neutral-source value))
     (t nil)))
 
@@ -297,6 +299,7 @@
     (sem-multiplicity-type (setf (sem-multiplicity-type-source value) source))
     (sem-equal-type (setf (sem-equal-type-source value) source))
     (sem-acc-type (setf (sem-acc-type-source value) source))
+    (sem-lam-group (setf (sem-lam-group-source value) source))
     (sem-neutral (setf (sem-neutral-source value) source))
     (t source))
   source)
@@ -311,6 +314,7 @@
                 (sem-multiplicity-type (copy-sem-multiplicity-type value))
                 (sem-equal-type (copy-sem-equal-type value))
                 (sem-acc-type (copy-sem-acc-type value))
+                (sem-lam-group (copy-sem-lam-group value))
                 (sem-neutral (copy-sem-neutral value))
                 (t nil))))
     (when copy
@@ -363,7 +367,7 @@
   (typecase value
     ((or sem-universe sem-pi-group sem-record-type sem-choice-type
          sem-newtype-type sem-multiplicity-type sem-equal-type
-         sem-acc-type sem-neutral)
+         sem-acc-type sem-lam-group sem-neutral)
      t)
     (t nil)))
 

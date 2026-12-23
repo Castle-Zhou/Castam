@@ -122,10 +122,30 @@
                                  "function group expects ~D argument~:P, got ~D"
                                  (length binders)
                                  (length arguments))))
-       (eval-core (sem-lam-group-body function)
-                  (semantic-env-extend (sem-lam-group-env function)
-                                       arguments)
-                  (sem-lam-group-global-env function))))
+       (let ((result
+               (eval-core (sem-lam-group-body function)
+                          (semantic-env-extend (sem-lam-group-env function)
+                                               arguments)
+                          (sem-lam-group-global-env function)))
+             (fn-source (sem-lam-group-source function)))
+         (if (and fn-source
+                  (semantic-definition-result-type-p result)
+                  (every (lambda (b)
+                           (eq (core-binder-visibility b) :explicit))
+                         binders))
+             (let ((result-source (semantic-type-source result))
+                   (id (sem-type-source-global-id fn-source)))
+               (if (and result-source
+                        (string= id (sem-type-source-global-id result-source)))
+                   result
+                   (semantic-type-attach-source
+                    result id
+                    (append (sem-type-source-groups fn-source)
+                            (list arguments))
+                    (sem-type-source-expandable-p fn-source)
+                    :kind (sem-type-source-kind fn-source)
+                    :span (sem-type-source-span fn-source))))
+             result))))
     ((sem-neutral-p function)
      (let ((result
              (make-sem-neutral
@@ -252,8 +272,7 @@
             (kind (and definition (core-definition-kind definition)))
             (body (and definition (core-definition-body definition))))
        (cond
-         ((and (eq kind :alias)
-               (not (null body))
+         ((and (unfold-definition-p definition)
                (core-type-level-result-p
                 (core-definition-signature definition)))
           (attach-definition-result-source

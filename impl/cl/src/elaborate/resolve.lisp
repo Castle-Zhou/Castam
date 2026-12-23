@@ -60,17 +60,41 @@
      :end-column (+ (span-start-column span) start-offset length))))
 
 (defvar *semantic-occurrence-context* nil)
+(defvar *pattern-binding-as-parameter-p* nil)
+
+(defun context-user-binder-name (name)
+  (and (stringp name)
+       (plusp (length name))
+       (not (char= (char name 0) #\$))
+       name))
+
+(defun context-definition-var-level (value)
+  (when value
+    (let ((forced (handler-case (force-semantic-value value)
+                    (error () nil))))
+      (when (and (sem-neutral-p forced)
+                 (null (sem-neutral-spine forced))
+                 (eq (sem-neutral-head-kind (sem-neutral-head forced)) :var)
+                 (integerp (sem-neutral-head-value (sem-neutral-head forced))))
+        (sem-neutral-head-value (sem-neutral-head forced))))))
 
 (defun context-binder-names (context)
   (when context
-    (mapcar (lambda (binding)
-              (let ((name (kernel-binding-name binding)))
-                (and name
-                     (plusp (length name))
-                     (not (char= (char name 0) #\$))
-                     name)))
-            (kernel-context-bindings
-             (ensure-kernel-context context)))))
+    (let* ((bindings (kernel-context-bindings
+                      (ensure-kernel-context context)))
+           (depth (length bindings))
+           (level-aliases (make-hash-table :test #'eql)))
+      (dolist (binding bindings)
+        (let ((name (context-user-binder-name (kernel-binding-name binding)))
+              (target-level (context-definition-var-level
+                             (kernel-binding-definition binding))))
+          (when (and name target-level
+                     (not (nth-value 1 (gethash target-level level-aliases))))
+            (setf (gethash target-level level-aliases) name))))
+      (loop for binding in bindings
+            for level from (1- depth) downto 0
+            collect (or (context-user-binder-name (kernel-binding-name binding))
+                        (gethash level level-aliases))))))
 
 (defun record-semantic-occurrence
     (state &key name span target-kind target-id type
@@ -145,14 +169,23 @@
 
 (defun record-pattern-binding (state binding &optional context)
   (let ((span (pattern-binding-span binding)))
-    (record-local-binding-occurrence
-     state
-     (pattern-binding-name binding)
-     span
-     (pattern-binding-type binding)
-     span
-     :multiplicity (pattern-binding-multiplicity binding)
-     :context context)))
+    (if *pattern-binding-as-parameter-p*
+        (record-parameter-occurrence
+         state
+         (pattern-binding-name binding)
+         span
+         (pattern-binding-type binding)
+         span
+         :multiplicity (pattern-binding-multiplicity binding)
+         :context context)
+        (record-local-binding-occurrence
+         state
+         (pattern-binding-name binding)
+         span
+         (pattern-binding-type binding)
+         span
+         :multiplicity (pattern-binding-multiplicity binding)
+         :context context))))
 
 (defun record-pattern-plan-bindings (state plan pattern &optional context)
   (let ((outer (surface-span pattern)))

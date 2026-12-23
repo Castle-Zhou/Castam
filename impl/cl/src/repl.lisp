@@ -123,53 +123,114 @@
   (fconcat (ftext (repl-multiplicity-prefix multiplicity))
            (repl-core-term-doc term)))
 
+(defun core-term-mentions-var-p (term target-index)
+  (when term
+    (let ((found nil))
+      (core-walk
+       term
+       (lambda (var depth)
+         (when (= (core-var-index var) (+ target-index depth))
+           (setf found t))
+         var)
+       0)
+      found)))
+
+(defun repl-binder-referenced-in-tail-p (index binders tail-term)
+  (or (loop for later in (nthcdr (1+ index) binders)
+            for offset from 0
+            thereis (core-term-mentions-var-p
+                     (core-binder-type later) offset))
+      (core-term-mentions-var-p tail-term (- (length binders) 1 index))))
+
+(defun repl-synthesize-binder-name (raw-name scope)
+  (let* ((stripped
+           (if (and (stringp raw-name) (plusp (length raw-name)))
+               (loop for prefix in '("$acc-" "$wf-" "$branch-" "$pattern-"
+                                     "$constructor-" "$")
+                     when (and (>= (length raw-name) (length prefix))
+                               (string= raw-name prefix
+                                        :end1 (length prefix)))
+                       return (subseq raw-name (length prefix))
+                     finally (return raw-name))
+               ""))
+         (base (if (and (plusp (length stripped))
+                        (alpha-char-p (char stripped 0)))
+                   stripped
+                   "x")))
+    (if (not (member base scope :test #'equal))
+        base
+        (let* ((alpha-end
+                 (or (position-if-not #'alpha-char-p base)
+                     (length base)))
+               (stem (if (plusp alpha-end)
+                         (subseq base 0 alpha-end)
+                         "x")))
+          (loop for suffix from 0
+                for candidate = (format nil "~A~D" stem suffix)
+                unless (member candidate scope :test #'equal)
+                  return candidate)))))
+
 (defun repl-binder-anonymous-p (binder)
   (let ((name (core-binder-name binder)))
     (or (null name)
         (zerop (length name))
         (char= (char name 0) #\$))))
 
-(defun repl-binder-doc (binder)
-  (let* ((name (core-binder-name binder))
+(defun repl-binder-doc (binder &optional display-name)
+  (let* ((name (or display-name (core-binder-name binder)))
          (type (core-binder-type binder))
          (multiplicity
            (if (eq (core-binder-visibility binder) :implicit)
                (core-binder-multiplicity binder)
                (core-effective-binder-multiplicity binder))))
-    (if (repl-binder-anonymous-p binder)
+    (if (and (null display-name) (repl-binder-anonymous-p binder))
         (repl-annotated-type-doc type multiplicity)
         (fconcat (ftext name) (ftext ": ")
                  (repl-annotated-type-doc type multiplicity)))))
 
 (defun repl-pi-group-doc (term &key force-explicit-parens)
   (let* ((all-binders (core-pi-group-binders term))
+         (result-term (core-pi-group-result term))
          (implicit-docs nil)
          (explicit-docs nil)
          (implicit-binders nil)
          (explicit-binders nil)
+         (explicit-anonymous-flags nil)
          (scope *repl-binder-scope*))
-    (dolist (binder all-binders)
-      (when (not (member (core-binder-role binder)
-                         '(:dictionary :proof)))
-        (let ((doc (let ((*repl-binder-scope* scope))
-                     (repl-binder-doc binder))))
-          (if (eq (core-binder-visibility binder) :implicit)
-              (progn
-                (push doc implicit-docs)
-                (push binder implicit-binders))
-              (progn
-                (push doc explicit-docs)
-                (push binder explicit-binders)))))
-      (setf scope
-            (cons (unless (repl-binder-anonymous-p binder)
-                    (core-binder-name binder))
-                  scope)))
+    (loop for binder in all-binders
+          for index from 0
+          do (let* ((hidden-role-p
+                      (member (core-binder-role binder)
+                              '(:dictionary :proof)))
+                    (anonymous-p (repl-binder-anonymous-p binder))
+                    (display-name
+                      (cond
+                        (hidden-role-p nil)
+                        ((not anonymous-p) (core-binder-name binder))
+                        ((repl-binder-referenced-in-tail-p
+                          index all-binders result-term)
+                         (repl-synthesize-binder-name
+                          (core-binder-name binder) scope))
+                        (t nil))))
+               (unless hidden-role-p
+                 (let ((doc (let ((*repl-binder-scope* scope))
+                              (repl-binder-doc binder display-name))))
+                   (if (eq (core-binder-visibility binder) :implicit)
+                       (progn
+                         (push doc implicit-docs)
+                         (push binder implicit-binders))
+                       (progn
+                         (push doc explicit-docs)
+                         (push binder explicit-binders)
+                         (push (null display-name)
+                               explicit-anonymous-flags)))))
+               (setf scope (cons display-name scope))))
     (setf implicit-docs (nreverse implicit-docs)
           explicit-docs (nreverse explicit-docs)
           implicit-binders (nreverse implicit-binders)
-          explicit-binders (nreverse explicit-binders))
-    (let* ((result-term (core-pi-group-result term))
-           (merge-p (and implicit-docs
+          explicit-binders (nreverse explicit-binders)
+          explicit-anonymous-flags (nreverse explicit-anonymous-flags))
+    (let* ((merge-p (and implicit-docs
                          (null explicit-docs)
                          (core-pi-group-p result-term)))
            (prefix
@@ -198,8 +259,7 @@
                            ((and (not force-explicit-parens)
                                  (null implicit-docs)
                                  (= 1 (length explicit-binders))
-                                 (repl-binder-anonymous-p
-                                  (first explicit-binders)))
+                                 (first explicit-anonymous-flags))
                             (fconcat (first explicit-docs)
                                      (ftext " ->")))
                            (t
@@ -221,20 +281,31 @@
 
 (defun repl-lam-group-doc (term)
   (let ((all-binders (core-lam-group-binders term))
+        (body-term (core-lam-group-body term))
         (scope *repl-binder-scope*)
         (implicit-docs nil)
         (explicit-docs nil))
-    (dolist (binder all-binders)
-      (unless (member (core-binder-role binder) '(:dictionary :proof))
-        (let ((doc (let ((*repl-binder-scope* scope))
-                     (repl-binder-doc binder))))
-          (if (eq (core-binder-visibility binder) :implicit)
-              (push doc implicit-docs)
-              (push doc explicit-docs))))
-      (setf scope
-            (cons (unless (repl-binder-anonymous-p binder)
-                    (core-binder-name binder))
-                  scope)))
+    (loop for binder in all-binders
+          for index from 0
+          do (let* ((hidden-role-p
+                      (member (core-binder-role binder) '(:dictionary :proof)))
+                    (anonymous-p (repl-binder-anonymous-p binder))
+                    (display-name
+                      (cond
+                        (hidden-role-p nil)
+                        ((not anonymous-p) (core-binder-name binder))
+                        ((repl-binder-referenced-in-tail-p
+                          index all-binders body-term)
+                         (repl-synthesize-binder-name
+                          (core-binder-name binder) scope))
+                        (t nil))))
+               (unless hidden-role-p
+                 (let ((doc (let ((*repl-binder-scope* scope))
+                              (repl-binder-doc binder display-name))))
+                   (if (eq (core-binder-visibility binder) :implicit)
+                       (push doc implicit-docs)
+                       (push doc explicit-docs))))
+               (setf scope (cons display-name scope))))
     (setf implicit-docs (nreverse implicit-docs)
           explicit-docs (nreverse explicit-docs))
     (let* ((prefix
@@ -251,7 +322,7 @@
               (ftext ") =>")))
            (body
              (let ((*repl-binder-scope* scope))
-               (repl-core-term-doc (core-lam-group-body term)))))
+               (repl-core-term-doc body-term))))
       (fgroup
        (fconcat
         prefix parameters
