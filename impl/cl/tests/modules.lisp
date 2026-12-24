@@ -1698,7 +1698,15 @@ main: () -> Int = () => 0")
              "export { name = \"app\", lib = [{ name = \"app\", path = \"vendor/app\" }], main = \"main.ctm\" }"
              "export { name = \"app\", lib = [{ name = \"bad/name\", path = \"vendor/bad\" }], main = \"main.ctm\" }"
              "export { name = \"app\", lib = [{ name = \"json\", path = \"../outside\" }], main = \"main.ctm\" }"
-             "export { name = \"app\", lib = [{ name = \"json\", path = \"/tmp\" }], main = \"main.ctm\" }"))
+             "export { name = \"app\", lib = [{ name = \"json\", path = \"/tmp\" }], main = \"main.ctm\" }"
+             "MyEmpty = choice { Nil }
+badLib: MyEmpty = Nil
+export { name = \"app\", lib = badLib, main = \"main.ctm\" }"
+             "badLib: List(Int) = Nil
+export { name = \"app\", lib = badLib, main = \"main.ctm\" }"
+             "MyList: (A: Type) -> Type = (A: Type) => List(A)
+badLib: MyList(Int) = Nil
+export { name = \"app\", lib = badLib, main = \"main.ctm\" }"))
     (let ((root (modules-temp-directory)))
       (unwind-protect
            (progn
@@ -1707,6 +1715,24 @@ main: () -> Int = () => 0")
              (is (eq :invalid-project-manifest
                      (modules-diagnostic-code (castam:check-project root)))
                  (format nil "expected :invalid-project-manifest for ~A" manifest)))
+        (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+  ;; Valid empty List({ name: String, path: String }) via direct annotation and type-level function
+  (dolist (manifest
+           '("emptyDeps: List({ name: String, path: String }) = []
+export { name = \"app\", lib = emptyDeps, main = \"main.ctm\", entry = \"main\" }"
+             "Dep = { name: String, path: String }
+MyList: (A: Type) -> Type = (A: Type) => List(A)
+emptyDeps: MyList(Dep) = Nil
+export { name = \"app\", lib = emptyDeps, main = \"main.ctm\", entry = \"main\" }"))
+    (let ((root (modules-temp-directory)))
+      (unwind-protect
+           (progn
+             (modules-write-file root "project.ctm" manifest)
+             (modules-write-file root "main.ctm" "main: () -> Int = () => 7
+export { main }")
+             (let ((value (castam:run-project root)))
+               (is (castam::rt-integer-p value))
+               (is (= 7 (castam::rt-integer-value value)))))
         (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
 
 (test modules-self-qualified-diamond-and-impl-dedup
@@ -1753,13 +1779,25 @@ export { main }")
                     (when (castam::checked-program-p checked)
                       (mapcar #'castam::core-definition-id
                               (castam::checked-program-runtime-definitions checked))))
-                  (value (castam:run-project root)))
+                  (value (castam:run-project root))
+                  (self-checked (castam:check-project root :module "demo:src/main"))
+                  (self-value (castam:run-project root :module "demo:src/main")))
              (is (castam::checked-program-p checked))
              (is (= 1 (count "src/a:$export" runtime-ids :test #'string=)))
              (is (= 1 (count "src/a:val" runtime-ids :test #'string=)))
              (is (castam::rt-constructor-p value))
              (is (equal castam::*true-constructor-name*
-                        (castam::rt-constructor-name value))))
+                        (castam::rt-constructor-name value)))
+             (is (castam::checked-program-p self-checked))
+             (is (castam::rt-constructor-p self-value))
+             (is (equal castam::*true-constructor-name*
+                        (castam::rt-constructor-name self-value))))
+           ;; Verify target module bypasses cache when invoked via self-qualified spec
+           (let ((castam::*module-analysis-cache-hits* 0)
+                 (castam::*module-analysis-cache-misses* 0))
+             (is (castam::checked-program-p
+                  (castam:check-project root :module "demo:src/main")))
+             (is (plusp castam::*module-analysis-cache-misses*)))
            ;; Cycle across bare and self-qualified specs is detected
            (modules-write-file root "src/cyca.ctm"
                                "import(\"demo:src/cycb\")

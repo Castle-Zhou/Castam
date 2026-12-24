@@ -810,6 +810,10 @@
       (let* ((ctx (ensure-library-context (or context-or-roots (list root))))
              (table (make-hash-table :test #'equal))
              (order (visit-module-source ctx module-name table nil nil))
+             (canonical-target
+               (if order
+                   (module-source-name (car (last order)))
+                   module-name))
              (prior-definitions nil)
              (interfaces (make-hash-table :test #'equal))
              (oracle-bindings nil)
@@ -855,7 +859,7 @@
                       (elaborate-module-cached
                        source imports prior-definitions failed-imports
                        fingerprint
-                       :use-cache-p (not (string= name module-name)))
+                       :use-cache-p (not (string= name canonical-target)))
                     (when semantic-info
                       (push (make-workspace-module-info
                              :name name
@@ -873,10 +877,10 @@
                           (setf (gethash name failed-modules) t
                                 (gethash name failed-module-names)
                                 (module-source-defined-names source))
-                          (when (string= name module-name)
+                          (when (string= name canonical-target)
                             (setf final-semantic-info semantic-info)))
                         (progn
-                          (when (string= name module-name)
+                          (when (string= name canonical-target)
                             (setf final-checked checked
                                   final-interface interface
                                   final-semantic-info semantic-info))
@@ -900,11 +904,11 @@
             (setf (checked-program-module-sources final-checked)
                   (nreverse sources))))
         (let* ((target
-                 (find module-name order
+                 (find canonical-target order
                        :key #'module-source-name :test #'string=))
                (normalized (normalize-diagnostics diagnostics)))
           (make-analysis-result
-           :module-name module-name
+           :module-name canonical-target
            :source (when target
                      (module-source-analysis-source target))
            :path (when target
@@ -916,7 +920,7 @@
            :diagnostics normalized
            :semantic-info
            (or final-semantic-info
-               (make-semantic-info :module-name module-name))
+               (make-semantic-info :module-name canonical-target))
            :workspace-modules (nreverse module-infos))))
     (error (condition)
       (let ((diagnostic (condition->diagnostic condition)))
@@ -1082,48 +1086,31 @@
          (string= (sem-neutral-head-value (sem-neutral-head forced))
                   "std:String"))))
 
-(defun resolve-manifest-list-element-type (term global-env &optional visited)
-  (cond
-    ((null term) (values nil nil))
-    ((core-global-p term)
-     (let ((id (core-global-id term)))
-       (when (member id visited :test #'string=)
-         (return-from resolve-manifest-list-element-type (values nil nil)))
-       (let ((definition (lookup-core-definition global-env id)))
-         (if (and definition
-                  (member (core-definition-kind definition)
-                          '(:alias :function)))
-             (resolve-manifest-list-element-type
-              (core-definition-body definition) global-env (cons id visited))
-             (values nil nil)))))
-    ((core-app-group-p term)
-     (let ((function (core-app-group-function term))
-           (arguments (core-app-group-arguments term)))
-       (cond
-         ((and (core-global-p function)
-               (string= (core-global-id function) "std:List")
-               (= 1 (length arguments)))
-          (values (first arguments) t))
-         ((core-global-p function)
-          (let* ((id (core-global-id function))
-                 (definition
-                   (unless (member id visited :test #'string=)
-                     (lookup-core-definition global-env id))))
-            (if (and definition
-                     (core-lam-group-p (core-definition-body definition)))
-                (let* ((val (eval-core term nil global-env))
-                       (forced (force-semantic-value val)))
-                  (if (and (sem-choice-type-p forced)
-                           (string= (sem-choice-type-nominal-id forced)
-                                    "std:List"))
-                      (values nil nil)
-                      (values nil nil)))
-                (values nil nil))))
-         (t (values nil nil)))))
-    (t (values nil nil))))
+(defun resolve-manifest-list-element-type (term global-env)
+  (when term
+    (let ((forced (handler-case
+                      (force-semantic-value (eval-core term nil global-env))
+                    (error () nil))))
+      (when (and (sem-choice-type-p forced)
+                 (equal (sem-choice-type-nominal-id forced) "std:List"))
+        (let* ((choice-term (sem-choice-type-term forced))
+               (cons-spec (and (core-choice-p choice-term)
+                               (find "Cons"
+                                     (core-choice-constructors choice-term)
+                                     :key #'core-constructor-spec-name
+                                     :test #'string=)))
+               (payloads (and cons-spec
+                              (core-constructor-spec-payload-types cons-spec))))
+          (when payloads
+            (values (force-semantic-value
+                     (eval-core (first payloads)
+                                (sem-choice-type-env forced)
+                                (or (sem-choice-type-global-env forced)
+                                    global-env)))
+                    t)))))))
 
-(defun manifest-lib-record-field-indices (elem-type global-env)
-  (let ((forced (force-semantic-value (eval-core elem-type nil global-env))))
+(defun manifest-lib-record-field-indices (elem-sem global-env)
+  (let ((forced (force-semantic-value elem-sem)))
     (unless (sem-record-type-p forced)
       (module-fail :invalid-project-manifest
                    "project manifest field \"lib\" must be a List({ name: String, path: String })"))
@@ -1164,80 +1151,75 @@
   (unless (rt-constructor-p value)
     (module-fail :invalid-project-manifest
                  "project manifest field \"lib\" must be a List({ name: String, path: String })"))
-  (let ((empty-p (string= (rt-constructor-name value) "Nil")))
-    (multiple-value-bind (elem-type found-p)
-        (resolve-manifest-list-element-type field-type global-env)
-      (when (and empty-p (not found-p))
-        (return-from parse-project-manifest-lib nil))
-      (unless found-p
-        (module-fail :invalid-project-manifest
-                     "project manifest field \"lib\" must be a List({ name: String, path: String })"))
-      (multiple-value-bind (name-index path-index)
-          (handler-case
-              (manifest-lib-record-field-indices elem-type global-env)
-            (castam-elaboration-error (c) (error c))
-            (error ()
-              (module-fail :invalid-project-manifest
-                           "project manifest field \"lib\" must be a List({ name: String, path: String })")))
-        (when empty-p
-          (return-from parse-project-manifest-lib nil))
-        (let ((entries nil))
-          (labels ((walk (current)
-                     (unless (rt-constructor-p current)
-                       (module-fail :invalid-project-manifest
-                                    "project manifest field \"lib\" must be a List({ name: String, path: String })"))
-                     (cond
-                       ((string= (rt-constructor-name current) "Nil")
-                        (nreverse entries))
-                       ((string= (rt-constructor-name current) "Cons")
-                        (let ((slots (rt-constructor-slots current)))
-                          (unless (= 2 (length slots))
+  (multiple-value-bind (elem-sem found-p)
+      (resolve-manifest-list-element-type field-type global-env)
+    (unless found-p
+      (module-fail :invalid-project-manifest
+                   "project manifest field \"lib\" must be a List({ name: String, path: String })"))
+    (multiple-value-bind (name-index path-index)
+        (handler-case
+            (manifest-lib-record-field-indices elem-sem global-env)
+          (castam-elaboration-error (c) (error c))
+          (error ()
+            (module-fail :invalid-project-manifest
+                         "project manifest field \"lib\" must be a List({ name: String, path: String })")))
+      (let ((entries nil))
+        (labels ((walk (current)
+                   (unless (rt-constructor-p current)
+                     (module-fail :invalid-project-manifest
+                                  "project manifest field \"lib\" must be a List({ name: String, path: String })"))
+                   (cond
+                     ((string= (rt-constructor-name current) "Nil")
+                      (nreverse entries))
+                     ((string= (rt-constructor-name current) "Cons")
+                      (let ((slots (rt-constructor-slots current)))
+                        (unless (= 2 (length slots))
+                          (module-fail :invalid-project-manifest
+                                       "project manifest field \"lib\" has a malformed list"))
+                        (let ((elem (first slots)))
+                          (unless (and (rt-record-p elem)
+                                       (= 2 (length (rt-record-slots elem))))
                             (module-fail :invalid-project-manifest
-                                         "project manifest field \"lib\" has a malformed list"))
-                          (let ((elem (first slots)))
-                            (unless (and (rt-record-p elem)
-                                         (= 2 (length (rt-record-slots elem))))
-                              (module-fail :invalid-project-manifest
-                                           "each project manifest \"lib\" entry must be { name: String, path: String }"))
-                            (let* ((elem-slots (rt-record-slots elem))
-                                   (entry-name
-                                     (manifest-string-field
-                                      (nth name-index elem-slots) "lib.name"))
-                                   (entry-path
-                                     (manifest-string-field
-                                      (nth path-index elem-slots) "lib.path")))
-                              (unless (valid-lib-name-p entry-name)
-                                (module-fail
-                                 :invalid-project-manifest
-                                 (format nil "invalid library name ~S in project manifest"
-                                         entry-name)
-                                 :details (list :field "lib" :name entry-name)))
-                              (when (string= entry-name "std")
-                                (module-fail
-                                 :invalid-project-manifest
-                                 "library name \"std\" is reserved in project manifest"
-                                 :details (list :field "lib" :name entry-name)))
-                              (when (string= entry-name project-name)
-                                (module-fail
-                                 :invalid-project-manifest
-                                 (format nil "library name ~S cannot match the project's own name"
-                                         entry-name)
-                                 :details (list :field "lib" :name entry-name)))
-                              (when (assoc entry-name entries :test #'string=)
-                                (module-fail
-                                 :invalid-project-manifest
-                                 (format nil "duplicate library name ~S in project manifest"
-                                         entry-name)
-                                 :details (list :field "lib" :name entry-name)))
-                              (push (cons entry-name
-                                          (resolve-manifest-directory
-                                           root entry-path "lib" nil))
-                                    entries)))
-                          (walk (second slots))))
-                       (t
-                        (module-fail :invalid-project-manifest
-                                     "project manifest field \"lib\" must be a List({ name: String, path: String })")))))
-            (walk value)))))))
+                                         "each project manifest \"lib\" entry must be { name: String, path: String }"))
+                          (let* ((elem-slots (rt-record-slots elem))
+                                 (entry-name
+                                   (manifest-string-field
+                                    (nth name-index elem-slots) "lib.name"))
+                                 (entry-path
+                                   (manifest-string-field
+                                    (nth path-index elem-slots) "lib.path")))
+                            (unless (valid-lib-name-p entry-name)
+                              (module-fail
+                               :invalid-project-manifest
+                               (format nil "invalid library name ~S in project manifest"
+                                       entry-name)
+                               :details (list :field "lib" :name entry-name)))
+                            (when (string= entry-name "std")
+                              (module-fail
+                               :invalid-project-manifest
+                               "library name \"std\" is reserved in project manifest"
+                               :details (list :field "lib" :name entry-name)))
+                            (when (string= entry-name project-name)
+                              (module-fail
+                               :invalid-project-manifest
+                               (format nil "library name ~S cannot match the project's own name"
+                                       entry-name)
+                               :details (list :field "lib" :name entry-name)))
+                            (when (assoc entry-name entries :test #'string=)
+                              (module-fail
+                               :invalid-project-manifest
+                               (format nil "duplicate library name ~S in project manifest"
+                                       entry-name)
+                               :details (list :field "lib" :name entry-name)))
+                            (push (cons entry-name
+                                        (resolve-manifest-directory
+                                         root entry-path "lib" nil))
+                                  entries)))
+                        (walk (second slots))))
+                     (t
+                      (module-fail :invalid-project-manifest
+                                   "project manifest field \"lib\" must be a List({ name: String, path: String })")))))
+          (walk value))))))
 
 (defun evaluate-project-manifest (manifest-file directory)
   (let* ((directory-string (root-directory-string directory))
@@ -1464,22 +1446,26 @@
                                            :require-main t)
         (if diagnostic
             diagnostic
-            (let ((checked
-                    (check-project-internal
-                     (project-config-root config)
-                     effective-module effective-roots)))
+            (multiple-value-bind (checked interface)
+                (check-project-internal
+                 (project-config-root config)
+                 effective-module effective-roots)
               (if (diagnostic-p checked)
                   checked
                   (let ((effective-entry
                           (or entry
                               (project-config-entry config)
                               (unless (project-config-manifest-p config)
-                                "main"))))
+                                "main")))
+                        (canonical-module
+                          (if interface
+                              (module-interface-name interface)
+                              effective-module)))
                     (multiple-value-bind (module-cache owner-table)
                         (build-module-erased-definition-cache checked)
                       (unwind-protect
                            (run-checked-program
-                            checked effective-module effective-entry
+                            checked canonical-module effective-entry
                             :args args
                             :definition-cache module-cache)
                         (commit-module-erased-definition-cache
