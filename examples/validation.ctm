@@ -23,7 +23,7 @@ validatePrice = price =>
 subtotalResult: (Int, Int) -> Result(Int, String)
 subtotalResult = (quantity, price) =>
   ap(
-    map((q: Int) => (p: Int) => q * p, validateQuantity(quantity)),
+    map(validateQuantity(quantity), (q: Int) => (p: Int) => q * p),
     validatePrice(price)
   )
 
@@ -57,15 +57,15 @@ validateCoupon = order =>
 validateOrder: (String, Int, Int, Maybe(String)) -> Result(Order, String)
 validateOrder = (item, quantity, price, coupon) =>
   flatMap(
-    validateCoupon,
     flatMap(
+      validateItem(item),
       (name: String) =>
         map(
-          (subtotal: Int) => buildOrder(name, quantity, price, subtotal, coupon),
-          subtotalResult(quantity, price)
-        ),
-      validateItem(item)
-    )
+          subtotalResult(quantity, price),
+          (subtotal: Int) => buildOrder(name, quantity, price, subtotal, coupon)
+        )
+    ),
+    validateCoupon
   )
 
 couponNote: Maybe(String) -> String
@@ -83,7 +83,7 @@ describeOrder = order =>
     + couponNote(order.coupon)
 
 describe: Result(Order, String) -> Result(String, String)
-describe = result => map(describeOrder, result)
+describe = result => map(result, describeOrder)
 
 main: () -> List(String) = () => [
   show(describe(validateOrder("book", 2, 30, None as Maybe(String)))),

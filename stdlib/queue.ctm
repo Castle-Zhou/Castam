@@ -17,8 +17,8 @@ isEmptyList <- <A: Type>(
 empty: <A: Type>() -> Queue(A)
 empty = <A: Type>() => queueFromParts<A>(Nil, Nil)
 
-push: <A: Type>(A, Queue(A)) -> Queue(A)
-push = <A: Type>(x, q) =>
+push: <A: Type>(Queue(A), A) -> Queue(A)
+push = <A: Type>(q, x) =>
   let parts = queueParts<A>(q) in
   if isEmptyList<A>(parts.front) && isEmptyList<A>(parts.back) then
     queueFromParts<A>(Cons(x, Nil), Nil)

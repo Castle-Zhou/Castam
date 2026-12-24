@@ -83,8 +83,7 @@ osExit: (affine OSWorld(Running), affine IO) -> affine OSWorld(Done) = oracle
 osExitWithCode: (affine OSWorld(Running), Int, affine IO) ->
   affine OSWorld(Done) = oracle
 
-osExitFailure: (affine OSWorld(Running), Int, affine IO) ->
-  affine OSWorld(Done) = oracle
+osExitFailure: (affine OSWorld(Running), Int, affine IO) -> affine OSWorld(Done) = oracle
 
 osStdin: affine IO -> { reader: affine Reader, io: affine IO } = oracle
 
@@ -92,14 +91,11 @@ osStdout: affine IO -> { writer: affine Writer, io: affine IO } = oracle
 
 osStderr: affine IO -> { writer: affine Writer, io: affine IO } = oracle
 
-osOpenRead: (affine IO, String) ->
-  { result: OpenReaderResult, io: affine IO } = oracle
+osOpenRead: (affine IO, String) -> { result: OpenReaderResult, io: affine IO } = oracle
 
-osOpenWrite: (affine IO, String) ->
-  { result: OpenWriterResult, io: affine IO } = oracle
+osOpenWrite: (affine IO, String) -> { result: OpenWriterResult, io: affine IO } = oracle
 
-osOpenAppend: (affine IO, String) ->
-  { result: OpenWriterResult, io: affine IO } = oracle
+osOpenAppend: (affine IO, String) -> { result: OpenWriterResult, io: affine IO } = oracle
 
 osReadFile: (affine IO, String) ->
   { result: Result(String, IOError), io: affine IO } = oracle
@@ -116,8 +112,7 @@ osExists: (affine IO, String) ->
 osListDir: (affine IO, String) ->
   { result: Result(List(String), IOError), io: affine IO } = oracle
 
-osGetEnv: (affine IO, String) ->
-  { result: Maybe(String), io: affine IO } = oracle
+osGetEnv: (affine IO, String) -> { result: Maybe(String), io: affine IO } = oracle
 
 osCurrentTimeMillis: affine IO -> { result: Int, io: affine IO } = oracle
 
@@ -136,16 +131,13 @@ OS = {
   exit: (affine OSWorld(Running), affine IO) -> affine OSWorld(Done),
   exitWithCode: (affine OSWorld(Running), Int, affine IO) ->
     affine OSWorld(Done),
-  exitFailure: (affine OSWorld(Running), Int, affine IO) ->
-    affine OSWorld(Done),
+  exitFailure: (affine OSWorld(Running), Int, affine IO) -> affine OSWorld(Done),
   stdin: affine IO -> { reader: affine Reader, io: affine IO },
   stdout: affine IO -> { writer: affine Writer, io: affine IO },
   stderr: affine IO -> { writer: affine Writer, io: affine IO },
   openRead: (affine IO, String) -> { result: OpenReaderResult, io: affine IO },
-  openWrite: (affine IO, String) ->
-    { result: OpenWriterResult, io: affine IO },
-  openAppend: (affine IO, String) ->
-    { result: OpenWriterResult, io: affine IO },
+  openWrite: (affine IO, String) -> { result: OpenWriterResult, io: affine IO },
+  openAppend: (affine IO, String) -> { result: OpenWriterResult, io: affine IO },
   readFile: (affine IO, String) ->
     { result: Result(String, IOError), io: affine IO },
   writeFile: (affine IO, String, String) ->
@@ -165,11 +157,7 @@ OS = {
     readLine: (affine Reader, affine IO) ->
       { result: ReadLine, reader: affine Reader, io: affine IO },
     readAll: (affine Reader, affine IO) ->
-      {
-        result: Result(String, IOError),
-        reader: affine Reader,
-        io: affine IO
-      },
+      { result: Result(String, IOError), reader: affine Reader, io: affine IO },
     readAllLines: (affine Reader, affine IO) ->
       {
         result: Result(List(String), IOError),
@@ -181,17 +169,9 @@ OS = {
   },
   writer: {
     writeString: (affine Writer, String, affine IO) ->
-      {
-        result: Result(Unit, IOError),
-        writer: affine Writer,
-        io: affine IO
-      },
+      { result: Result(Unit, IOError), writer: affine Writer, io: affine IO },
     writeLine: (affine Writer, String, affine IO) ->
-      {
-        result: Result(Unit, IOError),
-        writer: affine Writer,
-        io: affine IO
-      },
+      { result: Result(Unit, IOError), writer: affine Writer, io: affine IO },
     flush: (affine Writer, affine IO) ->
       { result: Result(Unit, IOError), writer: affine Writer, io: affine IO },
     close: (affine Writer, affine IO) ->
@@ -251,11 +231,11 @@ arrayFromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A) = oracle
 
 arrayToVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A) = oracle
 
-arrayAt: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A = oracle
+arrayAt: <A: Type, n: erase Nat>(Array(n, A), Fin(n)) -> A = oracle
 
-arrayModify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n, A) = oracle
+arrayModify: <A: Type, n: erase Nat>(Array(n, A), Fin(n), A) -> Array(n, A) = oracle
 
-arraySlice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A)) ->
+arraySlice: <A: Type, n: Nat>(arr: Array(n, A), start: Fin(n), len: Nat) ->
   Maybe(Array(len, A)) = oracle
 
 intParse: String -> Maybe(Int) = oracle
@@ -716,13 +696,13 @@ impl Mod(UInt64) = {
 
 stringLength: String -> Nat = oracle
 
-stringCharAt: (Nat, String) -> Maybe(Char) = oracle
+stringCharAt: (String, Nat) -> Maybe(Char) = oracle
 
 stringToChars: String -> List(Char) = oracle
 
 stringFromChars: List(Char) -> String = oracle
 
-stringSubstring: (Nat, Nat, String) -> String = oracle
+stringSubstring: (String, Nat, Nat) -> String = oracle
 
 stringLines: String -> List(String) = oracle
 
@@ -730,7 +710,7 @@ stringWords: String -> List(String) = oracle
 
 stringSplit: (String, String) -> List(String) = oracle
 
-stringJoin: (String, List(String)) -> String = oracle
+stringJoin: (List(String), String) -> String = oracle
 
 stringTrim: String -> String = oracle
 
@@ -799,23 +779,23 @@ tailVect <- <A: Type, n: erase Nat>(
   (@Cons(x, rest)) => rest
 )
 
-mapVect: total (<A: Type, B: Type, n: erase Nat>(A -> B, Vect(n, A)) ->
+mapVect: total (<A: Type, B: Type, n: erase Nat>(Vect(n, A), A -> B) ->
   Vect(n, B))
 mapVect <- <A: Type, B: Type, n: erase Nat>(
-  (f, @Nil) => Nil
-  <| (f, @Cons(x, rest)) => Cons(f(x), mapVect(f, rest))
+  (@Nil, f) => Nil
+  <| (@Cons(x, rest), f) => Cons(f(x), mapVect(rest, f))
 )
 
 zipWithVect: total (<A: Type, B: Type, C: Type, n: erase Nat>(
-  (A, B) -> C,
   Vect(n, A),
-  Vect(n, B)
+  Vect(n, B),
+  (A, B) -> C
 ) ->
   Vect(n, C))
 zipWithVect <- <A: Type, B: Type, C: Type, n: erase Nat>(
-  (f, @Nil, @Nil) => Nil
-  <| (f, @Cons(x, rest), @Cons(y, rest2)) =>
-    Cons(f(x, y), zipWithVect(f, rest, rest2))
+  (@Nil, @Nil, f) => Nil
+  <| (@Cons(x, rest), @Cons(y, rest2), f) =>
+    Cons(f(x, y), zipWithVect(rest, rest2, f))
 )
 
 plus: (Nat, Nat) -> Nat
@@ -1001,22 +981,22 @@ impl Eq(ReadLine) = {
 
 Dec = (A: Type) => choice { Yes(A), No(A -> Void) }
 
-valueOr: <A: Type>(A, Maybe(A)) -> A
-valueOr = <A: Type>(default, m) =>
+valueOr: <A: Type>(Maybe(A), A) -> A
+valueOr = <A: Type>(m, default) =>
   m |> (
     (@Some(x)) => x
     <| (@None) => default
   )
 
-mapMaybe: <A: Type, B: Type>(A -> B, Maybe(A)) -> Maybe(B)
-mapMaybe = <A: Type, B: Type>(f, m) =>
+mapMaybe: <A: Type, B: Type>(Maybe(A), A -> B) -> Maybe(B)
+mapMaybe = <A: Type, B: Type>(m, f) =>
   m |> (
     (@Some(x)) => Some(f(x))
     <| (@None) => None
   )
 
-bindMaybe: <A: Type, B: Type>(A -> Maybe(B), Maybe(A)) -> Maybe(B)
-bindMaybe = <A: Type, B: Type>(f, m) =>
+bindMaybe: <A: Type, B: Type>(Maybe(A), A -> Maybe(B)) -> Maybe(B)
+bindMaybe = <A: Type, B: Type>(m, f) =>
   m |> (
     (@Some(x)) => f(x)
     <| (@None) => None
@@ -1036,30 +1016,30 @@ isNone = <A: Type>(m) =>
     <| (@None) => True
   )
 
-resultOr: <A: Type, E: Type>(A, Result(A, E)) -> A
-resultOr = <A: Type, E: Type>(default, r) =>
+resultOr: <A: Type, E: Type>(Result(A, E), A) -> A
+resultOr = <A: Type, E: Type>(r, default) =>
   r |> (
     (@Ok(x)) => x
     <| (@Err(_)) => default
   )
 
-mapResult: <A: Type, B: Type, E: Type>(A -> B, Result(A, E)) -> Result(B, E)
-mapResult = <A: Type, B: Type, E: Type>(f, r) =>
+mapResult: <A: Type, B: Type, E: Type>(Result(A, E), A -> B) -> Result(B, E)
+mapResult = <A: Type, B: Type, E: Type>(r, f) =>
   r |> (
     (@Ok(x)) => Ok(f(x))
     <| (@Err(e)) => Err(e)
   )
 
-mapErrResult: <A: Type, E: Type, F: Type>(E -> F, Result(A, E)) -> Result(A, F)
-mapErrResult = <A: Type, E: Type, F: Type>(f, r) =>
+mapErrResult: <A: Type, E: Type, F: Type>(Result(A, E), E -> F) -> Result(A, F)
+mapErrResult = <A: Type, E: Type, F: Type>(r, f) =>
   r |> (
     (@Ok(x)) => Ok(x)
     <| (@Err(e)) => Err(f(e))
   )
 
-bindResult: <A: Type, B: Type, E: Type>(A -> Result(B, E), Result(A, E)) ->
+bindResult: <A: Type, B: Type, E: Type>(Result(A, E), A -> Result(B, E)) ->
   Result(B, E)
-bindResult = <A: Type, B: Type, E: Type>(f, r) =>
+bindResult = <A: Type, B: Type, E: Type>(r, f) =>
   r |> (
     (@Ok(x)) => f(x)
     <| (@Err(e)) => Err(e)
@@ -1079,10 +1059,10 @@ maybeToResult = <A: Type, E: Type>(m, e) =>
     <| (@None) => Err(e)
   )
 
-mapList: <A: Type, B: Type>(A -> B, List(A)) -> List(B)
+mapList: <A: Type, B: Type>(List(A), A -> B) -> List(B)
 mapList <- <A: Type, B: Type>(
-  (f, @Nil) => Nil
-  <| (f, @Cons(x, xs)) => Cons(f(x), mapList<A, B>(f, xs))
+  (@Nil, f) => Nil
+  <| (@Cons(x, xs), f) => Cons(f(x), mapList<A, B>(xs, f))
 )
 
 tailList: <A: Type>(List(A)) -> Maybe(List(A))
@@ -1103,11 +1083,11 @@ lengthList <- <A: Type>(
   <| (@Cons(_, xs)) => S(lengthList<A>(xs))
 )
 
-filter: <A: Type>(A -> Bool, List(A)) -> List(A)
+filter: <A: Type>(List(A), A -> Bool) -> List(A)
 filter <- <A: Type>(
-  (f, @Nil) => Nil
-  <| (f, @Cons(x, xs)) =>
-    if f(x) then Cons(x, filter<A>(f, xs)) else filter<A>(f, xs)
+  (@Nil, f) => Nil
+  <| (@Cons(x, xs), f) =>
+    if f(x) then Cons(x, filter<A>(xs, f)) else filter<A>(xs, f)
 )
 
 appendList: <A: Type>(List(A), List(A)) -> List(A)
@@ -1131,80 +1111,80 @@ reverseAcc <- <A: Type>(
 reverse: <A: Type>(List(A)) -> List(A)
 reverse = <A: Type>(xs) => reverseAcc<A>(xs, Nil)
 
-foldl: <A: Type, B: Type>((B, A) -> B, B, List(A)) -> B
+foldl: <A: Type, B: Type>(List(A), B, (B, A) -> B) -> B
 foldl <- <A: Type, B: Type>(
-  (f, acc, @Nil) => acc
-  <| (f, acc, @Cons(x, xs)) => foldl<A, B>(f, f(acc, x), xs)
+  (@Nil, acc, f) => acc
+  <| (@Cons(x, xs), acc, f) => foldl<A, B>(xs, f(acc, x), f)
 )
 
-foldr: <A: Type, B: Type>((A, B) -> B, B, List(A)) -> B
+foldr: <A: Type, B: Type>(List(A), B, (A, B) -> B) -> B
 foldr <- <A: Type, B: Type>(
-  (f, acc, @Nil) => acc
-  <| (f, acc, @Cons(x, xs)) => f(x, foldr<A, B>(f, acc, xs))
+  (@Nil, acc, f) => acc
+  <| (@Cons(x, xs), acc, f) => f(x, foldr<A, B>(xs, acc, f))
 )
 
-take: <A: Type>(Nat, List(A)) -> List(A)
+take: <A: Type>(List(A), Nat) -> List(A)
 take <- <A: Type>(
-  (@Z, _) => Nil
-  <| (@S(k), @Nil) => Nil
-  <| (@S(k), @Cons(x, xs)) => Cons(x, take<A>(k, xs))
+  (_, @Z) => Nil
+  <| (@Nil, @S(k)) => Nil
+  <| (@Cons(x, xs), @S(k)) => Cons(x, take<A>(xs, k))
 )
 
-drop: <A: Type>(Nat, List(A)) -> List(A)
+drop: <A: Type>(List(A), Nat) -> List(A)
 drop <- <A: Type>(
-  (@Z, xs) => xs
-  <| (@S(k), @Nil) => Nil
-  <| (@S(k), @Cons(_, xs)) => drop<A>(k, xs)
+  (xs, @Z) => xs
+  <| (@Nil, @S(k)) => Nil
+  <| (@Cons(_, xs), @S(k)) => drop<A>(xs, k)
 )
 
-containsBy: <A: Type>((A, A) -> Bool, A, List(A)) -> Bool
+containsBy: <A: Type>(List(A), (A, A) -> Bool, A) -> Bool
 containsBy <- <A: Type>(
-  (same, x, @Nil) => False
-  <| (same, x, @Cons(y, ys)) =>
-    if same(x, y) then True else containsBy<A>(same, x, ys)
+  (@Nil, same, x) => False
+  <| (@Cons(y, ys), same, x) =>
+    if same(x, y) then True else containsBy<A>(ys, same, x)
 )
 
-contains: <A: Type | Eq(A)>(A, List(A)) -> Bool
-contains = <A: Type | Eq(A)>(x, xs) =>
-  containsBy<A>((left: A, right: A) => eq(left, right), x, xs)
+contains: <A: Type | Eq(A)>(List(A), A) -> Bool
+contains = <A: Type | Eq(A)>(xs, x) =>
+  containsBy<A>(xs, (left: A, right: A) => eq(left, right), x)
 
-all: <A: Type>(A -> Bool, List(A)) -> Bool
+all: <A: Type>(List(A), A -> Bool) -> Bool
 all <- <A: Type>(
-  (p, @Nil) => True
-  <| (p, @Cons(x, xs)) => if p(x) then all<A>(p, xs) else False
+  (@Nil, p) => True
+  <| (@Cons(x, xs), p) => if p(x) then all<A>(xs, p) else False
 )
 
-any: <A: Type>(A -> Bool, List(A)) -> Bool
+any: <A: Type>(List(A), A -> Bool) -> Bool
 any <- <A: Type>(
-  (p, @Nil) => False
-  <| (p, @Cons(x, xs)) => if p(x) then True else any<A>(p, xs)
+  (@Nil, p) => False
+  <| (@Cons(x, xs), p) => if p(x) then True else any<A>(xs, p)
 )
 
-getAt: <A: Type>(Nat, List(A)) -> Maybe(A)
+getAt: <A: Type>(List(A), Nat) -> Maybe(A)
 getAt <- <A: Type>(
-  (_, @Nil) => None
-  <| (@Z, @Cons(x, _)) => Some(x)
-  <| (@S(k), @Cons(_, xs)) => getAt<A>(k, xs)
+  (@Nil, _) => None
+  <| (@Cons(x, _), @Z) => Some(x)
+  <| (@Cons(_, xs), @S(k)) => getAt<A>(xs, k)
 )
 
-find: <A: Type>(A -> Bool, List(A)) -> Maybe(A)
+find: <A: Type>(List(A), A -> Bool) -> Maybe(A)
 find <- <A: Type>(
-  (p, @Nil) => None
-  <| (p, @Cons(x, xs)) => if p(x) then Some(x) else find<A>(p, xs)
+  (@Nil, p) => None
+  <| (@Cons(x, xs), p) => if p(x) then Some(x) else find<A>(xs, p)
 )
 
-findIndexFrom: <A: Type>(A -> Bool, List(A), Nat) -> Maybe(Nat)
+findIndexFrom: <A: Type>(List(A), A -> Bool, Nat) -> Maybe(Nat)
 findIndexFrom <- <A: Type>(
-  (p, @Nil, index) => None
-  <| (p, @Cons(x, xs), index) =>
-    if p(x) then Some(index) else findIndexFrom<A>(p, xs, S(index))
+  (@Nil, p, index) => None
+  <| (@Cons(x, xs), p, index) =>
+    if p(x) then Some(index) else findIndexFrom<A>(xs, p, S(index))
 )
 
-findIndex: <A: Type>(A -> Bool, List(A)) -> Maybe(Nat)
-findIndex = <A: Type>(p, xs) => findIndexFrom<A>(p, xs, Z)
+findIndex: <A: Type>(List(A), A -> Bool) -> Maybe(Nat)
+findIndex = <A: Type>(xs, p) => findIndexFrom<A>(xs, p, Z)
 
-indexOf: <A: Type | Eq(A)>(A, List(A)) -> Maybe(Nat)
-indexOf = <A: Type | Eq(A)>(x, xs) => findIndex<A>((y: A) => eq(x, y), xs)
+indexOf: <A: Type | Eq(A)>(List(A), A) -> Maybe(Nat)
+indexOf = <A: Type | Eq(A)>(xs, x) => findIndex<A>(xs, (y: A) => eq(x, y))
 
 lastList: <A: Type>(List(A)) -> Maybe(A)
 lastList <- <A: Type>(
@@ -1224,21 +1204,21 @@ initList <- <A: Type>(
     )
 )
 
-partition: <A: Type>(A -> Bool, List(A)) -> { matching: List(A), rest: List(A) }
-partition = <A: Type>(p, xs) => {
-  matching = filter<A>(p, xs),
-  rest = filter<A>((x: A) => !p(x), xs)
+partition: <A: Type>(List(A), A -> Bool) -> { matching: List(A), rest: List(A) }
+partition = <A: Type>(xs, p) => {
+  matching = filter<A>(xs, p),
+  rest = filter<A>(xs, (x: A) => !p(x))
 }
 
 spanOf: <A: Type>(List(A), List(A)) -> { matching: List(A), rest: List(A) }
 spanOf = <A: Type>(matching, rest) => { matching = matching, rest = rest }
 
-span: <A: Type>(A -> Bool, List(A)) -> { matching: List(A), rest: List(A) }
+span: <A: Type>(List(A), A -> Bool) -> { matching: List(A), rest: List(A) }
 span <- <A: Type>(
-  (p, @Nil) => spanOf<A>(Nil, Nil)
-  <| (p, @Cons(x, xs)) =>
+  (@Nil, p) => spanOf<A>(Nil, Nil)
+  <| (@Cons(x, xs), p) =>
     if p(x) then
-      let r = span<A>(p, xs) in
+      let r = span<A>(xs, p) in
       spanOf<A>(Cons(x, r.matching), r.rest)
     else
       spanOf<A>(Nil, Cons(x, xs))
@@ -1260,13 +1240,13 @@ unzip <- <A: Type, B: Type>(
     { first = Cons(p.first, r.first), second = Cons(p.second, r.second) }
 )
 
-filterMap: <A: Type, B: Type>(A -> Maybe(B), List(A)) -> List(B)
+filterMap: <A: Type, B: Type>(List(A), A -> Maybe(B)) -> List(B)
 filterMap <- <A: Type, B: Type>(
-  (f, @Nil) => Nil
-  <| (f, @Cons(x, xs)) =>
+  (@Nil, f) => Nil
+  <| (@Cons(x, xs), f) =>
     f(x) |> (
-      (@Some(y)) => Cons(y, filterMap<A, B>(f, xs))
-      <| (@None) => filterMap<A, B>(f, xs)
+      (@Some(y)) => Cons(y, filterMap<A, B>(xs, f))
+      <| (@None) => filterMap<A, B>(xs, f)
     )
 )
 
@@ -1276,25 +1256,25 @@ replicateList <- <A: Type>(
   <| (@S(k), x) => Cons(x, replicateList<A>(k, x))
 )
 
-iterate: <A: Type>(A -> A, A, Nat) -> List(A)
+iterate: <A: Type>(A, Nat, A -> A) -> List(A)
 iterate <- <A: Type>(
-  (f, x, @Z) => Nil
-  <| (f, x, @S(k)) => Cons(x, iterate<A>(f, f(x), k))
+  (x, @Z, f) => Nil
+  <| (x, @S(k), f) => Cons(x, iterate<A>(f(x), k, f))
 )
 
-updateAt: <A: Type>(Nat, A, List(A)) -> Maybe(List(A))
+updateAt: <A: Type>(List(A), Nat, A) -> Maybe(List(A))
 updateAt <- <A: Type>(
-  (_, _, @Nil) => None
-  <| (@Z, x, @Cons(_, xs)) => Some(Cons(x, xs))
-  <| (@S(k), x, @Cons(y, xs)) =>
-    updateAt<A>(k, x, xs) |> (
+  (@Nil, _, _) => None
+  <| (@Cons(_, xs), @Z, x) => Some(Cons(x, xs))
+  <| (@Cons(y, xs), @S(k), x) =>
+    updateAt<A>(xs, k, x) |> (
       (@Some(rest)) => Some(Cons(y, rest))
       <| (@None) => None
     )
 )
 
-groupStep: <A: Type>((A, A) -> Bool, List(List(A)), A) -> List(List(A))
-groupStep = <A: Type>(same, acc, x) =>
+groupStep: <A: Type>(List(List(A)), A, (A, A) -> Bool) -> List(List(A))
+groupStep = <A: Type>(acc, x, same) =>
   acc |> (
     (@Nil) => Cons(Cons(x, Nil), Nil)
     <| (@Cons(group, restGroups)) =>
@@ -1308,99 +1288,99 @@ groupStep = <A: Type>(same, acc, x) =>
       )
   )
 
-groupBy: <A: Type>((A, A) -> Bool, List(A)) -> List(List(A))
-groupBy = <A: Type>(same, xs) =>
+groupBy: <A: Type>(List(A), (A, A) -> Bool) -> List(List(A))
+groupBy = <A: Type>(xs, same) =>
   mapList<List(A), List(A)>(
-    (g: List(A)) => reverse<A>(g),
     reverse<List(A)>(
       foldl<A, List(List(A))>(
-        (acc: List(List(A)), x: A) => groupStep<A>(same, acc, x),
+        xs,
         Nil,
-        xs
+        (acc: List(List(A)), x: A) => groupStep<A>(acc, x, same)
       )
-    )
+    ),
+    (g: List(A)) => reverse<A>(g)
   )
 
 half: total (Nat -> Nat)
 half <- (@Z) => Z <| (@S(@Z)) => Z <| (@S(@S(k))) => S(half(k))
 
-mergeSortedBy: <A: Type>((A, A) -> Bool, List(A), List(A)) -> List(A)
+mergeSortedBy: <A: Type>(List(A), List(A), (A, A) -> Bool) -> List(A)
 mergeSortedBy <- <A: Type>(
-  (before, @Nil, ys) => ys
-  <| (before, xs, @Nil) => xs
-  <| (before, @Cons(x, xs), @Cons(y, ys)) =>
+  (@Nil, ys, before) => ys
+  <| (xs, @Nil, before) => xs
+  <| (@Cons(x, xs), @Cons(y, ys), before) =>
     if before(y, x) then
-      Cons(y, mergeSortedBy<A>(before, Cons(x, xs), ys))
+      Cons(y, mergeSortedBy<A>(Cons(x, xs), ys, before))
     else
-      Cons(x, mergeSortedBy<A>(before, xs, Cons(y, ys)))
+      Cons(x, mergeSortedBy<A>(xs, Cons(y, ys), before))
 )
 
-mergeSortBy: <A: Type>((A, A) -> Bool, List(A)) -> List(A)
+mergeSortBy: <A: Type>(List(A), (A, A) -> Bool) -> List(A)
 mergeSortBy <- <A: Type>(
-  (before, @Nil) => Nil
-  <| (before, @Cons(x, @Nil)) => Cons(x, Nil)
-  <| (before, xs) =>
+  (@Nil, before) => Nil
+  <| (@Cons(x, @Nil), before) => Cons(x, Nil)
+  <| (xs, before) =>
     let k = half(lengthList<A>(xs)) in
     mergeSortedBy<A>(
-      before,
-      mergeSortBy<A>(before, take<A>(k, xs)),
-      mergeSortBy<A>(before, drop<A>(k, xs))
+      mergeSortBy<A>(take<A>(xs, k), before),
+      mergeSortBy<A>(drop<A>(xs, k), before),
+      before
     )
 )
 
-insertSortedBy: <A: Type>((A, A) -> Bool, A, List(A)) -> List(A)
+insertSortedBy: <A: Type>(List(A), (A, A) -> Bool, A) -> List(A)
 insertSortedBy <- <A: Type>(
-  (before, x, @Nil) => Cons(x, Nil)
-  <| (before, x, @Cons(y, ys)) =>
+  (@Nil, before, x) => Cons(x, Nil)
+  <| (@Cons(y, ys), before, x) =>
     if before(x, y) then
       Cons(x, Cons(y, ys))
     else
-      Cons(y, insertSortedBy<A>(before, x, ys))
+      Cons(y, insertSortedBy<A>(ys, before, x))
 )
 
-insertSorted: <A: Type | Ord(A)>(A, List(A)) -> List(A)
-insertSorted = <A: Type | Ord(A)>(x, xs) =>
-  insertSortedBy<A>((left: A, right: A) => less(left, right), x, xs)
+insertSorted: <A: Type | Ord(A)>(List(A), A) -> List(A)
+insertSorted = <A: Type | Ord(A)>(xs, x) =>
+  insertSortedBy<A>(xs, (left: A, right: A) => less(left, right), x)
 
-sortBy: <A: Type>((A, A) -> Bool, List(A)) -> List(A)
-sortBy = <A: Type>(before, xs) => mergeSortBy<A>(before, xs)
+sortBy: <A: Type>(List(A), (A, A) -> Bool) -> List(A)
+sortBy = <A: Type>(xs, before) => mergeSortBy<A>(xs, before)
 
-sortOn: <A: Type, B: Type | Ord(B)>(A -> B, List(A)) -> List(A)
-sortOn = <A: Type, B: Type | Ord(B)>(key, xs) =>
-  sortBy<A>((left, right) => less(key(left), key(right)), xs)
+sortOn: <A: Type, B: Type | Ord(B)>(List(A), A -> B) -> List(A)
+sortOn = <A: Type, B: Type | Ord(B)>(xs, key) =>
+  sortBy<A>(xs, (left, right) => less(key(left), key(right)))
 
 sort: <A: Type | Ord(A)>(List(A)) -> List(A)
 sort = <A: Type | Ord(A)>(xs) =>
-  sortBy<A>((left, right) => less(left, right), xs)
+  sortBy<A>(xs, (left, right) => less(left, right))
 
-flatMapList: <A: Type, B: Type>(A -> List(B), List(A)) -> List(B)
+flatMapList: <A: Type, B: Type>(List(A), A -> List(B)) -> List(B)
 flatMapList <- <A: Type, B: Type>(
-  (f, @Nil) => Nil
-  <| (f, @Cons(x, xs)) => appendList<B>(f(x), flatMapList<A, B>(f, xs))
+  (@Nil, f) => Nil
+  <| (@Cons(x, xs), f) => appendList<B>(f(x), flatMapList<A, B>(xs, f))
 )
 
-flatMapMaybe: <A: Type, B: Type>(A -> Maybe(B), Maybe(A)) -> Maybe(B)
-flatMapMaybe = <A: Type, B: Type>(f, m) =>
+flatMapMaybe: <A: Type, B: Type>(Maybe(A), A -> Maybe(B)) -> Maybe(B)
+flatMapMaybe = <A: Type, B: Type>(m, f) =>
   m |> (
     (@Some(x)) => f(x)
     <| (@None) => None
   )
 
-flatMapResult: <A: Type, B: Type, E: Type>(A -> Result(B, E), Result(A, E)) ->
+flatMapResult: <A: Type, B: Type, E: Type>(Result(A, E), A -> Result(B, E)) ->
   Result(B, E)
-flatMapResult = <A: Type, B: Type, E: Type>(f, r) =>
+flatMapResult = <A: Type, B: Type, E: Type>(r, f) =>
   r |> (
     (@Ok(x)) => f(x)
     <| (@Err(e)) => Err(e)
   )
 
-zipWithList: <A: Type, B: Type, C: Type>((A, B) -> C, List(A), List(B)) ->
+zipWithList: <A: Type, B: Type, C: Type>(List(A), List(B), (A, B) -> C) ->
   List(C)
 zipWithList <- <A: Type, B: Type, C: Type>(
-  (f, @Nil, _) => Nil
-  <| (f, _, @Nil) => Nil
-  <| (f, @Cons(x, xs), @Cons(y, ys)) =>
-    Cons(f(x, y), zipWithList<A, B, C>(f, xs, ys))
+  (@Nil, _, f) => Nil
+  <| (_, @Nil, f) => Nil
+  <| (@Cons(x, xs), @Cons(y, ys), f) =>
+    Cons(f(x, y), zipWithList<A, B, C>(xs, ys, f))
 )
 
 Show = interface (A: Type) => { show: A -> String }
@@ -1422,8 +1402,8 @@ showStringLiteral: String -> String
 showStringLiteral = s =>
   showChar('"')
     + stringJoin(
-      "",
-      mapList<Char, String>((c: Char) => escapeStringChar(c), stringToChars(s))
+      mapList<Char, String>(stringToChars(s), (c: Char) => escapeStringChar(c)),
+      ""
     )
     + showChar('"')
 
@@ -1462,7 +1442,7 @@ Tail = interface (T: Type) => { tail: T -> Maybe(T) }
 Append = interface (T: Type) => { append: (T, T) -> T }
 
 Functor = interface (F: (A: Type) -> Type) => {
-  map: <A: Type, B: Type>(A -> B, F(A)) -> F(B)
+  map: <A: Type, B: Type>(F(A), A -> B) -> F(B)
 }
 
 Applicative = interface (F: (A: Type) -> Type | Functor(F)) => {
@@ -1471,11 +1451,11 @@ Applicative = interface (F: (A: Type) -> Type | Functor(F)) => {
 }
 
 Monad = interface (M: (A: Type) -> Type | Applicative(M)) => {
-  flatMap: <A: Type, B: Type>(A -> M(B), M(A)) -> M(B)
+  flatMap: <A: Type, B: Type>(M(A), A -> M(B)) -> M(B)
 }
 
 Zip = interface (F: (A: Type) -> Type) => {
-  zipWith: <A: Type, B: Type, C: Type>((A, B) -> C, F(A), F(B)) -> F(C)
+  zipWith: <A: Type, B: Type, C: Type>(F(A), F(B), (A, B) -> C) -> F(C)
 }
 
 impl Show(Int) = {
@@ -1580,9 +1560,9 @@ hashChar = c => hashCharIndex(c, hashCharTable, 0)
 hashString: String -> Int
 hashString = x =>
   foldl<Char, Int>(
-    (acc: Int, c: Char) => (acc * 31 + hashChar(c)) % 1000000007,
+    stringToChars(x),
     0,
-    stringToChars(x)
+    (acc: Int, c: Char) => (acc * 31 + hashChar(c)) % 1000000007
   )
 
 impl Hash(Int) = {
@@ -1819,71 +1799,71 @@ impl Sized(String) = {
 }
 
 impl Functor(List) = {
-  map = <A: Type, B: Type>(f, xs) => mapList<A, B>(f, xs)
+  map = <A: Type, B: Type>(xs, f) => mapList<A, B>(xs, f)
 }
 
 impl Functor(Maybe) = {
-  map = <A: Type, B: Type>(f, m) => mapMaybe<A, B>(f, m)
+  map = <A: Type, B: Type>(m, f) => mapMaybe<A, B>(m, f)
 }
 
 impl Applicative(List) = {
   pure = <A: Type>(x) => Cons(x, Nil),
   ap = <A: Type, B: Type>(fs, xs) =>
-    flatMapList<A -> B, B>(f => mapList<A, B>(f, xs), fs)
+    flatMapList<A -> B, B>(fs, f => mapList<A, B>(xs, f))
 }
 
 impl Applicative(Maybe) = {
   pure = <A: Type>(x) => Some(x),
   ap = <A: Type, B: Type>(mf, mx) =>
     mf |> (
-      (@Some(f)) => mapMaybe<A, B>(f, mx)
+      (@Some(f)) => mapMaybe<A, B>(mx, f)
       <| (@None) => None
     )
 }
 
 impl Monad(List) = {
-  flatMap = <A: Type, B: Type>(f, xs) => flatMapList<A, B>(f, xs)
+  flatMap = <A: Type, B: Type>(xs, f) => flatMapList<A, B>(xs, f)
 }
 
 impl Monad(Maybe) = {
-  flatMap = <A: Type, B: Type>(f, m) => flatMapMaybe<A, B>(f, m)
+  flatMap = <A: Type, B: Type>(m, f) => flatMapMaybe<A, B>(m, f)
 }
 
 impl Zip(List) = {
-  zipWith = <A: Type, B: Type, C: Type>(f, xs, ys) =>
-    zipWithList<A, B, C>(f, xs, ys)
+  zipWith = <A: Type, B: Type, C: Type>(xs, ys, f) =>
+    zipWithList<A, B, C>(xs, ys, f)
 }
 
 impl <E: Type> Functor((A: Type) => Result(A, E)) = {
-  map = <A: Type, B: Type>(f, r) => mapResult<A, B, E>(f, r)
+  map = <A: Type, B: Type>(r, f) => mapResult<A, B, E>(r, f)
 }
 
 impl <E: Type> Applicative((A: Type) => Result(A, E)) = {
   pure = <A: Type>(x) => Ok(x),
   ap = <A: Type, B: Type>(mf, mx) =>
     mf |> (
-      (@Ok(f)) => mapResult<A, B, E>(f, mx)
+      (@Ok(f)) => mapResult<A, B, E>(mx, f)
       <| (@Err(e)) => Err(e)
     )
 }
 
 impl <E: Type> Monad((A: Type) => Result(A, E)) = {
-  flatMap = <A: Type, B: Type>(f, r) => flatMapResult<A, B, E>(f, r)
+  flatMap = <A: Type, B: Type>(r, f) => flatMapResult<A, B, E>(r, f)
 }
 
 impl <n: Nat> Functor((A: Type) => Vect(n, A)) = {
-  map = <A: Type, B: Type>(f, xs) => mapVect<A, B, n>(f, xs)
+  map = <A: Type, B: Type>(xs, f) => mapVect<A, B, n>(xs, f)
 }
 
 impl <n: Nat> Applicative((A: Type) => Vect(n, A)) = {
   pure = <A: Type>(x) => replicate<A>(n, x),
   ap = <A: Type, B: Type>(fs, xs) =>
-    zipWithVect<A -> B, A, B, n>((f, x) => f(x), fs, xs)
+    zipWithVect<A -> B, A, B, n>(fs, xs, (f, x) => f(x))
 }
 
 impl <n: Nat> Zip((A: Type) => Vect(n, A)) = {
-  zipWith = <A: Type, B: Type, C: Type>(f, xs, ys) =>
-    zipWithVect<A, B, C, n>(f, xs, ys)
+  zipWith = <A: Type, B: Type, C: Type>(xs, ys, f) =>
+    zipWithVect<A, B, C, n>(xs, ys, f)
 }
 
 impl <n: Nat, A: Type> Sized(Vect(n, A)) = {
@@ -1945,12 +1925,12 @@ impl <A: Type> Append(List(A)) = {
 SizedArray = (A: Type) => { n: Nat, arr: Array(n, A) }
 
 getSizedArray: <A: Type>(sa: SizedArray(A), i: Fin(sa.n)) -> A
-getSizedArray = <A: Type>(sa, i) => arrayAt(i, sa.arr)
+getSizedArray = <A: Type>(sa, i) => arrayAt(sa.arr, i)
 
 SizedVect = (A: Type) => { n: Nat, vec: Vect(n, A) }
 
 getSizedVect: <A: Type>(sv: SizedVect(A), i: Fin(sv.n)) -> A
-getSizedVect = <A: Type>(sv, i) => arrayAt(i, arrayFromVect(sv.vec))
+getSizedVect = <A: Type>(sv, i) => arrayAt(arrayFromVect(sv.vec), i)
 
 Rel = (A: Type) => (A, A) -> Type
 

@@ -17,7 +17,7 @@ edit = tree =>
       TZ.right(leftChild) |> (
         (@None) => tree
         <| (@Some(rightChild)) =>
-          let updated = TZ.update(node(leaf(), 30, leaf()), rightChild) in
+          let updated = TZ.update(rightChild, node(leaf(), 30, leaf())) in
           TZ.toTree(updated)
       )
   )

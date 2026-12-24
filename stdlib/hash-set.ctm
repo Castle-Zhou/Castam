@@ -12,8 +12,8 @@ hashSetFromMap = <A: Type>(m) => m as HashSet(A)
 hashSetItems: <A: Type>(HashSet(A)) -> List(A)
 hashSetItems = <A: Type>(s) =>
   mapList<Pair(A, Unit), A>(
-    (p: Pair(A, Unit)) => p.first,
-    HM.toList<A, Unit>(hashSetMap<A>(s))
+    HM.toList<A, Unit>(hashSetMap<A>(s)),
+    (p: Pair(A, Unit)) => p.first
   )
 
 emptyBy: <A: Type>((A, A) -> Bool, A -> Int) -> HashSet(A)
@@ -23,16 +23,16 @@ emptyBy = <A: Type>(same, hashKey) =>
 empty: <A: Type | Hash(A)>() -> HashSet(A)
 empty = <A: Type>() => hashSetFromMap<A>(HM.empty<A, Unit>())
 
-insert: <A: Type>(A, HashSet(A)) -> HashSet(A)
-insert = <A: Type>(x, s) =>
-  hashSetFromMap<A>(HM.insert<A, Unit>(x, {}, hashSetMap<A>(s)))
+insert: <A: Type>(HashSet(A), A) -> HashSet(A)
+insert = <A: Type>(s, x) =>
+  hashSetFromMap<A>(HM.insert<A, Unit>(hashSetMap<A>(s), x, {}))
 
-delete: <A: Type>(A, HashSet(A)) -> HashSet(A)
-delete = <A: Type>(x, s) =>
-  hashSetFromMap<A>(HM.delete<A, Unit>(x, hashSetMap<A>(s)))
+delete: <A: Type>(HashSet(A), A) -> HashSet(A)
+delete = <A: Type>(s, x) =>
+  hashSetFromMap<A>(HM.delete<A, Unit>(hashSetMap<A>(s), x))
 
-member: <A: Type>(A, HashSet(A)) -> Bool
-member = <A: Type>(x, s) => HM.member<A, Unit>(x, hashSetMap<A>(s))
+member: <A: Type>(HashSet(A), A) -> Bool
+member = <A: Type>(s, x) => HM.member<A, Unit>(hashSetMap<A>(s), x)
 
 toList: <A: Type>(HashSet(A)) -> List(A)
 toList = <A: Type>(s) => hashSetItems<A>(s)
@@ -40,21 +40,21 @@ toList = <A: Type>(s) => hashSetItems<A>(s)
 isEmpty: <A: Type>(HashSet(A)) -> Bool
 isEmpty = <A: Type>(s) => HM.isEmpty<A, Unit>(hashSetMap<A>(s))
 
-filterSet: <A: Type>(A -> Bool, HashSet(A)) -> HashSet(A)
-filterSet = <A: Type>(p, s) =>
+filterSet: <A: Type>(HashSet(A), A -> Bool) -> HashSet(A)
+filterSet = <A: Type>(s, p) =>
   hashSetFromMap<A>(
     HM.filterEntries<A, Unit>(
-      (entry: Pair(A, Unit)) => p(entry.first),
-      hashSetMap<A>(s)
+      hashSetMap<A>(s),
+      (entry: Pair(A, Unit)) => p(entry.first)
     )
   )
 
 fromListBy: <A: Type>((A, A) -> Bool, A -> Int, List(A)) -> HashSet(A)
 fromListBy = <A: Type>(same, hashKey, xs) =>
   foldr<A, HashSet(A)>(
-    (x: A, acc: HashSet(A)) => insert<A>(x, acc),
+    xs,
     emptyBy<A>(same, hashKey),
-    xs
+    (x: A, acc: HashSet(A)) => insert<A>(acc, x)
   )
 
 fromList: <A: Type | Hash(A)>(List(A)) -> HashSet(A)
@@ -64,27 +64,27 @@ fromList = <A: Type>(xs) =>
 union: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
 union = <A: Type>(left, right) =>
   foldl<A, HashSet(A)>(
-    (acc: HashSet(A), x: A) => insert<A>(x, acc),
+    hashSetItems<A>(left),
     right,
-    hashSetItems<A>(left)
+    (acc: HashSet(A), x: A) => insert<A>(acc, x)
   )
 
 intersection: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
 intersection = <A: Type>(left, right) =>
   foldl<A, HashSet(A)>(
-    (acc: HashSet(A), x: A) =>
-      if member<A>(x, right) then acc else delete<A>(x, acc),
+    hashSetItems<A>(left),
     left,
-    hashSetItems<A>(left)
+    (acc: HashSet(A), x: A) =>
+      if member<A>(right, x) then acc else delete<A>(acc, x)
   )
 
 difference: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
 difference = <A: Type>(left, right) =>
   foldl<A, HashSet(A)>(
-    (acc: HashSet(A), x: A) =>
-      if member<A>(x, right) then delete<A>(x, acc) else acc,
+    hashSetItems<A>(left),
     left,
-    hashSetItems<A>(left)
+    (acc: HashSet(A), x: A) =>
+      if member<A>(right, x) then delete<A>(acc, x) else acc
   )
 
 impl <A: Type> Sized(HashSet(A)) = {

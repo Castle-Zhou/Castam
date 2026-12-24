@@ -773,13 +773,13 @@ main = w0 =>
              (modules-format-project
               "Arr = import(\"std:array\")
 arr: Array(3, Int) = [1, 2, 3]
-updated: Array(3, Int) = Arr.modify(1, 9, arr)
-main: () -> Int = () => Arr.at(1, updated) + Arr.at(1, arr)")))
+updated: Array(3, Int) = Arr.modify(arr, 1, 9)
+main: () -> Int = () => Arr.at(updated, 1) + Arr.at(arr, 1)")))
   (is (equal "[1, 9, 3]"
              (modules-format-project
               "Arr = import(\"std:array\")
 arr: Array(3, Int) = [1, 2, 3]
-main: () -> Array(3, Int) = () => Arr.modify(1, 9, arr)")))
+main: () -> Array(3, Int) = () => Arr.modify(arr, 1, 9)")))
   (is (equal "[4, 5, 6]"
              (modules-format-project
               "Arr = import(\"std:array\")
@@ -791,7 +791,7 @@ main: () -> Vect(3, Int) = () => Arr.toVect(arr)")))
               "Arr = import(\"std:array\")
 vec: Vect(3, Int) = [4, 5, 6]
 arr: Array(3, Int) = Arr.fromVect(vec)
-main: () -> Int = () => Arr.at(2, arr)")))
+main: () -> Int = () => Arr.at(arr, 2)")))
   (is (equal "\"some\""
              (modules-format-project
               "Arr = import(\"std:array\")
@@ -799,7 +799,7 @@ arr: Array(3, Int) = [1, 2, 3]
 describe: Maybe(Int) -> String =
   (@Some(x)) => \"some\"
   <| (@None) => \"none\"
-main: () -> String = () => describe(Arr.getAt(3, 1, arr))")))
+main: () -> String = () => describe(Arr.getAt(arr, 1))")))
   (is (equal "\"none\""
              (modules-format-project
               "Arr = import(\"std:array\")
@@ -807,17 +807,17 @@ arr: Array(3, Int) = [1, 2, 3]
 describe: Maybe(Int) -> String =
   (@Some(x)) => \"some\"
   <| (@None) => \"none\"
-main: () -> String = () => describe(Arr.getAt(3, 5, arr))")))
+main: () -> String = () => describe(Arr.getAt(arr, 5))")))
   (is (equal "Some([2, 3])"
              (modules-format-project
               "Arr = import(\"std:array\")
 arr: Array(3, Int) = [1, 2, 3]
-main: () -> Maybe(Array(2, Int)) = () => Arr.slice(1, 2, arr)")))
+main: () -> Maybe(Array(2, Int)) = () => Arr.slice(arr, 1, 2)")))
   (is (equal "None"
              (modules-format-project
               "Arr = import(\"std:array\")
 arr: Array(3, Int) = [1, 2, 3]
-main: () -> Maybe(Array(2, Int)) = () => Arr.slice(2, 2, arr)")))
+main: () -> Maybe(Array(2, Int)) = () => Arr.slice(arr, 2, 2)")))
   (is (eq :type-mismatch
           (modules-diagnostic-code
            (castam:check-source "bad: Array(3, Int) = [1, 2]"))))
@@ -828,7 +828,7 @@ main: () -> Maybe(Array(2, Int)) = () => Arr.slice(2, 2, arr)")))
           (modules-check-project-code
            "Arr = import(\"std:array\")
 arr: Array(3, Int) = [1, 2, 3]
-main: () -> Int = () => Arr.at(3, arr)"))))
+main: () -> Int = () => Arr.at(arr, 3)"))))
 
 (test modules-int-parse-oracle
   (is (equal "42"
@@ -1511,7 +1511,7 @@ main: () -> Maybe(Int) = () => M.head<Int>(M.empty<Int>())"
             "inserted"
             "M = import(\"std:heap\")
 main: () -> List(Int) = () =>
-  M.toList<Int>(M.insert<Int>(2, M.insert<Int>(1, M.empty<Int>())))"
+  M.toList<Int>(M.insert<Int>(M.insert<Int>(M.empty<Int>(), 1), 2))"
             "fromlist"
             "M = import(\"std:heap\")
 main: () -> Maybe(Int) = () => M.head<Int>(M.fromList<Int>([3, 3, 1]))"

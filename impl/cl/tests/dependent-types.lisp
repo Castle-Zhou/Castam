@@ -1301,7 +1301,7 @@ main: () -> List(Int) = () => everyOther<Int>([1, 2, 3, 4])")))
           (elab-code "badEsc: total (Nat -> List(Nat))
 badEsc <-
   (@Z) => Nil
-  <| (@S(k)) => map((x: Nat) => x, badEsc(k))
+  <| (@S(k)) => map(badEsc(k), (x: Nat) => x)
 badEsc2: total (Nat -> Nat)
 badEsc2 <-
   (@Z) => Z

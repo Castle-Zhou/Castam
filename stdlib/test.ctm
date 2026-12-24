@@ -36,13 +36,12 @@ testEach: <A: Type>(String, List(A), A -> TestResult) -> Test
 testEach = <A: Type>(name, items, body) =>
   Group(testEachLoop<A>(name, 1, items, body))
 
-expectEq: <A: Type | Eq(A) & Show(A)>(A) -> A -> TestResult
-expectEq = <A: Type | Eq(A) & Show(A)>(expected) =>
-  actual =>
-    if eq(expected, actual) then
-      Pass
-    else
-      Fail(["expected: " + show(expected) + "\nactual:   " + show(actual)])
+expectEq: <A: Type | Eq(A) & Show(A)>(A, A) -> TestResult
+expectEq = <A: Type | Eq(A) & Show(A)>(actual, expected) =>
+  if eq(actual, expected) then
+    Pass
+  else
+    Fail(["expected: " + show(expected) + "\nactual:   " + show(actual)])
 
 expectTrue: Bool -> TestResult
 expectTrue = cond => if cond then Pass else Fail(["expected True, got False"])

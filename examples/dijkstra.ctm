@@ -22,7 +22,7 @@ better = (candidate, previous) =>
 
 isCurrent: (Entry, Map(Int, Int)) -> Bool
 isCurrent = (entry, dists) =>
-  MapM.lookup<Int, Int>(entry.vertex, dists) |> (
+  MapM.lookup<Int, Int>(dists, entry.vertex) |> (
     (@Some(value)) => value == entry.dist
     <| (@None) => False
   )
@@ -37,12 +37,12 @@ rowAt <- (n, rows) =>
 relaxEdge: (Entry, Pair(Int, Int), Map(Int, Int), Heap(Entry)) -> RelaxResult
 relaxEdge = (current, edge, dists, heap) =>
   let candidate = current.dist + edge.second in
-  let previous = MapM.lookup<Int, Int>(edge.first, dists) in
+  let previous = MapM.lookup<Int, Int>(dists, edge.first) in
   if better(candidate, previous) then {
-    dists = MapM.insert<Int, Int>(edge.first, candidate, dists),
+    dists = MapM.insert<Int, Int>(dists, edge.first, candidate),
     heap = HeapM.insert<Entry>(
-      { dist = candidate, vertex = edge.first } as Entry,
-      heap
+      heap,
+      { dist = candidate, vertex = edge.first } as Entry
     )
   } else { dists = dists, heap = heap }
 
@@ -81,10 +81,10 @@ dijkstra: (Graph, Int) -> Map(Int, Int)
 dijkstra = (graph, source) =>
   run(
     graph,
-    MapM.insert<Int, Int>(source, 0, MapM.empty<Int, Int>()),
+    MapM.insert<Int, Int>(MapM.empty<Int, Int>(), source, 0),
     HeapM.insert<Entry>(
-      { dist = 0, vertex = source } as Entry,
-      HeapM.emptyBy<Entry>(lessEntry)
+      HeapM.emptyBy<Entry>(lessEntry),
+      { dist = 0, vertex = source } as Entry
     )
   )
 
@@ -107,11 +107,11 @@ main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ world, io, _ = args } = os.start(w0) in
   let text = Str.join(
-    ", ",
     mapList<Pair(Int, Int), String>(
-      formatDist,
-      MapM.toList<Int, Int>(dijkstra(graph, 0))
-    )
+      MapM.toList<Int, Int>(dijkstra(graph, 0)),
+      formatDist
+    ),
+    ", "
   ) in
   do (io, world) {
     let! _ = os.println(io, text) in

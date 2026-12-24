@@ -1,7 +1,7 @@
 length: String -> Nat
 length = stringLength
 
-charAt: (Nat, String) -> Maybe(Char)
+charAt: (String, Nat) -> Maybe(Char)
 charAt = stringCharAt
 
 toChars: String -> List(Char)
@@ -10,7 +10,7 @@ toChars = stringToChars
 fromChars: List(Char) -> String
 fromChars = stringFromChars
 
-substring: (Nat, Nat, String) -> String
+substring: (String, Nat, Nat) -> String
 substring = stringSubstring
 
 lines: String -> List(String)
@@ -22,7 +22,7 @@ words = stringWords
 split: (String, String) -> List(String)
 split = stringSplit
 
-join: (String, List(String)) -> String
+join: (List(String), String) -> String
 join = stringJoin
 
 trim: String -> String
@@ -83,10 +83,10 @@ lastIndexOf = (haystack, needle) =>
 
 replace: (String, String, String) -> String
 replace = (haystack, needle, replacement) =>
-  stringJoin(replacement, stringSplit(haystack, needle))
+  stringJoin(stringSplit(haystack, needle), replacement)
 
 repeat: (String, Nat) -> String
-repeat = (text, count) => stringJoin("", replicateList<String>(count, text))
+repeat = (text, count) => stringJoin(replicateList<String>(count, text), "")
 
 padStart: (String, Nat, String) -> String
 padStart = (text, width, pad) =>
@@ -98,7 +98,7 @@ padStart = (text, width, pad) =>
   else
     let needed = natSub(width, textLen) in
     let chunk = repeat(pad, needed) in
-    stringSubstring(Z, needed, chunk) + text
+    stringSubstring(chunk, Z, needed) + text
 
 padEnd: (String, Nat, String) -> String
 padEnd = (text, width, pad) =>
@@ -110,10 +110,10 @@ padEnd = (text, width, pad) =>
   else
     let needed = natSub(width, textLen) in
     let chunk = repeat(pad, needed) in
-    text + stringSubstring(Z, needed, chunk)
+    text + stringSubstring(chunk, Z, needed)
 
 stringConcat: List(String) -> String
-stringConcat = xs => stringJoin("", xs)
+stringConcat = xs => stringJoin(xs, "")
 
 export {
   length,

@@ -1,6 +1,6 @@
 digitChar: Int -> Char
 digitChar = d =>
-  stringCharAt(intMeasure(d), "0123456789abcdefghijklmnopqrstuvwxyz") |> (
+  stringCharAt("0123456789abcdefghijklmnopqrstuvwxyz", intMeasure(d)) |> (
     (@Some(c)) => c
     <| (@None) => '0'
   )

@@ -38,14 +38,14 @@ emptySpool: SpoolState = {
 
 addNormal: (PrintJob, SpoolState) -> SpoolState
 addNormal = (job, state) => {
-  tray = D.pushBack<PrintJob>(job, state.tray),
+  tray = D.pushBack<PrintJob>(state.tray, job),
   printed = state.printed,
   cancelled = state.cancelled
 }
 
 addUrgent: (PrintJob, SpoolState) -> SpoolState
 addUrgent = (job, state) => {
-  tray = D.pushFront<PrintJob>(job, state.tray),
+  tray = D.pushFront<PrintJob>(state.tray, job),
   printed = state.printed,
   cancelled = state.cancelled
 }
@@ -57,7 +57,7 @@ printNext = state =>
     <| (@Some(popped)) =>
       let nextState = {
         tray = popped.next,
-        printed = Q.push<PrintJob>(popped.value, state.printed),
+        printed = Q.push<PrintJob>(state.printed, popped.value),
         cancelled = state.cancelled
       } in
       { state = nextState, message = "printed " + jobLabel(popped.value) }
@@ -71,7 +71,7 @@ cancelLast = state =>
       let nextState = {
         tray = popped.next,
         printed = state.printed,
-        cancelled = St.push<PrintJob>(popped.value, state.cancelled)
+        cancelled = St.push<PrintJob>(state.cancelled, popped.value)
       } in
       { state = nextState, message = "cancelled " + jobLabel(popped.value) }
   )
@@ -82,7 +82,7 @@ restoreLast = state =>
     (@None) => { state = state, message = "no cancelled jobs" }
     <| (@Some(popped)) =>
       let nextState = {
-        tray = D.pushBack<PrintJob>(popped.value, state.tray),
+        tray = D.pushBack<PrintJob>(state.tray, popped.value),
         printed = state.printed,
         cancelled = popped.next
       } in
@@ -117,7 +117,7 @@ runScript <- (commands, state, log) =>
 
 showJobs: List(PrintJob) -> String
 showJobs = jobs =>
-  "[" + Str.join(", ", mapList<PrintJob, String>(jobLabel, jobs)) + "]"
+  "[" + Str.join(mapList<PrintJob, String>(jobs, jobLabel), ", ") + "]"
 
 script: List(Command) = [
   AddNormal("report", 12),

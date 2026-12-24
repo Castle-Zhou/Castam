@@ -171,9 +171,9 @@ treeToList = <K: Type, V: Type>(tree) => treeToListAcc<K, V>(tree, Nil)
 treeFromList: <K: Type, V: Type>((K, K) -> Bool, List(Pair(K, V))) -> Tree(K, V)
 treeFromList = <K: Type, V: Type>(less, pairs) =>
   foldr<Pair(K, V), Tree(K, V)>(
-    (p, acc) => insertTree<K, V>(less, p.first, p.second, acc),
+    pairs,
     TEmpty,
-    pairs
+    (p, acc) => insertTree<K, V>(less, p.first, p.second, acc)
   )
 
 emptyBy: <K: Type, V: Type>((K, K) -> Bool) -> Map(K, V)
@@ -187,38 +187,38 @@ empty: <K: Type, V: Type | Ord(K)>() -> Map(K, V)
 empty = <K: Type, V: Type>() =>
   emptyBy<K, V>((left: K, right: K) => less(left, right))
 
-insert: <K: Type, V: Type>(K, V, Map(K, V)) -> Map(K, V)
-insert = <K: Type, V: Type>(k, v, m) =>
+insert: <K: Type, V: Type>(Map(K, V), K, V) -> Map(K, V)
+insert = <K: Type, V: Type>(m, k, v) =>
   let parts = mapParts<K, V>(m) in
   mapFromParts<K, V>(parts.less, insertTree<K, V>(parts.less, k, v, parts.tree))
 
-lookup: <K: Type, V: Type>(K, Map(K, V)) -> Maybe(V)
-lookup = <K: Type, V: Type>(k, m) =>
+lookup: <K: Type, V: Type>(Map(K, V), K) -> Maybe(V)
+lookup = <K: Type, V: Type>(m, k) =>
   let parts = mapParts<K, V>(m) in
   lookupTree<K, V>(parts.less, k, parts.tree)
 
-delete: <K: Type, V: Type>(K, Map(K, V)) -> Map(K, V)
-delete = <K: Type, V: Type>(k, m) =>
+delete: <K: Type, V: Type>(Map(K, V), K) -> Map(K, V)
+delete = <K: Type, V: Type>(m, k) =>
   let parts = mapParts<K, V>(m) in
   mapFromParts<K, V>(parts.less, deleteTree<K, V>(parts.less, k, parts.tree))
 
-member: <K: Type, V: Type>(K, Map(K, V)) -> Bool
-member = <K: Type, V: Type>(k, m) =>
+member: <K: Type, V: Type>(Map(K, V), K) -> Bool
+member = <K: Type, V: Type>(m, k) =>
   let parts = mapParts<K, V>(m) in
   isSome(lookupTree<K, V>(parts.less, k, parts.tree))
 
 keys: <K: Type, V: Type>(Map(K, V)) -> List(K)
 keys = <K: Type, V: Type>(m) =>
   mapList<Pair(K, V), K>(
-    (p: Pair(K, V)) => p.first,
-    treeToList<K, V>(mapTree<K, V>(m))
+    treeToList<K, V>(mapTree<K, V>(m)),
+    (p: Pair(K, V)) => p.first
   )
 
 values: <K: Type, V: Type>(Map(K, V)) -> List(V)
 values = <K: Type, V: Type>(m) =>
   mapList<Pair(K, V), V>(
-    (p: Pair(K, V)) => p.second,
-    treeToList<K, V>(mapTree<K, V>(m))
+    treeToList<K, V>(mapTree<K, V>(m)),
+    (p: Pair(K, V)) => p.second
   )
 
 toList: <K: Type, V: Type>(Map(K, V)) -> List(Pair(K, V))
@@ -237,32 +237,32 @@ fromList: <K: Type, V: Type | Ord(K)>(List(Pair(K, V))) -> Map(K, V)
 fromList = <K: Type, V: Type>(pairs) =>
   fromListBy<K, V>((left: K, right: K) => less(left, right), pairs)
 
-mapValues: <K: Type, V: Type, W: Type>(V -> W, Map(K, V)) -> Map(K, W)
-mapValues = <K: Type, V: Type, W: Type>(f, m) =>
+mapValues: <K: Type, V: Type, W: Type>(Map(K, V), V -> W) -> Map(K, W)
+mapValues = <K: Type, V: Type, W: Type>(m, f) =>
   fromListBy<K, W>(
     mapLess<K, V>(m),
     mapList<Pair(K, V), Pair(K, W)>(
-      (p: Pair(K, V)) => { first = p.first, second = f(p.second) },
-      toList<K, V>(m)
+      toList<K, V>(m),
+      (p: Pair(K, V)) => { first = p.first, second = f(p.second) }
     )
   )
 
-filterPairs: <K: Type, V: Type>(Pair(K, V) -> Bool, List(Pair(K, V))) ->
+filterPairs: <K: Type, V: Type>(List(Pair(K, V)), Pair(K, V) -> Bool) ->
   List(Pair(K, V))
-filterPairs = <K: Type, V: Type>(p, pairs) => filter<Pair(K, V)>(p, pairs)
+filterPairs = <K: Type, V: Type>(pairs, p) => filter<Pair(K, V)>(pairs, p)
 
-filterEntries: <K: Type, V: Type>(Pair(K, V) -> Bool, Map(K, V)) -> Map(K, V)
-filterEntries = <K: Type, V: Type>(p, m) =>
-  fromListBy<K, V>(mapLess<K, V>(m), filterPairs<K, V>(p, toList<K, V>(m)))
+filterEntries: <K: Type, V: Type>(Map(K, V), Pair(K, V) -> Bool) -> Map(K, V)
+filterEntries = <K: Type, V: Type>(m, p) =>
+  fromListBy<K, V>(mapLess<K, V>(m), filterPairs<K, V>(toList<K, V>(m), p))
 
 foldEntries: <K: Type, V: Type, Acc: Type>(
-  (Acc, Pair(K, V)) -> Acc,
+  Map(K, V),
   Acc,
-  Map(K, V)
+  (Acc, Pair(K, V)) -> Acc
 ) ->
   Acc
-foldEntries = <K: Type, V: Type, Acc: Type>(f, acc, m) =>
-  foldl<Pair(K, V), Acc>(f, acc, toList<K, V>(m))
+foldEntries = <K: Type, V: Type, Acc: Type>(m, acc, f) =>
+  foldl<Pair(K, V), Acc>(toList<K, V>(m), acc, f)
 
 impl <K: Type, V: Type> Sized(Map(K, V)) = {
   length = m => lengthList<Pair(K, V)>(treeToList<K, V>(mapTree<K, V>(m)))

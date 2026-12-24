@@ -17,13 +17,13 @@ isEmptyList <- <A: Type>(
 empty: <A: Type>() -> Deque(A)
 empty = <A: Type>() => dequeFromParts<A>(Nil, Nil)
 
-pushFront: <A: Type>(A, Deque(A)) -> Deque(A)
-pushFront = <A: Type>(x, d) =>
+pushFront: <A: Type>(Deque(A), A) -> Deque(A)
+pushFront = <A: Type>(d, x) =>
   let parts = dequeParts<A>(d) in
   dequeFromParts<A>(Cons(x, parts.front), parts.back)
 
-pushBack: <A: Type>(A, Deque(A)) -> Deque(A)
-pushBack = <A: Type>(x, d) =>
+pushBack: <A: Type>(Deque(A), A) -> Deque(A)
+pushBack = <A: Type>(d, x) =>
   let parts = dequeParts<A>(d) in
   dequeFromParts<A>(parts.front, Cons(x, parts.back))
 
@@ -39,8 +39,8 @@ popFront = <A: Type>(d) =>
         <| (@Cons(_, _)) =>
           let all = reverse<A>(parts.back) in
           let k = half(S(lengthList<A>(all))) in
-          let left = take<A>(k, all) in
-          let right = drop<A>(k, all) in
+          let left = take<A>(all, k) in
+          let right = drop<A>(all, k) in
           left |> (
             (@Cons(y, ys)) =>
               Some(
@@ -62,8 +62,8 @@ popBack = <A: Type>(d) =>
         (@Nil) => None
         <| (@Cons(_, _)) =>
           let k = half(lengthList<A>(parts.front)) in
-          let left = take<A>(k, parts.front) in
-          let right = drop<A>(k, parts.front) in
+          let left = take<A>(parts.front, k) in
+          let right = drop<A>(parts.front, k) in
           reverse<A>(right) |> (
             (@Cons(y, ys)) =>
               Some({ value = y, next = dequeFromParts<A>(left, ys) })

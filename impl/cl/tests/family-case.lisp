@@ -262,6 +262,6 @@
              "eqProof: Equal<Vect(1, Int)>(tailVect<Int, 1>(Cons(5, Cons(6, Nil))), Cons(6, Nil)) = Refl"
              "eqProof: Equal<List(Int)>(toListVect<Int, 2>(Cons(5, Cons(6, Nil))), Cons(5, Cons(6, Nil))) = Refl"
              "eqProof: Equal<Vect(2, Int)>(appendVect<Int, 1, 1>(Cons(1, Nil), Cons(2, Nil)), Cons(1, Cons(2, Nil))) = Refl"
-             "f: Nat -> Nat = (x) => S(x)~%eqProof: Equal<Vect(2, Nat)>(mapVect<Nat, Nat, 2>(f, Cons(S(Z), Cons(Z, Nil))), Cons(S(S(Z)), Cons(S(Z), Nil))) = Refl"
-             "eqProof: Equal<Vect(2, Nat)>(zipWithVect<Nat, Nat, Nat, 2>((a, b) => plus(a, b), Cons(S(Z), Cons(Z, Nil)), Cons(S(S(Z)), Cons(S(Z), Nil))), Cons(S(S(S(Z))), Cons(S(Z), Nil))) = Refl"))
+             "f: Nat -> Nat = (x) => S(x)~%eqProof: Equal<Vect(2, Nat)>(mapVect<Nat, Nat, 2>(Cons(S(Z), Cons(Z, Nil)), f), Cons(S(S(Z)), Cons(S(Z), Nil))) = Refl"
+             "eqProof: Equal<Vect(2, Nat)>(zipWithVect<Nat, Nat, Nat, 2>(Cons(S(Z), Cons(Z, Nil)), Cons(S(S(Z)), Cons(S(Z), Nil)), (a, b) => plus(a, b)), Cons(S(S(S(Z))), Cons(S(Z), Nil))) = Refl"))
     (is (null (fc-check-code (format nil "~A~%main: () -> Int = () => 0~%" (format nil body)))))))

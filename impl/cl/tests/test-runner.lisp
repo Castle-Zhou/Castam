@@ -82,7 +82,7 @@ export { tests }")
 encode: Int -> String = n => if eq(n, 1) then \"I\" else \"??\"
 tests: List(Test) = [
   suite(\"roman\", [
-    testEach(\"encode\", [1, 2], n => expectEq(\"I\")(encode(n))),
+    testEach(\"encode\", [1, 2], n => expectEq(encode(n), \"I\")),
     skip(\"large numbers\", () => fail(\"not run\"))
   ])
 ]
@@ -147,7 +147,7 @@ export { double }")
 import(\"src/math\")
 tests: List(Test) = [
   suite(\"math\", [
-    test(\"alpha double\", () => expectEq(4)(double(2))),
+    test(\"alpha double\", () => expectEq(double(2), 4)),
     test(\"other\", () => fail(\"should not run when filtered\"))
   ])
 ]
@@ -193,8 +193,8 @@ export { tests }")
                        (format nil "import(\"std:test\")
 boom: Int -> Int = x => x / 0
 tests: List(Test) = [
-  test(\"pure crash\", () => expectEq(1)(boom(1))),
-  test(\"pure after crash\", () => expectEq(2)(1 + 1)),
+  test(\"pure crash\", () => expectEq(boom(1), 1)),
+  test(\"pure after crash\", () => expectEq(1 + 1, 2)),
   testIO(\"io write and read\", io0 =>
     let @{ wres = result, io1 = io } = os.writeFile(io0, ~S, \"hello io\") in
     wres |> (
@@ -203,7 +203,7 @@ tests: List(Test) = [
         let @{ rres = result, io2 = io } = os.readFile(io1, ~S) in
         rres |> (
           (@Err(_)) => { result = fail(\"read failed\"), io = io2 }
-          <| (@Ok(text)) => { result = expectEq(\"hello io\")(text), io = io2 }
+          <| (@Ok(text)) => { result = expectEq(text, \"hello io\"), io = io2 }
         )
     )
   ),
@@ -216,7 +216,7 @@ tests: List(Test) = [
         let @{ tx = tx, rx = rx, io3 = io } = channel<Int>(io2, 1) in
         let @{ recv = result, io4 = io } = channelRecv<Int>(rx, io3) in
         recv |> (
-          (@Msg(v, _)) => { result = expectEq(1)(v), io = io4 }
+          (@Msg(v, _)) => { result = expectEq(v, 1), io = io4 }
           <| (@Closed) => { result = fail(\"closed\"), io = io4 }
         )
     )
@@ -230,7 +230,7 @@ tests: List(Test) = [
         let @{ rres = result, io3 = io } = channelRecv<Int>(rx, io2) in
         rres |> (
           (@Closed) => { result = fail(\"recv closed\"), io = io3 }
-          <| (@Msg(v, _)) => { result = expectEq(7)(v), io = io3 }
+          <| (@Msg(v, _)) => { result = expectEq(v, 7), io = io3 }
         )
     )
   )

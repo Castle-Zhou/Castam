@@ -68,16 +68,16 @@ renderTodo = items =>
   if hasNoTodos(items) then
     "(no todos)"
   else
-    Str.join("\n", renderItems(0, items))
+    Str.join(renderItems(0, items), "\n")
 
 encodeItem: TodoItem -> String
 encodeItem = item => (if item.done then "1" else "0") + "\t" + item.title
 
 encodeItems: TodoList -> List(String)
-encodeItems = items => mapList<TodoItem, String>(encodeItem, items)
+encodeItems = items => mapList<TodoItem, String>(items, encodeItem)
 
 encodeTodo: TodoList -> String
-encodeTodo = items => Str.join("\n", encodeItems(items))
+encodeTodo = items => Str.join(encodeItems(items), "\n")
 
 addItem: (String, TodoList) -> TodoList
 addItem <-
@@ -110,7 +110,7 @@ restOf: List(String) -> List(String)
 restOf = (@Nil) => Nil <| (@Cons(_, rest)) => rest
 
 titleOf: List(String) -> String
-titleOf = args => Str.join(" ", args)
+titleOf = args => Str.join(args, " ")
 
 parseIndex: List(String) -> Maybe(Int)
 parseIndex = args =>

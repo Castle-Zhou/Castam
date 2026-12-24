@@ -11,5 +11,5 @@ ys: Array(2, Int) = Arr.fromVect([20, 30])
 arr = Arr.concat(xs, ys)
 
 main: () -> Int = () =>
-  let @Some(x) = Arr.getAt(3, 2, arr) else 0 in
+  let @Some(x) = Arr.getAt(arr, 2) else 0 in
   x

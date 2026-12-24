@@ -176,8 +176,8 @@ emptyOn = <A: Type, B: Type>(key) =>
 empty: <A: Type | Ord(A)>() -> Heap(A)
 empty = <A: Type>() => emptyBy<A>((x: A, y: A) => less(x, y))
 
-insert: <A: Type>(A, Heap(A)) -> Heap(A)
-insert = <A: Type>(x, h) =>
+insert: <A: Type>(Heap(A), A) -> Heap(A)
+insert = <A: Type>(h, x) =>
   heapReplaceTree<A>(h, insertTree<A>(heapLess<A>(h), x, heapTree<A>(h)))
 
 merge: <A: Type>(Heap(A), Heap(A)) -> Heap(A)
@@ -192,9 +192,9 @@ merge = <A: Type>(left, right) =>
     heapFromParts<A>(
       lp.less,
       foldl<A, HeapTree(A)>(
-        (acc: HeapTree(A), x: A) => insertTree<A>(lp.less, x, acc),
+        treeToList<A>(rp.tree),
         lp.tree,
-        treeToList<A>(rp.tree)
+        (acc: HeapTree(A), x: A) => insertTree<A>(lp.less, x, acc)
       )
     )
 
@@ -216,9 +216,9 @@ fromListBy = <A: Type>(less, xs) =>
   heapFromParts<A>(
     less,
     foldl<A, HeapTree(A)>(
-      (acc: HeapTree(A), x: A) => insertTree<A>(less, x, acc),
+      xs,
       HEmpty,
-      xs
+      (acc: HeapTree(A), x: A) => insertTree<A>(less, x, acc)
     )
   )
 

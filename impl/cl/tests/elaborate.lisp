@@ -432,7 +432,7 @@ impl LocalSized(Int) = {}")))
                 :key (lambda (entry) (getf entry :name))
                 :test #'string=)))
   (let* ((diagnostic
-           (elab-diagnostic "x: List(Int) = map(?, [1, 2, 3])"))
+           (elab-diagnostic "x: List(Int) = map([1, 2, 3], ?)"))
          (target (getf (castam::diagnostic-details diagnostic)
                        :target-type)))
     (is (eq :typed-hole (castam::diagnostic-code diagnostic)))

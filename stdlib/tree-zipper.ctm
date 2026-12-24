@@ -27,8 +27,8 @@ fromTree = <A: Type>(tree) => { tree = tree, path = AtRoot } as TreeZipper(A)
 focus: <A: Type>(TreeZipper(A)) -> Tree(A)
 focus = <A: Type>(z) => treeZipperParts<A>(z).tree
 
-update: <A: Type>(Tree(A), TreeZipper(A)) -> TreeZipper(A)
-update = <A: Type>(tree, z) =>
+update: <A: Type>(TreeZipper(A), Tree(A)) -> TreeZipper(A)
+update = <A: Type>(z, tree) =>
   let parts = treeZipperParts<A>(z) in
   { tree = tree, path = parts.path } as TreeZipper(A)
 

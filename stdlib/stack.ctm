@@ -7,8 +7,8 @@ stackItems = <A: Type>(s) => s as List(A)
 empty: <A: Type>() -> Stack(A)
 empty = <A: Type>() => Nil as Stack(A)
 
-push: <A: Type>(A, Stack(A)) -> Stack(A)
-push = <A: Type>(x, s) => Cons(x, stackItems<A>(s)) as Stack(A)
+push: <A: Type>(Stack(A), A) -> Stack(A)
+push = <A: Type>(s, x) => Cons(x, stackItems<A>(s)) as Stack(A)
 
 pop: <A: Type>(Stack(A)) -> Maybe({ value: A, next: Stack(A) })
 pop <- <A: Type>(s) =>

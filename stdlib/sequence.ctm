@@ -11,19 +11,19 @@ seqTree = <A: Type>(s) => s as FT.FingerTree(A)
 empty: <A: Type>() -> Sequence(A)
 empty = <A: Type>() => FT.empty<A>() as Sequence(A)
 
-cons: <A: Type>(A, Sequence(A)) -> Sequence(A)
-cons = <A: Type>(x, s) => FT.cons<A>(x, seqTree<A>(s)) as Sequence(A)
+cons: <A: Type>(Sequence(A), A) -> Sequence(A)
+cons = <A: Type>(s, x) => FT.cons<A>(seqTree<A>(s), x) as Sequence(A)
 
 snoc: <A: Type>(Sequence(A), A) -> Sequence(A)
 snoc = <A: Type>(s, x) => FT.snoc<A>(seqTree<A>(s), x) as Sequence(A)
 
-index: <A: Type>(Nat, Sequence(A)) -> Maybe(A)
-index = <A: Type>(n, s) => FT.index<A>(n, seqTree<A>(s))
+index: <A: Type>(Sequence(A), Nat) -> Maybe(A)
+index = <A: Type>(s, n) => FT.index<A>(seqTree<A>(s), n)
 
-splitAt: <A: Type>(Nat, Sequence(A)) ->
+splitAt: <A: Type>(Sequence(A), Nat) ->
   { left: Sequence(A), right: Sequence(A) }
-splitAt = <A: Type>(n, s) =>
-  let parts = FT.splitAt<A>(n, seqTree<A>(s)) in
+splitAt = <A: Type>(s, n) =>
+  let parts = FT.splitAt<A>(seqTree<A>(s), n) in
   { left = parts.left as Sequence(A), right = parts.right as Sequence(A) }
 
 toList: <A: Type>(Sequence(A)) -> List(A)
@@ -64,12 +64,12 @@ impl <A: Type> Listable(Sequence(A), A) = {
 }
 
 impl Zip(Sequence) = {
-  zipWith = <A: Type, B: Type, C: Type>(f, left, right) =>
+  zipWith = <A: Type, B: Type, C: Type>(left, right, f) =>
     FT.fromList<C>(
       zipWithList<A, B, C>(
-        f,
         FT.toList<A>(seqTree<A>(left)),
-        FT.toList<B>(seqTree<B>(right))
+        FT.toList<B>(seqTree<B>(right)),
+        f
       )
     ) as Sequence(C)
 }

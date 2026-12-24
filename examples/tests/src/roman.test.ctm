@@ -57,35 +57,35 @@ tests: List(Test) = [
       testEach(
         "encode",
         encodeCases,
-        c => toRoman(c.input) |> expectEq(Some(c.expected))
+        c => expectEq(toRoman(c.input), Some(c.expected))
       ),
       testEach(
         "decode",
         decodeCases,
-        c => fromRoman(c.input) |> expectEq(Some(c.expected))
+        c => fromRoman(c.input) |> `expectEq(_, Some(c.expected))`
       ),
       testEach(
         "roundTrip",
         roundTripInputs,
-        n => roundTrip(n) |> expectEq(Some(n))
+        n => expectEq(roundTrip(n), Some(n))
       ),
       testEach(
         "invalidEncode",
         invalidEncodeInputs,
-        n => toRoman(n) |> expectEq(None)
+        n => expectEq(toRoman(n), None)
       ),
       testEach(
         "invalidDecode",
         invalidDecodeInputs,
-        text => fromRoman(text) |> expectEq(None)
+        text => fromRoman(text) |> `expectEq(_, None)`
       ),
       test(
         "summary",
         () =>
           expectAll(
             [
-              toRoman(1994) |> expectEq(Some("MCMXCIV")),
-              fromRoman("MCMXCIV") |> expectEq(Some(1994)),
+              expectEq(toRoman(1994), Some("MCMXCIV")),
+              fromRoman("MCMXCIV") |> `expectEq(_, Some(1994))`,
               expectNone(toRoman(0)),
               expectNone(fromRoman("ABC"))
             ]

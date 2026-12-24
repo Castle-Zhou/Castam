@@ -212,8 +212,8 @@ toListAcc <- <A: Type>(
 empty: <A: Type>() -> FingerTree(A)
 empty = <A: Type>() => seqFromTree<A>(SEmpty)
 
-cons: <A: Type>(A, FingerTree(A)) -> FingerTree(A)
-cons = <A: Type>(x, tree) => seqFromTree<A>(consTree<A>(x, seqTree<A>(tree)))
+cons: <A: Type>(FingerTree(A), A) -> FingerTree(A)
+cons = <A: Type>(tree, x) => seqFromTree<A>(consTree<A>(x, seqTree<A>(tree)))
 
 snoc: <A: Type>(FingerTree(A), A) -> FingerTree(A)
 snoc = <A: Type>(tree, x) => seqFromTree<A>(snocTree<A>(x, seqTree<A>(tree)))
@@ -239,21 +239,21 @@ fromList: <A: Type>(List(A)) -> FingerTree(A)
 fromList = <A: Type>(xs) =>
   seqFromTree<A>(
     foldl<A, SeqTree(A)>(
-      (acc: SeqTree(A), x: A) => consTree<A>(x, acc),
+      reverse<A>(xs),
       SEmpty,
-      reverse<A>(xs)
+      (acc: SeqTree(A), x: A) => consTree<A>(x, acc)
     )
   )
 
 length: <A: Type>(FingerTree(A)) -> Nat
 length = <A: Type>(tree) => intMeasure(sizeOf<A>(seqTree<A>(tree)))
 
-index: <A: Type>(Nat, FingerTree(A)) -> Maybe(A)
-index = <A: Type>(n, tree) => indexTree<A>(natToInt(n), seqTree<A>(tree))
+index: <A: Type>(FingerTree(A), Nat) -> Maybe(A)
+index = <A: Type>(tree, n) => indexTree<A>(natToInt(n), seqTree<A>(tree))
 
-splitAt: <A: Type>(Nat, FingerTree(A)) ->
+splitAt: <A: Type>(FingerTree(A), Nat) ->
   { left: FingerTree(A), right: FingerTree(A) }
-splitAt = <A: Type>(n, tree) =>
+splitAt = <A: Type>(tree, n) =>
   let part = splitTree<A>(natToInt(n), seqTree<A>(tree)) in
   { left = seqFromTree<A>(part.left), right = seqFromTree<A>(part.right) }
 

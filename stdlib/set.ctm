@@ -12,14 +12,14 @@ setFromMap = <A: Type>(m) => m as Set(A)
 insertAll: <A: Type>(List(A), M.Map(A, Unit)) -> M.Map(A, Unit)
 insertAll <- <A: Type>(
   (@Nil, m) => m
-  <| (@Cons(x, xs), m) => insertAll<A>(xs, M.insert<A, Unit>(x, {}, m))
+  <| (@Cons(x, xs), m) => insertAll<A>(xs, M.insert<A, Unit>(m, x, {}))
 )
 
 setItems: <A: Type>(Set(A)) -> List(A)
 setItems = <A: Type>(s) =>
   mapList<Pair(A, Unit), A>(
-    (p: Pair(A, Unit)) => p.first,
-    M.toList<A, Unit>(setMap<A>(s))
+    M.toList<A, Unit>(setMap<A>(s)),
+    (p: Pair(A, Unit)) => p.first
   )
 
 emptyBy: <A: Type>((A, A) -> Bool) -> Set(A)
@@ -31,15 +31,15 @@ emptyOn = <A: Type, B: Type>(key) => setFromMap<A>(M.emptyOn<A, Unit, B>(key))
 empty: <A: Type | Ord(A)>() -> Set(A)
 empty = <A: Type>() => setFromMap<A>(M.empty<A, Unit>())
 
-insert: <A: Type>(A, Set(A)) -> Set(A)
-insert = <A: Type>(x, s) =>
-  setFromMap<A>(M.insert<A, Unit>(x, {}, setMap<A>(s)))
+insert: <A: Type>(Set(A), A) -> Set(A)
+insert = <A: Type>(s, x) =>
+  setFromMap<A>(M.insert<A, Unit>(setMap<A>(s), x, {}))
 
-delete: <A: Type>(A, Set(A)) -> Set(A)
-delete = <A: Type>(x, s) => setFromMap<A>(M.delete<A, Unit>(x, setMap<A>(s)))
+delete: <A: Type>(Set(A), A) -> Set(A)
+delete = <A: Type>(s, x) => setFromMap<A>(M.delete<A, Unit>(setMap<A>(s), x))
 
-member: <A: Type>(A, Set(A)) -> Bool
-member = <A: Type>(x, s) => M.member<A, Unit>(x, setMap<A>(s))
+member: <A: Type>(Set(A), A) -> Bool
+member = <A: Type>(s, x) => M.member<A, Unit>(setMap<A>(s), x)
 
 toList: <A: Type>(Set(A)) -> List(A)
 toList = <A: Type>(s) => setItems<A>(s)
@@ -47,12 +47,12 @@ toList = <A: Type>(s) => setItems<A>(s)
 isEmpty: <A: Type>(Set(A)) -> Bool
 isEmpty = <A: Type>(s) => M.isEmpty<A, Unit>(setMap<A>(s))
 
-filterSet: <A: Type>(A -> Bool, Set(A)) -> Set(A)
-filterSet = <A: Type>(p, s) =>
+filterSet: <A: Type>(Set(A), A -> Bool) -> Set(A)
+filterSet = <A: Type>(s, p) =>
   setFromMap<A>(
     M.filterEntries<A, Unit>(
-      (entry: Pair(A, Unit)) => p(entry.first),
-      setMap<A>(s)
+      setMap<A>(s),
+      (entry: Pair(A, Unit)) => p(entry.first)
     )
   )
 
@@ -61,7 +61,7 @@ fromListBy = <A: Type>(less, xs) =>
   setFromMap<A>(
     M.fromListBy<A, Unit>(
       less,
-      mapList<A, Pair(A, Unit)>((x: A) => { first = x, second = {} }, xs)
+      mapList<A, Pair(A, Unit)>(xs, (x: A) => { first = x, second = {} })
     )
   )
 
@@ -70,7 +70,7 @@ fromListOn = <A: Type, B: Type>(key, xs) =>
   setFromMap<A>(
     M.fromListOn<A, Unit, B>(
       key,
-      mapList<A, Pair(A, Unit)>((x: A) => { first = x, second = {} }, xs)
+      mapList<A, Pair(A, Unit)>(xs, (x: A) => { first = x, second = {} })
     )
   )
 
@@ -78,9 +78,9 @@ fromList: <A: Type | Ord(A)>(List(A)) -> Set(A)
 fromList = <A: Type>(xs) =>
   fromListBy<A>((left: A, right: A) => less(left, right), xs)
 
-mapSet: <A: Type, B: Type | Ord(B)>(A -> B, Set(A)) -> Set(B)
-mapSet = <A: Type, B: Type | Ord(B)>(f, s) =>
-  fromList<B>(mapList<A, B>(f, setItems<A>(s)))
+mapSet: <A: Type, B: Type | Ord(B)>(Set(A), A -> B) -> Set(B)
+mapSet = <A: Type, B: Type | Ord(B)>(s, f) =>
+  fromList<B>(mapList<A, B>(setItems<A>(s), f))
 
 union: <A: Type>(Set(A), Set(A)) -> Set(A)
 union = <A: Type>(left, right) =>
@@ -91,10 +91,10 @@ intersection = <A: Type>(left, right) =>
   let rm = setMap<A>(right) in
   setFromMap<A>(
     foldl<A, M.Map(A, Unit)>(
-      (acc: M.Map(A, Unit), x: A) =>
-        if M.member<A, Unit>(x, rm) then acc else M.delete<A, Unit>(x, acc),
+      setItems<A>(left),
       setMap<A>(left),
-      setItems<A>(left)
+      (acc: M.Map(A, Unit), x: A) =>
+        if M.member<A, Unit>(rm, x) then acc else M.delete<A, Unit>(acc, x)
     )
   )
 
@@ -103,10 +103,10 @@ difference = <A: Type>(left, right) =>
   let rm = setMap<A>(right) in
   setFromMap<A>(
     foldl<A, M.Map(A, Unit)>(
-      (acc: M.Map(A, Unit), x: A) =>
-        if M.member<A, Unit>(x, rm) then M.delete<A, Unit>(x, acc) else acc,
+      setItems<A>(left),
       setMap<A>(left),
-      setItems<A>(left)
+      (acc: M.Map(A, Unit), x: A) =>
+        if M.member<A, Unit>(rm, x) then M.delete<A, Unit>(acc, x) else acc
     )
   )
 

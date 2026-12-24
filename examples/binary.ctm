@@ -19,7 +19,7 @@ bitsString: List(Bool) -> String
 bitsString = bits =>
   bits |> (
     (@Nil) => "0"
-    <| _ => Str.join("", mapList<Bool, String>(bitText, reverse<Bool>(bits)))
+    <| _ => Str.join(mapList<Bool, String>(reverse<Bool>(bits), bitText), "")
   )
 
 parseInput: List(String) -> Result(Int, String)

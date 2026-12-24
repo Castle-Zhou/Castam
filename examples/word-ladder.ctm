@@ -44,14 +44,14 @@ enqueueNeighbors <- (words, current, state) =>
   words |> (
     (@Nil) => state
     <| (@Cons(word, rest)) =>
-      if adjacent(current, word) && !HS.member<String>(word, state.visited) then
+      if adjacent(current, word) && !HS.member<String>(state.visited, word) then
         enqueueNeighbors(
           rest,
           current,
           {
-            queue = Q.push<String>(word, state.queue),
-            visited = HS.insert<String>(word, state.visited),
-            parent = HM.insert<String, String>(word, current, state.parent)
+            queue = Q.push<String>(state.queue, word),
+            visited = HS.insert<String>(state.visited, word),
+            parent = HM.insert<String, String>(state.parent, word, current)
           }
         )
       else
@@ -79,7 +79,7 @@ buildPath <- (word, start, parent) =>
   if word == start then
     Cons(word, Nil)
   else
-    HM.lookup<String, String>(word, parent) |> (
+    HM.lookup<String, String>(parent, word) |> (
       (@Some(previous)) => Cons(word, buildPath(previous, start, parent))
       <| (@None) => Cons(word, Nil)
     )
@@ -116,8 +116,8 @@ main: () -> String = () =>
   search(toList(dictionary), targetWord, initialState) |> (
     (@Some(parent)) =>
       Str.join(
-        " -> ",
-        reverse<String>(buildPath(targetWord, startWord, parent))
+        reverse<String>(buildPath(targetWord, startWord, parent)),
+        " -> "
       )
     <| (@None) => "no path found"
   )

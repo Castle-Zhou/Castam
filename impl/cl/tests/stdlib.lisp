@@ -153,7 +153,7 @@ xs: Array(1, Int) = Arr.fromVect([10])
 ys: Array(2, Int) = Arr.fromVect([20, 30])
 joined: Array(3, Int) = Arr.concat(xs, ys)
 main: () -> Bool = () =>
-  let @Some(v) = Arr.getAt(3, 2, joined) else False in
+  let @Some(v) = Arr.getAt(joined, 2) else False in
   let @Some(idx) = Str.indexOf(\"banana\", \"na\") else False in
   v == 30 &&
   Arr.length(joined) == 3 &&
@@ -167,13 +167,13 @@ main: () -> Bool = () =>
               "std:set"
               "main: () -> Nat = () =>
   let s = fromList<Int>([3, 1, 2, 2, 1]) in
-  length(delete<Int>(1, insert<Int>(4, s)))")))
+  length(delete<Int>(insert<Int>(s, 4), 1))")))
   (is (equal "True"
              (stdlib-format-module
               "std:set"
               "main: () -> Bool = () =>
   let s = fromList<Int>([1, 2, 3]) in
-  member<Int>(2, intersection<Int>(s, fromList<Int>([2, 3, 5])))")))
+  member<Int>(intersection<Int>(s, fromList<Int>([2, 3, 5])), 2)")))
   (is (equal "7"
              (let ((root (stdlib-temp-directory)))
                (unwind-protect
@@ -182,8 +182,8 @@ main: () -> Bool = () =>
                        root "main.ctm"
                        "main: () -> Int = () =>
   let xs = appendList<Int>([1], [2, 3]) in
-  let ys = mapList<Int, Int>((x) => x + 1, reverse<Int>(xs)) in
-  foldl<Int, Int>((acc, x) => acc + x, 0, take<Int>(2, ys))")
+  let ys = mapList<Int, Int>(reverse<Int>(xs), (x) => x + 1) in
+  foldl<Int, Int>(take<Int>(ys, 2), 0, (acc, x) => acc + x)")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
                             (list :diagnostic
@@ -201,44 +201,46 @@ main: () -> Bool = () =>
               "main: () -> List(String) = () => sort<String>([\"b\", \"a\", \"c\", \"a\"])")))
   (is (equal "[9, 7, 5, 3, 3, 2, 1]"
              (stdlib-format-source
-              "main: () -> List(Int) = () => sortBy<Int>((x, y) => x > y, [5, 3, 9, 1, 3, 7, 2])")))
+              "main: () -> List(Int) = () => sortBy<Int>([5, 3, 9, 1, 3, 7, 2], (x, y) => x > y)")))
   (is (equal "[2, 1]"
              (stdlib-format-source
               "main: () -> List(Int) = () =>
-  mapList<Pair(Int, Int), Int>((p) => p.first,
-    sortOn<Pair(Int, Int), Int>((p) => p.second,
-      [{ first = 1, second = 3 }, { first = 2, second = 1 }]))"))))
+  mapList<Pair(Int, Int), Int>(
+    sortOn<Pair(Int, Int), Int>(
+      [{ first = 1, second = 3 }, { first = 2, second = 1 }],
+      (p) => p.second),
+    (p) => p.first)"))))
 
 (test stdlib-std-containers
   (is (equal "42"
              (stdlib-format-module
               "std:map"
               "main: () -> Int = () =>
-  let m = insert<Int, Int>(1, 42, empty<Int, Int>()) in
-  let @Some(v) = lookup<Int, Int>(1, m) else 0 in v")))
+  let m = insert<Int, Int>(empty<Int, Int>(), 1, 42) in
+  let @Some(v) = lookup<Int, Int>(m, 1) else 0 in v")))
   (is (equal "20"
              (stdlib-format-module
               "std:sequence"
               "main: () -> Int = () =>
   let s = fromList<Int>([10, 20, 30]) in
-  let @Some(v) = index<Int>(1, s) else 0 in v")))
+  let @Some(v) = index<Int>(s, 1) else 0 in v")))
   (is (equal "1"
              (stdlib-format-module
               "std:queue"
               "main: () -> Int = () =>
-  let q = push<Int>(2, push<Int>(1, empty<Int>())) in
+  let q = push<Int>(push<Int>(empty<Int>(), 1), 2) in
   let @Some(v) = head<Int>(q) else 0 in v")))
   (is (equal "2"
              (stdlib-format-module
               "std:stack"
               "main: () -> Int = () =>
-  let s = push<Int>(2, push<Int>(1, empty<Int>())) in
+  let s = push<Int>(push<Int>(empty<Int>(), 1), 2) in
   let @Some(v) = head<Int>(s) else 0 in v")))
   (is (equal "3"
              (stdlib-format-module
               "std:deque"
               "main: () -> Int = () =>
-  let d = pushBack<Int>(3, pushFront<Int>(1, empty<Int>())) in
+  let d = pushBack<Int>(pushFront<Int>(empty<Int>(), 1), 3) in
   let @Some(r) = popBack<Int>(d) else 0 in
   r.value")))
   (is (equal "1"
@@ -256,13 +258,13 @@ main: () -> Bool = () =>
              (stdlib-format-module
               "std:hash-map"
               "main: () -> Int = () =>
-  let m = insert<Int, Int>(1, 9, empty<Int, Int>()) in
-  let @Some(v) = lookup<Int, Int>(1, m) else 0 in v")))
+  let m = insert<Int, Int>(empty<Int, Int>(), 1, 9) in
+  let @Some(v) = lookup<Int, Int>(m, 1) else 0 in v")))
   (is (equal "30"
              (stdlib-format-module
               "std:list-zipper"
               "main: () -> Int = () =>
-  let z = fromList<Int>(1, [10, 20, 30]) in
+  let z = fromList<Int>([10, 20, 30], 1) in
   let @Some(z0) = z else 0 in
   let @Some(z1) = right<Int>(z0) else 0 in
   focus<Int>(z1)"))))
@@ -376,7 +378,7 @@ export { Iface }")))
                        root "main.ctm"
                        "Str = import(\"std:string\")
 main: () -> String = () =>
-  let @Some(c) = Str.charAt(1, \"abc\") else \"?\" in
+  let @Some(c) = Str.charAt(\"abc\", 1) else \"?\" in
   show(c)")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
@@ -417,7 +419,7 @@ main: () -> Nat = () =>
 arr: Array(3, Int) = [10, 20, 30]
 main: () -> Int = () =>
   let @Some(i) = integerToFin(1, 3) else 0 in
-  Arr.at(i, arr)")
+  Arr.at(arr, i)")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
                             (list :diagnostic
@@ -481,7 +483,7 @@ main: () -> Maybe(Int) = () => headVect(v)")
                        root "main.ctm"
                        "v: Vect(3, Int) = [1, 2, 3]
 main: () -> Vect(3, Int) = () =>
-  mapVect<Int, Int>( (x) => x * 2, v )")
+  mapVect<Int, Int>(v, (x) => x * 2)")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
                             (list :diagnostic
@@ -514,7 +516,7 @@ main: () -> Vect(2, Int) = () =>
                        "a: Vect(2, Int) = [1, 2]
 b: Vect(2, Int) = [10, 20]
 main: () -> Vect(2, Int) = () =>
-  zipWithVect<Int, Int, Int>( (x, y) => x + y, a, b )")
+  zipWithVect<Int, Int, Int>(a, b, (x, y) => x + y)")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
                             (list :diagnostic
@@ -548,7 +550,7 @@ main: () -> String = () =>
                        root "main.ctm"
                        "Str = import(\"std:string\")
 main: () -> String = () =>
-  Str.substring(1, 2, \"abcd\")")
+  Str.substring(\"abcd\", 1, 2)")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
                             (list :diagnostic
@@ -577,49 +579,49 @@ main: () -> Nat = () =>
 (test stdlib-high-order-interface-methods
   (is (equal "[2, 3]"
              (stdlib-format-source
-              "main: () -> List(Int) = () => map((x: Int) => x + 1, [1, 2])")))
+              "main: () -> List(Int) = () => map([1, 2], (x: Int) => x + 1)")))
   (is (equal "[2, 4]"
              (stdlib-format-source
-              "main: () -> List(Int) = () => map(`_ * 2`, [1, 2])")))
+              "main: () -> List(Int) = () => map([1, 2], `_ * 2`)")))
   (is (equal "Some(2)"
              (stdlib-format-source
-              "main: () -> Maybe(Int) = () => map((x: Int) => x + 1, Some(1) as Maybe(Int))")))
+              "main: () -> Maybe(Int) = () => map(Some(1) as Maybe(Int), (x: Int) => x + 1)")))
   (is (equal "[1, 1, 2, 2]"
              (stdlib-format-source
-              "main: () -> List(Int) = () => flatMap((x: Int) => [x, x], [1, 2])")))
+              "main: () -> List(Int) = () => flatMap([1, 2], (x: Int) => [x, x])")))
   (is (equal "Some(2)"
              (stdlib-format-source
               "main: () -> Maybe(Int) = () =>
-  flatMap((x: Int) => Some(x + 1) as Maybe(Int), Some(1) as Maybe(Int))")))
+  flatMap(Some(1) as Maybe(Int), (x: Int) => Some(x + 1) as Maybe(Int))")))
   (is (equal "[4, 6]"
              (stdlib-format-source
               "main: () -> List(Int) = () =>
-  zipWith((x: Int, y: Int) => x + y, [1, 2], [3, 4])")))
+  zipWith([1, 2], [3, 4], (x: Int, y: Int) => x + y)")))
   (is (equal "[2, 3]"
              (stdlib-format-source
-              "main: () -> List(Int) = () => map<List, Int, Int>((x) => x + 1, [1, 2])")))
+              "main: () -> List(Int) = () => map<List, Int, Int>([1, 2], (x) => x + 1)")))
   (is (equal "[1, 2]"
              (stdlib-format-source
-              "main: () -> List(Int) = () => flatMap<List, Int, Int>((x) => [x], [1, 2])")))
+              "main: () -> List(Int) = () => flatMap<List, Int, Int>([1, 2], (x) => [x])")))
   (is (equal "[4, 6]"
              (stdlib-format-source
               "main: () -> List(Int) = () =>
-  zipWith<List, Int, Int, Int>((x, y) => x + y, [1, 2], [3, 4])")))
+  zipWith<List, Int, Int, Int>([1, 2], [3, 4], (x, y) => x + y)")))
   (is (equal "[2, 3]"
              (stdlib-format-source
               "main: () -> List(Int) = () => ap([`_ + 1`], [1, 2])")))
   (is (equal "Ok(2)"
              (stdlib-format-source
               "main: () -> Result(Int, String) = () =>
-  map((x: Int) => x + 1, Ok(1) as Result(Int, String))")))
+  map(Ok(1) as Result(Int, String), (x: Int) => x + 1)")))
   (is (equal "Err(\"bad\")"
              (stdlib-format-source
               "main: () -> Result(Int, String) = () =>
-  map((x: Int) => x + 1, Err(\"bad\") as Result(Int, String))")))
+  map(Err(\"bad\") as Result(Int, String), (x: Int) => x + 1)")))
   (is (equal "Ok(2)"
              (stdlib-format-source
               "main: () -> Result(Int, String) = () =>
-  flatMap((x: Int) => Ok(x + 1) as Result(Int, String), Ok(1) as Result(Int, String))")))
+  flatMap(Ok(1) as Result(Int, String), (x: Int) => Ok(x + 1) as Result(Int, String))")))
   (is (equal "Ok(1)"
              (stdlib-format-source
               "main: () -> Result(Int, String) = () => pure(1)")))
@@ -630,11 +632,11 @@ main: () -> Nat = () =>
   (is (equal "[2, 4, 6]"
              (stdlib-format-source
               "v: Vect(3, Int) = [1, 2, 3]
-main: () -> Vect(3, Int) = () => map((x: Int) => x * 2, v)")))
+main: () -> Vect(3, Int) = () => map(v, (x: Int) => x * 2)")))
   (is (equal "[4, 6]"
              (stdlib-format-source
               "main: () -> Vect(2, Int) = () =>
-  zipWith((x: Int, y: Int) => x + y, [1, 2], [3, 4])")))
+  zipWith([1, 2], [3, 4], (x: Int, y: Int) => x + y)")))
   (is (equal "[1, 1]"
              (stdlib-format-source
               "main: () -> Vect(2, Int) = () => pure(1)")))
@@ -644,7 +646,8 @@ main: () -> Vect(3, Int) = () => map((x: Int) => x * 2, v)")))
   ap(pure((x: Int) => x + 1), [1, 2])")))
   (is (eq :no-instance
           (elab-code
-           "f: <A: Type>(A) -> A = <A>(x) => map((y: A) => y, x)"))))
+           "Box = (A: Type) => choice { MkBox(A) }
+f: <A: Type>(Box(A)) -> Box(A) = <A>(x) => map(x, (y: A) => y)"))))
 
 (test stdlib-string-char-and-show-apis
   (is (equal "[\"a\", \"b\", \"c\"]"
@@ -654,7 +657,7 @@ main: () -> List(String) = () => Str.split(\"a,b,c\", \",\")")))
   (is (equal "\"a-b-c\""
              (stdlib-format-project
               "Str = import(\"std:string\")
-main: () -> String = () => Str.join(\"-\", [\"a\", \"b\", \"c\"])")))
+main: () -> String = () => Str.join([\"a\", \"b\", \"c\"], \"-\")")))
   (is (equal "\"hi\""
              (stdlib-format-project
               "Str = import(\"std:string\")
@@ -690,7 +693,7 @@ main: () -> String = () => Str.toLower(\"aBc\")")))
   (is (equal "Some('b')"
              (stdlib-format-project
               "Str = import(\"std:string\")
-main: () -> Maybe(Char) = () => Str.charAt(1, \"abc\")")))
+main: () -> Maybe(Char) = () => Str.charAt(\"abc\", 1)")))
   (is (equal "True"
              (stdlib-format-project
               "Ch = import(\"std:char\")
@@ -815,7 +818,7 @@ main: () -> Int = () =>
   let z = fromTree(t) in
   let @Some(z1) = down(z) else 0 in
   let @Some(z2) = right(z1) else 0 in
-  let updated = update(node(leaf(), 9, leaf()), z2) in
+  let updated = update(z2, node(leaf(), 9, leaf())) in
   treeValue(focus(updated))")))
   (is (equal "9"
              (stdlib-format-module
@@ -825,7 +828,7 @@ t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 main: () -> Int = () =>
   let z = fromTree(t) in
   let @Some(z1) = down(z) else 0 in
-  let updated = update(node(leaf(), 9, leaf()), z1) in
+  let updated = update(z1, node(leaf(), 9, leaf())) in
   let rebuilt = toTree(updated) in
   let @Some(z2) = down(fromTree(rebuilt)) else 0 in
   treeValue(focus(z2))")))
@@ -838,8 +841,8 @@ main: () -> Int = () =>
              (stdlib-format-module
               "std:list-zipper"
               "main: () -> List(Int) = () =>
-  fromList<Int>(1, [10, 20, 30]) |> (
-    (@Some(z)) => toList<Int>(update<Int>(99, z))
+  fromList<Int>([10, 20, 30], 1) |> (
+    (@Some(z)) => toList<Int>(update<Int>(z, 99))
     <| (@None) => Nil
   )"))))
 
@@ -855,34 +858,34 @@ main: () -> Int = () =>
               "std:set"
               "main: () -> Bool = () =>
   let s = union<Int>(fromList<Int>([1, 2]), fromList<Int>([2, 3])) in
-  member<Int>(3, s) == True")))
+  member<Int>(s, 3) == True")))
   (is (equal "[42]"
              (stdlib-format-module
               "std:map"
               "main: () -> List(Int) = () =>
-  let m = insert<Int, Int>(1, 41, empty<Int, Int>()) in
-  let m2 = insert<Int, Int>(2, 42, m) in
-  let m3 = delete<Int, Int>(1, m2) in
-  if member<Int, Int>(1, m3) then Nil else values<Int, Int>(m3)")))
+  let m = insert<Int, Int>(empty<Int, Int>(), 1, 41) in
+  let m2 = insert<Int, Int>(m, 2, 42) in
+  let m3 = delete<Int, Int>(m2, 1) in
+  if member<Int, Int>(m3, 1) then Nil else values<Int, Int>(m3)")))
   (is (equal "7"
              (stdlib-format-module
               "std:map"
-              "d: Dict(Int, Int) = insert<Int, Int>(1, 7, empty<Int, Int>())
+              "d: Dict(Int, Int) = insert<Int, Int>(empty<Int, Int>(), 1, 7)
 main: () -> Int = () =>
   toList<Int, Int>(d) |> ( (@Cons(p, _)) => p.second <| (@Nil) => 0 )")))
   (is (equal "[3, 1, 2]"
              (stdlib-format-module
               "std:sequence"
               "main: () -> List(Int) = () =>
-  let s = snoc<Int>(cons<Int>(1, empty<Int>()), 2) in
-  let s2 = cons<Int>(3, s) in
+  let s = snoc<Int>(cons<Int>(empty<Int>(), 1), 2) in
+  let s2 = cons<Int>(s, 3) in
   toList<Int>(s2)")))
   (is (equal "[1, 2]"
              (stdlib-format-module
               "std:sequence"
               "main: () -> List(Int) = () =>
   let s = fromList<Int>([1, 2, 3]) in
-  let parts = splitAt<Int>(2, s) in
+  let parts = splitAt<Int>(s, 2) in
   toList<Int>(parts.left)")))
   (is (equal "[11, 22]"
              (stdlib-format-module
@@ -890,31 +893,31 @@ main: () -> Int = () =>
               "main: () -> List(Int) = () =>
   let a = fromList<Int>([1, 2]) in
   let b = fromList<Int>([10, 20]) in
-  toList<Int>(Zip.zipWith<Sequence, Int, Int, Int>((x, y) => x + y, a, b))")))
+  toList<Int>(Zip.zipWith<Sequence, Int, Int, Int>(a, b, (x, y) => x + y))")))
   (is (equal "2"
              (stdlib-format-module
               "std:sequence"
               "main: () -> Nat = () =>
-  let s = cons<Int>(1, cons<Int>(2, empty<Int>())) in
+  let s = cons<Int>(cons<Int>(empty<Int>(), 2), 1) in
   length(s)")))
   (is (equal "[1, 2]"
              (stdlib-format-module
               "std:queue"
               "main: () -> List(Int) = () =>
-  let q = append<Int>(push<Int>(1, empty<Int>()), push<Int>(2, empty<Int>())) in
+  let q = append<Int>(push<Int>(empty<Int>(), 1), push<Int>(empty<Int>(), 2)) in
   toList<Int>(q)")))
   (is (equal "[1, 2]"
              (stdlib-format-module
               "std:queue"
               "main: () -> List(Int) = () =>
-  let q = push<Int>(2, push<Int>(1, fromList<Int>([0]))) in
+  let q = push<Int>(push<Int>(fromList<Int>([0]), 1), 2) in
   tail<Int>(q) |> ( (@Some(q2)) => toList<Int>(q2) <| (@None) => Nil )")))
   (is (equal "[2, 3]"
              (stdlib-format-module
               "std:deque"
               "main: () -> List(Int) = () =>
-  let d = pushBack<Int>(2, pushFront<Int>(1, empty<Int>())) in
-  let d2 = pushBack<Int>(3, d) in
+  let d = pushBack<Int>(pushFront<Int>(empty<Int>(), 1), 2) in
+  let d2 = pushBack<Int>(d, 3) in
   popFront<Int>(d2) |> (
     (@Some(p)) => toList<Int>(append<Int>(p.next, fromList<Int>(Nil)))
     <| (@None) => Nil
@@ -923,13 +926,13 @@ main: () -> Int = () =>
              (stdlib-format-module
               "std:deque"
               "main: () -> Int = () =>
-  let d = pushFront<Int>(1, pushBack<Int>(2, empty<Int>())) in
+  let d = pushFront<Int>(pushBack<Int>(empty<Int>(), 2), 1) in
   popBack<Int>(d) |> ( (@Some(p)) => p.value <| (@None) => 0 )")))
   (is (equal "[3, 2, 1]"
              (stdlib-format-module
               "std:stack"
               "main: () -> List(Int) = () =>
-  let s = push<Int>(3, push<Int>(2, push<Int>(1, empty<Int>()))) in
+  let s = push<Int>(push<Int>(push<Int>(empty<Int>(), 1), 2), 3) in
   toList<Int>(s)")))
   (is (equal "1"
              (stdlib-format-module
@@ -941,7 +944,7 @@ main: () -> Int = () =>
              (stdlib-format-module
               "std:heap"
               "main: () -> Int = () =>
-  let h = merge<Int>(insert<Int>(3, empty<Int>()), insert<Int>(1, empty<Int>())) in
+  let h = merge<Int>(insert<Int>(empty<Int>(), 3), insert<Int>(empty<Int>(), 1)) in
   let @Some(v) = head<Int>(h) else 0 in
   v")))
   (is (equal "[2, 3]"
@@ -954,17 +957,17 @@ main: () -> Int = () =>
              (stdlib-format-module
               "std:hash-set"
               "main: () -> List(Int) = () =>
-  let s = insert<Int>(2, insert<Int>(1, empty<Int>())) in
-  let s2 = delete<Int>(1, s) in
+  let s = insert<Int>(insert<Int>(empty<Int>(), 1), 2) in
+  let s2 = delete<Int>(s, 1) in
   toList<Int>(union<Int>(s2, fromList<Int>([3])))")))
   (is (equal "9"
              (stdlib-format-module
               "std:hash-map"
               "main: () -> Int = () =>
-  let m = insert<Int, Int>(1, 7, empty<Int, Int>()) in
-  let m2 = delete<Int, Int>(1, insert<Int, Int>(2, 9, m)) in
-  let @Some(v) = lookup<Int, Int>(2, m2) else 0 in
-  if member<Int, Int>(1, m2) then 99 else v")))
+  let m = insert<Int, Int>(empty<Int, Int>(), 1, 7) in
+  let m2 = delete<Int, Int>(insert<Int, Int>(m, 2, 9), 1) in
+  let @Some(v) = lookup<Int, Int>(m2, 2) else 0 in
+  if member<Int, Int>(m2, 1) then 99 else v")))
   (is (equal "[1, 2]"
              (stdlib-format-module
               "std:hash-map"
@@ -989,16 +992,16 @@ main: () -> Int = () =>
              (stdlib-format-module
               "std:queue"
               "main: () -> List(Int) = () =>
-  let q = push<Int>(2, push<Int>(1, empty<Int>())) in
+  let q = push<Int>(push<Int>(empty<Int>(), 1), 2) in
   let @Some(h) = Head.head<Queue(Int), Int>(q) else Nil in
   let @Some(t) = Tail.tail<Queue(Int)>(q) else Nil in
-  toList<Int>(Append.append<Queue(Int)>(t, push<Int>(h, empty<Int>())))")))
+  toList<Int>(Append.append<Queue(Int)>(t, push<Int>(empty<Int>(), h)))")))
   (is (equal "[99, 10, 20]"
              (stdlib-format-module
               "std:stack"
               "main: () -> List(Int) = () =>
   let s = fromList<Int>([10, 20]) in
-  let p = push<Int>(99, s) in
+  let p = push<Int>(s, 99) in
   toList<Int>(append<Int>(p, fromList<Int>(Nil)))"))))
 
 
@@ -1009,27 +1012,27 @@ main: () -> Int = () =>
               "std:heap"
               "main: () -> List(Int) = () =>
   let h = fromListBy<Int>((a: Int, b: Int) => a > b, [3, 1, 2]) in
-  let h2 = insert<Int>(4, h) in
+  let h2 = insert<Int>(h, 4) in
   tail<Int>(h2) |> ( (@Some(t)) => toList<Int>(t) <| (@None) => Nil )")))
   (is (equal "[2, 1]"
              (stdlib-format-module
               "std:heap"
               "main: () -> List(Int) = () =>
   let h = emptyBy<Int>((a: Int, b: Int) => a > b) in
-  toList<Int>(insert<Int>(2, insert<Int>(1, h)))")))
+  toList<Int>(insert<Int>(insert<Int>(h, 1), 2))")))
   (is (equal "[2, 1]"
              (stdlib-format-module
               "std:heap"
               "main: () -> List(Int) = () =>
   let h = emptyOn<Int, Int>((x: Int) => -x) in
-  toList<Int>(insert<Int>(2, insert<Int>(1, h)))")))
+  toList<Int>(insert<Int>(insert<Int>(h, 1), 2))")))
   (is (equal "3"
              (stdlib-format-module
               "std:heap"
               "main: () -> Int = () =>
   let pairs = mapList<Int, Pair(Int, Int)>(
-    (x: Int) => { first = x, second = 100 - x },
-    [1, 2, 3]
+    [1, 2, 3],
+    (x: Int) => { first = x, second = 100 - x }
   ) in
   let h = fromListOn<Pair(Int, Int), Int>(
     (p: Pair(Int, Int)) => p.second,
@@ -1044,7 +1047,7 @@ main: () -> Int = () =>
     (a: Pair(Int, Int), b: Pair(Int, Int)) => a.first < b.first,
     [{ first = 1, second = 10 }, { first = 1, second = 20 }, { first = 2, second = 30 }]
   ) in
-  sort<Int>(mapList<Pair(Int, Int), Int>((p: Pair(Int, Int)) => p.second, toList<Pair(Int, Int)>(h)))")))
+  sort<Int>(mapList<Pair(Int, Int), Int>(toList<Pair(Int, Int)>(h), (p: Pair(Int, Int)) => p.second))")))
   (is (equal "[9, 7, 5, 2, 1]"
              (stdlib-format-module
               "std:heap"
@@ -1056,11 +1059,11 @@ main: () -> Int = () =>
   (is (equal "True"
              (stdlib-format-source
               "main: () -> Bool = () =>
-  containsBy<Int>((a: Int, b: Int) => a % 2 == b % 2, 3, [8, 11])")))
+  containsBy<Int>([8, 11], (a: Int, b: Int) => a % 2 == b % 2, 3)")))
   (is (equal "[7, 5, 3, 1]"
              (stdlib-format-source
               "main: () -> List(Int) = () =>
-  insertSortedBy<Int>((a: Int, b: Int) => a > b, 5, [7, 3, 1])")))
+  insertSortedBy<Int>([7, 3, 1], (a: Int, b: Int) => a > b, 5)")))
   (is (equal "[[3, 2, 1], [4, 3, 1], [30], [2, 1]]"
              (stdlib-format-module
               "std:map"
@@ -1069,26 +1072,26 @@ main: () -> Int = () =>
     (a: Int, b: Int) => a > b,
     [{ first = 1, second = 10 }, { first = 3, second = 30 }, { first = 2, second = 20 }]
   ) in
-  let m2 = insert<Int, Int>(4, 40, delete<Int, Int>(2, desc)) in
+  let m2 = insert<Int, Int>(delete<Int, Int>(desc, 2), 4, 40) in
   let on = fromListOn<Int, Int, Int>(
     (x: Int) => -x,
     [{ first = 1, second = 10 }, { first = 2, second = 20 }]
   ) in
-  let @Some(v) = lookup<Int, Int>(3, m2) else Nil in
+  let @Some(v) = lookup<Int, Int>(m2, 3) else Nil in
   [keys<Int, Int>(desc), keys<Int, Int>(m2), [v], keys<Int, Int>(on)]")))
   (is (equal "[[2, 1], [2, 1]]"
              (stdlib-format-module
               "std:map"
               "main: () -> List(List(Int)) = () =>
-  let a = insert<Int, Int>(1, 10, insert<Int, Int>(2, 20, emptyBy<Int, Int>((x: Int, y: Int) => x > y))) in
-  let b = insert<Int, Int>(1, 10, insert<Int, Int>(2, 20, emptyOn<Int, Int, Int>((x: Int) => -x))) in
+  let a = insert<Int, Int>(insert<Int, Int>(emptyBy<Int, Int>((x: Int, y: Int) => x > y), 2, 20), 1, 10) in
+  let b = insert<Int, Int>(insert<Int, Int>(emptyOn<Int, Int, Int>((x: Int) => -x), 2, 20), 1, 10) in
   [keys<Int, Int>(a), keys<Int, Int>(b)]")))
   (is (equal "[[3, 2, 1], [4, 2, 1], [5, 4, 2, 1], [4, 1], [2, 1], [3, 2, 1]]"
              (stdlib-format-module
               "std:set"
               "main: () -> List(List(Int)) = () =>
   let desc = fromListBy<Int>((a: Int, b: Int) => a > b, [1, 3, 2]) in
-  let d2 = delete<Int>(3, insert<Int>(4, desc)) in
+  let d2 = delete<Int>(insert<Int>(desc, 4), 3) in
   let u = union<Int>(d2, fromList<Int>([5, 1])) in
   let i = intersection<Int>(u, fromListBy<Int>((a: Int, b: Int) => a > b, [1, 4, 6])) in
   let d = difference<Int>(u, fromListBy<Int>((a: Int, b: Int) => a > b, [4, 5])) in
@@ -1098,8 +1101,8 @@ main: () -> Int = () =>
              (stdlib-format-module
               "std:set"
               "main: () -> List(List(Int)) = () =>
-  let a = insert<Int>(1, insert<Int>(2, emptyBy<Int>((x: Int, y: Int) => x > y))) in
-  let b = insert<Int>(1, insert<Int>(2, emptyOn<Int, Int>((x: Int) => -x))) in
+  let a = insert<Int>(insert<Int>(emptyBy<Int>((x: Int, y: Int) => x > y), 2), 1) in
+  let b = insert<Int>(insert<Int>(emptyOn<Int, Int>((x: Int) => -x), 2), 1) in
   [toList<Int>(a), toList<Int>(b)]")))
   (is (equal "[True, True, False]"
              (stdlib-format-module
@@ -1108,12 +1111,12 @@ main: () -> Int = () =>
 same: (String, String) -> Bool = (a, b) => Str.toLower(a) == Str.toLower(b)
 hashKey: String -> Int = s => hash(Str.toLower(s))
 main: () -> List(Bool) = () =>
-  let m = insert<String, Int>(\"B\", 2, insert<String, Int>(\"a\", 1, emptyBy<String, Int>(same, hashKey))) in
-  let m2 = insert<String, Int>(\"A\", 9, m) in
-  let m3 = delete<String, Int>(\"b\", m2) in
-  [lookup<String, Int>(\"a\", m2) |> ( (@Some(x)) => x == 9 <| (@None) => False ),
-   member<String, Int>(\"a\", m3),
-   member<String, Int>(\"b\", m3)]")))
+  let m = insert<String, Int>(insert<String, Int>(emptyBy<String, Int>(same, hashKey), \"a\", 1), \"B\", 2) in
+  let m2 = insert<String, Int>(m, \"A\", 9) in
+  let m3 = delete<String, Int>(m2, \"b\") in
+  [lookup<String, Int>(m2, \"a\") |> ( (@Some(x)) => x == 9 <| (@None) => False ),
+   member<String, Int>(m3, \"a\"),
+   member<String, Int>(m3, \"b\")]")))
   (is (equal "True"
              (stdlib-format-module
               "std:hash-map"
@@ -1126,7 +1129,7 @@ main: () -> Bool = () =>
     hashKey,
     [{ first = \"B\", second = 2 }, { first = \"b\", second = 3 }]
   ) in
-  lookup<String, Int>(\"b\", m) |> ( (@Some(x)) => x == 2 <| (@None) => False )")))
+  lookup<String, Int>(m, \"b\") |> ( (@Some(x)) => x == 2 <| (@None) => False )")))
   (is (equal "[True, False, True, False]"
              (stdlib-format-module
               "std:hash-set"
@@ -1135,10 +1138,10 @@ same: (String, String) -> Bool = (a, b) => Str.toLower(a) == Str.toLower(b)
 hashKey: String -> Int = s => hash(Str.toLower(s))
 main: () -> List(Bool) = () =>
   let s = fromListBy<String>(same, hashKey, [\"A\", \"a\", \"B\"]) in
-  [member<String>(\"b\", s),
-   member<String>(\"c\", s),
-   member<String>(\"c\", insert<String>(\"C\", s)),
-   member<String>(\"a\", delete<String>(\"A\", s))]"))))
+  [member<String>(s, \"b\"),
+   member<String>(s, \"c\"),
+   member<String>(insert<String>(s, \"C\"), \"c\"),
+   member<String>(delete<String>(s, \"A\"), \"a\")]"))))
 
 (defun stdlib-listable-source (source)
   (concatenate 'string
@@ -1219,7 +1222,7 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
               "std:list-zipper"
               (stdlib-listable-source
                "main: () -> List(Int) = () =>
-  fromList<Int>(1, [10, 20, 30]) |> ( (@Some(z)) => asList(z) <| (@None) => Nil )")))))
+  fromList<Int>([10, 20, 30], 1) |> ( (@Some(z)) => asList(z) <| (@None) => Nil )")))))
 
 (test stdlib-finger-tree
   (is (equal "[0, 1, 2, 3, 4, 6]"
@@ -1227,18 +1230,18 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
               "std:finger-tree"
               "main: () -> List(Int) = () =>
   let t = append<Int>(fromList<Int>([0, 1, 2]), fromList<Int>([3, 4])) in
-  let t2 = snoc<Int>(cons<Int>(5, t), 6) in
+  let t2 = snoc<Int>(cons<Int>(t, 5), 6) in
   tail<Int>(t2) |> ( (@Some(r)) => toList<Int>(r) <| (@None) => Nil )"
               :import-impl nil)))
   (is (equal "Some(30)"
              (stdlib-format-module
               "std:finger-tree"
-              "main: () -> Maybe(Int) = () => index<Int>(2, fromList<Int>([10, 20, 30, 40]))"
+              "main: () -> Maybe(Int) = () => index<Int>(fromList<Int>([10, 20, 30, 40]), 2)"
               :import-impl nil)))
   (is (equal "None"
              (stdlib-format-module
               "std:finger-tree"
-              "main: () -> Maybe(Int) = () => index<Int>(4, fromList<Int>([10, 20, 30, 40]))"
+              "main: () -> Maybe(Int) = () => index<Int>(fromList<Int>([10, 20, 30, 40]), 4)"
               :import-impl nil)))
   (is (equal "5"
              (stdlib-format-module
@@ -1250,7 +1253,7 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
              (stdlib-format-module
               "std:finger-tree"
               "main: () -> List(Int) = () =>
-  let parts = splitAt<Int>(3, fromList<Int>([1, 2, 3, 4, 5])) in
+  let parts = splitAt<Int>(fromList<Int>([1, 2, 3, 4, 5]), 3) in
   appendList<Int>(toList<Int>(parts.left), toList<Int>(parts.right))"
               :import-impl nil))))
 
@@ -1260,13 +1263,13 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
               "std:sequence"
               "main: () -> Int = () =>
   let s = append<Sequence(Int)>(fromList<Int>([1, 2, 3, 4]), fromList<Int>([5, 6])) in
-  index<Int>(2, s) |> ( (@Some(x)) => x <| (@None) => 0 )")))
+  index<Int>(s, 2) |> ( (@Some(x)) => x <| (@None) => 0 )")))
   (is (equal "[1, 2, 3, 4]"
              (stdlib-format-module
               "std:sequence"
               "main: () -> List(Int) = () =>
   let s = fromList<Int>([1, 2, 3, 4, 5]) in
-  let parts = splitAt<Int>(4, s) in
+  let parts = splitAt<Int>(s, 4) in
   toList<Int>(parts.left)")))
   (is (equal "[2, 4, 5]"
              (stdlib-format-module
@@ -1282,7 +1285,7 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
              (castam::oracle-format-value
               (castam:run-source
                "main: () -> List(Int) = () =>
-  std.mapList<Int, Int>((x) => x + 1, [1, 2])")))))
+  std.mapList<Int, Int>([1, 2], (x) => x + 1)")))))
 
 (test stdlib-typeclass-instances
   (is (equal "[True, False, True]"
@@ -1327,29 +1330,29 @@ main: () -> List(Bool) = () =>
              (stdlib-format-module
               "std:hash-map"
               "main: () -> Bool = () =>
-  let m = insert<Nat, Int>(2, 20, insert<Nat, Int>(1, 10, empty<Nat, Int>())) in
-  lookup<Nat, Int>(2, m) |> ( (@Some(v)) => v == 20 <| (@None) => False )")))
+  let m = insert<Nat, Int>(insert<Nat, Int>(empty<Nat, Int>(), 1, 10), 2, 20) in
+  lookup<Nat, Int>(m, 2) |> ( (@Some(v)) => v == 20 <| (@None) => False )")))
   (is (equal "True"
              (stdlib-format-module
               "std:hash-map"
               "k: Int8 = 3
 main: () -> Bool = () =>
-  let m = insert<Int8, Int>(k, 30, empty<Int8, Int>()) in
-  member<Int8, Int>(k, m)")))
+  let m = insert<Int8, Int>(empty<Int8, Int>(), k, 30) in
+  member<Int8, Int>(m, k)")))
   (is (equal "True"
              (stdlib-format-module
               "std:hash-map"
               "p: Pair(Int, Int) = { first = 1, second = 2 }
 main: () -> Bool = () =>
-  let m = insert<Pair(Int, Int), Int>(p, 9, empty<Pair(Int, Int), Int>()) in
-  member<Pair(Int, Int)>(p, m)")))
+  let m = insert<Pair(Int, Int), Int>(empty<Pair(Int, Int), Int>(), p, 9) in
+  member<Pair(Int, Int)>(m, p)")))
   (is (equal "True"
              (stdlib-format-module
               "std:hash-map"
               "xs: List(Int) = [1, 2, 3]
 main: () -> Bool = () =>
-  let m = insert<List(Int), Int>(xs, 5, empty<List(Int), Int>()) in
-  member<List(Int)>(xs, m)")))
+  let m = insert<List(Int), Int>(empty<List(Int), Int>(), xs, 5) in
+  member<List(Int)>(m, xs)")))
   (is (equal "True"
              (stdlib-format-source
               "p: Pair(Int, String) = { first = 1, second = \"x\" }
@@ -1359,19 +1362,19 @@ main: () -> Bool = () => show(p) == \"{ first = 1, second = \\\"x\\\" }\""))))
   (is (equal "[Some(20), None]"
              (stdlib-format-source
               "main: () -> List(Maybe(Int)) = () =>
-  [getAt<Int>(1, [10, 20, 30]), getAt<Int>(5, [10, 20, 30])]")))
+  [getAt<Int>([10, 20, 30], 1), getAt<Int>([10, 20, 30], 5)]")))
   (is (equal "Some(3)"
              (stdlib-format-source
               "main: () -> Maybe(Int) = () =>
-  find<Int>((x: Int) => x > 2, [1, 2, 3, 4])")))
+  find<Int>([1, 2, 3, 4], (x: Int) => x > 2)")))
   (is (equal "Some(2)"
              (stdlib-format-source
               "main: () -> Maybe(Nat) = () =>
-  findIndex<Int>((x: Int) => x > 2, [1, 2, 3, 4])")))
+  findIndex<Int>([1, 2, 3, 4], (x: Int) => x > 2)")))
   (is (equal "Some(1)"
              (stdlib-format-source
               "main: () -> Maybe(Nat) = () =>
-  indexOf<Int>(20, [10, 20, 30])")))
+  indexOf<Int>([10, 20, 30], 20)")))
   (is (equal "Some(3)"
              (stdlib-format-source
               "main: () -> Maybe(Int) = () =>
@@ -1383,12 +1386,12 @@ main: () -> Bool = () => show(p) == \"{ first = 1, second = \\\"x\\\" }\""))))
   (is (equal "[[2, 4], [1, 3]]"
              (stdlib-format-source
               "main: () -> List(List(Int)) = () =>
-  let p = partition<Int>((x: Int) => x % 2 == 0, [1, 2, 3, 4]) in
+  let p = partition<Int>([1, 2, 3, 4], (x: Int) => x % 2 == 0) in
   [p.matching, p.rest]")))
   (is (equal "[[1, 2], [3, 2]]"
              (stdlib-format-source
               "main: () -> List(List(Int)) = () =>
-  let p = span<Int>((x: Int) => x < 3, [1, 2, 3, 2]) in
+  let p = span<Int>([1, 2, 3, 2], (x: Int) => x < 3) in
   [p.matching, p.rest]")))
   (is (equal "[[\"1\", \"2\"], [\"a\", \"b\"]]"
              (stdlib-format-source
@@ -1398,19 +1401,19 @@ main: () -> Bool = () => show(p) == \"{ first = 1, second = \\\"x\\\" }\""))))
   (is (equal "[1, 2]"
              (stdlib-format-source
               "main: () -> List(Int) = () =>
-  filterMap<Int, Int>((x: Int) => if x % 2 == 0 then Some(x / 10) else None, [10, 11, 20])")))
+  filterMap<Int, Int>([10, 11, 20], (x: Int) => if x % 2 == 0 then Some(x / 10) else None)")))
   (is (equal "[[7, 7, 7], [0, 1, 2]]"
              (stdlib-format-source
               "main: () -> List(List(Int)) = () =>
-  [replicateList<Int>(3, 7), iterate<Int>((x: Int) => x + 1, 0, 3)]")))
+  [replicateList<Int>(3, 7), iterate<Int>(0, 3, (x: Int) => x + 1)]")))
   (is (equal "[Some([1, 9, 3]), None]"
              (stdlib-format-source
               "main: () -> List(Maybe(List(Int))) = () =>
-  [updateAt<Int>(1, 9, [1, 2, 3]), updateAt<Int>(3, 9, [1, 2, 3])]")))
+  [updateAt<Int>([1, 2, 3], 1, 9), updateAt<Int>([1, 2, 3], 3, 9)]")))
   (is (equal "[[1, 1], [2, 2, 2], [1]]"
              (stdlib-format-source
               "main: () -> List(List(Int)) = () =>
-  groupBy<Int>((a: Int, b: Int) => a == b, [1, 1, 2, 2, 2, 1])")))
+  groupBy<Int>([1, 1, 2, 2, 2, 1], (a: Int, b: Int) => a == b)")))
   (is (equal "[2, 3, 4]"
              (stdlib-format-source
               "main: () -> List(Int) = () =>
@@ -1498,67 +1501,67 @@ main: () -> Bool = () =>
               "r: Result(Int, Int) = Err(3)
 o: Result(Int, Int) = Ok(4)
 main: () -> Bool = () =>
-  mapErrResult<Int, Int, Int>((x: Int) => x * 2, r) == Err(6) &&
-  mapErrResult<Int, Int, Int>((x: Int) => x * 2, o) == Ok(4)"))))
+  mapErrResult<Int, Int, Int>(r, (x: Int) => x * 2) == Err(6) &&
+  mapErrResult<Int, Int, Int>(o, (x: Int) => x * 2) == Ok(4)"))))
 
 (test stdlib-container-helper-functions
   (is (equal "[True, False]"
              (stdlib-format-module
               "std:queue"
               "main: () -> List(Bool) = () =>
-  [isEmpty(empty<Int>()), isEmpty(push<Int>(1, empty<Int>()))]")))
+  [isEmpty(empty<Int>()), isEmpty(push<Int>(empty<Int>(), 1))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
               "std:stack"
               "main: () -> List(Bool) = () =>
-  [isEmpty(empty<Int>()), isEmpty(push<Int>(1, empty<Int>()))]")))
+  [isEmpty(empty<Int>()), isEmpty(push<Int>(empty<Int>(), 1))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
               "std:deque"
               "main: () -> List(Bool) = () =>
-  [isEmpty(empty<Int>()), isEmpty(pushFront<Int>(1, empty<Int>()))]")))
+  [isEmpty(empty<Int>()), isEmpty(pushFront<Int>(empty<Int>(), 1))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
               "std:sequence"
               "main: () -> List(Bool) = () =>
-  [isEmpty(empty<Int>()), isEmpty(cons<Int>(1, empty<Int>()))]")))
+  [isEmpty(empty<Int>()), isEmpty(cons<Int>(empty<Int>(), 1))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
               "std:heap"
               "main: () -> List(Bool) = () =>
-  [isEmpty(empty<Int>()), isEmpty(insert<Int>(1, empty<Int>()))]")))
+  [isEmpty(empty<Int>()), isEmpty(insert<Int>(empty<Int>(), 1))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
               "std:map"
               "main: () -> List(Bool) = () =>
-  [isEmpty(empty<Int, Int>()), isEmpty(insert<Int, Int>(1, 1, empty<Int, Int>()))]")))
+  [isEmpty(empty<Int, Int>()), isEmpty(insert<Int, Int>(empty<Int, Int>(), 1, 1))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
               "std:set"
               "main: () -> List(Bool) = () =>
-  [isEmpty(empty<Int>()), isEmpty(insert<Int>(1, empty<Int>()))]")))
+  [isEmpty(empty<Int>()), isEmpty(insert<Int>(empty<Int>(), 1))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
               "std:hash-map"
               "main: () -> List(Bool) = () =>
-  [isEmpty(empty<Int, Int>()), isEmpty(insert<Int, Int>(1, 1, empty<Int, Int>()))]")))
+  [isEmpty(empty<Int, Int>()), isEmpty(insert<Int, Int>(empty<Int, Int>(), 1, 1))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
               "std:hash-set"
               "main: () -> List(Bool) = () =>
-  [isEmpty(empty<Int>()), isEmpty(insert<Int>(1, empty<Int>()))]")))
+  [isEmpty(empty<Int>()), isEmpty(insert<Int>(empty<Int>(), 1))]")))
   (is (equal "[[11, 21], [2]]"
              (stdlib-format-module
               "std:map"
               "main: () -> List(List(Int)) = () =>
   let m = fromList<Int, Int>([{ first = 1, second = 10 }, { first = 2, second = 20 }]) in
-  [values<Int, Int>(mapValues<Int, Int, Int>((v: Int) => v + 1, m)),
-   keys<Int, Int>(filterEntries<Int, Int>((p: Pair(Int, Int)) => p.second > 10, m))]")))
+  [values<Int, Int>(mapValues<Int, Int, Int>(m, (v: Int) => v + 1)),
+   keys<Int, Int>(filterEntries<Int, Int>(m, (p: Pair(Int, Int)) => p.second > 10))]")))
   (is (equal "[2, 4]"
              (stdlib-format-module
               "std:set"
               "main: () -> List(Int) = () =>
-  toList<Int>(filterSet<Int>((x: Int) => x % 2 == 0, fromList<Int>([1, 2, 3, 4])))"))))
+  toList<Int>(filterSet<Int>(fromList<Int>([1, 2, 3, 4]), (x: Int) => x % 2 == 0))"))))
 
 (test stdlib-extra-helpers
   (is (equal "30"
@@ -1566,20 +1569,20 @@ main: () -> Bool = () =>
               "std:map"
               "main: () -> Int = () =>
   let m = fromList<Int, Int>([{ first = 1, second = 10 }, { first = 2, second = 20 }]) in
-  foldEntries<Int, Int, Int>((acc: Int, p: Pair(Int, Int)) => acc + p.second, 0, m)")))
+  foldEntries<Int, Int, Int>(m, 0, (acc: Int, p: Pair(Int, Int)) => acc + p.second)")))
   (is (equal "[2, 4, 6]"
              (stdlib-format-module
               "std:set"
               "main: () -> List(Int) = () =>
-  toList<Int>(mapSet<Int, Int>((x: Int) => x * 2, fromList<Int>([3, 1, 2])))")))
+  toList<Int>(mapSet<Int, Int>(fromList<Int>([3, 1, 2]), (x: Int) => x * 2))")))
   (is (equal "[20]"
              (stdlib-format-module
               "std:hash-map"
               "main: () -> List(Int) = () =>
   sort<Int>(values<Int, Int>(
     filterEntries<Int, Int>(
-      (p: Pair(Int, Int)) => p.second > 10,
-      fromList<Int, Int>([{ first = 1, second = 10 }, { first = 2, second = 20 }])
+      fromList<Int, Int>([{ first = 1, second = 10 }, { first = 2, second = 20 }]),
+      (p: Pair(Int, Int)) => p.second > 10
     )
   ))")))
   (is (equal "[2, 4]"
@@ -1587,7 +1590,7 @@ main: () -> Bool = () =>
               "std:hash-set"
               "main: () -> List(Int) = () =>
   sort<Int>(toList<Int>(
-    filterSet<Int>((x: Int) => x % 2 == 0, fromList<Int>([1, 2, 3, 4]))
+    filterSet<Int>(fromList<Int>([1, 2, 3, 4]), (x: Int) => x % 2 == 0)
   ))")))
   (is (equal "4"
              (stdlib-format-source
@@ -1647,12 +1650,12 @@ main: () -> Nat = () => Arr.length(xs)")))
 xs: Array(1, Int) = Arr.fromVect([10])
 ys: Array(2, Int) = Arr.fromVect([20, 30])
 arr = Arr.concat(xs, ys)
-main: () -> Int = () => let @Some(x) = Arr.getAt(3, 2, arr) else 0 in x")))
+main: () -> Int = () => let @Some(x) = Arr.getAt(arr, 2) else 0 in x")))
   (is (equal "True"
              (stdlib-format-project
               "Arr = import(\"std:array\")
 xs: Array(3, Int) = Arr.fromVect([10, 20, 30])
-main: () -> Bool = () => let @Some(_) = Arr.getAt(3, 9, xs) else True in False")))
+main: () -> Bool = () => let @Some(_) = Arr.getAt(xs, 9) else True in False")))
   ;; Pure .ctm functions now reduce at the type level, unlike black-box oracles.
   (is (not (castam::diagnostic-p
             (castam:check-source
@@ -1696,7 +1699,7 @@ main: Int = 0")))))
 isPass: TestResult -> Bool = (@Pass) => True <| (@Fail(_)) => False
 isSuite: Test -> Bool = (@Suite(_, _)) => True <| _ => False
 t: Test = suite(\"destructured\", [
-  test(\"eq\", () => 1 |> expectEq(1)),
+  test(\"eq\", () => expectEq(1, 1)),
   test(\"all\", () => expectAll([expectTrue(True), expectFalse(False)]))
 ])
 main: () -> Bool = () =>
@@ -1721,11 +1724,13 @@ mNone: Maybe(String) = None
 isPass: TestResult -> Bool = (@Pass) => True <| (@Fail(_)) => False
 failMsgs: TestResult -> List(String) = (@Pass) => [] <| (@Fail(msgs)) => msgs
 main: () -> Bool = () =>
-  isPass(42 |> expectEq(42)) &&
-  isPass(mSome |> expectEq(Some(\"I\"))) &&
-  isPass(mNone |> expectEq(None)) &&
-  failMsgs(2 |> expectEq(1)) == [\"expected: 1\\nactual:   2\"] &&
-  failMsgs(\"b\" |> expectEq(\"a\")) == [\"expected: \\\"a\\\"\\nactual:   \\\"b\\\"\"]")))
+  isPass(expectEq(42, 42)) &&
+  isPass(expectEq(mSome, Some(\"I\"))) &&
+  isPass(expectEq(mNone, None)) &&
+  isPass(mSome |> `expectEq(_, Some(\"I\"))`) &&
+  isPass(mNone |> `expectEq(_, None)`) &&
+  failMsgs(expectEq(2, 1)) == [\"expected: 1\\nactual:   2\"] &&
+  failMsgs(expectEq(\"b\", \"a\")) == [\"expected: \\\"a\\\"\\nactual:   \\\"b\\\"\"]")))
   ;; 3. expectTrue / expectFalse / expectSome / expectNone / expectOk / expectErr / fail
   (is (equal "True"
              (stdlib-format-project
@@ -1779,15 +1784,15 @@ caseNames: Test -> List(String) = t =>
   t |> (
     (@Group(items)) =>
       mapList<Test, String>(
-        item => item |> ((@PureCase(name, _)) => name <| _ => \"?\"),
-        items
+        items,
+        item => item |> ((@PureCase(name, _)) => name <| _ => \"?\")
       )
     <| _ => []
   )
 main: () -> List(String) = () =>
   appendList<String>(
-    caseNames(testEach<Int>(\"encode\", [10, 20], x => x |> expectEq(x))),
-    caseNames(testEach<Int>(\"empty\", [], x => x |> expectEq(x)))
+    caseNames(testEach<Int>(\"encode\", [10, 20], x => expectEq(x, x))),
+    caseNames(testEach<Int>(\"empty\", [], x => expectEq(x, x)))
   )")))
   (is (equal "True"
              (stdlib-format-project
@@ -1818,9 +1823,103 @@ runSuite: Test -> Bool = s =>
 main: () -> Bool = () =>
   runSuite(
     suite(\"core\", [
-      test(\"pure\", () => 1 |> expectEq(1)),
+      test(\"pure\", () => expectEq(1, 1)),
       testIO(\"io\", io => { result = Pass, io = io }),
       skip(\"todo\", () => fail(\"should not run\")),
-      testEach<Int>(\"encode\", [1, 2], x => x |> expectEq(1))
+      testEach<Int>(\"encode\", [1, 2], x => expectEq(x, 1))
     ])
   )"))))
+
+(test stdlib-d23-data-first-consistency
+  ;; 1. Prelude pure functions: data-first bidirectional lambda inference
+  (is (equal "[2, 3, 4]"
+             (stdlib-format-source
+              "main: () -> List(Int) = () => map([1, 2, 3], x => x + 1)")))
+  (is (equal "6"
+             (stdlib-format-source
+              "main: () -> Int = () => foldl([1, 2, 3], 0, (acc, x) => acc + x)")))
+  (is (equal "[2, 3]"
+             (stdlib-format-source
+              "main: () -> List(Int) = () => filter([1, 2, 3], x => x > 1)")))
+  (is (equal "42"
+             (stdlib-format-source
+              "main: () -> Int = () => valueOr(None, 42)")))
+  (is (equal "[0, 1, 2, 3]"
+             (stdlib-format-source
+              "main: () -> List(Int) = () => iterate(0, 4, x => x + 1)")))
+  ;; 2. String and Array data-first APIs (including 2-explicit-arg Arr.getAt)
+  (is (equal "True"
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+Arr = import(\"std:array\")
+arr: Array(3, Int) = [10, 20, 30]
+main: () -> Bool = () =>
+  let @Some(i) = integerToFin(1, 3) else False in
+  let @Some(sl) = Arr.slice(arr, i, 2) else False in
+  Str.charAt(\"abc\", 1) == Some('b') &&
+  Str.substring(\"abcdef\", 1, 3) == \"bcd\" &&
+  Str.join([\"a\", \"b\"], \"-\") == \"a-b\" &&
+  Arr.at(arr, i) == 20 &&
+  Arr.getAt(arr, 1) == Some(20) &&
+  Arr.getAt(Arr.modify(arr, i, 99), 1) == Some(99) &&
+  Arr.length(sl) == 2")))
+  ;; 3. Container module spot checks (data-first, existing export names preserved)
+  (is (equal "True"
+             (stdlib-format-project
+              "Map = import(\"std:map\")
+Set = import(\"std:set\")
+HM = import(\"std:hash-map\")
+HS = import(\"std:hash-set\")
+Q = import(\"std:queue\")
+D = import(\"std:deque\")
+St = import(\"std:stack\")
+H = import(\"std:heap\")
+Seq = import(\"std:sequence\")
+FT = import(\"std:finger-tree\")
+LZ = import(\"std:list-zipper\")
+TZ = import(\"std:tree-zipper\")
+main: () -> Bool = () =>
+  let m = Map.insert(Map.empty<Int, Int>(), 1, 42) in
+  let s = Set.insert(Set.insert(Set.empty<Int>(), 1), 2) in
+  let sEven = Set.filterSet(s, x => x % 2 == 0) in
+  let sScaled = Set.mapSet(sEven, x => x * 10) in
+  let hm = HM.insert(HM.empty<Int, Int>(), 1, 7) in
+  let hs = HS.insert(HS.insert(HS.empty<Int>(), 1), 2) in
+  let hsEven = HS.filterSet(hs, x => x % 2 == 0) in
+  let q = Q.push(Q.push(Q.empty<Int>(), 1), 2) in
+  let d = D.pushFront(D.empty<Int>(), 5) in
+  let st = St.push(St.empty<Int>(), 9) in
+  let h = H.insert(H.empty<Int>(), 3) in
+  let seq = Seq.cons(Seq.cons(Seq.empty<Int>(), 20), 10) in
+  let parts = Seq.splitAt(seq, 1) in
+  let ft = FT.cons(FT.cons(FT.empty<Int>(), 20), 10) in
+  let ftParts = FT.splitAt(ft, 1) in
+  let @Some(z) = LZ.fromList([1, 2, 3], 1) else False in
+  let z2 = LZ.update(z, 9) in
+  let tz = TZ.fromTree(TZ.node(TZ.leaf(), 1, TZ.leaf())) in
+  let tz2 = TZ.update(tz, TZ.leaf()) in
+  Map.lookup(m, 1) == Some(42) &&
+  Set.toList(sScaled) == [20] &&
+  HM.lookup(hm, 1) == Some(7) &&
+  HS.toList(hsEven) == [2] &&
+  Q.head(q) == Some(1) &&
+  D.head(d) == Some(5) &&
+  St.head(st) == Some(9) &&
+  H.head(h) == Some(3) &&
+  Seq.index(seq, 0) == Some(10) &&
+  Seq.toList(parts.left) == [10] &&
+  FT.index(ft, 0) == Some(10) &&
+  FT.toList(ftParts.left) == [10] &&
+  LZ.toList(z2) == [1, 9, 3] &&
+  (TZ.focus(tz2) |> ((@Leaf) => True <| (@Node(_, _, _)) => False))")))
+  ;; 4. std:test flat expectEq(actual, expected) with bidirectional Maybe inference
+  (is (equal "True"
+             (stdlib-format-project
+              "import(\"std:test\")
+toMaybe: Int -> Maybe(String) = n => if n == 1 then Some(\"ok\") else None
+isPass: TestResult -> Bool = (@Pass) => True <| (@Fail(_)) => False
+main: () -> Bool = () =>
+  isPass(expectEq(Some(\"ok\") as Maybe(String), Some(\"ok\"))) &&
+  isPass(expectEq(toMaybe(1), Some(\"ok\"))) &&
+  isPass(expectEq(toMaybe(0), None)) &&
+  isPass(toMaybe(1) |> `expectEq(_, Some(\"ok\"))`)"))))

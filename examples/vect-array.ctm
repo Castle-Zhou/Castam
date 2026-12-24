@@ -16,12 +16,12 @@ dot3 = (a, b) =>
   at3(a, 0) * at3(b, 0) + at3(a, 1) * at3(b, 1) + at3(a, 2) * at3(b, 2)
 
 main: () -> String = () =>
-  let updated = Arr.modify(1, 99, base) in
+  let updated = Arr.modify(base, 1, 99) in
   let combined = Arr.concat(updated, extra) in
   let combinedVec = Arr.toVect(combined) in
   let dot = dot3(values, weights) in
-  let baseAt = Arr.at(1, base) in
-  let updatedAt = Arr.at(1, updated) in
+  let baseAt = Arr.at(base, 1) in
+  let updatedAt = Arr.at(updated, 1) in
   let combinedAt = getSizedVect({ n = 5, vec = combinedVec }, 4) in
   "dot = "
     + show(dot)

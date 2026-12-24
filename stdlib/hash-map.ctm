@@ -28,7 +28,7 @@ isEmptyList <- <A: Type>(
 
 lookupBucket: <K: Type, V: Type>(Int, BucketMap(K, V)) -> Bucket(K, V)
 lookupBucket = <K: Type, V: Type>(h, buckets) =>
-  M.lookup<Int, Bucket(K, V)>(h, buckets) |> (
+  M.lookup<Int, Bucket(K, V)>(buckets, h) |> (
     (@Some(bucket)) => bucket
     <| (@None) => Nil
   )
@@ -69,10 +69,10 @@ bucketDeleteList <- <K: Type, V: Type>(
 hashMapEntries: <K: Type, V: Type>(HashMap(K, V)) -> List(Pair(K, V))
 hashMapEntries = <K: Type, V: Type>(m) =>
   foldl<List(Pair(K, V)), List(Pair(K, V))>(
-    (acc: List(Pair(K, V)), bucket: List(Pair(K, V))) =>
-      appendList<Pair(K, V)>(bucket, acc),
+    M.values<Int, Bucket(K, V)>(hashMapParts<K, V>(m).buckets),
     Nil,
-    M.values<Int, Bucket(K, V)>(hashMapParts<K, V>(m).buckets)
+    (acc: List(Pair(K, V)), bucket: List(Pair(K, V))) =>
+      appendList<Pair(K, V)>(bucket, acc)
   )
 
 emptyBy: <K: Type, V: Type>((K, K) -> Bool, K -> Int) -> HashMap(K, V)
@@ -83,8 +83,8 @@ empty: <K: Type, V: Type | Hash(K)>() -> HashMap(K, V)
 empty = <K: Type, V: Type>() =>
   emptyBy<K, V>((left: K, right: K) => eq(left, right), (x: K) => hash(x))
 
-insert: <K: Type, V: Type>(K, V, HashMap(K, V)) -> HashMap(K, V)
-insert = <K: Type, V: Type>(k, v, m) =>
+insert: <K: Type, V: Type>(HashMap(K, V), K, V) -> HashMap(K, V)
+insert = <K: Type, V: Type>(m, k, v) =>
   let parts = hashMapParts<K, V>(m) in
   let h = parts.hashKey(k) in
   let bucket = lookupBucket<K, V>(h, parts.buckets) in
@@ -92,18 +92,18 @@ insert = <K: Type, V: Type>(k, v, m) =>
   hashMapFromParts<K, V>(
     parts.same,
     parts.hashKey,
-    M.insert<Int, Bucket(K, V)>(h, updated, parts.buckets)
+    M.insert<Int, Bucket(K, V)>(parts.buckets, h, updated)
   )
 
-lookup: <K: Type, V: Type>(K, HashMap(K, V)) -> Maybe(V)
-lookup = <K: Type, V: Type>(k, m) =>
+lookup: <K: Type, V: Type>(HashMap(K, V), K) -> Maybe(V)
+lookup = <K: Type, V: Type>(m, k) =>
   let parts = hashMapParts<K, V>(m) in
   let h = parts.hashKey(k) in
   let bucket = lookupBucket<K, V>(h, parts.buckets) in
   bucketLookupList<K, V>(parts.same, k, bucket)
 
-delete: <K: Type, V: Type>(K, HashMap(K, V)) -> HashMap(K, V)
-delete = <K: Type, V: Type>(k, m) =>
+delete: <K: Type, V: Type>(HashMap(K, V), K) -> HashMap(K, V)
+delete = <K: Type, V: Type>(m, k) =>
   let parts = hashMapParts<K, V>(m) in
   let h = parts.hashKey(k) in
   let bucket = lookupBucket<K, V>(h, parts.buckets) in
@@ -115,26 +115,26 @@ delete = <K: Type, V: Type>(k, m) =>
         hashMapFromParts<K, V>(
           parts.same,
           parts.hashKey,
-          M.delete<Int, Bucket(K, V)>(h, parts.buckets)
+          M.delete<Int, Bucket(K, V)>(parts.buckets, h)
         )
       else
         hashMapFromParts<K, V>(
           parts.same,
           parts.hashKey,
-          M.insert<Int, Bucket(K, V)>(h, updated, parts.buckets)
+          M.insert<Int, Bucket(K, V)>(parts.buckets, h, updated)
         )
   )
 
-member: <K: Type, V: Type>(K, HashMap(K, V)) -> Bool
-member = <K: Type, V: Type>(k, m) => isSome(lookup<K, V>(k, m))
+member: <K: Type, V: Type>(HashMap(K, V), K) -> Bool
+member = <K: Type, V: Type>(m, k) => isSome(lookup<K, V>(m, k))
 
 keys: <K: Type, V: Type>(HashMap(K, V)) -> List(K)
 keys = <K: Type, V: Type>(m) =>
-  mapList<Pair(K, V), K>((p: Pair(K, V)) => p.first, hashMapEntries<K, V>(m))
+  mapList<Pair(K, V), K>(hashMapEntries<K, V>(m), (p: Pair(K, V)) => p.first)
 
 values: <K: Type, V: Type>(HashMap(K, V)) -> List(V)
 values = <K: Type, V: Type>(m) =>
-  mapList<Pair(K, V), V>((p: Pair(K, V)) => p.second, hashMapEntries<K, V>(m))
+  mapList<Pair(K, V), V>(hashMapEntries<K, V>(m), (p: Pair(K, V)) => p.second)
 
 toList: <K: Type, V: Type>(HashMap(K, V)) -> List(Pair(K, V))
 toList = <K: Type, V: Type>(m) => hashMapEntries<K, V>(m)
@@ -143,9 +143,9 @@ fromListBy: <K: Type, V: Type>((K, K) -> Bool, K -> Int, List(Pair(K, V))) ->
   HashMap(K, V)
 fromListBy = <K: Type, V: Type>(same, hashKey, pairs) =>
   foldr<Pair(K, V), HashMap(K, V)>(
-    (p, acc) => insert<K, V>(p.first, p.second, acc),
+    pairs,
     emptyBy<K, V>(same, hashKey),
-    pairs
+    (p, acc) => insert<K, V>(acc, p.first, p.second)
   )
 
 fromList: <K: Type, V: Type | Hash(K)>(List(Pair(K, V))) -> HashMap(K, V)
@@ -160,14 +160,14 @@ isEmpty: <K: Type, V: Type>(HashMap(K, V)) -> Bool
 isEmpty = <K: Type, V: Type>(m) =>
   M.isEmpty<Int, Bucket(K, V)>(hashMapParts<K, V>(m).buckets)
 
-filterEntries: <K: Type, V: Type>(Pair(K, V) -> Bool, HashMap(K, V)) ->
+filterEntries: <K: Type, V: Type>(HashMap(K, V), Pair(K, V) -> Bool) ->
   HashMap(K, V)
-filterEntries = <K: Type, V: Type>(p, m) =>
+filterEntries = <K: Type, V: Type>(m, p) =>
   let parts = hashMapParts<K, V>(m) in
   fromListBy<K, V>(
     parts.same,
     parts.hashKey,
-    filter<Pair(K, V)>(p, hashMapEntries<K, V>(m))
+    filter<Pair(K, V)>(hashMapEntries<K, V>(m), p)
   )
 
 impl <K: Type, V: Type> Sized(HashMap(K, V)) = {

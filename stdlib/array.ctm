@@ -4,21 +4,21 @@ fromVect = arrayFromVect
 toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
 toVect = arrayToVect
 
-at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A
+at: <A: Type, n: erase Nat>(Array(n, A), Fin(n)) -> A
 at = arrayAt
 
-arrayGetAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
-arrayGetAt = <A: Type>(n, i, arr) =>
+arrayGetAt: <A: Type, n: Nat>(arr: Array(n, A), i: Int) -> Maybe(A)
+arrayGetAt = <A: Type, n: Nat>(arr, i) =>
   let r = integerToFin(i, n) in
   r |> (
-    (@Some(fi)) => Some(arrayAt(fi, arr))
+    (@Some(fi)) => Some(arrayAt(arr, fi))
     <| (@None) => None
   )
 
-modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n, A)
+modify: <A: Type, n: erase Nat>(Array(n, A), Fin(n), A) -> Array(n, A)
 modify = arrayModify
 
-slice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A)) ->
+slice: <A: Type, n: Nat>(arr: Array(n, A), start: Fin(n), len: Nat) ->
   Maybe(Array(len, A))
 slice = arraySlice
 

@@ -5,7 +5,7 @@ formatEntry = p => p.first + ": " + show(p.second)
 
 formatCounts: List(Pair(String, Int)) -> String
 formatCounts = pairs =>
-  Str.join("\n", mapList<Pair(String, Int), String>(formatEntry, pairs))
+  Str.join(mapList<Pair(String, Int), String>(pairs, formatEntry), "\n")
 
 defaultText: String = "the quick brown fox jumps over the lazy dog the end"
 

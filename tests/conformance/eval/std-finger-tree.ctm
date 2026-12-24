@@ -2,4 +2,4 @@ import("std:finger-tree")
 
 main: () -> List(Int) = () =>
   let t = append<Int>(fromList<Int>([1, 2, 3]), fromList<Int>([4, 5])) in
-  toList<Int>(snoc<Int>(cons<Int>(0, t), 6))
+  toList<Int>(snoc<Int>(cons<Int>(t, 0), 6))

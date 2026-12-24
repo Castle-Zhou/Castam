@@ -8,18 +8,18 @@ nextCount <- (@Some(n)) => n + 1 <| (@None) => 1
 addWord: (String, Map(String, Int)) -> Map(String, Int)
 addWord = (word, counts) =>
   insert<String, Int>(
+    counts,
     word,
-    nextCount(lookup<String, Int>(word, counts)),
-    counts
+    nextCount(lookup<String, Int>(counts, word))
   )
 
 tally: List(String) -> List(Pair(String, Int))
 tally = words =>
   toList<String, Int>(
     foldl<String, Map(String, Int)>(
-      (counts: Map(String, Int), word: String) => addWord(word, counts),
+      words,
       empty<String, Int>(),
-      words
+      (counts: Map(String, Int), word: String) => addWord(word, counts)
     )
   )
 
@@ -28,13 +28,13 @@ isEmptyArgs = (@Nil) => True <| (@Cons(_, _)) => False
 
 chooseText: List(String) -> String
 chooseText = args =>
-  if isEmptyArgs(args) then defaultText else Str.join(" ", args)
+  if isEmptyArgs(args) then defaultText else Str.join(args, " ")
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ world, io, args } = os.start(w0) in
   let text = chooseText(args) in
-  let words = mapList<String, String>(Str.toLower, Str.words(text)) in
+  let words = mapList<String, String>(Str.words(text), Str.toLower) in
   let report = formatCounts(tally(words)) in
   do (io, world) {
     let! _ = os.println(io, report) in
