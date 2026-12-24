@@ -36,6 +36,7 @@ brown: 1
 fox: 1
 quick: 1
 the: 2
+$ ./impl/cl/dist/castam test examples/tests
 $ ./impl/cl/dist/castam repl
 ```
 
@@ -47,6 +48,7 @@ $ ./impl/cl/dist/castam repl
 | --- | --- |
 | `castam run [project-root \| file.ctm] [--module NAME] [--entry NAME] [-- ARGS...]` | 运行项目或单文件；`--` 后的参数传给程序 |
 | `castam check [project-root \| file.ctm] [--module NAME]` | 对项目或文件做静态检查，通过时输出 `ok` |
+| `castam test [project-root \| file.test.ctm] [--filter SUBSTRING]` | 发现并运行 `*.test.ctm` 单元测试；`--filter` 按测试路径子串过滤 |
 | `castam repl [project-root] [--module NAME]` | 启动交互式 REPL，`:help` 查看可用命令 |
 | `castam fmt [--check] <file.ctm \| directory>...` | 格式化 `.ctm` 源码；`--check` 只检查不修改 |
 | `castam lsp [--stdio]` | 在标准输入输出上启动 LSP 服务器；`--stdio` 为兼容标准编辑器客户端可接受 |
@@ -89,7 +91,7 @@ $ ./impl/cl/dist/castam run shape.ctm
 
 核心 prelude 自动导入，提供 `Int`、`String`、`List`、`Maybe`、`Eq`、`Show` 等类型、函数与实例，也可以用 `std.` 前缀访问。
 
-其余模块按需通过 `std:<name>` 引入：`std:array`、`std:char`、`std:deque`、`std:finger-tree`、`std:float`、`std:format`、`std:hash-map`、`std:hash-set`、`std:heap`、`std:int`、`std:list-zipper`、`std:map`、`std:queue`、`std:seed`、`std:sequence`、`std:set`、`std:stack`、`std:tree-zipper`、`std:string`。
+其余模块按需通过 `std:<name>` 引入：`std:array`、`std:char`、`std:deque`、`std:finger-tree`、`std:float`、`std:format`、`std:hash-map`、`std:hash-set`、`std:heap`、`std:int`、`std:list-zipper`、`std:map`、`std:queue`、`std:seed`、`std:sequence`、`std:set`、`std:stack`、`std:string`、`std:test`、`std:tree-zipper`。
 
 ```ctm
 @{ Map, insert, empty } = import("std:map")

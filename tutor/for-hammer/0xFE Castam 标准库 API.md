@@ -966,6 +966,44 @@ formatFixed: (Float, Nat) -> String     // 固定小数位数，round-half-even
 
 `showIntBase` 在 base 不在 2..36 时返回 `None`；负数输出带 `-` 号。`formatFixed` 补齐指定小数位，采用 round-half-even；`digits = 0` 时不输出小数点，`-0.0` 保留负号，`NaN` 输出 `NaN`，无穷输出 `Infinity`/`-Infinity`。
 
+## std:test
+
+单元测试模块 `std:test` 提供测试树构造子与断言组合子，供 `*.test.ctm` 文件和 `castam test` 使用。可以直接裸导入 `import("std:test")`（不与 prelude 命名冲突），也可以绑定为命名空间 `T = import("std:test")`。
+
+```ctm
+TestResult = choice { Pass, Fail(List(String)) }
+
+Test <- choice {
+  PureCase(String, () -> TestResult),
+  IOCase(String, affine IO -> affine { result: TestResult, io: affine IO }),
+  Skipped(String),
+  Suite(String, List(Test)),
+  Group(List(Test))
+}
+
+suite: (String, List(Test)) -> Test
+test: (String, () -> TestResult) -> Test
+testIO: (String, affine IO -> affine { result: TestResult, io: affine IO }) -> Test
+skip: (String, () -> TestResult) -> Test
+testEach: <A: Type>(String, List(A), A -> TestResult) -> Test
+
+expectEq: <A: Type | Eq(A) & Show(A)>(A) -> A -> TestResult
+expectTrue: Bool -> TestResult
+expectFalse: Bool -> TestResult
+expectSome: <A: Type>(Maybe(A)) -> TestResult
+expectNone: <A: Type>(Maybe(A)) -> TestResult
+expectOk: <A: Type, E: Type | Show(E)>(Result(A, E)) -> TestResult
+expectErr: <A: Type, E: Type | Show(A)>(Result(A, E)) -> TestResult
+fail: String -> TestResult
+expectAll: List(TestResult) -> TestResult
+```
+
+`suite` 按层次组织测试并在报告路径中以 `" > "` 连接名称；`test` 构造纯测试用例；`testIO` 构造带 `affine IO` 的用例，运行时为每个用例注入隔离的 `IO` 令牌，并在结束后释放该用例泄漏的文件句柄、通道和 actor；`skip` 标记跳过用例而不执行其函数体；`testEach` 为列表元素生成带 1 起始序号的用例（`"<name> [1]"`、`"<name> [2]"`……）。
+
+`expectEq` 柯里化接收期望值与实际值，适合配合管道写法 `actual |> expectEq(expected)`（并支持 `Maybe` 等构造子在管道中的双向类型推断），失败时输出 `"expected: " + show(expected) + "\nactual:   " + show(actual)`。`expectTrue` / `expectFalse` / `expectSome` / `expectNone` / `expectOk` / `expectErr` 分别检查布尔值、`Maybe` 与 `Result`；`fail` 无条件失败；`expectAll` 顺序聚合一组 `TestResult`，全部为 `Pass`（或空列表）时返回 `Pass`，否则按原顺序收集所有 `Fail` 消息。
+
+测试文件须命名为 `*.test.ctm` 并导出 `tests: List(Test)`（`export { tests }`），由 `castam test [project-root | file.test.ctm] [--filter SUBSTRING]` 发现并执行。
+
 ## 文件与流
 
 `IOError` 是文件与流操作共用的错误类型：

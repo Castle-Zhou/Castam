@@ -1,0 +1,98 @@
+import("std:test")
+import("src/roman")
+
+RomanCase = { input: Int, expected: String }
+
+DecodeCase = { input: String, expected: Int }
+
+encodeCases: List(RomanCase) = [
+  { input = 1, expected = "I" },
+  { input = 4, expected = "IV" },
+  { input = 9, expected = "IX" },
+  { input = 14, expected = "XIV" },
+  { input = 40, expected = "XL" },
+  { input = 90, expected = "XC" },
+  { input = 400, expected = "CD" },
+  { input = 900, expected = "CM" },
+  { input = 1994, expected = "MCMXCIV" },
+  { input = 2026, expected = "MMXXVI" }
+]
+
+decodeCases: List(DecodeCase) = [
+  { input = "IV", expected = 4 },
+  { input = "MCMXCIV", expected = 1994 },
+  { input = "MMXXVI", expected = 2026 }
+]
+
+roundTripInputs: List(Int) = [
+  1,
+  4,
+  9,
+  14,
+  19,
+  40,
+  90,
+  400,
+  900,
+  1994,
+  2026,
+  3999
+]
+
+invalidEncodeInputs: List(Int) = [0, 4000]
+
+invalidDecodeInputs: List(String) = ["", "ABC"]
+
+roundTrip: Int -> Maybe(Int)
+roundTrip = n =>
+  toRoman(n) |> (
+    (@Some(text)) => fromRoman(text)
+    <| (@None) => None
+  )
+
+tests: List(Test) = [
+  suite(
+    "roman",
+    [
+      testEach(
+        "encode",
+        encodeCases,
+        c => toRoman(c.input) |> expectEq(Some(c.expected))
+      ),
+      testEach(
+        "decode",
+        decodeCases,
+        c => fromRoman(c.input) |> expectEq(Some(c.expected))
+      ),
+      testEach(
+        "roundTrip",
+        roundTripInputs,
+        n => roundTrip(n) |> expectEq(Some(n))
+      ),
+      testEach(
+        "invalidEncode",
+        invalidEncodeInputs,
+        n => toRoman(n) |> expectEq(None)
+      ),
+      testEach(
+        "invalidDecode",
+        invalidDecodeInputs,
+        text => fromRoman(text) |> expectEq(None)
+      ),
+      test(
+        "summary",
+        () =>
+          expectAll(
+            [
+              toRoman(1994) |> expectEq(Some("MCMXCIV")),
+              fromRoman("MCMXCIV") |> expectEq(Some(1994)),
+              expectNone(toRoman(0)),
+              expectNone(fromRoman("ABC"))
+            ]
+          )
+      )
+    ]
+  )
+]
+
+export { tests }
