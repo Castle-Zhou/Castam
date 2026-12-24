@@ -1305,3 +1305,35 @@ updateOnce: affine IO -> affine R = io0 => { ...touch(io0), b = 9 }")
                       (castam::core-global-id
                        (castam::core-app-group-function term))))))))
       (is (= 1 touch-calls)))))
+
+(test elaborate-pipe-bidirectional-constructor-inference
+  (let ((helpers
+          "toMaybe: Int -> Maybe(String) = n => if n == 0 then None else Some(\"ok\")
+expectEq: <A: Type>(A) -> (A) -> Bool = <A>(expected) => actual => True
+expectNone: <A: Type>(Maybe(A)) -> Bool = (@None) => True <| (@Some(_)) => False
+expectNoneStr: Maybe(String) -> Bool = (@None) => True <| (@Some(_)) => False
+"))
+    ;; 1. checked position: Some/None without `as Maybe(String)`
+    (elab-ok (concatenate 'string helpers
+                          "actual: Maybe(String) = Some(\"I\")
+checkSome: Bool = actual |> expectEq(Some(\"I\"))
+checkNone: Bool = actual |> expectEq(None)"))
+    ;; 2. inferred position (no outer annotation)
+    (elab-ok (concatenate 'string helpers
+                          "res = toMaybe(1) |> expectEq(Some(\"ok\"))
+resNone = toMaybe(0) |> expectEq(None)"))
+    ;; 3. affine pipe and do-block regressions
+    (elab-ok "exitMain: affine OSWorld(Ready) -> affine OSWorld(Done) = w0 =>
+  let @{ w1 @ world, io0 @ io, _ = args } = os.start(w0) in
+  w1 |> os.exitFailure(1, io0)
+doMain: affine IO -> affine IO = io =>
+  do (io) {
+    let! _ = os.print(\"hi\") in
+    os.print(\"bye\")
+  }")
+    ;; 4. non-application right, branch-match pipe, lambda pipe, and left requiring expected type
+    (elab-ok (concatenate 'string helpers
+                          "checkExpectNone: Bool = toMaybe(0) |> expectNone
+checkLeftNone: Bool = None |> expectNoneStr
+checkBranchMatch: String = toMaybe(1) |> ((@Some(s)) => s <| (@None) => \"\")
+checkLambda: Int = 1 |> (x => x + 1)"))))
