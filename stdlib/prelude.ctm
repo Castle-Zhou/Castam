@@ -23,38 +23,40 @@ Reader: Type = oracle
 
 Writer: Type = oracle
 
-namespace Reader = {
-  readLine: affine Reader ->
-    affine IO -> { result: ReadLine, reader: affine Reader, io: affine IO } = oracle,
-  readAll: affine Reader ->
-    affine IO ->
-      { result: Result(String, IOError), reader: affine Reader, io: affine IO } = oracle,
-  readAllLines: affine Reader ->
-    affine IO ->
-      {
-        result: Result(List(String), IOError),
-        reader: affine Reader,
-        io: affine IO
-      } = oracle,
-  close: affine Reader ->
-    affine IO -> { result: Result(Unit, IOError), io: affine IO } = oracle
-}
+readerReadLine: affine Reader ->
+  affine IO -> { result: ReadLine, reader: affine Reader, io: affine IO } = oracle
 
-namespace Writer = {
-  writeString: String ->
-    affine Writer ->
-      affine IO ->
-        { result: Result(Unit, IOError), writer: affine Writer, io: affine IO } = oracle,
-  writeLine: String ->
-    affine Writer ->
-      affine IO ->
-        { result: Result(Unit, IOError), writer: affine Writer, io: affine IO } = oracle,
-  flush: affine Writer ->
+readerReadAll: affine Reader ->
+  affine IO ->
+    { result: Result(String, IOError), reader: affine Reader, io: affine IO } = oracle
+
+readerReadAllLines: affine Reader ->
+  affine IO ->
+    {
+      result: Result(List(String), IOError),
+      reader: affine Reader,
+      io: affine IO
+    } = oracle
+
+readerClose: affine Reader ->
+  affine IO -> { result: Result(Unit, IOError), io: affine IO } = oracle
+
+writerWriteString: String ->
+  affine Writer ->
     affine IO ->
-      { result: Result(Unit, IOError), writer: affine Writer, io: affine IO } = oracle,
-  close: affine Writer ->
-    affine IO -> { result: Result(Unit, IOError), io: affine IO } = oracle
-}
+      { result: Result(Unit, IOError), writer: affine Writer, io: affine IO } = oracle
+
+writerWriteLine: String ->
+  affine Writer ->
+    affine IO ->
+      { result: Result(Unit, IOError), writer: affine Writer, io: affine IO } = oracle
+
+writerFlush: affine Writer ->
+  affine IO ->
+    { result: Result(Unit, IOError), writer: affine Writer, io: affine IO } = oracle
+
+writerClose: affine Writer ->
+  affine IO -> { result: Result(Unit, IOError), io: affine IO } = oracle
 
 OpenReaderResult = choice {
   OpenedReader(affine Reader),
@@ -162,7 +164,54 @@ OS = {
   currentTimeMillis: affine IO -> { result: Int, io: affine IO },
   printErr: String -> affine IO -> affine IO,
   println: String -> affine IO -> affine IO,
-  printlnErr: String -> affine IO -> affine IO
+  printlnErr: String -> affine IO -> affine IO,
+  reader: {
+    readLine: affine Reader ->
+      affine IO -> { result: ReadLine, reader: affine Reader, io: affine IO },
+    readAll: affine Reader ->
+      affine IO ->
+        {
+          result: Result(String, IOError),
+          reader: affine Reader,
+          io: affine IO
+        },
+    readAllLines: affine Reader ->
+      affine IO ->
+        {
+          result: Result(List(String), IOError),
+          reader: affine Reader,
+          io: affine IO
+        },
+    close: affine Reader ->
+      affine IO -> { result: Result(Unit, IOError), io: affine IO }
+  },
+  writer: {
+    writeString: String ->
+      affine Writer ->
+        affine IO ->
+          {
+            result: Result(Unit, IOError),
+            writer: affine Writer,
+            io: affine IO
+          },
+    writeLine: String ->
+      affine Writer ->
+        affine IO ->
+          {
+            result: Result(Unit, IOError),
+            writer: affine Writer,
+            io: affine IO
+          },
+    flush: affine Writer ->
+      affine IO ->
+        {
+          result: Result(Unit, IOError),
+          writer: affine Writer,
+          io: affine IO
+        },
+    close: affine Writer ->
+      affine IO -> { result: Result(Unit, IOError), io: affine IO }
+  }
 }
 
 os: OS = {
@@ -188,7 +237,19 @@ os: OS = {
   currentTimeMillis = osCurrentTimeMillis,
   printErr = osPrintErr,
   println = osPrintLine,
-  printlnErr = osPrintLineErr
+  printlnErr = osPrintLineErr,
+  reader = {
+    readLine = readerReadLine,
+    readAll = readerReadAll,
+    readAllLines = readerReadAllLines,
+    close = readerClose
+  },
+  writer = {
+    writeString = writerWriteString,
+    writeLine = writerWriteLine,
+    flush = writerFlush,
+    close = writerClose
+  }
 }
 
 Vect: (Nat, Type) -> Type
@@ -201,30 +262,32 @@ Fin <- (@Z) => Void <| (@S(k)) => choice { FZ, FS(Fin(k)) }
 
 Array: (Nat, Type) -> Type = oracle
 
-namespace Array = {
-  fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A) = oracle,
-  toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A) = oracle,
-  at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A = oracle,
-  modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n, A) = oracle,
-  slice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A)) ->
-    Maybe(Array(len, A)) = oracle
-}
+arrayFromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A) = oracle
 
-namespace Int = { parse: String -> Maybe(Int) = oracle }
+arrayToVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A) = oracle
 
-namespace Float = {
-  parse: String -> Maybe(Float) = oracle,
-  floor: Float -> Int = oracle,
-  ceil: Float -> Int = oracle,
-  round: Float -> Int = oracle
-}
+arrayAt: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A = oracle
+
+arrayModify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n, A) = oracle
+
+arraySlice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A)) ->
+  Maybe(Array(len, A)) = oracle
+
+intParse: String -> Maybe(Int) = oracle
+
+floatParse: String -> Maybe(Float) = oracle
+
+floatFloor: Float -> Int = oracle
+
+floatCeil: Float -> Int = oracle
+
+floatRound: Float -> Int = oracle
 
 Seed: Type = oracle
 
-namespace Seed = {
-  fromInt: Int -> Seed = oracle,
-  next: Seed -> { result: Int, seed: Seed } = oracle
-}
+seedFromInt: Int -> Seed = oracle
+
+seedNext: Seed -> { result: Int, seed: Seed } = oracle
 
 Actor: (M: Type) -> Type = oracle
 
@@ -666,33 +729,49 @@ impl Mod(UInt64) = {
   mod = (x, y) => modUInt64(x, y)
 }
 
-namespace String = {
-  length: String -> Nat = oracle,
-  charAt: (Nat, String) -> Maybe(Char) = oracle,
-  toChars: String -> List(Char) = oracle,
-  fromChars: List(Char) -> String = oracle,
-  substring: (Nat, Nat, String) -> String = oracle,
-  lines: String -> List(String) = oracle,
-  words: String -> List(String) = oracle,
-  split: (String, String) -> List(String) = oracle,
-  join: (String, List(String)) -> String = oracle,
-  trim: String -> String = oracle,
-  startsWith: (String, String) -> Bool = oracle,
-  endsWith: (String, String) -> Bool = oracle,
-  toUpper: String -> String = oracle,
-  toLower: String -> String = oracle,
-  contains: (String, String) -> Bool = oracle
-}
+stringLength: String -> Nat = oracle
 
-namespace Char = {
-  isDigit: Char -> Bool = oracle,
-  isAlpha: Char -> Bool = oracle,
-  isSpace: Char -> Bool = oracle,
-  toUpper: Char -> Char = oracle,
-  toLower: Char -> Char = oracle,
-  toInt: Char -> Int = oracle,
-  fromInt: Int -> Maybe(Char) = oracle
-}
+stringCharAt: (Nat, String) -> Maybe(Char) = oracle
+
+stringToChars: String -> List(Char) = oracle
+
+stringFromChars: List(Char) -> String = oracle
+
+stringSubstring: (Nat, Nat, String) -> String = oracle
+
+stringLines: String -> List(String) = oracle
+
+stringWords: String -> List(String) = oracle
+
+stringSplit: (String, String) -> List(String) = oracle
+
+stringJoin: (String, List(String)) -> String = oracle
+
+stringTrim: String -> String = oracle
+
+stringStartsWith: (String, String) -> Bool = oracle
+
+stringEndsWith: (String, String) -> Bool = oracle
+
+stringToUpper: String -> String = oracle
+
+stringToLower: String -> String = oracle
+
+stringContains: (String, String) -> Bool = oracle
+
+charIsDigit: Char -> Bool = oracle
+
+charIsAlpha: Char -> Bool = oracle
+
+charIsSpace: Char -> Bool = oracle
+
+charToUpper: Char -> Char = oracle
+
+charToLower: Char -> Char = oracle
+
+charToInt: Char -> Int = oracle
+
+charFromInt: Int -> Maybe(Char) = oracle
 
 lengthVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> Nat)
 lengthVect <- <A: Type, n: erase Nat>(
@@ -701,7 +780,7 @@ lengthVect <- <A: Type, n: erase Nat>(
 )
 
 lengthArray: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
-lengthArray = <A: Type, n: erase Nat>(arr) => lengthVect(Array.toVect(arr))
+lengthArray = <A: Type, n: erase Nat>(arr) => lengthVect(arrayToVect(arr))
 
 headVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A))
 headVect <- <A: Type, n: erase Nat>(
@@ -729,16 +808,6 @@ integerToFin <-
         (@Some(f)) => Some(FS(f))
         <| (@None) => None
       )
-
-namespace Array = {
-  getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A),
-  getAt = <A: Type>(n, i, arr) =>
-    let r = integerToFin(i, n) in
-    r |> (
-      (@Some(fi)) => Some(Array.at(fi, arr))
-      <| (@None) => None
-    )
-}
 
 tailVect: total (<A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A))
 tailVect <- <A: Type, n: erase Nat>(
@@ -784,13 +853,6 @@ appendVect <- <A: Type, n: erase Nat, m: erase Nat>(
   (@Nil, ys) => ys
   <| (@Cons(x, rest), ys) => Cons(x, appendVect(rest, ys))
 )
-
-namespace Array = {
-  concat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->
-    Array(plus(n, m), A),
-  concat = <A: Type, n: Nat, m: Nat>(xs, ys) =>
-    Array.fromVect(appendVect(Array.toVect(xs), Array.toVect(ys)))
-}
 
 replicate: <A: Type>(n: Nat, A) -> Vect(n, A)
 replicate <- <A: Type>(
@@ -939,8 +1001,8 @@ impl <n: Nat, A: Type | Eq(A)> Eq(Vect(n, A)) = {
 impl <n: Nat, A: Type | Eq(A)> Eq(Array(n, A)) = {
   eq = (left, right) =>
     eqList<A>(
-      toListVect<A>(Array.toVect(left)),
-      toListVect<A>(Array.toVect(right))
+      toListVect<A>(arrayToVect(left)),
+      toListVect<A>(arrayToVect(right))
     )
 }
 
@@ -1274,104 +1336,6 @@ groupBy = <A: Type>(same, xs) =>
     )
   )
 
-stringStartsWithChars: (List(Char), List(Char)) -> Bool
-stringStartsWithChars <-
-  (@Nil, _) => True
-  <| (@Cons(_, _), @Nil) => False
-  <| (@Cons(a, as), @Cons(b, bs)) =>
-    if eqChar(a, b) then stringStartsWithChars(as, bs) else False
-
-stringIndexOfChars: (List(Char), List(Char), Nat) -> Maybe(Nat)
-stringIndexOfChars <-
-  (needle, @Nil, index) =>
-    (if stringStartsWithChars(needle, Nil) then Some(index) else None)
-  <| (needle, @Cons(c, rest), index) =>
-    if stringStartsWithChars(needle, Cons(c, rest)) then
-      Some(index)
-    else
-      stringIndexOfChars(needle, rest, S(index))
-
-stringNextIndex: (List(Char), List(Char), Nat, Maybe(Nat)) -> Maybe(Nat)
-stringNextIndex = (needle, haystack, index, found) =>
-  if stringStartsWithChars(needle, haystack) then Some(index) else found
-
-stringLastIndexOfFrom: (List(Char), List(Char), Nat, Maybe(Nat)) -> Maybe(Nat)
-stringLastIndexOfFrom <-
-  (needle, @Nil, index, found) =>
-    (if stringStartsWithChars(needle, Nil) then Some(index) else found)
-  <| (needle, @Cons(c, rest), index, found) =>
-    stringLastIndexOfFrom(
-      needle,
-      rest,
-      S(index),
-      stringNextIndex(needle, Cons(c, rest), index, found)
-    )
-
-stringIndexOf: (String, String) -> Maybe(Nat)
-stringIndexOf = (haystack, needle) =>
-  stringIndexOfChars(String.toChars(needle), String.toChars(haystack), Z)
-
-stringLastIndexOf: (String, String) -> Maybe(Nat)
-stringLastIndexOf = (haystack, needle) =>
-  stringLastIndexOfFrom(
-    String.toChars(needle),
-    String.toChars(haystack),
-    Z,
-    None
-  )
-
-stringReplace: (String, String, String) -> String
-stringReplace = (haystack, needle, replacement) =>
-  String.join(replacement, String.split(haystack, needle))
-
-stringRepeat: (String, Nat) -> String
-stringRepeat = (text, count) =>
-  String.join("", replicateList<String>(count, text))
-
-stringPadStart: (String, Nat, String) -> String
-stringPadStart = (text, width, pad) =>
-  let textLen = String.length(text) in
-  if !lessNat(textLen, width) then
-    text
-  else if !lessNat(Z, String.length(pad)) then
-    text
-  else
-    let needed = natSub(width, textLen) in
-    let chunk = stringRepeat(pad, needed) in
-    String.substring(Z, needed, chunk) + text
-
-stringPadEnd: (String, Nat, String) -> String
-stringPadEnd = (text, width, pad) =>
-  let textLen = String.length(text) in
-  if !lessNat(textLen, width) then
-    text
-  else if !lessNat(Z, String.length(pad)) then
-    text
-  else
-    let needed = natSub(width, textLen) in
-    let chunk = stringRepeat(pad, needed) in
-    text + String.substring(Z, needed, chunk)
-
-stringConcat: List(String) -> String
-stringConcat = xs => String.join("", xs)
-
-namespace String = {
-  indexOf: (String, String) -> Maybe(Nat),
-  indexOf = stringIndexOf,
-  lastIndexOf: (String, String) -> Maybe(Nat),
-  lastIndexOf = stringLastIndexOf,
-  replace: (String, String, String) -> String,
-  replace = stringReplace,
-  repeat: (String, Nat) -> String,
-  repeat = stringRepeat,
-  padStart: (String, Nat, String) -> String,
-  padStart = stringPadStart,
-  padEnd: (String, Nat, String) -> String,
-  padEnd = stringPadEnd,
-  concat: List(String) -> String,
-  concat = stringConcat
-}
-
 half: total (Nat -> Nat)
 half <- (@Z) => Z <| (@S(@Z)) => Z <| (@S(@S(k))) => S(half(k))
 
@@ -1472,9 +1436,9 @@ escapeStringChar = c =>
 showStringLiteral: String -> String
 showStringLiteral = s =>
   showChar('"')
-    + String.join(
+    + stringJoin(
       "",
-      mapList<Char, String>((c: Char) => escapeStringChar(c), String.toChars(s))
+      mapList<Char, String>((c: Char) => escapeStringChar(c), stringToChars(s))
     )
     + showChar('"')
 
@@ -1612,10 +1576,10 @@ impl <n: Nat, A: Type | Show(A)> Show(Vect(n, A)) = {
 }
 
 impl <n: Nat, A: Type | Show(A)> Show(Array(n, A)) = {
-  show = arr => "[" + showListItems<A>(toListVect<A>(Array.toVect(arr))) + "]"
+  show = arr => "[" + showListItems<A>(toListVect<A>(arrayToVect(arr))) + "]"
 }
 
-hashCharTable: List(Char) = String.toChars(
+hashCharTable: List(Char) = stringToChars(
   "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 )
 
@@ -1633,7 +1597,7 @@ hashString = x =>
   foldl<Char, Int>(
     (acc: Int, c: Char) => (acc * 31 + hashChar(c)) % 1000000007,
     0,
-    String.toChars(x)
+    stringToChars(x)
   )
 
 impl Hash(Int) = {
@@ -1859,7 +1823,7 @@ impl Cast(UInt64, Int) = {
   cast = x => uint64ToInt(x)
 }
 
-lengthString: String -> Nat = s => String.length(s)
+lengthString: String -> Nat = s => stringLength(s)
 
 impl <A: Type> Sized(List(A)) = {
   length = xs => lengthList<A>(xs)
@@ -1950,7 +1914,7 @@ impl <A: Type> Listable(List(A), A) = {
 }
 
 impl Listable(String, Char) = {
-  toList = xs => String.toChars(xs)
+  toList = xs => stringToChars(xs)
 }
 
 impl <n: Nat, A: Type> Listable(Vect(n, A), A) = {
@@ -1958,7 +1922,7 @@ impl <n: Nat, A: Type> Listable(Vect(n, A), A) = {
 }
 
 impl <n: Nat, A: Type> Listable(Array(n, A), A) = {
-  toList = arr => toListVect<A>(Array.toVect(arr))
+  toList = arr => toListVect<A>(arrayToVect(arr))
 }
 
 foreachList: <A: Type>(A -> affine IO -> affine IO, List(A)) ->
@@ -1992,12 +1956,12 @@ impl <A: Type> Append(List(A)) = {
 SizedArray = (A: Type) => { n: Nat, arr: Array(n, A) }
 
 getSizedArray: <A: Type>(sa: SizedArray(A), i: Fin(sa.n)) -> A
-getSizedArray = <A: Type>(sa, i) => Array.at(i, sa.arr)
+getSizedArray = <A: Type>(sa, i) => arrayAt(i, sa.arr)
 
 SizedVect = (A: Type) => { n: Nat, vec: Vect(n, A) }
 
 getSizedVect: <A: Type>(sv: SizedVect(A), i: Fin(sv.n)) -> A
-getSizedVect = <A: Type>(sv, i) => Array.at(i, Array.fromVect(sv.vec))
+getSizedVect = <A: Type>(sv, i) => arrayAt(i, arrayFromVect(sv.vec))
 
 Rel = (A: Type) => (A, A) -> Type
 
@@ -2325,33 +2289,12 @@ range: (Int, Int) -> List(Int)
 range = (start, stop) =>
   if stop <= start then Nil else rangeUp(start, intMeasure(stop - start))
 
-intPowNat: (Int, Nat) -> Int
-intPowNat <- (base, @Z) => 1 <| (base, @S(k)) => base * intPowNat(base, k)
+min: <A: Type | Ord(A)>(A, A) -> A
+min = <A: Type | Ord(A)>(a, b) => if a < b then a else b
 
-namespace Int = {
-  abs: Int -> Int,
-  abs = x => if x < 0 then negInt(x) else x,
-  min: (Int, Int) -> Int,
-  min = (left, right) => if left < right then left else right,
-  max: (Int, Int) -> Int,
-  max = (left, right) => if left < right then right else left,
-  pow: (Int, Nat) -> Int,
-  pow = (base, exponent) => intPowNat(base, exponent),
-  toNat: Int -> Nat,
-  toNat = x => intMeasure(x)
-}
+max: <A: Type | Ord(A)>(A, A) -> A
+max = <A: Type | Ord(A)>(a, b) => if a < b then b else a
 
 impl Num(Nat) = {
   fromInt = n => intMeasure(n)
-}
-
-namespace Nat = { toInt: Nat -> Int, toInt = n => natToInt(n) }
-
-namespace Float = {
-  abs: Float -> Float,
-  abs = x => if x < 0 then negFloat(x) else x,
-  min: (Float, Float) -> Float,
-  min = (left, right) => if left < right then left else right,
-  max: (Float, Float) -> Float,
-  max = (left, right) => if left < right then right else left
 }

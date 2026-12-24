@@ -1,3 +1,5 @@
+Str = import("std:string")
+
 Order = {
   item: String,
   quantity: Int,
@@ -8,7 +10,7 @@ Order = {
 
 validateItem: String -> Result(String, String)
 validateItem = name =>
-  if String.trim(name) == "" then Err("item is required") else Ok(name)
+  if Str.trim(name) == "" then Err("item is required") else Ok(name)
 
 validateQuantity: Int -> Result(Int, String)
 validateQuantity = quantity =>

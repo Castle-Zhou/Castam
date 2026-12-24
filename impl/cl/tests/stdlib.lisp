@@ -29,6 +29,25 @@
               (castam::diagnostic-message value))
         (castam::oracle-format-value value))))
 
+(defun stdlib-format-project (source)
+  (let ((root (stdlib-temp-directory)))
+    (stdlib-write-file root "main.ctm" source)
+    (unwind-protect
+         (let ((result (castam:run-project root :module "main")))
+           (if (castam::diagnostic-p result)
+               (list :diagnostic
+                     (castam::diagnostic-code result)
+                     (castam::diagnostic-message result))
+               (castam::oracle-format-value result)))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(defun stdlib-check-project (source)
+  (let ((root (stdlib-temp-directory)))
+    (stdlib-write-file root "main.ctm" source)
+    (unwind-protect
+         (castam:check-project root :module "main")
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
 (defun stdlib-format-module (module source &key (import-impl t))
   (let* ((root (stdlib-temp-directory))
          (header
@@ -56,29 +75,53 @@
     (is (eq :diagnostic (first result)))
     (is (eq :reserved-module-name (second result)))))
 
-(test stdlib-namespace-export-and-import
+(test stdlib-new-modules-conflicts-and-min-max
+  (is (eq :import-conflict
+          (castam::diagnostic-code
+           (stdlib-check-project
+            "import(\"std:string\")
+main: () -> Nat = () => length(\"abc\")"))))
+  (is (eq :import-conflict
+          (castam::diagnostic-code
+           (stdlib-check-project
+            "import(\"std:array\")
+main: () -> Nat = () => 0"))))
+  (is (eq :module-not-found
+          (castam::diagnostic-code
+           (stdlib-check-project
+            "import(\"std:zipper\")
+main: () -> Int = () => 0"))))
+  (is (equal "3"
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> Nat = () => Str.length(\"abc\")")))
+  (is (equal "[\"a\", \"b\", \"c\"]"
+             (stdlib-format-project
+              "@{ split } = import(\"std:string\")
+main: () -> List(String) = () => split(\"a,b,c\", \",\")")))
+  (is (equal "True"
+             (stdlib-format-source
+              "main: () -> Bool = () =>
+  min(3, 5) == 3 &&
+  max(3, 5) == 5 &&
+  min(1.0, 2.0) == 1.0 &&
+  max(1.0, 2.0) == 2.0 &&
+  min(\"alpha\", \"beta\") == \"alpha\" &&
+  max(\"alpha\", \"beta\") == \"beta\" &&
+  min<Nat>(2, 7) == 2 &&
+  max<Nat>(2, 7) == 7")))
   (is (equal "42"
-             (let ((root (stdlib-temp-directory)))
-               (unwind-protect
-                    (progn
-                      (stdlib-write-file
-                       root "types.ctm"
-                       "PIN = newtype String
-namespace PIN = {
-  answer: Int = 41
-}
-export { PIN }")
-                      (stdlib-write-file
-                       root "main.ctm"
-                       "import(\"types\")
-main: () -> Int = () => (answer where PIN) + PIN.answer - 40")
-                      (let ((result (castam:run-project root :module "main")))
-                        (if (castam::diagnostic-p result)
-                            (list :diagnostic
-                                  (castam::diagnostic-code result)
-                                  (castam::diagnostic-message result))
-                            (castam::oracle-format-value result))))
-                 (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
+             (stdlib-format-project
+              "I = import(\"std:int\")
+F = import(\"std:float\")
+Ch = import(\"std:char\")
+Sd = import(\"std:seed\")
+main: () -> Int = () =>
+  let @Some(n) = I.parse(\"40\") else 0 in
+  let @Some(f) = F.parse(\"2.5\") else 0 in
+  let @Some(c) = Ch.fromInt(65) else 0 in
+  let s = Sd.next(Sd.fromInt(42)) in
+  if Ch.isAlpha(c) && s.result == 13679457532755275413 then n + F.floor(f) else 0"))))
 
 (test stdlib-std-set-and-list-core
   (is (equal "3"
@@ -179,7 +222,7 @@ main: () -> Int = () => (answer where PIN) + PIN.answer - 40")
   let @Some(v) = lookup<Int, Int>(1, m) else 0 in v")))
   (is (equal "30"
              (stdlib-format-module
-              "std:zipper"
+              "std:list-zipper"
               "main: () -> Int = () =>
   let z = fromList<Int>(1, [10, 20, 30]) in
   let @Some(z0) = z else 0 in
@@ -293,8 +336,9 @@ export { Iface }")))
                     (progn
                       (stdlib-write-file
                        root "main.ctm"
-                       "main: () -> String = () =>
-  let @Some(c) = String.charAt(1, \"abc\") else \"?\" in
+                       "Str = import(\"std:string\")
+main: () -> String = () =>
+  let @Some(c) = Str.charAt(1, \"abc\") else \"?\" in
   show(c)")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
@@ -314,8 +358,9 @@ export { Iface }")))
                     (progn
                       (stdlib-write-file
                        root "main.ctm"
-                       "main: () -> Nat = () =>
-  let ws = String.words(\"a b c\") in
+                       "Str = import(\"std:string\")
+main: () -> Nat = () =>
+  let ws = Str.words(\"a b c\") in
   lengthList<String>(ws)")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
@@ -330,10 +375,11 @@ export { Iface }")))
                     (progn
                       (stdlib-write-file
                        root "main.ctm"
-                       "arr: Array(3, Int) = [10, 20, 30]
+                       "Arr = import(\"std:array\")
+arr: Array(3, Int) = [10, 20, 30]
 main: () -> Int = () =>
   let @Some(i) = integerToFin(1, 3) else 0 in
-  Array.at(i, arr)")
+  Arr.at(i, arr)")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
                             (list :diagnostic
@@ -347,8 +393,9 @@ main: () -> Int = () =>
                     (progn
                       (stdlib-write-file
                        root "main.ctm"
-                       "main: () -> Array(5, Int) = () =>
-  Array.concat<Int, 2, 3>([1, 2], [3, 4, 5])")
+                       "Arr = import(\"std:array\")
+main: () -> Array(5, Int) = () =>
+  Arr.concat<Int, 2, 3>([1, 2], [3, 4, 5])")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
                             (list :diagnostic
@@ -445,8 +492,9 @@ main: () -> Vect(2, Int) = () =>
                     (progn
                       (stdlib-write-file
                        root "main.ctm"
-                       "main: () -> String = () =>
-  String.fromChars(String.toChars(\"abc\"))")
+                       "Str = import(\"std:string\")
+main: () -> String = () =>
+  Str.fromChars(Str.toChars(\"abc\"))")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
                             (list :diagnostic
@@ -460,8 +508,9 @@ main: () -> Vect(2, Int) = () =>
                     (progn
                       (stdlib-write-file
                        root "main.ctm"
-                       "main: () -> String = () =>
-  String.substring(1, 2, \"abcd\")")
+                       "Str = import(\"std:string\")
+main: () -> String = () =>
+  Str.substring(1, 2, \"abcd\")")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
                             (list :diagnostic
@@ -475,8 +524,9 @@ main: () -> Vect(2, Int) = () =>
                     (progn
                       (stdlib-write-file
                        root "main.ctm"
-                       "main: () -> Nat = () =>
-  let ls = String.lines(\"a\\nb\") in
+                       "Str = import(\"std:string\")
+main: () -> Nat = () =>
+  let ls = Str.lines(\"a\\nb\") in
   lengthList<String>(ls)")
                       (let ((result (castam:run-project root :module "main")))
                         (if (castam::diagnostic-p result)
@@ -560,54 +610,69 @@ main: () -> Vect(3, Int) = () => map((x: Int) => x * 2, v)")))
 
 (test stdlib-string-char-and-show-apis
   (is (equal "[\"a\", \"b\", \"c\"]"
-             (stdlib-format-source
-              "main: () -> List(String) = () => String.split(\"a,b,c\", \",\")")))
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> List(String) = () => Str.split(\"a,b,c\", \",\")")))
   (is (equal "\"a-b-c\""
-             (stdlib-format-source
-              "main: () -> String = () => String.join(\"-\", [\"a\", \"b\", \"c\"])")))
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> String = () => Str.join(\"-\", [\"a\", \"b\", \"c\"])")))
   (is (equal "\"hi\""
-             (stdlib-format-source
-              "main: () -> String = () => String.trim(\"  hi \\t\")")))
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> String = () => Str.trim(\"  hi \\t\")")))
   (is (equal "True"
-             (stdlib-format-source
-              "main: () -> Bool = () => String.startsWith(\"foobar\", \"foo\")")))
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> Bool = () => Str.startsWith(\"foobar\", \"foo\")")))
   (is (equal "False"
-             (stdlib-format-source
-              "main: () -> Bool = () => String.startsWith(\"foobar\", \"bar\")")))
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> Bool = () => Str.startsWith(\"foobar\", \"bar\")")))
   (is (equal "True"
-             (stdlib-format-source
-              "main: () -> Bool = () => String.endsWith(\"foobar\", \"bar\")")))
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> Bool = () => Str.endsWith(\"foobar\", \"bar\")")))
   (is (equal "True"
-             (stdlib-format-source
-              "main: () -> Bool = () => String.contains(\"foobar\", \"oba\")")))
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> Bool = () => Str.contains(\"foobar\", \"oba\")")))
   (is (equal "\"ABC\""
-             (stdlib-format-source
-              "main: () -> String = () => String.toUpper(\"aBc\")")))
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> String = () => Str.toUpper(\"aBc\")")))
   (is (equal "\"abc\""
-             (stdlib-format-source
-              "main: () -> String = () => String.toLower(\"aBc\")")))
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> String = () => Str.toLower(\"aBc\")")))
   (is (equal "'a'"
              (stdlib-format-source "main: () -> Char = () => 'a'")))
   (is (equal "'\\n'"
              (stdlib-format-source "main: () -> Char = () => '\\n'")))
   (is (equal "Some('b')"
-             (stdlib-format-source
-              "main: () -> Maybe(Char) = () => String.charAt(1, \"abc\")")))
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> Maybe(Char) = () => Str.charAt(1, \"abc\")")))
   (is (equal "True"
-             (stdlib-format-source
-              "main: () -> Bool = () => Char.isDigit('7')")))
+             (stdlib-format-project
+              "Ch = import(\"std:char\")
+main: () -> Bool = () => Ch.isDigit('7')")))
   (is (equal "True"
-             (stdlib-format-source
-              "main: () -> Bool = () => Char.isAlpha('Z')")))
+             (stdlib-format-project
+              "Ch = import(\"std:char\")
+main: () -> Bool = () => Ch.isAlpha('Z')")))
   (is (equal "True"
-             (stdlib-format-source
-              "main: () -> Bool = () => Char.isSpace(' ')")))
+             (stdlib-format-project
+              "Ch = import(\"std:char\")
+main: () -> Bool = () => Ch.isSpace(' ')")))
   (is (equal "'A'"
-             (stdlib-format-source
-              "main: () -> Char = () => Char.toUpper('a')")))
+             (stdlib-format-project
+              "Ch = import(\"std:char\")
+main: () -> Char = () => Ch.toUpper('a')")))
   (is (equal "'a'"
-             (stdlib-format-source
-              "main: () -> Char = () => Char.toLower('A')")))
+             (stdlib-format-project
+              "Ch = import(\"std:char\")
+main: () -> Char = () => Ch.toLower('A')")))
   (is (equal "\"42\""
              (stdlib-format-source "main: () -> String = () => show(42)")))
   (is (equal "\"True\""
@@ -624,11 +689,13 @@ main: () -> Int = () => getSizedVect({ n = 3, vec = v }, 1)"))))
 
 (test stdlib-show-instances
   (is (equal "True"
-             (stdlib-format-source
-              "n: Nat = 7
+             (stdlib-format-project
+              "Arr = import(\"std:array\")
+Str = import(\"std:string\")
+n: Nat = 7
 u: Unit = {}
 v: Vect(2, Int) = [1, 2]
-a: Array(2, Int) = Array.fromVect(v)
+a: Array(2, Int) = Arr.fromVect(v)
 m: Maybe(Int) = None
 s: Maybe(Int) = Some(1)
 e: IOError = NotFound(\"x\")
@@ -645,8 +712,8 @@ main: () -> Bool = () =>
   show(m) == \"None\" &&
   show(okv) == \"Ok(3)\" &&
   show(r) == \"Err(3)\" &&
-  String.startsWith(show(e), \"NotFound\") &&
-  String.startsWith(show(line), \"Failed(NotFound\")")))
+  Str.startsWith(show(e), \"NotFound\") &&
+  Str.startsWith(show(line), \"Failed(NotFound\")")))
   (is (equal "True"
              (stdlib-format-source
               "main: () -> Bool = () => show(\"a\\nb\") == \"\\\"a\\\\nb\\\"\"")))
@@ -665,73 +732,73 @@ main: () -> String = () => show(f)")))
 (test stdlib-tree-zipper-module
   (is (equal "2"
              (stdlib-format-module
-              "std:zipper"
+              "std:tree-zipper"
               "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
 t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
-main: () -> Int = () => treeValue(TreeZipper.focus(TreeZipper.fromTree(t)))")))
+main: () -> Int = () => treeValue(focus(fromTree(t)))")))
   (is (equal "3"
              (stdlib-format-module
-              "std:zipper"
+              "std:tree-zipper"
               "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
 t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 main: () -> Int = () =>
-  let z = TreeZipper.fromTree(t) in
-  let @Some(z1) = TreeZipper.down(z) else 0 in
-  let @Some(z2) = TreeZipper.right(z1) else 0 in
-  treeValue(TreeZipper.focus(z2))")))
+  let z = fromTree(t) in
+  let @Some(z1) = down(z) else 0 in
+  let @Some(z2) = right(z1) else 0 in
+  treeValue(focus(z2))")))
   (is (equal "2"
              (stdlib-format-module
-              "std:zipper"
+              "std:tree-zipper"
               "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
 t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 main: () -> Int = () =>
-  let z = TreeZipper.fromTree(t) in
-  let @Some(z1) = TreeZipper.down(z) else 0 in
-  let @Some(z2) = TreeZipper.right(z1) else 0 in
-  let @Some(z3) = TreeZipper.up(z2) else 0 in
-  treeValue(TreeZipper.focus(z3))")))
+  let z = fromTree(t) in
+  let @Some(z1) = down(z) else 0 in
+  let @Some(z2) = right(z1) else 0 in
+  let @Some(z3) = up(z2) else 0 in
+  treeValue(focus(z3))")))
   (is (equal "1"
              (stdlib-format-module
-              "std:zipper"
+              "std:tree-zipper"
               "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
 t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 main: () -> Int = () =>
-  let z = TreeZipper.fromTree(t) in
-  let @Some(z1) = TreeZipper.down(z) else 0 in
-  let @Some(z2) = TreeZipper.right(z1) else 0 in
-  let @Some(z3) = TreeZipper.left(z2) else 0 in
-  treeValue(TreeZipper.focus(z3))")))
+  let z = fromTree(t) in
+  let @Some(z1) = down(z) else 0 in
+  let @Some(z2) = right(z1) else 0 in
+  let @Some(z3) = left(z2) else 0 in
+  treeValue(focus(z3))")))
   (is (equal "9"
              (stdlib-format-module
-              "std:zipper"
+              "std:tree-zipper"
               "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
 t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 main: () -> Int = () =>
-  let z = TreeZipper.fromTree(t) in
-  let @Some(z1) = TreeZipper.down(z) else 0 in
-  let @Some(z2) = TreeZipper.right(z1) else 0 in
-  let updated = TreeZipper.update(node(leaf(), 9, leaf()), z2) in
-  treeValue(TreeZipper.focus(updated))")))
+  let z = fromTree(t) in
+  let @Some(z1) = down(z) else 0 in
+  let @Some(z2) = right(z1) else 0 in
+  let updated = update(node(leaf(), 9, leaf()), z2) in
+  treeValue(focus(updated))")))
   (is (equal "9"
              (stdlib-format-module
-              "std:zipper"
+              "std:tree-zipper"
               "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
 t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 main: () -> Int = () =>
-  let z = TreeZipper.fromTree(t) in
-  let @Some(z1) = TreeZipper.down(z) else 0 in
-  let updated = TreeZipper.update(node(leaf(), 9, leaf()), z1) in
-  let rebuilt = TreeZipper.toTree(updated) in
-  let @Some(z2) = TreeZipper.down(TreeZipper.fromTree(rebuilt)) else 0 in
-  treeValue(TreeZipper.focus(z2))")))
+  let z = fromTree(t) in
+  let @Some(z1) = down(z) else 0 in
+  let updated = update(node(leaf(), 9, leaf()), z1) in
+  let rebuilt = toTree(updated) in
+  let @Some(z2) = down(fromTree(rebuilt)) else 0 in
+  treeValue(focus(z2))")))
   (is (equal "7"
              (stdlib-format-module
-              "std:zipper"
+              "std:tree-zipper"
               "main: () -> Int = () =>
-  TreeZipper.down(TreeZipper.fromTree(leaf<Int>())) |> ( (@Some(_)) => 0 <| (@None) => 7 )")))
+  down(fromTree(leaf<Int>())) |> ( (@Some(_)) => 0 <| (@None) => 7 )")))
   (is (equal "[10, 99, 30]"
              (stdlib-format-module
-              "std:zipper"
+              "std:list-zipper"
               "main: () -> List(Int) = () =>
   fromList<Int>(1, [10, 20, 30]) |> (
     (@Some(z)) => toList<Int>(update<Int>(99, z))
@@ -999,8 +1066,9 @@ main: () -> Int = () =>
   (is (equal "[True, True, False]"
              (stdlib-format-module
               "std:hash-map"
-              "same: (String, String) -> Bool = (a, b) => String.toLower(a) == String.toLower(b)
-hashKey: String -> Int = s => hash(String.toLower(s))
+              "Str = import(\"std:string\")
+same: (String, String) -> Bool = (a, b) => Str.toLower(a) == Str.toLower(b)
+hashKey: String -> Int = s => hash(Str.toLower(s))
 main: () -> List(Bool) = () =>
   let m = insert<String, Int>(\"B\", 2, insert<String, Int>(\"a\", 1, emptyBy<String, Int>(same, hashKey))) in
   let m2 = insert<String, Int>(\"A\", 9, m) in
@@ -1011,8 +1079,9 @@ main: () -> List(Bool) = () =>
   (is (equal "True"
              (stdlib-format-module
               "std:hash-map"
-              "same: (String, String) -> Bool = (a, b) => String.toLower(a) == String.toLower(b)
-hashKey: String -> Int = s => hash(String.toLower(s))
+              "Str = import(\"std:string\")
+same: (String, String) -> Bool = (a, b) => Str.toLower(a) == Str.toLower(b)
+hashKey: String -> Int = s => hash(Str.toLower(s))
 main: () -> Bool = () =>
   let m = fromListBy<String, Int>(
     same,
@@ -1023,8 +1092,9 @@ main: () -> Bool = () =>
   (is (equal "[True, False, True, False]"
              (stdlib-format-module
               "std:hash-set"
-              "same: (String, String) -> Bool = (a, b) => String.toLower(a) == String.toLower(b)
-hashKey: String -> Int = s => hash(String.toLower(s))
+              "Str = import(\"std:string\")
+same: (String, String) -> Bool = (a, b) => Str.toLower(a) == Str.toLower(b)
+hashKey: String -> Int = s => hash(Str.toLower(s))
 main: () -> List(Bool) = () =>
   let s = fromListBy<String>(same, hashKey, [\"A\", \"a\", \"B\"]) in
   [member<String>(\"b\", s),
@@ -1057,7 +1127,7 @@ main: () -> List(Int) = () => asList(v)"))))
              (stdlib-format-source
               (stdlib-listable-source
                "v: Vect(2, Int) = [4, 5]
-a: Array(2, Int) = Array.fromVect(v)
+a: Array(2, Int) = arrayFromVect(v)
 main: () -> List(Int) = () => asList(a)"))))
   (is (equal "[1, 2, 3]"
              (stdlib-format-module
@@ -1108,7 +1178,7 @@ main: () -> List(Pair(String, Int)) = () => asList(m)"))))
 main: () -> List(Pair(Int, String)) = () => asList(m)"))))
   (is (equal "[10, 20, 30]"
              (stdlib-format-module
-              "std:zipper"
+              "std:list-zipper"
               (stdlib-listable-source
                "main: () -> List(Int) = () =>
   fromList<Int>(1, [10, 20, 30]) |> ( (@Some(z)) => asList(z) <| (@None) => Nil )")))))
@@ -1198,7 +1268,7 @@ p1: Pair(Int, String) = { first = 1, second = \"a\" }
 p2: Pair(Int, String) = { first = 1, second = \"a\" }
 v1: Vect(2, Int) = [1, 2]
 v2: Vect(2, Int) = [1, 2]
-arr: Array(2, Int) = Array.fromVect(v1)
+arr: Array(2, Int) = arrayFromVect(v1)
 e1: IOError = NotFound(\"x\")
 e2: IOError = NotFound(\"y\")
 l1: ReadLine = Eof
@@ -1310,69 +1380,81 @@ main: () -> Bool = () => show(p) == \"{ first = 1, second = \\\"x\\\" }\""))))
 
 (test stdlib-string-and-numeric-helpers
   (is (equal "[Some(2), Some(4), None]"
-             (stdlib-format-source
-              "main: () -> List(Maybe(Nat)) = () =>
-  [String.indexOf(\"banana\", \"na\"), String.lastIndexOf(\"banana\", \"na\"), String.indexOf(\"abc\", \"z\")]")))
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> List(Maybe(Nat)) = () =>
+  [Str.indexOf(\"banana\", \"na\"), Str.lastIndexOf(\"banana\", \"na\"), Str.indexOf(\"abc\", \"z\")]")))
   (is (equal "[\"a+b+c\", \"ababab\", \"xyz\"]"
-             (stdlib-format-source
-              "main: () -> List(String) = () =>
-  [String.replace(\"a-b-c\", \"-\", \"+\"), String.repeat(\"ab\", 3), String.concat([\"x\", \"y\", \"z\"])]")))
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> List(String) = () =>
+  [Str.replace(\"a-b-c\", \"-\", \"+\"), Str.repeat(\"ab\", 3), Str.concat([\"x\", \"y\", \"z\"])]")))
   (is (equal "[\"007\", \"700\", \"abab7\"]"
-             (stdlib-format-source
-              "main: () -> List(String) = () =>
-  [String.padStart(\"7\", 3, \"0\"), String.padEnd(\"7\", 3, \"0\"), String.padStart(\"7\", 5, \"ab\")]")))
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> List(String) = () =>
+  [Str.padStart(\"7\", 3, \"0\"), Str.padEnd(\"7\", 3, \"0\"), Str.padStart(\"7\", 5, \"ab\")]")))
   (is (equal "Some(1.5)"
-             (stdlib-format-source
-              "main: () -> Maybe(Float) = () =>
-  Float.parse(\"1.5\")")))
+             (stdlib-format-project
+              "F = import(\"std:float\")
+main: () -> Maybe(Float) = () =>
+  F.parse(\"1.5\")")))
   (is (equal "None"
-             (stdlib-format-source
-              "main: () -> Maybe(Float) = () =>
-  Float.parse(\"bad\")")))
+             (stdlib-format-project
+              "F = import(\"std:float\")
+main: () -> Maybe(Float) = () =>
+  F.parse(\"bad\")")))
   (is (equal "[True, True, True, True, True, True, True]"
-             (stdlib-format-source
-              "nf: Maybe(Float) = None
+             (stdlib-format-project
+              "F = import(\"std:float\")
+nf: Maybe(Float) = None
 s1: Maybe(Float) = Some(1.0)
 s05: Maybe(Float) = Some(0.5)
 s150: Maybe(Float) = Some(150.0)
 sneg: Maybe(Float) = Some(-0.25)
 main: () -> List(Bool) = () =>
-  [Float.parse(\"#x10\") == nf,
-   Float.parse(\"1d3\") == nf,
-   Float.parse(\"foo\") == nf,
-   Float.parse(\"1.\") == s1,
-   Float.parse(\".5\") == s05,
-   Float.parse(\"1.5e2\") == s150,
-   Float.parse(\"-2.5e-1\") == sneg]")))
+  [F.parse(\"#x10\") == nf,
+   F.parse(\"1d3\") == nf,
+   F.parse(\"foo\") == nf,
+   F.parse(\"1.\") == s1,
+   F.parse(\".5\") == s05,
+   F.parse(\"1.5e2\") == s150,
+   F.parse(\"-2.5e-1\") == sneg]")))
   (is (equal "[65, 97]"
-             (stdlib-format-source
-              "main: () -> List(Int) = () =>
-  [Char.toInt('A'), Char.toInt('a')]")))
-  (is (equal "Some('B')"
-             (stdlib-format-source
-              "main: () -> Maybe(Char) = () =>
-  Char.fromInt(66)")))
-  (is (equal "[1, 2, 1]"
-             (stdlib-format-source
-              "x: Float = 1.2
+             (stdlib-format-project
+              "Ch = import(\"std:char\")
 main: () -> List(Int) = () =>
-  [Float.floor(x), Float.ceil(x), Float.round(x)]")))
+  [Ch.toInt('A'), Ch.toInt('a')]")))
+  (is (equal "Some('B')"
+             (stdlib-format-project
+              "Ch = import(\"std:char\")
+main: () -> Maybe(Char) = () =>
+  Ch.fromInt(66)")))
+  (is (equal "[1, 2, 1]"
+             (stdlib-format-project
+              "F = import(\"std:float\")
+x: Float = 1.2
+main: () -> List(Int) = () =>
+  [F.floor(x), F.ceil(x), F.round(x)]")))
   (is (equal "[3, 3, 5, 8]"
-             (stdlib-format-source
-              "main: () -> List(Int) = () =>
-  [Int.abs(-3), Int.min(3, 5), Int.max(3, 5), Int.pow(2, 3)]")))
+             (stdlib-format-project
+              "I = import(\"std:int\")
+main: () -> List(Int) = () =>
+  [I.abs(-3), min(3, 5), max(3, 5), I.pow(2, 3)]")))
   (is (equal "3"
              (stdlib-format-source
               "main: () -> Int = () =>
-  Nat.toInt(3)")))
+  natToInt(3)")))
   (is (equal "4"
-             (stdlib-format-source
-              "main: () -> Nat = () =>
-  Int.toNat(4)")))
+             (stdlib-format-project
+              "I = import(\"std:int\")
+main: () -> Nat = () =>
+  I.toNat(4)")))
   (is (equal "True"
-             (stdlib-format-source
-              "main: () -> Bool = () =>
-  Float.abs(-1.5) == 1.5 && Float.min(1.0, 2.0) == 1.0 && Float.max(1.0, 2.0) == 2.0")))
+             (stdlib-format-project
+              "F = import(\"std:float\")
+main: () -> Bool = () =>
+  F.abs(-1.5) == 1.5 && min(1.0, 2.0) == 1.0 && max(1.0, 2.0) == 2.0")))
   (is (equal "True"
              (stdlib-format-source
               "r: Result(Int, Int) = Err(3)
@@ -1498,7 +1580,7 @@ main: () -> Nat = () => n"))))
                   :ok)
               (castam::core-type-error (c)
                 (castam::core-type-error-code c))))))
-  (dolist (id '("std:osPrintLine" "std:osPrintLineErr" "std:Reader.readAllLines"))
+  (dolist (id '("std:osPrintLine" "std:osPrintLineErr" "std:readerReadAllLines"))
     (let ((def (castam::lookup-core-definition (castam::prelude-oracle-environment) id)))
       (is (not (castam::core-definition-pure-p def)))
       (is (not (castam::core-definition-total-p def))))))
@@ -1517,19 +1599,22 @@ main: () -> Nat = () => n"))))
              (stdlib-format-source
               "main: () -> Bool = () => let @Some(_) = integerToFin(3, 3) else True in False")))
   (is (equal "3"
-             (stdlib-format-source
-              "xs: Array(3, Int) = Array.fromVect([10, 20, 30])
-main: () -> Nat = () => lengthArray(xs)")))
+             (stdlib-format-project
+              "Arr = import(\"std:array\")
+xs: Array(3, Int) = Arr.fromVect([10, 20, 30])
+main: () -> Nat = () => Arr.length(xs)")))
   (is (equal "30"
-             (stdlib-format-source
-              "xs: Array(1, Int) = Array.fromVect([10])
-ys: Array(2, Int) = Array.fromVect([20, 30])
-arr = Array.concat(xs, ys)
-main: () -> Int = () => let @Some(x) = Array.getAt(3, 2, arr) else 0 in x")))
+             (stdlib-format-project
+              "Arr = import(\"std:array\")
+xs: Array(1, Int) = Arr.fromVect([10])
+ys: Array(2, Int) = Arr.fromVect([20, 30])
+arr = Arr.concat(xs, ys)
+main: () -> Int = () => let @Some(x) = Arr.getAt(3, 2, arr) else 0 in x")))
   (is (equal "True"
-             (stdlib-format-source
-              "xs: Array(3, Int) = Array.fromVect([10, 20, 30])
-main: () -> Bool = () => let @Some(_) = Array.getAt(3, 9, xs) else True in False")))
+             (stdlib-format-project
+              "Arr = import(\"std:array\")
+xs: Array(3, Int) = Arr.fromVect([10, 20, 30])
+main: () -> Bool = () => let @Some(_) = Arr.getAt(3, 9, xs) else True in False")))
   ;; Pure .ctm functions now reduce at the type level, unlike black-box oracles.
   (is (not (castam::diagnostic-p
             (castam:check-source

@@ -248,7 +248,7 @@
   (if (or (sb-ext:float-nan-p value) (sb-ext:float-infinity-p value))
       (values nil
               (list :code (getf params :non-finite-round-error)
-                    :message "Float.floor, Float.ceil, and Float.round require a finite Float"))
+                    :message "floatFloor, floatCeil, and floatRound require a finite Float"))
       (values (call-with-float-traps-masked
                (lambda ()
                  (ecase round-kind
@@ -888,116 +888,116 @@
                     (lambda (args params)
                       (declare (ignore params))
                       (values (chr-show (first args)) nil)))
-    (pr-register-op table "std:Int.parse" 1 nil
+    (pr-register-op table "std:intParse" 1 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (multiple-value-bind (value ok) (parse-int (first args))
                         (values (if ok (list :some value) '(:none)) nil))))
-    (pr-register-op table "std:Float.parse" 1 :float
+    (pr-register-op table "std:floatParse" 1 :float
                     (lambda (args params)
                       (declare (ignore params))
                       (multiple-value-bind (value ok) (parse-float (first args))
                         (values (if ok (list :some value) '(:none)) nil))))
-    (dolist (spec '((:floor "std:Float.floor") (:ceil "std:Float.ceil") (:round "std:Float.round")))
+    (dolist (spec '((:floor "std:floatFloor") (:ceil "std:floatCeil") (:round "std:floatRound")))
       (destructuring-bind (kind id) spec
         (pr-register-op table id 1 :float
                         (let ((k kind))
                           (lambda (args params)
                             (float-round (first args) k params))))))
-    (pr-register-op table "std:Seed.fromInt" 1 :seed-prng
+    (pr-register-op table "std:seedFromInt" 1 :seed-prng
                     (lambda (args params)
                       (values (seed-from-int (first args) params) nil)))
-    (pr-register-op table "std:Seed.next" 1 :seed-prng
+    (pr-register-op table "std:seedNext" 1 :seed-prng
                     (lambda (args params)
                       (multiple-value-bind (next-state value) (seed-next (first args) params)
                         (values (list value next-state) nil))))
-    (pr-register-op table "std:String.length" 1 nil
+    (pr-register-op table "std:stringLength" 1 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (str-length (first args)) nil)))
-    (pr-register-op table "std:String.charAt" 2 nil
+    (pr-register-op table "std:stringCharAt" 2 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (multiple-value-bind (char ok) (str-char-at (second args) (first args))
                         (values (if ok (list :some char) '(:none)) nil))))
-    (pr-register-op table "std:String.toChars" 1 nil
+    (pr-register-op table "std:stringToChars" 1 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (str-to-chars (first args)) nil)))
-    (pr-register-op table "std:String.fromChars" 1 nil
+    (pr-register-op table "std:stringFromChars" 1 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (str-from-chars (first args)) nil)))
-    (pr-register-op table "std:String.substring" 3 nil
+    (pr-register-op table "std:stringSubstring" 3 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (str-substring (first args) (second args) (third args)) nil)))
-    (pr-register-op table "std:String.lines" 1 :string
+    (pr-register-op table "std:stringLines" 1 :string
                     (lambda (args params)
                       (values (str-lines (first args) params) nil)))
-    (pr-register-op table "std:String.words" 1 :string
+    (pr-register-op table "std:stringWords" 1 :string
                     (lambda (args params)
                       (values (str-words (first args) params) nil)))
-    (pr-register-op table "std:String.split" 2 nil
+    (pr-register-op table "std:stringSplit" 2 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (str-split (first args) (second args)) nil)))
-    (pr-register-op table "std:String.join" 2 nil
+    (pr-register-op table "std:stringJoin" 2 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (str-join (first args) (second args)) nil)))
-    (pr-register-op table "std:String.trim" 1 :string
+    (pr-register-op table "std:stringTrim" 1 :string
                     (lambda (args params)
                       (values (str-trim (first args) params) nil)))
-    (pr-register-op table "std:String.startsWith" 2 nil
+    (pr-register-op table "std:stringStartsWith" 2 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (str-starts-with (first args) (second args)) nil)))
-    (pr-register-op table "std:String.endsWith" 2 nil
+    (pr-register-op table "std:stringEndsWith" 2 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (str-ends-with (first args) (second args)) nil)))
-    (pr-register-op table "std:String.toUpper" 1 nil
+    (pr-register-op table "std:stringToUpper" 1 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (str-to-upper (first args)) nil)))
-    (pr-register-op table "std:String.toLower" 1 nil
+    (pr-register-op table "std:stringToLower" 1 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (str-to-lower (first args)) nil)))
-    (pr-register-op table "std:String.contains" 2 nil
+    (pr-register-op table "std:stringContains" 2 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (str-contains (first args) (second args)) nil)))
-    (pr-register-op table "std:Char.isDigit" 1 nil
+    (pr-register-op table "std:charIsDigit" 1 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (chr-is-digit (first args)) nil)))
-    (pr-register-op table "std:Char.isAlpha" 1 nil
+    (pr-register-op table "std:charIsAlpha" 1 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (chr-is-alpha (first args)) nil)))
-    (pr-register-op table "std:Char.isSpace" 1 :string
+    (pr-register-op table "std:charIsSpace" 1 :string
                     (lambda (args params)
                       (values (chr-is-space (first args) params) nil)))
-    (pr-register-op table "std:Char.toUpper" 1 nil
+    (pr-register-op table "std:charToUpper" 1 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (chr-to-upper (first args)) nil)))
-    (pr-register-op table "std:Char.toLower" 1 nil
+    (pr-register-op table "std:charToLower" 1 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (chr-to-lower (first args)) nil)))
-    (pr-register-op table "std:Char.toInt" 1 nil
+    (pr-register-op table "std:charToInt" 1 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (values (chr-to-int (first args)) nil)))
-    (pr-register-op table "std:Char.fromInt" 1 nil
+    (pr-register-op table "std:charFromInt" 1 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (multiple-value-bind (char ok) (chr-from-int (first args))
                         (values (if ok (list :some char) '(:none)) nil))))
-    (pr-register-op table "std:Array.at" 2 nil
+    (pr-register-op table "std:arrayAt" 2 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (multiple-value-bind (element ok) (vec-at (second args) (first args))
@@ -1007,7 +1007,7 @@
                                     (list :code :array-index-out-of-range
                                           :message "array index is out of bounds"
                                           :value (first args)))))))
-    (pr-register-op table "std:Array.modify" 3 nil
+    (pr-register-op table "std:arrayModify" 3 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (multiple-value-bind (modified ok)
@@ -1018,7 +1018,7 @@
                                     (list :code :array-index-out-of-range
                                           :message "array index is out of bounds"
                                           :value (first args)))))))
-    (pr-register-op table "std:Array.slice" 4 nil
+    (pr-register-op table "std:arraySlice" 4 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (multiple-value-bind (slice ok)

@@ -720,7 +720,7 @@ main = w =>
                      (castam::json-object-get
                       completion-response "result")))
                   (by-label (make-hash-table :test #'equal)))
-             (is (= 23 (length items)))
+             (is (= 25 (length items)))
              (dolist (item items)
                (setf (gethash (castam::json-object-get item "label")
                               by-label)
@@ -731,7 +731,8 @@ main = w =>
                               "openRead" "openWrite" "openAppend"
                               "readFile" "writeFile" "appendFile"
                               "exists" "listDir" "getEnv"
-                              "currentTimeMillis" "printErr"))
+                              "currentTimeMillis" "printErr"
+                              "println" "printlnErr" "reader" "writer"))
                (is (= 5 (gethash label by-label))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
@@ -1505,10 +1506,10 @@ main: PIN -> MaybeInt -> Int = pin => m => 1")
                   maybe "main" :expand t))))))
 
 (test lsp-type-display-shortens-imported-module-names
-  (is (equal "Tree" (castam::repl-shorten-global-id "std:zipper:Tree")))
-  (is (equal "TreeZipper.fromTree"
-             (castam::repl-shorten-global-id "std:zipper:TreeZipper.fromTree")))
-  (is (equal "Int.parse" (castam::repl-shorten-global-id "std:Int.parse")))
+  (is (equal "Tree" (castam::repl-shorten-global-id "std:tree-zipper:Tree")))
+  (is (equal "fromTree"
+             (castam::repl-shorten-global-id "std:tree-zipper:fromTree")))
+  (is (equal "intParse" (castam::repl-shorten-global-id "std:intParse")))
   (is (equal "Tree" (castam::repl-shorten-global-id "main:Tree")))
   (let* ((root (cli-temp-directory))
          (file (merge-pathnames "main.ctm" root))
@@ -3613,18 +3614,14 @@ lessTest: (Int, Int) -> Bool = (a, b) => a < b"))
         (uiop:delete-directory-tree root :validate t
                                     :if-does-not-exist :ignore)))))
 
-(test lsp-hover-type-namespace-objects
+(test lsp-hover-flat-prelude-oracle-and-record
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))
          (file (merge-pathnames "main.ctm" root))
          (uri (castam::lsp-file-uri file))
-         (source "PIN = newtype String
-namespace PIN = {
-  answer: Int = 41
-  double: (Int) -> Int = x => x * 2
-}
-useParse: String -> Maybe(Int) = s => Int.parse(s)
-main: () -> Int = () => PIN.answer + PIN.double(1)"))
+         (source "pin = { answer = 41, double = (x: Int) => x * 2 }
+useParse: String -> Maybe(Int) = s => intParse(s)
+main: () -> Int = () => pin.answer + pin.double(1)"))
     (flet ((at (needle offset)
              (let* ((position (lsp-test-position-of source needle))
                     (line (castam::json-object-get position "line"))
@@ -3643,12 +3640,12 @@ main: () -> Int = () => PIN.answer + PIN.double(1)"))
                   1 "textDocument/hover"
                   (castam::lsp-json-object
                    "textDocument" (castam::lsp-json-object "uri" uri)
-                   "position" (at "Int.parse(s)" 0)))
+                   "position" (at "intParse(s)" 0)))
                  (lsp-test-request
                   2 "textDocument/hover"
                   (castam::lsp-json-object
                    "textDocument" (castam::lsp-json-object "uri" uri)
-                   "position" (at "PIN.answer + PIN.double" 0)))
+                   "position" (at "pin.answer + pin.double" 0)))
                  (lsp-test-request 3 "shutdown")
                  (lsp-test-notification "exit")))
              (declare (ignore code))
@@ -3663,13 +3660,14 @@ main: () -> Int = () => PIN.answer + PIN.double(1)"))
                                (castam::json-object-get
                                 (castam::json-object-get hover "contents")
                                 "value")))))
-               (let ((int-hover (hover-value 1))
+               (let ((parse-hover (hover-value 1))
                      (pin-hover (hover-value 2)))
-                 (is (not (null int-hover)))
-                 (is (search "namespace Int: {" int-hover))
-                 (is (search "parse: String -> Maybe(Int)" int-hover))
+                 (is (not (null parse-hover)))
+                 (is (null (search "namespace " parse-hover)))
+                 (is (search "intParse: String -> Maybe(Int)" parse-hover))
                  (is (not (null pin-hover)))
-                 (is (search "namespace PIN: { answer: Int, double: Int -> Int }"
+                 (is (null (search "namespace " pin-hover)))
+                 (is (search "pin: { answer: Int, double: (x: Int) -> Int }"
                              pin-hover)))))
         (uiop:delete-directory-tree root :validate t
                                     :if-does-not-exist :ignore)))))

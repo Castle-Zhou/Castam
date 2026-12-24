@@ -1006,7 +1006,7 @@
 
 (defun cl-apply-stream-oracle (name arguments term)
   (cond
-    ((string= name "std:Reader.readLine")
+    ((string= name "std:readerReadLine")
      (oracle-require-arguments-count arguments 2 term)
      (let* ((reader (oracle-require-reader (nth 0 arguments) term))
             (io (oracle-require-io (nth 1 arguments) term))
@@ -1014,7 +1014,7 @@
        (values t
                (make-rt-record
                 :slots (list result reader io)))))
-    ((string= name "std:Reader.readAll")
+    ((string= name "std:readerReadAll")
      (oracle-require-arguments-count arguments 2 term)
      (let* ((reader (oracle-require-reader (nth 0 arguments) term))
             (io (oracle-require-io (nth 1 arguments) term))
@@ -1022,7 +1022,7 @@
        (values t
                (make-rt-record
                 :slots (list result reader io)))))
-    ((string= name "std:Reader.readAllLines")
+    ((string= name "std:readerReadAllLines")
      (oracle-require-arguments-count arguments 2 term)
      (let* ((reader (oracle-require-reader (nth 0 arguments) term))
             (io (oracle-require-io (nth 1 arguments) term))
@@ -1030,14 +1030,14 @@
        (values t
                (make-rt-record
                 :slots (list result reader io)))))
-    ((string= name "std:Reader.close")
+    ((string= name "std:readerClose")
      (oracle-require-arguments-count arguments 2 term)
      (let* ((reader (oracle-require-reader (nth 0 arguments) term))
             (io (oracle-require-io (nth 1 arguments) term))
             (result (oracle-close-reader-result reader)))
        (values t
                (make-rt-record :slots (list result io)))))
-    ((string= name "std:Writer.writeString")
+    ((string= name "std:writerWriteString")
      (oracle-require-arguments-count arguments 3 term)
      (let* ((text (oracle-string-argument arguments 0 term))
             (writer (oracle-require-writer (nth 1 arguments) term))
@@ -1046,7 +1046,7 @@
        (values t
                (make-rt-record
                 :slots (list result writer io)))))
-    ((string= name "std:Writer.writeLine")
+    ((string= name "std:writerWriteLine")
      (oracle-require-arguments-count arguments 3 term)
      (let* ((text (oracle-string-argument arguments 0 term))
             (writer (oracle-require-writer (nth 1 arguments) term))
@@ -1055,7 +1055,7 @@
        (values t
                (make-rt-record
                 :slots (list result writer io)))))
-    ((string= name "std:Writer.flush")
+    ((string= name "std:writerFlush")
      (oracle-require-arguments-count arguments 2 term)
      (let* ((writer (oracle-require-writer (nth 0 arguments) term))
             (io (oracle-require-io (nth 1 arguments) term))
@@ -1063,7 +1063,7 @@
        (values t
                (make-rt-record
                 :slots (list result writer io)))))
-    ((string= name "std:Writer.close")
+    ((string= name "std:writerClose")
      (oracle-require-arguments-count arguments 2 term)
      (let* ((writer (oracle-require-writer (nth 0 arguments) term))
             (io (oracle-require-io (nth 1 arguments) term))
@@ -1203,10 +1203,10 @@
       (when handled
         (return-from cl-apply-prelude-oracle-body result)))
     (cond
-      ((string= name "std:String.length")
+      ((string= name "std:stringLength")
        (oracle-rt-nat
         (pr:str-length (oracle-string-argument arguments 0 term))))
-      ((string= name "std:String.charAt")
+      ((string= name "std:stringCharAt")
        (oracle-require-arguments-count arguments 2 term)
        (let ((index (oracle-nat-value (nth 0 arguments) term))
              (string (oracle-string-argument arguments 1 term)))
@@ -1214,90 +1214,90 @@
            (if ok
                (oracle-rt-maybe-some (make-rt-char :value char))
                (oracle-rt-maybe-none)))))
-      ((string= name "std:String.toChars")
+      ((string= name "std:stringToChars")
        (oracle-require-arguments-count arguments 1 term)
        (oracle-list-from-chars
         (pr:str-to-chars (oracle-string-argument arguments 0 term))))
-      ((string= name "std:String.fromChars")
+      ((string= name "std:stringFromChars")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-string
         :value (pr:str-from-chars
                 (oracle-char-list-values (nth 0 arguments) term))))
-      ((string= name "std:String.substring")
+      ((string= name "std:stringSubstring")
        (oracle-require-arguments-count arguments 3 term)
        (let ((start (oracle-nat-value (nth 0 arguments) term))
              (length-value (oracle-nat-value (nth 1 arguments) term))
              (string (oracle-string-argument arguments 2 term)))
          (make-rt-string
           :value (pr:str-substring start length-value string))))
-      ((string= name "std:String.lines")
+      ((string= name "std:stringLines")
        (oracle-require-arguments-count arguments 1 term)
        (oracle-list-from-strings
         (pr:str-lines (oracle-string-argument arguments 0 term)
                       (oracle-semantics-entry :string))))
-      ((string= name "std:String.words")
+      ((string= name "std:stringWords")
        (oracle-require-arguments-count arguments 1 term)
        (oracle-list-from-strings
         (pr:str-words (oracle-string-argument arguments 0 term)
                       (oracle-semantics-entry :string))))
-      ((string= name "std:String.split")
+      ((string= name "std:stringSplit")
        (oracle-require-arguments-count arguments 2 term)
        (oracle-list-from-strings
         (pr:str-split
          (oracle-string-argument arguments 0 term)
          (oracle-string-argument arguments 1 term))))
-      ((string= name "std:String.join")
+      ((string= name "std:stringJoin")
        (oracle-require-arguments-count arguments 2 term)
        (let ((separator (oracle-string-argument arguments 0 term))
              (parts (oracle-string-list-values (nth 1 arguments) term)))
          (make-rt-string :value (pr:str-join separator parts))))
-      ((string= name "std:String.trim")
+      ((string= name "std:stringTrim")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-string
         :value (pr:str-trim (oracle-string-argument arguments 0 term)
                             (oracle-semantics-entry :string))))
-      ((string= name "std:String.startsWith")
+      ((string= name "std:stringStartsWith")
        (oracle-require-arguments-count arguments 2 term)
        (let ((string (oracle-string-argument arguments 0 term))
              (prefix (oracle-string-argument arguments 1 term)))
          (oracle-rt-boolean (pr:str-starts-with string prefix))))
-      ((string= name "std:String.endsWith")
+      ((string= name "std:stringEndsWith")
        (oracle-require-arguments-count arguments 2 term)
        (oracle-rt-boolean
         (pr:str-ends-with
          (oracle-string-argument arguments 0 term)
          (oracle-string-argument arguments 1 term))))
-      ((string= name "std:String.toUpper")
+      ((string= name "std:stringToUpper")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-string
         :value (pr:str-to-upper (oracle-string-argument arguments 0 term))))
-      ((string= name "std:String.toLower")
+      ((string= name "std:stringToLower")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-string
         :value (pr:str-to-lower (oracle-string-argument arguments 0 term))))
-      ((string= name "std:String.contains")
+      ((string= name "std:stringContains")
        (oracle-require-arguments-count arguments 2 term)
        (oracle-rt-boolean
         (pr:str-contains (oracle-string-argument arguments 0 term)
                          (oracle-string-argument arguments 1 term))))
-      ((string= name "std:Char.isDigit")
+      ((string= name "std:charIsDigit")
        (oracle-require-arguments-count arguments 1 term)
        (oracle-rt-boolean
         (pr:chr-is-digit (oracle-char-argument arguments 0 term))))
-      ((string= name "std:Char.isAlpha")
+      ((string= name "std:charIsAlpha")
        (oracle-require-arguments-count arguments 1 term)
        (oracle-rt-boolean
         (pr:chr-is-alpha (oracle-char-argument arguments 0 term))))
-      ((string= name "std:Char.isSpace")
+      ((string= name "std:charIsSpace")
        (oracle-require-arguments-count arguments 1 term)
        (oracle-rt-boolean
         (pr:chr-is-space (oracle-char-argument arguments 0 term)
                          (oracle-semantics-entry :string))))
-      ((string= name "std:Char.toUpper")
+      ((string= name "std:charToUpper")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-char
         :value (pr:chr-to-upper (oracle-char-argument arguments 0 term))))
-      ((string= name "std:Char.toLower")
+      ((string= name "std:charToLower")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-char
         :value (pr:chr-to-lower (oracle-char-argument arguments 0 term))))
@@ -1380,15 +1380,15 @@
          (oracle-pr-runtime-result
           code (pr:exit-code-error :exit-failure code) term)
          (oracle-next-osworld-handle :done code exec)))
-      ((string= name "std:Array.fromVect")
+      ((string= name "std:arrayFromVect")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-array
         :elements (oracle-vect-elements (nth 0 arguments) term)))
-      ((string= name "std:Array.toVect")
+      ((string= name "std:arrayToVect")
        (oracle-require-arguments-count arguments 1 term)
        (let* ((array (oracle-require-array (nth 0 arguments) term)))
          (oracle-rt-vect (rt-array-elements array))))
-      ((string= name "std:Array.at")
+      ((string= name "std:arrayAt")
        (oracle-require-arguments-count arguments 2 term)
        (let* ((index (oracle-fin-index (nth 0 arguments) term))
               (array (oracle-require-array (nth 1 arguments) term))
@@ -1399,7 +1399,7 @@
                                    "array index is out of bounds"
                                    :term term :value index))
            element)))
-      ((string= name "std:Array.modify")
+      ((string= name "std:arrayModify")
        (oracle-require-arguments-count arguments 3 term)
        (let* ((index (oracle-fin-index (nth 0 arguments) term))
               (replacement (nth 1 arguments))
@@ -1412,7 +1412,7 @@
                                    "array index is out of bounds"
                                    :term term :value index))
            (make-rt-array :elements modified))))
-      ((string= name "std:Array.slice")
+      ((string= name "std:arraySlice")
        (oracle-require-arguments-count arguments 4 term)
        (let* ((length-value (oracle-nat-value (nth 0 arguments) term))
               (start (oracle-fin-index (nth 1 arguments) term))
@@ -1424,55 +1424,55 @@
            (if ok
                (oracle-rt-maybe-some (make-rt-array :elements slice))
                (oracle-rt-maybe-none)))))
-      ((string= name "std:Int.parse")
+      ((string= name "std:intParse")
        (oracle-require-arguments-count arguments 1 term)
        (let ((string (oracle-string-argument arguments 0 term)))
          (multiple-value-bind (value ok) (pr:parse-int string)
            (if ok
                (oracle-rt-maybe-some (make-rt-integer :value value))
                (oracle-rt-maybe-none)))))
-      ((string= name "std:Float.parse")
+      ((string= name "std:floatParse")
        (oracle-require-arguments-count arguments 1 term)
        (let ((string (oracle-string-argument arguments 0 term)))
          (multiple-value-bind (value ok) (pr:parse-float string)
            (if ok
                (oracle-rt-maybe-some (make-rt-float :value value))
                (oracle-rt-maybe-none)))))
-      ((string= name "std:Float.floor")
+      ((string= name "std:floatFloor")
        (oracle-require-arguments-count arguments 1 term)
        (multiple-value-bind (value err)
            (pr:float-round (oracle-float-argument arguments 0 term) :floor
                            (oracle-semantics-entry :float))
          (make-rt-integer :value (oracle-pr-runtime-result value err term))))
-      ((string= name "std:Float.ceil")
+      ((string= name "std:floatCeil")
        (oracle-require-arguments-count arguments 1 term)
        (multiple-value-bind (value err)
            (pr:float-round (oracle-float-argument arguments 0 term) :ceil
                            (oracle-semantics-entry :float))
          (make-rt-integer :value (oracle-pr-runtime-result value err term))))
-      ((string= name "std:Float.round")
+      ((string= name "std:floatRound")
        (oracle-require-arguments-count arguments 1 term)
        (multiple-value-bind (value err)
            (pr:float-round (oracle-float-argument arguments 0 term) :round
                            (oracle-semantics-entry :float))
          (make-rt-integer :value (oracle-pr-runtime-result value err term))))
-      ((string= name "std:Char.toInt")
+      ((string= name "std:charToInt")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-integer
         :value (pr:chr-to-int (oracle-char-argument arguments 0 term))))
-      ((string= name "std:Char.fromInt")
+      ((string= name "std:charFromInt")
        (oracle-require-arguments-count arguments 1 term)
        (multiple-value-bind (char ok)
            (pr:chr-from-int (oracle-int-argument arguments 0 term))
          (if ok
              (oracle-rt-maybe-some (make-rt-char :value char))
              (oracle-rt-maybe-none))))
-      ((string= name "std:Seed.fromInt")
+      ((string= name "std:seedFromInt")
        (oracle-require-arguments-count arguments 1 term)
        (make-rt-seed
         :state (pr:seed-from-int (oracle-int-argument arguments 0 term)
                                  (oracle-semantics-entry :seed-prng))))
-      ((string= name "std:Seed.next")
+      ((string= name "std:seedNext")
        (oracle-require-arguments-count arguments 1 term)
        (let* ((seed (oracle-require-seed (nth 0 arguments) term))
               (state (rt-seed-state seed)))

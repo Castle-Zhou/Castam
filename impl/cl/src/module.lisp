@@ -734,6 +734,23 @@
           (format nil "~S" (module-source-declarations source))
           (format nil "~S" (module-source-ffi-manifest source)))))
 
+(defun merge-prior-definitions (prior-definitions definitions)
+  (if (null prior-definitions)
+      definitions
+      (let ((seen (make-hash-table :test #'equal))
+            (merged nil))
+        (dolist (definition prior-definitions)
+          (let ((id (core-definition-id definition)))
+            (unless (gethash id seen)
+              (setf (gethash id seen) t)
+              (push definition merged))))
+        (dolist (definition definitions)
+          (let ((id (core-definition-id definition)))
+            (unless (gethash id seen)
+              (setf (gethash id seen) t)
+              (push definition merged))))
+        (nreverse merged))))
+
 (defun elaborate-module-cached
     (source imports prior-definitions failed-imports fingerprint
      &key (use-cache-p t))
@@ -885,7 +902,9 @@
                                   final-interface interface
                                   final-semantic-info semantic-info))
                           (setf (gethash name interfaces) interface
-                                prior-definitions definitions
+                                prior-definitions
+                                (merge-prior-definitions
+                                 prior-definitions definitions)
                                 oracle-bindings
                                 (append oracle-bindings
                                         module-oracle-bindings)))))))))
@@ -1944,7 +1963,9 @@
                                                  source))
                                           (setf
                                            (gethash name interfaces) interface
-                                           prior-definitions definitions
+                                           prior-definitions
+                                           (merge-prior-definitions
+                                            prior-definitions definitions)
                                            oracle-bindings
                                            (append
                                             oracle-bindings

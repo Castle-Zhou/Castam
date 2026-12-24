@@ -1,2 +1,4 @@
+Ch = import("std:char")
+
 main: () -> Bool = () =>
-  Char.isDigit('7') && Char.isAlpha('Z') && Char.isSpace(' ')
+  Ch.isDigit('7') && Ch.isAlpha('Z') && Ch.isSpace(' ')

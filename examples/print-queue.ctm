@@ -4,6 +4,7 @@ D @ { Deque } = import("std:deque")
 import impl "std:deque"
 St @ { Stack } = import("std:stack")
 import impl "std:stack"
+Str = import("std:string")
 
 PrintJob = { name: String, pages: Int }
 
@@ -116,7 +117,7 @@ runScript <- (commands, state, log) =>
 
 showJobs: List(PrintJob) -> String
 showJobs = jobs =>
-  "[" + String.join(", ", mapList<PrintJob, String>(jobLabel, jobs)) + "]"
+  "[" + Str.join(", ", mapList<PrintJob, String>(jobLabel, jobs)) + "]"
 
 script: List(Command) = [
   AddNormal("report", 12),

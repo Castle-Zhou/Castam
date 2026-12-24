@@ -303,13 +303,6 @@
   span
   documentation)
 
-;; type namespace
-(defstruct surface-namespace
-  target
-  body
-  span
-  documentation)
-
 ;; mutual definition block
 (defstruct surface-mutual
   items
@@ -633,10 +626,6 @@
        ,(surface-ast->s-expression (surface-instance-binding-head node))
        ,(surface-ast->s-expression
          (surface-instance-binding-implementation node))))
-    (surface-namespace
-     `(:namespace
-       ,(surface-ast->s-expression (surface-namespace-target node))
-       ,(surface-ast->s-expression (surface-namespace-body node))))
     (surface-mutual
      `(:mutual
        ,@(mapcar #'surface-ast->s-expression

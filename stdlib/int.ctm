@@ -1,0 +1,16 @@
+parse: String -> Maybe(Int)
+parse = intParse
+
+abs: Int -> Int
+abs = x => if x < 0 then negInt(x) else x
+
+intPowNat: (Int, Nat) -> Int
+intPowNat <- (base, @Z) => 1 <| (base, @S(k)) => base * intPowNat(base, k)
+
+pow: (Int, Nat) -> Int
+pow = (base, exponent) => intPowNat(base, exponent)
+
+toNat: Int -> Nat
+toNat = x => intMeasure(x)
+
+export { parse, abs, pow, toNat }

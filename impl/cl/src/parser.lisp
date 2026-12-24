@@ -143,7 +143,7 @@
 (defparameter *surface-keywords*
   '("affine" "as" "choice" "decide" "do" "else" "erase" "export"
     "if" "impl" "import" "impossible" "in" "interface"
-    "let" "linear" "mutual" "namespace" "newtype" "oracle" "proof" "rewrite"
+    "let" "linear" "mutual" "newtype" "oracle" "proof" "rewrite"
     "then" "total" "where"))
 
 (defun surface-keyword-name-p (name)
@@ -1106,41 +1106,6 @@
      :items (nreverse items)
      :span (span-between start-token (parser-peek parser -1)))))
 
-(defun parse-namespace (parser)
-  "parse a type namespace block"
-  (let* ((start-token (parser-expect-keyword parser "namespace"))
-         (target-token (parser-peek parser)))
-    (unless (eq (token-kind target-token) :identifier)
-      (signal-parser-error
-       parser
-       (format nil
-               "expected a namespace target, got ~S"
-               (token-lexeme target-token))))
-    (parser-consume parser)
-    (parser-expect-punctuator parser "=")
-    (let ((start-brace (parser-expect-punctuator parser "{"))
-          (items '()))
-      (loop until (parser-punctuator-p parser "}")
-            do (push (parse-item parser :allow-oracle-p t) items)
-               (when (parser-punctuator-p parser ",")
-                 (parser-consume parser)))
-      (let* ((end-brace (parser-expect-punctuator parser "}"))
-             (items (nreverse items))
-             (body
-               (if (and items (every #'surface-signature-p items))
-                   (make-surface-combination-type
-                    :keys items
-                    :span (span-between start-brace end-brace))
-                   (make-surface-combination
-                    :keys items
-                    :span (span-between start-brace end-brace)))))
-        (make-surface-namespace
-         :target (make-surface-variable
-                  :name (token-lexeme target-token)
-                  :span (token-span target-token))
-         :body body
-         :span (span-between start-token (parser-peek parser -1)))))))
-
 (defun parse-interface-heading (parser)
   "parse interface parameters and list-level constraints"
   (let ((entries '())
@@ -1737,8 +1702,6 @@
   (cond
    ((parser-keyword-p parser "proof")
     (parse-proof-block parser))
-   ((parser-keyword-p parser "namespace")
-    (parse-namespace parser))
    ((parser-keyword-p parser "impl")
     (parse-instance-binding parser))
    ((parser-keyword-p parser "import")
@@ -1922,8 +1885,6 @@
      (setf (surface-pattern-binding-documentation item) documentation))
     ((surface-instance-binding-p item)
      (setf (surface-instance-binding-documentation item) documentation))
-    ((surface-namespace-p item)
-     (setf (surface-namespace-documentation item) documentation))
     ((surface-import-p item)
      (setf (surface-import-documentation item) documentation))
     ((surface-import-impl-p item)
@@ -2008,7 +1969,7 @@
                   (next (when (< (1+ index) (length tokens))
                           (aref tokens (1+ index)))))
               (or (member lexeme
-                          '("proof" "namespace" "impl" "import" "export")
+                          '("proof" "impl" "import" "export")
                           :test #'string=)
                   (and next
                        (eq (token-kind next) :punctuator)

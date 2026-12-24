@@ -1,0 +1,22 @@
+isDigit: Char -> Bool
+isDigit = charIsDigit
+
+isAlpha: Char -> Bool
+isAlpha = charIsAlpha
+
+isSpace: Char -> Bool
+isSpace = charIsSpace
+
+toUpper: Char -> Char
+toUpper = charToUpper
+
+toLower: Char -> Char
+toLower = charToLower
+
+toInt: Char -> Int
+toInt = charToInt
+
+fromInt: Int -> Maybe(Char)
+fromInt = charFromInt
+
+export { isDigit, isAlpha, isSpace, toUpper, toLower, toInt, fromInt }

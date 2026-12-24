@@ -1,5 +1,6 @@
 import("src/report")
 import("std:map")
+Str = import("std:string")
 
 nextCount: Maybe(Int) -> Int
 nextCount <- (@Some(n)) => n + 1 <| (@None) => 1
@@ -27,13 +28,13 @@ isEmptyArgs = (@Nil) => True <| (@Cons(_, _)) => False
 
 chooseText: List(String) -> String
 chooseText = args =>
-  if isEmptyArgs(args) then defaultText else String.join(" ", args)
+  if isEmptyArgs(args) then defaultText else Str.join(" ", args)
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ world, io, args } = os.start(w0) in
   let text = chooseText(args) in
-  let words = mapList<String, String>(String.toLower, String.words(text)) in
+  let words = mapList<String, String>(Str.toLower, Str.words(text)) in
   let report = formatCounts(tally(words)) in
   do (io, world) {
     let! _ = os.println(report) in

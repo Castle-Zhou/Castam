@@ -1,6 +1,7 @@
 HeapM @ { Heap } = import("std:heap")
 import impl "std:heap"
 MapM @ { Map } = import("std:map")
+Str = import("std:string")
 
 Entry = newtype { dist: Int, vertex: Int }
 
@@ -105,7 +106,7 @@ formatDist = p => show(p.first) + ":" + show(p.second)
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ world, io, _ = args } = os.start(w0) in
-  let text = String.join(
+  let text = Str.join(
     ", ",
     mapList<Pair(Int, Int), String>(
       formatDist,

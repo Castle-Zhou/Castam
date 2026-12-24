@@ -1,3 +1,5 @@
+Str = import("std:string")
+
 RomanValue = { value: Int, symbol: String }
 
 romanTable: List(RomanValue) = [
@@ -74,6 +76,6 @@ decodeChars <- (chars, acc) =>
 
 fromRoman: String -> Maybe(Int)
 fromRoman = text =>
-  if text == "" then None else decodeChars(String.toChars(text), 0)
+  if text == "" then None else decodeChars(Str.toChars(text), 0)
 
 export { toRoman, fromRoman }

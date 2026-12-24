@@ -1219,20 +1219,7 @@
       (unless (find (unique-constructor-entry-name entry)
                     (elaboration-state-unique-constructors state)
                     :key #'unique-constructor-entry-name :test #'string=)
-        (push entry (elaboration-state-unique-constructors state))))
-    (dolist (entry (module-interface-namespaces interface))
-      (let ((existing
-              (assoc (car entry)
-                     (elaboration-state-namespaces state)
-                     :test #'string=)))
-        (if existing
-            (dolist (member (cdr entry))
-              (unless (assoc (car member) (cdr existing)
-                             :test #'string=)
-                (setf (cdr existing)
-                      (append (cdr existing) (list member)))))
-            (push (cons (car entry) (copy-list (cdr entry)))
-                  (elaboration-state-namespaces state))))))
+        (push entry (elaboration-state-unique-constructors state)))))
   (when instances-p
     (dolist (entry (module-interface-instances interface))
       (unless (find (instance-info-id entry)

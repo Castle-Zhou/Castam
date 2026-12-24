@@ -135,7 +135,7 @@
         },
         {
           "name": "storage.type.ctm",
-          "match": "\\b(?:choice|newtype|interface|impl|mutual|oracle|namespace)\\b"
+          "match": "\\b(?:choice|newtype|interface|impl|mutual|oracle)\\b"
         },
         {
           "name": "keyword.control.import.ctm",

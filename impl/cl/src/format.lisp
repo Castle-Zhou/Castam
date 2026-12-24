@@ -1004,13 +1004,6 @@
               :layout :expand))
             (fmt-node body 0))
         :style :inline)))
-    (surface-namespace
-     (fmt-prefix-body-doc
-      (fconcat (ftext "namespace ")
-               (fmt-node (surface-namespace-target node) 0)
-               (ftext " ="))
-      (fmt-node (surface-namespace-body node) 0)
-      :style :inline))
     (surface-proof-clause
      (ecase (surface-proof-clause-kind node)
        (:ensures

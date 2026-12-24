@@ -1,0 +1,67 @@
+ListZipper: (A: Type) -> Type
+ListZipper = (A: Type) => newtype { left: List(A), focus: A, right: List(A) }
+
+zipperParts: <A: Type>(ListZipper(A)) ->
+  { left: List(A), focus: A, right: List(A) }
+zipperParts = <A: Type>(z) => z as { left: List(A), focus: A, right: List(A) }
+
+fromListAt: <A: Type>(Nat, List(A), List(A)) -> Maybe(ListZipper(A))
+fromListAt <- <A: Type>(
+  (@Z, @Nil, _) => None
+  <| (@Z, @Cons(x, xs), rev) =>
+    Some({ left = reverse<A>(rev), focus = x, right = xs } as ListZipper(A))
+  <| (@S(k), @Nil, _) => None
+  <| (@S(k), @Cons(x, xs), rev) => fromListAt<A>(k, xs, Cons(x, rev))
+)
+
+fromList: <A: Type>(Nat, List(A)) -> Maybe(ListZipper(A))
+fromList = <A: Type>(n, xs) => fromListAt<A>(n, xs, Nil)
+
+focus: <A: Type>(ListZipper(A)) -> A
+focus = <A: Type>(z) => zipperParts<A>(z).focus
+
+left: <A: Type>(ListZipper(A)) -> Maybe(ListZipper(A))
+left = <A: Type>(z) =>
+  let parts = zipperParts<A>(z) in
+  parts.left |> (
+    (@Nil) => None
+    <| (@Cons(l, ls)) =>
+      Some(
+        { left = ls, focus = l, right = Cons(parts.focus, parts.right) } as ListZipper(
+          A
+        )
+      )
+  )
+
+right: <A: Type>(ListZipper(A)) -> Maybe(ListZipper(A))
+right = <A: Type>(z) =>
+  let parts = zipperParts<A>(z) in
+  parts.right |> (
+    (@Nil) => None
+    <| (@Cons(r, rs)) =>
+      Some(
+        { left = Cons(parts.focus, parts.left), focus = r, right = rs } as ListZipper(
+          A
+        )
+      )
+  )
+
+update: <A: Type>(A, ListZipper(A)) -> ListZipper(A)
+update = <A: Type>(x, z) =>
+  let parts = zipperParts<A>(z) in
+  { left = parts.left, focus = x, right = parts.right } as ListZipper(A)
+
+toList: <A: Type>(ListZipper(A)) -> List(A)
+toList = <A: Type>(z) =>
+  let parts = zipperParts<A>(z) in
+  appendList<A>(reverse<A>(parts.left), Cons(parts.focus, parts.right))
+
+impl <A: Type> Listable(ListZipper(A), A) = {
+  toList = z =>
+    let parts = zipperParts<A>(z) in
+    appendList<A>(reverse<A>(parts.left), Cons(parts.focus, parts.right))
+}
+
+export { ListZipper, fromList, focus, left, right, update, toList }
+
+export impl { <A: Type> Listable(ListZipper(A), A) }

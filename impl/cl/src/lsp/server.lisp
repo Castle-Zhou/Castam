@@ -573,8 +573,6 @@
        (lsp-constructor-symbols value source))
       ((surface-interface-p value)
        (lsp-interface-method-symbols value source))
-      ((surface-namespace-p value)
-       nil)
       (t nil))))
 
 (defun lsp-binding-symbol (binding source &optional signature)
@@ -617,10 +615,6 @@
      (list (lsp-symbol-object
             (lsp-surface-display (surface-instance-binding-head item))
             13 source (surface-instance-binding-span item))))
-    ((surface-namespace-p item)
-     (list (lsp-symbol-object
-            (lsp-surface-display (surface-namespace-target item))
-            3 source (surface-namespace-span item))))
     ((surface-oracle-p item)
      (list (lsp-symbol-object
             (surface-oracle-name item)
@@ -1298,8 +1292,7 @@
                  (type-text nil)
                  (expansion-lines nil)
                  (documentation nil)
-                 (range-span nil)
-                 (namespace-p nil))
+                 (range-span nil))
             (if occurrence
                 (let* ((occurrence-span
                          (semantic-occurrence-span occurrence))
@@ -1353,9 +1346,6 @@
                       (lsp-builtin-special-hover-info target-id)
                     (setf name occurrence-name
                           range-span occurrence-span
-                          namespace-p
-                          (and (listp occurrence-details)
-                               (getf occurrence-details :namespace-p))
                           type-text
                           (or display-type
                               (when (and entry
@@ -1436,11 +1426,8 @@
                 (let ((parts nil))
                   (when type-text
                     (push
-                     (if namespace-p
-                         (format nil "```castam~%namespace ~A: ~A~%```"
-                                 name type-text)
-                         (format nil "```castam~%~A: ~A~%```"
-                                 name type-text))
+                     (format nil "```castam~%~A: ~A~%```"
+                             name type-text)
                      parts))
                   (when expansion-lines
                     (push
@@ -2907,9 +2894,6 @@
      (list (surface-instance-binding-implementation node)))
     ((surface-mutual-p node)
      (surface-mutual-items node))
-    ((surface-namespace-p node)
-     (list (surface-namespace-target node)
-           (surface-namespace-body node)))
     ((surface-proof-clause-p node)
      (remove nil
              (list (surface-proof-clause-proposition node)
@@ -4375,7 +4359,6 @@
        (null (module-interface-instances interface))
        (null (module-interface-interfaces interface))
        (null (module-interface-unique-constructors interface))
-       (null (module-interface-namespaces interface))
        (null (module-interface-ensures-contracts interface))))
 
 (defun lsp-import-unused-p (index module-name interface analysis)

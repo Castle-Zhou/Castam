@@ -336,149 +336,12 @@ main: () -> Int = () => age where bob")))
           (elab-code "n: Int = 1
 main: Int = 1 where n"))))
 
-(test elaborate-type-namespaces
-  (is (castam::checked-program-p
-       (elab-ok "PIN = newtype String
+(test elaborate-namespace-removed
+  (signals castam::parser-error
+    (parse-program-raw "PIN = newtype String
 namespace PIN = {
-  isValid: (PIN) -> Bool
-  isValid = p => True
   empty: PIN = \"\" as PIN
 }")))
-  (is (equal "42"
-             (let ((value
-                     (castam:run-source
-                      "PIN = newtype String
-namespace PIN = {
-  answer: Int = 41
-  one: Int = answer - 40
-  double: (Int) -> Int = x => x * 2
-}
-main: () -> Int = () => PIN.answer + PIN.one")))
-               (castam::oracle-format-value value))))
-  (is (equal "42"
-             (let ((value
-                     (castam:run-source
-                      "PIN = newtype String
-namespace PIN = {
-  double: (Int) -> Int = x => x * 2
-}
-main: () -> Int = () => PIN.double(21)")))
-               (castam::oracle-format-value value))))
-  (is (equal "2"
-             (let ((value
-                     (castam:run-source
-                      "PIN = newtype String
-namespace PIN = {
-  count: (Nat) -> Nat
-  count <- (@Z) => Z
-         <| (@S(k)) => S(count(k))
-}
-main: () -> Nat = () => PIN.count(2)")))
-               (castam::oracle-format-value value))))
-  (is (equal "1"
-             (let ((value
-                     (castam:run-source
-                      "Comb1 = newtype { x: Int, y: Int }
-namespace Comb1 = {
-  Coords = { x: Int, y: Int }
-}
-@{ Coords } = Comb1
-c: Coords = { x = 1, y = 2 }
-main: () -> Int = () => c.x")))
-               (castam::oracle-format-value value))))
-  (is (equal "7"
-             (let ((value
-                     (castam:run-source
-                      "Box = (A: Type) => newtype { value: A }
-namespace Box = {
-  make: <A: Type>(A) -> Box(A)
-  make = <A: Type>(x) => { value = x } as Box(A)
-  get: <A: Type>(Box(A)) -> A
-  get = <A: Type>(b) => b.value
-}
-main: () -> Int = () => Box.get(Box.make(7))")))
-               (castam::oracle-format-value value))))
-  (is (eq :duplicate-definition
-          (elab-code "PIN = newtype String
-namespace PIN = { x: Int = 1, x: Int = 2 }")))
-  (is (eq :missing-definition
-          (elab-code "PIN = newtype String
-namespace PIN = { isValid: (PIN) -> Bool }")))
-  (is (eq :invalid-namespace-target
-          (elab-code "R = { x: Int }
-namespace R = { y: Int = 1 }")))
-  (is (eq :invalid-namespace-target
-          (elab-code "namespace PIN = { y: Int = 1 }"))))
-
-(test elaborate-namespace-destructuring
-  (is (equal "42"
-             (let ((value
-                     (castam:run-source
-                      "PIN = newtype String
-namespace PIN = {
-  answer: Int = 41
-  double: (Int) -> Int = x => x * 2
-}
-main: () -> Int = () =>
-  let @ = PIN in double(answer) - 40")))
-               (castam::oracle-format-value value))))
-  (is (equal "41"
-             (let ((value
-                     (castam:run-source
-                      "PIN = newtype String
-namespace PIN = { answer: Int = 41 }
-main: () -> Int = () =>
-  let @{ answer } = PIN in answer")))
-               (castam::oracle-format-value value))))
-  (is (equal "41"
-             (let ((value
-                     (castam:run-source
-                      "PIN = newtype String
-namespace PIN = { answer: Int = 41 }
-main: () -> Int = () =>
-  let @{ result @ answer } = PIN in result")))
-               (castam::oracle-format-value value))))
-  (is (equal "42"
-             (let ((value
-                     (castam:run-source
-                      "PIN = newtype String
-namespace PIN = { answer: Int = 41 }
-main: () -> Int = () => (answer + 1 where PIN)")))
-               (castam::oracle-format-value value))))
-  (is (equal "42"
-             (let ((value
-                     (castam:run-source
-                      "PIN = newtype String
-namespace PIN = { answer: Int = 41 }
-@ = PIN
-main: () -> Int = () => answer + 1")))
-               (castam::oracle-format-value value))))
-  (is (equal "41"
-             (let ((value
-                     (castam:run-source
-                      "PIN = newtype String
-namespace PIN = { answer: Int = 41 }
-@{ result @ answer } = PIN
-main: () -> Int = () => result")))
-               (castam::oracle-format-value value))))
-  (is (equal "3"
-             (let ((value
-                     (castam:run-source
-                      "main: () -> Nat = () => (length(\"abc\") where String)")))
-               (castam::oracle-format-value value))))
-  (is (eq :missing-field
-          (elab-code "PIN = newtype String
-namespace PIN = { answer: Int = 41 }
-main: Int = let @{ nope } = PIN in 1")))
-  (is (eq :duplicate-binding
-          (elab-code "PIN = newtype String
-namespace PIN = { answer: Int = 1, other: Int = 2 }
-main: Int = let @{ a @ answer, a @ other } = PIN in a")))
-  (is (eq :duplicate-definition
-          (elab-code "PIN = newtype String
-namespace PIN = { answer: Int = 41 }
-@ = PIN
-answer: Int = 1"))))
 
 (test elaborate-sections
   (is (equal "4"
@@ -1186,12 +1049,12 @@ main: () -> Int = () => f(None as LocalMaybe)")))
   }")
   (elab-ok "run: (affine Reader, affine IO) -> affine IO = (reader, io) =>
   do (io, reader) {
-    let! line = Reader.readLine in
+    let! line = os.reader.readLine in
     os.print(\"x\")
   }")
   (elab-ok "run: (affine Reader, affine IO) -> affine IO = (reader, io) =>
   do (io, reader) {
-    let f = Reader.readLine in
+    let f = os.reader.readLine in
     let! line = f(reader)(io) in
     os.print(\"x\")
   }")
@@ -1206,8 +1069,8 @@ main: () -> Int = () => f(None as LocalMaybe)")))
   }")
   (elab-ok "main: Seed -> { result: Int, seed: Seed } = seed =>
   do (seed) {
-    let! x = Seed.next in
-    Seed.next
+    let! x = seedNext in
+    seedNext
   }")
   (elab-ok "f: (String, affine IO) -> affine IO = oracle
 main: affine IO -> affine IO = io =>
@@ -1244,13 +1107,13 @@ main: affine IO -> affine IO = io =>
   (is (eq :threaded-token-missing
           (elab-code "main: affine IO -> affine IO = io =>
   do (io) {
-    Reader.readLine
+    os.reader.readLine
   }")))
   (is (eq :threaded-token-missing
           (elab-code "run: (affine Reader, affine IO) -> affine IO = (reader, io) =>
   do (io, reader) {
-    let! _ = Reader.close in
-    let! _ = Reader.close in
+    let! _ = os.reader.close in
+    let! _ = os.reader.close in
     os.print(\"x\")
   }")))
   (is (eq :threaded-token-ambiguous

@@ -47,11 +47,11 @@ f <- (@Z) => Z <| (@S(k)) => S(k)
 f <- (@Z) => Z
 <| (@S(k)) => S(k)")))
   (is (equal "parseLine: ReadLine -> Maybe(Int) =
-  (@Line(text)) => Int.parse(text)
+  (@Line(text)) => intParse(text)
   <| (@Eof) => None
   <| (@Failed(_)) => None
 "
-             (format-ok "parseLine: ReadLine -> Maybe(Int) = (@Line(text)) => Int.parse(text) <| (@Eof) => None <| (@Failed(_)) => None")))
+             (format-ok "parseLine: ReadLine -> Maybe(Int) = (@Line(text)) => intParse(text) <| (@Eof) => None <| (@Failed(_)) => None")))
   (is (equal "eval <-
   (@Lit(n)) => Ok(n)
   <| (@Negate(e)) =>

@@ -317,13 +317,13 @@ main: () -> Int32 = () => useU(42 as Int32)")))
               :import-impl nil))))
 
 (test float-parse-rounding-and-subnormal-contract
-  ;; Runtime Float.parse handler path returns the subnormal for 5e-324.
+  ;; Runtime floatParse handler path returns the subnormal for 5e-324.
   (is (equal "True"
              (stdlib-format-source
-              "main: () -> Bool = () => let @Some(v) = Float.parse(\"5e-324\") else False in ltFloat(0.0, v)")))
+              "main: () -> Bool = () => let @Some(v) = floatParse(\"5e-324\") else False in ltFloat(0.0, v)")))
   (is (equal "True"
              (stdlib-format-source
-              "main: () -> Bool = () => let @Some(v) = Float.parse(\"0.1\") else False in eqFloat(v, 0.1)")))
+              "main: () -> Bool = () => let @Some(v) = floatParse(\"0.1\") else False in eqFloat(v, 0.1)")))
   (multiple-value-bind (ok v) (castam::oracle-parse-float-string "0.1")
     (is (eq t ok))
     (when ok (is (= v 0.1d0))))
@@ -351,9 +351,9 @@ main: () -> Int32 = () => useU(42 as Int32)")))
       (is (eq t ok)))))
 
 (test float-non-finite-rounding-runtime-error
-  (dolist (expr '("Float.floor(1.0 / 0.0)"
-                  "Float.ceil(0.0 / 0.0)"
-                  "Float.round(0.0 / 0.0)"))
+  (dolist (expr '("floatFloor(1.0 / 0.0)"
+                  "floatCeil(0.0 / 0.0)"
+                  "floatRound(0.0 / 0.0)"))
     (let ((result (castam:run-source (format nil "main: () -> Int = () => ~A" expr))))
       (is (castam::diagnostic-p result))
       (when (castam::diagnostic-p result)

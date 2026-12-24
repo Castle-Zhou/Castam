@@ -178,9 +178,31 @@ main = (w0) =>
         "useStreams: affine IO -> affine IO
 useStreams = io =>
   let @{ w = writer, io1 = io } = os.stdout(io) in
-  let @{ w1 = writer, io2 = io } = Writer.writeString(\"x\")(w)(io1) in
-  let @{ io3 = io } = Writer.close(w1)(io2) in
-  io3"))))
+  let @{ w1 = writer, io2 = io } = os.writer.writeString(\"x\")(w)(io1) in
+  let @{ io3 = io } = os.writer.close(w1)(io2) in
+  io3")))
+  (is (castam::checked-program-p
+       (castam:check-source
+        "useDoWriter: (affine Writer, affine IO) -> affine IO
+useDoWriter = (writer, io) =>
+  do (io, writer) {
+    let! _ = os.writer.writeString(\"a\") in
+    let! _ = os.writer.writeLine(\"b\") in
+    let! _ = os.writer.flush in
+    let! _ = os.writer.close in
+    os.print(\"done\")
+  }")))
+  (is (castam::checked-program-p
+       (castam:check-source
+        "useDoReader: (affine Reader, affine IO) -> affine IO
+useDoReader = (reader, io) =>
+  do (io, reader) {
+    let! _ = os.reader.readLine in
+    let! _ = os.reader.readAll in
+    let! _ = os.reader.readAllLines in
+    let! _ = os.reader.close in
+    os.print(\"done\")
+  }"))))
 
 (test os-file-convenience-and-system-oracles
   (let* ((root (os-temp-directory))
@@ -294,7 +316,7 @@ useStreams = io =>
              (is (equal "OpenedWriter" (os-constructor-name open-result)))
              (is (castam::rt-writer-p writer))
              (let* ((record (os-apply-primitive
-                             "std:Writer.writeString"
+                             "std:writerWriteString"
                              (os-rt-string "one")
                              writer io))
                     (slots (castam::rt-record-slots record))
@@ -305,7 +327,7 @@ useStreams = io =>
                (is (castam::rt-writer-p writer2))
                (setf writer writer2))
              (let* ((record (os-apply-primitive
-                             "std:Writer.writeLine"
+                             "std:writerWriteLine"
                              (os-rt-string "")
                              writer io))
                     (result (os-record-result record))
@@ -313,7 +335,7 @@ useStreams = io =>
                (os-assert-ok result)
                (setf writer writer2))
              (let* ((record (os-apply-primitive
-                             "std:Writer.writeLine"
+                             "std:writerWriteLine"
                              (os-rt-string "two")
                              writer io))
                     (result (os-record-result record))
@@ -321,14 +343,14 @@ useStreams = io =>
                (os-assert-ok result)
                (setf writer writer2))
              (let* ((record (os-apply-primitive
-                             "std:Writer.flush"
+                             "std:writerFlush"
                              writer io))
                     (result (os-record-result record))
                     (writer2 (second (castam::rt-record-slots record))))
                (os-assert-ok result)
                (setf writer writer2))
              (let* ((record (os-apply-primitive
-                             "std:Writer.close"
+                             "std:writerClose"
                              writer io))
                     (slots (castam::rt-record-slots record))
                     (result (first slots)))
@@ -346,7 +368,7 @@ useStreams = io =>
              (is (castam::rt-reader-p reader))
              (flet ((read-line-next (reader)
                       (let* ((record (os-apply-primitive
-                                      "std:Reader.readLine"
+                                      "std:readerReadLine"
                                       reader io))
                              (slots (castam::rt-record-slots record)))
                         (values (first slots)
@@ -371,7 +393,7 @@ useStreams = io =>
                  (is (null (castam::rt-constructor-slots result)))
                  (setf reader reader4))
                (let* ((record (os-apply-primitive
-                               "std:Reader.readAll"
+                               "std:readerReadAll"
                                reader io))
                       (result (os-record-result record))
                       (reader2 (second (castam::rt-record-slots record)))
@@ -379,7 +401,7 @@ useStreams = io =>
                  (is (equal "" (castam::rt-string-value value)))
                  (setf reader reader2))
                (let* ((record (os-apply-primitive
-                               "std:Reader.close"
+                               "std:readerClose"
                                reader io))
                       (slots (castam::rt-record-slots record)))
                  (is (= 2 (length slots)))
@@ -421,11 +443,11 @@ useStreams = io =>
              (writer (first (castam::rt-record-slots record))))
         (setf stdout-write
               (os-apply-primitive
-               "std:Writer.writeString"
+               "std:writerWriteString"
                (os-rt-string "out") writer io))
         (setf stdout-close
               (os-apply-primitive
-               "std:Writer.close"
+               "std:writerClose"
                (second (castam::rt-record-slots stdout-write))
                io))
         (write-string "!" *standard-output*))
@@ -433,11 +455,11 @@ useStreams = io =>
              (writer (first (castam::rt-record-slots record))))
         (setf stderr-write
               (os-apply-primitive
-               "std:Writer.writeLine"
+               "std:writerWriteLine"
                (os-rt-string "err") writer io))
         (setf stderr-close
               (os-apply-primitive
-               "std:Writer.close"
+               "std:writerClose"
                (second (castam::rt-record-slots stderr-write))
                io)))
       (os-apply-primitive
@@ -446,15 +468,15 @@ useStreams = io =>
              (reader (first (castam::rt-record-slots record))))
         (setf stdin-first
               (os-apply-primitive
-               "std:Reader.readLine" reader io))
+               "std:readerReadLine" reader io))
         (setf stdin-close
               (os-apply-primitive
-               "std:Reader.close" reader io)))
+               "std:readerClose" reader io)))
       (let* ((record (os-apply-primitive "std:osStdin" io))
              (reader (first (castam::rt-record-slots record))))
         (setf stdin-second
               (os-apply-primitive
-               "std:Reader.readLine" reader io))))
+               "std:readerReadLine" reader io))))
     (is (equal "out!" (get-output-stream-string output)))
     (os-assert-ok (os-record-result stdout-write))
     (os-assert-ok (os-record-result stdout-close))

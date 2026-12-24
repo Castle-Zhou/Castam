@@ -1,16 +1,18 @@
+Str = import("std:string")
+
 hexagons: (Nat, Nat) -> List(String)
 hexagons <-
   (x, @Z) => Nil
   <| (x, @S(y)) =>
     Cons(
-      String.repeat("/ \\_", x),
-      Cons(String.repeat("\\_/ ", x), hexagons(x, y))
+      Str.repeat("/ \\_", x),
+      Cons(Str.repeat("\\_/ ", x), hexagons(x, y))
     )
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ world, io, _ = args } = os.start(w0) in
   do (io, world) {
-    let! _ = os.println(String.join("\n", hexagons(12, 9))) in
+    let! _ = os.println(Str.join("\n", hexagons(12, 9))) in
     os.exit
   }

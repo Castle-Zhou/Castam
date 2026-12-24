@@ -752,7 +752,7 @@
                 (and (>= (length trimmed) (length keyword))
                      (string= keyword trimmed
                               :end2 (length keyword))))
-              '("import" "export" "impl" "mutual" "namespace"))
+              '("import" "export" "impl" "mutual"))
         (let ((length (length trimmed)))
           (and (plusp length)
                (or (alpha-char-p (char trimmed 0))
@@ -854,13 +854,8 @@
 (defun repl-defined-names (program)
   (let ((names nil))
     (dolist (item (surface-program-items program))
-      (cond
-        ((surface-binding-p item)
-         (push (surface-binding-name item) names))
-        ((surface-namespace-p item)
-         (let ((target (surface-namespace-target item)))
-           (when (surface-variable-p target)
-             (push (surface-variable-name target) names))))))
+      (when (surface-binding-p item)
+        (push (surface-binding-name item) names)))
     (nreverse names)))
 
 (defun repl-expression-program (session expression name)

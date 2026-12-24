@@ -524,56 +524,30 @@
         (slot-value node 'span)
       (error () nil))))
 
-(defun surface-combination-entries (surface)
-  (cond
-    ((surface-combination-p surface)
-     (surface-combination-keys surface))
-    ((surface-combination-type-p surface)
-     (surface-combination-type-keys surface))
-    (t nil)))
-
 (defun surface-oracle-declarations (items &optional ambient-items)
   (let ((signatures (make-hash-table :test #'equal))
         (result nil))
-    (labels ((record-signature (item prefix)
-               (let ((name (if prefix
-                               (format nil "~A.~A" prefix
-                                       (surface-signature-name item))
-                               (surface-signature-name item))))
+    (labels ((record-signature (item)
+               (let ((name (surface-signature-name item)))
                  (unless (gethash name signatures)
                    (setf (gethash name signatures)
                          (surface-signature-annotation item)))))
              (walk-signatures (list)
                (dolist (item list)
-                 (cond
-                   ((surface-signature-p item)
-                    (record-signature item nil))
-                   ((surface-namespace-p item)
-                    (let* ((target (surface-namespace-target item))
-                           (target-name
-                             (and (surface-variable-p target)
-                                  (surface-variable-name target))))
-                      (when target-name
-                        (dolist (entry (surface-combination-entries
-                                        (surface-namespace-body item)))
-                          (when (surface-signature-p entry)
-                            (record-signature entry target-name)))))))))
-             (walk (item prefix)
+                 (when (surface-signature-p item)
+                   (record-signature item))))
+             (walk (item)
                (cond
                  ((surface-signature-p item)
-                  (record-signature item prefix))
+                  (record-signature item))
                  ((surface-oracle-p item)
-                  (let* ((name (if prefix
-                                   (format nil "~A.~A" prefix
-                                           (surface-oracle-name item))
-                                   (surface-oracle-name item)))
+                  (let* ((name (surface-oracle-name item))
                          (annotation
                            (or (surface-oracle-annotation item)
                                (gethash name signatures))))
                     (push
-                     (if (or prefix
-                             (and (null (surface-oracle-annotation item))
-                                  annotation))
+                     (if (and (null (surface-oracle-annotation item))
+                              annotation)
                          (make-surface-oracle
                           :name name
                           :annotation annotation
@@ -582,22 +556,10 @@
                           :documentation
                           (surface-oracle-documentation item))
                          item)
-                     result)))
-                 ((surface-namespace-p item)
-                  (let* ((target
-                           (surface-namespace-target item))
-                         (target-name
-                           (and (surface-variable-p target)
-                                (surface-variable-name target))))
-                    (when target-name
-                      (dolist
-                          (entry
-                           (surface-combination-entries
-                            (surface-namespace-body item)))
-                        (walk entry target-name))))))))
+                     result))))))
       (walk-signatures ambient-items)
       (dolist (item items)
-        (walk item nil)))
+        (walk item)))
     (nreverse result)))
 
 (defparameter *builtin-type-names*
@@ -649,7 +611,6 @@
   (interfaces nil)
   (instances nil)
   (unique-constructors nil)
-  (namespaces nil)
   (ensures-contracts nil)
   (ffi-manifest nil))
 
@@ -736,7 +697,6 @@
   (instances nil)
   (impl-imports nil)
   (instance-counter 0)
-  (namespaces nil)
   (unique-constructors (initial-unique-constructors))
   (poisoned-names nil)
   (semantic-occurrences nil)
@@ -774,7 +734,6 @@
   instances
   impl-imports
   instance-counter
-  namespaces
   unique-constructors
   poisoned-names
   semantic-occurrences
@@ -803,7 +762,6 @@
    :instances (elaboration-state-instances state)
    :impl-imports (elaboration-state-impl-imports state)
    :instance-counter (elaboration-state-instance-counter state)
-   :namespaces (elaboration-state-namespaces state)
    :unique-constructors (elaboration-state-unique-constructors state)
    :poisoned-names (elaboration-state-poisoned-names state)
    :semantic-occurrences (elaboration-state-semantic-occurrences state)
@@ -849,8 +807,6 @@
         (elaboration-state-snapshot-impl-imports snapshot)
         (elaboration-state-instance-counter state)
         (elaboration-state-snapshot-instance-counter snapshot)
-        (elaboration-state-namespaces state)
-        (elaboration-state-snapshot-namespaces snapshot)
         (elaboration-state-unique-constructors state)
         (elaboration-state-snapshot-unique-constructors snapshot)
         (elaboration-state-poisoned-names state)

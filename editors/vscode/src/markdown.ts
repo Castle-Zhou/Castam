@@ -28,7 +28,6 @@ const KEYWORDS = new Set([
   "let",
   "linear",
   "mutual",
-  "namespace",
   "newtype",
   "oracle",
   "proof",

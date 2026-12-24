@@ -100,8 +100,7 @@
        (format nil "expected an identifier, got ~S" (token-lexeme token))))
     (parser-consume parser)
     (let ((result (token-lexeme token)))
-      (loop while (and (or (parser-punctuator-p parser "-")
-                           (parser-punctuator-p parser "."))
+      (loop while (and (parser-punctuator-p parser "-")
                        (eq (token-kind (parser-peek parser 1)) :identifier))
             do (let ((separator
                        (token-lexeme (parser-consume parser))))
@@ -395,33 +394,6 @@
             item
             :details (list :kind :proof-block
                            :name (surface-proof-block-target-name item))))
-          ((surface-namespace-p item)
-           (let* ((body (surface-namespace-body item))
-                  (entries (surface-combination-entries body)))
-             (multiple-value-bind (namespace-allowed namespace-diagnostics)
-                 (validate-declaration-items
-                  entries :allow-exports nil)
-               (dolist (diagnostic namespace-diagnostics)
-                 (push diagnostic diagnostics))
-               (when namespace-allowed
-                 (let ((new-body
-                         (if (and namespace-allowed
-                                  (every #'surface-signature-p
-                                         namespace-allowed))
-                             (make-surface-combination-type
-                              :keys namespace-allowed
-                              :span (surface-span body))
-                             (make-surface-combination
-                              :keys namespace-allowed
-                              :span (surface-span body)))))
-                   (push
-                    (make-surface-namespace
-                     :target (surface-namespace-target item)
-                     :body new-body
-                     :span (surface-span item)
-                     :documentation
-                     (surface-namespace-documentation item))
-                    allowed))))))
           ((surface-mutual-p item)
            (reject
             "mutual blocks are not allowed in declaration files"

@@ -300,7 +300,7 @@ Color = choice { Red, Green }
 Point = { x: Int, y: Int }
 BoxOf <- (A: Type) => choice { Box(A) }
 LocalSized = interface (A: Type) => { size: (A) -> Int }
-namespace Color = { showColor: (Color) -> String = oracle }")
+showColor: (Color) -> String = oracle")
          (valid-program (parse-program-raw valid-source)))
     (multiple-value-bind (allowed diagnostics)
         (castam::validate-declaration-items
@@ -313,8 +313,7 @@ namespace Color = { showColor: (Color) -> String = oracle }")
             (list "x: Int = 1" :runtime-definition)
             (list "f = (x: Int) => x + 1" :runtime-definition)
             (list "impl LocalSized(Int) = {}" :impl)
-            (list "@Some(x) = Some(1)" :pattern-binding)
-            (list "namespace PIN = { y = 1 }" :runtime-definition)))
+            (list "@Some(x) = Some(1)" :pattern-binding)))
     (let* ((source (first case))
            (program (parse-program-raw source)))
       (multiple-value-bind (allowed diagnostics)
@@ -747,6 +746,22 @@ main = w0 =>
 (defun modules-format (source)
   (castam::oracle-format-value (castam:run-source source)))
 
+(defun modules-format-project (source)
+  (let ((root (modules-temp-directory)))
+    (modules-write-file root "main.ctm" source)
+    (unwind-protect
+         (castam::oracle-format-value
+          (castam:run-project root :module "main"))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(defun modules-check-project-code (source)
+  (let ((root (modules-temp-directory)))
+    (modules-write-file root "main.ctm" source)
+    (unwind-protect
+         (modules-diagnostic-code
+          (castam:check-project root :module "main"))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
 (test modules-array-literals-and-persistence
   (is (equal "[1, 2, 3]"
              (modules-format
@@ -755,46 +770,54 @@ main = w0 =>
              (modules-format
               "main: () -> Array(0, Int) = () => []")))
   (is (equal "11"
-             (modules-format
-              "arr: Array(3, Int) = [1, 2, 3]
-updated: Array(3, Int) = Array.modify(1, 9, arr)
-main: () -> Int = () => Array.at(1, updated) + Array.at(1, arr)")))
+             (modules-format-project
+              "Arr = import(\"std:array\")
+arr: Array(3, Int) = [1, 2, 3]
+updated: Array(3, Int) = Arr.modify(1, 9, arr)
+main: () -> Int = () => Arr.at(1, updated) + Arr.at(1, arr)")))
   (is (equal "[1, 9, 3]"
-             (modules-format
-              "arr: Array(3, Int) = [1, 2, 3]
-main: () -> Array(3, Int) = () => Array.modify(1, 9, arr)")))
+             (modules-format-project
+              "Arr = import(\"std:array\")
+arr: Array(3, Int) = [1, 2, 3]
+main: () -> Array(3, Int) = () => Arr.modify(1, 9, arr)")))
   (is (equal "[4, 5, 6]"
-             (modules-format
-              "vec: Vect(3, Int) = [4, 5, 6]
-arr: Array(3, Int) = Array.fromVect(vec)
-main: () -> Vect(3, Int) = () => Array.toVect(arr)")))
+             (modules-format-project
+              "Arr = import(\"std:array\")
+vec: Vect(3, Int) = [4, 5, 6]
+arr: Array(3, Int) = Arr.fromVect(vec)
+main: () -> Vect(3, Int) = () => Arr.toVect(arr)")))
   (is (equal "6"
-             (modules-format
-              "vec: Vect(3, Int) = [4, 5, 6]
-arr: Array(3, Int) = Array.fromVect(vec)
-main: () -> Int = () => Array.at(2, arr)")))
+             (modules-format-project
+              "Arr = import(\"std:array\")
+vec: Vect(3, Int) = [4, 5, 6]
+arr: Array(3, Int) = Arr.fromVect(vec)
+main: () -> Int = () => Arr.at(2, arr)")))
   (is (equal "\"some\""
-             (modules-format
-              "arr: Array(3, Int) = [1, 2, 3]
+             (modules-format-project
+              "Arr = import(\"std:array\")
+arr: Array(3, Int) = [1, 2, 3]
 describe: Maybe(Int) -> String =
   (@Some(x)) => \"some\"
   <| (@None) => \"none\"
-main: () -> String = () => describe(Array.getAt(3, 1, arr))")))
+main: () -> String = () => describe(Arr.getAt(3, 1, arr))")))
   (is (equal "\"none\""
-             (modules-format
-              "arr: Array(3, Int) = [1, 2, 3]
+             (modules-format-project
+              "Arr = import(\"std:array\")
+arr: Array(3, Int) = [1, 2, 3]
 describe: Maybe(Int) -> String =
   (@Some(x)) => \"some\"
   <| (@None) => \"none\"
-main: () -> String = () => describe(Array.getAt(3, 5, arr))")))
+main: () -> String = () => describe(Arr.getAt(3, 5, arr))")))
   (is (equal "Some([2, 3])"
-             (modules-format
-              "arr: Array(3, Int) = [1, 2, 3]
-main: () -> Maybe(Array(2, Int)) = () => Array.slice(1, 2, arr)")))
+             (modules-format-project
+              "Arr = import(\"std:array\")
+arr: Array(3, Int) = [1, 2, 3]
+main: () -> Maybe(Array(2, Int)) = () => Arr.slice(1, 2, arr)")))
   (is (equal "None"
-             (modules-format
-              "arr: Array(3, Int) = [1, 2, 3]
-main: () -> Maybe(Array(2, Int)) = () => Array.slice(2, 2, arr)")))
+             (modules-format-project
+              "Arr = import(\"std:array\")
+arr: Array(3, Int) = [1, 2, 3]
+main: () -> Maybe(Array(2, Int)) = () => Arr.slice(2, 2, arr)")))
   (is (eq :type-mismatch
           (modules-diagnostic-code
            (castam:check-source "bad: Array(3, Int) = [1, 2]"))))
@@ -802,51 +825,59 @@ main: () -> Maybe(Array(2, Int)) = () => Array.slice(2, 2, arr)")))
           (modules-diagnostic-code
            (castam:check-source "bad: Array(3, Int) = [1, 2, 3, 4]"))))
   (is (eq :fin-literal-out-of-bounds
-          (modules-diagnostic-code
-           (castam:check-source
-            "arr: Array(3, Int) = [1, 2, 3]
-main: () -> Int = () => Array.at(3, arr)")))))
+          (modules-check-project-code
+           "Arr = import(\"std:array\")
+arr: Array(3, Int) = [1, 2, 3]
+main: () -> Int = () => Arr.at(3, arr)"))))
 
 (test modules-int-parse-oracle
   (is (equal "42"
-             (modules-format
-              "describe: Maybe(Int) -> Int =
+             (modules-format-project
+              "I = import(\"std:int\")
+describe: Maybe(Int) -> Int =
   (@Some(n)) => n
   <| (@None) => 0
-main: () -> Int = () => describe(Int.parse(\"42\"))")))
+main: () -> Int = () => describe(I.parse(\"42\"))")))
   (is (equal "-7"
-             (modules-format
-              "describe: Maybe(Int) -> Int =
+             (modules-format-project
+              "I = import(\"std:int\")
+describe: Maybe(Int) -> Int =
   (@Some(n)) => n
   <| (@None) => 0
-main: () -> Int = () => describe(Int.parse(\"-7\"))")))
+main: () -> Int = () => describe(I.parse(\"-7\"))")))
   (is (equal "0"
-             (modules-format
-              "describe: Maybe(Int) -> Int =
+             (modules-format-project
+              "I = import(\"std:int\")
+describe: Maybe(Int) -> Int =
   (@Some(n)) => n
   <| (@None) => 0
-main: () -> Int = () => describe(Int.parse(\"12x\"))")))
+main: () -> Int = () => describe(I.parse(\"12x\"))")))
   (is (equal "None"
-             (modules-format
-              "main: () -> Maybe(Int) = () => Int.parse(\"\")")))
+             (modules-format-project
+              "I = import(\"std:int\")
+main: () -> Maybe(Int) = () => I.parse(\"\")")))
   (is (equal "Some(8)"
-             (modules-format
-              "main: () -> Maybe(Int) = () => Int.parse(\"+8\")"))))
+             (modules-format-project
+              "I = import(\"std:int\")
+main: () -> Maybe(Int) = () => I.parse(\"+8\")"))))
 
 (test modules-pure-prng-oracle
   (is (equal "13679457532755275413"
-             (modules-format
-              "first: { result: Int, seed: Seed } = Seed.next(Seed.fromInt(42))
+             (modules-format-project
+              "Sd = import(\"std:seed\")
+first: { result: Int, seed: Seed } = Sd.next(Sd.fromInt(42))
 main: () -> Int = () => first.result")))
   (is (equal "0"
-             (modules-format
-              "first: { result: Int, seed: Seed } = Seed.next(Seed.fromInt(42))
-second: { result: Int, seed: Seed } = Seed.next(Seed.fromInt(42))
+             (modules-format-project
+              "Sd = import(\"std:seed\")
+first: { result: Int, seed: Seed } = Sd.next(Sd.fromInt(42))
+second: { result: Int, seed: Seed } = Sd.next(Sd.fromInt(42))
 main: () -> Int = () => first.result - second.result")))
   (is (equal "2949826092126892291"
-             (modules-format
-              "first: { result: Int, seed: Seed } = Seed.next(Seed.fromInt(42))
-second: { result: Int, seed: Seed } = Seed.next(first.seed)
+             (modules-format-project
+              "Sd = import(\"std:seed\")
+first: { result: Int, seed: Seed } = Sd.next(Sd.fromInt(42))
+second: { result: Int, seed: Seed } = Sd.next(first.seed)
 main: () -> Int = () => second.result"))))
 
 (test modules-os-readline-and-random
@@ -995,21 +1026,19 @@ main: () -> Float = () => nope(1.0)")
              (castam:run-project root :module "main"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
-(test modules-oracle-in-ctm-and-namespace
+(test modules-oracle-in-ctm-flat-and-dotted-ffi-rejected
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "geo.ctm"
                         "Point = newtype Int
-namespace Point = {
-  cSqrtPoint: (Float) -> Float = oracle
-}
+cSqrtPoint: (Float) -> Float = oracle
 cSqrt: (Float) -> Float = oracle
-sqrtPoint: (Float) -> Float = x => Point.cSqrtPoint(x)
+sqrtPoint: (Float) -> Float = x => cSqrtPoint(x)
 sqrt: (Float) -> Float = x => cSqrt(x)
 export { Point, sqrtPoint, sqrt }")
     (modules-write-file root "geo.ffi.ctm"
                         "target = \"native\"
 libraries = [ { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] } ]
-Point.cSqrtPoint = oracle {
+cSqrtPoint = oracle {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }
@@ -1027,21 +1056,29 @@ main: () -> Float = () => sqrtPoint(16.0) + sqrt(9.0)")
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "ns.d.ctm"
                         "Point = newtype Int
-namespace Point = { cSqrtPoint: (Float) -> Float = oracle }")
+cSqrtPoint: (Float) -> Float = oracle")
     (modules-write-file root "ns.ffi.ctm"
                         "target = \"native\"
 libraries = [ { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] } ]
-Point.cSqrtPoint = oracle {
+cSqrtPoint = oracle {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }")
     (modules-write-file root "ns.ctm"
-                        "sqrtPoint: (Float) -> Float = x => Point.cSqrtPoint(x)
+                        "sqrtPoint: (Float) -> Float = x => cSqrtPoint(x)
 export { sqrtPoint }")
     (is (castam::checked-program-p
          (castam:check-project root :module "ns")))
     (uiop:delete-directory-tree root :validate t
-                                :if-does-not-exist :ignore)))
+                                :if-does-not-exist :ignore))
+  (signals castam::parser-error
+    (castam::parse-ffi-manifest-source
+     "target = \"native\"
+libraries = [ { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] } ]
+Point.cSqrtPoint = oracle {
+  library = \"libm\", symbol = \"sqrt\", abi = \"c\",
+  purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
+}")))
 
 (test modules-impl-export-import-and-diamond
   (let* ((root
@@ -1168,7 +1205,7 @@ main: () -> Bool = () => eq(b, b)"))
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "meta.ctm"
                        "flag: String = \"demo\"
-count: Int = let @Some(n) = Int.parse(\"7\") else 0 in n
+count: Int = let @Some(n) = intParse(\"7\") else 0 in n
 export { flag, count }")
     (modules-write-file root "project.ctm"
                        "@{ flag, count } = import(\"meta\")

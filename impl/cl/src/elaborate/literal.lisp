@@ -366,8 +366,8 @@
                       "std:Vect"))
          (from-vect-id
            (or (lookup-surface-global
-                (elaboration-state-names state) "Array.fromVect")
-               "std:Array.fromVect"))
+                (elaboration-state-names state) "arrayFromVect")
+               "std:arrayFromVect"))
          (vect-type-term
            (make-core-app-group
             :function (make-core-global :id vect-id :span span)

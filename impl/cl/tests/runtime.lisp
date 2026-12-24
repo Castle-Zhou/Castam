@@ -973,7 +973,7 @@ main = (w) =>
   ;; 6. wfRec (proof acc = wfPred) displays original function name without $wf-rec
   (let* ((diag (castam:run-source
                 "boom: (Nat) -> Int
-boom = (_) => Float.floor(0.0 / 0.0)
+boom = (_) => floatFloor(0.0 / 0.0)
 
 countdown: total (Nat -> Int)
 countdown <-

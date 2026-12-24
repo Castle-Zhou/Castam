@@ -1,2 +1,4 @@
+Str = import("std:string")
+
 main: () -> String = () =>
-  String.toUpper(String.join("-", String.split("a,b,c", ",")))
+  Str.toUpper(Str.join("-", Str.split("a,b,c", ",")))

@@ -20,7 +20,7 @@
 ;; Versioned oracle semantics table. Runtime handlers read parameters from here
 ;; so host-specific choices are pinned in one versioned place.
 ;; Position unit conventions that pair with these entries:
-;; - String runtime indices: 0-based Unicode code point index; String.length
+;; - String runtime indices: 0-based Unicode code point index; stringLength
 ;;   counts code points. Source `span` columns are 1-based code point columns
 ;;   (1-based lines). LSP wire `character` is 0-based UTF-16 code unit, converted
 ;;   explicitly by the LSP layer.
@@ -85,38 +85,46 @@
     "osReadFile" "osWriteFile" "osAppendFile"
     "osExists" "osListDir" "osGetEnv"
     "osCurrentTimeMillis" "osPrintErr" "osPrintLine" "osPrintLineErr"
-    "Reader.readLine" "Reader.readAll" "Reader.readAllLines" "Reader.close"
-    "Writer.writeString" "Writer.writeLine" "Writer.flush" "Writer.close"
+    "readerReadLine" "readerReadAll" "readerReadAllLines" "readerClose"
+    "writerWriteString" "writerWriteLine" "writerFlush" "writerClose"
     "spawn" "actorSend" "actorStop" "actorJoin"
     "channel" "channelSend" "channelRecv"))
 
 (defparameter *prelude-pure-function-oracle-names*
   '("eqString" "ltString" "concatString" "formatFloatFixed"
     "eqChar" "ltChar" "showChar"
-    "Int.parse"
-    "Float.parse" "Float.floor" "Float.ceil" "Float.round"
-    "Seed.fromInt" "Seed.next"
-    "Array.fromVect" "Array.toVect" "Array.at" "Array.modify" "Array.slice"
-    "String.length" "String.charAt" "String.toChars" "String.fromChars"
-    "String.substring" "String.lines" "String.words" "String.split"
-    "String.join" "String.trim" "String.startsWith" "String.endsWith"
-    "String.toUpper" "String.toLower" "String.contains"
-    "Char.isDigit" "Char.isAlpha" "Char.isSpace" "Char.toUpper" "Char.toLower"
-    "Char.toInt" "Char.fromInt"
+    "intParse"
+    "floatParse" "floatFloor" "floatCeil" "floatRound"
+    "seedFromInt" "seedNext"
+    "arrayFromVect" "arrayToVect" "arrayAt" "arrayModify" "arraySlice"
+    "stringLength" "stringCharAt" "stringToChars" "stringFromChars"
+    "stringSubstring" "stringLines" "stringWords" "stringSplit"
+    "stringJoin" "stringTrim" "stringStartsWith" "stringEndsWith"
+    "stringToUpper" "stringToLower" "stringContains"
+    "charIsDigit" "charIsAlpha" "charIsSpace" "charToUpper" "charToLower"
+    "charToInt" "charFromInt"
     "decPositive" "intMeasure" "intMeasureStep"))
 
 (defun prelude-oracle-semantics-domain (qualified-name)
-  (let ((namespace
-          (subseq qualified-name 0
-                  (or (position #\. qualified-name) (length qualified-name)))))
-    (cond
-      ((string= namespace "String") :string)
-      ((or (string= namespace "Float")
-           (string= qualified-name "formatFloatFixed"))
-       :float)
-      ((string= namespace "Seed") :seed-prng)
-      ((string= qualified-name "osRandomInt") :io-random)
-      (t nil))))
+  (cond
+    ((member qualified-name
+             '("stringLength" "stringCharAt" "stringToChars" "stringFromChars"
+               "stringSubstring" "stringLines" "stringWords" "stringSplit"
+               "stringJoin" "stringTrim" "stringStartsWith" "stringEndsWith"
+               "stringToUpper" "stringToLower" "stringContains")
+             :test #'string=)
+     :string)
+    ((member qualified-name
+             '("floatParse" "floatFloor" "floatCeil" "floatRound"
+               "formatFloatFixed")
+             :test #'string=)
+     :float)
+    ((member qualified-name
+             '("seedFromInt" "seedNext")
+             :test #'string=)
+     :seed-prng)
+    ((string= qualified-name "osRandomInt") :io-random)
+    (t nil)))
 
 (defun build-builtin-oracle-specs ()
   (let ((prelude-specs

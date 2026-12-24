@@ -1,4 +1,4 @@
-import("std:zipper")
+TZ @ { Tree, leaf, node } = import("std:tree-zipper")
 
 inorder: Tree(Int) -> List(Int)
 inorder <-
@@ -10,15 +10,15 @@ sample: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 
 edit: Tree(Int) -> Tree(Int)
 edit = tree =>
-  let root = TreeZipper.fromTree(tree) in
-  TreeZipper.down(root) |> (
+  let root = TZ.fromTree(tree) in
+  TZ.down(root) |> (
     (@None) => tree
     <| (@Some(leftChild)) =>
-      TreeZipper.right(leftChild) |> (
+      TZ.right(leftChild) |> (
         (@None) => tree
         <| (@Some(rightChild)) =>
-          let updated = TreeZipper.update(node(leaf(), 30, leaf()), rightChild) in
-          TreeZipper.toTree(updated)
+          let updated = TZ.update(node(leaf(), 30, leaf()), rightChild) in
+          TZ.toTree(updated)
       )
   )
 

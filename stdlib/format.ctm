@@ -1,6 +1,6 @@
 digitChar: Int -> Char
 digitChar = d =>
-  String.charAt(intMeasure(d), "0123456789abcdefghijklmnopqrstuvwxyz") |> (
+  stringCharAt(intMeasure(d), "0123456789abcdefghijklmnopqrstuvwxyz") |> (
     (@Some(c)) => c
     <| (@None) => '0'
   )
@@ -27,9 +27,9 @@ showIntBase = (value, base) =>
   else if b > 36 then
     None
   else if value < 0 then
-    Some("-" + String.fromChars(digits(-value, b)))
+    Some("-" + stringFromChars(digits(-value, b)))
   else
-    Some(String.fromChars(digits(value, b)))
+    Some(stringFromChars(digits(value, b)))
 
 showIntHex: Int -> String
 showIntHex = value =>

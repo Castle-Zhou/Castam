@@ -446,20 +446,18 @@
     (is (= 1 (length (castam::surface-impl-implicit-constraints implementation))))
     (is (castam::surface-combination-p (castam::surface-impl-body implementation)))))
 
-(test mutual-and-namespaces
+(test mutual-and-namespace-removed
   (let ((node (expr "mutual { even <- (@Z) => True <| (@S(k)) => odd(k), odd <- (@Z) => False <| (@S(k)) => even(k) }")))
     (is (castam::surface-mutual-p node))
     (is (= 2 (length (castam::surface-mutual-items node))))
     (is (every #'castam::surface-binding-recursive-p
                (castam::surface-mutual-items node))))
-  (let ((node (first-item "namespace PIN = { empty: PIN = \"\" as PIN }")))
-    (is (castam::surface-namespace-p node))
-    (is (string= "PIN" (castam::surface-variable-name
-                        (castam::surface-namespace-target node))))
-    (is (castam::surface-combination-p (castam::surface-namespace-body node))))
-  (is (null (castam::surface-combination-keys
-             (castam::surface-namespace-body (first-item "namespace PIN = {}")))))
-  (is (castam::surface-namespace-p (first-item "namespace PIN = { empty: PIN = \"\" as PIN }"))))
+  (signals castam::parser-error
+    (program* "namespace PIN = { empty: PIN = \"\" as PIN }"))
+  (signals castam::parser-error
+    (program* "namespace PIN = {}"))
+  (signals castam::parser-error
+    (program* "namespace Foo = { x: Int = 1 }")))
 
 (test modules
   (is (string= "src/util/color"
@@ -603,16 +601,9 @@ f = oracle")))
          (item (first (castam::surface-program-items program))))
     (is (castam::surface-oracle-p item))
     (is (string= "nativeSin" (castam::surface-oracle-name item))))
-  (let* ((program
-           (parse-program-raw
-            "namespace Point = { nativeShow: (Int) -> String = oracle }"))
-         (item (first (castam::surface-program-items program)))
-         (entry
-           (first (castam::surface-combination-entries
-                   (castam::surface-namespace-body item)))))
-    (is (castam::surface-namespace-p item))
-    (is (castam::surface-oracle-p entry))
-    (is (string= "nativeShow" (castam::surface-oracle-name entry)))))
+  (signals castam::parser-error
+    (parse-program-raw
+     "namespace Point = { nativeShow: (Int) -> String = oracle }")))
 
 (test full-program
   (let* ((source "Bool = newtype choice { newtype True, newtype False }
@@ -625,25 +616,23 @@ Eq = interface (A: Type) => { eq: (A, A) -> Bool }
 impl Eq(Bool) = { eq = (@True, @True) => True <| (@False, @False) => True <| _ => False }
 parity = mutual { even <- (@Z) => True <| (@S(k)) => odd(k), odd <- (@Z) => False <| (@S(k)) => even(k) }
 PIN = newtype String
-namespace PIN = { empty: PIN = \"\" as PIN }
 color = import(\"src/util/color\")
 import impl \"src/util/color\"
 export { Bool, not, PIN }
 export impl { Eq(Bool) }")
          (program (program* source))
          (items (castam::surface-program-items program)))
-    (is (= 15 (length items)))
+    (is (= 14 (length items)))
     (is (castam::surface-choice-p
          (castam::surface-newtype-type (castam::surface-binding-value (first items)))))
     (is (castam::surface-branches-p (castam::surface-binding-value (second items))))
     (is (castam::surface-interface-p (castam::surface-binding-value (seventh items))))
     (is (castam::surface-instance-binding-p (eighth items)))
     (is (castam::surface-mutual-p (castam::surface-binding-value (ninth items))))
-    (is (castam::surface-namespace-p (nth 10 items)))
-    (is (castam::surface-import-p (castam::surface-binding-value (nth 11 items))))
-    (is (castam::surface-import-impl-p (nth 12 items)))
-    (is (castam::surface-export-p (nth 13 items)))
-    (is (castam::surface-export-impl-p (nth 14 items)))
+    (is (castam::surface-import-p (castam::surface-binding-value (nth 10 items))))
+    (is (castam::surface-import-impl-p (nth 11 items)))
+    (is (castam::surface-export-p (nth 12 items)))
+    (is (castam::surface-export-impl-p (nth 13 items)))
     (is (listp (castam::surface-ast->s-expression program)))))
 
 (test block-and-doc-comments
@@ -712,7 +701,7 @@ y = 2")))))
   (is (castam::surface-infix-p (expr "(1 + 2)"))))
 
 (test parse-do-block-and-let-bang
-  (let ((node (expr "do (io, reader) { let! line = Reader.readLine in os.print(\"x\") }")))
+  (let ((node (expr "do (io, reader) { let! line = os.reader.readLine in os.print(\"x\") }")))
     (is (castam::surface-do-p node))
     (is (equal '("io" "reader")
                (mapcar #'castam::surface-do-token-name
@@ -737,13 +726,13 @@ y = 2")))))
           (castam::surface-do-body do-node)))))
   (is (equal '(:do ((:token "io") (:token "reader"))
                (:let! (:variable-pattern "line")
-                (:projection (:variable "Reader") "readLine")
+                (:projection (:projection (:variable "os") "reader") "readLine")
                 nil
                 (:application
                  (:projection (:variable "os") "print")
                  (:literal :string "\"x\""))))
              (castam::surface-ast->s-expression
-              (expr "do (io, reader) { let! line = Reader.readLine in os.print(\"x\") }"))))
+              (expr "do (io, reader) { let! line = os.reader.readLine in os.print(\"x\") }"))))
   (dolist (source '("do () { 1 }"
                     "do (io) 1"
                     "do (io) {"
@@ -822,10 +811,31 @@ y = 2")))))
                (sort (copy-list castam::*lsp-keywords*) #'string<)))
     (dolist (keyword castam::*surface-keywords*)
       (is (gethash keyword tokens) "VS Code keyword pattern missing ~S" keyword))
+    (let* ((md-path (asdf:system-relative-pathname
+                     "castam" "../../editors/vscode/src/markdown.ts"))
+           (md-text (uiop:read-file-string md-path))
+           (start (search "const KEYWORDS = new Set([" md-text))
+           (end (and start (search "]);" md-text :start2 start)))
+           (md-keywords nil))
+      (is (and start end))
+      (when (and start end)
+        (let ((pos start))
+          (loop
+            (let ((q1 (position #\" md-text :start pos :end end)))
+              (unless q1 (return))
+              (let ((q2 (position #\" md-text :start (1+ q1) :end end)))
+                (unless q2 (return))
+                (push (subseq md-text (1+ q1) q2) md-keywords)
+                (setf pos (1+ q2))))))
+        (is (equal (sort (copy-list castam::*surface-keywords*) #'string<)
+                   (sort md-keywords #'string<)))))
+    (is (every (lambda (kw) (string= kw (string-downcase kw)))
+               castam::*surface-keywords*))
     (is (not (gethash "module" tokens)))
+    (is (not (gethash "namespace" tokens)))
     (is (not (gethash "importImpl" tokens)))
     (is (not (gethash "exportImpl" tokens)))
-    (is (= 25 (length castam::*surface-keywords*)))))
+    (is (= 24 (length castam::*surface-keywords*)))))
 
 (test record-spread-update
   (let ((node (expr "{ ...base }")))

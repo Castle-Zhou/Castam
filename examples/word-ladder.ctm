@@ -4,6 +4,7 @@ SetM @ { Set } = import("std:set")
 import impl "std:set"
 HS @ { HashSet } = import("std:hash-set")
 HM @ { HashMap } = import("std:hash-map")
+Str = import("std:string")
 
 mismatchCount: (List(Char), List(Char), Int) -> Int
 mismatchCount <- (left, right, count) =>
@@ -22,8 +23,8 @@ mismatchCount <- (left, right, count) =>
 
 adjacent: (String, String) -> Bool
 adjacent = (left, right) =>
-  natToInt(String.length(left)) == natToInt(String.length(right))
-    && mismatchCount(String.toChars(left), String.toChars(right), 0) == 1
+  natToInt(Str.length(left)) == natToInt(Str.length(right))
+    && mismatchCount(Str.toChars(left), Str.toChars(right), 0) == 1
 
 BfsState = {
   queue: Queue(String),
@@ -114,7 +115,7 @@ dictionary: Set(String) = SetM.fromList<String>(wordList)
 main: () -> String = () =>
   search(toList(dictionary), targetWord, initialState) |> (
     (@Some(parent)) =>
-      String.join(
+      Str.join(
         " -> ",
         reverse<String>(buildPath(targetWord, startWord, parent))
       )

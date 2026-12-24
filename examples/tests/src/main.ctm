@@ -1,4 +1,5 @@
 import("src/roman")
+Str = import("std:string")
 
 check: <A: Type | Eq(A) & Show(A)>(String, A, A) -> List(String)
 check = <A: Type | Eq(A) & Show(A)>(name, expected, actual) =>
@@ -111,7 +112,7 @@ hasFailures = (@Nil) => False <| (@Cons(_, _)) => True
 
 report: List(String) -> String
 report = failures =>
-  if hasFailures(failures) then String.join("\n", failures) else "ok"
+  if hasFailures(failures) then Str.join("\n", failures) else "ok"
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>

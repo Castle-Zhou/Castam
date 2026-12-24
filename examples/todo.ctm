@@ -1,3 +1,6 @@
+Str = import("std:string")
+I = import("std:int")
+
 defaultTodoPath: String = "/tmp/castam-todo.txt"
 
 envOr: (String, Maybe(String)) -> String
@@ -20,7 +23,7 @@ CommandResult = {
 
 parseLine: String -> Maybe(TodoItem)
 parseLine = line =>
-  String.split(line, "\t") |> (
+  Str.split(line, "\t") |> (
     (@Cons(flag, @Cons(title, @Nil))) =>
       Some({ done = flag == "1", title = title })
     <| _ => None
@@ -30,7 +33,7 @@ parseItems: List(String) -> Result(TodoList, String)
 parseItems <-
   (@Nil) => Ok(Nil)
   <| (@Cons(line, rest)) =>
-    if String.trim(line) == "" then
+    if Str.trim(line) == "" then
       parseItems(rest)
     else
       parseLine(line) |> (
@@ -65,7 +68,7 @@ renderTodo = items =>
   if hasNoTodos(items) then
     "(no todos)"
   else
-    String.join("\n", renderItems(0, items))
+    Str.join("\n", renderItems(0, items))
 
 encodeItem: TodoItem -> String
 encodeItem = item => (if item.done then "1" else "0") + "\t" + item.title
@@ -74,7 +77,7 @@ encodeItems: TodoList -> List(String)
 encodeItems = items => mapList<TodoItem, String>(encodeItem, items)
 
 encodeTodo: TodoList -> String
-encodeTodo = items => String.join("\n", encodeItems(items))
+encodeTodo = items => Str.join("\n", encodeItems(items))
 
 addItem: (String, TodoList) -> TodoList
 addItem <-
@@ -107,14 +110,14 @@ restOf: List(String) -> List(String)
 restOf = (@Nil) => Nil <| (@Cons(_, rest)) => rest
 
 titleOf: List(String) -> String
-titleOf = args => String.join(" ", args)
+titleOf = args => Str.join(" ", args)
 
 parseIndex: List(String) -> Maybe(Int)
 parseIndex = args =>
   args |> (
     (@Nil) => None
     <| (@Cons(text, _)) =>
-      Int.parse(text) |> (
+      I.parse(text) |> (
         (@Some(index)) => (if index >= 0 then Some(index) else None)
         <| (@None) => None
       )
@@ -212,8 +215,8 @@ saveAndExit = (world, io, path, outcome) =>
           )
       <| (@OpenedWriter(writer)) =>
         do (io, writer) {
-          let! writeResult = Writer.writeString(encodeTodo(outcome.items)) in
-          let! _ = Writer.close in
+          let! writeResult = os.writer.writeString(encodeTodo(outcome.items)) in
+          let! _ = os.writer.close in
           writeResult |> (
             (@Ok(_)) => world |> os.exit(io |> os.println(outcome.output))
             <| (@Err(err)) =>
@@ -276,8 +279,8 @@ main = w0 =>
                   )
               <| (@OpenedReader(reader)) =>
                 do (io, reader) {
-                  let! linesResult = Reader.readAllLines in
-                  let! _ = Reader.close in
+                  let! linesResult = os.reader.readAllLines in
+                  let! _ = os.reader.close in
                   linesResult |> (
                     (@Ok(lines)) =>
                       parseItems(lines) |> (

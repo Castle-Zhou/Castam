@@ -1,13 +1,15 @@
+Arr = import("std:array")
+
 p1: Equal<Bool>(eqBool(True, True), True) = Refl
 
 p2: Equal<String>(showBool(True), "True") = Refl
 
-xs: Array(1, Int) = Array.fromVect([10])
+xs: Array(1, Int) = Arr.fromVect([10])
 
-ys: Array(2, Int) = Array.fromVect([20, 30])
+ys: Array(2, Int) = Arr.fromVect([20, 30])
 
-arr = Array.concat(xs, ys)
+arr = Arr.concat(xs, ys)
 
 main: () -> Int = () =>
-  let @Some(x) = Array.getAt(3, 2, arr) else 0 in
+  let @Some(x) = Arr.getAt(3, 2, arr) else 0 in
   x

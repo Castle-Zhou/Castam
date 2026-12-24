@@ -1,3 +1,6 @@
+Str = import("std:string")
+I = import("std:int")
+
 natToBin: total (Nat -> List(Bool))
 natToBin = measureRec(
   n => n,
@@ -16,14 +19,14 @@ bitsString: List(Bool) -> String
 bitsString = bits =>
   bits |> (
     (@Nil) => "0"
-    <| _ => String.join("", mapList<Bool, String>(bitText, reverse<Bool>(bits)))
+    <| _ => Str.join("", mapList<Bool, String>(bitText, reverse<Bool>(bits)))
   )
 
 parseInput: List(String) -> Result(Int, String)
 parseInput <-
   (@Nil) => Ok(13)
   <| (@Cons(text, _)) =>
-    Int.parse(text) |> (
+    I.parse(text) |> (
       (@Some(value)) =>
         (if value < 0 then
           Err("expected a non-negative integer: " + text)

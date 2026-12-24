@@ -1,9 +1,11 @@
+I = import("std:int")
+
 parseBound: List(String) -> Maybe(Int)
 parseBound = args =>
   args |> (
     (@Nil) => Some(100)
     <| (@Cons(s, _)) =>
-      Int.parse(s) |> (
+      I.parse(s) |> (
         (@None) => None
         <| (@Some(n)) => if n > 0 then Some(n) else None
       )
@@ -17,7 +19,7 @@ game <- (answer, io) =>
       (@Eof) => io |> os.println("No more input.")
       <| (@Failed(err)) => io |> os.println("Read failed: " + show(err))
       <| (@Line(text)) =>
-        Int.parse(text) |> (
+        I.parse(text) |> (
           (@None) => game(answer, io |> os.println("Please enter an integer."))
           <| (@Some(guess)) =>
             if guess == answer then

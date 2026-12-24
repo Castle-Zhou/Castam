@@ -1,0 +1,16 @@
+parse: String -> Maybe(Float)
+parse = floatParse
+
+floor: Float -> Int
+floor = floatFloor
+
+ceil: Float -> Int
+ceil = floatCeil
+
+round: Float -> Int
+round = floatRound
+
+abs: Float -> Float
+abs = x => if x < 0 then negFloat(x) else x
+
+export { parse, floor, ceil, round, abs }

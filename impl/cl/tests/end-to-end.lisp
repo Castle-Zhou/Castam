@@ -45,7 +45,7 @@ main: () -> String = () => pick(True)")
                  "main: () -> String = () => 'a'")))
     (is (eq :type-mismatch (castam::diagnostic-code result))))
   (let ((value (castam:run-source
-                "main: () -> String = () => String.fromChars(String.toChars(\"a'b\"))")))
+                "main: () -> String = () => stringFromChars(stringToChars(\"a'b\"))")))
     (is (equal "a'b" (castam::rt-string-value value))))
   (let ((value (castam:run-source
                 "main: () -> Bool = () => eqChar('a', 'a') && ltChar('a', 'b')")))

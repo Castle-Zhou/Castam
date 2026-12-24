@@ -1,0 +1,7 @@
+fromInt: Int -> Seed
+fromInt = seedFromInt
+
+next: Seed -> { result: Int, seed: Seed }
+next = seedNext
+
+export { fromInt, next }
