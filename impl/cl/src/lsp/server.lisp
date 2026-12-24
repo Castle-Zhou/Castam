@@ -496,7 +496,8 @@
       ((surface-branches-p value) 12)
       ((surface-newtype-p value) 5)
       ((or (surface-combination-type-p value)
-           (surface-combination-p value))
+           (surface-combination-p value)
+           (surface-record-update-p value))
        23)
       ((or (lsp-function-type-p annotation)
            (lsp-function-type-p value))
@@ -1781,6 +1782,11 @@
          (lsp-first-containing-child
           (surface-combination-keys node)
           env line column type-table))
+        ((surface-record-update-p node)
+         (lsp-first-containing-child
+          (cons (surface-record-update-base node)
+                (surface-record-update-updates node))
+          env line column type-table))
         ((surface-combination-type-p node)
          (lsp-first-containing-child
           (mapcar #'surface-signature-annotation
@@ -2816,6 +2822,9 @@
      (list (surface-section-body node)))
     ((surface-combination-p node)
      (surface-combination-keys node))
+    ((surface-record-update-p node)
+     (cons (surface-record-update-base node)
+           (surface-record-update-updates node)))
     ((surface-combination-type-p node)
      (surface-combination-type-keys node))
     ((surface-newtype-p node)
@@ -3397,6 +3406,7 @@
       (surface-lambda-p node)
       (surface-branches-p node)
       (surface-combination-p node)
+      (surface-record-update-p node)
       (surface-hole-p node)
       (surface-section-p node)
       (surface-impossible-p node)))
@@ -3449,6 +3459,11 @@
              collect (surface-binding-value key)
            when (surface-pattern-binding-p key)
              collect (surface-pattern-binding-value key)))
+    ((surface-record-update-p node)
+     (cons (surface-record-update-base node)
+           (loop for binding in (surface-record-update-updates node)
+                 when (surface-binding-p binding)
+                   collect (surface-binding-value binding))))
     (t nil)))
 
 (defun lsp-walk-program-expression-roots (program function)
@@ -3626,6 +3641,7 @@
                       (surface-as-p node)
                       (surface-sequence-p node)
                       (surface-combination-p node)
+                      (surface-record-update-p node)
                       (surface-rewrite-block-p node))
                   (some #'strict
                         (lsp-expression-child-nodes node)))
@@ -3879,7 +3895,8 @@
                                 (surface-let-p parent)
                                 (surface-where-p parent)
                                 (surface-branches-p parent)
-                                (surface-combination-p parent))))
+                                (surface-combination-p parent)
+                                (surface-record-update-p parent))))
               (let* ((name (lsp-unique-local-name analysis "extracted"))
                      (source-span (surface-span candidate))
                      (candidate-text
@@ -4125,7 +4142,8 @@
            (surface-projection-p parent)
            (surface-as-p parent)
            (surface-section-p parent)
-           (surface-combination-p parent))))
+           (surface-combination-p parent)
+           (surface-record-update-p parent))))
 
 (defun lsp-pipeline-refactor-specs
     (analysis source uri start-line start-character end-line end-character)

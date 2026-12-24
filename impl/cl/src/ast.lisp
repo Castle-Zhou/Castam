@@ -23,6 +23,12 @@
   keys
   span)
 
+;; record spread update expression: { ...base, k = v }
+(defstruct surface-record-update
+  base
+  updates
+  span)
+
 ;; combination type expression
 (defstruct surface-combination-type
   keys
@@ -386,6 +392,12 @@
      `(:combination
        ,@(mapcar #'surface-ast->s-expression
                  (surface-combination-keys node))))
+    (surface-record-update
+     `(:record-update
+       ,(surface-ast->s-expression
+         (surface-record-update-base node))
+       ,(mapcar #'surface-ast->s-expression
+                (surface-record-update-updates node))))
     (surface-combination-type
      `(:combination-type
        ,@(mapcar #'surface-ast->s-expression

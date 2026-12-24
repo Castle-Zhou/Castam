@@ -1,0 +1,5 @@
+DepRec = { n: Nat, xs: Vect(n, Int), label: String }
+
+base: DepRec = { n = 2, xs = [1, 2], label = "ok" }
+
+bad: DepRec = { ...base, n = 3 }

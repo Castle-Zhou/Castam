@@ -1352,3 +1352,85 @@ main: Int =
     ) in
     os.print(text)
   }"))))
+
+(test elaborate-record-spread-update
+  (let ((defs "Point = { x: Int, y: Int }
+origin: Point = { x = 1, y = 2 }
+"))
+    ;; Check mode, infer mode, and out-of-order overrides
+    (is (equal "9"
+               (castam::oracle-format-value
+                (castam:run-source
+                 (concatenate 'string defs
+                              "updated: Point = { ...origin, y = 9 }
+main: () -> Int = () => updated.y")))))
+    (is (equal "1"
+               (castam::oracle-format-value
+                (castam:run-source
+                 (concatenate 'string defs
+                              "updated = { ...origin, y = 9 }
+main: () -> Int = () => updated.x")))))
+    (is (equal "10"
+               (castam::oracle-format-value
+                (castam:run-source
+                 (concatenate 'string defs
+                              "updated: Point = { ...origin, y = 7, x = 3 }
+main: () -> Int = () => updated.x + updated.y")))))
+    (is (equal "2"
+               (castam::oracle-format-value
+                (castam:run-source
+                 (concatenate 'string defs
+                              "copied = { ...origin }
+main: () -> Int = () => copied.y")))))
+    ;; Non-direct expected-type (polymorphic identity instantiates meta)
+    (is (equal "9"
+               (castam::oracle-format-value
+                (castam:run-source
+                 (concatenate 'string defs
+                              "id: <A: Type>(A) -> A = <A>(x) => x
+main: () -> Int = () => id({ ...origin, y = 9 }).y")))))
+    ;; Override expressions must not be shadowed by earlier record fields
+    (is (equal "10"
+               (castam::oracle-format-value
+                (castam:run-source
+                 (concatenate 'string defs
+                              "f: Int -> Point = x => { ...origin, y = x }
+main: () -> Int = () => f(10).y")))))
+    ;; Unknown override key
+    (is (eq :record-field-mismatch
+            (elab-code (concatenate 'string defs
+                                    "bad: Point = { ...origin, z = 3 }"))))
+    (is (eq :record-field-mismatch
+            (elab-code (concatenate 'string defs
+                                    "bad = { ...origin, z = 3 }"))))
+    ;; Non-record base (infer mode rejects :not-a-record; check mode fails checking base against record type)
+    (is (eq :not-a-record
+            (elab-code "bad = { ...42, x = 1 }")))
+    (is (eq :type-mismatch
+            (elab-code "bad: { x: Int } = { ...42, x = 1 }")))
+    ;; newtype wrapping a record does NOT auto-unwrap
+    (is (eq :not-a-record
+            (elab-code "Wrapped = newtype { x: Int, y: Int }
+bad: Wrapped -> Wrapped = w => { ...w, x = 2 }")))
+    (is (eq :not-a-record
+            (elab-code "Wrapped = newtype { x: Int, y: Int }
+bad = (w: Wrapped) => { ...w, x = 2 }")))
+    ;; Single-evaluation check via affine IO helper and Core AST count
+    (let* ((source "R = { a: affine Int, b: Int, io: affine IO }
+touch: affine IO -> affine R = io0 => { a = 1, b = 2, io = io0 }
+updateOnce: affine IO -> affine R = io0 => { ...touch(io0), b = 9 }")
+           (program (elab-ok source))
+           (def (elab-definition program "main:updateOnce"))
+           (body (castam::core-definition-body def))
+           (touch-calls
+             (core-form-count
+              body
+              (lambda (term)
+                (and (castam::core-app-group-p term)
+                     (castam::core-global-p
+                      (castam::core-app-group-function term))
+                     (string=
+                      "main:touch"
+                      (castam::core-global-id
+                       (castam::core-app-group-function term))))))))
+      (is (= 1 touch-calls)))))

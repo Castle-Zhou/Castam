@@ -553,3 +553,20 @@ main: () -> Nat = () => add(2, 3)")
              (multiplicity-kernel-definition
               :id "m:erased-runtime" :kind :function
               :signature signature :body body))))))
+
+(test multiplicity-record-spread-update
+  (is (eq :ok
+          (multiplicity-code "R = { a: affine Int, b: Int }
+f: (r: R) -> affine R = r => { ...r, b = 2 }")))
+  (is (eq :ok
+          (multiplicity-code "R = { a: affine Int, b: affine Int }
+f: (r: R) -> affine R = r => { ...r, b = 2 }")))
+  (is (eq :ok
+          (multiplicity-code "R = { a: affine Int, tok: linear Int }
+f: (r: R) -> linear R = r => { ...r, a = 1 }")))
+  (is (eq :ok
+          (multiplicity-code "R = { tok: linear Int, n: Int }
+f: (r: R) -> linear R = r => { ...r, n = 2 }")))
+  (is (eq :linear-unused
+          (multiplicity-code "R = { tok: linear Int, n: Int }
+f: (r: R) -> linear R = r => { ...r, tok = 2 }"))))

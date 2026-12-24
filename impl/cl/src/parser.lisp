@@ -945,14 +945,58 @@
 ;;; record type
 
 (defun parse-combination (parser)
-  "parse combination or its type expression"
+  "parse combination, record spread update, or combination type expression"
   (let ((start-token (parser-expect-punctuator parser "{"))
         (items '())
         (*disallow-branches-p* nil)
         (*infix-terminators* (remove ">" *infix-terminators*
                                      :test #'string= :count 1)))
+    (when (parser-punctuator-p parser "...")
+      (parser-consume parser)
+      (let ((base (parse-expression parser))
+            (updates '())
+            (seen '()))
+        (when (parser-punctuator-p parser ",")
+          (parser-consume parser))
+        (loop until (parser-punctuator-p parser "}")
+              do (when (parser-punctuator-p parser "...")
+                   (signal-parser-error
+                    parser
+                    "record spread supports only one leading '...base' entry"))
+                 (let ((item (parse-item parser)))
+                   (unless (surface-binding-p item)
+                     (signal-parser-error
+                      parser
+                      "record spread update entries must be 'key = value' bindings"))
+                   (when (surface-binding-recursive-p item)
+                     (signal-parser-error
+                      parser
+                      "record spread update entries cannot use '<-'"))
+                   (when (surface-binding-annotation item)
+                     (signal-parser-error
+                      parser
+                      "record spread update entries cannot have type annotations"))
+                   (let ((name (surface-binding-name item)))
+                     (when (member name seen :test #'string=)
+                       (signal-parser-error
+                        parser
+                        (format nil "duplicate record update field ~S" name)))
+                     (push name seen)
+                     (push item updates)))
+                 (when (parser-punctuator-p parser ",")
+                   (parser-consume parser)))
+        (let ((end-token (parser-expect-punctuator parser "}")))
+          (return-from parse-combination
+            (make-surface-record-update
+             :base base
+             :updates (nreverse updates)
+             :span (span-between start-token end-token))))))
     (loop until (parser-punctuator-p parser "}")
-          do (push (parse-item parser) items)
+          do (when (parser-punctuator-p parser "...")
+               (signal-parser-error
+                parser
+                "record spread '...base' must appear first in a record literal"))
+             (push (parse-item parser) items)
           (when (parser-punctuator-p parser ",")
             (parser-consume parser)))
     (let ((end-token (parser-expect-punctuator parser "}"))
@@ -1252,6 +1296,10 @@
   (parser-expect-keyword parser "where")
   (if (parser-punctuator-p parser "{")
     (let ((target (parse-combination parser)))
+      (when (surface-record-update-p target)
+        (signal-parser-error
+         parser
+         "record spread update is not allowed in where"))
       (when (some #'surface-pattern-binding-p
                   (surface-combination-keys target))
         (signal-parser-error

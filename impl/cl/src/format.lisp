@@ -1076,6 +1076,18 @@
     (surface-combination
      (fmt-delimited-doc "{" "}" (surface-combination-keys node)
                         :padding :space))
+    (surface-record-update
+     (let* ((base (surface-record-update-base node))
+            (items (cons base (surface-record-update-updates node))))
+       (fmt-delimited-doc
+        "{" "}" items
+        :padding :space
+        :render-core
+        (lambda (item)
+          (if (eq item base)
+              (fconcat (ftext "...")
+                       (fmt-node-core item 0 nil))
+              (fmt-node-core item 0 nil))))))
     (surface-combination-type
      (fmt-delimited-doc "{" "}" (surface-combination-type-keys node)
                         :padding :space))

@@ -1,0 +1,7 @@
+Config = { width: Int, height: Int, title: String }
+
+defaults: Config = { width = 80, height = 24, title = "main" }
+
+narrow: Config = { ...defaults, width = 40 }
+
+main: () -> Int = () => narrow.width + narrow.height

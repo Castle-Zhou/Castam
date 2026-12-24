@@ -1351,3 +1351,32 @@ badPoly <- <A: Type>(
   <| (@Cons(_, rest)) => badPoly<List(A)>(Nil)
 )
 proof badPoly = { decreases = xs => length(xs) }"))))
+
+(test dependent-record-spread-update
+  (let ((header "DepRec = { n: Nat, xs: Vect(n, Int), label: String }
+base: DepRec = { n = 2, xs = [1, 2], label = \"old\" }
+"))
+    (is (eq :ok
+            (dependent-raw-code
+             (concatenate 'string header
+                          "relabelled: DepRec = { ...base, label = \"hi\" }"))))
+    (is (equal "\"hi\""
+               (castam::oracle-format-value
+                (castam:run-source
+                 (concatenate 'string header
+                              "relabelled: DepRec = { ...base, label = \"hi\" }
+main: () -> String = () => relabelled.label")))))
+    (is (eq :ok
+            (dependent-raw-code
+             (concatenate 'string header
+                          "resized: DepRec = { ...base, xs = [1, 2, 3], n = 3 }"))))
+    (is (equal "[1, 2, 3]"
+               (castam::oracle-format-value
+                (castam:run-source
+                 (concatenate 'string header
+                              "resized: DepRec = { ...base, xs = [1, 2, 3], n = 3 }
+main: () -> Vect(3, Int) = () => resized.xs")))))
+    (is (eq :type-mismatch
+            (dependent-raw-code
+             (concatenate 'string header
+                          "stale: DepRec = { ...base, n = 3 }"))))))

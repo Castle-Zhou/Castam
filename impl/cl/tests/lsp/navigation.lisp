@@ -4102,3 +4102,74 @@ idWf = wfRec(wfNatLess, (x, rec) => let tmp = x in tmp)
                  (is (and wfrec-hover (search "wfRec:" wfrec-hover))))))
         (uiop:delete-directory-tree root :validate t
                                     :if-does-not-exist :ignore)))))
+
+(test lsp-record-spread-update-navigation
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "Box = { width: Int, height: Int }
+seed: Int = 10
+update: Box -> Box = base => { ...base, width = seed }
+"))
+    (flet ((at (needle offset)
+             (let* ((position (lsp-test-position-of source needle))
+                    (line (castam::json-object-get position "line"))
+                    (character
+                      (+ (castam::json-object-get position "character")
+                         offset)))
+               (castam::lsp-json-object "line" line "character" character))))
+      (unwind-protect
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "...base," 3)))
+                 (lsp-test-request
+                  2 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "width = seed" 0)))
+                 (lsp-test-request
+                  3 "textDocument/completion"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (at "= seed" 2)))
+                 (lsp-test-request 4 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (multiple-value-bind (published diagnostics)
+                 (lsp-test-published-diagnostics messages uri)
+               (is (not (null published)))
+               (is (= 0 (length diagnostics))))
+             (flet ((hover-value (id)
+                      (let* ((response (lsp-test-response-by-id messages id))
+                             (hover (and response
+                                         (castam::json-object-get
+                                          response "result"))))
+                        (and hover
+                             (castam::json-object-get
+                              (castam::json-object-get hover "contents")
+                              "value")))))
+               (let ((base-hover (hover-value 1))
+                     (field-hover (hover-value 2))
+                     (completion-response
+                       (lsp-test-response-by-id messages 3)))
+                 (is (and base-hover (search "base" base-hover)))
+                 (is (and field-hover (search "width" field-hover)))
+                 (let ((items
+                         (castam::json-array-items
+                          (castam::json-object-get
+                           completion-response "result"))))
+                   (is (find "seed" items
+                             :key (lambda (item)
+                                    (castam::json-object-get item "label"))
+                             :test #'equal))))))
+        (uiop:delete-directory-tree root :validate t
+                                    :if-does-not-exist :ignore)))))

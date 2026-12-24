@@ -504,3 +504,31 @@ proof inc = {
     (is (search "} where {" formatted))
     (is (equal formatted (format-ok formatted)))
     (is (format-source-ast-equal-p source))))
+
+(test format-record-spread-update
+  (let* ((source "x = { ...base, width = 10, align = Left }
+")
+         (formatted (format-ok source)))
+    (is (equal source formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source)))
+  (let* ((source "copy = { ...base }
+")
+         (formatted (format-ok source)))
+    (is (equal source formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source)))
+  (let* ((source "x = {
+  // keep base
+  ...base,
+  // override width
+  width = 10
+}
+")
+         (formatted (format-ok source)))
+    (is (search "// keep base" formatted))
+    (is (search "...base" formatted))
+    (is (search "// override width" formatted))
+    (is (search "width = 10" formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))

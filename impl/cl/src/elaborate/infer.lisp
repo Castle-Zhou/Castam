@@ -1533,7 +1533,8 @@
                          global-env)))))
 
 (defun elaborate-record-value-check-sequential
-    (state context node expected-type bindings expected-fields)
+    (state context node expected-type bindings expected-fields
+     &key prebuilt-values binder-names record-field-occurrences-p)
   (let* ((global-env (elaboration-state-global-env state))
          (cur context)
          (prior-values nil)
@@ -1551,19 +1552,48 @@
                               (sem-universe-p domain))
                           :erased
                           :runtime))
+                    (prebuilt (when prebuilt-values
+                                (nth index prebuilt-values)))
+                    (entry-span (if binding
+                                    (surface-span binding)
+                                    (and prebuilt (core-term-span prebuilt))))
+                    (name (core-field-name field))
+                    (binder-name (if binder-names
+                                     (nth index binder-names)
+                                     name))
                     (core-value
-                      (elaborate-check
-                       state cur
-                       (surface-binding-value binding)
-                       domain))
-                    (name (surface-binding-name binding))
+                      (if prebuilt
+                          (let ((actual-type
+                                  (infer-core-term global-env cur prebuilt)))
+                            (ensure-elaborate-type-compatible
+                             state actual-type domain cur
+                             current-depth entry-span node)
+                            prebuilt)
+                          (progn
+                            (when record-field-occurrences-p
+                              (record-semantic-occurrence
+                               state
+                               :name name
+                               :span (prefix-span (surface-span binding)
+                                                  (length name))
+                               :target-kind :field
+                               :target-id name
+                               :type domain
+                               :multiplicity
+                               (core-effective-field-multiplicity field)
+                               :definition-span (core-field-span field)
+                               :context cur))
+                            (elaborate-check
+                             state cur
+                             (surface-binding-value binding)
+                             domain))))
                     (binder (make-core-binder
-                             :name name
+                             :name binder-name
                              :type type-term
                              :multiplicity (core-field-multiplicity field)
                              :visibility :explicit
                              :relevance relevance
-                             :span (surface-span binding)))
+                             :span entry-span))
                     (prior-value
                       (safe-evaluate-core-in-env state
                        core-value
@@ -1571,32 +1601,165 @@
                         (kernel-env-for-context context)
                         prior-values)
                        global-env)))
-               (push (list binding binder core-value) specs)
+               (push (list name entry-span binder core-value) specs)
                (setf prior-values
                      (append prior-values (list prior-value))
                      cur
                      (kernel-context-extend
-                      cur name domain
+                      cur binder-name domain
                       :multiplicity (core-field-multiplicity field)
                       :relevance relevance
-                      :span (surface-span binding)))))
+                      :span entry-span))))
     (let* ((specs (nreverse specs))
            (count (length specs))
            (entries
              (loop for spec in specs
                    for index from 0
-                   for binding = (first spec)
                    collect (make-core-record-entry
-                            :name (surface-binding-name binding)
+                            :name (first spec)
                             :value (make-core-var
                                     :index (- count 1 index)
-                                    :span (surface-span binding))
-                            :span (surface-span binding))))
+                                    :span (second spec))
+                            :span (second spec))))
            (record-core
              (make-core-record-value
               :entries entries
-              :span (surface-span node))))
-      (wrap-record-value-lets specs record-core))))
+              :span (surface-span node)))
+           (body record-core))
+      (dolist (spec (reverse specs) body)
+        (setf body
+              (make-core-let
+               :binder (third spec)
+               :value (fourth spec)
+               :body body
+               :span (second spec)))))))
+
+(defun record-update-validate-overrides
+    (overrides expected-fields expected-type)
+  (let ((expected-names (mapcar #'core-field-name expected-fields))
+        (seen nil)
+        (table (make-hash-table :test #'equal)))
+    (dolist (binding overrides)
+      (unless (surface-binding-p binding)
+        (elaborate-fail :unsupported-syntax
+                        "record update entries must be bindings"
+                        binding))
+      (when (surface-binding-recursive-p binding)
+        (elaborate-fail :unsupported-recursive-definition
+                        "recursive bindings are not supported"
+                        binding))
+      (when (surface-binding-annotation binding)
+        (elaborate-fail :unsupported-field-annotation
+                        "annotated record update fields are not supported"
+                        binding))
+      (let ((name (surface-binding-name binding)))
+        (when (member name seen :test #'equal)
+          (elaborate-fail :duplicate-field
+                          (format nil "duplicate record field ~S" name)
+                          binding))
+        (unless (member name expected-names :test #'equal)
+          (elaborate-fail :record-field-mismatch
+                          (format nil "record type has no field ~S" name)
+                          binding
+                          :expected expected-type
+                          :details
+                          (list :expected-fields expected-names
+                                :actual-fields
+                                (mapcar #'surface-binding-name overrides))))
+        (push name seen)
+        (setf (gethash name table) binding)))
+    table))
+
+(defun elaborate-record-update-expand
+    (state context node base-core base-type)
+  (let ((forced-base-type (force-semantic-value base-type)))
+    (unless (sem-record-type-p forced-base-type)
+      (elaborate-fail :not-a-record
+                      "record spread base does not have a record type"
+                      (surface-record-update-base node)
+                      :actual forced-base-type))
+    (let* ((expected-fields
+             (core-record-type-fields
+              (sem-record-type-term forced-base-type)))
+           (overrides (surface-record-update-updates node))
+           (override-table
+             (record-update-validate-overrides
+              overrides expected-fields forced-base-type))
+           (base-span (surface-span (surface-record-update-base node)))
+           (base-name "$record_base")
+           (base-type-term
+             (readback-value forced-base-type (kernel-context-depth context)))
+           (base-mult
+             (core-expression-known-multiplicity state context base-core))
+           (base-relevance
+             (if (mc-erased-type-p forced-base-type) :erased :runtime))
+           (base-binder
+             (make-core-binder
+              :name base-name
+              :type base-type-term
+              :multiplicity (stored-multiplicity base-mult)
+              :visibility :explicit
+              :relevance base-relevance
+              :span base-span))
+           (base-context
+             (kernel-context-extend
+              context base-name forced-base-type
+              :multiplicity (stored-multiplicity base-mult)
+              :relevance base-relevance
+              :span base-span))
+           (field-bindings nil)
+           (prebuilt-values nil)
+           (binder-names nil))
+      (loop for field in expected-fields
+            for index from 0
+            for name = (core-field-name field)
+            for override = (gethash name override-table)
+            do (push override field-bindings)
+               (push (unless override
+                       (make-core-projection
+                        :object (make-core-var :index index :span base-span)
+                        :key name
+                        :span base-span))
+                     prebuilt-values)
+               (push (format nil "$record_field~D" index) binder-names))
+      (let* ((inner-core
+               (elaborate-record-value-check-sequential
+                state base-context node forced-base-type
+                (nreverse field-bindings) expected-fields
+                :prebuilt-values (nreverse prebuilt-values)
+                :binder-names (nreverse binder-names)
+                :record-field-occurrences-p t))
+             (full-core
+               (make-core-let
+                :binder base-binder
+                :value base-core
+                :body inner-core
+                :span (surface-span node))))
+        (values full-core forced-base-type)))))
+
+(defun elaborate-record-update-infer (state context node)
+  (multiple-value-bind (base-core base-type)
+      (elaborate-infer state context (surface-record-update-base node))
+    (elaborate-record-update-expand state context node base-core base-type)))
+
+(defun elaborate-record-update-check (state context node expected-type)
+  (let ((forced-expected (force-semantic-value expected-type)))
+    (if (sem-record-type-p forced-expected)
+        (let ((base-core
+                (elaborate-check
+                 state context
+                 (surface-record-update-base node)
+                 forced-expected)))
+          (values
+           (elaborate-record-update-expand
+            state context node base-core forced-expected)))
+        (multiple-value-bind (core actual)
+            (elaborate-record-update-infer state context node)
+          (ensure-elaborate-type-compatible
+           state actual expected-type context
+           (kernel-context-depth context)
+           (surface-span node) node)
+          core))))
 
 (defun elaborate-record-value-check (state context node expected-type)
   (let* ((bindings (record-value-bindings node))
@@ -7203,6 +7366,8 @@
        (elaborate-lambda-infer state context surface))
       ((surface-combination-p surface)
        (elaborate-record-value-infer state context surface))
+      ((surface-record-update-p surface)
+       (elaborate-record-update-infer state context surface))
       ((surface-combination-type-p surface)
        (let ((core (elaborate-combination-type-core
                     state context surface)))
@@ -7482,6 +7647,9 @@
             state context surface expected-type)
            (elaborate-default-check
             state context surface expected-type)))
+      ((surface-record-update-p surface)
+       (elaborate-record-update-check
+        state context surface expected-type))
       ((surface-let-p surface)
        (elaborate-let-check-node state context surface expected-type))
       ((surface-do-p surface)
@@ -8326,6 +8494,10 @@
     ((surface-combination-p node)
      (some (lambda (k) (surface-mentions-name-p k name))
            (surface-combination-keys node)))
+    ((surface-record-update-p node)
+     (or (surface-mentions-name-p (surface-record-update-base node) name)
+         (some (lambda (k) (surface-mentions-name-p k name))
+               (surface-record-update-updates node))))
     ((surface-combination-type-p node)
      (some (lambda (k) (surface-mentions-name-p k name))
            (surface-combination-type-keys node)))
