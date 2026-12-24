@@ -4258,3 +4258,60 @@ useReader = r => r
                         (fourth reader-tok))))))
         (uiop:delete-directory-tree root :validate t
                                     :if-does-not-exist :ignore)))))
+
+(test lsp-interface-parameter-semantic-tokens
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "MyOrd = interface (A: Type | Eq(A)) => { cmp: (A, A) -> Bool }
+"))
+    (labels ((decode-tokens (data)
+               (let ((line 0)
+                     (col 0)
+                     (result nil))
+                 (loop for rest on data by (lambda (xs) (nthcdr 5 xs))
+                       while (>= (length rest) 5)
+                       do (let ((dl (first rest))
+                                (dc (second rest))
+                                (len (third rest))
+                                (kind (fourth rest)))
+                            (incf line dl)
+                            (setf col (if (zerop dl) (+ col dc) dc))
+                            (push (list line col len kind) result)))
+                 (nreverse result))))
+      (unwind-protect
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/semanticTokens/full"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)))
+                 (lsp-test-request 2 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (let* ((response (lsp-test-response-by-id messages 1))
+                    (data (castam::json-array-items
+                           (castam::json-object-get
+                            (castam::json-object-get response "result")
+                            "data")))
+                    (tokens (decode-tokens data))
+                    (param-index (castam::lsp-token-type-index "parameter"))
+                    (a-tokens
+                      (remove-if-not
+                       (lambda (tok)
+                         (and (= (first tok) 0)
+                              (= (third tok) 1)
+                              (string= "A"
+                                       (subseq source (second tok)
+                                               (+ (second tok) (third tok))))))
+                       tokens)))
+               (is (= 4 (length a-tokens)))
+               (dolist (tok a-tokens)
+                 (is (= param-index (fourth tok))))))
+        (uiop:delete-directory-tree root :validate t
+                                    :if-does-not-exist :ignore)))))

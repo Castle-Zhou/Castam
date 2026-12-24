@@ -309,6 +309,14 @@
                     :visibility :explicit
                     :relevance relevance
                     :span (surface-parameter-span parameter))))
+            (record-parameter-occurrence
+             state pname
+             (prefix-span (surface-parameter-span parameter)
+                          (length pname))
+             type-semantic
+             (surface-parameter-span parameter)
+             :multiplicity (stored-multiplicity multiplicity)
+             :context cur)
             (push binder param-binders)
             (setf cur
                   (kernel-context-extend
