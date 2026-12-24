@@ -1,5 +1,5 @@
 Lin = { x: linear Int }
 
 bad: (io: affine IO) -> affine IO = io =>
-  let r = channel<Lin>(1, io) in
+  let r = channel<Lin>(io, 1) in
   r.io

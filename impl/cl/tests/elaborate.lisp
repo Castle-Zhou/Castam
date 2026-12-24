@@ -1036,41 +1036,41 @@ main: () -> Int = () => f(None as LocalMaybe)")))
 (test elaborate-do-token-threading
   (elab-ok "main: affine IO -> affine IO = io =>
   do (io) {
-    os.print(\"hi\")
+    os.print(io, \"hi\")
   }")
   (elab-ok "main: affine IO -> { result: Int, io: affine IO } = io =>
   do (io) {
-    let! x = os.randomInt(1, 10) in
-    os.randomInt(x, 20)
+    let! x = os.randomInt(io, 1, 10) in
+    os.randomInt(io, x, 20)
   }")
   (elab-ok "main: affine IO -> { result: Result(Unit, IOError), io: affine IO } = io =>
   do (io) {
-    os.writeFile(\"path\")(\"content\")
+    os.writeFile(io, \"path\", \"content\")
   }")
   (elab-ok "run: (affine Reader, affine IO) -> affine IO = (reader, io) =>
   do (io, reader) {
-    let! line = os.reader.readLine in
-    os.print(\"x\")
+    let! line = os.reader.readLine(reader, io) in
+    os.print(io, \"x\")
   }")
   (elab-ok "run: (affine Reader, affine IO) -> affine IO = (reader, io) =>
   do (io, reader) {
     let f = os.reader.readLine in
-    let! line = f(reader)(io) in
-    os.print(\"x\")
+    let! line = f(reader, io) in
+    os.print(io, \"x\")
   }")
   (elab-ok "main: affine IO -> affine IO = io =>
   do (io) {
-    let! _ = os.print(\"a\") in
-    os.print(\"b\")
+    let! _ = os.print(io, \"a\") in
+    os.print(io, \"b\")
   }")
   (elab-ok "main: affine IO -> affine IO = io =>
   do (io) {
-    if False then os.print(\"a\") else os.print(\"b\")
+    if False then os.print(io, \"a\") else os.print(io, \"b\")
   }")
   (elab-ok "main: Seed -> { result: Int, seed: Seed } = seed =>
   do (seed) {
-    let! x = seedNext in
-    seedNext
+    let! x = seedNext(seed) in
+    seedNext(seed)
   }")
   (elab-ok "f: (String, affine IO) -> affine IO = oracle
 main: affine IO -> affine IO = io =>
@@ -1087,8 +1087,8 @@ main: affine IO -> affine IO = io =>
 main = w0 =>
   let @{ w1 @ world, io0 @ io, _ = args } = os.start(w0) in
   do (io0, w1) {
-    let! _ = os.print(\"done\") in
-    os.exit
+    let! _ = os.print(io0, \"done\") in
+    os.exit(w1, io0)
   }"))
 
 (test elaborate-do-diagnostics
@@ -1104,59 +1104,59 @@ main: affine IO -> affine IO = io =>
   do (io) {
     f(\"x\")
   }")))
-  (is (eq :threaded-token-missing
+  (is (eq :arity-mismatch
           (elab-code "main: affine IO -> affine IO = io =>
   do (io) {
-    os.reader.readLine
+    os.print(\"x\")
   }")))
-  (is (eq :threaded-token-missing
+  (is (eq :arity-mismatch
+          (elab-code "main: affine IO -> affine IO = io =>
+  do (io) {
+    os.reader.readLine(io)
+  }")))
+  (is (eq :multiplicity-conflict
           (elab-code "run: (affine Reader, affine IO) -> affine IO = (reader, io) =>
   do (io, reader) {
-    let! _ = os.reader.close in
-    let! _ = os.reader.close in
-    os.print(\"x\")
-  }")))
-  (is (eq :threaded-token-ambiguous
-          (elab-code "main: (affine IO, affine IO) -> affine IO = (io1, io2) =>
-  do (io1, io2) {
-    os.print(\"x\")
+    let! _ = os.reader.close(reader, io) in
+    let! _ = os.reader.close(reader, io) in
+    os.print(io, \"x\")
   }")))
   (is (eq :threaded-let-outside-do
           (elab-code "main: () -> Int = () => let! x = 1 in x")))
   (is (eq :non-exhaustive-pattern
           (elab-code "main: affine IO -> affine IO = io =>
   do (io) {
-    let! @Line(s) = os.readLine in
-    os.print(s)
+    let! @Line(s) = os.readLine(io) in
+    os.print(io, s)
   }")))
   (is (eq :threaded-result-not-record
           (elab-code "main: affine IO -> affine IO = io =>
   do (io) {
     let! x = 1 in
-    os.print(\"x\")
+    os.print(io, \"x\")
   }")))
   (is (eq :threaded-pattern-unsupported
           (elab-code "main: affine IO -> affine IO = io =>
   do (io) {
-    let! x = os.print(\"a\") in
-    os.print(\"b\")
+    let! x = os.print(io, \"a\") in
+    os.print(io, \"b\")
   }")))
   (is (eq :missing-field
           (elab-code "open: affine IO -> { io: affine IO, count: Int } = oracle
 main: affine IO -> { io: affine IO, count: Int } = io =>
   do (io) {
-    let! x = open in
-    open
+    let! x = open(io) in
+    open(io)
   }")))
   (is (eq :unknown-name
           (elab-code "main: affine IO -> affine IO = io =>
   do (other) {
-    os.print(\"x\")
+    os.print(io, \"x\")
   }")))
   (is (eq :duplicate-binding
           (elab-code "main: affine IO -> affine IO = io =>
   do (io, io) {
-    os.print(\"x\")
+    os.print(io, \"x\")
   }"))))
 
 (test elaborate-let-else-handler
@@ -1184,44 +1184,44 @@ main: Int =
 (test elaborate-do-refutable-let-bang
   (elab-ok "main: affine IO -> affine IO = io =>
   do (io) {
-    let! @Line(text) = os.readLine else os.print(\"eof\") in
-    os.print(text)
+    let! @Line(text) = os.readLine(io) else os.print(io, \"eof\") in
+    os.print(io, text)
   }")
   (elab-ok "main: affine IO -> affine IO = io =>
   do (io) {
-    let! @Line(text) = os.readLine else! (
-      (@Eof) => os.print(\"eof\")
-      <| (@Failed(err)) => os.print(\"read failed\")
+    let! @Line(text) = os.readLine(io) else! (
+      (@Eof) => os.print(io, \"eof\")
+      <| (@Failed(err)) => os.print(io, \"read failed\")
     ) in
-    os.print(text)
+    os.print(io, text)
   }")
   (elab-ok "main: affine IO -> affine IO = io =>
   do (io) {
-    let! @Line(text) = os.readLine else! _ => os.print(\"eof\") in
-    os.print(text)
+    let! @Line(text) = os.readLine(io) else! _ => os.print(io, \"eof\") in
+    os.print(io, text)
   }")
   (is (eq :non-exhaustive-pattern
           (elab-code "main: affine IO -> affine IO = io =>
   do (io) {
-    let! @Line(text) = os.readLine else! (
-      (@Eof) => os.print(\"eof\")
+    let! @Line(text) = os.readLine(io) else! (
+      (@Eof) => os.print(io, \"eof\")
     ) in
-    os.print(text)
+    os.print(io, text)
   }")))
   (is (eq :non-exhaustive-pattern
           (elab-code "main: affine IO -> affine IO = io =>
   do (io) {
-    let! @Line(text) = os.readLine in
-    os.print(text)
+    let! @Line(text) = os.readLine(io) in
+    os.print(io, text)
   }")))
   (is (eq :type-mismatch
           (elab-code "main: affine IO -> affine IO = io =>
   do (io) {
-    let! @Line(text) = os.readLine else! (
+    let! @Line(text) = os.readLine(io) else! (
       (@Eof) => 1
       <| (@Failed(_)) => 2
     ) in
-    os.print(text)
+    os.print(io, text)
   }"))))
 
 (test elaborate-record-spread-update
@@ -1325,11 +1325,11 @@ resNone = toMaybe(0) |> expectEq(None)"))
     ;; 3. affine pipe and do-block regressions
     (elab-ok "exitMain: affine OSWorld(Ready) -> affine OSWorld(Done) = w0 =>
   let @{ w1 @ world, io0 @ io, _ = args } = os.start(w0) in
-  w1 |> os.exitFailure(1, io0)
+  os.exitFailure(w1, 1, io0)
 doMain: affine IO -> affine IO = io =>
   do (io) {
-    let! _ = os.print(\"hi\") in
-    os.print(\"bye\")
+    let! _ = os.print(io, \"hi\") in
+    os.print(io, \"bye\")
   }")
     ;; 4. non-application right, branch-match pipe, lambda pipe, and left requiring expected type
     (elab-ok (concatenate 'string helpers

@@ -1456,7 +1456,7 @@ main: Tally -> Fn -> Int = tally => f => 1")
   (let* ((source "main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  w1 |> os.exit(io0)")
+  os.exit(w1, io0)")
          (analysis (castam::analyze-source source))
          (occurrences
            (castam::semantic-info-occurrences
@@ -2893,8 +2893,8 @@ badUse = _ => 0"))
 (test lsp-do-block-local-completion-and-hover
   (let* ((source "main: affine IO -> affine IO = io =>
   do (io) {
-    let! line = os.readLine in
-    os.print(\"x\")
+    let! line = os.readLine(io) in
+    os.print(io, \"x\")
   }")
          (analysis (castam::analyze-source source)))
     (is (null (castam::analysis-result-diagnostics analysis)))
@@ -2924,8 +2924,8 @@ badUse = _ => 0"))
          (uri (castam::lsp-file-uri file))
          (source "main: affine IO -> affine IO = io =>
   do (io) {
-    let! line = os.readLine in
-    os.print(\"x\")
+    let! line = os.readLine(io) in
+    os.print(io, \"x\")
   }"))
     (unwind-protect
          (multiple-value-bind (code messages error-output)

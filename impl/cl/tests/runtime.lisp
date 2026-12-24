@@ -957,11 +957,11 @@ main = (w) =>
     (@Sent) =>
       let @{ io4 = io, st = state } = actorJoin(join, io3) in
       let @Val(_) = st in
-      os.exit(io4)(w2)
+      os.exit(w2, io4)
     <| (@Closed(@Val(_))) =>
       let @{ io4 = io, st = state } = actorJoin(join, io3) in
       let @Val(_) = st in
-      os.exit(io4)(w2)
+      os.exit(w2, io4)
   )"
                 :module-name "act"))
          (report (render-diagnostic-to-string diag)))

@@ -205,26 +205,30 @@ saveAndExit: (affine OSWorld(Running), affine IO, String, CommandResult) ->
   affine OSWorld(Done)
 saveAndExit = (world, io, path, outcome) =>
   do (io) {
-    let! opened = os.openWrite(path) in
+    let! opened = os.openWrite(io, path) in
     opened |> (
       (@OpenWriterFailed(err)) =>
-        world
-          |> os.exitFailure(
-            1,
-            io |> os.println("cannot write " + path + ": " + show(err))
-          )
+        os.exitFailure(
+          world,
+          1,
+          os.println(io, "cannot write " + path + ": " + show(err))
+        )
       <| (@OpenedWriter(writer)) =>
         do (io, writer) {
-          let! writeResult = os.writer.writeString(encodeTodo(outcome.items)) in
-          let! _ = os.writer.close in
+          let! writeResult = os.writer.writeString(
+            writer,
+            encodeTodo(outcome.items),
+            io
+          ) in
+          let! _ = os.writer.close(writer, io) in
           writeResult |> (
-            (@Ok(_)) => world |> os.exit(io |> os.println(outcome.output))
+            (@Ok(_)) => os.exit(world, os.println(io, outcome.output))
             <| (@Err(err)) =>
-              world
-                |> os.exitFailure(
-                  1,
-                  io |> os.println("write failed: " + show(err))
-                )
+              os.exitFailure(
+                world,
+                1,
+                os.println(io, "write failed: " + show(err))
+              )
           )
         }
     )
@@ -242,11 +246,11 @@ finishCommand: (
 finishCommand = (world, io, path, command, args, items) =>
   let outcome = runCommand(command, args, items) in
   if !outcome.success then
-    world |> os.exitFailure(1, io |> os.println(outcome.output))
+    os.exitFailure(world, 1, os.println(io, outcome.output))
   else if outcome.changed then
     saveAndExit(world, io, path, outcome)
   else
-    world |> os.exit(io |> os.println(outcome.output))
+    os.exit(world, os.println(io, outcome.output))
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
@@ -254,33 +258,33 @@ main = w0 =>
   let command = commandOf(args) in
   let commandArgs = restOf(args) in
   do (io, world) {
-    let! envPath = os.getEnv("CASTAM_TODO_FILE") in
+    let! envPath = os.getEnv(io, "CASTAM_TODO_FILE") in
     let path = envOr(defaultTodoPath, envPath) in
-    let! existsResult = os.exists(path) in
+    let! existsResult = os.exists(io, path) in
     existsResult |> (
       (@Err(err)) =>
-        world
-          |> os.exitFailure(
-            1,
-            io |> os.println("cannot stat " + path + ": " + show(err))
-          )
+        os.exitFailure(
+          world,
+          1,
+          os.println(io, "cannot stat " + path + ": " + show(err))
+        )
       <| (@Ok(fileExists)) =>
         if !fileExists then
           finishCommand(world, io, path, command, commandArgs, Nil)
         else
           do (io) {
-            let! opened = os.openRead(path) in
+            let! opened = os.openRead(io, path) in
             opened |> (
               (@OpenReaderFailed(err)) =>
-                world
-                  |> os.exitFailure(
-                    1,
-                    io |> os.println("cannot read " + path + ": " + show(err))
-                  )
+                os.exitFailure(
+                  world,
+                  1,
+                  os.println(io, "cannot read " + path + ": " + show(err))
+                )
               <| (@OpenedReader(reader)) =>
                 do (io, reader) {
-                  let! linesResult = os.reader.readAllLines in
-                  let! _ = os.reader.close in
+                  let! linesResult = os.reader.readAllLines(reader, io) in
+                  let! _ = os.reader.close(reader, io) in
                   linesResult |> (
                     (@Ok(lines)) =>
                       parseItems(lines) |> (
@@ -294,18 +298,18 @@ main = w0 =>
                             items
                           )
                         <| (@Err(message)) =>
-                          world
-                            |> os.exitFailure(
-                              1,
-                              io |> os.println("invalid todo file: " + message)
-                            )
+                          os.exitFailure(
+                            world,
+                            1,
+                            os.println(io, "invalid todo file: " + message)
+                          )
                       )
                     <| (@Err(err)) =>
-                      world
-                        |> os.exitFailure(
-                          1,
-                          io |> os.println("read failed: " + show(err))
-                        )
+                      os.exitFailure(
+                        world,
+                        1,
+                        os.println(io, "read failed: " + show(err))
+                      )
                   )
                 }
             )

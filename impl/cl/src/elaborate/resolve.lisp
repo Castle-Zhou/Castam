@@ -708,7 +708,6 @@
   (current-choice-nominal-id nil)
   (definition-coverage-complete-p t)
   (threaded-token-scope nil)
-  (threaded-allow-implicit nil)
   (fallback-counter 0)
   (module-effectful-oracle-names nil)
   (module-unrestricted-oracle-names nil)

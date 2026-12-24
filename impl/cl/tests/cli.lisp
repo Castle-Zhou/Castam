@@ -117,12 +117,12 @@
      root "main.ctm"
      "showArgs: (List(String), affine IO) -> affine IO
 showArgs <- (@Nil, io) => io
-          <| (@Cons(s, rest), io) => showArgs(rest, os.print(s)(io))
+          <| (@Cons(s, rest), io) => showArgs(rest, os.print(io, s))
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in
   let io1 = showArgs(r.args, r.io) in
-  os.exit(io1)(r.world)")
+  os.exit(r.world, io1)")
     (unwind-protect
          (multiple-value-bind (code output error-output)
              (cli-run-command
@@ -137,7 +137,7 @@ main = w0 =>
      "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  os.exitFailure(3, io0)(w1)")
+  os.exitFailure(w1, 3, io0)")
     (unwind-protect
          (multiple-value-bind (code output error-output)
              (cli-run-command (list "run" (namestring root)))
@@ -164,7 +164,7 @@ main = w0 =>
      "main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  w1 |> os.exitWithCode(256, io0)")
+  os.exitWithCode(w1, 256, io0)")
     (unwind-protect
          (multiple-value-bind (code output error-output)
              (cli-run-command (list "run" (namestring root)))

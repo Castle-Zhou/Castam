@@ -39,7 +39,7 @@ main = w0 =>
   let io6 = sendMsg(a, Count(9), io5) in
   let @{ st = state, io7 = io } = actorJoin<C>(j, io6) in
   let @Count(code) = st in
-  os.exitFailure(code, io7)(w1)")
+  os.exitFailure(w1, code, io7)")
 
 (test concurrency-actor-sum-stop-and-join
   (let ((result (concurrency-run *concurrency-actor-sum-source*)))
@@ -53,14 +53,14 @@ main = w0 =>
            "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(2, io0) in
-  let sr = channelSend<Int>(io1, tx, 41) in
+  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(io0, 2) in
+  let sr = channelSend<Int>(tx, 41, io1) in
   let @{ res = result, io2 = io } = sr in
-  let @Sent(tx1) = res else os.exitWithCode(0, io2)(w1) in
-  let rr = channelRecv<Int>(io2, rx) in
+  let @Sent(tx1) = res else os.exitWithCode(w1, 0, io2) in
+  let rr = channelRecv<Int>(rx, io2) in
   let @{ res2 = result, io3 = io } = rr in
-  let @Msg(v, rx1) = res2 else os.exitWithCode(0, io3)(w1) in
-  os.exitFailure(v, io3)(w1)")))
+  let @Msg(v, rx1) = res2 else os.exitWithCode(w1, 0, io3) in
+  os.exitFailure(w1, v, io3)")))
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 41 (castam::rt-handle-exit-code result)))))
@@ -84,8 +84,8 @@ bad: (a: Actor(C), x: linear C, io: affine IO) -> affine IO = (a, x, io) =>
   (is (eq :multiplicity-conflict
           (concurrency-code
            "bad: (io: affine IO) -> affine IO = io =>
-  let io1 = os.print(\"a\")(io) in
-  os.print(\"b\")(io)")))
+  let io1 = os.print(io, \"a\") in
+  os.print(io, \"b\")")))
   (is (eq :multiplicity-conflict
           (concurrency-code
            "C = choice { Count(Int) }
@@ -101,7 +101,7 @@ bad: (j: linear Join(C), io: affine IO) -> affine IO = (j, io) =>
           (concurrency-code
            "Lin = { x: linear Int }
 bad: (io: affine IO) -> affine IO = io =>
-  let r = channel<Lin>(1, io) in r.io")))
+  let r = channel<Lin>(io, 1) in r.io")))
   (is (eq :ok
           (concurrency-code
            "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
@@ -162,11 +162,11 @@ main = w0 =>
   res |> (
     (@Sent) => (let @{ st = state, io4 = io } = actorJoin<C>(j, io3) in
        let @Count(s) = st in
-       os.exitFailure(100 + s, io4)(w1))
+       os.exitFailure(w1, 100 + s, io4))
     <| (@Closed(m)) => (let @Count(v) = m in
        let @{ st = state, io4 = io } = actorJoin<C>(j, io3) in
        let @Count(s) = st in
-       os.exitFailure(v + s, io4)(w1))
+       os.exitFailure(w1, v + s, io4))
   )")))
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
@@ -178,20 +178,20 @@ main = w0 =>
            "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(2, io0) in
-  let sr = channelSend<Int>(io1, tx, 30) in
+  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(io0, 2) in
+  let sr = channelSend<Int>(tx, 30, io1) in
   let @{ r1 = result, io2 = io } = sr in
-  let @Sent(tx1) = r1 else os.exitFailure(200, io2)(w1) in
-  let sr2 = channelSend<Int>(io2, tx1, 12) in
+  let @Sent(tx1) = r1 else os.exitFailure(w1, 200, io2) in
+  let sr2 = channelSend<Int>(tx1, 12, io2) in
   let @{ r2 = result, io3 = io } = sr2 in
-  let @Sent(tx2) = r2 else os.exitFailure(201, io3)(w1) in
-  let rr = channelRecv<Int>(io3, rx) in
+  let @Sent(tx2) = r2 else os.exitFailure(w1, 201, io3) in
+  let rr = channelRecv<Int>(rx, io3) in
   let @{ rv1 = result, io4 = io } = rr in
-  let @Msg(v1, rx1) = rv1 else os.exitFailure(202, io4)(w1) in
-  let rr2 = channelRecv<Int>(io4, rx1) in
+  let @Msg(v1, rx1) = rv1 else os.exitFailure(w1, 202, io4) in
+  let rr2 = channelRecv<Int>(rx1, io4) in
   let @{ rv2 = result, io5 = io } = rr2 in
-  let @Msg(v2, rx2) = rv2 else os.exitFailure(203, io5)(w1) in
-  os.exitFailure(v1 + v2, io5)(w1)")))
+  let @Msg(v2, rx2) = rv2 else os.exitFailure(w1, 203, io5) in
+  os.exitFailure(w1, v1 + v2, io5)")))
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 42 (castam::rt-handle-exit-code result)))))
@@ -213,12 +213,12 @@ sendGo: (a: Actor(GoMsg), io: affine IO) -> affine IO = (a, io) =>
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(0, io0) in
+  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(io0, 0) in
   let @{ io2 = io, ar = actor, jr = join } =
     spawn<State, GoMsg>(io1, St(0), (st, m, io) =>
       let @Go = m in
       let @St(cur) = st in
-      let rr = channelRecv<Int>(io, rx) in
+      let rr = channelRecv<Int>(rx, io) in
       let @{ res = result, io3 = io } = rr in
       res |> ( (@Msg(v, rx1)) => { state = St(v), io = io3 }
              <| (@Closed) => { state = St(0), io = io3 } )) in
@@ -226,7 +226,7 @@ main = w0 =>
     spawn<State, GoMsg>(io2, St(0), (st, m, io) =>
       let @Go = m in
       let @St(cur) = st in
-      let sr = channelSend<Int>(io, tx, 42) in
+      let sr = channelSend<Int>(tx, 42, io) in
       let @{ res = result, io4 = io } = sr in
       res |> ( (@Sent(tx1)) => { state = St(1), io = io4 }
              <| (@Closed) => { state = St(0), io = io4 } )) in
@@ -236,7 +236,7 @@ main = w0 =>
   let @{ ss = state, io7 = io } = actorJoin<State>(js, io6) in
   let @St(v) = sv in
   let @St(s2) = ss in
-  os.exitFailure(v, io7)(w1)")))
+  os.exitFailure(w1, v, io7)")))
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 42 (castam::rt-handle-exit-code result)))))
@@ -251,12 +251,12 @@ main = w0 =>
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(1, io0) in
+  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(io0, 1) in
   let @{ rx2 = rx, io2 = io } = ~A(tx, rx, io1) in
-  let rr = channelRecv<Int>(io2, rx2) in
+  let rr = channelRecv<Int>(rx2, io2) in
   let @{ res = result, io3 = io } = rr in
-  res |> ( (@Msg(v, rx1)) => os.exitFailure(99, io3)(w1)
-         <| (@Closed) => os.exitFailure(7, io3)(w1) )"
+  res |> ( (@Msg(v, rx1)) => os.exitFailure(w1, 99, io3)
+         <| (@Closed) => os.exitFailure(w1, 7, io3) )"
                      drop-fn
                      (if (string= drop-fn "dropTx")
                          "{ rx = rx, io = io }"
@@ -275,12 +275,12 @@ main = w0 =>
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(1, io0) in
+  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(io0, 1) in
   let @{ tx2 = tx, io2 = io } = dropRx(tx, rx, io1) in
-  let sr = channelSend<Int>(io2, tx2, 5) in
+  let sr = channelSend<Int>(tx2, 5, io2) in
   let @{ res = result, io3 = io } = sr in
-  res |> ( (@Sent(tx3)) => os.exitFailure(99, io3)(w1)
-         <| (@Closed) => os.exitFailure(7, io3)(w1) )")))
+  res |> ( (@Sent(tx3)) => os.exitFailure(w1, 99, io3)
+         <| (@Closed) => os.exitFailure(w1, 7, io3) )")))
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 7 (castam::rt-handle-exit-code result)))))

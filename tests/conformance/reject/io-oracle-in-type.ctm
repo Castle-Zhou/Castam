@@ -1,1 +1,2 @@
-p: Equal(osPrintLine("x"), osPrintLine("x")) = Refl
+p: (io: affine IO) -> Equal(osPrintLine(io, "x"), osPrintLine(io, "x")) = io =>
+  Refl

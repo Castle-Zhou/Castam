@@ -702,8 +702,8 @@ f = oracle {
            "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in
-  let io1 = os.print(\"hello\\n\")(r.io) in
-  os.exit(io1)(r.world)")
+  let io1 = os.print(r.io, \"hello\\n\") in
+  os.exit(r.world, io1)")
          (result nil)
          (output
            (with-output-to-string (out)
@@ -716,12 +716,12 @@ main = w0 =>
   (let* ((source
            "showArgs: (List(String), affine IO) -> affine IO
 showArgs <- (@Nil, io) => io
-          <| (@Cons(s, rest), io) => showArgs(rest, os.print(s)(io))
+          <| (@Cons(s, rest), io) => showArgs(rest, os.print(io, s))
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in
   let io1 = showArgs(r.args, r.io) in
-  os.exit(io1)(r.world)")
+  os.exit(r.world, io1)")
          (result nil)
          (output
            (with-output-to-string (out)
@@ -734,7 +734,7 @@ main = w0 =>
            "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in
-  os.exitFailure(3, r.io)(r.world)")
+  os.exitFailure(r.world, 3, r.io)")
          (result (castam:run-source source)))
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
@@ -897,8 +897,8 @@ main = w0 =>
   let r = os.start(w0) in
   let @{ line = result, io1 = io } = os.readLine(r.io) in
   let text = render(line) in
-  let io2 = os.print(text)(io1) in
-  os.exit(io2)(r.world)"))))))
+  let io2 = os.print(io1, text) in
+  os.exit(r.world, io2)"))))))
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
     (is (equal "line" output)))
@@ -936,9 +936,9 @@ main = w0 =>
          (primitive (castam::lookup-oracle-primitive "std:osRandomInt"))
          (result (castam::apply-oracle-primitive
                   primitive
-                  (list (castam::make-rt-integer :value 1)
-                        (castam::make-rt-integer :value 5)
-                        io)
+                  (list io
+                        (castam::make-rt-integer :value 1)
+                        (castam::make-rt-integer :value 5))
                   nil))
          (slots (castam::rt-record-slots result)))
     (is (= 2 (length slots)))
@@ -1294,8 +1294,8 @@ export { message }")
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in
-  let io1 = os.print(message)(r.io) in
-  os.exit(io1)(r.world)
+  let io1 = os.print(r.io, message) in
+  os.exit(r.world, io1)
 export { main }")
     (let ((result nil))
       (let ((output
@@ -1374,7 +1374,7 @@ main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
   let @{ dev = device, io1 = io } = openDevice(\"dev\", io0) in
   let io2 = closeDevice(dev, io1) in
-  os.exitWithCode(0, io2)(w1)"))
+  os.exitWithCode(w1, 0, io2)"))
 
 (test modules-effect-ffi-runtime-adapter
   (let* ((root (modules-temp-directory))

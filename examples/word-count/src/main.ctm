@@ -37,8 +37,8 @@ main = w0 =>
   let words = mapList<String, String>(Str.toLower, Str.words(text)) in
   let report = formatCounts(tally(words)) in
   do (io, world) {
-    let! _ = os.println(report) in
-    os.exit
+    let! _ = os.println(io, report) in
+    os.exit(world, io)
   }
 
 export { main }

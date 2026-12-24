@@ -14,20 +14,20 @@ parseBound = args =>
 game: (Int, affine IO) -> affine IO
 game <- (answer, io) =>
   do (io) {
-    let! line = os.readLine in
+    let! line = os.readLine(io) in
     line |> (
-      (@Eof) => io |> os.println("No more input.")
-      <| (@Failed(err)) => io |> os.println("Read failed: " + show(err))
+      (@Eof) => os.println(io, "No more input.")
+      <| (@Failed(err)) => os.println(io, "Read failed: " + show(err))
       <| (@Line(text)) =>
         I.parse(text) |> (
-          (@None) => game(answer, io |> os.println("Please enter an integer."))
+          (@None) => game(answer, os.println(io, "Please enter an integer."))
           <| (@Some(guess)) =>
             if guess == answer then
-              io |> os.println("You win!")
+              os.println(io, "You win!")
             else if guess < answer then
-              game(answer, io |> os.println("Too small."))
+              game(answer, os.println(io, "Too small."))
             else
-              game(answer, io |> os.println("Too Big."))
+              game(answer, os.println(io, "Too Big."))
         )
     )
   }
@@ -36,9 +36,9 @@ main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ world, io, args } = os.start(w0) in
   do (io, world) {
-    let @Some(limit) = parseBound(args) else world
-      |> os.exitFailure(1, io |> os.println("Usage: guess [positive-max]")) in
-    let! _ = os.println("Guess a number between 1 and " + show(limit) + ".") in
-    let! answer = os.randomInt(1, limit) in
-    world |> os.exit(game(answer, io))
+    let @Some(limit) = parseBound(args) else
+      os.exitFailure(world, 1, os.println(io, "Usage: guess [positive-max]")) in
+    let! _ = os.println(io, "Guess a number between 1 and " + show(limit) + ".") in
+    let! answer = os.randomInt(io, 1, limit) in
+    os.exit(world, game(answer, io))
   }

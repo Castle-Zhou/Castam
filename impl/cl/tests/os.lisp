@@ -50,8 +50,8 @@ main = w0 =>
            "main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
-  let @ = { io1 = io0 |> os.print(\"Hello World\") } in
-  w1 |> os.exit(io1)")
+  let io1 = os.print(io0, \"Hello World\") in
+  os.exit(w1, io1)")
          (result nil)
          (output
            (with-output-to-string (stream)
@@ -66,8 +66,8 @@ main = (w0) =>
            "main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, _ = args } = os.start(w0) in
-  let io1 = os.print(\"direct\")(io0) in
-  os.exit(io1)(w1)")
+  let io1 = os.print(io0, \"direct\") in
+  os.exit(w1, io1)")
          (result nil)
          (output
            (with-output-to-string (stream)
@@ -80,49 +80,49 @@ main = (w0) =>
 (test os-exit-with-code-and-exit-failure
   (is (= 0
          (castam::rt-handle-exit-code
-          (os-run-world (os-world-exit-source "w1 |> os.exit(io0)")))))
+          (os-run-world (os-world-exit-source "os.exit(w1, io0)")))))
   (is (= 0
          (castam::rt-handle-exit-code
           (os-run-world
            (os-world-exit-source
-            "w1 |> os.exitWithCode(0, io0)")))))
+            "os.exitWithCode(w1, 0, io0)")))))
   (is (= 7
          (castam::rt-handle-exit-code
           (os-run-world
            (os-world-exit-source
-            "w1 |> os.exitWithCode(7, io0)")))))
+            "os.exitWithCode(w1, 7, io0)")))))
   (is (= 3
          (castam::rt-handle-exit-code
           (os-run-world
            (os-world-exit-source
-            "w1 |> os.exitFailure(3, io0)")))))
+            "os.exitFailure(w1, 3, io0)")))))
   (is (= 255
          (castam::rt-handle-exit-code
           (os-run-world
            (os-world-exit-source
-            "w1 |> os.exitWithCode(255, io0)")))))
+            "os.exitWithCode(w1, 255, io0)")))))
   (is (= 255
          (castam::rt-handle-exit-code
           (os-run-world
            (os-world-exit-source
-            "w1 |> os.exitFailure(255, io0)")))))
-  (dolist (source '("w1 |> os.exitFailure(0, io0)"
-                    "w1 |> os.exitFailure(-1, io0)"
-                    "w1 |> os.exitFailure(256, io0)"
-                    "w1 |> os.exitWithCode(-1, io0)"
-                    "w1 |> os.exitWithCode(256, io0)"))
+            "os.exitFailure(w1, 255, io0)")))))
+  (dolist (source '("os.exitFailure(w1, 0, io0)"
+                    "os.exitFailure(w1, -1, io0)"
+                    "os.exitFailure(w1, 256, io0)"
+                    "os.exitWithCode(w1, -1, io0)"
+                    "os.exitWithCode(w1, 256, io0)"))
     (let ((result (os-run-world (os-world-exit-source source))))
       (is (castam::diagnostic-p result))
       (is (eq :invalid-argument (castam::diagnostic-code result))))))
 
 (test os-foreach-effectful-traversal
   (let* ((source
-           "printItem: (Int) -> affine IO -> affine IO = x => io => os.print(show(x))(io)
+           "printItem: (Int, affine IO) -> affine IO = (x, io) => os.print(io, show(x))
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  let io1 = foreach<List(Int), Int>(printItem, [1, 2, 3])(io0) in
-  os.exit(io1)(w1)")
+  let io1 = foreach<List(Int), Int>([1, 2, 3], printItem, io0) in
+  os.exit(w1, io1)")
          (result nil)
          (output
            (with-output-to-string (stream)
@@ -139,8 +139,8 @@ main = w0 =>
        "main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
-  let @ = { io1 = io0 |> os.print(\"from builtins\") } in
-  w1 |> os.exit(io1)")
+  let io1 = os.print(io0, \"from builtins\") in
+  os.exit(w1, io1)")
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 0 (castam::rt-handle-exit-code result)))
@@ -178,30 +178,30 @@ main = (w0) =>
         "useStreams: affine IO -> affine IO
 useStreams = io =>
   let @{ w = writer, io1 = io } = os.stdout(io) in
-  let @{ w1 = writer, io2 = io } = os.writer.writeString(\"x\")(w)(io1) in
-  let @{ io3 = io } = os.writer.close(w1)(io2) in
+  let @{ w1 = writer, io2 = io } = os.writer.writeString(w, \"x\", io1) in
+  let @{ io3 = io } = os.writer.close(w1, io2) in
   io3")))
   (is (castam::checked-program-p
        (castam:check-source
         "useDoWriter: (affine Writer, affine IO) -> affine IO
 useDoWriter = (writer, io) =>
   do (io, writer) {
-    let! _ = os.writer.writeString(\"a\") in
-    let! _ = os.writer.writeLine(\"b\") in
-    let! _ = os.writer.flush in
-    let! _ = os.writer.close in
-    os.print(\"done\")
+    let! _ = os.writer.writeString(writer, \"a\", io) in
+    let! _ = os.writer.writeLine(writer, \"b\", io) in
+    let! _ = os.writer.flush(writer, io) in
+    let! _ = os.writer.close(writer, io) in
+    os.print(io, \"done\")
   }")))
   (is (castam::checked-program-p
        (castam:check-source
         "useDoReader: (affine Reader, affine IO) -> affine IO
 useDoReader = (reader, io) =>
   do (io, reader) {
-    let! _ = os.reader.readLine in
-    let! _ = os.reader.readAll in
-    let! _ = os.reader.readAllLines in
-    let! _ = os.reader.close in
-    os.print(\"done\")
+    let! _ = os.reader.readLine(reader, io) in
+    let! _ = os.reader.readAll(reader, io) in
+    let! _ = os.reader.readAllLines(reader, io) in
+    let! _ = os.reader.close(reader, io) in
+    os.print(io, \"done\")
   }"))))
 
 (test os-file-convenience-and-system-oracles
@@ -214,9 +214,9 @@ useDoReader = (reader, io) =>
          (progn
            (let* ((record (os-apply-primitive
                            "std:osWriteFile"
+                           io
                            (os-rt-string path)
-                           (os-rt-string "alpha\n")
-                           io))
+                           (os-rt-string "alpha\n")))
                   (result (os-record-result record))
                   (slots (castam::rt-record-slots record)))
              (is (= 2 (length slots)))
@@ -225,38 +225,38 @@ useDoReader = (reader, io) =>
            (is (equal "alpha\n" (uiop:read-file-string file)))
            (let* ((record (os-apply-primitive
                            "std:osAppendFile"
+                           io
                            (os-rt-string path)
-                           (os-rt-string "beta\n")
-                           io))
+                           (os-rt-string "beta\n")))
                   (result (os-record-result record)))
              (os-assert-ok result))
            (is (equal "alpha\nbeta\n" (uiop:read-file-string file)))
            (let* ((record (os-apply-primitive
                            "std:osReadFile"
-                           (os-rt-string path)
-                           io))
+                           io
+                           (os-rt-string path)))
                   (result (os-record-result record))
                   (value (os-assert-ok result)))
              (is (castam::rt-string-p value))
              (is (equal "alpha\nbeta\n" (castam::rt-string-value value))))
            (let* ((record (os-apply-primitive
                            "std:osExists"
-                           (os-rt-string path)
-                           io))
+                           io
+                           (os-rt-string path)))
                   (result (os-record-result record))
                   (value (os-assert-ok result)))
              (is (equal "True" (os-constructor-name value))))
            (let* ((record (os-apply-primitive
                            "std:osExists"
-                           (os-rt-string missing)
-                           io))
+                           io
+                           (os-rt-string missing)))
                   (result (os-record-result record))
                   (value (os-assert-ok result)))
              (is (equal "False" (os-constructor-name value))))
            (let* ((record (os-apply-primitive
                            "std:osListDir"
-                           (os-rt-string (namestring root))
-                           io))
+                           io
+                           (os-rt-string (namestring root))))
                   (result (os-record-result record))
                   (value (os-assert-ok result)))
              (multiple-value-bind (entries ok)
@@ -267,15 +267,15 @@ useDoReader = (reader, io) =>
                            :test #'string=))))
            (let* ((record (os-apply-primitive
                            "std:osGetEnv"
-                           (os-rt-string "CASTAM_TEST_UNSET_ENV")
-                           io))
+                           io
+                           (os-rt-string "CASTAM_TEST_UNSET_ENV")))
                   (result (os-record-result record)))
              (is (equal "None" (os-constructor-name result))))
            (when (uiop:getenv "HOME")
              (let* ((record (os-apply-primitive
                              "std:osGetEnv"
-                             (os-rt-string "HOME")
-                             io))
+                             io
+                             (os-rt-string "HOME")))
                     (result (os-record-result record))
                     (value (os-result-argument result)))
                (is (equal "Some" (os-constructor-name result)))
@@ -294,8 +294,8 @@ useDoReader = (reader, io) =>
                                   (let ((*error-output* stream))
                                     (os-apply-primitive
                                      "std:osPrintErr"
-                                     (os-rt-string "stderr")
-                                     io))))
+                                     io
+                                     (os-rt-string "stderr")))))
              (is (equal "stderr" error-output))))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
 
@@ -309,16 +309,15 @@ useDoReader = (reader, io) =>
          (progn
            (let* ((record (os-apply-primitive
                            "std:osOpenWrite"
-                           (os-rt-string path)
-                           io))
+                           io
+                           (os-rt-string path)))
                   (open-result (os-record-result record))
                   (writer (os-result-argument open-result)))
              (is (equal "OpenedWriter" (os-constructor-name open-result)))
              (is (castam::rt-writer-p writer))
              (let* ((record (os-apply-primitive
                              "std:writerWriteString"
-                             (os-rt-string "one")
-                             writer io))
+                             writer (os-rt-string "one") io))
                     (slots (castam::rt-record-slots record))
                     (result (first slots))
                     (writer2 (second slots)))
@@ -328,16 +327,14 @@ useDoReader = (reader, io) =>
                (setf writer writer2))
              (let* ((record (os-apply-primitive
                              "std:writerWriteLine"
-                             (os-rt-string "")
-                             writer io))
+                             writer (os-rt-string "") io))
                     (result (os-record-result record))
                     (writer2 (second (castam::rt-record-slots record))))
                (os-assert-ok result)
                (setf writer writer2))
              (let* ((record (os-apply-primitive
                              "std:writerWriteLine"
-                             (os-rt-string "two")
-                             writer io))
+                             writer (os-rt-string "two") io))
                     (result (os-record-result record))
                     (writer2 (second (castam::rt-record-slots record))))
                (os-assert-ok result)
@@ -360,8 +357,8 @@ useDoReader = (reader, io) =>
                       (uiop:read-file-string file)))
            (let* ((record (os-apply-primitive
                            "std:osOpenRead"
-                           (os-rt-string path)
-                           io))
+                           io
+                           (os-rt-string path)))
                   (open-result (os-record-result record))
                   (reader (os-result-argument open-result)))
              (is (equal "OpenedReader" (os-constructor-name open-result)))
@@ -408,16 +405,16 @@ useDoReader = (reader, io) =>
                  (os-assert-ok (first slots)))))
            (let* ((record (os-apply-primitive
                            "std:osOpenRead"
-                           (os-rt-string missing)
-                           io))
+                           io
+                           (os-rt-string missing)))
                   (open-result (os-record-result record))
                   (error-value (os-result-argument open-result)))
              (is (equal "OpenReaderFailed" (os-constructor-name open-result)))
              (is (equal "NotFound" (os-constructor-name error-value))))
            (let* ((record (os-apply-primitive
                            "std:osOpenRead"
-                           (os-rt-string "")
-                           io))
+                           io
+                           (os-rt-string "")))
                   (open-result (os-record-result record))
                   (error-value (os-result-argument open-result)))
              (is (equal "OpenReaderFailed" (os-constructor-name open-result)))
@@ -444,7 +441,7 @@ useDoReader = (reader, io) =>
         (setf stdout-write
               (os-apply-primitive
                "std:writerWriteString"
-               (os-rt-string "out") writer io))
+               writer (os-rt-string "out") io))
         (setf stdout-close
               (os-apply-primitive
                "std:writerClose"
@@ -456,14 +453,14 @@ useDoReader = (reader, io) =>
         (setf stderr-write
               (os-apply-primitive
                "std:writerWriteLine"
-               (os-rt-string "err") writer io))
+               writer (os-rt-string "err") io))
         (setf stderr-close
               (os-apply-primitive
                "std:writerClose"
                (second (castam::rt-record-slots stderr-write))
                io)))
       (os-apply-primitive
-       "std:osPrintErr" (os-rt-string "!") io)
+       "std:osPrintErr" io (os-rt-string "!"))
       (let* ((record (os-apply-primitive "std:osStdin" io))
              (reader (first (castam::rt-record-slots record))))
         (setf stdin-first
@@ -508,11 +505,11 @@ main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ w1 @ world, io, _ = args } = os.start(w0) in
   do (io, w1) {
-    let! _ = os.writeFile(~S)(\"hello\") in
-    let! content = os.readFile(~S) in
-    let! _ = os.print(render(content)) in
-    let! _ = os.print(\" done\") in
-    os.exit
+    let! _ = os.writeFile(io, ~S, \"hello\") in
+    let! content = os.readFile(io, ~S) in
+    let! _ = os.print(io, render(content)) in
+    let! _ = os.print(io, \" done\") in
+    os.exit(w1, io)
   }"
                    path path))
          (result nil)
@@ -535,12 +532,12 @@ main = w0 =>
 main = w0 =>
   let @{ world, io, _ = args } = os.start(w0) in
   do (io, world) {
-    let! @Line(text) = os.readLine else! (
-      (@Eof) => os.exit
-      <| (@Failed(_)) => os.exit
+    let! @Line(text) = os.readLine(io) else! (
+      (@Eof) => os.exit(world, io)
+      <| (@Failed(_)) => os.exit(world, io)
     ) in
-    let! _ = os.print(text) in
-    os.exit
+    let! _ = os.print(io, text) in
+    os.exit(world, io)
   }"))
     (let* ((result nil)
            (output
@@ -564,3 +561,86 @@ main = w0 =>
       (is (eq :done (castam::rt-handle-state result)))
       (is (= 0 (castam::rt-handle-exit-code result)))
       (is (equal "" output)))))
+
+(test os-explicit-do-rejects-implicit-arg-injection-and-rebinds-tokens
+  (let ((diag (castam:check-source
+               "main: affine IO -> affine IO
+main = io =>
+  do (io) {
+    let! _ = os.println(\"hi\") in
+    io
+  }")))
+    (is (castam::diagnostic-p diag))
+    (is (eq :arity-mismatch (castam::diagnostic-code diag))))
+  (let* ((source
+           "main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ world, io, _ = args } = os.start(w0) in
+  do (io, world) {
+    let! _ = os.println(io, \"hi\") in
+    os.exit(world, io)
+  }")
+         (result nil)
+         (output
+           (with-output-to-string (stream)
+             (let ((*standard-output* stream))
+               (setf result (os-run-world source))))))
+    (is (castam::rt-handle-p result))
+    (is (eq :done (castam::rt-handle-state result)))
+    (is (= 0 (castam::rt-handle-exit-code result)))
+    (is (equal (format nil "hi~%") output)))
+  (let ((root (os-temp-directory)))
+    (unwind-protect
+         (let* ((path (namestring (merge-pathnames "explicit.txt" root)))
+                (source
+                  (format nil
+                          "writeLines: (affine Writer, affine IO) ->
+  { result: Result(Unit, IOError), io: affine IO }
+writeLines = (writer, io) =>
+  do (io, writer) {
+    let! _ = os.writer.writeLine(writer, \"a\", io) in
+    os.writer.close(writer, io)
+  }
+
+main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ world, io, _ = args } = os.start(w0) in
+  do (io, world) {
+    let! opened = os.openWrite(io, ~S) in
+    opened |> (
+      (@OpenWriterFailed(_)) => os.exitFailure(world, 1, io)
+      <| (@OpenedWriter(writer)) =>
+        let @{ io = io } = writeLines(writer, io) in
+        os.exit(world, io)
+    )
+  }"
+                          path))
+                (result (os-run-world source)))
+           (is (castam::rt-handle-p result))
+           (is (eq :done (castam::rt-handle-state result)))
+           (is (= 0 (castam::rt-handle-exit-code result)))
+           (is (equal (format nil "a~%") (uiop:read-file-string path))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+  (let* ((source
+           "main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ world, io, _ = args } = os.start(w0) in
+  let @{ tx, rx, io } = channel<Int>(io, 2) in
+  do (io, world) {
+    let! sent = channelSend<Int>(tx, 1, io) in
+    sent |> (
+      (@Closed) => os.exitFailure(world, 9, io)
+      <| (@Sent(_)) =>
+        do (io, world) {
+          let! received = channelRecv<Int>(rx, io) in
+          received |> (
+            (@Closed) => os.exitFailure(world, 8, io)
+            <| (@Msg(v, _)) => os.exitFailure(world, v, io)
+          )
+        }
+    )
+  }")
+         (result (os-run-world source)))
+    (is (castam::rt-handle-p result))
+    (is (eq :done (castam::rt-handle-state result)))
+    (is (= 1 (castam::rt-handle-exit-code result)))))

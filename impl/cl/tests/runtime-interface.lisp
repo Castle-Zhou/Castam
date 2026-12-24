@@ -228,7 +228,7 @@
                    (setf result
                          (castam::apply-oracle-primitive
                           (castam::lookup-oracle-primitive "std:osPrint")
-                          (list (castam::make-rt-string :value "hello") io1)
+                          (list io1 (castam::make-rt-string :value "hello"))
                           nil))))))
         (is (eq io1 result))
         (is (equal "hello" printed)))
@@ -237,20 +237,22 @@
                (lambda ()
                  (castam::apply-oracle-primitive
                   (castam::lookup-oracle-primitive "std:osExit")
-                  (list io1 world) nil)))))
+                  (list world io1) nil)))))
       (is (eq :invalid-argument
               (runtime-interface-error-code
                (lambda ()
                  (castam::apply-oracle-primitive
                   (castam::lookup-oracle-primitive "std:osExitFailure")
-                  (list (castam::make-rt-integer :value 0)
-                        io1 running-world)
+                  (list running-world
+                        (castam::make-rt-integer :value 0)
+                        io1)
                   nil)))))
       (let ((done
               (castam::apply-oracle-primitive
                (castam::lookup-oracle-primitive "std:osExitWithCode")
-               (list (castam::make-rt-integer :value 7)
-                     io1 running-world)
+               (list running-world
+                     (castam::make-rt-integer :value 7)
+                     io1)
                nil)))
         (is (castam::rt-handle-p done))
         (is (eq :done (castam::rt-handle-state done)))
@@ -259,7 +261,7 @@
          (channel-result
            (castam::apply-oracle-primitive
             (castam::lookup-oracle-primitive "std:channel")
-            (list (castam::oracle-rt-nat 1) io)
+            (list io (castam::oracle-rt-nat 1))
             nil))
          (slots (castam::rt-record-slots channel-result))
          (tx (first slots))
@@ -279,7 +281,7 @@
              (castam::rt-record-slots
               (castam::apply-oracle-primitive
                (castam::lookup-oracle-primitive "std:channel")
-               (list (castam::oracle-rt-nat 1) io2)
+               (list io2 (castam::oracle-rt-nat 1))
                nil)))
            (rx2 (second results)))
       (castam::release-runtime-value rx2)
@@ -320,14 +322,14 @@
               "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(1, io0) in
-  let sr = channelSend<Int>(io1, tx, 7) in
+  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(io0, 1) in
+  let sr = channelSend<Int>(tx, 7, io1) in
   let @{ res = result, io2 = io } = sr in
-  let @Sent(tx1) = res else os.exitWithCode(1, io2)(w1) in
-  let rr = channelRecv<Int>(io2, rx) in
+  let @Sent(tx1) = res else os.exitWithCode(w1, 1, io2) in
+  let rr = channelRecv<Int>(rx, io2) in
   let @{ res2 = result, io3 = io } = rr in
-  let @Msg(v, rx1) = res2 else os.exitWithCode(2, io3)(w1) in
-  os.exitWithCode(v, io3)(w1)"))))
+  let @Msg(v, rx1) = res2 else os.exitWithCode(w1, 2, io3) in
+  os.exitWithCode(w1, v, io3)"))))
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 7 (castam::rt-handle-exit-code result)))

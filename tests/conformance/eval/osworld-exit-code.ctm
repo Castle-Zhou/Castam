@@ -1,4 +1,4 @@
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  os.exitFailure(3, io0)(w1)
+  os.exitFailure(w1, 3, io0)

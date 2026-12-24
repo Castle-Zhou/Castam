@@ -456,9 +456,9 @@ export { inc }" stream))
 (test repl-with-world-type-and-annotation
   (multiple-value-bind (code output error-output)
       (repl-run-lines
-       '(":with-world (w: affine OSWorld(Ready)) => let @{ io } = os.start(w) in os.randomInt(1, 100)(io)"
-         ":with-world w => let @{ io } = os.start(w) in os.randomInt(1, 100)(io)"
-         ":with-world (w: affine OSWorld(Ready)) => let @{ io } = os.start(w) in os.randomInt(1, 100)(io).io"
+       '(":with-world (w: affine OSWorld(Ready)) => let @{ io } = os.start(w) in os.randomInt(io, 1, 100)"
+         ":with-world w => let @{ io } = os.start(w) in os.randomInt(io, 1, 100)"
+         ":with-world (w: affine OSWorld(Ready)) => let @{ io } = os.start(w) in os.randomInt(io, 1, 100).io"
          ":quit"))
     (is (= 0 code))
     (is (equal "" error-output))
@@ -470,7 +470,7 @@ export { inc }" stream))
 (test repl-with-world-direct-argument-inference
   (multiple-value-bind (code output error-output)
       (repl-run-lines
-       '(":with-world w => let @{ io } = os.start(w) in os.randomInt(1, 100)(io).io"
+       '(":with-world w => let @{ io } = os.start(w) in os.randomInt(io, 1, 100).io"
          ":with-world `7`"
          ":quit"))
     (is (= 0 code))
@@ -484,13 +484,13 @@ export { inc }" stream))
        '(":paste"
          "runHello: affine OSWorld(Ready) -> Int = (w0) =>"
          "  let r = os.start(w0) in"
-         "  let io1 = r.io |> os.print(\"hello\\n\") in"
+         "  let io1 = os.print(r.io, \"hello\\n\") in"
          "  42"
          ""
          "main: affine OSWorld(Ready) -> affine OSWorld(Done)"
          "main = (w0) =>"
          "  let r = os.start(w0) in"
-         "  r.world |> os.exit(r.io |> os.print(\"done\\n\"))"
+         "  os.exit(r.world, os.print(r.io, \"done\\n\"))"
          "."
          ":with-world runHello"
          ":with-world runHello"

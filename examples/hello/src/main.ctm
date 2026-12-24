@@ -2,8 +2,8 @@ main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ world, io, _ = args } = os.start(w0) in
   do (io, world) {
-    let! _ = os.println("Hello, Castam!") in
-    os.exit
+    let! _ = os.println(io, "Hello, Castam!") in
+    os.exit(world, io)
   }
 
 export { main }
