@@ -44,9 +44,9 @@ Tagged = choice { Tag({ name: String, value: Int }) }
 要使用变体值，就需要知道它属于哪个变体，是由哪个构造子构造的。模式匹配就是用来检查变体值的构造子，并提取其负载的机制：
 
 ```ctm
-valueOr: (Int, MaybeInt) -> Int =
-  (default, @Some(n)) => n
-  <| (default, @None) => default
+valueOr: (MaybeInt, Int) -> Int =
+  (@Some(n), default) => n
+  <| (@None, default) => default
 ```
 
 其中，`@` 用于标示模式匹配。`@Some(n)` 表示匹配 `Some` 构造子，并将其负载绑定到变量 `n` 上。`@None` 则表示匹配 `None` 构造子。模式匹配会按照顺序依次尝试每个分支，直到找到匹配的构造子为止。

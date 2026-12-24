@@ -302,21 +302,21 @@ impl <A: Type | Eq(A)> Eq(Maybe(A)) = {
 接口在运行时是一组方法的组合。`impl` 是这个组合的值。约束 `<A: Type | Eq(A)>` 会插入一个隐式的接口组合参数，方法调用从接口组合值里取。
 
 ```ctm
-contains: <A: Type | Eq(A)>(A, List(A)) -> Bool
+contains: <A: Type | Eq(A)>(List(A), A) -> Bool
 contains <- <A: Type | Eq(A)>(
-  (x, @Nil) => False
-  <| (x, @Cons(car, cdr)) =>
-    if eq(x, car) then True else contains(x, cdr)
+  (@Nil, x) => False
+  <| (@Cons(car, cdr), x) =>
+    if eq(car, x) then True else contains(cdr, x)
 )
 ```
 
 概念上，它相当于多了一个接口组合参数：
 
 ```ctm
-contains: <A: Type>(d: Eq(A), A, List(A)) -> Bool
+contains: <A: Type>(d: Eq(A), List(A), A) -> Bool
 ```
 
-函数体里的 `eq(x, car)` 就是 `d.eq(x, car)`。
+函数体里的 `eq(car, x)` 就是 `d.eq(car, x)`。
 
 这里的 `d` 是一个 `Eq(A)` 的接口组合值。`<A: Type | Eq(A)>` 是约束，两者不是一回事。约束会在调用点变成隐式的接口组合参数，编译器负责找到对应的值。
 

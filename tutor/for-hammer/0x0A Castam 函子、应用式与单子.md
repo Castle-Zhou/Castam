@@ -5,14 +5,14 @@
 前面给 List 写了 `mapList`：
 
 ```ctm
-mapList(`_ * 2`, [1, 2]) // [2, 4]
+mapList([1, 2], `_ * 2`) // [2, 4]
 ```
 
 Vect 也需要一样的操作：
 
 ```ctm
 vec: Vect(2, Int) = [1, 2]
-mapVect(`_ * 2`, vec) // [2, 4]
+mapVect(vec, `_ * 2`) // [2, 4]
 ```
 
 Maybe 和 Result 也各有自己的 map。
@@ -23,17 +23,17 @@ Maybe 和 Result 也各有自己的 map。
 
 ```ctm
 Functor = interface (F: Type -> Type) => {
-  map: <A: Type, B: Type>((A) -> B, F(A)) -> F(B)
+  map: <A: Type, B: Type>(F(A), (A) -> B) -> F(B)
 }
 ```
 
 `F` 是一个类型构造器。`List`、`Maybe` 本身就是 `Type -> Type`。实现它们：
 
 ```ctm
-mapMaybe: <A: Type, B: Type>((A) -> B, Maybe(A)) -> Maybe(B)
+mapMaybe: <A: Type, B: Type>(Maybe(A), (A) -> B) -> Maybe(B)
 mapMaybe =
-  (f, @None) => None
-  <| (f, @Some(x)) => Some(f(x))
+  (@None, f) => None
+  <| (@Some(x), f) => Some(f(x))
 
 impl Functor(List) = { map = mapList }
 impl Functor(Maybe) = { map = mapMaybe }
@@ -42,8 +42,8 @@ impl Functor(Maybe) = { map = mapMaybe }
 现在 `map` 就可以按类型工作：
 
 ```ctm
-map(`_ * 2`, [1, 2]) // [2, 4]
-map(`_ * 2`, Some(1)) // Some(2)
+map([1, 2], `_ * 2`) // [2, 4]
+map(Some(1), `_ * 2`) // Some(2)
 ```
 
 ## 类型级 lambda
@@ -51,10 +51,10 @@ map(`_ * 2`, Some(1)) // Some(2)
 Vect 不是 `Type -> Type`。它的类型是 `(Nat, Type) -> Type`，有两个参数。要把一个确定长度，泛型类型的 `Vect` 填进 `F`，就需要用到类型级 lambda：
 
 ```ctm
-mapVect: total <A: Type, B: Type, n: erase Nat>((A) -> B, Vect(n, A)) -> Vect(n, B)
+mapVect: total <A: Type, B: Type, n: erase Nat>(Vect(n, A), (A) -> B) -> Vect(n, B)
 mapVect <- <A: Type, B: Type, n: erase Nat>(
-  (f, @Nil) => Nil
-  <| (f, @Cons(car, cdr)) => Cons(f(car), mapVect(f, cdr))
+  (@Nil, f) => Nil
+  <| (@Cons(car, cdr), f) => Cons(f(car), mapVect(cdr, f))
 )
 
 impl <n: Nat> Functor((A: Type) => Vect(n, A)) = {
@@ -65,10 +65,10 @@ impl <n: Nat> Functor((A: Type) => Vect(n, A)) = {
 `Result` 也一样，只把成功值映射到成功值，失败值不变：
 
 ```ctm
-mapResult: <A: Type, B: Type, E: Type>((A) -> B, Result(A, E)) -> Result(B, E)
+mapResult: <A: Type, B: Type, E: Type>(Result(A, E), (A) -> B) -> Result(B, E)
 mapResult =
-  (f, @Err(e)) => Err(e)
-  <| (f, @Ok(x)) => Ok(f(x))
+  (@Err(e), f) => Err(e)
+  <| (@Ok(x), f) => Ok(f(x))
 
 impl <E: Type> Functor((A: Type) => Result(A, E)) = {
   map = mapResult
@@ -87,19 +87,19 @@ impl <E: Type> Functor((A: Type) => Result(A, E)) = {
 
 ```ctm
 Zip = interface (F: Type -> Type) => {
-  zipWith: <A: Type, B: Type, C: Type>((A, B) -> C, F(A), F(B)) -> F(C)
+  zipWith: <A: Type, B: Type, C: Type>(F(A), F(B), (A, B) -> C) -> F(C)
 }
 ```
 
 `List` 的 `zipWith` 截到较短的那个：
 
 ```ctm
-zipWithList: <A: Type, B: Type, C: Type>((A, B) -> C, List(A), List(B)) -> List(C)
+zipWithList: <A: Type, B: Type, C: Type>(List(A), List(B), (A, B) -> C) -> List(C)
 zipWithList <- <A: Type, B: Type, C: Type>(
-  (f, @Nil, _) => Nil
-  <| (f, _, @Nil) => Nil
-  <| (f, @Cons(a, as), @Cons(b, bs)) =>
-    Cons(f(a, b), zipWithList(f, as, bs))
+  (@Nil, _, f) => Nil
+  <| (_, @Nil, f) => Nil
+  <| (@Cons(a, as), @Cons(b, bs), f) =>
+    Cons(f(a, b), zipWithList(as, bs, f))
 )
 ```
 
@@ -107,13 +107,13 @@ zipWithList <- <A: Type, B: Type, C: Type>(
 
 ```ctm
 zipWithVect: total <A: Type, B: Type, C: Type, n: erase Nat>(
-  (A, B) -> C, Vect(n, A), Vect(n, B)
+  Vect(n, A), Vect(n, B), (A, B) -> C
 ) -> Vect(n, C)
 
 zipWithVect <- <A: Type, B: Type, C: Type, n: erase Nat>(
-  (f, @Nil, @Nil) => Nil
-  <| (f, @Cons(a, as), @Cons(b, bs)) =>
-    Cons(f(a, b), zipWithVect(f, as, bs))
+  (@Nil, @Nil, f) => Nil
+  <| (@Cons(a, as), @Cons(b, bs), f) =>
+    Cons(f(a, b), zipWithVect(as, bs, f))
 )
 ```
 
@@ -129,7 +129,7 @@ impl <n: Nat> Zip((A: Type) => Vect(n, A)) = { zipWith = zipWithVect }
 ```ctm
 zip: <F: Type -> Type | Zip(F), A: Type, B: Type>(F(A), F(B)) -> F(Pair(A, B))
 zip = <F: Type, A: Type, B: Type>(fa, fb) =>
-  zipWith((a, b) => { first = a, second = b }, fa, fb)
+  zipWith(fa, fb, (a, b) => { first = a, second = b })
 ```
 
 ```ctm
@@ -175,7 +175,7 @@ impl <E: Type> Applicative((A: Type) => Result(A, E)) = {
 ```ctm
 impl <n: Nat> Applicative((A: Type) => Vect(n, A)) = {
   pure = `replicate(n, _)`
-  ap = (fs, xs) => zipWithVect((f, x) => f(x), fs, xs)
+  ap = (fs, xs) => zipWithVect(fs, xs, (f, x) => f(x))
 }
 ```
 
@@ -184,7 +184,7 @@ impl <n: Nat> Applicative((A: Type) => Vect(n, A)) = {
 ```ctm
 impl Applicative(List) = {
   pure = `Cons(_, Nil)`
-  ap = (fs, lst) => concat(mapList((f) => mapList(f, lst), fs))
+  ap = (fs, lst) => concat(mapList(fs, (f) => mapList(lst, f)))
 }
 ```
 
@@ -204,31 +204,31 @@ ap(Some(`_ * 2`), None)    // None
 
 ```ctm
 Monad = interface (M: Type -> Type | Applicative(M)) => {
-  flatMap: <A: Type, B: Type>((A) -> M(B), M(A)) -> M(B)
+  flatMap: <A: Type, B: Type>(M(A), (A) -> M(B)) -> M(B)
 }
 ```
 
 `Maybe` 和 `Result` 遇到 `None` / `Err` 就短路：
 
 ```ctm
-flatMapMaybe: <A: Type, B: Type>((A) -> Maybe(B), Maybe(A)) -> Maybe(B)
+flatMapMaybe: <A: Type, B: Type>(Maybe(A), (A) -> Maybe(B)) -> Maybe(B)
 flatMapMaybe =
-  (f, @None) => None
-  <| (f, @Some(x)) => f(x)
+  (@None, f) => None
+  <| (@Some(x), f) => f(x)
 
-flatMapResult: <A: Type, B: Type, E: Type>((A) -> Result(B, E), Result(A, E)) -> Result(B, E)
+flatMapResult: <A: Type, B: Type, E: Type>(Result(A, E), (A) -> Result(B, E)) -> Result(B, E)
 flatMapResult =
-  (f, @Err(e)) => Err(e)
-  <| (f, @Ok(x)) => f(x)
+  (@Err(e), f) => Err(e)
+  <| (@Ok(x), f) => f(x)
 ```
 
 `List` 的 `flatMap` 是 `concatMap`：
 
 ```ctm
-flatMapList: <A: Type, B: Type>((A) -> List(B), List(A)) -> List(B)
+flatMapList: <A: Type, B: Type>(List(A), (A) -> List(B)) -> List(B)
 flatMapList <- <A: Type, B: Type>(
-  (f, @Nil) => Nil
-  <| (f, @Cons(car, cdr)) => append(f(car), flatMapList(f, cdr))
+  (@Nil, f) => Nil
+  <| (@Cons(car, cdr), f) => append(f(car), flatMapList(cdr, f))
 )
 ```
 
@@ -252,19 +252,19 @@ diagonal: <A: Type, n: Nat>(Vect(n, Vect(n, A))) -> Vect(n, A)
 diagonal <- <A: Type, n: Nat>(
   (@Nil) => Nil
   <| (@Cons(@Cons(x, _), rows)) =>
-    Cons(x, diagonal(mapVect((row) => tailVect(row), rows)))
+    Cons(x, diagonal(mapVect(rows, (row) => tailVect(row))))
 )
 
-flatMapVect: <A: Type, B: Type, n: Nat>((A) -> Vect(n, B), Vect(n, A)) -> Vect(n, B)
-flatMapVect = (f, xs) => diagonal(mapVect(f, xs))
+flatMapVect: <A: Type, B: Type, n: Nat>(Vect(n, A), (A) -> Vect(n, B)) -> Vect(n, B)
+flatMapVect = (xs, f) => diagonal(mapVect(xs, f))
 
 impl <n: Nat> Monad((A: Type) => Vect(n, A)) = { flatMap = flatMapVect }
 
-flatMap((x) => replicate(3, x + 1), Cons(1, Cons(2, Cons(3, Nil)))) // Cons(2, Cons(3, Cons(4, Nil)))
+flatMap(Cons(1, Cons(2, Cons(3, Nil))), (x) => replicate(3, x + 1)) // Cons(2, Cons(3, Cons(4, Nil)))
 ```
 
 ```ctm
-flatMap((x) => Some(x + 1), Some(1)) // Some(2)
-flatMap((x) => if x > 0 then Some(x) else None, Some(1))  // Some(1)
-flatMap((x) => if x > 0 then Some(x) else None, Some(-1)) // None
+flatMap(Some(1), (x) => Some(x + 1)) // Some(2)
+flatMap(Some(1), (x) => if x > 0 then Some(x) else None)  // Some(1)
+flatMap(Some(-1), (x) => if x > 0 then Some(x) else None) // None
 ```

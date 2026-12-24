@@ -183,39 +183,39 @@ wfRecUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type>(
 ```ctm
 List <- (A: Type) => choice { Nil, Cons(A, List(A)) }
 
-mapList: <A: Type, B: Type>((A) -> B, List(A)) -> List(B)
+mapList: <A: Type, B: Type>(List(A), (A) -> B) -> List(B)
 tailList: <A: Type>(List(A)) -> Maybe(List(A))
-filter: <A: Type>((A) -> Bool, List(A)) -> List(A)
+filter: <A: Type>(List(A), (A) -> Bool) -> List(A)
 appendList: <A: Type>(List(A), List(A)) -> List(A)
 concat: <A: Type>(List(List(A))) -> List(A)
 reverse: <A: Type>(List(A)) -> List(A)
-foldl: <A: Type, B: Type>((B, A) -> B, B, List(A)) -> B
-foldr: <A: Type, B: Type>((A, B) -> B, B, List(A)) -> B
-take: <A: Type>(Nat, List(A)) -> List(A)
-drop: <A: Type>(Nat, List(A)) -> List(A)
-containsBy: <A: Type>((A, A) -> Bool, A, List(A)) -> Bool
-contains: <A: Type | Eq(A)>(A, List(A)) -> Bool
-all: <A: Type>((A) -> Bool, List(A)) -> Bool
-any: <A: Type>((A) -> Bool, List(A)) -> Bool
+foldl: <A: Type, B: Type>(List(A), B, (B, A) -> B) -> B
+foldr: <A: Type, B: Type>(List(A), B, (A, B) -> B) -> B
+take: <A: Type>(List(A), Nat) -> List(A)
+drop: <A: Type>(List(A), Nat) -> List(A)
+containsBy: <A: Type>(List(A), (A, A) -> Bool, A) -> Bool
+contains: <A: Type | Eq(A)>(List(A), A) -> Bool
+all: <A: Type>(List(A), (A) -> Bool) -> Bool
+any: <A: Type>(List(A), (A) -> Bool) -> Bool
 sort: <A: Type | Ord(A)>(List(A)) -> List(A)
-sortBy: <A: Type>((A, A) -> Bool, List(A)) -> List(A)
-sortOn: <A: Type, B: Type | Ord(B)>((A) -> B, List(A)) -> List(A)
-insertSortedBy: <A: Type>((A, A) -> Bool, A, List(A)) -> List(A)
-getAt: <A: Type>(Nat, List(A)) -> Maybe(A)
-find: <A: Type>((A) -> Bool, List(A)) -> Maybe(A)
-findIndex: <A: Type>((A) -> Bool, List(A)) -> Maybe(Nat)
-indexOf: <A: Type | Eq(A)>(A, List(A)) -> Maybe(Nat)
+sortBy: <A: Type>(List(A), (A, A) -> Bool) -> List(A)
+sortOn: <A: Type, B: Type | Ord(B)>(List(A), (A) -> B) -> List(A)
+insertSortedBy: <A: Type>(List(A), (A, A) -> Bool, A) -> List(A)
+getAt: <A: Type>(List(A), Nat) -> Maybe(A)
+find: <A: Type>(List(A), (A) -> Bool) -> Maybe(A)
+findIndex: <A: Type>(List(A), (A) -> Bool) -> Maybe(Nat)
+indexOf: <A: Type | Eq(A)>(List(A), A) -> Maybe(Nat)
 lastList: <A: Type>(List(A)) -> Maybe(A)
 initList: <A: Type>(List(A)) -> Maybe(List(A))
-partition: <A: Type>((A) -> Bool, List(A)) -> { matching: List(A), rest: List(A) }
-span: <A: Type>((A) -> Bool, List(A)) -> { matching: List(A), rest: List(A) }
+partition: <A: Type>(List(A), (A) -> Bool) -> { matching: List(A), rest: List(A) }
+span: <A: Type>(List(A), (A) -> Bool) -> { matching: List(A), rest: List(A) }
 zip: <A: Type, B: Type>(List(A), List(B)) -> List(Pair(A, B))
 unzip: <A: Type, B: Type>(List(Pair(A, B))) -> Pair(List(A), List(B))
-filterMap: <A: Type, B: Type>((A) -> Maybe(B), List(A)) -> List(B)
+filterMap: <A: Type, B: Type>(List(A), (A) -> Maybe(B)) -> List(B)
 replicateList: <A: Type>(Nat, A) -> List(A)
-iterate: <A: Type>((A) -> A, A, Nat) -> List(A)
-updateAt: <A: Type>(Nat, A, List(A)) -> Maybe(List(A))
-groupBy: <A: Type>((A, A) -> Bool, List(A)) -> List(List(A))
+iterate: <A: Type>(A, Nat, (A) -> A) -> List(A)
+updateAt: <A: Type>(List(A), Nat, A) -> Maybe(List(A))
+groupBy: <A: Type>(List(A), (A, A) -> Bool) -> List(List(A))
 range: (Int, Int) -> List(Int)
 ```
 
@@ -232,9 +232,9 @@ Pair = (A: Type, B: Type) => { first: A, second: B }
 ```ctm
 Maybe = (A: Type) => choice { Some(A), None }
 
-valueOr: <A: Type>(A, Maybe(A)) -> A
-mapMaybe: <A: Type, B: Type>((A) -> B, Maybe(A)) -> Maybe(B)
-bindMaybe: <A: Type, B: Type>((A) -> Maybe(B), Maybe(A)) -> Maybe(B)
+valueOr: <A: Type>(Maybe(A), A) -> A
+mapMaybe: <A: Type, B: Type>(Maybe(A), (A) -> B) -> Maybe(B)
+bindMaybe: <A: Type, B: Type>(Maybe(A), (A) -> Maybe(B)) -> Maybe(B)
 isSome: <A: Type>(Maybe(A)) -> Bool
 isNone: <A: Type>(Maybe(A)) -> Bool
 ```
@@ -242,9 +242,9 @@ isNone: <A: Type>(Maybe(A)) -> Bool
 ```ctm
 Result = (A: Type, E: Type) => choice { Err(E), Ok(A) }
 
-resultOr: <A: Type, E: Type>(A, Result(A, E)) -> A
-mapResult: <A: Type, B: Type, E: Type>((A) -> B, Result(A, E)) -> Result(B, E)
-bindResult: <A: Type, B: Type, E: Type>((A) -> Result(B, E), Result(A, E)) -> Result(B, E)
+resultOr: <A: Type, E: Type>(Result(A, E), A) -> A
+mapResult: <A: Type, B: Type, E: Type>(Result(A, E), (A) -> B) -> Result(B, E)
+bindResult: <A: Type, B: Type, E: Type>(Result(A, E), (A) -> Result(B, E)) -> Result(B, E)
 resultToMaybe: <A: Type, E: Type>(Result(A, E)) -> Maybe(A)
 maybeToResult: <A: Type, E: Type>(Maybe(A), E) -> Result(A, E)
 ```
@@ -393,19 +393,19 @@ impl <n: Nat, A: Type> Listable(Array(n, A), A) = {
 ```ctm
 toListVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
 
-foreachList: <A: Type>((A) -> affine IO -> affine IO, List(A)) -> affine IO -> affine IO
+foreachList: <A: Type>(List(A), (A, affine IO) -> affine IO, affine IO) -> affine IO
 foreach: <T: Type, A: Type | Listable(T, A)>(
-  (A) -> affine IO -> affine IO, T
-) -> affine IO -> affine IO
+  T, (A, affine IO) -> affine IO, affine IO
+) -> affine IO
 ```
 
-`foreach` 按 `toList` 的顺序依次执行回调并串接 `affine IO`；它是 `foreachList` 在 `Listable` 之上的派生函数，不属于接口方法。回调需要柯里化成 `(A) -> affine IO -> affine IO`，例如 `x => io => os.print(show(x))(io)`。
+`foreach` 按 `toList` 的顺序依次执行回调并串接 `affine IO`；它是 `foreachList` 在 `Listable` 之上的派生函数，不属于接口方法。回调采用扁平签名 `(A, affine IO) -> affine IO`，例如 `(x, io) => os.print(io, show(x))`。
 
 ## Functor、Applicative 与 Monad
 
 ```ctm
 Functor = interface (F: Type -> Type) => {
-  map: <A: Type, B: Type>((A) -> B, F(A)) -> F(B)
+  map: <A: Type, B: Type>(F(A), (A) -> B) -> F(B)
 }
 
 Applicative = interface (F: Type -> Type | Functor(F)) => {
@@ -414,7 +414,7 @@ Applicative = interface (F: Type -> Type | Functor(F)) => {
 }
 
 Monad = interface (M: Type -> Type | Applicative(M)) => {
-  flatMap: <A: Type, B: Type>((A) -> M(B), M(A)) -> M(B)
+  flatMap: <A: Type, B: Type>(M(A), (A) -> M(B)) -> M(B)
 }
 ```
 
@@ -434,24 +434,24 @@ impl <E: Type> Monad((A: Type) => Result(A, E)) = { flatMap = flatMapResult }
 `List`、`Maybe`、`Result`、`Vect(n)` 都有 `Applicative` 实例。`Vect` 在标准库里没有 `Monad`，但用户可以用对角线自己实现一个。具体函数：
 
 ```ctm
-mapVect: total <A: Type, B: Type, n: erase Nat>((A) -> B, Vect(n, A)) -> Vect(n, B)
-mapResult: <A: Type, B: Type, E: Type>((A) -> B, Result(A, E)) -> Result(B, E)
+mapVect: total <A: Type, B: Type, n: erase Nat>(Vect(n, A), (A) -> B) -> Vect(n, B)
+mapResult: <A: Type, B: Type, E: Type>(Result(A, E), (A) -> B) -> Result(B, E)
 
-flatMapList: <A: Type, B: Type>((A) -> List(B), List(A)) -> List(B)
-flatMapMaybe: <A: Type, B: Type>((A) -> Maybe(B), Maybe(A)) -> Maybe(B)
-flatMapResult: <A: Type, B: Type, E: Type>((A) -> Result(B, E), Result(A, E)) -> Result(B, E)
+flatMapList: <A: Type, B: Type>(List(A), (A) -> List(B)) -> List(B)
+flatMapMaybe: <A: Type, B: Type>(Maybe(A), (A) -> Maybe(B)) -> Maybe(B)
+flatMapResult: <A: Type, B: Type, E: Type>(Result(A, E), (A) -> Result(B, E)) -> Result(B, E)
 ```
 
 ## Zip
 
 ```ctm
 Zip = interface (F: Type -> Type) => {
-  zipWith: <A: Type, B: Type, C: Type>((A, B) -> C, F(A), F(B)) -> F(C)
+  zipWith: <A: Type, B: Type, C: Type>(F(A), F(B), (A, B) -> C) -> F(C)
 }
 
 zip: <F: Type -> Type | Zip(F), A: Type, B: Type>(F(A), F(B)) -> F(Pair(A, B))
 zip = <F: Type, A: Type, B: Type>(fa, fb) =>
-  zipWith((a, b) => { first = a, second = b }, fa, fb)
+  zipWith(fa, fb, (a, b) => { first = a, second = b })
 ```
 
 实例：
@@ -465,11 +465,11 @@ impl <n: Nat> Zip((A: Type) => Vect(n, A)) = { zipWith = zipWithVect }
 
 ```ctm
 zipWithList: <A: Type, B: Type, C: Type>(
-  (A, B) -> C, List(A), List(B)
+  List(A), List(B), (A, B) -> C
 ) -> List(C)
 
 zipWithVect: total <A: Type, B: Type, C: Type, n: erase Nat>(
-  (A, B) -> C, Vect(n, A), Vect(n, B)
+  Vect(n, A), Vect(n, B), (A, B) -> C
 ) -> Vect(n, C)
 ```
 
@@ -518,12 +518,12 @@ Array: (Nat, Type) -> Type
 // std:array（建议限定导入：Arr = import("std:array")）
 fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
 toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
-at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A
-getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
-modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n, A)
+at: <A: Type, n: erase Nat>(Array(n, A), Fin(n)) -> A
+getAt: <A: Type, n: Nat>(arr: Array(n, A), i: Int) -> Maybe(A)
+modify: <A: Type, n: erase Nat>(Array(n, A), Fin(n), A) -> Array(n, A)
 
 slice: <A: Type, n: Nat>(
-  start: Fin(n), len: Nat, arr: Array(n, A)
+  arr: Array(n, A), start: Fin(n), len: Nat
 ) -> Maybe(Array(len, A))
 
 concat: <A: Type, n: Nat, m: Nat>(
@@ -568,14 +568,14 @@ emptyBy: <A: Type>((A, A) -> Bool) -> Set(A)
 emptyOn: <A: Type, B: Type | Ord(B)>(A -> B) -> Set(A)
 empty: <A: Type | Ord(A)>() -> Set(A)
 isEmpty: <A: Type>(Set(A)) -> Bool
-insert: <A: Type>(A, Set(A)) -> Set(A)
-delete: <A: Type>(A, Set(A)) -> Set(A)
-member: <A: Type>(A, Set(A)) -> Bool
+insert: <A: Type>(Set(A), A) -> Set(A)
+delete: <A: Type>(Set(A), A) -> Set(A)
+member: <A: Type>(Set(A), A) -> Bool
 union: <A: Type>(Set(A), Set(A)) -> Set(A)
 intersection: <A: Type>(Set(A), Set(A)) -> Set(A)
 difference: <A: Type>(Set(A), Set(A)) -> Set(A)
-filterSet: <A: Type>(A -> Bool, Set(A)) -> Set(A)
-mapSet: <A: Type, B: Type | Ord(B)>(A -> B, Set(A)) -> Set(B)
+filterSet: <A: Type>(Set(A), A -> Bool) -> Set(A)
+mapSet: <A: Type, B: Type | Ord(B)>(Set(A), A -> B) -> Set(B)
 toList: <A: Type>(Set(A)) -> List(A)
 fromListBy: <A: Type>((A, A) -> Bool, List(A)) -> Set(A)
 fromListOn: <A: Type, B: Type | Ord(B)>(A -> B, List(A)) -> Set(A)
@@ -596,22 +596,22 @@ emptyBy: <K: Type, V: Type>((K, K) -> Bool) -> Map(K, V)
 emptyOn: <K: Type, V: Type, B: Type | Ord(B)>(K -> B) -> Map(K, V)
 empty: <K: Type, V: Type | Ord(K)>() -> Map(K, V)
 isEmpty: <K: Type, V: Type>(Map(K, V)) -> Bool
-insert: <K: Type, V: Type>(K, V, Map(K, V)) -> Map(K, V)
-lookup: <K: Type, V: Type>(K, Map(K, V)) -> Maybe(V)
-delete: <K: Type, V: Type>(K, Map(K, V)) -> Map(K, V)
-member: <K: Type, V: Type>(K, Map(K, V)) -> Bool
+insert: <K: Type, V: Type>(Map(K, V), K, V) -> Map(K, V)
+lookup: <K: Type, V: Type>(Map(K, V), K) -> Maybe(V)
+delete: <K: Type, V: Type>(Map(K, V), K) -> Map(K, V)
+member: <K: Type, V: Type>(Map(K, V), K) -> Bool
 keys: <K: Type, V: Type>(Map(K, V)) -> List(K)
 values: <K: Type, V: Type>(Map(K, V)) -> List(V)
 toList: <K: Type, V: Type>(Map(K, V)) -> List(Pair(K, V))
 fromListBy: <K: Type, V: Type>((K, K) -> Bool, List(Pair(K, V))) -> Map(K, V)
 fromListOn: <K: Type, V: Type, B: Type | Ord(B)>(K -> B, List(Pair(K, V))) -> Map(K, V)
 fromList: <K: Type, V: Type | Ord(K)>(List(Pair(K, V))) -> Map(K, V)
-mapValues: <K: Type, V: Type, W: Type>(V -> W, Map(K, V)) -> Map(K, W)
-filterEntries: <K: Type, V: Type>(Pair(K, V) -> Bool, Map(K, V)) -> Map(K, V)
+mapValues: <K: Type, V: Type, W: Type>(Map(K, V), V -> W) -> Map(K, W)
+filterEntries: <K: Type, V: Type>(Map(K, V), Pair(K, V) -> Bool) -> Map(K, V)
 foldEntries: <K: Type, V: Type, Acc: Type>(
-  (Acc, Pair(K, V)) -> Acc,
+  Map(K, V),
   Acc,
-  Map(K, V)
+  (Acc, Pair(K, V)) -> Acc
 ) -> Acc
 ```
 
@@ -627,10 +627,10 @@ Seq = Sequence
 
 empty: <A: Type>() -> Sequence(A)
 isEmpty: <A: Type>(Sequence(A)) -> Bool
-cons: <A: Type>(A, Sequence(A)) -> Sequence(A)
+cons: <A: Type>(Sequence(A), A) -> Sequence(A)
 snoc: <A: Type>(Sequence(A), A) -> Sequence(A)
-index: <A: Type>(Nat, Sequence(A)) -> Maybe(A)
-splitAt: <A: Type>(Nat, Sequence(A))
+index: <A: Type>(Sequence(A), Nat) -> Maybe(A)
+splitAt: <A: Type>(Sequence(A), Nat)
   -> { left: Sequence(A), right: Sequence(A) }
 toList: <A: Type>(Sequence(A)) -> List(A)
 fromList: <A: Type>(List(A)) -> Sequence(A)
@@ -647,7 +647,7 @@ Queue: (A: Type) -> Type
 
 empty: <A: Type>() -> Queue(A)
 isEmpty: <A: Type>(Queue(A)) -> Bool
-push: <A: Type>(A, Queue(A)) -> Queue(A)
+push: <A: Type>(Queue(A), A) -> Queue(A)
 toList: <A: Type>(Queue(A)) -> List(A)
 fromList: <A: Type>(List(A)) -> Queue(A)
 ```
@@ -663,8 +663,8 @@ Deque: (A: Type) -> Type
 
 empty: <A: Type>() -> Deque(A)
 isEmpty: <A: Type>(Deque(A)) -> Bool
-pushFront: <A: Type>(A, Deque(A)) -> Deque(A)
-pushBack: <A: Type>(A, Deque(A)) -> Deque(A)
+pushFront: <A: Type>(Deque(A), A) -> Deque(A)
+pushBack: <A: Type>(Deque(A), A) -> Deque(A)
 popFront: <A: Type>(Deque(A)) -> Maybe({ value: A, next: Deque(A) })
 popBack: <A: Type>(Deque(A)) -> Maybe({ value: A, next: Deque(A) })
 toList: <A: Type>(Deque(A)) -> List(A)
@@ -682,7 +682,7 @@ Stack: (A: Type) -> Type
 
 empty: <A: Type>() -> Stack(A)
 isEmpty: <A: Type>(Stack(A)) -> Bool
-push: <A: Type>(A, Stack(A)) -> Stack(A)
+push: <A: Type>(Stack(A), A) -> Stack(A)
 pop: <A: Type>(Stack(A)) -> Maybe({ value: A, next: Stack(A) })
 toList: <A: Type>(Stack(A)) -> List(A)
 fromList: <A: Type>(List(A)) -> Stack(A)
@@ -703,7 +703,7 @@ emptyOn: <A: Type, B: Type | Ord(B)>((A) -> B) -> Heap(A)
 empty: <A: Type | Ord(A)>() -> Heap(A)
 isEmpty: <A: Type>(Heap(A)) -> Bool
 
-insert: <A: Type>(A, Heap(A)) -> Heap(A)
+insert: <A: Type>(Heap(A), A) -> Heap(A)
 merge: <A: Type>(Heap(A), Heap(A)) -> Heap(A)
 head: <A: Type>(Heap(A)) -> Maybe(A)
 tail: <A: Type>(Heap(A)) -> Maybe(Heap(A))
@@ -728,13 +728,13 @@ HashSet: (A: Type) -> Type
 emptyBy: <A: Type>((A, A) -> Bool, A -> Int) -> HashSet(A)
 empty: <A: Type | Hash(A)>() -> HashSet(A)
 isEmpty: <A: Type>(HashSet(A)) -> Bool
-insert: <A: Type>(A, HashSet(A)) -> HashSet(A)
-delete: <A: Type>(A, HashSet(A)) -> HashSet(A)
-member: <A: Type>(A, HashSet(A)) -> Bool
+insert: <A: Type>(HashSet(A), A) -> HashSet(A)
+delete: <A: Type>(HashSet(A), A) -> HashSet(A)
+member: <A: Type>(HashSet(A), A) -> Bool
 union: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
 intersection: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
 difference: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
-filterSet: <A: Type>(A -> Bool, HashSet(A)) -> HashSet(A)
+filterSet: <A: Type>(HashSet(A), A -> Bool) -> HashSet(A)
 toList: <A: Type>(HashSet(A)) -> List(A)
 fromListBy: <A: Type>((A, A) -> Bool, A -> Int, List(A)) -> HashSet(A)
 fromList: <A: Type | Hash(A)>(List(A)) -> HashSet(A)
@@ -752,14 +752,14 @@ HashMap: (K: Type, V: Type) -> Type
 emptyBy: <K: Type, V: Type>((K, K) -> Bool, K -> Int) -> HashMap(K, V)
 empty: <K: Type, V: Type | Hash(K)>() -> HashMap(K, V)
 isEmpty: <K: Type, V: Type>(HashMap(K, V)) -> Bool
-insert: <K: Type, V: Type>(K, V, HashMap(K, V)) -> HashMap(K, V)
-lookup: <K: Type, V: Type>(K, HashMap(K, V)) -> Maybe(V)
-delete: <K: Type, V: Type>(K, HashMap(K, V)) -> HashMap(K, V)
-member: <K: Type, V: Type>(K, HashMap(K, V)) -> Bool
+insert: <K: Type, V: Type>(HashMap(K, V), K, V) -> HashMap(K, V)
+lookup: <K: Type, V: Type>(HashMap(K, V), K) -> Maybe(V)
+delete: <K: Type, V: Type>(HashMap(K, V), K) -> HashMap(K, V)
+member: <K: Type, V: Type>(HashMap(K, V), K) -> Bool
 keys: <K: Type, V: Type>(HashMap(K, V)) -> List(K)
 values: <K: Type, V: Type>(HashMap(K, V)) -> List(V)
 toList: <K: Type, V: Type>(HashMap(K, V)) -> List(Pair(K, V))
-filterEntries: <K: Type, V: Type>(Pair(K, V) -> Bool, HashMap(K, V)) -> HashMap(K, V)
+filterEntries: <K: Type, V: Type>(HashMap(K, V), Pair(K, V) -> Bool) -> HashMap(K, V)
 fromListBy: <K: Type, V: Type>((K, K) -> Bool, K -> Int, List(Pair(K, V))) -> HashMap(K, V)
 fromList: <K: Type, V: Type | Hash(K)>(List(Pair(K, V))) -> HashMap(K, V)
 ```
@@ -775,11 +775,11 @@ fromList: <K: Type, V: Type | Hash(K)>(List(Pair(K, V))) -> HashMap(K, V)
 ```ctm
 ListZipper: (A: Type) -> Type
 
-fromList: <A: Type>(Nat, List(A)) -> Maybe(ListZipper(A))
+fromList: <A: Type>(List(A), Nat) -> Maybe(ListZipper(A))
 focus: <A: Type>(ListZipper(A)) -> A
 left: <A: Type>(ListZipper(A)) -> Maybe(ListZipper(A))
 right: <A: Type>(ListZipper(A)) -> Maybe(ListZipper(A))
-update: <A: Type>(A, ListZipper(A)) -> ListZipper(A)
+update: <A: Type>(ListZipper(A), A) -> ListZipper(A)
 toList: <A: Type>(ListZipper(A)) -> List(A)
 ```
 
@@ -796,7 +796,7 @@ leaf: <A: Type>() -> Tree(A)
 node: <A: Type>(Tree(A), A, Tree(A)) -> Tree(A)
 fromTree: <A: Type>(Tree(A)) -> TreeZipper(A)
 focus: <A: Type>(TreeZipper(A)) -> Tree(A)
-update: <A: Type>(Tree(A), TreeZipper(A)) -> TreeZipper(A)
+update: <A: Type>(TreeZipper(A), Tree(A)) -> TreeZipper(A)
 down: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
 up: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
 left: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
@@ -816,14 +816,14 @@ toTree: <A: Type>(TreeZipper(A)) -> Tree(A)
 
 ```ctm
 length: String -> Nat
-charAt: (Nat, String) -> Maybe(Char)
+charAt: (String, Nat) -> Maybe(Char)
 toChars: String -> List(Char)
 fromChars: List(Char) -> String
-substring: (Nat, Nat, String) -> String
+substring: (String, Nat, Nat) -> String
 lines: String -> List(String)
 words: String -> List(String)
 split: (String, String) -> List(String)
-join: (String, List(String)) -> String
+join: (List(String), String) -> String
 trim: String -> String
 startsWith: (String, String) -> Bool
 endsWith: (String, String) -> Bool
@@ -839,7 +839,7 @@ padEnd: (String, Nat, String) -> String
 concat: List(String) -> String
 ```
 
-`Str.length` 直接给出字符串的码点数（如 `"😀"` 的 `length` 为 1），`Sized(String)` 实例同样提供 `length`。`Str.charAt(i, s)` 按 **0 起始码点下标** 取字符，越界返回 `None`；`Str.substring(start, len, s)` 第二个参数是**长度**而非结束下标，结束位置截断到字符串末尾，`start` 超出末尾时返回 `""`。`Str.words` 和 `Str.trim` 识别的空白只有四个 ASCII 字符：空格（32）、制表符（9）、换行 LF（10）、回车 CR（13），不含其他 Unicode 空白。`Str.lines` 只按 `\n` 切分，不剥离 `\r`（如 `"a\r\nb"` 第一段为 `"a\r"`），并保留末尾空串（`"a\n"` 得到 `["a", ""]`）；`os.reader.readLine` 的行尾 `\r` 处理与 `Str.lines` 不同。`Str.split` 的分隔串为空串时按单码点拆分。`toUpper`/`toLower` 使用宿主的 Unicode 大小写映射。
+`Str.length` 直接给出字符串的码点数（如 `"😀"` 的 `length` 为 1），`Sized(String)` 实例同样提供 `length`。`Str.charAt(s, i)` 按 **0 起始码点下标** 取字符，越界返回 `None`；`Str.substring(s, start, len)` 第三个参数是**长度**而非结束下标，结束位置截断到字符串末尾，`start` 超出末尾时返回 `""`。`Str.words` 和 `Str.trim` 识别的空白只有四个 ASCII 字符：空格（32）、制表符（9）、换行 LF（10）、回车 CR（13），不含其他 Unicode 空白。`Str.lines` 只按 `\n` 切分，不剥离 `\r`（如 `"a\r\nb"` 第一段为 `"a\r"`），并保留末尾空串（`"a\n"` 得到 `["a", ""]`）；`os.reader.readLine` 的行尾 `\r` 处理与 `Str.lines` 不同。`Str.split` 的分隔串为空串时按单码点拆分。`toUpper`/`toLower` 使用宿主的 Unicode 大小写映射。
 
 ### `std:char`
 
@@ -987,7 +987,7 @@ testIO: (String, affine IO -> affine { result: TestResult, io: affine IO }) -> T
 skip: (String, () -> TestResult) -> Test
 testEach: <A: Type>(String, List(A), A -> TestResult) -> Test
 
-expectEq: <A: Type | Eq(A) & Show(A)>(A) -> A -> TestResult
+expectEq: <A: Type | Eq(A) & Show(A)>(A, A) -> TestResult
 expectTrue: Bool -> TestResult
 expectFalse: Bool -> TestResult
 expectSome: <A: Type>(Maybe(A)) -> TestResult
@@ -1000,7 +1000,7 @@ expectAll: List(TestResult) -> TestResult
 
 `suite` 按层次组织测试并在报告路径中以 `" > "` 连接名称；`test` 构造纯测试用例；`testIO` 构造带 `affine IO` 的用例，运行时为每个用例注入隔离的 `IO` 令牌，并在结束后释放该用例泄漏的文件句柄、通道和 actor；`skip` 标记跳过用例而不执行其函数体；`testEach` 为列表元素生成带 1 起始序号的用例（`"<name> [1]"`、`"<name> [2]"`……）。
 
-`expectEq` 柯里化接收期望值与实际值，适合配合管道写法 `actual |> expectEq(expected)`（并支持 `Maybe` 等构造子在管道中的双向类型推断），失败时输出 `"expected: " + show(expected) + "\nactual:   " + show(actual)`。`expectTrue` / `expectFalse` / `expectSome` / `expectNone` / `expectOk` / `expectErr` 分别检查布尔值、`Maybe` 与 `Result`；`fail` 无条件失败；`expectAll` 顺序聚合一组 `TestResult`，全部为 `Pass`（或空列表）时返回 `Pass`，否则按原顺序收集所有 `Fail` 消息。
+`expectEq(actual, expected)` 扁平接收实际值与期望值（data-first），可直接写 `expectEq(actual, expected)`，或配合管道与 section 语法写 `` actual |> `expectEq(_, expected)` ``（两种写法均支持 `Maybe` 等构造子从左到右的双向类型推断），失败时输出 `"expected: " + show(expected) + "\nactual:   " + show(actual)`。`expectTrue` / `expectFalse` / `expectSome` / `expectNone` / `expectOk` / `expectErr` 分别检查布尔值、`Maybe` 与 `Result`；`fail` 无条件失败；`expectAll` 顺序聚合一组 `TestResult`，全部为 `Pass`（或空列表）时返回 `Pass`，否则按原顺序收集所有 `Fail` 消息。
 
 测试文件须命名为 `*.test.ctm` 并导出 `tests: List(Test)`（`export { tests }`），由 `castam test [project-root | file.test.ctm] [--filter SUBSTRING]` 发现并执行。
 
@@ -1030,28 +1030,28 @@ ReadLine = choice {
 `Reader` 和 `Writer` 是核心 prelude 中的仿射流句柄类型。它们通过 `os` 的标准流和文件打开函数获得，流操作挂在 `os.reader` 与 `os.writer` 两个嵌套子组合上（底层 prelude 顶层神谕为 `readerReadLine`、`readerReadAll`、`readerReadAllLines`、`readerClose`、`writerWriteString`、`writerWriteLine`、`writerFlush`、`writerClose`）：
 
 ```ctm
-os.reader.readLine: affine Reader -> affine IO
+os.reader.readLine: (affine Reader, affine IO)
   -> { result: ReadLine, reader: affine Reader, io: affine IO }
 
-os.reader.readAll: affine Reader -> affine IO
+os.reader.readAll: (affine Reader, affine IO)
   -> { result: Result(String, IOError), reader: affine Reader, io: affine IO }
 
-os.reader.readAllLines: affine Reader -> affine IO
+os.reader.readAllLines: (affine Reader, affine IO)
   -> { result: Result(List(String), IOError), reader: affine Reader, io: affine IO }
 
-os.reader.close: affine Reader -> affine IO
+os.reader.close: (affine Reader, affine IO)
   -> { result: Result(Unit, IOError), io: affine IO }
 
-os.writer.writeString: String -> affine Writer -> affine IO
+os.writer.writeString: (affine Writer, String, affine IO)
   -> { result: Result(Unit, IOError), writer: affine Writer, io: affine IO }
 
-os.writer.writeLine: String -> affine Writer -> affine IO
+os.writer.writeLine: (affine Writer, String, affine IO)
   -> { result: Result(Unit, IOError), writer: affine Writer, io: affine IO }
 
-os.writer.flush: affine Writer -> affine IO
+os.writer.flush: (affine Writer, affine IO)
   -> { result: Result(Unit, IOError), writer: affine Writer, io: affine IO }
 
-os.writer.close: affine Writer -> affine IO
+os.writer.close: (affine Writer, affine IO)
   -> { result: Result(Unit, IOError), io: affine IO }
 ```
 
@@ -1079,59 +1079,59 @@ OpenWriterResult = choice {
 start: affine OSWorld(Ready)
   -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
 
-print: String -> affine IO -> affine IO
+print: (affine IO, String) -> affine IO
 readLine: affine IO -> { result: ReadLine, io: affine IO }
-randomInt: (Int, Int) -> affine IO -> { result: Int, io: affine IO }
+randomInt: (affine IO, Int, Int) -> { result: Int, io: affine IO }
 
-exit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done)
-exitWithCode: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Done)
-exitFailure: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Done)
+exit: (affine OSWorld(Running), affine IO) -> affine OSWorld(Done)
+exitWithCode: (affine OSWorld(Running), Int, affine IO) -> affine OSWorld(Done)
+exitFailure: (affine OSWorld(Running), Int, affine IO) -> affine OSWorld(Done)
 
 stdin: affine IO -> { reader: affine Reader, io: affine IO }
 stdout: affine IO -> { writer: affine Writer, io: affine IO }
 stderr: affine IO -> { writer: affine Writer, io: affine IO }
 
-openRead: String -> affine IO -> { result: OpenReaderResult, io: affine IO }
-openWrite: String -> affine IO -> { result: OpenWriterResult, io: affine IO }
-openAppend: String -> affine IO -> { result: OpenWriterResult, io: affine IO }
+openRead: (affine IO, String) -> { result: OpenReaderResult, io: affine IO }
+openWrite: (affine IO, String) -> { result: OpenWriterResult, io: affine IO }
+openAppend: (affine IO, String) -> { result: OpenWriterResult, io: affine IO }
 
-readFile: String -> affine IO -> { result: Result(String, IOError), io: affine IO }
-writeFile: String -> String -> affine IO -> { result: Result(Unit, IOError), io: affine IO }
-appendFile: String -> String -> affine IO -> { result: Result(Unit, IOError), io: affine IO }
-exists: String -> affine IO -> { result: Result(Bool, IOError), io: affine IO }
-listDir: String -> affine IO -> { result: Result(List(String), IOError), io: affine IO }
-getEnv: String -> affine IO -> { result: Maybe(String), io: affine IO }
+readFile: (affine IO, String) -> { result: Result(String, IOError), io: affine IO }
+writeFile: (affine IO, String, String) -> { result: Result(Unit, IOError), io: affine IO }
+appendFile: (affine IO, String, String) -> { result: Result(Unit, IOError), io: affine IO }
+exists: (affine IO, String) -> { result: Result(Bool, IOError), io: affine IO }
+listDir: (affine IO, String) -> { result: Result(List(String), IOError), io: affine IO }
+getEnv: (affine IO, String) -> { result: Maybe(String), io: affine IO }
 currentTimeMillis: affine IO -> { result: Int, io: affine IO }
-printErr: String -> affine IO -> affine IO
-println: String -> affine IO -> affine IO
-printlnErr: String -> affine IO -> affine IO
+printErr: (affine IO, String) -> affine IO
+println: (affine IO, String) -> affine IO
+printlnErr: (affine IO, String) -> affine IO
 ```
 
-`os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数列表。`print`、`readLine`、`randomInt` 等都是组合值 `os` 的字段，接收 `affine IO` 令牌（结果放在返回组合的 `result`/`io` 字段里），并不挂在 `IO` 类型上。`os.randomInt(lo, hi)` 返回**闭区间 `[lo, hi]`**（含两端）内的随机 `Int`（`lo > hi` 时报 `:invalid-argument` 运行时错误）；它是非确定性效果操作，**不使用 `Seed` 算法**，也不承诺跨运行可复现。
+`os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数列表。`print`、`readLine`、`randomInt` 等都是组合值 `os` 的字段，接收 `affine IO` 令牌（结果放在返回组合的 `result`/`io` 字段里），并不挂在 `IO` 类型上。`os.randomInt(io, lo, hi)` 返回**闭区间 `[lo, hi]`**（含两端）内的随机 `Int`（`lo > hi` 时报 `:invalid-argument` 运行时错误）；它是非确定性效果操作，**不使用 `Seed` 算法**，也不承诺跨运行可复现。
 
-纯随机序列用 `std:seed`（底层 prelude 顶层神谕为 `seedFromInt`、`seedNext`）：`fromInt: Int -> Seed` 取 `Int` 的低 64 位（模 `2^64`）作为初始状态，`next: Seed -> { result: Int, seed: Seed }` 按版本化 SplitMix64 算法（版本 `:splitmix64-v1`，64 位无符号回绕）推进一步，`result` 返回 `[0, 2^64 - 1]` 范围内的无符号 64 位整数，`seed` 是推进后的下一个种子。`Seed` 是纯函数，给定相同种子结果完全确定，并且种子变化显式通过返回值传递。`os.exit` 以退出码 0 退出，`exitWithCode(code)` 允许退出码 `0–255`，`exitFailure(code)` 要求退出码 `1–255`（收到 0 或范围外退出码报 `:invalid-argument` 运行时错误）；这三个退出函数同时消费 `affine IO` 与 `OSWorld` 令牌。
+纯随机序列用 `std:seed`（底层 prelude 顶层神谕为 `seedFromInt`、`seedNext`）：`fromInt: Int -> Seed` 取 `Int` 的低 64 位（模 `2^64`）作为初始状态，`next: Seed -> { result: Int, seed: Seed }` 按版本化 SplitMix64 算法（版本 `:splitmix64-v1`，64 位无符号回绕）推进一步，`result` 返回 `[0, 2^64 - 1]` 范围内的无符号 64 位整数，`seed` 是推进后的下一个种子。`Seed` 是纯函数，给定相同种子结果完全确定，并且种子变化显式通过返回值传递。`os.exit(world, io)` 以退出码 0 退出，`exitWithCode(world, code, io)` 允许退出码 `0–255`，`exitFailure(world, code, io)` 要求退出码 `1–255`（收到 0 或范围外退出码报 `:invalid-argument` 运行时错误）；这三个退出函数同时消费 `affine IO` 与 `OSWorld` 令牌。
 
 `os.stdin`、`os.stdout`、`os.stderr` 返回标准流的仿射视图。`openRead` 以只读方式打开文件，`openWrite` 创建或截断文件后写入，`openAppend` 创建文件或追加到末尾。`readFile`、`writeFile`、`appendFile` 按 UTF-8 读写整个文件。`exists` 检查路径是否存在，`listDir` 返回目录项名称列表，不包含 `.` 和 `..`，按 Unicode 标量顺序排序。`getEnv` 在变量不存在时返回 `None`。`currentTimeMillis` 返回 Unix 纪元以来的毫秒数。`printErr` 向标准错误输出，不追加换行。
 
 ## do 与 let!
 
-`do` 块列出要穿线的令牌变量，`let!` 绑定结果组合的 `result` 字段，结果组合中的令牌字段按同名更新。省略的尾部令牌参数由当前令牌自动补齐。`os.reader.readLine`、`os.print` 等操作可以在块内省略令牌实参。
+`do` 块列出要托管自动重绑的令牌变量；块内所有调用（`let!` 右侧、`else!` 分支、普通 `let` 与尾表达式）都必须**显式传入全部参数**，不做隐式令牌补参。`let!` 绑定结果组合的 `result` 字段，并把返回结果中的同名令牌字段自动重绑覆盖。
 
 ```ctm
 echoOnce: affine IO -> affine IO
 echoOnce = (io) =>
   do (io) {
-    let! @Line(text) = os.readLine else! (
-      (@Eof) => os.print("eof")
-      <| (@Failed(_)) => os.print("read failed")
+    let! @Line(text) = os.readLine(io) else! (
+      (@Eof) => os.print(io, "eof")
+      <| (@Failed(_)) => os.print(io, "read failed")
     ) in
-    os.print(text)
+    os.print(io, text)
   }
 ```
 
 `let!` 支持反驳模式。`else` 是普通兜底值，`else!` 是从失败值到结果类型的处理器。令牌字段在模式匹配前更新，成功分支和失败分支都使用新的令牌。`else!` 的分支覆盖和左侧成功模式合并检查。
 
-结果组合统一使用 `result` 加上具体令牌字段。`io` 字段对应 `affine IO`，`reader` 对应 `affine Reader`，`writer` 对应 `affine Writer`，`world` 对应 `OSWorld` 令牌。块内令牌变量需要与字段同名。直接返回令牌的操作可以写成 `let! _ = os.print("x") in ...`，也可以作为块的最后表达式。
+结果组合统一使用 `result` 加上具体令牌字段。`io` 字段对应 `affine IO`，`reader` 对应 `affine Reader`，`writer` 对应 `affine Writer`，`world` 对应 `OSWorld` 令牌。块内令牌变量需要与字段同名。直接返回令牌的操作可以写成 `let! _ = os.print(io, "x") in ...`，也可以作为块的最后表达式。
 
 ## 并发
 
@@ -1156,13 +1156,13 @@ actorStop: <M: Type>(Actor(M), affine IO) -> affine IO
 actorJoin: <S: Type>(linear Join(S), affine IO)
   -> { state: linear S, io: affine IO }
 
-channel: <A: Type | Unrestricted(A)>(Nat, affine IO)
+channel: <A: Type | Unrestricted(A)>(affine IO, Nat)
   -> { tx: affine Sender(A), rx: affine Receiver(A), io: affine IO }
 
-channelSend: <A: Type | Unrestricted(A)>(affine IO, affine Sender(A), A)
+channelSend: <A: Type | Unrestricted(A)>(affine Sender(A), A, affine IO)
   -> { result: choice { Sent(affine Sender(A)), Closed }, io: affine IO }
 
-channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A))
+channelRecv: <A: Type | Unrestricted(A)>(affine Receiver(A), affine IO)
   -> { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO }
 ```
 

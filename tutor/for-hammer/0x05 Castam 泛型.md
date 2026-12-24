@@ -126,13 +126,13 @@ head = <A: Type>(
 head(numbers) // Some(1)
 head(empty)   // None
 
-mapList: <A: Type, B: Type>(fn: (A) -> B, lst: List(A)) -> List(B)
+mapList: <A: Type, B: Type>(lst: List(A), fn: (A) -> B) -> List(B)
 mapList <- <A: Type, B: Type>(
-  (fn, @Nil) => Nil
-  <| (fn, @Cons(car, cdr)) => Cons(fn(car), mapList(fn, cdr))
+  (@Nil, fn) => Nil
+  <| (@Cons(car, cdr), fn) => Cons(fn(car), mapList(cdr, fn))
 )
 
-mapList(`_ * 2`, numbers) // Cons(2, Cons(4, Nil))
+mapList(numbers, `_ * 2`) // Cons(2, Cons(4, Nil))
 ```
 
 > 提示：`head` 不是递归函数，用 `=` 定义。`length` 是递归函数，用 `<-` 定义。当然，都可以统一用 `<-` 来定义，不过非递归函数用 `=` 更易读。
@@ -170,8 +170,8 @@ Box = (A: Type) => newtype { value: A }
 boxMake: <A: Type>(A) -> Box(A)
 boxMake = <A: Type>(x) => { value = x } as Box(A)
 
-boxMap: <A: Type, B: Type>((A) -> B, Box(A)) -> Box(B)
-boxMap = <A: Type, B: Type>(f, b) => { value = f(b.value) } as Box(B)
+boxMap: <A: Type, B: Type>(Box(A), (A) -> B) -> Box(B)
+boxMap = <A: Type, B: Type>(b, f) => { value = f(b.value) } as Box(B)
 ```
 
 需要限定访问时，使用普通组合值或模块导入绑定：
@@ -179,7 +179,7 @@ boxMap = <A: Type, B: Type>(f, b) => { value = f(b.value) } as Box(B)
 ```ctm
 B = import("box")
 B.make(1)                    // { value = 1 }
-B.map(`_ * 2`, B.make(1))    // { value = 2 }
+B.map(B.make(1), `_ * 2`)    // { value = 2 }
 ```
 
 这样全语言所有的 `a.b` 投影都只作用于普通组合值，不会与类型名混淆。

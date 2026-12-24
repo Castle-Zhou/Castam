@@ -97,7 +97,7 @@ $ ./impl/cl/dist/castam run shape.ctm
 @{ Map, insert, empty } = import("std:map")
 import impl "std:map"
 
-m: Map(String, Int) = insert("a", 1, empty())
+m: Map(String, Int) = insert(empty(), "a", 1)
 ```
 
 完整接口见 [0xFE 标准库 API](<tutor/for-hammer/0xFE Castam 标准库 API.md>)。

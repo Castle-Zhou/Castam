@@ -36,8 +36,11 @@ main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ world, io, args } = os.start(w0) in
   do (io, world) {
-    let @Some(limit) = parseBound(args) else
-      os.exitFailure(world, 1, os.println(io, "Usage: guess [positive-max]")) in
+    let @Some(limit) = parseBound(args) else os.exitFailure(
+      world,
+      1,
+      os.println(io, "Usage: guess [positive-max]")
+    ) in
     let! _ = os.println(io, "Guess a number between 1 and " + show(limit) + ".") in
     let! answer = os.randomInt(io, 1, limit) in
     os.exit(world, game(answer, io))

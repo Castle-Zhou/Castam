@@ -15,17 +15,17 @@ numbers: List(Int) = [1, 2]
 
 tests: List(Test) = [
   suite("list basics", [
-    test("length", () => length(numbers) |> expectEq(S(S(Z)))),
-    test("head", () => head(numbers) |> expectEq(Some(1))),
-    test("mapList", () => mapList(x => x * 2, numbers) |> expectEq([2, 4])),
-    test("empty head", () => headList<Int>([]) |> expectEq(None))
+    test("length", () => expectEq(length(numbers), S(S(Z)))),
+    test("head", () => expectEq(head(numbers), Some(1))),
+    test("mapList", () => expectEq(mapList(numbers, x => x * 2), [2, 4])),
+    test("empty head", () => expectEq(headList<Int>([]), None))
   ])
 ]
 
 export { tests }
 ```
 
-`expectEq(expected)(actual)` 柯里化接收期望值与实际值，配合管道操作符 `|>` 可以写成 `actual |> expectEq(expected)`。得益于管道的双向构造子推断，`Some(1)`、`None` 这类构造子不需要额外写 `as Maybe(Int)` 类型标注。
+`expectEq(actual, expected)` 扁平接收实际值与期望值（data-first，不再柯里化）。除了直接调用 `expectEq(actual, expected)` 外，若习惯管道写法，也可以配合 section 语法写成 `` actual |> `expectEq(_, expected)` ``。得益于从左到右的双向类型推导，两种写法下 `Some(1)`、`None` 这类构造子都不需要额外写 `as Maybe(Int)` 类型标注。
 
 如果一个用例要连续检查多项条件并汇总所有失败，可以用 `expectAll`；常用断言还包括 `expectTrue`、`expectFalse`、`expectSome`、`expectNone`、`expectOk`、`expectErr` 与 `fail`：
 
@@ -66,7 +66,7 @@ cases: List(DoubleCase) = [
 
 tests: List(Test) = [
   suite("double", [
-    testEach("cases", cases, c => double(c.input) |> expectEq(c.expected))
+    testEach("cases", cases, c => double(c.input) |> `expectEq(_, c.expected)`)
   ])
 ]
 
@@ -91,14 +91,14 @@ import("std:test")
 tests: List(Test) = [
   suite("io", [
     testIO("roundtrip temp file", io0 =>
-      let @{ wres = result, io1 = io } = os.writeFile("/tmp/castam-demo.txt")("ok")(io0) in
+      let @{ wres = result, io1 = io } = os.writeFile(io0, "/tmp/castam-demo.txt", "ok") in
       wres |> (
         (@Err(_)) => { result = fail("write failed"), io = io1 }
         <| (@Ok(_)) =>
-          let @{ rres = result, io2 = io } = os.readFile("/tmp/castam-demo.txt")(io1) in
+          let @{ rres = result, io2 = io } = os.readFile(io1, "/tmp/castam-demo.txt") in
           rres |> (
             (@Err(_)) => { result = fail("read failed"), io = io2 }
-            <| (@Ok(text)) => { result = text |> expectEq("ok"), io = io2 }
+            <| (@Ok(text)) => { result = expectEq(text, "ok"), io = io2 }
           )
       )
     )
@@ -207,7 +207,7 @@ tests: List(Test) = [
   suite("door pure model", [
     test("ring, open, then close", () =>
       pureLog(doorProg<PureWorld>(pureInitial))
-        |> expectEq(["close", "open", "ringBell"])
+        |> `expectEq(_, ["close", "open", "ringBell"])`
     )
   ])
 ]

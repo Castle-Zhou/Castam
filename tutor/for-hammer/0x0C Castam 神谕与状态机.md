@@ -90,24 +90,24 @@ os.start: affine OSWorld(Ready)
 进程退出由 `OSWorld` 令牌负责：
 
 ```ctm
-os.exit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done)
-os.exitWithCode: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Done)
-os.exitFailure: (Int, affine IO) -> affine OSWorld(Running) -> affine OSWorld(Done)
+os.exit: (affine OSWorld(Running), affine IO) -> affine OSWorld(Done)
+os.exitWithCode: (affine OSWorld(Running), Int, affine IO) -> affine OSWorld(Done)
+os.exitFailure: (affine OSWorld(Running), Int, affine IO) -> affine OSWorld(Done)
 ```
 
-`os.exit` 表示正常退出，退出码为 0。`os.exitWithCode(code)` 以显式给定的退出码退出，`code` 允许 `0–255`。`os.exitFailure(code)` 表示失败退出，`code` 要求 `1–255`；超出范围或收到 0 会报 `:invalid-argument` 运行时错误。它们同时消费 `affine IO` 和 `OSWorld(Running)`，退出后没有 `affine IO` 令牌可用，不能再执行需要 `IO` 的操作。正常退出写 `w |> os.exit(io)`，显式退出码写 `w |> os.exitWithCode(code, io)`，失败退出写 `w |> os.exitFailure(code, io)`。
+`os.exit` 表示正常退出，退出码为 0。`os.exitWithCode(world, code, io)` 以显式给定的退出码退出，`code` 允许 `0–255`。`os.exitFailure(world, code, io)` 表示失败退出，`code` 要求 `1–255`；超出范围或收到 0 会报 `:invalid-argument` 运行时错误。它们同时消费 `affine IO` 和 `OSWorld(Running)`，退出后没有 `affine IO` 令牌可用，不能再执行需要 `IO` 的操作。正常退出写 `os.exit(w, io)`，显式退出码写 `os.exitWithCode(w, code, io)`，失败退出写 `os.exitFailure(w, code, io)`。
 
 控制台和效果随机操作是 prelude 组合值 `os` 的字段（下面是字段签名，不是挂在 `IO` 类型上的方法）：
 
 ```ctm
-os.print: String -> affine IO -> affine IO
+os.print: (affine IO, String) -> affine IO
 os.readLine: affine IO -> { result: ReadLine, io: affine IO }
-os.randomInt: (Int, Int) -> affine IO -> { result: Int, io: affine IO }
+os.randomInt: (affine IO, Int, Int) -> { result: Int, io: affine IO }
 ```
 
 `ReadLine` 是 `choice { Line(String), Eof, Failed(IOError) }`。`IOError` 包含 `NotFound(String)`、`PermissionDenied(String)`、`InvalidPath(String)` 和 `IoFailure(String)` 四个分支。读到空行是 `Line("")`，没有更多输入是 `Eof`，读取失败是 `Failed(IOError)`。
 
-`os.print` 消费并返回新的 `IO`。`os.readLine` 返回 `ReadLine` 结果和下一个 `IO`。`os.randomInt(lo, hi)(io)` 返回闭区间 `[lo, hi]` 内的整数和下一个 `IO`。它们不改变 `OSWorld` 的状态。
+`os.print` 消费并返回新的 `IO`。`os.readLine` 返回 `ReadLine` 结果和下一个 `IO`。`os.randomInt(io, lo, hi)` 返回闭区间 `[lo, hi]` 内的整数和下一个 `IO`。它们不改变 `OSWorld` 的状态。
 
 `os` 是核心 prelude 提供的组合值，字段包含进程控制、标准流、文件和系统查询等神谕。`os.print` 等写法是对该组合字段的投影。
 
@@ -119,8 +119,8 @@ os.randomInt: (Int, Int) -> affine IO -> { result: Int, io: affine IO }
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 = world, io0 = io, args } = os.start(w0) in
-  let @ = { io1 = io0 |> os.print("Hello World") } in
-  w1 |> os.exit(io1)
+  let @ = { io1 = os.print(io0, "Hello World") } in
+  os.exit(w1, io1)
 ```
 
 试试读操作：
@@ -130,7 +130,7 @@ readHello: affine IO -> affine IO
 readHello = (io) =>
   let @{ line = result, io1 = io } = os.readLine(io) in
   line |> (
-    (@Line(text)) => io1 |> os.print("Hello " + text)
+    (@Line(text)) => os.print(io1, "Hello " + text)
     <| (@Eof) => io1
     <| (@Failed(_)) => io1
   )
@@ -138,21 +138,21 @@ readHello = (io) =>
 
 ## 令牌穿线
 
-用 `let @{ ... } = ... in` 串起多个令牌操作时，每个返回值都要写出完整的组合模式。Castam 提供 `do` 块来穿线令牌，把注意力留给操作结果。
+用 `let @{ ... } = ... in` 串起多个令牌操作时，每个返回值都要写出完整的组合模式。Castam 提供 `do` 块来自动重绑返回的令牌，消除 `io0` / `io1`、`writer0` / `writer1` 这类递增命名样板，同时保持所有调用参数显式传全。
 
-`do` 后的括号列出要穿线的令牌变量。这些变量来自外层作用域的同名绑定，在块内是局部重绑定，块结束后不泄漏。块的最后一条表达式是 `do` 的值。每一步操作写成 `let!`，它绑定结果组合的 `result` 字段。结果组合中与令牌同名的字段会更新对应令牌。
+`do` 后的括号列出要托管的令牌变量。这些变量来自外层作用域的同名绑定，要求名称唯一、类型互异；在块内是局部重绑定，块结束后不泄漏。块的最后一条表达式是 `do` 的值。每一步操作写成 `let!`，它绑定结果组合的 `result` 字段，并把返回结果中与托管令牌同名的字段自动重绑覆盖对应变量。
 
 ```ctm
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ world, io, args } = os.start(w0) in
   do (io, world) {
-    let! _ = os.print("Hello World") in
-    os.exit
+    let! _ = os.print(io, "Hello World") in
+    os.exit(world, io)
   }
 ```
 
-`os.print` 直接返回新的 `affine IO`，不返回组合。`let! _ = os.print(...)` 直接用返回值更新 `io` 令牌。`os.exit` 在块的最后表达式位置消费 `io` 和 `world`，块的值是 `OSWorld(Done)`。
+`os.print(io, "Hello World")` 直接返回新的 `affine IO`，不返回组合。`let! _ = os.print(io, ...)` 直接用返回值重绑 `io` 令牌。`os.exit(world, io)` 在块的最后表达式位置显式消费 `world` 和更新后的 `io`，块的值是 `OSWorld(Done)`。
 
 参与穿线的操作统一返回带 `result` 和令牌字段的组合：
 
@@ -163,50 +163,40 @@ main = (w0) =>
 { result: A, world: affine OSWorld(s), io: affine IO }
 ```
 
-`let!` 按字段名更新同名令牌变量。`io` 字段更新 `do` 头部的 `io`，`reader` 更新 `reader`，`world` 更新 `world`。结果组合没有出现的已用令牌视为被消费。例如 `os.reader.close` 消费 `reader`，返回值只带 `io`，之后的步骤不能再使用 `reader`。
+`let!` 按字段名更新同名令牌变量。`io` 字段更新 `do` 头部的 `io`，`reader` 更新 `reader`，`world` 更新 `world`。结果组合没有出现的已用令牌视为被消费。例如 `os.reader.close(reader, io)` 消费 `reader`，返回值只带 `io`，之后的步骤不能再使用 `reader`。
 
-块内普通 `let` 是纯绑定，不触发令牌补参。需要计算结果时仍写 `let text = show(n) in ...`。
-
-`do` 块内可以省略操作末尾的令牌参数。补齐规则只用函数签名和当前令牌变量：
-
-- 显式实参对应参数表的前面部分。
-- 剩余参数中，末尾的令牌参数按类型和多重性匹配活动的令牌变量。
-- 同一个令牌参数匹配多个同类型令牌时报错。显式传入句柄，或者给令牌变量改名。
-- 剩余参数包含非令牌参数时报错，需要显式补上普通参数。
-- 显式实参已经覆盖参数表时不补参。
-
-补参只处理 `do` 块内应用之后剩下的整组令牌参数，不会自动柯里化。显式实参必须完整覆盖当前参数组，不能少写参数来等待补参。`os.reader.readLine: affine Reader -> affine IO -> ...` 的每组参数都是单个令牌，直接写名字就会依次补齐 `reader` 和 `io`。`os.print("hi")` 已经给出 `String`，剩下的 `affine IO -> ...` 令牌组可以补齐。`os.randomInt: (Int, Int) -> affine IO -> ...` 中 `os.randomInt(1, 10)` 已经完整给出 `(Int, Int)` 参数组，剩下的令牌组可以补齐。`os.writeFile(path)("content")` 的两段实参分别覆盖两个 `String ->` 参数组，最后缺的 `io` 可以补齐。非柯里化参数组不会在组内补参，例如 `f: (String, affine IO) -> affine IO` 中 `f("x")` 缺少同一参数组的第二个参数，会直接报参数数量错误，必须写 `f("x", io)`。
+`do` 块不做任何隐式参数注入：无论是 `let!` 右侧、`else!` 分支、普通 `let` 还是尾表达式，所有调用都与块外一样显式传入全部参数。普通 `let` 只做常规绑定，不重绑令牌。需要从返回值中同时取出非托管字段（如 `reader` / `writer` / `tx` / `rx`）时，继续使用普通 `let @{ reader, io } = os.stdin(io) in ...`。
 
 ```ctm
 readHello: affine IO -> affine IO
 readHello = (io) =>
   do (io) {
-    let! line = os.readLine in
+    let! line = os.readLine(io) in
     line |> (
-      (@Line(text)) => os.print("Hello " + text)
+      (@Line(text)) => os.print(io, "Hello " + text)
       <| (@Eof) => io
       <| (@Failed(_)) => io
     )
   }
 ```
 
-`do (io, reader)` 同时穿线两个令牌：
+`do (io, reader)` 同时托管两个令牌：
 
 ```ctm
 printLine: (affine Reader, affine IO) -> affine IO
 printLine = (reader, io) =>
   do (io, reader) {
-    let! line = os.reader.readLine in
-    let! _ = os.reader.close in
+    let! line = os.reader.readLine(reader, io) in
+    let! _ = os.reader.close(reader, io) in
     line |> (
-      (@Line(text)) => os.print(text)
+      (@Line(text)) => os.print(io, text)
       <| (@Eof) => io
       <| (@Failed(_)) => io
     )
   }
 ```
 
-`os.reader.close` 的返回值没有 `reader` 字段，所以 `reader` 在这一步之后被消费，块内只剩 `io` 令牌。
+`os.reader.close(reader, io)` 的返回值没有 `reader` 字段，所以 `reader` 在这一步之后被消费，块内只剩 `io` 令牌。
 
 `let!` 也支持反驳模式。模式匹配的是结果组合的 `result` 字段。结果组合里的令牌字段在模式匹配前已经更新，所以成功分支和失败分支都使用新的令牌。可反驳模式需要写 `else` 或 `else!`：
 
@@ -214,15 +204,15 @@ printLine = (reader, io) =>
 readOne: affine IO -> affine IO
 readOne = (io) =>
   do (io) {
-    let! @Line(text) = os.readLine else! (
-      (@Eof) => os.print("eof")
-      <| (@Failed(err)) => os.print("read failed")
+    let! @Line(text) = os.readLine(io) else! (
+      (@Eof) => os.print(io, "eof")
+      <| (@Failed(err)) => os.print(io, "read failed")
     ) in
-    os.print(text)
+    os.print(io, text)
   }
 ```
 
-- `else` 后面是普通兜底值，不需要失败负载时可以写 `let! @Line(text) = os.readLine else os.print("eof") in ...`。
+- `else` 后面是普通兜底值，不需要失败负载时可以写 `let! @Line(text) = os.readLine(io) else os.print(io, "eof") in ...`。
 - `else!` 后面是从失败值到结果类型的处理器，可以按失败构造子分支并绑定负载。
 - 可反驳模式没有 `else` 或 `else!` 时报穷尽性错误。
 - 分支覆盖按成功模式和 `else!` 处理器分支合并检查。处理器不用重复覆盖成功模式已经匹配的构造子。
@@ -300,13 +290,13 @@ insertCard: affine ATMWorl(Ready) -> affine ATMWorl(CardInserted)
 getPIN: affine ATMWorl(CardInserted) ->
         { pin: PIN, next: affine ATMWorl(CardInserted) }
 
-checkPIN: PIN -> affine ATMWorl(CardInserted) ->
+checkPIN: (affine ATMWorl(CardInserted), PIN) ->
           choice { Correct(affine ATMWorl(Session)), Incorrect(affine ATMWorl(CardInserted)) }
 
 getAmount: affine ATMWorl(Session) ->
            { amount: Nat, next: affine ATMWorl(Session) }
 
-dispense: Nat -> affine ATMWorl(Session) -> affine ATMWorl(Session)
+dispense: (affine ATMWorl(Session), Nat) -> affine ATMWorl(Session)
 ```
 
 `ejectCard` 要把有卡的状态送回 `Ready`。用 `HasCard(s)` 只允许有卡的状态：
@@ -317,7 +307,7 @@ HasCard = @Ready => Void
   <| @CardInserted => Unit
   <| @Session => Unit
 
-ejectCard: (s: ATMState, HasCard(s)) -> affine ATMWorl(s) -> affine ATMWorl(Ready)
+ejectCard: (s: ATMState, HasCard(s), affine ATMWorl(s)) -> affine ATMWorl(Ready)
 ```
 
 其中 `@Ready` 对应的类型是 `Void`，表示没有卡的状态不允许调用 `ejectCard`。`@CardInserted` 和 `@Session` 对应的类型是 `Unit`，表示有卡的状态允许调用 `ejectCard`，但没有额外信息。
@@ -329,15 +319,15 @@ atm: affine ATMWorl(Ready) -> affine ATMWorl(Ready)
 atm = (d0) =>
   let @ = { d1 = insertCard(d0) } in
   let @{ pin, d2 = next } = getPIN(d1) in
-  d2 |> checkPIN(pin) |> (
+  checkPIN(d2, pin) |> (
     (@Correct(d3)) =>
       let @{ amount, d4 = next } = getAmount(d3) in
-        d4 |> dispense(amount) |> ejectCard(Session, {})
-    <| (@Incorrect(d3)) => d3 |> ejectCard(CardInserted, {})
+        ejectCard(Session, {}, dispense(d4, amount))
+    <| (@Incorrect(d3)) => ejectCard(CardInserted, {}, d3)
   )
 ```
 
-可以发现，如果操作是多参函数，Castam 通常会将 `affine ATMWorl(s)` 单独柯里化出来。
+可以发现，Castam 的标准库与世界操作统一采用扁平非柯里化与 data-first 签名：状态机/句柄主体通常排在第一参数，业务参数在中间，附带 `affine IO` 时放在最后一位；依赖参数（如上例 `ejectCard` 中的 `s`）保持在被引用参数之前。
 
 ## 仿射规则
 
@@ -421,13 +411,13 @@ actorStop: <M: Type>(Actor(M), affine IO) -> affine IO
 actorJoin: <S: Type>(linear Join(S), affine IO)
   -> { state: linear S, io: affine IO }
 
-channel: <A: Type | Unrestricted(A)>(Nat, affine IO)
+channel: <A: Type | Unrestricted(A)>(affine IO, Nat)
   -> { tx: affine Sender(A), rx: affine Receiver(A), io: affine IO }
 
-channelSend: <A: Type | Unrestricted(A)>(affine IO, affine Sender(A), A)
+channelSend: <A: Type | Unrestricted(A)>(affine Sender(A), A, affine IO)
   -> { result: choice { Sent(affine Sender(A)), Closed }, io: affine IO }
 
-channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A))
+channelRecv: <A: Type | Unrestricted(A)>(affine Receiver(A), affine IO)
   -> { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO }
 ```
 
@@ -435,7 +425,7 @@ channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A))
 
 每条消息 `M` 以线性方式交给 handler。发送成功就移动给 handler，发送失败用 `Closed(linear M)` 原样返还，不静默丢失资源。每个 actor 的 `mailbox` 按入队顺序处理，跨 actor 没有全局顺序。mailbox 容量由运行时配置决定，不写在 `spawn` 签名里。队列满时 `actorSend` 阻塞，直到出现空位或 actor 停止。`actorStop` 设置停止状态，此前入队的消息处理完后退出。停止后的 `actorSend` 立即返回 `Closed(linear M)`。`actorJoin` 在还没有停止请求时先请求停止，等待退出并返回最终状态。
 
-`channel(capacity, io)` 返回有向的仿射端点 `Sender(A)` 和 `Receiver(A)`。容量 `Nat` 提供有界缓冲和背压。`0` 表示会合，发送阻塞直到有接收方就绪。容量大于 0 时缓冲满则发送阻塞。通道内消息按发送顺序传递。任一端点被丢弃后，通道关闭。`channelRecv` 和 `channelSend` 都返回 `Closed`。`channelSend` 的 `Closed` 分支不带负载，缓冲中未消费的消息可以丢弃。通道收发同时消费并返回 `affine IO`，避免 `OSWorld` 进入 `Done` 后还保留可用端点继续操作。
+`channel(io, capacity)` 返回有向的仿射端点 `Sender(A)` 和 `Receiver(A)`。容量 `Nat` 提供有界缓冲和背压。`0` 表示会合，发送阻塞直到有接收方就绪。容量大于 0 时缓冲满则发送阻塞。通道内消息按发送顺序传递。任一端点被丢弃后，通道关闭。`channelRecv` 和 `channelSend` 都返回 `Closed`。`channelSend` 的 `Closed` 分支不带负载，缓冲中未消费的消息可以丢弃。通道收发同时消费并返回 `affine IO`，避免 `OSWorld` 进入 `Done` 后还保留可用端点继续操作。
 
 `A` 带 `Unrestricted(A)` 约束，表示 `A` 的每个运行时值都可以自由复制和丢弃。这个约束由编译器判断并在运行时擦除。`Int`、`List(Int)` 和纯组合满足该约束。`World`、`IO`、`Sender`、`Receiver`、`Join` 不满足。函数类型按外层多重性判断，无限制函数类型满足，`affine`、`linear` 和 `erase` 函数类型不满足。用户不能为 `Unrestricted(A)` 编写 `impl`。通道关闭时缓冲区里未消费的消息可能被丢弃，只有无限制值才能作为负载。需要移动线性资源时走 actor 状态或 actor 消息。多个生产者通过共享可复制的 `Actor(M)` 句柄实现，多个消费者通过 actor 分发。
 
@@ -465,8 +455,8 @@ main = (w0) =>
   let io4 = sendCount(a, Count(3), io3) in
   let @{ st = state, io5 = io } = actorJoin<C>(j, io4) in
   let @Count(sumTotal) = st in
-  let @ = { io6 = io5 |> os.print(show(sumTotal)) } in
-  w1 |> os.exit(io6)
+  let @ = { io6 = os.print(io5, show(sumTotal)) } in
+  os.exit(w1, io6)
 ```
 
 `World` 状态机不能分叉。`Door` 的 `Closed` 和 `Open` 只能由一个所有者管理。要把状态机交给子 actor，就把它放进 actor 初始状态 `S` 或消息里移动过去，父 actor 之后不能再使用它，退出时通过 `Join` 取回。

@@ -333,8 +333,8 @@ main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ world, io, args } = os.start(w0) in
   do (io, world) {
-    let! _ = os.print("Hello, Castam!") in
-    os.exit
+    let! _ = os.print(io, "Hello, Castam!") in
+    os.exit(world, io)
   }
 
 export { main }
@@ -362,7 +362,7 @@ start: affine OSWorld(Ready)
   -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
 ```
 
-`os.print`、`os.readLine`、`os.randomInt` 是 prelude 组合值 `os` 的字段（`os.print` 类型为 `String -> affine IO -> affine IO`）。`os.exit` 以退出码 0 结束，`os.exitWithCode(code)` 允许显式指定退出码（范围 `0–255`），`os.exitFailure(code)` 以非零失败码结束（`1–255`，收到 0 或超范围码报 `:invalid-argument` 运行时错误）。`os.exit` 消费 `affine IO` 与 `OSWorld` 令牌并终止进程，不能再执行需要 `IO` 的操作。
+`os.print`、`os.readLine`、`os.randomInt` 是 prelude 组合值 `os` 的字段（`os.print` 类型为 `(affine IO, String) -> affine IO`）。`os.exit` 以退出码 0 结束，`os.exitWithCode(world, code, io)` 允许显式指定退出码（范围 `0–255`），`os.exitFailure(world, code, io)` 以非零失败码结束（`1–255`，收到 0 或超范围码报 `:invalid-argument` 运行时错误）。`os.exit` 消费 `affine IO` 与 `OSWorld` 令牌并终止进程，不能再执行需要 `IO` 的操作。
 
 业务状态机（如 `ATMWorld`）是独立的令牌族，不能直接接 `OSWorld`。入口只负责 OS 层。要把业务状态机接到入口，需要运行时提供显式的桥接操作，或者把业务状态机作为独立程序入口。
 

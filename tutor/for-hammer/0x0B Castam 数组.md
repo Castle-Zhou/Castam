@@ -42,11 +42,11 @@ lst: List(Int) = [1, 2, 3]
 // std:array（导入：Arr = import("std:array")）
 fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
 toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
-at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A
-modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n, A)
+at: <A: Type, n: erase Nat>(Array(n, A), Fin(n)) -> A
+modify: <A: Type, n: erase Nat>(Array(n, A), Fin(n), A) -> Array(n, A)
 
 slice: <A: Type, n: Nat>(
-  start: Fin(n), len: Nat, arr: Array(n, A)
+  arr: Array(n, A), start: Fin(n), len: Nat
 ) -> Maybe(Array(len, A))
 
 concat: <A: Type, n: Nat, m: Nat>(
@@ -64,8 +64,8 @@ concat: <A: Type, n: Nat, m: Nat>(
 Arr = import("std:array")
 arr: Array(3, Int) = [1, 2, 3]
 
-Arr.at(1, arr) // 2
-Arr.at(3, arr) // 错误：3 不是 Fin(3) 的值
+Arr.at(arr, 1) // 2
+Arr.at(arr, 3) // 错误：3 不是 Fin(3) 的值
 
 vec: Vect(3, Int) = Arr.toVect(arr)
 ```
@@ -73,7 +73,7 @@ vec: Vect(3, Int) = Arr.toVect(arr)
 `Arr.modify` 用 `Fin(n)` 改一个位置，返回新数组，但不改变原数组。`length` 由 `Sized` 接口提供。
 
 ```ctm
-Arr.modify(1, 9, arr) // [1, 9, 3]
+Arr.modify(arr, 1, 9) // [1, 9, 3]
 length(arr) // 3
 ```
 
@@ -91,7 +91,7 @@ sized: SizedArray(Int) = { n = 3, arr = [1, 2, 3] }
 size: <A: Type>(SizedArray(A)) -> Nat = <A>(sa) => sa.n
 
 get: <A: Type>(sa: SizedArray(A), i: Fin(sa.n)) -> A
-get = <A>(sa, i) => Arr.at(i, sa.arr)
+get = <A>(sa, i) => Arr.at(sa.arr, i)
 ```
 
 `size` 取长度，`get` 用 `Fin(sa.n)` 安全读取。`get` 的 `sa` 在 `i` 前面，因为 `i: Fin(sa.n)` 依赖 `sa`。
@@ -115,14 +115,14 @@ integerToFin(-1, 5) // None
 把 `Int` 下标转换成 `Fin(n)`，再用 `arrayAt` 读取数组，就得到了 `std:array` 中的 `getAt`（纯 `.ctm` 函数，`integerToFin` 也是纯 `.ctm` 递归函数）：
 
 ```ctm
-arrayGetAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
-arrayGetAt = <A: Type>(n, i, arr) =>
+arrayGetAt: <A: Type, n: Nat>(arr: Array(n, A), i: Int) -> Maybe(A)
+arrayGetAt = <A: Type, n: Nat>(arr, i) =>
   let r = integerToFin(i, n) in
   r |> (
-    (@Some(fi)) => Some(arrayAt(fi, arr))
+    (@Some(fi)) => Some(arrayAt(arr, fi))
     <| (@None) => None
   )
 
-Arr.getAt(3, 1, arr) // Some(2)
-Arr.getAt(3, 5, arr) // None
+Arr.getAt(arr, 1) // Some(2)
+Arr.getAt(arr, 5) // None
 ```
