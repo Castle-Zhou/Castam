@@ -205,23 +205,27 @@
                       (signal-parser-error parser "libraries must be an object"))
                     (setf libraries value)))
                  ((string= keyword "oracle")
-                  (let* ((name (ffi-symbol parser))
-                         (value (progn
-                                  (parser-expect-punctuator parser "=")
-                                  (parse-ffi-value parser
-                                                   *ffi-oracle-schema*))))
-                    (unless (ffi-object-p value)
-                      (signal-parser-error parser "oracle binding must be an object"))
-                    (when (member name seen-oracles :test #'string=)
-                      (signal-parser-error
-                       parser
-                       (format nil "duplicate oracle binding ~S" name)))
-                    (push name seen-oracles)
-                    (push (cons name value) oracles)))
-                 (t
                   (signal-parser-error
                    parser
-                   (format nil "unknown FFI manifest entry ~S" keyword))))))
+                   "FFI oracle bindings use 'Name = oracle { ... }', not 'oracle Name = { ... }'"))
+                 (t
+                  (parser-expect-punctuator parser "=")
+                  (if (parser-keyword-p parser "oracle")
+                      (progn
+                        (parser-consume parser)
+                        (let ((value (parse-ffi-value parser *ffi-oracle-schema*)))
+                          (unless (ffi-object-p value)
+                            (signal-parser-error parser "oracle binding must be an object"))
+                          (when (member keyword seen-oracles :test #'string=)
+                            (signal-parser-error
+                             parser
+                             (format nil "duplicate oracle binding ~S" keyword)))
+                          (push keyword seen-oracles)
+                          (push (cons keyword value) oracles)))
+                      (signal-parser-error
+                       parser
+                       (format nil "unknown FFI manifest entry ~S (expected 'Name = oracle { ... }')"
+                               keyword)))))))
     (make-ffi-manifest
      :target target
      :libraries libraries
@@ -572,18 +576,24 @@
 (defun validate-ffi-manifest (manifest declarations path)
   (let* ((declarations
            (remove-if-not #'surface-oracle-p declarations))
-         (target (ffi-manifest-target manifest))
-         (declaration-names
-           (mapcar #'surface-oracle-name declarations))
-         (opaque-names
-           (mapcar #'surface-oracle-name
-                   (remove-if-not
-                    (lambda (declaration)
-                      (surface-oracle-annotation-ends-in-universe-p
-                       (surface-oracle-annotation declaration)))
-                    declarations)))
-         (binding-entries (ffi-manifest-oracles manifest))
-         (binding-names (mapcar #'car binding-entries)))
+         (target (ffi-manifest-target manifest)))
+    (dolist (declaration declarations)
+      (unless (surface-oracle-annotation declaration)
+        (module-fail :missing-signature
+                     (format nil "oracle declaration ~S requires a type signature"
+                             (surface-oracle-name declaration))
+                     :details (list :path path :name (surface-oracle-name declaration)))))
+    (let* ((declaration-names
+             (mapcar #'surface-oracle-name declarations))
+           (opaque-names
+             (mapcar #'surface-oracle-name
+                     (remove-if-not
+                      (lambda (declaration)
+                        (surface-oracle-annotation-ends-in-universe-p
+                         (surface-oracle-annotation declaration)))
+                      declarations)))
+           (binding-entries (ffi-manifest-oracles manifest))
+           (binding-names (mapcar #'car binding-entries)))
     (unless (string= target "native")
       (module-fail :ffi-target-mismatch
                    (format nil "FFI manifest targets ~S, current target is native"
@@ -682,7 +692,7 @@
                                (plusp (length failure)))
                     (module-fail :invalid-ffi-binding
                                  (format nil "effect FFI ~S must declare failure semantics" name)
-                                 :details (list :path path :name name)))))))))
+                                 :details (list :path path :name name))))))))))
     manifest))
 
 (defun ffi-runtime-descriptor (descriptor)

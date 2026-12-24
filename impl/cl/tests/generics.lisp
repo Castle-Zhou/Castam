@@ -22,7 +22,7 @@
   eqProof: (x: A) -> Equal(x, x)
   lt2: (x: A, y: A) -> Bool
 }
-LocalOrd(Int) = impl {
+impl LocalOrd(Int) = {
   eqProof = x => Refl
   lt2 = (x, y) => True
 }
@@ -242,7 +242,7 @@ main: () -> List(Int) = () => mapListLocal((x: Int) => x * 2, [1, 2])"))))
   (is (equal "True"
              (generics-format
               "LocalMaybe = (A: Type) => choice { Some(A), None }
-Eq(LocalMaybe(A)) = impl <A: Type | Eq(A)> {
+impl <A: Type | Eq(A)> Eq(LocalMaybe(A)) = {
   eq = (@None, @None) => True
     <| (@Some(x), @Some(y)) => eq(x, y)
     <| _ => False
@@ -252,7 +252,7 @@ main: () -> Bool = () => same(Some(1) as LocalMaybe(Int), Some(1) as LocalMaybe(
   (is (equal "False"
              (generics-format
               "LocalMaybe = (A: Type) => choice { Some(A), None }
-Eq(LocalMaybe(A)) = impl <A: Type | Eq(A)> {
+impl <A: Type | Eq(A)> Eq(LocalMaybe(A)) = {
   eq = (@None, @None) => True
     <| (@Some(x), @Some(y)) => eq(x, y)
     <| _ => False
@@ -266,12 +266,12 @@ main: () -> Bool = () => usesSuper(1, 1)")))
   (is (equal "7"
              (generics-format
               "LocalSized = interface (A: Type) => { size: (A) -> Int }
-LocalSized(Int) = impl { size = x => x }
+impl LocalSized(Int) = { size = x => x }
 main: () -> Int = () => size(7)")))
   (is (equal "8"
              (generics-format
               "LocalSized = interface (A: Type) => { size: (A) -> Int }
-LocalSized(Int) = impl { size = x => x + 1 }
+impl LocalSized(Int) = { size = x => x + 1 }
 main: () -> Int = () => LocalSized.size(7)")))
   (is (eq :ambiguous-method
           (elab-code
@@ -280,33 +280,33 @@ f: <A: Type | OtherEq(A)>(A) -> Bool = <A>(x) => eq(x, x)")))
   (is (eq :overlapping-instance
           (elab-code
            "LocalMaybe = (A: Type) => choice { Some(A), None }
-Eq(LocalMaybe(A)) = impl <A: Type | Eq(A)> {
+impl <A: Type | Eq(A)> Eq(LocalMaybe(A)) = {
   eq = (@None, @None) => True
     <| _ => False
 }
-Eq(LocalMaybe(Int)) = impl { eq = (x, y) => True }")))
+impl Eq(LocalMaybe(Int)) = { eq = (x, y) => True }")))
   (is (eq :overlapping-instance
           (elab-code
            "LocalMaybe = (A: Type) => choice { Some(A), None }
-Eq(LocalMaybe(Int)) = impl { eq = (x, y) => True }
-Eq(LocalMaybe(A)) = impl <A: Type | Eq(A)> {
+impl Eq(LocalMaybe(Int)) = { eq = (x, y) => True }
+impl <A: Type | Eq(A)> Eq(LocalMaybe(A)) = {
   eq = (@None, @None) => True
     <| _ => False
 }")))
   (is (eq :missing-method
           (elab-code "LocalSized = interface (A: Type) => { size: (A) -> Int }
-LocalSized(Int) = impl {}")))
+impl LocalSized(Int) = {}")))
   (is (eq :unknown-method
           (elab-code "LocalSized = interface (A: Type) => { size: (A) -> Int }
-LocalSized(Int) = impl { size = x => x, extra = x => x }")))
+impl LocalSized(Int) = { size = x => x, extra = x => x }")))
   (is (eq :invalid-instance-head
           (elab-code
            "LocalMaybe = (A: Type) => choice { Some(A), None }
-Eq(LocalMaybe(A)) = impl <A: Type, B: Type> { eq = (x, y) => True }")))
+impl <A: Type, B: Type> Eq(LocalMaybe(A)) = { eq = (x, y) => True }")))
   (is (eq :non-terminating-instance
           (elab-code
            "Box = (A: Type) => choice { Wrap(A) }
-Eq(Box(A)) = impl <A: Type | Eq(Box(A))> { eq = (_, _) => True }
+impl <A: Type | Eq(Box(A))> Eq(Box(A)) = { eq = (_, _) => True }
 same: <A: Type | Eq(A)>(A, A) -> Bool = <A>(x, y) => eq(x, y)
 b: Box(Int) = Wrap(1)
 main: () -> Bool = () => same(b, b)"))))
@@ -316,7 +316,7 @@ main: () -> Bool = () => same(b, b)"))))
              (generics-format
               "Box = (A: Type, B: Type) => choice { MkBox(A, B) }
 I = interface (T: Type, A: Type) => { get: (T) -> A }
-I(Box(K, V), K) = impl <K: Type, V: Type> {
+impl <K: Type, V: Type> I(Box(K, V), K) = {
   get = (b) => b |> ( (@MkBox(x, _)) => x )
 }
 b: Box(String, Int) = MkBox(\"a\", 1)
@@ -379,14 +379,14 @@ main: () -> Int32 = () => inc(41 as Int32)")))
   (is (equal "1"
              (generics-format
               "Box = { n: Int }
-Num(Box) = impl { fromInt = (n) => { n = n } }
+impl Num(Box) = { fromInt = (n) => { n = n } }
 boxOne: Box = 1
 main: () -> Int = () => boxOne.n")))
   (is (equal "2"
              (generics-format
               "Point = { x: Int, y: Int }
-Add(Point) = impl { add = (a, b) => { x = a.x + b.x, y = a.y + b.y } }
-Num(Point) = impl { fromInt = (n) => { x = n, y = n } }
+impl Add(Point) = { add = (a, b) => { x = a.x + b.x, y = a.y + b.y } }
+impl Num(Point) = { fromInt = (n) => { x = n, y = n } }
 inc: <A: Type | Add(A) & Num(A)>(A) -> A = <A>(x) => x + 1
 main: () -> Int = () => (inc({ x = 1, y = 2 })).x")))
   (is (eq :type-mismatch
@@ -426,7 +426,7 @@ main: () -> Float = () => twice(2.5)")))
   (is (equal "4"
              (generics-format
               "Point = { x: Int, y: Int }
-Add(Point) = impl { add = (a, b) => { x = a.x + b.x, y = a.y + b.y } }
+impl Add(Point) = { add = (a, b) => { x = a.x + b.x, y = a.y + b.y } }
 main: () -> Int = () => ({ x = 1, y = 2 } + { x = 3, y = 4 }).x")))
   (is (eq :type-mismatch
           (elab-code "main: () -> String = 1 + \"a\"")))
@@ -542,7 +542,7 @@ main: () -> Int = () => useU(3)")))
               "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x
 main: () -> List(Int) = () => useU([1, 2])")))
   (is (eq :sealed-constraint
-          (elab-code "Unrestricted(Int) = impl {}")))
+          (elab-code "impl Unrestricted(Int) = {}")))
   (is (eq :no-instance
           (elab-code
            "useU: <A: Type | Unrestricted(A)>(A) -> A = <A>(x) => x

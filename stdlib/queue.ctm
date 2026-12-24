@@ -70,28 +70,28 @@ append = <A: Type>(left, right) =>
   else
     queueFromParts<A>(appendList<A>(toList<A>(left), rp.front), rp.back)
 
-Sized(Queue(A)) = impl <A: Type> {
+impl <A: Type> Sized(Queue(A)) = {
   length = q => lengthList<A>(toList<A>(q))
 }
 
-Head(Queue(A), A) = impl <A: Type> {
+impl <A: Type> Head(Queue(A), A) = {
   head = q => head<A>(q)
 }
 
-Tail(Queue(A)) = impl <A: Type> {
+impl <A: Type> Tail(Queue(A)) = {
   tail = q => tail<A>(q)
 }
 
-Append(Queue(A)) = impl <A: Type> {
+impl <A: Type> Append(Queue(A)) = {
   append = (left, right) => append<A>(left, right)
 }
 
-Listable(Queue(A), A) = impl <A: Type> {
+impl <A: Type> Listable(Queue(A), A) = {
   toList = q => toList<A>(q)
 }
 
 export { Queue, empty, isEmpty, push, head, tail, append, toList, fromList }
-exportImpl {
+export impl {
   <A: Type> Sized(Queue(A)),
   <A: Type> Head(Queue(A), A),
   <A: Type> Tail(Queue(A)),

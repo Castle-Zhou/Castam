@@ -110,11 +110,11 @@ difference = <A: Type>(left, right) =>
     )
   )
 
-Sized(Set(A)) = impl <A: Type> {
+impl <A: Type> Sized(Set(A)) = {
   length = s => lengthList<A>(setItems<A>(s))
 }
 
-Listable(Set(A), A) = impl <A: Type> {
+impl <A: Type> Listable(Set(A), A) = {
   toList = s => setItems<A>(s)
 }
 
@@ -138,4 +138,4 @@ export {
   mapSet
 }
 
-exportImpl { <A: Type> Sized(Set(A)), <A: Type> Listable(Set(A), A) }
+export impl { <A: Type> Sized(Set(A)), <A: Type> Listable(Set(A), A) }

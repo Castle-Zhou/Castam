@@ -295,7 +295,8 @@
                           (append
                            (surface-oracle-declarations declarations)
                            (surface-oracle-declarations
-                            (surface-program-items surface))))
+                            (surface-program-items surface)
+                            declarations)))
                         (ffi-manifest
                           (cond
                             ((and (not path) oracle-declarations)

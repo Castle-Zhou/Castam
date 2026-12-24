@@ -35,7 +35,7 @@
            (concatenate 'string
                         (format nil "import(\"~A\")~%" module)
                         (if import-impl
-                            (format nil "importImpl \"~A\"~%" module)
+                            (format nil "import impl \"~A\"~%" module)
                             ""))))
     (stdlib-write-file root "main.ctm"
                        (concatenate 'string header source))

@@ -532,23 +532,57 @@
      (surface-combination-type-keys surface))
     (t nil)))
 
-(defun surface-oracle-declarations (items)
-  (let ((result nil))
-    (labels ((walk (item prefix)
+(defun surface-oracle-declarations (items &optional ambient-items)
+  (let ((signatures (make-hash-table :test #'equal))
+        (result nil))
+    (labels ((record-signature (item prefix)
+               (let ((name (if prefix
+                               (format nil "~A.~A" prefix
+                                       (surface-signature-name item))
+                               (surface-signature-name item))))
+                 (unless (gethash name signatures)
+                   (setf (gethash name signatures)
+                         (surface-signature-annotation item)))))
+             (walk-signatures (list)
+               (dolist (item list)
+                 (cond
+                   ((surface-signature-p item)
+                    (record-signature item nil))
+                   ((surface-namespace-p item)
+                    (let* ((target (surface-namespace-target item))
+                           (target-name
+                             (and (surface-variable-p target)
+                                  (surface-variable-name target))))
+                      (when target-name
+                        (dolist (entry (surface-combination-entries
+                                        (surface-namespace-body item)))
+                          (when (surface-signature-p entry)
+                            (record-signature entry target-name)))))))))
+             (walk (item prefix)
                (cond
+                 ((surface-signature-p item)
+                  (record-signature item prefix))
                  ((surface-oracle-p item)
-                  (push
-                   (if prefix
-                       (make-surface-oracle
-                        :name (format nil "~A.~A" prefix
-                                      (surface-oracle-name item))
-                        :annotation
-                        (surface-oracle-annotation item)
-                        :span (surface-oracle-span item)
-                        :documentation
-                        (surface-oracle-documentation item))
-                       item)
-                   result))
+                  (let* ((name (if prefix
+                                   (format nil "~A.~A" prefix
+                                           (surface-oracle-name item))
+                                   (surface-oracle-name item)))
+                         (annotation
+                           (or (surface-oracle-annotation item)
+                               (gethash name signatures))))
+                    (push
+                     (if (or prefix
+                             (and (null (surface-oracle-annotation item))
+                                  annotation))
+                         (make-surface-oracle
+                          :name name
+                          :annotation annotation
+                          :separated-p (surface-oracle-separated-p item)
+                          :span (surface-oracle-span item)
+                          :documentation
+                          (surface-oracle-documentation item))
+                         item)
+                     result)))
                  ((surface-namespace-p item)
                   (let* ((target
                            (surface-namespace-target item))
@@ -561,6 +595,7 @@
                            (surface-combination-entries
                             (surface-namespace-body item)))
                         (walk entry target-name))))))))
+      (walk-signatures ambient-items)
       (dolist (item items)
         (walk item nil)))
     (nreverse result)))

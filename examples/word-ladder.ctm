@@ -1,7 +1,7 @@
 Q @ { Queue } = import("std/queue")
-importImpl "std/queue"
+import impl "std/queue"
 SetM @ { Set } = import("std/set")
-importImpl "std/set"
+import impl "std/set"
 HS @ { HashSet } = import("std/hash-set")
 HM @ { HashMap } = import("std/hash-map")
 

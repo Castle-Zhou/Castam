@@ -649,7 +649,7 @@ main: () -> Float = () => sqrt(16.0)")
 libraries = {
   libm = { name = \"m\", mode = \"dynamic\", search = [] }
 }
-oracle cSqrt = {
+cSqrt = oracle {
   library = \"libm\",
   symbol = \"sqrt\",
   abi = \"c\",
@@ -663,7 +663,7 @@ oracle cSqrt = {
 libraries = {
   libm = { name = \"m\", mode = \"dynamic\", search = [1] }
 }
-oracle cSqrt = {
+cSqrt = oracle {
   library = \"libm\",
   symbol = \"sqrt\",
   abi = \"c\",
@@ -678,7 +678,7 @@ oracle cSqrt = {
                            "sqrt: Float -> Float = x => cSqrt(x)
 export { sqrt }")
            (cli-write-file example "math.d.ctm"
-                           "oracle cSqrt: Float -> Float")
+                           "cSqrt: Float -> Float = oracle")
            (cli-write-file example "math.ffi.ctm" ffi-source)
            (multiple-value-bind (code messages error-output)
                (lsp-test-run-server

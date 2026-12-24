@@ -236,19 +236,19 @@ isEmpty = <A: Type>(h) =>
     <| (@HNode(_, _, _, _, _, _)) => False
   )
 
-Sized(Heap(A)) = impl <A: Type> {
+impl <A: Type> Sized(Heap(A)) = {
   length = h => intMeasure(sizeOf<A>(heapTree<A>(h)))
 }
 
-Head(Heap(A), A) = impl <A: Type> {
+impl <A: Type> Head(Heap(A), A) = {
   head = h => head<A>(h)
 }
 
-Tail(Heap(A)) = impl <A: Type> {
+impl <A: Type> Tail(Heap(A)) = {
   tail = h => tail<A>(h)
 }
 
-Listable(Heap(A), A) = impl <A: Type> {
+impl <A: Type> Listable(Heap(A), A) = {
   toList = h => treeToList<A>(heapTree<A>(h))
 }
 
@@ -269,7 +269,7 @@ export {
   fromList
 }
 
-exportImpl {
+export impl {
   <A: Type> Sized(Heap(A)),
   <A: Type> Head(Heap(A), A),
   <A: Type> Tail(Heap(A)),

@@ -30,7 +30,7 @@ doorProg: <W: DoorState -> Type | Door(W)>(affine W(Closed)) -> affine W(Closed)
 doorProg = <W: DoorState -> Type | Door(W)>(d) =>
   close<W>(open<W>(ringBell<W>(d)))
 
-Door(PureWorld) = impl {
+impl Door(PureWorld) = {
   open = pureOpen,
   close = pureClose,
   ringBell = pureRingBell

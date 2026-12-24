@@ -1445,7 +1445,7 @@
                 (elaborate-fail
                  :impl-not-imported
                  (format nil
-                         "exportImpl path ~S has not been imported with importImpl"
+                         "export impl path ~S has not been imported with import impl"
                          path)
                  item
                  :details (list :path path)))

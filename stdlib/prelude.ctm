@@ -19,41 +19,41 @@ ReadLine = choice {
   Failed(IOError)
 }
 
-oracle Reader: Type
+Reader: Type = oracle
 
-oracle Writer: Type
+Writer: Type = oracle
 
 namespace Reader = {
-  oracle readLine: affine Reader ->
-    affine IO -> { result: ReadLine, reader: affine Reader, io: affine IO },
-  oracle readAll: affine Reader ->
+  readLine: affine Reader ->
+    affine IO -> { result: ReadLine, reader: affine Reader, io: affine IO } = oracle,
+  readAll: affine Reader ->
     affine IO ->
-      { result: Result(String, IOError), reader: affine Reader, io: affine IO },
-  oracle readAllLines: affine Reader ->
+      { result: Result(String, IOError), reader: affine Reader, io: affine IO } = oracle,
+  readAllLines: affine Reader ->
     affine IO ->
       {
         result: Result(List(String), IOError),
         reader: affine Reader,
         io: affine IO
-      },
-  oracle close: affine Reader ->
-    affine IO -> { result: Result(Unit, IOError), io: affine IO }
+      } = oracle,
+  close: affine Reader ->
+    affine IO -> { result: Result(Unit, IOError), io: affine IO } = oracle
 }
 
 namespace Writer = {
-  oracle writeString: String ->
+  writeString: String ->
     affine Writer ->
       affine IO ->
-        { result: Result(Unit, IOError), writer: affine Writer, io: affine IO },
-  oracle writeLine: String ->
+        { result: Result(Unit, IOError), writer: affine Writer, io: affine IO } = oracle,
+  writeLine: String ->
     affine Writer ->
       affine IO ->
-        { result: Result(Unit, IOError), writer: affine Writer, io: affine IO },
-  oracle flush: affine Writer ->
+        { result: Result(Unit, IOError), writer: affine Writer, io: affine IO } = oracle,
+  flush: affine Writer ->
     affine IO ->
-      { result: Result(Unit, IOError), writer: affine Writer, io: affine IO },
-  oracle close: affine Writer ->
-    affine IO -> { result: Result(Unit, IOError), io: affine IO }
+      { result: Result(Unit, IOError), writer: affine Writer, io: affine IO } = oracle,
+  close: affine Writer ->
+    affine IO -> { result: Result(Unit, IOError), io: affine IO } = oracle
 }
 
 OpenReaderResult = choice {
@@ -74,62 +74,62 @@ OSState = choice {
 
 OSWorld = World(OSState)
 
-oracle osPrint: String -> affine IO -> affine IO
+osPrint: String -> affine IO -> affine IO = oracle
 
-oracle osReadLine: affine IO -> { result: ReadLine, io: affine IO }
+osReadLine: affine IO -> { result: ReadLine, io: affine IO } = oracle
 
-oracle osRandomInt: (Int, Int) -> affine IO -> { result: Int, io: affine IO }
+osRandomInt: (Int, Int) -> affine IO -> { result: Int, io: affine IO } = oracle
 
-oracle osStart: affine OSWorld(Ready) ->
-  { world: affine OSWorld(Running), io: affine IO, args: List(String) }
+osStart: affine OSWorld(Ready) ->
+  { world: affine OSWorld(Running), io: affine IO, args: List(String) } = oracle
 
-oracle osExit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done)
+osExit: affine IO -> affine OSWorld(Running) -> affine OSWorld(Done) = oracle
 
-oracle osExitWithCode: (Int, affine IO) ->
-  affine OSWorld(Running) -> affine OSWorld(Done)
+osExitWithCode: (Int, affine IO) ->
+  affine OSWorld(Running) -> affine OSWorld(Done) = oracle
 
-oracle osExitFailure: (Int, affine IO) ->
-  affine OSWorld(Running) -> affine OSWorld(Done)
+osExitFailure: (Int, affine IO) ->
+  affine OSWorld(Running) -> affine OSWorld(Done) = oracle
 
-oracle osStdin: affine IO -> { reader: affine Reader, io: affine IO }
+osStdin: affine IO -> { reader: affine Reader, io: affine IO } = oracle
 
-oracle osStdout: affine IO -> { writer: affine Writer, io: affine IO }
+osStdout: affine IO -> { writer: affine Writer, io: affine IO } = oracle
 
-oracle osStderr: affine IO -> { writer: affine Writer, io: affine IO }
+osStderr: affine IO -> { writer: affine Writer, io: affine IO } = oracle
 
-oracle osOpenRead: String ->
-  affine IO -> { result: OpenReaderResult, io: affine IO }
+osOpenRead: String ->
+  affine IO -> { result: OpenReaderResult, io: affine IO } = oracle
 
-oracle osOpenWrite: String ->
-  affine IO -> { result: OpenWriterResult, io: affine IO }
+osOpenWrite: String ->
+  affine IO -> { result: OpenWriterResult, io: affine IO } = oracle
 
-oracle osOpenAppend: String ->
-  affine IO -> { result: OpenWriterResult, io: affine IO }
+osOpenAppend: String ->
+  affine IO -> { result: OpenWriterResult, io: affine IO } = oracle
 
-oracle osReadFile: String ->
-  affine IO -> { result: Result(String, IOError), io: affine IO }
+osReadFile: String ->
+  affine IO -> { result: Result(String, IOError), io: affine IO } = oracle
 
-oracle osWriteFile: String ->
-  String -> affine IO -> { result: Result(Unit, IOError), io: affine IO }
+osWriteFile: String ->
+  String -> affine IO -> { result: Result(Unit, IOError), io: affine IO } = oracle
 
-oracle osAppendFile: String ->
-  String -> affine IO -> { result: Result(Unit, IOError), io: affine IO }
+osAppendFile: String ->
+  String -> affine IO -> { result: Result(Unit, IOError), io: affine IO } = oracle
 
-oracle osExists: String ->
-  affine IO -> { result: Result(Bool, IOError), io: affine IO }
+osExists: String ->
+  affine IO -> { result: Result(Bool, IOError), io: affine IO } = oracle
 
-oracle osListDir: String ->
-  affine IO -> { result: Result(List(String), IOError), io: affine IO }
+osListDir: String ->
+  affine IO -> { result: Result(List(String), IOError), io: affine IO } = oracle
 
-oracle osGetEnv: String -> affine IO -> { result: Maybe(String), io: affine IO }
+osGetEnv: String -> affine IO -> { result: Maybe(String), io: affine IO } = oracle
 
-oracle osCurrentTimeMillis: affine IO -> { result: Int, io: affine IO }
+osCurrentTimeMillis: affine IO -> { result: Int, io: affine IO } = oracle
 
-oracle osPrintErr: String -> affine IO -> affine IO
+osPrintErr: String -> affine IO -> affine IO = oracle
 
-oracle osPrintLine: String -> affine IO -> affine IO
+osPrintLine: String -> affine IO -> affine IO = oracle
 
-oracle osPrintLineErr: String -> affine IO -> affine IO
+osPrintLineErr: String -> affine IO -> affine IO = oracle
 
 OS = {
   print: String -> affine IO -> affine IO,
@@ -199,65 +199,65 @@ Vect <-
 Fin: Nat -> Type
 Fin <- (@Z) => Void <| (@S(k)) => choice { FZ, FS(Fin(k)) }
 
-oracle Array: (Nat, Type) -> Type
+Array: (Nat, Type) -> Type = oracle
 
 namespace Array = {
-  oracle fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A),
-  oracle toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A),
-  oracle at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A,
-  oracle modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n, A),
-  oracle slice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A)) ->
-    Maybe(Array(len, A))
+  fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A) = oracle,
+  toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A) = oracle,
+  at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A = oracle,
+  modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n, A) = oracle,
+  slice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A)) ->
+    Maybe(Array(len, A)) = oracle
 }
 
-namespace Int = { oracle parse: String -> Maybe(Int) }
+namespace Int = { parse: String -> Maybe(Int) = oracle }
 
 namespace Float = {
-  oracle parse: String -> Maybe(Float),
-  oracle floor: Float -> Int,
-  oracle ceil: Float -> Int,
-  oracle round: Float -> Int
+  parse: String -> Maybe(Float) = oracle,
+  floor: Float -> Int = oracle,
+  ceil: Float -> Int = oracle,
+  round: Float -> Int = oracle
 }
 
-oracle Seed: Type
+Seed: Type = oracle
 
 namespace Seed = {
-  oracle fromInt: Int -> Seed,
-  oracle next: Seed -> { result: Int, seed: Seed }
+  fromInt: Int -> Seed = oracle,
+  next: Seed -> { result: Int, seed: Seed } = oracle
 }
 
-oracle Actor: (M: Type) -> Type
+Actor: (M: Type) -> Type = oracle
 
-oracle Join: (S: Type) -> Type
+Join: (S: Type) -> Type = oracle
 
-oracle Sender: (A: Type) -> Type
+Sender: (A: Type) -> Type = oracle
 
-oracle Receiver: (A: Type) -> Type
+Receiver: (A: Type) -> Type = oracle
 
-oracle spawn: <S: Type, M: Type>(
+spawn: <S: Type, M: Type>(
   affine IO,
   linear S,
   linear ((linear S, linear M, affine IO) ->
     linear { state: linear S, io: affine IO })
 ) ->
-  { io: affine IO, actor: Actor(M), join: linear Join(S) }
+  { io: affine IO, actor: Actor(M), join: linear Join(S) } = oracle
 
-oracle actorSend: <M: Type>(Actor(M), linear M, affine IO) ->
-  { result: choice { Sent, Closed(linear M) }, io: affine IO }
+actorSend: <M: Type>(Actor(M), linear M, affine IO) ->
+  { result: choice { Sent, Closed(linear M) }, io: affine IO } = oracle
 
-oracle actorStop: <M: Type>(Actor(M), affine IO) -> affine IO
+actorStop: <M: Type>(Actor(M), affine IO) -> affine IO = oracle
 
-oracle actorJoin: <S: Type>(linear Join(S), affine IO) ->
-  { state: linear S, io: affine IO }
+actorJoin: <S: Type>(linear Join(S), affine IO) ->
+  { state: linear S, io: affine IO } = oracle
 
-oracle channel: <A: Type | Unrestricted(A)>(Nat, affine IO) ->
-  { tx: affine Sender(A), rx: affine Receiver(A), io: affine IO }
+channel: <A: Type | Unrestricted(A)>(Nat, affine IO) ->
+  { tx: affine Sender(A), rx: affine Receiver(A), io: affine IO } = oracle
 
-oracle channelSend: <A: Type | Unrestricted(A)>(affine IO, affine Sender(A), A) ->
-  { result: choice { Sent(affine Sender(A)), Closed }, io: affine IO }
+channelSend: <A: Type | Unrestricted(A)>(affine IO, affine Sender(A), A) ->
+  { result: choice { Sent(affine Sender(A)), Closed }, io: affine IO } = oracle
 
-oracle channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A)) ->
-  { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO }
+channelRecv: <A: Type | Unrestricted(A)>(affine IO, affine Receiver(A)) ->
+  { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO } = oracle
 
 eqBool: (Bool, Bool) -> Bool
 eqBool = (a, b) => if a then b else if b then False else True
@@ -265,19 +265,19 @@ eqBool = (a, b) => if a then b else if b then False else True
 showBool: Bool -> String
 showBool = b => if b then "True" else "False"
 
-oracle eqString: (String, String) -> Bool
+eqString: (String, String) -> Bool = oracle
 
-oracle ltString: (String, String) -> Bool
+ltString: (String, String) -> Bool = oracle
 
-oracle concatString: (String, String) -> String
+concatString: (String, String) -> String = oracle
 
-oracle formatFloatFixed: (Float, Nat) -> String
+formatFloatFixed: (Float, Nat) -> String = oracle
 
-oracle eqChar: (Char, Char) -> Bool
+eqChar: (Char, Char) -> Bool = oracle
 
-oracle ltChar: (Char, Char) -> Bool
+ltChar: (Char, Char) -> Bool = oracle
 
-oracle showChar: Char -> String
+showChar: Char -> String = oracle
 
 cong: <A: Type, B: Type, x: A, y: A>(f: A -> B, p: erase Equal(x, y)) ->
   Equal(f(x), f(y))
@@ -306,392 +306,392 @@ Div = interface (A: Type) => { div: (A, A) -> A }
 
 Mod = interface (A: Type) => { mod: (A, A) -> A }
 
-Eq(Int) = impl {
+impl Eq(Int) = {
   eq = (x, y) => eqInt(x, y)
 }
 
-Eq(Float) = impl {
+impl Eq(Float) = {
   eq = (x, y) => eqFloat(x, y)
 }
 
-Eq(String) = impl {
+impl Eq(String) = {
   eq = (x, y) => eqString(x, y)
 }
 
-Eq(Bool) = impl {
+impl Eq(Bool) = {
   eq = (x, y) => eqBool(x, y)
 }
 
-Ord(Int) = impl {
+impl Ord(Int) = {
   less = (x, y) => ltInt(x, y)
 }
 
-Ord(Float) = impl {
+impl Ord(Float) = {
   less = (x, y) => ltFloat(x, y)
 }
 
-Ord(String) = impl {
+impl Ord(String) = {
   less = (x, y) => ltString(x, y)
 }
 
-Add(Int) = impl {
+impl Add(Int) = {
   add = (x, y) => addInt(x, y)
 }
 
-Add(Float) = impl {
+impl Add(Float) = {
   add = (x, y) => addFloat(x, y)
 }
 
-Add(String) = impl {
+impl Add(String) = {
   add = (x, y) => concatString(x, y)
 }
 
-Mul(Int) = impl {
+impl Mul(Int) = {
   mul = (x, y) => mulInt(x, y)
 }
 
-Mul(Float) = impl {
+impl Mul(Float) = {
   mul = (x, y) => mulFloat(x, y)
 }
 
-Neg(Int) = impl {
+impl Neg(Int) = {
   neg = x => negInt(x)
 }
 
-Neg(Float) = impl {
+impl Neg(Float) = {
   neg = x => negFloat(x)
 }
 
-Div(Int) = impl {
+impl Div(Int) = {
   div = (x, y) => divInt(x, y)
 }
 
-Div(Float) = impl {
+impl Div(Float) = {
   div = (x, y) => divFloat(x, y)
 }
 
-Mod(Int) = impl {
+impl Mod(Int) = {
   mod = (x, y) => modInt(x, y)
 }
 
-Eq(Int8) = impl {
+impl Eq(Int8) = {
   eq = (x, y) => eqInt8(x, y)
 }
 
-Eq(Int16) = impl {
+impl Eq(Int16) = {
   eq = (x, y) => eqInt16(x, y)
 }
 
-Eq(Int32) = impl {
+impl Eq(Int32) = {
   eq = (x, y) => eqInt32(x, y)
 }
 
-Eq(Int64) = impl {
+impl Eq(Int64) = {
   eq = (x, y) => eqInt64(x, y)
 }
 
-Eq(UInt8) = impl {
+impl Eq(UInt8) = {
   eq = (x, y) => eqUInt8(x, y)
 }
 
-Eq(UInt16) = impl {
+impl Eq(UInt16) = {
   eq = (x, y) => eqUInt16(x, y)
 }
 
-Eq(UInt32) = impl {
+impl Eq(UInt32) = {
   eq = (x, y) => eqUInt32(x, y)
 }
 
-Eq(UInt64) = impl {
+impl Eq(UInt64) = {
   eq = (x, y) => eqUInt64(x, y)
 }
 
-Eq(Float32) = impl {
+impl Eq(Float32) = {
   eq = (x, y) => eqFloat32(x, y)
 }
 
-Ord(Int8) = impl {
+impl Ord(Int8) = {
   less = (x, y) => ltInt8(x, y)
 }
 
-Ord(Int16) = impl {
+impl Ord(Int16) = {
   less = (x, y) => ltInt16(x, y)
 }
 
-Ord(Int32) = impl {
+impl Ord(Int32) = {
   less = (x, y) => ltInt32(x, y)
 }
 
-Ord(Int64) = impl {
+impl Ord(Int64) = {
   less = (x, y) => ltInt64(x, y)
 }
 
-Ord(UInt8) = impl {
+impl Ord(UInt8) = {
   less = (x, y) => ltUInt8(x, y)
 }
 
-Ord(UInt16) = impl {
+impl Ord(UInt16) = {
   less = (x, y) => ltUInt16(x, y)
 }
 
-Ord(UInt32) = impl {
+impl Ord(UInt32) = {
   less = (x, y) => ltUInt32(x, y)
 }
 
-Ord(UInt64) = impl {
+impl Ord(UInt64) = {
   less = (x, y) => ltUInt64(x, y)
 }
 
-Ord(Float32) = impl {
+impl Ord(Float32) = {
   less = (x, y) => ltFloat32(x, y)
 }
 
-Add(Int8) = impl {
+impl Add(Int8) = {
   add = (x, y) => addInt8(x, y)
 }
 
-Add(Int16) = impl {
+impl Add(Int16) = {
   add = (x, y) => addInt16(x, y)
 }
 
-Add(Int32) = impl {
+impl Add(Int32) = {
   add = (x, y) => addInt32(x, y)
 }
 
-Add(Int64) = impl {
+impl Add(Int64) = {
   add = (x, y) => addInt64(x, y)
 }
 
-Add(UInt8) = impl {
+impl Add(UInt8) = {
   add = (x, y) => addUInt8(x, y)
 }
 
-Add(UInt16) = impl {
+impl Add(UInt16) = {
   add = (x, y) => addUInt16(x, y)
 }
 
-Add(UInt32) = impl {
+impl Add(UInt32) = {
   add = (x, y) => addUInt32(x, y)
 }
 
-Add(UInt64) = impl {
+impl Add(UInt64) = {
   add = (x, y) => addUInt64(x, y)
 }
 
-Add(Float32) = impl {
+impl Add(Float32) = {
   add = (x, y) => addFloat32(x, y)
 }
 
-Num(Int) = impl {
+impl Num(Int) = {
   fromInt = x => x
 }
 
-Num(Float) = impl {
+impl Num(Float) = {
   fromInt = x => floatFromInt(x)
 }
 
-Num(Float32) = impl {
+impl Num(Float32) = {
   fromInt = x => float32FromInt(x)
 }
 
-Num(Int8) = impl {
+impl Num(Int8) = {
   fromInt = x => intToInt8(x)
 }
 
-Num(Int16) = impl {
+impl Num(Int16) = {
   fromInt = x => intToInt16(x)
 }
 
-Num(Int32) = impl {
+impl Num(Int32) = {
   fromInt = x => intToInt32(x)
 }
 
-Num(Int64) = impl {
+impl Num(Int64) = {
   fromInt = x => intToInt64(x)
 }
 
-Num(UInt8) = impl {
+impl Num(UInt8) = {
   fromInt = x => intToUInt8(x)
 }
 
-Num(UInt16) = impl {
+impl Num(UInt16) = {
   fromInt = x => intToUInt16(x)
 }
 
-Num(UInt32) = impl {
+impl Num(UInt32) = {
   fromInt = x => intToUInt32(x)
 }
 
-Num(UInt64) = impl {
+impl Num(UInt64) = {
   fromInt = x => intToUInt64(x)
 }
 
-Mul(Int8) = impl {
+impl Mul(Int8) = {
   mul = (x, y) => mulInt8(x, y)
 }
 
-Mul(Int16) = impl {
+impl Mul(Int16) = {
   mul = (x, y) => mulInt16(x, y)
 }
 
-Mul(Int32) = impl {
+impl Mul(Int32) = {
   mul = (x, y) => mulInt32(x, y)
 }
 
-Mul(Int64) = impl {
+impl Mul(Int64) = {
   mul = (x, y) => mulInt64(x, y)
 }
 
-Mul(UInt8) = impl {
+impl Mul(UInt8) = {
   mul = (x, y) => mulUInt8(x, y)
 }
 
-Mul(UInt16) = impl {
+impl Mul(UInt16) = {
   mul = (x, y) => mulUInt16(x, y)
 }
 
-Mul(UInt32) = impl {
+impl Mul(UInt32) = {
   mul = (x, y) => mulUInt32(x, y)
 }
 
-Mul(UInt64) = impl {
+impl Mul(UInt64) = {
   mul = (x, y) => mulUInt64(x, y)
 }
 
-Mul(Float32) = impl {
+impl Mul(Float32) = {
   mul = (x, y) => mulFloat32(x, y)
 }
 
-Neg(Int8) = impl {
+impl Neg(Int8) = {
   neg = x => negInt8(x)
 }
 
-Neg(Int16) = impl {
+impl Neg(Int16) = {
   neg = x => negInt16(x)
 }
 
-Neg(Int32) = impl {
+impl Neg(Int32) = {
   neg = x => negInt32(x)
 }
 
-Neg(Int64) = impl {
+impl Neg(Int64) = {
   neg = x => negInt64(x)
 }
 
-Neg(UInt8) = impl {
+impl Neg(UInt8) = {
   neg = x => negUInt8(x)
 }
 
-Neg(UInt16) = impl {
+impl Neg(UInt16) = {
   neg = x => negUInt16(x)
 }
 
-Neg(UInt32) = impl {
+impl Neg(UInt32) = {
   neg = x => negUInt32(x)
 }
 
-Neg(UInt64) = impl {
+impl Neg(UInt64) = {
   neg = x => negUInt64(x)
 }
 
-Neg(Float32) = impl {
+impl Neg(Float32) = {
   neg = x => negFloat32(x)
 }
 
-Div(Int8) = impl {
+impl Div(Int8) = {
   div = (x, y) => divInt8(x, y)
 }
 
-Div(Int16) = impl {
+impl Div(Int16) = {
   div = (x, y) => divInt16(x, y)
 }
 
-Div(Int32) = impl {
+impl Div(Int32) = {
   div = (x, y) => divInt32(x, y)
 }
 
-Div(Int64) = impl {
+impl Div(Int64) = {
   div = (x, y) => divInt64(x, y)
 }
 
-Div(UInt8) = impl {
+impl Div(UInt8) = {
   div = (x, y) => divUInt8(x, y)
 }
 
-Div(UInt16) = impl {
+impl Div(UInt16) = {
   div = (x, y) => divUInt16(x, y)
 }
 
-Div(UInt32) = impl {
+impl Div(UInt32) = {
   div = (x, y) => divUInt32(x, y)
 }
 
-Div(UInt64) = impl {
+impl Div(UInt64) = {
   div = (x, y) => divUInt64(x, y)
 }
 
-Div(Float32) = impl {
+impl Div(Float32) = {
   div = (x, y) => divFloat32(x, y)
 }
 
-Mod(Int8) = impl {
+impl Mod(Int8) = {
   mod = (x, y) => modInt8(x, y)
 }
 
-Mod(Int16) = impl {
+impl Mod(Int16) = {
   mod = (x, y) => modInt16(x, y)
 }
 
-Mod(Int32) = impl {
+impl Mod(Int32) = {
   mod = (x, y) => modInt32(x, y)
 }
 
-Mod(Int64) = impl {
+impl Mod(Int64) = {
   mod = (x, y) => modInt64(x, y)
 }
 
-Mod(UInt8) = impl {
+impl Mod(UInt8) = {
   mod = (x, y) => modUInt8(x, y)
 }
 
-Mod(UInt16) = impl {
+impl Mod(UInt16) = {
   mod = (x, y) => modUInt16(x, y)
 }
 
-Mod(UInt32) = impl {
+impl Mod(UInt32) = {
   mod = (x, y) => modUInt32(x, y)
 }
 
-Mod(UInt64) = impl {
+impl Mod(UInt64) = {
   mod = (x, y) => modUInt64(x, y)
 }
 
 namespace String = {
-  oracle length: String -> Nat,
-  oracle charAt: (Nat, String) -> Maybe(Char),
-  oracle toChars: String -> List(Char),
-  oracle fromChars: List(Char) -> String,
-  oracle substring: (Nat, Nat, String) -> String,
-  oracle lines: String -> List(String),
-  oracle words: String -> List(String),
-  oracle split: (String, String) -> List(String),
-  oracle join: (String, List(String)) -> String,
-  oracle trim: String -> String,
-  oracle startsWith: (String, String) -> Bool,
-  oracle endsWith: (String, String) -> Bool,
-  oracle toUpper: String -> String,
-  oracle toLower: String -> String,
-  oracle contains: (String, String) -> Bool
+  length: String -> Nat = oracle,
+  charAt: (Nat, String) -> Maybe(Char) = oracle,
+  toChars: String -> List(Char) = oracle,
+  fromChars: List(Char) -> String = oracle,
+  substring: (Nat, Nat, String) -> String = oracle,
+  lines: String -> List(String) = oracle,
+  words: String -> List(String) = oracle,
+  split: (String, String) -> List(String) = oracle,
+  join: (String, List(String)) -> String = oracle,
+  trim: String -> String = oracle,
+  startsWith: (String, String) -> Bool = oracle,
+  endsWith: (String, String) -> Bool = oracle,
+  toUpper: String -> String = oracle,
+  toLower: String -> String = oracle,
+  contains: (String, String) -> Bool = oracle
 }
 
 namespace Char = {
-  oracle isDigit: Char -> Bool,
-  oracle isAlpha: Char -> Bool,
-  oracle isSpace: Char -> Bool,
-  oracle toUpper: Char -> Char,
-  oracle toLower: Char -> Char,
-  oracle toInt: Char -> Int,
-  oracle fromInt: Int -> Maybe(Char)
+  isDigit: Char -> Bool = oracle,
+  isAlpha: Char -> Bool = oracle,
+  isSpace: Char -> Bool = oracle,
+  toUpper: Char -> Char = oracle,
+  toLower: Char -> Char = oracle,
+  toInt: Char -> Int = oracle,
+  fromInt: Int -> Maybe(Char) = oracle
 }
 
 lengthVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> Nat)
@@ -770,11 +770,11 @@ plus <- (@Z, b) => b <| (@S(a), b) => S(plus(a, b))
 mulNat: (Nat, Nat) -> Nat
 mulNat <- (@Z, _) => Z <| (@S(a), b) => plus(b, mulNat(a, b))
 
-Add(Nat) = impl {
+impl Add(Nat) = {
   add = (left, right) => plus(left, right)
 }
 
-Mul(Nat) = impl {
+impl Mul(Nat) = {
   mul = (left, right) => mulNat(left, right)
 }
 
@@ -877,52 +877,52 @@ eqReadLine <-
   <| (@Failed(a), @Failed(b)) => eqIOError(a, b)
   <| (_, _) => False
 
-Eq(Nat) = impl {
+impl Eq(Nat) = {
   eq = (left, right) => eqNat(left, right)
 }
 
-Ord(Nat) = impl {
+impl Ord(Nat) = {
   less = (left, right) => lessNat(left, right)
 }
 
-Eq(Unit) = impl {
+impl Eq(Unit) = {
   eq = (left, right) => True
 }
 
-Ord(Bool) = impl {
+impl Ord(Bool) = {
   less = (left, right) => if left then False else right
 }
 
-Eq(List(A)) = impl <A: Type | Eq(A)> {
+impl <A: Type | Eq(A)> Eq(List(A)) = {
   eq = (left, right) => eqList<A>(left, right)
 }
 
-Ord(List(A)) = impl <A: Type | Ord(A)> {
+impl <A: Type | Ord(A)> Ord(List(A)) = {
   less = (left, right) => lessList<A>(left, right)
 }
 
-Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
+impl <A: Type | Eq(A)> Eq(Maybe(A)) = {
   eq = (left, right) => eqMaybe<A>(left, right)
 }
 
-Ord(Maybe(A)) = impl <A: Type | Ord(A)> {
+impl <A: Type | Ord(A)> Ord(Maybe(A)) = {
   less = (left, right) => lessMaybe<A>(left, right)
 }
 
-Eq(Result(A, E)) = impl <A: Type, E: Type | Eq(A) & Eq(E)> {
+impl <A: Type, E: Type | Eq(A) & Eq(E)> Eq(Result(A, E)) = {
   eq = (left, right) => eqResult<A, E>(left, right)
 }
 
-Ord(Result(A, E)) = impl <A: Type, E: Type | Ord(A) & Ord(E)> {
+impl <A: Type, E: Type | Ord(A) & Ord(E)> Ord(Result(A, E)) = {
   less = (left, right) => lessResult<A, E>(left, right)
 }
 
-Eq(Pair(A, B)) = impl <A: Type, B: Type | Eq(A) & Eq(B)> {
+impl <A: Type, B: Type | Eq(A) & Eq(B)> Eq(Pair(A, B)) = {
   eq = (left, right) =>
     eq(left.first, right.first) && eq(left.second, right.second)
 }
 
-Ord(Pair(A, B)) = impl <A: Type, B: Type | Ord(A) & Ord(B)> {
+impl <A: Type, B: Type | Ord(A) & Ord(B)> Ord(Pair(A, B)) = {
   less = (left, right) =>
     if less(left.first, right.first) then
       True
@@ -932,11 +932,11 @@ Ord(Pair(A, B)) = impl <A: Type, B: Type | Ord(A) & Ord(B)> {
       less(left.second, right.second)
 }
 
-Eq(Vect(n, A)) = impl <n: Nat, A: Type | Eq(A)> {
+impl <n: Nat, A: Type | Eq(A)> Eq(Vect(n, A)) = {
   eq = (left, right) => eqList<A>(toListVect<A>(left), toListVect<A>(right))
 }
 
-Eq(Array(n, A)) = impl <n: Nat, A: Type | Eq(A)> {
+impl <n: Nat, A: Type | Eq(A)> Eq(Array(n, A)) = {
   eq = (left, right) =>
     eqList<A>(
       toListVect<A>(Array.toVect(left)),
@@ -944,11 +944,11 @@ Eq(Array(n, A)) = impl <n: Nat, A: Type | Eq(A)> {
     )
 }
 
-Eq(IOError) = impl {
+impl Eq(IOError) = {
   eq = (left, right) => eqIOError(left, right)
 }
 
-Eq(ReadLine) = impl {
+impl Eq(ReadLine) = {
   eq = (left, right) => eqReadLine(left, right)
 }
 
@@ -1529,27 +1529,27 @@ Zip = interface (F: (A: Type) -> Type) => {
   zipWith: <A: Type, B: Type, C: Type>((A, B) -> C, F(A), F(B)) -> F(C)
 }
 
-Show(Int) = impl {
+impl Show(Int) = {
   show = x => showInt(x)
 }
 
-Show(Float) = impl {
+impl Show(Float) = {
   show = x => showFloat(x)
 }
 
-Show(String) = impl {
+impl Show(String) = {
   show = x => showStringLiteral(x)
 }
 
-Show(Bool) = impl {
+impl Show(Bool) = {
   show = x => showBool(x)
 }
 
-Show(Unit) = impl {
+impl Show(Unit) = {
   show = unit => "{}"
 }
 
-Show(Nat) = impl {
+impl Show(Nat) = {
   show = n => showInt(natToInt(n))
 }
 
@@ -1559,15 +1559,15 @@ finToInt <-
   <| (@S(k), @FZ) => 0
   <| (@S(k), @FS(r)) => 1 + finToInt(k, r)
 
-Show(Fin(n)) = impl <n: Nat> {
+impl <n: Nat> Show(Fin(n)) = {
   show = f => showInt(finToInt(n, f))
 }
 
-Show(List(A)) = impl <A: Type | Show(A)> {
+impl <A: Type | Show(A)> Show(List(A)) = {
   show = xs => "[" + showListItems<A>(xs) + "]"
 }
 
-Show(Maybe(A)) = impl <A: Type | Show(A)> {
+impl <A: Type | Show(A)> Show(Maybe(A)) = {
   show = m =>
     m |> (
       (@Some(x)) => "Some(" + show(x) + ")"
@@ -1575,7 +1575,7 @@ Show(Maybe(A)) = impl <A: Type | Show(A)> {
     )
 }
 
-Show(Result(A, E)) = impl <A: Type, E: Type | Show(A) & Show(E)> {
+impl <A: Type, E: Type | Show(A) & Show(E)> Show(Result(A, E)) = {
   show = r =>
     r |> (
       (@Err(e)) => "Err(" + show(e) + ")"
@@ -1583,12 +1583,12 @@ Show(Result(A, E)) = impl <A: Type, E: Type | Show(A) & Show(E)> {
     )
 }
 
-Show(Pair(A, B)) = impl <A: Type, B: Type | Show(A) & Show(B)> {
+impl <A: Type, B: Type | Show(A) & Show(B)> Show(Pair(A, B)) = {
   show = p =>
     "{ first = " + show(p.first) + ", second = " + show(p.second) + " }"
 }
 
-Show(IOError) = impl {
+impl Show(IOError) = {
   show = error =>
     error |> (
       (@NotFound(path)) => "NotFound(" + show(path) + ")"
@@ -1598,7 +1598,7 @@ Show(IOError) = impl {
     )
 }
 
-Show(ReadLine) = impl {
+impl Show(ReadLine) = {
   show = line =>
     line |> (
       (@Line(text)) => "Line(" + show(text) + ")"
@@ -1607,11 +1607,11 @@ Show(ReadLine) = impl {
     )
 }
 
-Show(Vect(n, A)) = impl <n: Nat, A: Type | Show(A)> {
+impl <n: Nat, A: Type | Show(A)> Show(Vect(n, A)) = {
   show = xs => "[" + showListItems<A>(toListVect<A>(xs)) + "]"
 }
 
-Show(Array(n, A)) = impl <n: Nat, A: Type | Show(A)> {
+impl <n: Nat, A: Type | Show(A)> Show(Array(n, A)) = {
   show = arr => "[" + showListItems<A>(toListVect<A>(Array.toVect(arr))) + "]"
 }
 
@@ -1636,63 +1636,63 @@ hashString = x =>
     String.toChars(x)
   )
 
-Hash(Int) = impl {
+impl Hash(Int) = {
   hash = x => x
 }
 
-Hash(Float) = impl {
+impl Hash(Float) = {
   hash = x => hashString(formatFloatFixed(x, 6))
 }
 
-Hash(String) = impl {
+impl Hash(String) = {
   hash = x => hashString(x)
 }
 
-Hash(Bool) = impl {
+impl Hash(Bool) = {
   hash = x => if x then 1 else 0
 }
 
-Hash(Nat) = impl {
+impl Hash(Nat) = {
   hash = n => natToInt(n)
 }
 
-Hash(Unit) = impl {
+impl Hash(Unit) = {
   hash = unit => 0
 }
 
-Hash(Int8) = impl {
+impl Hash(Int8) = {
   hash = x => int8ToInt(x)
 }
 
-Hash(Int16) = impl {
+impl Hash(Int16) = {
   hash = x => int16ToInt(x)
 }
 
-Hash(Int32) = impl {
+impl Hash(Int32) = {
   hash = x => int32ToInt(x)
 }
 
-Hash(Int64) = impl {
+impl Hash(Int64) = {
   hash = x => int64ToInt(x)
 }
 
-Hash(UInt8) = impl {
+impl Hash(UInt8) = {
   hash = x => uint8ToInt(x)
 }
 
-Hash(UInt16) = impl {
+impl Hash(UInt16) = {
   hash = x => uint16ToInt(x)
 }
 
-Hash(UInt32) = impl {
+impl Hash(UInt32) = {
   hash = x => uint32ToInt(x)
 }
 
-Hash(UInt64) = impl {
+impl Hash(UInt64) = {
   hash = x => uint64ToInt(x)
 }
 
-Hash(Float32) = impl {
+impl Hash(Float32) = {
   hash = x => hash(float32ToFloat(x))
 }
 
@@ -1703,11 +1703,11 @@ hashListAcc <- <A: Type | Hash(A)>(
     hashListAcc<A>(xs, (acc * 31 + hash(x)) % 1000000007)
 )
 
-Hash(List(A)) = impl <A: Type | Hash(A)> {
+impl <A: Type | Hash(A)> Hash(List(A)) = {
   hash = xs => hashListAcc<A>(xs, 17)
 }
 
-Hash(Maybe(A)) = impl <A: Type | Hash(A)> {
+impl <A: Type | Hash(A)> Hash(Maybe(A)) = {
   hash = m =>
     m |> (
       (@Some(x)) => (31 + hash(x)) % 1000000007
@@ -1715,7 +1715,7 @@ Hash(Maybe(A)) = impl <A: Type | Hash(A)> {
     )
 }
 
-Hash(Result(A, E)) = impl <A: Type, E: Type | Hash(A) & Hash(E)> {
+impl <A: Type, E: Type | Hash(A) & Hash(E)> Hash(Result(A, E)) = {
   hash = r =>
     r |> (
       (@Err(e)) => (17 + hash(e)) % 1000000007
@@ -1723,167 +1723,167 @@ Hash(Result(A, E)) = impl <A: Type, E: Type | Hash(A) & Hash(E)> {
     )
 }
 
-Hash(Pair(A, B)) = impl <A: Type, B: Type | Hash(A) & Hash(B)> {
+impl <A: Type, B: Type | Hash(A) & Hash(B)> Hash(Pair(A, B)) = {
   hash = p => (hash(p.first) * 31 + hash(p.second)) % 1000000007
 }
 
-Eq(Char) = impl {
+impl Eq(Char) = {
   eq = (x, y) => eqChar(x, y)
 }
 
-Ord(Char) = impl {
+impl Ord(Char) = {
   less = (x, y) => ltChar(x, y)
 }
 
-Hash(Char) = impl {
+impl Hash(Char) = {
   hash = x => hashChar(x)
 }
 
-Show(Char) = impl {
+impl Show(Char) = {
   show = x => showCharLiteral(x)
 }
 
-Show(Int8) = impl {
+impl Show(Int8) = {
   show = x => showInt8(x)
 }
 
-Show(Int16) = impl {
+impl Show(Int16) = {
   show = x => showInt16(x)
 }
 
-Show(Int32) = impl {
+impl Show(Int32) = {
   show = x => showInt32(x)
 }
 
-Show(Int64) = impl {
+impl Show(Int64) = {
   show = x => showInt64(x)
 }
 
-Show(UInt8) = impl {
+impl Show(UInt8) = {
   show = x => showUInt8(x)
 }
 
-Show(UInt16) = impl {
+impl Show(UInt16) = {
   show = x => showUInt16(x)
 }
 
-Show(UInt32) = impl {
+impl Show(UInt32) = {
   show = x => showUInt32(x)
 }
 
-Show(UInt64) = impl {
+impl Show(UInt64) = {
   show = x => showUInt64(x)
 }
 
-Show(Float32) = impl {
+impl Show(Float32) = {
   show = x => showFloat32(x)
 }
 
-Cast(Int, Float) = impl {
+impl Cast(Int, Float) = {
   cast = x => floatFromInt(x)
 }
 
-Cast(Int, Float32) = impl {
+impl Cast(Int, Float32) = {
   cast = x => float32FromInt(x)
 }
 
-Cast(Float32, Float) = impl {
+impl Cast(Float32, Float) = {
   cast = x => float32ToFloat(x)
 }
 
-Cast(Float, Float32) = impl {
+impl Cast(Float, Float32) = {
   cast = x => floatToFloat32(x)
 }
 
-Cast(Int, Int8) = impl {
+impl Cast(Int, Int8) = {
   cast = x => intToInt8(x)
 }
 
-Cast(Int, Int16) = impl {
+impl Cast(Int, Int16) = {
   cast = x => intToInt16(x)
 }
 
-Cast(Int, Int32) = impl {
+impl Cast(Int, Int32) = {
   cast = x => intToInt32(x)
 }
 
-Cast(Int, Int64) = impl {
+impl Cast(Int, Int64) = {
   cast = x => intToInt64(x)
 }
 
-Cast(Int, UInt8) = impl {
+impl Cast(Int, UInt8) = {
   cast = x => intToUInt8(x)
 }
 
-Cast(Int, UInt16) = impl {
+impl Cast(Int, UInt16) = {
   cast = x => intToUInt16(x)
 }
 
-Cast(Int, UInt32) = impl {
+impl Cast(Int, UInt32) = {
   cast = x => intToUInt32(x)
 }
 
-Cast(Int, UInt64) = impl {
+impl Cast(Int, UInt64) = {
   cast = x => intToUInt64(x)
 }
 
-Cast(Int8, Int) = impl {
+impl Cast(Int8, Int) = {
   cast = x => int8ToInt(x)
 }
 
-Cast(Int16, Int) = impl {
+impl Cast(Int16, Int) = {
   cast = x => int16ToInt(x)
 }
 
-Cast(Int32, Int) = impl {
+impl Cast(Int32, Int) = {
   cast = x => int32ToInt(x)
 }
 
-Cast(Int64, Int) = impl {
+impl Cast(Int64, Int) = {
   cast = x => int64ToInt(x)
 }
 
-Cast(UInt8, Int) = impl {
+impl Cast(UInt8, Int) = {
   cast = x => uint8ToInt(x)
 }
 
-Cast(UInt16, Int) = impl {
+impl Cast(UInt16, Int) = {
   cast = x => uint16ToInt(x)
 }
 
-Cast(UInt32, Int) = impl {
+impl Cast(UInt32, Int) = {
   cast = x => uint32ToInt(x)
 }
 
-Cast(UInt64, Int) = impl {
+impl Cast(UInt64, Int) = {
   cast = x => uint64ToInt(x)
 }
 
 lengthString: String -> Nat = s => String.length(s)
 
-Sized(List(A)) = impl <A: Type> {
+impl <A: Type> Sized(List(A)) = {
   length = xs => lengthList<A>(xs)
 }
 
-Sized(String) = impl {
+impl Sized(String) = {
   length = xs => lengthString(xs)
 }
 
-Functor(List) = impl {
+impl Functor(List) = {
   map = <A: Type, B: Type>(f, xs) => mapList<A, B>(f, xs)
 }
 
-Functor(Maybe) = impl {
+impl Functor(Maybe) = {
   map = <A: Type, B: Type>(f, m) => mapMaybe<A, B>(f, m)
 }
 
-Applicative(List) = impl {
+impl Applicative(List) = {
   pure = <A: Type>(x) => Cons(x, Nil),
   ap = <A: Type, B: Type>(fs, xs) =>
     flatMapList<A -> B, B>(f => mapList<A, B>(f, xs), fs)
 }
 
-Applicative(Maybe) = impl {
+impl Applicative(Maybe) = {
   pure = <A: Type>(x) => Some(x),
   ap = <A: Type, B: Type>(mf, mx) =>
     mf |> (
@@ -1892,24 +1892,24 @@ Applicative(Maybe) = impl {
     )
 }
 
-Monad(List) = impl {
+impl Monad(List) = {
   flatMap = <A: Type, B: Type>(f, xs) => flatMapList<A, B>(f, xs)
 }
 
-Monad(Maybe) = impl {
+impl Monad(Maybe) = {
   flatMap = <A: Type, B: Type>(f, m) => flatMapMaybe<A, B>(f, m)
 }
 
-Zip(List) = impl {
+impl Zip(List) = {
   zipWith = <A: Type, B: Type, C: Type>(f, xs, ys) =>
     zipWithList<A, B, C>(f, xs, ys)
 }
 
-Functor((A: Type) => Result(A, E)) = impl <E: Type> {
+impl <E: Type> Functor((A: Type) => Result(A, E)) = {
   map = <A: Type, B: Type>(f, r) => mapResult<A, B, E>(f, r)
 }
 
-Applicative((A: Type) => Result(A, E)) = impl <E: Type> {
+impl <E: Type> Applicative((A: Type) => Result(A, E)) = {
   pure = <A: Type>(x) => Ok(x),
   ap = <A: Type, B: Type>(mf, mx) =>
     mf |> (
@@ -1918,46 +1918,46 @@ Applicative((A: Type) => Result(A, E)) = impl <E: Type> {
     )
 }
 
-Monad((A: Type) => Result(A, E)) = impl <E: Type> {
+impl <E: Type> Monad((A: Type) => Result(A, E)) = {
   flatMap = <A: Type, B: Type>(f, r) => flatMapResult<A, B, E>(f, r)
 }
 
-Functor((A: Type) => Vect(n, A)) = impl <n: Nat> {
+impl <n: Nat> Functor((A: Type) => Vect(n, A)) = {
   map = <A: Type, B: Type>(f, xs) => mapVect<A, B, n>(f, xs)
 }
 
-Applicative((A: Type) => Vect(n, A)) = impl <n: Nat> {
+impl <n: Nat> Applicative((A: Type) => Vect(n, A)) = {
   pure = <A: Type>(x) => replicate<A>(n, x),
   ap = <A: Type, B: Type>(fs, xs) =>
     zipWithVect<A -> B, A, B, n>((f, x) => f(x), fs, xs)
 }
 
-Zip((A: Type) => Vect(n, A)) = impl <n: Nat> {
+impl <n: Nat> Zip((A: Type) => Vect(n, A)) = {
   zipWith = <A: Type, B: Type, C: Type>(f, xs, ys) =>
     zipWithVect<A, B, C, n>(f, xs, ys)
 }
 
-Sized(Vect(n, A)) = impl <n: Nat, A: Type> {
+impl <n: Nat, A: Type> Sized(Vect(n, A)) = {
   length = xs => lengthVect<A>(xs)
 }
 
-Sized(Array(n, A)) = impl <n: Nat, A: Type> {
+impl <n: Nat, A: Type> Sized(Array(n, A)) = {
   length = arr => lengthArray<A>(arr)
 }
 
-Listable(List(A), A) = impl <A: Type> {
+impl <A: Type> Listable(List(A), A) = {
   toList = xs => xs
 }
 
-Listable(String, Char) = impl {
+impl Listable(String, Char) = {
   toList = xs => String.toChars(xs)
 }
 
-Listable(Vect(n, A), A) = impl <n: Nat, A: Type> {
+impl <n: Nat, A: Type> Listable(Vect(n, A), A) = {
   toList = xs => toListVect<A>(xs)
 }
 
-Listable(Array(n, A), A) = impl <n: Nat, A: Type> {
+impl <n: Nat, A: Type> Listable(Array(n, A), A) = {
   toList = arr => toListVect<A>(Array.toVect(arr))
 }
 
@@ -1973,19 +1973,19 @@ foreach: <T: Type, A: Type | Listable(T, A)>(A -> affine IO -> affine IO, T) ->
 foreach = <T: Type, A: Type | Listable(T, A)>(f, container) =>
   foreachList<A>(f, toList(container))
 
-Head(List(A), A) = impl <A: Type> {
+impl <A: Type> Head(List(A), A) = {
   head = xs => headList<A>(xs)
 }
 
-Head(Vect(n, A), A) = impl <n: Nat, A: Type> {
+impl <n: Nat, A: Type> Head(Vect(n, A), A) = {
   head = xs => headVect<A>(xs)
 }
 
-Tail(List(A)) = impl <A: Type> {
+impl <A: Type> Tail(List(A)) = {
   tail = xs => tailList<A>(xs)
 }
 
-Append(List(A)) = impl <A: Type> {
+impl <A: Type> Append(List(A)) = {
   append = (xs, ys) => appendList<A>(xs, ys)
 }
 
@@ -2096,11 +2096,11 @@ decEqBool <-
 
 DecEq = interface (A: Type) => { decEq: (x: A, y: A) -> Dec(Equal(x, y)) }
 
-DecEq(Nat) = impl {
+impl DecEq(Nat) = {
   decEq = decEqNat
 }
 
-DecEq(Bool) = impl {
+impl DecEq(Bool) = {
   decEq = decEqBool
 }
 
@@ -2147,7 +2147,7 @@ decEqList <- <A: Type | DecEq(A)>(
     )
 )
 
-DecEq(List(A)) = impl <A: Type | DecEq(A)> {
+impl <A: Type | DecEq(A)> DecEq(List(A)) = {
   decEq = (left, right) => decEqList<A>(left, right)
 }
 
@@ -2307,14 +2307,14 @@ wfRecUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type>(
 wfRecUnfold = <A: Type, R: (A, A) -> Type, B: A -> Type>(wf, step, x) =>
   wfRecAccUnfold<A, R, B>(wf, step, x, wf(x))
 
-oracle Positive: Int -> Type
+Positive: Int -> Type = oracle
 
-oracle decPositive: (n: Int) -> Dec(Positive(n))
+decPositive: (n: Int) -> Dec(Positive(n)) = oracle
 
-oracle intMeasure: total (Int -> Nat)
+intMeasure: total (Int -> Nat) = oracle
 
-oracle intMeasureStep: (n: Int, erase Positive(n)) ->
-  erase Less(intMeasure(addInt(n, negInt(1))), intMeasure(n))
+intMeasureStep: (n: Int, erase Positive(n)) ->
+  erase Less(intMeasure(addInt(n, negInt(1))), intMeasure(n)) = oracle
 
 rangeUp: (Int, Nat) -> List(Int)
 rangeUp <-
@@ -2341,7 +2341,7 @@ namespace Int = {
   toNat = x => intMeasure(x)
 }
 
-Num(Nat) = impl {
+impl Num(Nat) = {
   fromInt = n => intMeasure(n)
 }
 

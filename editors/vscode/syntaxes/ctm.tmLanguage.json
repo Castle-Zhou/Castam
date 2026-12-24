@@ -139,7 +139,7 @@
         },
         {
           "name": "keyword.control.import.ctm",
-          "match": "\\b(?:import|importImpl|export|exportImpl)\\b"
+          "match": "\\b(?:import|export)\\b"
         },
         {
           "name": "storage.modifier.ctm",

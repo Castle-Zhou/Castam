@@ -752,7 +752,7 @@
                 (and (>= (length trimmed) (length keyword))
                      (string= keyword trimmed
                               :end2 (length keyword))))
-              '("import" "export" "oracle" "mutual" "namespace"))
+              '("import" "export" "impl" "mutual" "namespace"))
         (let ((length (length trimmed)))
           (and (plusp length)
                (or (alpha-char-p (char trimmed 0))

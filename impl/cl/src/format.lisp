@@ -942,16 +942,20 @@
               (ftext ": ")
               (fmt-node (surface-signature-annotation node) 0)))
     (surface-oracle
-     (fconcat (ftext "oracle ")
-              (ftext (surface-oracle-name node))
-              (ftext ": ")
-              (fmt-node (surface-oracle-annotation node) 0)))
+     (let ((annotation (surface-oracle-annotation node)))
+       (if (and annotation (not (surface-oracle-separated-p node)))
+           (fconcat (ftext (surface-oracle-name node))
+                    (ftext ": ")
+                    (fmt-node annotation 0)
+                    (ftext " = oracle"))
+           (fconcat (ftext (surface-oracle-name node))
+                    (ftext " = oracle")))))
     (surface-import
      (fconcat (ftext "import(")
               (ftext (fmt-string-literal (surface-import-path node)))
               (ftext ")")))
     (surface-import-impl
-     (fconcat (ftext "importImpl ")
+     (fconcat (ftext "import impl ")
               (ftext (fmt-string-literal (surface-import-impl-path node)))))
     (surface-export
      (let ((value (surface-export-value node)))
@@ -961,10 +965,10 @@
            (fconcat (ftext "export ") (fmt-node value 0)))))
     (surface-export-impl
      (if (surface-export-impl-path node)
-         (fconcat (ftext "exportImpl ")
+         (fconcat (ftext "export impl ")
                   (ftext (fmt-string-literal (surface-export-impl-path node))))
          (fconcat
-          (ftext "exportImpl ")
+          (ftext "export impl ")
           (fmt-delimited-doc "{" "}" (surface-export-impl-items node)
                              :padding :space))))
     (surface-export-instance
@@ -978,11 +982,28 @@
                   (ftext " "))
                 head)))
     (surface-instance-binding
-     (fmt-prefix-body-doc
-      (fconcat (fmt-node (surface-instance-binding-head node) 0)
-               (ftext " ="))
-      (fmt-node (surface-instance-binding-implementation node) 0)
-      :style :inline))
+     (let* ((implementation (surface-instance-binding-implementation node))
+            (header (fmt-implicit-header
+                     (surface-impl-implicit-parameters implementation)
+                     (surface-impl-implicit-constraints implementation)))
+            (header-width (fmt-doc-flat-width header 100000))
+            (body (surface-impl-body implementation)))
+       (fmt-prefix-body-doc
+        (fconcat (ftext "impl ")
+                 (when (and header-width (plusp header-width))
+                   (fconcat header (ftext " ")))
+                 (fmt-node (surface-instance-binding-head node) 0)
+                 (ftext " ="))
+        (if (surface-combination-p body)
+            (fmt-comment-wrap
+             body
+             (fmt-delimited-doc
+              "{" "}"
+              (surface-combination-keys body)
+              :padding :space
+              :layout :expand))
+            (fmt-node body 0))
+        :style :inline)))
     (surface-namespace
      (fmt-prefix-body-doc
       (fconcat (ftext "namespace ")
@@ -1160,9 +1181,12 @@
 
 (defun fmt-program-signature-pair-p (previous current)
   (and (surface-signature-p previous)
-       (surface-binding-p current)
-       (string= (surface-signature-name previous)
-                (surface-binding-name current))))
+       (or (and (surface-binding-p current)
+                (string= (surface-signature-name previous)
+                         (surface-binding-name current)))
+           (and (surface-oracle-p current)
+                (string= (surface-signature-name previous)
+                         (surface-oracle-name current))))))
 
 (defun fmt-program-same-group-p (previous current)
   (let ((previous-group (fmt-program-item-group previous))

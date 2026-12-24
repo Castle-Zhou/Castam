@@ -87,11 +87,11 @@ difference = <A: Type>(left, right) =>
     hashSetItems<A>(left)
   )
 
-Sized(HashSet(A)) = impl <A: Type> {
+impl <A: Type> Sized(HashSet(A)) = {
   length = s => lengthList<A>(hashSetItems<A>(s))
 }
 
-Listable(HashSet(A), A) = impl <A: Type> {
+impl <A: Type> Listable(HashSet(A), A) = {
   toList = s => hashSetItems<A>(s)
 }
 
@@ -112,4 +112,4 @@ export {
   filterSet
 }
 
-exportImpl { <A: Type> Sized(HashSet(A)), <A: Type> Listable(HashSet(A), A) }
+export impl { <A: Type> Sized(HashSet(A)), <A: Type> Listable(HashSet(A), A) }

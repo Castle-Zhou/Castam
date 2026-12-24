@@ -1,5 +1,5 @@
 import("std/sequence")
-importImpl "std/sequence"
+import impl "std/sequence"
 
 main: () -> List(Int) = () =>
   let a = fromList<Int>([1, 2]) in

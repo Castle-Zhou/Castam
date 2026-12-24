@@ -1,9 +1,9 @@
 Q @ { Queue } = import("std/queue")
-importImpl "std/queue"
+import impl "std/queue"
 D @ { Deque } = import("std/deque")
-importImpl "std/deque"
+import impl "std/deque"
 St @ { Stack } = import("std/stack")
-importImpl "std/stack"
+import impl "std/stack"
 
 PrintJob = { name: String, pages: Int }
 

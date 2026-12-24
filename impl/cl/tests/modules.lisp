@@ -158,7 +158,7 @@ main: () -> Int = () => 1"))
 main: () -> Int = () => 1"))
          (dpath (merge-pathnames "dev.d.ctm" declaration-only-root)))
     (with-open-file (output dpath :direction :output :if-exists :supersede)
-      (write-string "oracle Device: Type" output))
+      (write-string "Device: Type = oracle" output))
     (let ((result (castam:check-project declaration-only-root :module "main")))
       (is (eq :missing-module-implementation
               (modules-diagnostic-code result))))
@@ -191,18 +191,18 @@ main: () -> Int = () => 1")))
 (test modules-oracle-declarations-and-ffi-bindings
   (let* ((root (modules-temp-directory))
          (math-declaration
-           "oracle cSin: (Float) -> Float
-oracle cCos: (Float) -> Float")
+           "cSin: (Float) -> Float = oracle
+cCos: (Float) -> Float = oracle")
          (math-binding
            "target = \"native\"
 libraries = {
   libm = { name = \"m\", mode = \"dynamic\", search = [] }
 }
-oracle cSin = {
+cSin = oracle {
   library = \"libm\", symbol = \"sin\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }
-oracle cCos = {
+cCos = oracle {
   library = \"libm\", symbol = \"cos\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }")
@@ -232,21 +232,21 @@ cos: (Float) -> Float = x => cCos(x)
 sqrt: (Float) -> Float = x => sqrtForeign(x)
 export { sin, cos, sqrt }")
     (modules-write-file root "math.d.ctm"
-                       "oracle cSin: (Float) -> Float
-oracle cCos: (Float) -> Float
-oracle sqrtForeign: (Float) -> Float")
+                       "cSin: (Float) -> Float = oracle
+cCos: (Float) -> Float = oracle
+sqrtForeign: (Float) -> Float = oracle")
     (modules-write-file root "math.ffi.ctm"
                        "target = \"native\"
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
-oracle cSin = {
+cSin = oracle {
   library = \"libm\", symbol = \"sin\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }
-oracle cCos = {
+cCos = oracle {
   library = \"libm\", symbol = \"cos\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }
-oracle sqrtForeign = {
+sqrtForeign = oracle {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }")
@@ -256,25 +256,25 @@ oracle sqrtForeign = {
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let* ((root (modules-temp-directory))
          (device-declaration
-           "oracle Device: Type
-oracle deviceOpen: (String, affine IO) -> { device: linear Device, io: affine IO }
-oracle deviceClose: (linear Device, affine IO) -> affine IO")
+           "Device: Type = oracle
+deviceOpen: (String, affine IO) -> { device: linear Device, io: affine IO } = oracle
+deviceClose: (linear Device, affine IO) -> affine IO = oracle")
          (device-binding
            "target = \"native\"
 libraries = {
   devicelib = { name = \"mydevice\", mode = \"dynamic\", search = [] }
 }
-oracle Device = {
+Device = oracle {
   representation = \"opaque-handle\",
   table = \"device-handles\",
   cleanup = \"deviceClose\"
 }
-oracle deviceOpen = {
+deviceOpen = oracle {
   library = \"devicelib\", symbol = \"device_open\", abi = \"c\",
   purity = \"effect\", args = [\"utf8-string\"],
   result = { handle = \"Device\" }, failure = \"runtime-error\"
 }
-oracle deviceClose = {
+deviceClose = oracle {
   library = \"devicelib\", symbol = \"device_close\", abi = \"c\",
   purity = \"effect\", args = [{ handle = \"Device\" }],
   result = \"unit\", failure = \"runtime-error\"
@@ -294,13 +294,13 @@ export { Device, openDevice, closeDevice }"))
 
 (test modules-declaration-validation-classification
   (let* ((valid-source
-           "oracle Device: Type
+           "Device: Type = oracle
 f: (Int) -> Int
 Color = choice { Red, Green }
 Point = { x: Int, y: Int }
 BoxOf <- (A: Type) => choice { Box(A) }
 LocalSized = interface (A: Type) => { size: (A) -> Int }
-namespace Color = { oracle showColor: (Color) -> String }")
+namespace Color = { showColor: (Color) -> String = oracle }")
          (valid-program (parse-program-raw valid-source)))
     (multiple-value-bind (allowed diagnostics)
         (castam::validate-declaration-items
@@ -312,7 +312,7 @@ namespace Color = { oracle showColor: (Color) -> String }")
             (list "x = 1" :runtime-definition)
             (list "x: Int = 1" :runtime-definition)
             (list "f = (x: Int) => x + 1" :runtime-definition)
-            (list "x = impl {}" :impl)
+            (list "impl LocalSized(Int) = {}" :impl)
             (list "@Some(x) = Some(1)" :pattern-binding)
             (list "namespace PIN = { y = 1 }" :runtime-definition)))
     (let* ((source (first case))
@@ -330,8 +330,8 @@ namespace Color = { oracle showColor: (Color) -> String }")
                          (first diagnostics))
                         :kind)))))))
   (let ((program
-          (parse-program-raw "oracle Device: Type
-oracle Device: Type")))
+          (parse-program-raw "Device: Type = oracle
+Device: Type = oracle")))
     (multiple-value-bind (allowed diagnostics)
         (castam::validate-declaration-items
          (castam::surface-program-items program))
@@ -353,15 +353,15 @@ label: (Shape) -> String")
   <| (@Rect(w, h)) => w * h
 label = (@Circle(r)) => \"circle\"
   <| (@Rect(w, h)) => \"rect\"
-ShapeShow(Shape) = impl {
+impl ShapeShow(Shape) = {
   show = (@Circle(r)) => \"/\"
     <| (@Rect(w, h)) => \"[]\"
 }
 export { Shape, ShapeShow, area, label }
-exportImpl { ShapeShow(Shape) }")
+export impl { ShapeShow(Shape) }")
     (modules-write-file root "app.ctm"
                         "import(\"shape\")
-importImpl \"shape\"
+import impl \"shape\"
 main: () -> Int = () => area(Circle(3)) + area(Rect(2, 4))")
     (let ((checked (castam:check-project root :module "shape"))
           (value (castam:run-project root :module "app")))
@@ -523,12 +523,18 @@ f: (Int) -> Int")
     (castam::parse-ffi-manifest-source
      "oracle f = {
   library = \"lib\", symbol = \"f\", abi = \"c\",
+  purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
+}"))
+  (signals castam::parser-error
+    (castam::parse-ffi-manifest-source
+     "f = oracle {
+  library = \"lib\", symbol = \"f\", abi = \"c\",
   purity = \"pure\", args = [i64], result = i64, failure = \"none\"
 }"))
   (is (castam::ffi-manifest-p
        (castam::parse-ffi-manifest-source
         "target = \"native\"
-oracle f = {
+f = oracle {
   library = \"lib\", symbol = \"f\", abi = \"c\",
   purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
 }"))))
@@ -556,7 +562,7 @@ oracle f = {
 }"))
   (signals castam::parser-error
     (castam::parse-ffi-manifest-source
-     "oracle f = {
+     "f = oracle {
   library = \"lib\", symbol = \"f\", abi = \"c\",
   purity = \"pure\", args = \"i64\", result = \"i64\", failure = \"none\"
 }")))
@@ -564,11 +570,11 @@ oracle f = {
 (test modules-ffi-validation-errors
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "bad.d.ctm"
-                       "oracle bad: (affine IO) -> affine IO")
+                       "bad: (affine IO) -> affine IO = oracle")
     (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
-oracle bad = {
+bad = oracle {
   library = \"lib\", symbol = \"bad\", abi = \"c\",
   purity = \"pure\", args = [], result = \"unit\", failure = \"none\"
 }")
@@ -581,11 +587,11 @@ export { run }")
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "bad.d.ctm"
-                       "oracle bad: (Int) -> Int")
+                       "bad: (Int) -> Int = oracle")
     (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
-oracle bad = {
+bad = oracle {
   library = \"lib\", symbol = \"bad\", abi = \"c\",
   purity = \"effect\", args = [\"i64\"], result = \"i64\", failure = \"runtime-error\"
 }")
@@ -598,15 +604,15 @@ export { run }")
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "bad.d.ctm"
-                       "oracle Device: Type
-oracle peek: () -> Device")
+                       "Device: Type = oracle
+peek: () -> Device = oracle")
     (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
-oracle Device = {
+Device = oracle {
   representation = \"opaque-handle\", table = \"device-handles\"
 }
-oracle peek = {
+peek = oracle {
   library = \"lib\", symbol = \"peek\", abi = \"c\",
   purity = \"pure\", args = [], result = { handle = \"Device\" },
   failure = \"none\"
@@ -619,22 +625,22 @@ export { sample }")
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let* ((root (modules-temp-directory)))
-    (modules-write-file root "bad.d.ctm" "oracle f: (Int) -> Int")
+    (modules-write-file root "bad.d.ctm" "f: (Int) -> Int = oracle")
     (modules-write-file root "bad.ctm" "x: Int = 1")
     (is (eq :missing-ffi-binding
             (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let* ((root (modules-temp-directory)))
-    (modules-write-file root "bad.d.ctm" "oracle f: (Int) -> Int")
+    (modules-write-file root "bad.d.ctm" "f: (Int) -> Int = oracle")
     (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
-oracle f = {
+f = oracle {
   library = \"lib\", symbol = \"f\", abi = \"c\",
   purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
 }
-oracle extra = {
+extra = oracle {
   library = \"lib\", symbol = \"x\", abi = \"c\",
   purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
 }")
@@ -651,7 +657,7 @@ oracle extra = {
              (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let* ((root (modules-temp-directory)))
-    (modules-write-file root "bad.ctm" "oracle Device: Type
+    (modules-write-file root "bad.ctm" "Device: Type = oracle
 x: Int = 1")
     (is (eq :missing-ffi-binding
             (modules-diagnostic-code
@@ -661,7 +667,7 @@ x: Int = 1")
     (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
-oracle f = {
+f = oracle {
   library = \"lib\", symbol = \"f\", abi = \"c\",
   purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
 }")
@@ -890,11 +896,11 @@ main = w0 =>
 
 (test modules-ffi-runtime-call
   (let* ((root (modules-temp-directory)))
-    (modules-write-file root "calc.d.ctm" "oracle cSqrt: (Float) -> Float")
+    (modules-write-file root "calc.d.ctm" "cSqrt: (Float) -> Float = oracle")
     (modules-write-file root "calc.ffi.ctm"
                        "target = \"native\"
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
-oracle cSqrt = {
+cSqrt = oracle {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }")
@@ -909,11 +915,51 @@ main: () -> Float = () => sqrt(16.0)")
       (is (= 4.0d0 (castam::rt-float-value value))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let* ((root (modules-temp-directory)))
-    (modules-write-file root "bad.d.ctm" "oracle cNope: (Float) -> Float")
+    (modules-write-file root "calc.d.ctm" "cSqrt: (Float) -> Float")
+    (modules-write-file root "calc.ffi.ctm"
+                       "target = \"native\"
+libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+cSqrt = oracle {
+  library = \"libm\", symbol = \"sqrt\", abi = \"c\",
+  purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
+}")
+    (modules-write-file root "calc.ctm"
+                       "cSqrt = oracle
+sqrt: (Float) -> Float = x => cSqrt(x)
+export { sqrt }")
+    (modules-write-file root "main.ctm"
+                       "import(\"calc\")
+main: () -> Float = () => sqrt(25.0)")
+    (let ((value (castam:run-project root :module "main")))
+      (is (castam::rt-float-p value))
+      (is (= 5.0d0 (castam::rt-float-value value))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "calc.d.ctm" "cSqrt: (Float) -> Float
+cSqrt = oracle")
+    (modules-write-file root "calc.ffi.ctm"
+                       "target = \"native\"
+libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+cSqrt = oracle {
+  library = \"libm\", symbol = \"sqrt\", abi = \"c\",
+  purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
+}")
+    (modules-write-file root "calc.ctm"
+                       "sqrt: (Float) -> Float = x => cSqrt(x)
+export { sqrt }")
+    (modules-write-file root "main.ctm"
+                       "import(\"calc\")
+main: () -> Float = () => sqrt(36.0)")
+    (let ((value (castam:run-project root :module "main")))
+      (is (castam::rt-float-p value))
+      (is (= 6.0d0 (castam::rt-float-value value))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  (let* ((root (modules-temp-directory)))
+    (modules-write-file root "bad.d.ctm" "cNope: (Float) -> Float = oracle")
     (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
-oracle cNope = {
+cNope = oracle {
   library = \"libm\", symbol = \"no_such_symbol\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }")
@@ -933,20 +979,20 @@ main: () -> Float = () => nope(1.0)")
     (modules-write-file root "geo.ctm"
                         "Point = newtype Int
 namespace Point = {
-  oracle cSqrtPoint: (Float) -> Float
+  cSqrtPoint: (Float) -> Float = oracle
 }
-oracle cSqrt: (Float) -> Float
+cSqrt: (Float) -> Float = oracle
 sqrtPoint: (Float) -> Float = x => Point.cSqrtPoint(x)
 sqrt: (Float) -> Float = x => cSqrt(x)
 export { Point, sqrtPoint, sqrt }")
     (modules-write-file root "geo.ffi.ctm"
                         "target = \"native\"
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
-oracle Point.cSqrtPoint = {
+Point.cSqrtPoint = oracle {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }
-oracle cSqrt = {
+cSqrt = oracle {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }")
@@ -960,11 +1006,11 @@ main: () -> Float = () => sqrtPoint(16.0) + sqrt(9.0)")
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "ns.d.ctm"
                         "Point = newtype Int
-namespace Point = { oracle cSqrtPoint: (Float) -> Float }")
+namespace Point = { cSqrtPoint: (Float) -> Float = oracle }")
     (modules-write-file root "ns.ffi.ctm"
                         "target = \"native\"
 libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
-oracle Point.cSqrtPoint = {
+Point.cSqrtPoint = oracle {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
 }")
@@ -981,16 +1027,16 @@ export { sqrtPoint }")
            (modules-make-project
             "color"
             "Color = choice { Red, Blue }
-Eq(Color) = impl {
+impl Eq(Color) = {
   eq = (@Red, @Red) => True
     <| (@Blue, @Blue) => True
     <| _ => False
 }
 export { Color }
-exportImpl { Eq(Color) }"
+export impl { Eq(Color) }"
             "withimpl"
             "import(\"color\")
-importImpl \"color\"
+import impl \"color\"
 r: Color = Red
 main: () -> Bool = () => eq(r, r)"
             "withoutimpl"
@@ -999,16 +1045,16 @@ r: Color = Red
 main: () -> Bool = () => eq(r, r)"
             "left"
             "import(\"color\")
-importImpl \"color\"
-exportImpl \"color\""
+import impl \"color\"
+export impl \"color\""
             "right"
             "import(\"color\")
-importImpl \"color\"
-exportImpl \"color\""
+import impl \"color\"
+export impl \"color\""
             "diamond"
             "import(\"color\")
-importImpl \"left\"
-importImpl \"right\"
+import impl \"left\"
+import impl \"right\"
 r: Color = Red
 main: () -> Bool = () => eq(r, r)"))
          (with-value (castam:run-project root :module "withimpl"))
@@ -1029,16 +1075,16 @@ main: () -> Bool = () => eq(r, r)"))
 export { Color }"
             "a"
             "import(\"color\")
-Eq(Color) = impl { eq = (_, _) => True }
-exportImpl { Eq(Color) }"
+impl Eq(Color) = { eq = (_, _) => True }
+export impl { Eq(Color) }"
             "b"
             "import(\"color\")
-Eq(Color) = impl { eq = (_, _) => False }
-exportImpl { Eq(Color) }"
+impl Eq(Color) = { eq = (_, _) => False }
+export impl { Eq(Color) }"
             "main"
             "import(\"color\")
-importImpl \"a\"
-importImpl \"b\"
+import impl \"a\"
+import impl \"b\"
 r: Color = Red
 main: () -> Bool = () => eq(r, r)"))
          (result (castam:check-project root :module "main")))
@@ -1052,7 +1098,7 @@ main: () -> Bool = () => eq(r, r)"))
             "Color = choice { Red }
 export { Color }"
             "bad"
-            "exportImpl \"color\""))
+            "export impl \"color\""))
          (result (castam:check-project root :module "bad")))
     (is (eq :impl-not-imported (modules-diagnostic-code result)))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
@@ -1071,7 +1117,7 @@ x: Int = 1")))
             "bad"
             "Color = choice { Red }
 export { Color }
-exportImpl { Eq(Color) }")))
+export impl { Eq(Color) }")))
     (is (eq :missing-exported-instance
             (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
@@ -1082,14 +1128,14 @@ exportImpl { Eq(Color) }")))
            (modules-make-project
             "box"
             "Box = (A: Type) => choice { Boxed(A) }
-Eq(Box(A)) = impl <A: Type | Eq(A)> {
+impl <A: Type | Eq(A)> Eq(Box(A)) = {
   eq = (@Boxed(x), @Boxed(y)) => eq(x, y)
 }
 export { Box }
-exportImpl { <A: Type | Eq(A)> Eq(Box(A)) }"
+export impl { <A: Type | Eq(A)> Eq(Box(A)) }"
             "main"
             "import(\"box\")
-importImpl \"box\"
+import impl \"box\"
 b: Box(Int) = Boxed(1)
 main: () -> Bool = () => eq(b, b)"))
          (value (castam:run-project root :module "main")))
@@ -1231,26 +1277,26 @@ main: () -> String = () => describe(final)"))
 (defun modules-device-project (root)
   (modules-write-file
    root "device.d.ctm"
-   "oracle Device: Type
-oracle deviceOpen: (String, affine IO) -> { device: linear Device, io: affine IO }
-oracle deviceClose: (linear Device, affine IO) -> affine IO")
+   "Device: Type = oracle
+deviceOpen: (String, affine IO) -> { device: linear Device, io: affine IO } = oracle
+deviceClose: (linear Device, affine IO) -> affine IO = oracle")
   (modules-write-file
    root "device.ffi.ctm"
    "target = \"native\"
 libraries = {
   devicelib = { name = \"mydevice\", mode = \"dynamic\", search = [] }
 }
-oracle Device = {
+Device = oracle {
   representation = \"opaque-handle\",
   table = \"device-handles\",
   cleanup = \"deviceClose\"
 }
-oracle deviceOpen = {
+deviceOpen = oracle {
   library = \"devicelib\", symbol = \"device_open\", abi = \"c\",
   purity = \"effect\", args = [\"utf8-string\"],
   result = { handle = \"Device\" }, failure = \"runtime-error\"
 }
-oracle deviceClose = {
+deviceClose = oracle {
   library = \"devicelib\", symbol = \"device_close\", abi = \"c\",
   purity = \"effect\", args = [{ handle = \"Device\" }],
   result = \"unit\", failure = \"runtime-error\"
@@ -1359,12 +1405,12 @@ main = w0 =>
 (test modules-ffi-is-rejected-in-type-level-computation
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "bad.d.ctm"
-                       "oracle bad: (Nat, affine IO) -> Nat")
+                       "bad: (Nat, affine IO) -> Nat = oracle")
     (modules-write-file
      root "bad.ffi.ctm"
      "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
-oracle bad = {
+bad = oracle {
   library = \"lib\", symbol = \"bad\", abi = \"c\",
   purity = \"effect\", args = [\"i64\"], result = \"i64\", failure = \"runtime-error\"
 }")
@@ -1379,12 +1425,12 @@ export { useBad }")
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "pureop.d.ctm"
-                       "oracle pureOp: (Nat) -> Nat")
+                       "pureOp: (Nat) -> Nat = oracle")
     (modules-write-file
      root "pureop.ffi.ctm"
      "target = \"native\"
 libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
-oracle pureOp = {
+pureOp = oracle {
   library = \"lib\", symbol = \"pure_op\", abi = \"c\",
   purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
 }")

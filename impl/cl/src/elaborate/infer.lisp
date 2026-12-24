@@ -7450,13 +7450,13 @@
                  (module-interface-export-type interface))))
       ((surface-import-impl-p surface)
        (elaborate-fail :unsupported-module
-                       "importImpl is not supported" surface))
+                       "import impl is not supported" surface))
       ((surface-export-p surface)
        (elaborate-fail :unsupported-module
                        "exports are not supported" surface))
       ((surface-export-impl-p surface)
        (elaborate-fail :unsupported-module
-                       "exportImpl is not supported" surface))
+                       "export impl is not supported" surface))
       ((surface-export-instance-p surface)
        (elaborate-fail :unsupported-module
                        "exported instances are not supported"
@@ -7964,6 +7964,7 @@
        :name (namespace-qualified-member-name
               prefix (surface-oracle-name entry))
        :annotation (surface-oracle-annotation entry)
+       :separated-p (surface-oracle-separated-p entry)
        :span (surface-span entry)
        :documentation
        (surface-oracle-documentation entry))
@@ -9764,23 +9765,18 @@
      (values pending nil))
     ((surface-export-impl-p item)
      (elaborate-fail :unsupported-module
-                     "exportImpl is not supported" item))
+                     "export impl is not supported" item))
     ((surface-oracle-p item)
-     (elaborate-module-declarations
-      state
-      (elaboration-state-module-name state)
-      (list item)
-      :total-functions-p (elaboration-state-module-total-oracle-functions-p state)
-      :effectful-names (elaboration-state-module-effectful-oracle-names state)
-      :unrestricted-names (elaboration-state-module-unrestricted-oracle-names state))
-     (let* ((id (lookup-surface-global
-                 (elaboration-state-names state)
-                 (surface-oracle-name item)))
-            (definition
-              (and id
-                   (lookup-core-definition
-                    (elaboration-state-global-env state) id))))
-       (values pending definition)))
+     (multiple-value-bind (new-pending definition)
+         (elaborate-module-declarations
+          state
+          (elaboration-state-module-name state)
+          (list item)
+          :total-functions-p (elaboration-state-module-total-oracle-functions-p state)
+          :effectful-names (elaboration-state-module-effectful-oracle-names state)
+          :unrestricted-names (elaboration-state-module-unrestricted-oracle-names state)
+          :pending pending)
+       (values new-pending definition)))
     ((surface-pattern-binding-p item)
      (elaborate-toplevel-pattern-binding state item pending))
     ((surface-instance-binding-p item)
@@ -9893,68 +9889,124 @@
      :source (or source *diagnostic-source*)
      :path (or path *diagnostic-path*))))
 
+(defun resolve-declaration-body-oracles (items)
+  (let ((pending-signatures (make-hash-table :test #'equal))
+        (consumed-signatures (make-hash-table :test #'eq))
+        (resolved-items nil))
+    (dolist (item items)
+      (cond
+        ((surface-signature-p item)
+         (unless (gethash (surface-signature-name item) pending-signatures)
+           (setf (gethash (surface-signature-name item) pending-signatures)
+                 item))
+         (push item resolved-items))
+        ((and (surface-oracle-p item)
+              (null (surface-oracle-annotation item)))
+         (let* ((name (surface-oracle-name item))
+                (sig (gethash name pending-signatures)))
+           (if sig
+               (progn
+                 (remhash name pending-signatures)
+                 (setf (gethash sig consumed-signatures) t)
+                 (push (make-surface-oracle
+                        :name name
+                        :annotation (surface-signature-annotation sig)
+                        :separated-p t
+                        :span (surface-oracle-span item)
+                        :documentation (surface-oracle-documentation item))
+                       resolved-items))
+               (push item resolved-items))))
+        (t
+         (push item resolved-items))))
+    (remove-if (lambda (item) (gethash item consumed-signatures))
+               (nreverse resolved-items))))
+
 (defun elaborate-module-declarations
     (state module-name declarations
      &key (total-functions-p nil)
           (effectful-names nil)
-          (unrestricted-names nil))
-  (dolist (declaration declarations)
-    (let* ((name (surface-oracle-name declaration))
-           (effectful
-             (not (null (member name effectful-names :test #'string=))))
-           (unrestricted
-             (not (null (member name unrestricted-names :test #'string=)))))
-      (when (or (reserved-surface-name-p name)
-                (lookup-surface-global
-                 (elaboration-state-names state) name))
-        (elaborate-fail
-         :duplicate-definition
-         (format nil "oracle declaration ~S conflicts with an existing name"
-                 name)
-         declaration))
-      (multiple-value-bind (core semantic multiplicity erased-p)
-          (elaborate-surface-type-annotation
-           state (empty-kernel-context)
-           (surface-oracle-annotation declaration))
-        (declare (ignore semantic))
-        (let* ((adjusted
-                 (annotation-multiplicity-core core multiplicity))
-               (opaque-p
-                 (core-signature-ends-in-universe-p adjusted))
-               (id (format nil "~A:~A" module-name name))
-               (oracle-spec (lookup-builtin-oracle-spec id))
-               (definition
-                 (make-core-definition
-                  :id id
-                  :kind :oracle
-                  :signature adjusted
-                  :body nil
-                  :total-p (if oracle-spec
-                               (oracle-spec-total-p oracle-spec)
-                               (if (and (not effectful)
-                                        (or opaque-p total-functions-p))
-                                   t nil))
-                  :pure-p (if oracle-spec
-                              (eq (oracle-spec-purity oracle-spec) :pure)
-                              (not effectful))
-                  :unrestricted-p (if oracle-spec
-                                      (oracle-spec-unrestricted-p oracle-spec)
-                                      unrestricted)
-                  :result-erased-p nil
-                  :value-multiplicity (stored-multiplicity multiplicity)
-                  :span (surface-oracle-span declaration)))
-               (checked
-                 (finalize-core-definition
-                  state definition
-                  (elaboration-state-global-env state))))
+          (unrestricted-names nil)
+          pending)
+  (let ((last-checked nil))
+    (dolist (declaration declarations)
+      (let* ((name (surface-oracle-name declaration))
+             (effectful
+               (not (null (member name effectful-names :test #'string=))))
+             (unrestricted
+               (not (null (member name unrestricted-names :test #'string=))))
+             (pending-entry (assoc name pending :test #'string=))
+             (annotation (surface-oracle-annotation declaration)))
+        (when (or (reserved-surface-name-p name)
+                  (lookup-surface-global
+                   (elaboration-state-names state) name))
+          (elaborate-fail
+           :duplicate-definition
+           (format nil "oracle declaration ~S conflicts with an existing name"
+                   name)
+           declaration))
+        (when (and pending-entry annotation)
+          (elaborate-fail
+           :duplicate-definition
+           (format nil "oracle ~S already has a signature" name)
+           declaration))
+        (unless (or pending-entry annotation)
+          (elaborate-fail
+           :missing-signature
+           (format nil "oracle declaration ~S requires a type signature" name)
+           declaration
+           :details (list :name name)))
+        (multiple-value-bind (adjusted multiplicity erased-p)
+            (if pending-entry
+                (let ((entry (cdr pending-entry)))
+                  (setf pending (remove name pending :key #'car :test #'string=))
+                  (values (getf entry :signature)
+                          (getf entry :multiplicity :default)
+                          (getf entry :erased)))
+                (multiple-value-bind (core semantic mult erased)
+                    (elaborate-surface-type-annotation
+                     state (empty-kernel-context) annotation)
+                  (declare (ignore semantic))
+                  (values (annotation-multiplicity-core core mult)
+                          mult
+                          erased)))
           (declare (ignore erased-p))
-          (setf (elaboration-state-global-env state)
-                (register-core-definition
-                 (elaboration-state-global-env state) checked)
-                (elaboration-state-names state)
-                (cons (cons name id) (elaboration-state-names state))
-                (elaboration-state-definitions state)
-                (cons checked (elaboration-state-definitions state))))))))
+          (let* ((opaque-p
+                   (core-signature-ends-in-universe-p adjusted))
+                 (id (format nil "~A:~A" module-name name))
+                 (oracle-spec (lookup-builtin-oracle-spec id))
+                 (definition
+                   (make-core-definition
+                    :id id
+                    :kind :oracle
+                    :signature adjusted
+                    :body nil
+                    :total-p (if oracle-spec
+                                 (oracle-spec-total-p oracle-spec)
+                                 (if (and (not effectful)
+                                          (or opaque-p total-functions-p))
+                                     t nil))
+                    :pure-p (if oracle-spec
+                                (eq (oracle-spec-purity oracle-spec) :pure)
+                                (not effectful))
+                    :unrestricted-p (if oracle-spec
+                                        (oracle-spec-unrestricted-p oracle-spec)
+                                        unrestricted)
+                    :result-erased-p nil
+                    :value-multiplicity (stored-multiplicity multiplicity)
+                    :span (surface-oracle-span declaration)))
+                 (checked
+                   (finalize-core-definition
+                    state definition
+                    (elaboration-state-global-env state))))
+            (setf (elaboration-state-global-env state)
+                  (register-core-definition
+                   (elaboration-state-global-env state) checked)
+                  (elaboration-state-names state)
+                  (cons (cons name id) (elaboration-state-names state))
+                  (elaboration-state-definitions state)
+                  (cons checked (elaboration-state-definitions state))
+                  last-checked checked)))))
+    (values pending last-checked)))
 
 (defun elaborate-declaration-item
     (state module-name item pending diagnostics
@@ -9967,9 +10019,13 @@
     (cond
       ((surface-oracle-p item)
        (flet ((run ()
-                (elaborate-module-declarations
-                 state module-name (list item)
-                 :effectful-names effectful-names)
+                (multiple-value-bind (new-pending definition)
+                    (elaborate-module-declarations
+                     state module-name (list item)
+                     :effectful-names effectful-names
+                     :pending pending)
+                  (declare (ignore definition))
+                  (setf pending new-pending))
                 (record-top-level-semantic-definition state item nil)))
          (if recover-p
              (multiple-value-bind (result ok new-diagnostics)
@@ -10010,7 +10066,7 @@
         (seen-export
          (elaborate-fail
           :export-not-last
-          "export and exportImpl declarations must appear after all definitions"
+          "export and export impl declarations must appear after all definitions"
           item))))))
 
 (defun surface-choice-constructor-names (node)
@@ -10234,15 +10290,22 @@
                             (run-elaboration-step-recovering
                              diagnostics
                              (lambda ()
-                               (elaborate-module-declarations
-                                state module-name (list item))
+                               (multiple-value-bind (new-pending definition)
+                                   (elaborate-module-declarations
+                                    state module-name (list item)
+                                    :pending pending)
+                                 (declare (ignore definition))
+                                 (setf pending new-pending))
                                (record-top-level-semantic-definition state item nil)
                                nil))
                           (declare (ignore result ok))
                           (setf diagnostics new-diagnostics))
-                        (progn
-                          (elaborate-module-declarations
-                           state module-name (list item))
+                        (multiple-value-bind (new-pending definition)
+                            (elaborate-module-declarations
+                             state module-name (list item)
+                             :pending pending)
+                          (declare (ignore definition))
+                          (setf pending new-pending)
                           (record-top-level-semantic-definition state item nil))))
                    ((and remaining (termination-proof-pair-p item (first remaining)))
                     (let ((proof-block (pop remaining)))
@@ -10409,12 +10472,13 @@
                                 (surface-export-impl-p item)))
                           implementation-items))
              (declaration-body-items
-               (remove-if (lambda (item)
-                            (or (surface-import-p item)
-                                (surface-import-impl-p item)
-                                (surface-export-p item)
-                                (surface-export-impl-p item)))
-                          declaration-items))
+               (resolve-declaration-body-oracles
+                (remove-if (lambda (item)
+                             (or (surface-import-p item)
+                                 (surface-import-impl-p item)
+                                 (surface-export-p item)
+                                 (surface-export-impl-p item)))
+                           declaration-items)))
              (effectful-names
                (when ffi-manifest
                  (funcall 'ffi-effectful-declaration-names
@@ -10422,7 +10486,8 @@
                            (surface-oracle-declarations
                             declaration-items)
                            (surface-oracle-declarations
-                            implementation-items))
+                            implementation-items
+                            declaration-items))
                           ffi-manifest))))
         (setf (elaboration-state-module-effectful-oracle-names state)
               effectful-names)

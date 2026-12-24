@@ -1943,7 +1943,7 @@ export { double }"))
          (uri (castam::lsp-file-uri file))
          (source "foo: Int -> Int
 LocalSized = interface (A: Type) => { size: (A) -> Int }
-LocalSized(Int) = impl {}
+impl LocalSized(Int) = {}
 LocalMaybe = choice { Some(Int), None }
 partial: Int = let @Some(n) = (Some(1) as LocalMaybe) in n
 Color = choice { Red }

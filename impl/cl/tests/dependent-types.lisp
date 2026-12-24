@@ -829,7 +829,7 @@ genUse = (n, m) => decEq(n, m)"
             "eqMeth: (n: Nat, m: Nat) -> Dec(Equal(n, m))
 eqMeth = (n, m) => decEq(n, m)"
             "SelfEqI = interface (A: Type) => { selfEq: (x: A) -> Equal(x, x) }
-SelfEqI(Nat) = impl { selfEq = x => Refl }
+impl SelfEqI(Nat) = { selfEq = x => Refl }
 tUse: (x: Nat) -> Equal(x, x)
 tUse = x => selfEq(x)"
             "forwardDec: (d: Dec(Equal<Nat>(1, 1))) -> Dec(Equal<Nat>(1, 1))

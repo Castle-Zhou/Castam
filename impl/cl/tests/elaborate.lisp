@@ -248,8 +248,10 @@ x: Int = 2")))
 y: Int = 1"))))
 
 (test elaborate-unsupported-surface-forms
-  (is (eq :unsupported-impl
-          (elab-code "x = impl {}")))
+  (signals castam::parser-error
+    (elab-code "x = impl {}"))
+  (is (eq :missing-signature
+          (elab-code "foo = oracle")))
   (is (eq :cannot-infer-lambda
           (elab-code "x = `_`")))
   (is (eq :missing-annotation
@@ -530,7 +532,7 @@ main: () -> Int = () => apply(`apply(`_ + 1`, _)`, 5)")))
   (let ((diagnostic
           (elab-diagnostic
            "LocalSized = interface (A: Type) => { size: (A) -> Int }
-LocalSized(Int) = impl {}")))
+impl LocalSized(Int) = {}")))
     (is (eq :missing-method (castam::diagnostic-code diagnostic)))
     (is (equal "LocalSized"
                (getf (castam::diagnostic-details diagnostic) :interface)))
@@ -1207,7 +1209,13 @@ main: () -> Int = () => f(None as LocalMaybe)")))
     let! x = Seed.next in
     Seed.next
   }")
-  (elab-ok "oracle f: (String, affine IO) -> affine IO
+  (elab-ok "f: (String, affine IO) -> affine IO = oracle
+main: affine IO -> affine IO = io =>
+  do (io) {
+    f(\"x\", io)
+  }")
+  (elab-ok "f: (String, affine IO) -> affine IO
+f = oracle
 main: affine IO -> affine IO = io =>
   do (io) {
     f(\"x\", io)
@@ -1222,13 +1230,13 @@ main = w0 =>
 
 (test elaborate-do-diagnostics
   (is (eq :arity-mismatch
-          (elab-code "oracle f: (String, Int, affine IO) -> affine IO
+          (elab-code "f: (String, Int, affine IO) -> affine IO = oracle
 main: affine IO -> affine IO = io =>
   do (io) {
     f(\"x\")
   }")))
   (is (eq :arity-mismatch
-          (elab-code "oracle f: (String, affine IO) -> affine IO
+          (elab-code "f: (String, affine IO) -> affine IO = oracle
 main: affine IO -> affine IO = io =>
   do (io) {
     f(\"x\")
@@ -1271,7 +1279,7 @@ main: affine IO -> affine IO = io =>
     os.print(\"b\")
   }")))
   (is (eq :missing-field
-          (elab-code "oracle open: affine IO -> { io: affine IO, count: Int }
+          (elab-code "open: affine IO -> { io: affine IO, count: Int } = oracle
 main: affine IO -> { io: affine IO, count: Int } = io =>
   do (io) {
     let! x = open in

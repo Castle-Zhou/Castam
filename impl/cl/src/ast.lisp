@@ -320,16 +320,17 @@
   span
   documentation)
 
-;; importImpl declaration
+;; import impl declaration
 (defstruct surface-import-impl
   path
   span
   documentation)
 
-;; oracle declaration in .d.ctm overlays
+;; oracle declaration (`Name: Type = oracle` or separated `Name = oracle`)
 (defstruct surface-oracle
   name
   annotation
+  (separated-p nil)
   span
   documentation)
 
@@ -339,7 +340,7 @@
   span
   documentation)
 
-;; exportImpl declaration
+;; export impl declaration
 (defstruct surface-export-impl
   path
   items
@@ -647,7 +648,8 @@
     (surface-oracle
      `(:oracle
        ,(surface-oracle-name node)
-       ,(surface-ast->s-expression (surface-oracle-annotation node))))
+       ,(when (surface-oracle-annotation node)
+          (surface-ast->s-expression (surface-oracle-annotation node)))))
     (surface-export
      `(:export
        ,(surface-ast->s-expression (surface-export-value node))))

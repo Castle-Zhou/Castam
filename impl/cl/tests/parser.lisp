@@ -434,13 +434,13 @@
   (let ((interface (binding-value*
                     "Ord = interface (A: Type | Eq(A)) => { less: (A, A) -> Bool }")))
     (is (= 1 (length (castam::surface-interface-constraints interface)))))
-  (let ((binding (first-item "Eq(Color) = impl { eq = (@Red, @Red) => True <| _ => False }")))
+  (let ((binding (first-item "impl Eq(Color) = { eq = (@Red, @Red) => True <| _ => False }")))
     (is (castam::surface-instance-binding-p binding))
     (is (castam::surface-application-p (castam::surface-instance-binding-head binding)))
     (is (castam::surface-impl-p
          (castam::surface-instance-binding-implementation binding))))
   (let* ((binding (first-item
-                   "Eq(Maybe(A)) = impl <A: Type | Eq(A)> { eq = (@None, @None) => True <| _ => False }"))
+                   "impl <A: Type | Eq(A)> Eq(Maybe(A)) = { eq = (@None, @None) => True <| _ => False }"))
          (implementation (castam::surface-instance-binding-implementation binding)))
     (is (= 1 (length (castam::surface-impl-implicit-parameters implementation))))
     (is (= 1 (length (castam::surface-impl-implicit-constraints implementation))))
@@ -465,7 +465,7 @@
   (is (string= "src/util/color"
                (castam::surface-import-path (binding-value* "color = import(\"src/util/color\")"))))
   (is (string= "src/util/color"
-               (castam::surface-import-impl-path (first-item "importImpl \"src/util/color\""))))
+               (castam::surface-import-impl-path (first-item "import impl \"src/util/color\""))))
   (let* ((export (first-item "export { Color, describe }"))
          (keys (castam::surface-combination-keys (castam::surface-export-value export))))
     (is (castam::surface-export-p export))
@@ -480,19 +480,19 @@
        (castam::surface-pattern-binding-pattern
         (first (castam::surface-combination-keys
                 (castam::surface-export-value (first-item "export { @ = import(\"color\") }")))))))
-  (let ((export (first-item "exportImpl { Eq(Color), Show(Color) }")))
+  (let ((export (first-item "export impl { Eq(Color), Show(Color) }")))
     (is (= 2 (length (castam::surface-export-impl-items export))))
     (is (every (lambda (instance)
                  (castam::surface-application-p
                   (castam::surface-export-instance-head instance)))
                (castam::surface-export-impl-items export))))
   (let ((instance (first (castam::surface-export-impl-items
-                          (first-item "exportImpl { <A: Type | Eq(A)> Eq(Box(A)) }")))))
+                          (first-item "export impl { <A: Type | Eq(A)> Eq(Box(A)) }")))))
     (is (= 1 (length (castam::surface-export-instance-implicit-parameters instance))))
     (is (= 1 (length (castam::surface-export-instance-implicit-constraints instance)))))
   (is (string= "src/util/color"
                (castam::surface-export-impl-path
-                (first-item "exportImpl \"src/util/color\"")))))
+                (first-item "export impl \"src/util/color\"")))))
 
 (test character-literals
   (let ((node (expr "'a'")))
@@ -553,26 +553,59 @@
                     "@{a @} = value"
                     "@{value = @Some(x)} = value"
                     "import()"
-                    "exportImpl <A: Type>"
-                    "PIN { empty: PIN = \"\" as PIN }"))
+                    "export impl <A: Type>"
+                    "PIN { empty: PIN = \"\" as PIN }"
+                    "oracle Reader: Type"
+                    "x = let y = oracle in y"
+                    "f <- oracle"
+                    "f: Int -> Int <- oracle"
+                    "Eq(Int) = impl { eq = (x, y) => True }"
+                    "impl Eq(Int) = impl { eq = (x, y) => True }"
+                    "importImpl \"std/map\""
+                    "exportImpl \"std/map\""
+                    "exportImpl { Eq(Color) }"
+                    "x = impl {}"))
     (signals castam::parser-error
       (parse-program-raw source))))
+
+(test oracle-syntax-forms
+  (let ((item (first-item "Reader: Type = oracle")))
+    (is (castam::surface-oracle-p item))
+    (is (string= "Reader" (castam::surface-oracle-name item)))
+    (is (not (castam::surface-oracle-separated-p item)))
+    (is (castam::surface-variable-p (castam::surface-oracle-annotation item))))
+  (let* ((items (castam::surface-program-items
+                 (program* "f: Int -> Int
+f = oracle")))
+         (sig (first items))
+         (decl (second items)))
+    (is (castam::surface-signature-p sig))
+    (is (castam::surface-oracle-p decl))
+    (is (string= "f" (castam::surface-oracle-name decl)))
+    (is (null (castam::surface-oracle-annotation decl)))
+    (is (castam::surface-oracle-separated-p decl)))
+  (signals castam::parser-error
+    (parse-expression-raw "let x = oracle in x"))
+  (signals castam::parser-error
+    (parse-expression-raw "oracle"))
+  (signals castam::parser-error
+    (parse-expression-raw "impl {}")))
 
 (test dotted-top-level-names-are-rejected
   (dolist (source '("os.print: (String) -> String"
                     "os.print = \"\""
                     "os.print <- \"\""
-                    "oracle os.print: (String) -> (affine IO) -> affine IO"))
+                    "os.print: (String) -> (affine IO) -> affine IO = oracle"))
     (signals castam::parser-error
       (parse-program-raw source)))
   (let* ((program
-           (parse-program-raw "oracle nativeSin: (Float) -> Float"))
+           (parse-program-raw "nativeSin: (Float) -> Float = oracle"))
          (item (first (castam::surface-program-items program))))
     (is (castam::surface-oracle-p item))
     (is (string= "nativeSin" (castam::surface-oracle-name item))))
   (let* ((program
            (parse-program-raw
-            "namespace Point = { oracle nativeShow: (Int) -> String }"))
+            "namespace Point = { nativeShow: (Int) -> String = oracle }"))
          (item (first (castam::surface-program-items program)))
          (entry
            (first (castam::surface-combination-entries
@@ -589,14 +622,14 @@ List <- (A: Type) => choice { Nil, Cons(A, List(A)) }
 head: <A: Type>(List(A)) -> Maybe(A)
 head = <A>(@Nil) => None <| <A>(@Cons(x, _)) => Some(x)
 Eq = interface (A: Type) => { eq: (A, A) -> Bool }
-Eq(Bool) = impl { eq = (@True, @True) => True <| (@False, @False) => True <| _ => False }
+impl Eq(Bool) = { eq = (@True, @True) => True <| (@False, @False) => True <| _ => False }
 parity = mutual { even <- (@Z) => True <| (@S(k)) => odd(k), odd <- (@Z) => False <| (@S(k)) => even(k) }
 PIN = newtype String
 namespace PIN = { empty: PIN = \"\" as PIN }
 color = import(\"src/util/color\")
-importImpl \"src/util/color\"
+import impl \"src/util/color\"
 export { Bool, not, PIN }
-exportImpl { Eq(Bool) }")
+export impl { Eq(Bool) }")
          (program (program* source))
          (items (castam::surface-program-items program)))
     (is (= 15 (length items)))
@@ -644,7 +677,7 @@ B"
               (first-item "/** A */ /** B */ x = 1"))))
   (is (equal "Oracle doc"
              (castam::surface-oracle-documentation
-              (first-item "/** Oracle doc */ oracle foo: Int"))))
+              (first-item "/** Oracle doc */ foo: Int = oracle"))))
   (is (equal "Signature doc"
              (castam::surface-signature-documentation
               (first-item "/** Signature doc */ foo: Int"))))
@@ -790,7 +823,9 @@ y = 2")))))
     (dolist (keyword castam::*surface-keywords*)
       (is (gethash keyword tokens) "VS Code keyword pattern missing ~S" keyword))
     (is (not (gethash "module" tokens)))
-    (is (= 27 (length castam::*surface-keywords*)))))
+    (is (not (gethash "importImpl" tokens)))
+    (is (not (gethash "exportImpl" tokens)))
+    (is (= 25 (length castam::*surface-keywords*)))))
 
 (test record-spread-update
   (let ((node (expr "{ ...base }")))

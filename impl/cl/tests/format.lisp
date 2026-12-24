@@ -29,12 +29,12 @@ y: Int
 y = 2
 z: Int = 3")))
   (is (equal "import(\"src/util\")
-importImpl \"src/util\"
+import impl \"src/util\"
 
 export { main }
 "
              (format-ok "import(\"src/util\")
-importImpl \"src/util\"
+import impl \"src/util\"
 export { main = main }"))))
 
 (test format-branch-alignment
@@ -95,20 +95,35 @@ f <- (@Z) => Z
     (is (string= formatted (format-ok formatted)))))
 
 (test format-impl-blocks-and-width
-  (is (equal "Eq(Entry) = impl {
+  (is (equal "impl Eq(Entry) = {
   eq = (a, b) => a.dist == b.dist
 }
 
-Empty = impl {}
+impl Empty = {}
 "
-             (format-ok "Eq(Entry) = impl { eq = (a, b) => a.dist == b.dist }
-Empty = impl {}")))
-  (is (equal "Ord(Entry) = impl {
+             (format-ok "impl Eq(Entry) = { eq = (a, b) => a.dist == b.dist }
+impl Empty = {}")))
+  (is (equal "impl Ord(Entry) = {
   less = (a, b) =>
     if a.dist == b.dist then a.vertex < b.vertex else a.dist < b.dist
 }
 "
-             (format-ok "Ord(Entry) = impl { less = (a, b) => if a.dist == b.dist then a.vertex < b.vertex else a.dist < b.dist }"))))
+             (format-ok "impl Ord(Entry) = { less = (a, b) => if a.dist == b.dist then a.vertex < b.vertex else a.dist < b.dist }")))
+  (is (equal "impl <A: Type | Eq(A)> Eq(List(A)) = {
+  eq = (@Nil, @Nil) => True <| _ => False
+}
+"
+             (format-ok "impl <A: Type | Eq(A)> Eq(List(A)) = { eq = (@Nil, @Nil) => True <| _ => False }"))))
+
+(test format-oracle-declarations
+  (is (equal "Reader: Type = oracle
+"
+             (format-ok "Reader: Type = oracle")))
+  (is (equal "f: Int -> Int
+f = oracle
+"
+             (format-ok "f: Int -> Int
+f = oracle"))))
 
 (test format-branch-body-parentheses
   (let ((source "rows = (n, rows) =>
@@ -228,18 +243,18 @@ x: Int = 2"))))
   root = \".\"
 }
 
-exportImpl { Sized(String) }
+export impl { Sized(String) }
 "
              (format-ok "export {
   name = \"hello\",
   root = \".\"
 }
-exportImpl { Sized(String) }")))
+export impl { Sized(String) }")))
   (is (equal "export { main }
-exportImpl { Sized(String) }
+export impl { Sized(String) }
 "
              (format-ok "export { main }
-exportImpl { Sized(String) }"))))
+export impl { Sized(String) }"))))
 
 (test format-lambda-hugs-delimited-bodies
   (is (equal "main: () -> List(Result(Int, String)) = () => [
@@ -341,7 +356,7 @@ f = x =>
                    "f: <A: Type | Eq(A)>(A, A) -> Bool =
   <A>(x, y) => x == y"
                    "Color = choice { Red, Green, Blue }
-Eq(Color) = impl {
+impl Eq(Color) = {
   eq = (@Red, @Red) => True
     <| (@Green, @Green) => True
     <| _ => False
@@ -392,14 +407,14 @@ named = ?todo"))
 
 (test format-import-bindings-stay-adjacent-to-import-impl
   (is (equal "Q @ { Queue } = import(\"std/queue\")
-importImpl \"std/queue\"
+import impl \"std/queue\"
 M = import(\"std/map\")
-importImpl \"std/map\"
+import impl \"std/map\"
 "
              (format-ok "Q @ { Queue } = import(\"std/queue\")
-importImpl \"std/queue\"
+import impl \"std/queue\"
 M = import(\"std/map\")
-importImpl \"std/map\""))))
+import impl \"std/map\""))))
 
 (test format-infix-operator-breaks
   (is (equal "dotRowCol: (Matrix, Fin(3), Matrix, Fin(3)) -> Int

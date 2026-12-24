@@ -44,23 +44,23 @@ isEmpty = <A: Type>(s) =>
 fromList: <A: Type>(List(A)) -> Stack(A)
 fromList = <A: Type>(xs) => xs as Stack(A)
 
-Sized(Stack(A)) = impl <A: Type> {
+impl <A: Type> Sized(Stack(A)) = {
   length = s => lengthList<A>(stackItems<A>(s))
 }
 
-Head(Stack(A), A) = impl <A: Type> {
+impl <A: Type> Head(Stack(A), A) = {
   head = s => head<A>(s)
 }
 
-Tail(Stack(A)) = impl <A: Type> {
+impl <A: Type> Tail(Stack(A)) = {
   tail = s => tail<A>(s)
 }
 
-Append(Stack(A)) = impl <A: Type> {
+impl <A: Type> Append(Stack(A)) = {
   append = (left, right) => append<A>(left, right)
 }
 
-Listable(Stack(A), A) = impl <A: Type> {
+impl <A: Type> Listable(Stack(A), A) = {
   toList = s => stackItems<A>(s)
 }
 
@@ -77,7 +77,7 @@ export {
   fromList
 }
 
-exportImpl {
+export impl {
   <A: Type> Sized(Stack(A)),
   <A: Type> Head(Stack(A), A),
   <A: Type> Tail(Stack(A)),

@@ -104,23 +104,23 @@ append: <A: Type>(Deque(A), Deque(A)) -> Deque(A)
 append = <A: Type>(left, right) =>
   fromList<A>(appendList<A>(toList<A>(left), toList<A>(right)))
 
-Sized(Deque(A)) = impl <A: Type> {
+impl <A: Type> Sized(Deque(A)) = {
   length = d => lengthList<A>(toList<A>(d))
 }
 
-Head(Deque(A), A) = impl <A: Type> {
+impl <A: Type> Head(Deque(A), A) = {
   head = d => head<A>(d)
 }
 
-Tail(Deque(A)) = impl <A: Type> {
+impl <A: Type> Tail(Deque(A)) = {
   tail = d => tail<A>(d)
 }
 
-Append(Deque(A)) = impl <A: Type> {
+impl <A: Type> Append(Deque(A)) = {
   append = (left, right) => append<A>(left, right)
 }
 
-Listable(Deque(A), A) = impl <A: Type> {
+impl <A: Type> Listable(Deque(A), A) = {
   toList = d => toList<A>(d)
 }
 
@@ -139,7 +139,7 @@ export {
   fromList
 }
 
-exportImpl {
+export impl {
   <A: Type> Sized(Deque(A)),
   <A: Type> Head(Deque(A), A),
   <A: Type> Tail(Deque(A)),

@@ -264,11 +264,11 @@ foldEntries: <K: Type, V: Type, Acc: Type>(
 foldEntries = <K: Type, V: Type, Acc: Type>(f, acc, m) =>
   foldl<Pair(K, V), Acc>(f, acc, toList<K, V>(m))
 
-Sized(Map(K, V)) = impl <K: Type, V: Type> {
+impl <K: Type, V: Type> Sized(Map(K, V)) = {
   length = m => lengthList<Pair(K, V)>(treeToList<K, V>(mapTree<K, V>(m)))
 }
 
-Listable(Map(K, V), Pair(K, V)) = impl <K: Type, V: Type> {
+impl <K: Type, V: Type> Listable(Map(K, V), Pair(K, V)) = {
   toList = m => treeToList<K, V>(mapTree<K, V>(m))
 }
 
@@ -294,7 +294,7 @@ export {
   foldEntries
 }
 
-exportImpl {
+export impl {
   <K: Type, V: Type> Sized(Map(K, V)),
   <K: Type, V: Type> Listable(Map(K, V), Pair(K, V))
 }

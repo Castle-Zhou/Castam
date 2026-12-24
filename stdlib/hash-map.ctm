@@ -170,11 +170,11 @@ filterEntries = <K: Type, V: Type>(p, m) =>
     filter<Pair(K, V)>(p, hashMapEntries<K, V>(m))
   )
 
-Sized(HashMap(K, V)) = impl <K: Type, V: Type> {
+impl <K: Type, V: Type> Sized(HashMap(K, V)) = {
   length = m => lengthList<Pair(K, V)>(hashMapEntries<K, V>(m))
 }
 
-Listable(HashMap(K, V), Pair(K, V)) = impl <K: Type, V: Type> {
+impl <K: Type, V: Type> Listable(HashMap(K, V), Pair(K, V)) = {
   toList = m => hashMapEntries<K, V>(m)
 }
 
@@ -195,7 +195,7 @@ export {
   filterEntries
 }
 
-exportImpl {
+export impl {
   <K: Type, V: Type> Sized(HashMap(K, V)),
   <K: Type, V: Type> Listable(HashMap(K, V), Pair(K, V))
 }

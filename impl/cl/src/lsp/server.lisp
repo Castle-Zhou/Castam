@@ -624,7 +624,8 @@
     ((surface-oracle-p item)
      (list (lsp-symbol-object
             (surface-oracle-name item)
-            (if (lsp-function-type-p (surface-oracle-annotation item))
+            (if (and (surface-oracle-annotation item)
+                     (lsp-function-type-p (surface-oracle-annotation item)))
                 12 13)
             source (surface-oracle-span item))))
     ((surface-proof-block-p item)
@@ -1047,7 +1048,7 @@
   (let ((name (getf declaration :name))
         (display (getf declaration :display)))
     (if (eq (getf declaration :kind) :oracle)
-        (format nil "oracle ~A: ~A" name display)
+        (format nil "~A: ~A = oracle" name display)
         (format nil "~A: ~A" name display))))
 
 (defun lsp-virtual-builtin-source-and-spans (declarations)
@@ -1074,8 +1075,7 @@
                (let ((name (surface-oracle-name item)))
                  (setf (gethash name spans)
                        (prefix-span (surface-span item)
-                                    (length name)
-                                    (length "oracle "))))))))
+                                    (length name))))))))
       (error () nil))
     (if (every (lambda (declaration)
                  (gethash (getf declaration :name) spans))
@@ -3349,7 +3349,7 @@
             (let ((text
                     (if (surface-import-p import-node)
                         (format nil "import(~S)" best)
-                        (format nil "importImpl ~S" best))))
+                        (format nil "import impl ~S" best))))
               (list
                (lsp-action-spec
                 (format nil "Change module path to ~S" best)

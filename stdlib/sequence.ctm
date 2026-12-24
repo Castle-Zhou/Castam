@@ -42,28 +42,28 @@ tailSeq = <A: Type>(s) =>
     <| (@None) => None
   )
 
-Sized(Sequence(A)) = impl <A: Type> {
+impl <A: Type> Sized(Sequence(A)) = {
   length = s => FT.length<A>(seqTree<A>(s))
 }
 
-Head(Sequence(A), A) = impl <A: Type> {
+impl <A: Type> Head(Sequence(A), A) = {
   head = s => FT.head<A>(seqTree<A>(s))
 }
 
-Tail(Sequence(A)) = impl <A: Type> {
+impl <A: Type> Tail(Sequence(A)) = {
   tail = s => tailSeq<A>(s)
 }
 
-Append(Sequence(A)) = impl <A: Type> {
+impl <A: Type> Append(Sequence(A)) = {
   append = (left, right) =>
     FT.append<A>(seqTree<A>(left), seqTree<A>(right)) as Sequence(A)
 }
 
-Listable(Sequence(A), A) = impl <A: Type> {
+impl <A: Type> Listable(Sequence(A), A) = {
   toList = s => FT.toList<A>(seqTree<A>(s))
 }
 
-Zip(Sequence) = impl {
+impl Zip(Sequence) = {
   zipWith = <A: Type, B: Type, C: Type>(f, left, right) =>
     FT.fromList<C>(
       zipWithList<A, B, C>(
@@ -87,7 +87,7 @@ export {
   fromList
 }
 
-exportImpl {
+export impl {
   <A: Type> Sized(Sequence(A)),
   <A: Type> Head(Sequence(A), A),
   <A: Type> Tail(Sequence(A)),

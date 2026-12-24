@@ -141,8 +141,8 @@
              (token-lexeme (parser-peek parser))))))
 
 (defparameter *surface-keywords*
-  '("affine" "as" "choice" "decide" "do" "else" "erase" "export" "exportImpl"
-    "if" "impl" "import" "importImpl" "impossible" "in" "interface"
+  '("affine" "as" "choice" "decide" "do" "else" "erase" "export"
+    "if" "impl" "import" "impossible" "in" "interface"
     "let" "linear" "mutual" "namespace" "newtype" "oracle" "proof" "rewrite"
     "then" "total" "where"))
 
@@ -1121,10 +1121,7 @@
     (let ((start-brace (parser-expect-punctuator parser "{"))
           (items '()))
       (loop until (parser-punctuator-p parser "}")
-            do (push (if (parser-keyword-p parser "oracle")
-                         (parse-oracle parser)
-                         (parse-item parser))
-                     items)
+            do (push (parse-item parser :allow-oracle-p t) items)
                (when (parser-punctuator-p parser ",")
                  (parser-consume parser)))
       (let* ((end-brace (parser-expect-punctuator parser "}"))
@@ -1176,20 +1173,6 @@
                            (make-surface-interface
                             :parameters parameters
                             :constraints constraints
-                            :body body
-                            :span (span-between start-token (parser-peek parser -1)))))))
-
-(defun parse-impl (parser)
-  "parse an impl expression"
-  (let ((start-token (parser-expect-keyword parser "impl")))
-    (multiple-value-bind (parameters constraints)
-                         (if (parser-punctuator-p parser "<")
-                           (parse-implicit-list parser)
-                           (values nil nil))
-                         (let ((body (parse-combination parser)))
-                           (make-surface-impl
-                            :implicit-parameters parameters
-                            :implicit-constraints constraints
                             :body body
                             :span (span-between start-token (parser-peek parser -1)))))))
 
@@ -1422,7 +1405,13 @@
      ((parser-keyword-p parser "import")
       (parse-import parser))
      ((parser-keyword-p parser "impl")
-      (parse-impl parser))
+      (signal-parser-error
+       parser
+       "'impl' is only allowed as a top-level declaration ('impl Head = { ... }')"))
+     ((parser-keyword-p parser "oracle")
+      (signal-parser-error
+       parser
+       "'oracle' is only allowed as the right-hand side of a top-level declaration ('Name: Type = oracle')"))
      ((parser-keyword-p parser "impossible")
       (parse-impossible parser))
      ((or (parser-keyword-p parser "affine")
@@ -1539,15 +1528,16 @@
          :span (span-between start-token end-token))))))
 
 (defun parse-import-impl (parser)
-  "parse an importImpl declaration"
-  (let ((start-token (parser-expect-keyword parser "importImpl"))
-        (path-token (parser-peek parser)))
-    (unless (eq (token-kind path-token) :string)
-      (signal-parser-error parser "expected a module path string"))
-    (parser-consume parser)
-    (make-surface-import-impl
-     :path (token-value path-token)
-     :span (span-between start-token path-token))))
+  "parse an import impl declaration"
+  (let ((start-token (parser-expect-keyword parser "import")))
+    (parser-expect-keyword parser "impl")
+    (let ((path-token (parser-peek parser)))
+      (unless (eq (token-kind path-token) :string)
+        (signal-parser-error parser "expected a module path string"))
+      (parser-consume parser)
+      (make-surface-import-impl
+       :path (token-value path-token)
+       :span (span-between start-token path-token)))))
 
 (defun parse-export-combination (parser)
   "parse a combination used by export"
@@ -1607,8 +1597,9 @@
                             :span (span-between start-token (parser-peek parser -1)))))))
 
 (defun parse-export-impl (parser)
-  "parse an exportImpl declaration"
-  (let ((start-token (parser-expect-keyword parser "exportImpl")))
+  "parse an export impl declaration"
+  (let ((start-token (parser-expect-keyword parser "export")))
+    (parser-expect-keyword parser "impl")
     (cond
      ((eq (token-kind (parser-peek parser)) :string)
       (let ((path-token (parser-consume parser)))
@@ -1630,24 +1621,6 @@
            :span (span-between start-token end-token)))))
      (t
       (signal-parser-error parser "expected a module path or instance list")))))
-
-(defun parse-oracle (parser)
-  "parse an oracle declaration"
-  (let* ((start-token (parser-expect-keyword parser "oracle"))
-         (name-token (parser-peek parser)))
-    (unless (eq (token-kind name-token) :identifier)
-      (signal-parser-error
-       parser
-       (format nil "expected an oracle name, got ~S"
-               (token-lexeme name-token))))
-    (parser-consume parser)
-    (let ((name (token-lexeme name-token)))
-      (parser-expect-punctuator parser ":")
-      (let ((annotation (parse-expression parser)))
-        (make-surface-oracle
-         :name name
-         :annotation annotation
-         :span (span-between start-token (parser-peek parser -1)))))))
 
 (defun parse-proof-clause (parser)
   "parse a clause inside a top-level proof block"
@@ -1766,18 +1739,20 @@
     (parse-proof-block parser))
    ((parser-keyword-p parser "namespace")
     (parse-namespace parser))
-   ((parser-keyword-p parser "oracle")
-    (parse-oracle parser))
-   ((parser-keyword-p parser "importImpl")
-    (parse-import-impl parser))
+   ((parser-keyword-p parser "impl")
+    (parse-instance-binding parser))
    ((parser-keyword-p parser "import")
-    (parse-import parser))
-   ((parser-keyword-p parser "exportImpl")
-    (parse-export-impl parser))
+    (if (and (eq (token-kind (parser-peek parser 1)) :identifier)
+             (string= (token-lexeme (parser-peek parser 1)) "impl"))
+        (parse-import-impl parser)
+        (parse-import parser)))
    ((parser-keyword-p parser "export")
-    (parse-export parser))
+    (if (and (eq (token-kind (parser-peek parser 1)) :identifier)
+             (string= (token-lexeme (parser-peek parser 1)) "impl"))
+        (parse-export-impl parser)
+        (parse-export parser)))
    (t
-    (parse-item parser))))
+    (parse-item parser :allow-oracle-p t))))
 
 (defun parse-pattern-binding (parser)
   "parse a binding with a pattern on its left side"
@@ -1797,24 +1772,34 @@
            (token-punctuator-p (parser-peek parser 1) "@"))))
 
 (defun parse-instance-binding (parser)
-  "parse an interface instance binding"
-  (let ((start-token (parser-peek parser))
-        (head (parse-expression parser)))
-    (parser-expect-punctuator parser "=")
-    (let ((implementation (parse-impl parser)))
-      (make-surface-instance-binding
-       :head head
-       :implementation implementation
-       :span (span-between start-token (parser-peek parser -1))))))
+  "parse a top-level impl [<...>] Head = { ... } declaration"
+  (let ((start-token (parser-expect-keyword parser "impl")))
+    (multiple-value-bind (parameters constraints)
+        (if (parser-punctuator-p parser "<")
+            (parse-implicit-list parser)
+            (values nil nil))
+      (let ((head (parse-expression parser)))
+        (parser-expect-punctuator parser "=")
+        (let ((body (parse-combination parser)))
+          (when (surface-record-update-p body)
+            (signal-parser-error
+             parser
+             "record spread update is not allowed in impl block"))
+          (let ((end-token (parser-peek parser -1)))
+            (make-surface-instance-binding
+             :head head
+             :implementation (make-surface-impl
+                              :implicit-parameters parameters
+                              :implicit-constraints constraints
+                              :body body
+                              :span (span-between start-token end-token))
+             :span (span-between start-token end-token))))))))
 
-(defun parse-item (parser)
-  "parse a binding or a signature"
+(defun parse-item (parser &key allow-oracle-p)
+  "parse a binding, signature, or (when allow-oracle-p) oracle declaration"
   (cond
    ((pattern-binding-start-p parser)
     (parse-pattern-binding parser))
-   ((and (eq (token-kind (parser-peek parser)) :identifier)
-         (token-punctuator-p (parser-peek parser 1) "("))
-    (parse-instance-binding parser))
    (t
     (let ((name-token (parser-peek parser)))
       (unless (eq (token-kind name-token) :identifier)
@@ -1823,6 +1808,10 @@
          (format nil
                  "expected a binding name, got ~S"
                  (token-lexeme name-token))))
+      (when (parser-keyword-p parser "oracle")
+        (signal-parser-error
+         parser
+         "'oracle' is not a valid binding name; use 'Name: Type = oracle'"))
       (parser-consume parser)
       (let ((annotation (when (parser-punctuator-p parser ":")
                           (parser-consume parser)
@@ -1834,14 +1823,31 @@
                                       (token-lexeme
                                        (parser-peek parser)))))
             (parser-consume parser)
-            (let ((value (parse-expression parser)))
-              (make-surface-binding
-               :name (token-lexeme name-token)
-               :annotation annotation
-               :value value
-               :recursive-p recursive-p
-               :span (span-between name-token
-                                   (parser-peek parser -1))))))
+            (if (parser-keyword-p parser "oracle")
+                (progn
+                  (when recursive-p
+                    (signal-parser-error
+                     parser
+                     "oracle declarations must use '=', not '<-'"))
+                  (unless allow-oracle-p
+                    (signal-parser-error
+                     parser
+                     "'= oracle' is only allowed as a top-level declaration"))
+                  (parser-consume parser)
+                  (make-surface-oracle
+                   :name (token-lexeme name-token)
+                   :annotation annotation
+                   :separated-p (null annotation)
+                   :span (span-between name-token
+                                       (parser-peek parser -1))))
+                (let ((value (parse-expression parser)))
+                  (make-surface-binding
+                   :name (token-lexeme name-token)
+                   :annotation annotation
+                   :value value
+                   :recursive-p recursive-p
+                   :span (span-between name-token
+                                       (parser-peek parser -1)))))))
          (annotation
           (make-surface-signature
            :name (token-lexeme name-token)
@@ -2002,13 +2008,12 @@
                   (next (when (< (1+ index) (length tokens))
                           (aref tokens (1+ index)))))
               (or (member lexeme
-                          '("proof" "namespace" "oracle" "import" "importImpl"
-                            "export" "exportImpl")
+                          '("proof" "namespace" "impl" "import" "export")
                           :test #'string=)
                   (and next
                        (eq (token-kind next) :punctuator)
                        (member (token-lexeme next)
-                               '(":" "=" "<-" "(" "@")
+                               '(":" "=" "<-" "@")
                                :test #'string=)))))
            (t nil)))))
 

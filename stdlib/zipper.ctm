@@ -160,7 +160,7 @@ namespace TreeZipper = {
     )
 }
 
-Listable(ListZipper(A), A) = impl <A: Type> {
+impl <A: Type> Listable(ListZipper(A), A) = {
   toList = z =>
     let parts = zipperParts<A>(z) in
     appendList<A>(reverse<A>(parts.left), Cons(parts.focus, parts.right))
@@ -180,4 +180,4 @@ export {
   node
 }
 
-exportImpl { <A: Type> Listable(ListZipper(A), A) }
+export impl { <A: Type> Listable(ListZipper(A), A) }

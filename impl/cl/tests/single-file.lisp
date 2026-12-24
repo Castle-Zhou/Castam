@@ -143,7 +143,7 @@ export { run, other }")
            (let ((declaration
                    (single-file-write-file
                     root "math.d.ctm"
-                    "oracle sin: (Float) -> Float")))
+                    "sin: (Float) -> Float = oracle")))
              (is (eq :invalid-entry-file
                      (single-file-diagnostic-code
                       (castam:run-file (namestring declaration))))))

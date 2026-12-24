@@ -249,7 +249,7 @@ g: (x: Age) -> Age = x => useU(x)"))))
                         "M = choice { S }
 g: (x: World(M)(S)) -> World(M)(S) = x => useU(x)"))))
   (is (eq :sealed-constraint
-          (multiplicity-code "Unrestricted(Int) = impl {}"))))
+          (multiplicity-code "impl Unrestricted(Int) = {}"))))
 
 (test multiplicity-unrestricted-vect-normalization
   (is (eq :ok

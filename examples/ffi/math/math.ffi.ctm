@@ -4,7 +4,7 @@ libraries = {
   libm = { name = "m", mode = "dynamic", search = [] }
 }
 
-oracle cSqrt = {
+cSqrt = oracle {
   library = "libm",
   symbol = "sqrt",
   abi = "c",
