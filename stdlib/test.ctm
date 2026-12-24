@@ -1,0 +1,115 @@
+TestResult = choice { Pass, Fail(List(String)) }
+
+Test <- choice {
+  PureCase(String, () -> TestResult),
+  IOCase(String, affine IO -> affine { result: TestResult, io: affine IO }),
+  Skipped(String),
+  Suite(String, List(Test)),
+  Group(List(Test))
+}
+
+suite: (String, List(Test)) -> Test
+suite = (name, tests) => Suite(name, tests)
+
+test: (String, () -> TestResult) -> Test
+test = (name, body) => PureCase(name, body)
+
+testIO: (String, affine IO -> affine { result: TestResult, io: affine IO }) ->
+  Test
+testIO = (name, body) => IOCase(name, body)
+
+skip: (String, () -> TestResult) -> Test
+skip = (name, body) => Skipped(name)
+
+testEachLoop: <A: Type>(String, Int, List(A), A -> TestResult) -> List(Test)
+testEachLoop <- <A: Type>(name, idx, items, body) =>
+  items |> (
+    (@Nil) => Nil
+    <| (@Cons(x, rest)) =>
+      Cons(
+        PureCase(name + " [" + show(idx) + "]", () => body(x)),
+        testEachLoop<A>(name, idx + 1, rest, body)
+      )
+  )
+
+testEach: <A: Type>(String, List(A), A -> TestResult) -> Test
+testEach = <A: Type>(name, items, body) =>
+  Group(testEachLoop<A>(name, 1, items, body))
+
+expectEq: <A: Type | Eq(A) & Show(A)>(A) -> A -> TestResult
+expectEq = <A: Type | Eq(A) & Show(A)>(expected) =>
+  actual =>
+    if eq(expected, actual) then
+      Pass
+    else
+      Fail(["expected: " + show(expected) + "\nactual:   " + show(actual)])
+
+expectTrue: Bool -> TestResult
+expectTrue = cond => if cond then Pass else Fail(["expected True, got False"])
+
+expectFalse: Bool -> TestResult
+expectFalse = cond => if cond then Fail(["expected False, got True"]) else Pass
+
+expectSome: <A: Type>(Maybe(A)) -> TestResult
+expectSome = <A: Type>(value) =>
+  value |> (
+    (@Some(_)) => Pass
+    <| (@None) => Fail(["expected Some(...), got None"])
+  )
+
+expectNone: <A: Type>(Maybe(A)) -> TestResult
+expectNone = <A: Type>(value) =>
+  value |> (
+    (@None) => Pass
+    <| (@Some(_)) => Fail(["expected None, got Some(...)"])
+  )
+
+expectOk: <A: Type, E: Type | Show(E)>(Result(A, E)) -> TestResult
+expectOk = <A: Type, E: Type | Show(E)>(value) =>
+  value |> (
+    (@Ok(_)) => Pass
+    <| (@Err(err)) => Fail(["expected Ok(...), got Err(" + show(err) + ")"])
+  )
+
+expectErr: <A: Type, E: Type | Show(A)>(Result(A, E)) -> TestResult
+expectErr = <A: Type, E: Type | Show(A)>(value) =>
+  value |> (
+    (@Err(_)) => Pass
+    <| (@Ok(val)) => Fail(["expected Err(...), got Ok(" + show(val) + ")"])
+  )
+
+fail: String -> TestResult
+fail = message => Fail([message])
+
+collectFailures: List(TestResult) -> List(String)
+collectFailures <-
+  (@Nil) => Nil
+  <| (@Cons(@Pass, rest)) => collectFailures(rest)
+  <| (@Cons(@Fail(msgs), rest)) =>
+    appendList<String>(msgs, collectFailures(rest))
+
+expectAll: List(TestResult) -> TestResult
+expectAll = results =>
+  collectFailures(results) |> (
+    (@Nil) => Pass
+    <| (@Cons(first, rest)) => Fail(Cons(first, rest))
+  )
+
+export {
+  TestResult,
+  Test,
+  suite,
+  test,
+  testIO,
+  skip,
+  testEach,
+  expectEq,
+  expectTrue,
+  expectFalse,
+  expectSome,
+  expectNone,
+  expectOk,
+  expectErr,
+  fail,
+  expectAll
+}

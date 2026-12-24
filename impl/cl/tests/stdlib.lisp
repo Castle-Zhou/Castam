@@ -1670,3 +1670,157 @@ main: Int = 0")))))
     (is (not (null type-entry)))
     (when type-entry
       (is (string= "TypeUniverse(0)" (getf type-entry :display))))))
+
+(test stdlib-test-module-assertions-and-combinators
+  ;; 1. Destructuring import of all 16 exports (including expectAll, no prelude conflict)
+  (is (equal "True"
+             (stdlib-format-project
+              "@{
+  TestResult,
+  Test,
+  suite,
+  test,
+  testIO,
+  skip,
+  testEach,
+  expectEq,
+  expectTrue,
+  expectFalse,
+  expectSome,
+  expectNone,
+  expectOk,
+  expectErr,
+  fail,
+  expectAll
+} = import(\"std:test\")
+isPass: TestResult -> Bool = (@Pass) => True <| (@Fail(_)) => False
+isSuite: Test -> Bool = (@Suite(_, _)) => True <| _ => False
+t: Test = suite(\"destructured\", [
+  test(\"eq\", () => 1 |> expectEq(1)),
+  test(\"all\", () => expectAll([expectTrue(True), expectFalse(False)]))
+])
+main: () -> Bool = () =>
+  isPass(expectSome(Some(1) as Maybe(Int))) &&
+  isPass(expectNone(None as Maybe(Int))) &&
+  isPass(expectOk(Ok(1) as Result(Int, String))) &&
+  isPass(expectErr(Err(\"e\") as Result(Int, String))) &&
+  isPass(expectAll([expectTrue(True)])) &&
+  !(isPass(fail(\"boom\"))) &&
+  isSuite(t)")))
+  ;; Also verify bare import(\"std:test\") works without prelude shadowing/import conflicts
+  (is (castam::checked-program-p
+       (stdlib-check-project
+        "import(\"std:test\")
+main: () -> TestResult = () => expectAll([expectTrue(True)])")))
+  ;; 2. expectEq pass & exact failure message, including pipe bidirectional Some/None
+  (is (equal "True"
+             (stdlib-format-project
+              "import(\"std:test\")
+mSome: Maybe(String) = Some(\"I\")
+mNone: Maybe(String) = None
+isPass: TestResult -> Bool = (@Pass) => True <| (@Fail(_)) => False
+failMsgs: TestResult -> List(String) = (@Pass) => [] <| (@Fail(msgs)) => msgs
+main: () -> Bool = () =>
+  isPass(42 |> expectEq(42)) &&
+  isPass(mSome |> expectEq(Some(\"I\"))) &&
+  isPass(mNone |> expectEq(None)) &&
+  failMsgs(2 |> expectEq(1)) == [\"expected: 1\\nactual:   2\"] &&
+  failMsgs(\"b\" |> expectEq(\"a\")) == [\"expected: \\\"a\\\"\\nactual:   \\\"b\\\"\"]")))
+  ;; 3. expectTrue / expectFalse / expectSome / expectNone / expectOk / expectErr / fail
+  (is (equal "True"
+             (stdlib-format-project
+              "import(\"std:test\")
+isPass: TestResult -> Bool = (@Pass) => True <| (@Fail(_)) => False
+hasSingleFail: TestResult -> Bool =
+  (@Pass) => False
+  <| (@Fail(@Cons(_, @Nil))) => True
+  <| (@Fail(_)) => False
+failMsgs: TestResult -> List(String) = (@Pass) => [] <| (@Fail(msgs)) => msgs
+main: () -> Bool = () =>
+  isPass(expectTrue(True)) &&
+  hasSingleFail(expectTrue(False)) &&
+  isPass(expectFalse(False)) &&
+  hasSingleFail(expectFalse(True)) &&
+  isPass(expectSome(Some(7) as Maybe(Int))) &&
+  hasSingleFail(expectSome(None as Maybe(Int))) &&
+  isPass(expectNone(None as Maybe(Int))) &&
+  hasSingleFail(expectNone(Some(7) as Maybe(Int))) &&
+  isPass(expectOk(Ok(10) as Result(Int, String))) &&
+  failMsgs(expectOk(Err(\"bad\") as Result(Int, String))) == [\"expected Ok(...), got Err(\\\"bad\\\")\"] &&
+  isPass(expectErr(Err(\"bad\") as Result(Int, String))) &&
+  failMsgs(expectErr(Ok(10) as Result(Int, String))) == [\"expected Err(...), got Ok(10)\"] &&
+  failMsgs(fail(\"custom reason\")) == [\"custom reason\"]")))
+  ;; Private helpers collectFailures and testEachLoop must not be exported
+  (is (eq :missing-field
+          (castam::diagnostic-code
+           (stdlib-check-project
+            "T = import(\"std:test\")
+main: () -> List(String) = () => T.collectFailures([])"))))
+  (is (eq :missing-field
+          (castam::diagnostic-code
+           (stdlib-check-project
+            "T = import(\"std:test\")
+main: () -> List(T.Test) = () => T.testEachLoop<Int>(\"x\", 1, [], x => T.Pass)"))))
+  ;; 4. expectAll passes when all pass, collects all failure messages in order
+  (is (equal "True"
+             (stdlib-format-project
+              "import(\"std:test\")
+isPass: TestResult -> Bool = (@Pass) => True <| (@Fail(_)) => False
+failMsgs: TestResult -> List(String) = (@Pass) => [] <| (@Fail(msgs)) => msgs
+main: () -> Bool = () =>
+  isPass(expectAll([])) &&
+  isPass(expectAll([Pass, expectTrue(True), expectFalse(False)])) &&
+  failMsgs(expectAll([Pass, fail(\"first\"), Pass, fail(\"second\"), expectAll([fail(\"third\")])])) == [\"first\", \"second\", \"third\"]")))
+  ;; 5. suite / test / testIO / skip / testEach constructors and 1-based testEach numbering
+  (is (equal "[\"encode [1]\", \"encode [2]\"]"
+             (stdlib-format-project
+              "import(\"std:test\")
+caseNames: Test -> List(String) = t =>
+  t |> (
+    (@Group(items)) =>
+      mapList<Test, String>(
+        item => item |> ((@PureCase(name, _)) => name <| _ => \"?\"),
+        items
+      )
+    <| _ => []
+  )
+main: () -> List(String) = () =>
+  appendList<String>(
+    caseNames(testEach<Int>(\"encode\", [10, 20], x => x |> expectEq(x))),
+    caseNames(testEach<Int>(\"empty\", [], x => x |> expectEq(x)))
+  )")))
+  (is (equal "True"
+             (stdlib-format-project
+              "import(\"std:test\")
+isPass: TestResult -> Bool = (@Pass) => True <| (@Fail(_)) => False
+runSuite: Test -> Bool = s =>
+  s |> (
+    (@Suite(sname, items)) =>
+      sname == \"core\" &&
+      (items |> (
+        (@Cons(@PureCase(n1, f1), @Cons(@IOCase(n2, _), @Cons(@Skipped(n3), @Cons(@Group(gs), @Nil))))) =>
+          n1 == \"pure\" &&
+          isPass(f1()) &&
+          n2 == \"io\" &&
+          n3 == \"todo\" &&
+          (gs |> (
+            (@Cons(@PureCase(g1, gf1), @Cons(@PureCase(g2, gf2), @Nil))) =>
+              g1 == \"encode [1]\" &&
+              isPass(gf1()) &&
+              g2 == \"encode [2]\" &&
+              !(isPass(gf2()))
+            <| _ => False
+          ))
+        <| _ => False
+      ))
+    <| _ => False
+  )
+main: () -> Bool = () =>
+  runSuite(
+    suite(\"core\", [
+      test(\"pure\", () => 1 |> expectEq(1)),
+      testIO(\"io\", io => { result = Pass, io = io }),
+      skip(\"todo\", () => fail(\"should not run\")),
+      testEach<Int>(\"encode\", [1, 2], x => x |> expectEq(1))
+    ])
+  )"))))
