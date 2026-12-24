@@ -3913,11 +3913,12 @@
       (return-from elaborate-pipe-application (fallback)))
     (let ((fallback-snapshot (capture-elaboration-state state))
           (fallback-cells (capture-meta-cell-snapshots state))
-          (*verification-evidence* *verification-evidence*))
+          (fallback-evidence *verification-evidence*))
       (handler-case
           (return-from elaborate-pipe-application (fallback))
         ((or castam-elaboration-error core-type-error core-eval-error)
          (fallback-error)
+          (setf *verification-evidence* fallback-evidence)
           (restore-meta-cell-snapshots fallback-cells)
           (restore-elaboration-state state fallback-snapshot)
           ;; Only enter the pipe-hint path when right itself fails without left's type;
@@ -3936,12 +3937,13 @@
                 (error fallback-error))))
           (let ((hint-snapshot (capture-elaboration-state state))
                 (hint-cells (capture-meta-cell-snapshots state))
-                (*verification-evidence* *verification-evidence*))
+                (hint-evidence *verification-evidence*))
             (handler-case
                 (try-pipe-hint)
               ((or castam-elaboration-error core-type-error core-eval-error)
                (hint-error)
                 (declare (ignore hint-error))
+                (setf *verification-evidence* hint-evidence)
                 (restore-meta-cell-snapshots hint-cells)
                 (restore-elaboration-state state hint-snapshot)
                 (error fallback-error)))))))))

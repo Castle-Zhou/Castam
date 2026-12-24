@@ -1400,4 +1400,41 @@ bad: Bool = (-1) |> expectEqNat(1)")))
                     (castam::elaborate-application-infer
                      state ctx call-node nil
                      :pipe-argument-type arg-type))))
-      (is (castam::sem-pi-group-p (second result))))))
+      (is (castam::sem-pi-group-p (second result))))
+    ;; 8. *verification-evidence* recorded during pipe application must survive
+    ;;    both the fallback path and the try-pipe-hint path in the enclosing scope
+    (let* ((prog (elab-ok "f: Int -> Int -> Bool = a => b => True
+g: <A: Type>(A) -> (A) -> Bool = <A>(a) => b => True
+actual: Maybe(String) = Some(\"I\")"))
+           (state (castam::make-elaboration-state
+                   :module-name "main"
+                   :global-env (castam::checked-program-global-env prog)
+                   :names '(("f" . "main:f")
+                            ("g" . "main:g")
+                            ("actual" . "main:actual"))
+                   :ensures-contracts
+                   (list (castam::make-ensures-contract
+                          :target-id "main:f"
+                          :companion-id "main:f$ensures"
+                          :group-arities '(1 1))
+                         (castam::make-ensures-contract
+                          :target-id "main:g"
+                          :companion-id "main:g$ensures"
+                          :group-arities '(1 1 1)))))
+           (ctx (castam::empty-kernel-context))
+           (fallback-node (parse-expression-raw "1 |> f(2)"))
+           (hint-node (parse-expression-raw "actual |> g(Some(\"I\"))")))
+      (let ((castam::*verification-evidence* nil))
+        (castam::elaborate-pipe-application
+         state ctx
+         (castam::surface-infix-left fallback-node)
+         (castam::surface-infix-right fallback-node)
+         (castam::surface-span fallback-node))
+        (is (= 1 (length castam::*verification-evidence*))))
+      (let ((castam::*verification-evidence* nil))
+        (castam::elaborate-pipe-application
+         state ctx
+         (castam::surface-infix-left hint-node)
+         (castam::surface-infix-right hint-node)
+         (castam::surface-span hint-node))
+        (is (= 1 (length castam::*verification-evidence*)))))))
