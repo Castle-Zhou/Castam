@@ -249,6 +249,7 @@
   (cond
     ((surface-binding-p item) (surface-binding-documentation item))
     ((surface-signature-p item) (surface-signature-documentation item))
+    ((surface-oracle-p item) (surface-oracle-documentation item))
     ((surface-pattern-binding-p item)
      (surface-pattern-binding-documentation item))
     (t nil)))
@@ -257,6 +258,7 @@
   (cond
     ((surface-binding-p item) (surface-binding-name item))
     ((surface-signature-p item) (surface-signature-name item))
+    ((surface-oracle-p item) (surface-oracle-name item))
     (t nil)))
 
 (defun record-top-level-semantic-definition

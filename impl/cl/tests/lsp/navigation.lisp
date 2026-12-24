@@ -4171,3 +4171,90 @@ update: Box -> Box = base => { ...base, width = seed }
                              :test #'equal))))))
         (uiop:delete-directory-tree root :validate t
                                     :if-does-not-exist :ignore)))))
+
+(test lsp-prelude-oracle-definition-and-semantic-tokens
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "floor: Float -> Int
+floor = floatFloor
+
+useReader: affine Reader -> affine Reader
+useReader = r => r
+"))
+    (labels ((decode-tokens (data)
+               (let ((line 0)
+                     (col 0)
+                     (result nil))
+                 (loop for rest on data by (lambda (xs) (nthcdr 5 xs))
+                       while (>= (length rest) 5)
+                       do (let ((dl (first rest))
+                                (dc (second rest))
+                                (len (third rest))
+                                (kind (fourth rest)))
+                            (incf line dl)
+                            (setf col (if (zerop dl) (+ col dc) dc))
+                            (push (list line col len kind) result)))
+                 (nreverse result))))
+      (unwind-protect
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/definition"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (lsp-test-position-of source "floatFloor")))
+                 (lsp-test-request
+                  2 "textDocument/definition"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (lsp-test-position-of source "Reader ->")))
+                 (lsp-test-request
+                  3 "textDocument/semanticTokens/full"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)))
+                 (lsp-test-request 4 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (dolist (id '(1 2))
+               (let* ((response (lsp-test-response-by-id messages id))
+                      (result (and response
+                                   (castam::json-object-get response "result")))
+                      (locations (and (castam::json-array-p result)
+                                      (castam::json-array-items result)))
+                      (location (first locations)))
+                 (is (= 1 (length locations)))
+                 (is (and location
+                          (search "prelude.ctm"
+                                  (castam::json-object-get location "uri"))))))
+             (let* ((response (lsp-test-response-by-id messages 3))
+                    (data (castam::json-array-items
+                           (castam::json-object-get
+                            (castam::json-object-get response "result")
+                            "data")))
+                    (tokens (decode-tokens data))
+                    (floor-tok (find-if (lambda (tok)
+                                          (and (= (first tok) 1)
+                                               (= (second tok) 8)
+                                               (= (third tok) 10)))
+                                        tokens))
+                    (reader-tok (find-if (lambda (tok)
+                                           (and (= (first tok) 3)
+                                                (= (second tok) 18)
+                                                (= (third tok) 6)))
+                                         tokens)))
+               (is (not (null floor-tok)))
+               (when floor-tok
+                 (is (= (castam::lsp-token-type-index "function")
+                        (fourth floor-tok))))
+               (is (not (null reader-tok)))
+               (when reader-tok
+                 (is (= (castam::lsp-token-type-index "type")
+                        (fourth reader-tok))))))
+        (uiop:delete-directory-tree root :validate t
+                                    :if-does-not-exist :ignore)))))
