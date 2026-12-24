@@ -721,6 +721,7 @@
   module-name
   (global-env nil)
   (module-imports nil)
+  (module-spec-map nil)
   (names nil)
   (definitions nil)
   (pattern-counter 0)
@@ -758,6 +759,7 @@
   module-name
   global-env
   module-imports
+  module-spec-map
   names
   definitions
   pattern-counter
@@ -786,6 +788,7 @@
    :module-name (elaboration-state-module-name state)
    :global-env (elaboration-state-global-env state)
    :module-imports (elaboration-state-module-imports state)
+   :module-spec-map (elaboration-state-module-spec-map state)
    :names (elaboration-state-names state)
    :definitions (elaboration-state-definitions state)
    :pattern-counter (elaboration-state-pattern-counter state)
@@ -816,6 +819,8 @@
         (elaboration-state-snapshot-global-env snapshot)
         (elaboration-state-module-imports state)
         (elaboration-state-snapshot-module-imports snapshot)
+        (elaboration-state-module-spec-map state)
+        (elaboration-state-snapshot-module-spec-map snapshot)
         (elaboration-state-names state)
         (elaboration-state-snapshot-names snapshot)
         (elaboration-state-definitions state)

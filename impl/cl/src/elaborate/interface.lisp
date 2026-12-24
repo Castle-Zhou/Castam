@@ -1108,7 +1108,14 @@
   (and (stringp id)
        (let ((prefix (concatenate 'string module-name ":")))
          (and (>= (length id) (length prefix))
-              (string= prefix id :end2 (length prefix))))))
+              (string= prefix id :end2 (length prefix))
+              (let* ((rest (subseq id (length prefix)))
+                     (next-colon (position #\: rest)))
+                (or (null next-colon)
+                    (and (> (length rest) (+ next-colon 5))
+                         (string= ":ctor:" rest
+                                  :start2 next-colon
+                                  :end2 (+ next-colon 6)))))))))
 
 (defun merge-module-ensures-contracts (state interface)
   (dolist (entry (module-interface-ensures-contracts interface))
@@ -1438,7 +1445,8 @@
                (setf exported (append exported (list instance))))))
       (dolist (item export-items exported)
         (if (surface-export-impl-path item)
-            (let* ((path (surface-export-impl-path item))
+            (let* ((raw-path (surface-export-impl-path item))
+                   (path (resolve-module-spec-id state raw-path))
                    (entry (assoc path (elaboration-state-impl-imports state)
                                  :test #'string=)))
               (unless entry
@@ -1446,9 +1454,9 @@
                  :impl-not-imported
                  (format nil
                          "export impl path ~S has not been imported with import impl"
-                         path)
+                         raw-path)
                  item
-                 :details (list :path path)))
+                 :details (list :path raw-path)))
               (dolist (instance (cdr entry))
                 (add-instance instance)))
             (dolist (export-node (surface-export-impl-items item))

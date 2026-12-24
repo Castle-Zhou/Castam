@@ -646,9 +646,9 @@ main: () -> Int = () => 1"))
 main: () -> Float = () => sqrt(16.0)")
          (ffi-source
            "target = \"native\"
-libraries = {
-  libm = { name = \"m\", mode = \"dynamic\", search = [] }
-}
+libraries = [
+  { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] }
+]
 cSqrt = oracle {
   library = \"libm\",
   symbol = \"sqrt\",
@@ -660,9 +660,9 @@ cSqrt = oracle {
 }")
          (bad-ffi-source
            "target = \"native\"
-libraries = {
-  libm = { name = \"m\", mode = \"dynamic\", search = [1] }
-}
+libraries = [
+  { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [1] }
+]
 cSqrt = oracle {
   library = \"libm\",
   symbol = \"sqrt\",
@@ -834,5 +834,68 @@ export { sqrt }")
                     (castam::lsp-server-source-store server) file)
                  (declare (ignore source))
                  (is (null found-p))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-module-path-completion-and-std-quickfix
+  (let* ((root (cli-temp-directory))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (server (castam::make-lsp-server :root-path root)))
+    (unwind-protect
+         (progn
+           (cli-write-file root "project.ctm"
+                           "export {
+  name = \"app\",
+  root = \".\",
+  lib = [{ name = \"json\", path = \"vendor/json\" }],
+  main = \"main.ctm\",
+  entry = \"main\"
+}")
+           (cli-write-file root "vendor/json/parser.ctm"
+                           "ok: Int = 1
+export { ok }")
+           (let* ((source "import(\"std:")
+                  (document (castam::lsp-document-open server uri source 1))
+                  (result
+                    (castam::lsp-completion-result
+                     server
+                     (castam::lsp-json-object
+                      "textDocument" (castam::lsp-json-object "uri" uri)
+                      "position" (castam::lsp-json-object "line" 0 "character" 12))))
+                  (labels
+                    (mapcar (lambda (item)
+                              (castam::json-object-get item "label"))
+                            (castam::json-array-items result))))
+             (declare (ignore document))
+             (is (member "std:map" labels :test #'string=))
+             (is (not (member "std:prelude" labels :test #'string=))))
+           (let* ((source "import(\"json:")
+                  (document (castam::lsp-document-open server uri source 2))
+                  (result
+                    (castam::lsp-completion-result
+                     server
+                     (castam::lsp-json-object
+                      "textDocument" (castam::lsp-json-object "uri" uri)
+                      "position" (castam::lsp-json-object "line" 0 "character" 13))))
+                  (labels
+                    (mapcar (lambda (item)
+                              (castam::json-object-get item "label"))
+                            (castam::json-array-items result))))
+             (declare (ignore document))
+             (is (member "json:parser" labels :test #'string=)))
+           (let* ((source "import(\"std/map\")
+main: () -> Int = () => 1")
+                  (document (castam::lsp-document-open server uri source 3))
+                  (analysis (castam::lsp-analyze-document server document))
+                  (diag (first (castam::analysis-result-diagnostics analysis)))
+                  (specs (when diag
+                           (castam::lsp-module-path-quickfix-specs
+                            document analysis source uri diag))))
+             (is (not (null diag)))
+             (is (eq :module-not-found (castam::diagnostic-code diag)))
+             (is (some (lambda (spec)
+                         (search "std:map" (getf spec :title)))
+                       specs))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))

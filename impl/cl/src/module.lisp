@@ -5,6 +5,7 @@
   path
   surface
   dependencies
+  (dependency-map nil)
   (declarations nil)
   (oracles nil)
   (declaration-path nil)
@@ -15,6 +16,15 @@
   (ffi-manifest nil)
   (source nil)
   (parse-diagnostics nil))
+
+(defstruct library-context
+  canonical-lib-id
+  manifest-name
+  root-dir
+  lib-table
+  root-project-dir
+  (root-lib-prefix nil)
+  (context-cache nil))
 
 (defun root-directory-string (root)
   (let ((string (etypecase root
@@ -42,23 +52,35 @@
     (push (subseq module-path start) segments)
     (nreverse segments)))
 
-(defun validate-module-path (module-path node)
-  (unless (and (stringp module-path) (plusp (length module-path)))
+(defun valid-lib-name-char-p (ch)
+  (or (and (char>= ch #\A) (char<= ch #\Z))
+      (and (char>= ch #\a) (char<= ch #\z))
+      (and (char>= ch #\0) (char<= ch #\9))
+      (char= ch #\-)
+      (char= ch #\_)))
+
+(defun valid-lib-name-p (name)
+  (and (stringp name)
+       (plusp (length name))
+       (every #'valid-lib-name-char-p name)))
+
+(defun validate-relative-module-path (rel-path full-spec node)
+  (unless (and (stringp rel-path) (plusp (length rel-path)))
     (module-fail :invalid-module-path
                  "module path must be a non-empty string"
                  :span (surface-span node)
-                 :details (list :path module-path)))
-  (when (char= (char module-path 0) #\/)
+                 :details (list :path full-spec)))
+  (when (char= (char rel-path 0) #\/)
     (module-fail :invalid-module-path
                  "module path must be relative"
                  :span (surface-span node)
-                 :details (list :path module-path)))
-  (when (find #\\ module-path)
+                 :details (list :path full-spec)))
+  (when (find #\\ rel-path)
     (module-fail :invalid-module-path
                  "module path must use '/' separators"
                  :span (surface-span node)
-                 :details (list :path module-path)))
-  (let ((segments (split-module-path module-path)))
+                 :details (list :path full-spec)))
+  (let ((segments (split-module-path rel-path)))
     (dolist (segment segments)
       (when (or (zerop (length segment))
                 (string= segment ".")
@@ -66,7 +88,7 @@
         (module-fail :invalid-module-path
                      (format nil "invalid module path segment ~S" segment)
                      :span (surface-span node)
-                     :details (list :path module-path))))
+                     :details (list :path full-spec))))
     (let ((last (car (last segments))))
       (when (or (and (>= (length last) 2)
                      (string= ".d" last :start2 (- (length last) 2)))
@@ -75,7 +97,44 @@
         (module-fail :reserved-module-name
                      (format nil "module name ~S uses a reserved suffix" last)
                      :span (surface-span node)
-                     :details (list :path module-path))))))
+                     :details (list :path full-spec))))))
+
+(defun parse-module-spec (spec node)
+  (unless (and (stringp spec) (plusp (length spec)))
+    (module-fail :invalid-module-path
+                 "module path must be a non-empty string"
+                 :span (surface-span node)
+                 :details (list :path spec)))
+  (let ((first-colon (position #\: spec)))
+    (if (null first-colon)
+        (progn
+          (validate-relative-module-path spec spec node)
+          (values nil spec))
+        (let ((second-colon (position #\: spec :start (1+ first-colon))))
+          (when second-colon
+            (module-fail :invalid-module-path
+                         "module path may contain at most one ':'"
+                         :span (surface-span node)
+                         :details (list :path spec)))
+          (let ((lib-name (subseq spec 0 first-colon))
+                (rel-path (subseq spec (1+ first-colon))))
+            (unless (and (plusp (length lib-name))
+                         (plusp (length rel-path)))
+              (module-fail :invalid-module-path
+                           "both library name and module path must be non-empty"
+                           :span (surface-span node)
+                           :details (list :path spec)))
+            (unless (valid-lib-name-p lib-name)
+              (module-fail :invalid-module-path
+                           (format nil "invalid library name ~S" lib-name)
+                           :span (surface-span node)
+                           :details (list :path spec :library lib-name)))
+            (validate-relative-module-path rel-path spec node)
+            (values lib-name rel-path))))))
+
+(defun validate-module-path (module-path node)
+  (parse-module-spec module-path node)
+  module-path)
 
 (defun read-source-file (path)
   (multiple-value-bind (overlay found-p)
@@ -109,73 +168,244 @@
     (error ()
       (merge-pathnames "std/" (or *compile-file-pathname* #p"./")))))
 
-(defun std-module-path-p (module-path)
-  (or (string= module-path "std")
-      (and (>= (length module-path) 4)
-           (string= "std/" module-path :end2 4))))
+(defun canonical-module-id (lib-id rel-path)
+  (if lib-id
+      (format nil "~A:~A" lib-id rel-path)
+      rel-path))
 
-(defun resolve-module-source-path (search-roots module-path node)
-  (validate-module-path module-path node)
-  (when (string= module-path "std/prelude")
-    (module-fail :reserved-module-name
-                 "standard prelude is not an importable module"
-                 :span (surface-span node)
-                 :details (list :path module-path)))
-  (when (std-module-path-p module-path)
-    (let ((root (builtin-std-library-root)))
-      (when (string= module-path "std")
-        (module-fail :module-not-found
-                     "standard library root is not a module"
-                     :span (surface-span node)
-                     :details (list :path module-path)))
-      (let ((ctm (module-file-path
-                  root (subseq module-path 4) ".ctm")))
-        (when (source-exists-p ctm)
-          (return-from resolve-module-source-path (values ctm nil nil))))
-      (module-fail :module-not-found
-                   (format nil "standard library module ~S was not found"
-                           module-path)
-                   :span (surface-span node)
-                   :details (list :path module-path))))
-  (let ((implementation nil)
-        (declaration nil)
-        (binding nil))
-    (dolist (root search-roots)
-      (let ((ctm (module-file-path root module-path ".ctm"))
-            (dctm (module-file-path root module-path ".d.ctm"))
-            (ffi (module-file-path root module-path ".ffi.ctm")))
-        (when (and (null implementation) (source-exists-p ctm))
-          (setf implementation ctm
-                declaration dctm
-                binding ffi))))
-    (when implementation
-      (let ((existing-declaration
-              (when (and declaration
-                         (source-exists-p declaration))
-                declaration))
-            (existing-binding
-              (when (and binding
-                         (source-exists-p binding))
-                binding)))
-        (return-from resolve-module-source-path
-          (values implementation existing-declaration existing-binding))))
-    (dolist (root search-roots)
-      (let ((dctm (module-file-path root module-path ".d.ctm"))
-            (ffi (module-file-path root module-path ".ffi.ctm")))
-        (when (source-exists-p ffi)
-          (module-fail :missing-module-implementation
-                       "FFI binding has no module implementation"
-                       :span (surface-span node)
-                       :details (list :path module-path
-                                      :file (namestring ffi))))
-        (when (source-exists-p dctm)
-          (return-from resolve-module-source-path
-            (values nil dctm nil)))))
-    (module-fail :module-not-found
-                 (format nil "module ~S was not found" module-path)
-                 :span (surface-span node)
-                 :details (list :path module-path))
-    nil))
+(defun ensure-library-context (context-or-roots)
+  (cond
+    ((library-context-p context-or-roots)
+     (unless (library-context-context-cache context-or-roots)
+       (setf (library-context-context-cache context-or-roots)
+             (make-hash-table :test #'equal)))
+     context-or-roots)
+    ((and (consp context-or-roots) (first context-or-roots))
+     (let ((root (root-directory-string (first context-or-roots))))
+       (make-library-context
+        :canonical-lib-id nil
+        :manifest-name nil
+        :root-dir root
+        :lib-table nil
+        :root-project-dir root
+        :context-cache (make-hash-table :test #'equal))))
+    (t
+     (module-fail :invalid-module-root "module search root is missing"))))
+
+(defun relative-directory-path (dir base-dir)
+  (let ((dir-string (root-directory-string dir))
+        (base-string (root-directory-string base-dir)))
+    (cond
+      ((string= dir-string base-string) "")
+      ((and (> (length dir-string) (length base-string))
+            (string= base-string dir-string :end2 (length base-string)))
+       (string-right-trim "/" (subseq dir-string (length base-string))))
+      (t
+       (module-fail :invalid-project-manifest
+                    (format nil "library directory ~S escapes project root ~S"
+                            dir-string base-string))))))
+
+(defun child-canonical-lib-id (parent-ctx dir)
+  (let ((rel (relative-directory-path
+              dir (library-context-root-project-dir parent-ctx)))
+        (prefix (library-context-root-lib-prefix parent-ctx)))
+    (cond
+      ((and prefix (plusp (length rel)))
+       (format nil "~A/~A" prefix rel))
+      (prefix prefix)
+      ((plusp (length rel)) rel)
+      (t nil))))
+
+(defun load-child-library-context
+    (parent-ctx dir canonical-lib-id root-project-dir root-lib-prefix)
+  (let* ((dir-string (root-directory-string dir))
+         (cache (or (library-context-context-cache parent-ctx)
+                    (setf (library-context-context-cache parent-ctx)
+                          (make-hash-table :test #'equal))))
+         (cache-key (list canonical-lib-id dir-string root-lib-prefix))
+         (cached (gethash cache-key cache)))
+    (when cached
+      (return-from load-child-library-context cached))
+    (let* ((manifest-file
+             (pathname (concatenate 'string dir-string "project.ctm")))
+           (child-ctx
+             (if (source-exists-p manifest-file)
+                 (let ((config (load-project-config dir-string)))
+                   (when (diagnostic-p config)
+                     (error 'castam-elaboration-error :diagnostic config))
+                   (make-library-context
+                    :canonical-lib-id canonical-lib-id
+                    :manifest-name (project-config-name config)
+                    :root-dir (project-config-root config)
+                    :lib-table (project-config-lib-table config)
+                    :root-project-dir (or root-project-dir
+                                          (project-config-root config))
+                    :root-lib-prefix root-lib-prefix
+                    :context-cache cache))
+                 (make-library-context
+                  :canonical-lib-id canonical-lib-id
+                  :manifest-name nil
+                  :root-dir dir-string
+                  :lib-table nil
+                  :root-project-dir (or root-project-dir dir-string)
+                  :root-lib-prefix root-lib-prefix
+                  :context-cache cache))))
+      (setf (gethash cache-key cache) child-ctx)
+      child-ctx)))
+
+(defun std-library-context (parent-ctx)
+  (let ((std-root (root-directory-string (builtin-std-library-root))))
+    (make-library-context
+     :canonical-lib-id "std"
+     :manifest-name "std"
+     :root-dir std-root
+     :lib-table nil
+     :root-project-dir std-root
+     :root-lib-prefix "std"
+     :context-cache (library-context-context-cache parent-ctx))))
+
+(defun module-files-exist-p (root rel-path)
+  (or (source-exists-p (module-file-path root rel-path ".ctm"))
+      (source-exists-p (module-file-path root rel-path ".d.ctm"))
+      (source-exists-p (module-file-path root rel-path ".ffi.ctm"))))
+
+(defun resolve-module-files-in-root (root rel-path spec node)
+  (let ((ctm (module-file-path root rel-path ".ctm"))
+        (dctm (module-file-path root rel-path ".d.ctm"))
+        (ffi (module-file-path root rel-path ".ffi.ctm")))
+    (cond
+      ((source-exists-p ctm)
+       (values ctm
+               (when (source-exists-p dctm) dctm)
+               (when (source-exists-p ffi) ffi)
+               t))
+      ((source-exists-p ffi)
+       (module-fail :missing-module-implementation
+                    "FFI binding has no module implementation"
+                    :span (surface-span node)
+                    :details (list :path spec
+                                   :file (namestring ffi))))
+      ((source-exists-p dctm)
+       (values nil dctm nil t))
+      (t
+       (values nil nil nil nil)))))
+
+(defun library-directory-candidate-p (candidate-dir rel-path)
+  (or (uiop:directory-exists-p (uiop:ensure-directory-pathname candidate-dir))
+      (source-exists-p
+       (pathname (concatenate 'string candidate-dir "project.ctm")))
+      (module-files-exist-p candidate-dir rel-path)))
+
+(defun resolve-module-spec-in-context (context spec node)
+  (let ((ctx (ensure-library-context context)))
+    (multiple-value-bind (lib-name rel-path)
+        (parse-module-spec spec node)
+      (cond
+        ((and lib-name (string= lib-name "std"))
+         (when (string= rel-path "prelude")
+           (module-fail :reserved-module-name
+                        "standard prelude is not an importable module"
+                        :span (surface-span node)
+                        :details (list :path spec :library "std")))
+         (let* ((std-root (builtin-std-library-root))
+                (ctm (module-file-path std-root rel-path ".ctm")))
+           (when (source-exists-p ctm)
+             (return-from resolve-module-spec-in-context
+               (values (canonical-module-id "std" rel-path)
+                       (std-library-context ctx)
+                       ctm nil nil)))
+           (module-fail :module-not-found
+                        (format nil "standard library module ~S was not found"
+                                spec)
+                        :span (surface-span node)
+                        :details (list :path spec :library "std"))))
+        ((null lib-name)
+         (multiple-value-bind (impl decl ffi found-p)
+             (resolve-module-files-in-root
+              (library-context-root-dir ctx) rel-path spec node)
+           (when found-p
+             (return-from resolve-module-spec-in-context
+               (values (canonical-module-id
+                        (library-context-canonical-lib-id ctx) rel-path)
+                       ctx impl decl ffi)))
+           (module-fail :module-not-found
+                        (format nil "module ~S was not found" spec)
+                        :span (surface-span node)
+                        :details (list :path spec
+                                       :library
+                                       (library-context-canonical-lib-id ctx)))))
+        ((and (library-context-manifest-name ctx)
+              (string= lib-name (library-context-manifest-name ctx)))
+         (multiple-value-bind (impl decl ffi found-p)
+             (resolve-module-files-in-root
+              (library-context-root-dir ctx) rel-path spec node)
+           (when found-p
+             (return-from resolve-module-spec-in-context
+               (values (canonical-module-id
+                        (library-context-canonical-lib-id ctx) rel-path)
+                       ctx impl decl ffi)))
+           (module-fail :module-not-found
+                        (format nil "module ~S was not found" spec)
+                        :span (surface-span node)
+                        :details (list :path spec :library lib-name))))
+        (t
+         (let ((entry (assoc lib-name (library-context-lib-table ctx)
+                             :test #'string=)))
+           (when entry
+             (let* ((dir (cdr entry))
+                    (child-id (child-canonical-lib-id ctx dir))
+                    (child-ctx
+                      (load-child-library-context
+                       ctx dir child-id
+                       (library-context-root-project-dir ctx)
+                       (library-context-root-lib-prefix ctx))))
+               (multiple-value-bind (impl decl ffi found-p)
+                   (resolve-module-files-in-root
+                    (library-context-root-dir child-ctx) rel-path spec node)
+                 (when found-p
+                   (return-from resolve-module-spec-in-context
+                     (values (canonical-module-id
+                              (library-context-canonical-lib-id child-ctx)
+                              rel-path)
+                             child-ctx impl decl ffi)))
+                 (module-fail :module-not-found
+                              (format nil "module ~S was not found in library ~S"
+                                      spec lib-name)
+                              :span (surface-span node)
+                              :details (list :path spec :library lib-name))))))
+         (dolist (global-root (global-library-roots))
+           (let ((candidate
+                   (concatenate 'string
+                                (root-directory-string global-root)
+                                lib-name "/")))
+             (when (library-directory-candidate-p candidate rel-path)
+               (let ((child-ctx
+                       (load-child-library-context
+                        ctx candidate lib-name nil lib-name)))
+                 (multiple-value-bind (impl decl ffi found-p)
+                     (resolve-module-files-in-root
+                      (library-context-root-dir child-ctx) rel-path spec node)
+                   (when found-p
+                     (return-from resolve-module-spec-in-context
+                       (values (canonical-module-id
+                                (library-context-canonical-lib-id child-ctx)
+                                rel-path)
+                               child-ctx impl decl ffi)))
+                   (module-fail :module-not-found
+                                (format nil "module ~S was not found in library ~S"
+                                        spec lib-name)
+                                :span (surface-span node)
+                                :details (list :path spec :library lib-name)))))))
+         (module-fail :module-not-found
+                      (format nil "module ~S was not found" spec)
+                      :span (surface-span node)
+                      :details (list :path spec :library lib-name)))))))
+
+(defun resolve-module-source-path (context-or-roots module-path node)
+  (multiple-value-bind (canonical-id target-ctx impl decl ffi)
+      (resolve-module-spec-in-context context-or-roots module-path node)
+    (declare (ignore canonical-id target-ctx))
+    (values impl decl ffi)))
 
 (defun collect-import-paths-from-sexpr (sexpr)
   (let ((paths nil))
@@ -232,40 +462,91 @@
                  (append parse-diagnostics
                          validation-diagnostics)))))))
 
+(defun collect-export-impl-paths (surface)
+  (let ((paths nil))
+    (when surface
+      (dolist (item (surface-program-items surface))
+        (when (and (surface-export-impl-p item)
+                   (stringp (surface-export-impl-path item)))
+          (pushnew (surface-export-impl-path item) paths :test #'string=))))
+    (nreverse paths)))
+
+(defun resolve-export-impl-spec-map
+    (context implementation-surface declaration-surface
+     canonical-dependencies dependency-map)
+  (let ((result dependency-map))
+    (dolist (export-path
+             (append (collect-export-impl-paths declaration-surface)
+                     (collect-export-impl-paths implementation-surface)))
+      (unless (assoc export-path result :test #'string=)
+        (let ((resolved
+                (handler-case
+                    (resolve-module-spec-in-context
+                     context export-path
+                     (make-surface-export-impl :path export-path :span nil))
+                  (castam-elaboration-error () nil))))
+          (when (and resolved
+                     (member resolved canonical-dependencies :test #'string=))
+            (push (cons export-path resolved) result)))))
+    result))
+
 (defun visit-module-dependency
-    (search-roots dependency table order stack
+    (context dependency table order stack
      implementation-surface declaration-surface
      declaration-source declaration-path)
   (let ((node (surface-import-node-for-path
                implementation-surface dependency)))
     (if node
         (visit-module-source
-         search-roots dependency table order stack node)
+         context dependency table order stack node)
         (let ((*diagnostic-source* declaration-source)
               (*diagnostic-path* declaration-path))
           (visit-module-source
-           search-roots dependency table order stack
+           context dependency table order stack
            (surface-import-node-for-path
             declaration-surface dependency))))))
 
+(defun resolve-dependency-spec-map
+    (context raw-dependencies implementation-surface declaration-surface
+     declaration-source declaration-path)
+  (let ((canonical-deps nil)
+        (dependency-map nil))
+    (dolist (raw-dep raw-dependencies)
+      (let* ((impl-node (surface-import-node-for-path
+                         implementation-surface raw-dep))
+             (node (or impl-node
+                       (surface-import-node-for-path
+                        declaration-surface raw-dep))))
+        (multiple-value-bind (dep-id)
+            (if impl-node
+                (resolve-module-spec-in-context context raw-dep node)
+                (let ((*diagnostic-source* declaration-source)
+                      (*diagnostic-path* declaration-path))
+                  (resolve-module-spec-in-context context raw-dep node)))
+          (push (cons raw-dep dep-id) dependency-map)
+          (pushnew dep-id canonical-deps :test #'string=))))
+    (values (nreverse canonical-deps)
+            (nreverse dependency-map))))
+
 (defun visit-module-source
-    (search-roots module-path table order stack &optional import-node)
-  (let ((status (gethash module-path table)))
-    (cond
-      ((eq status :loading)
-       (let ((cycle (reverse (cons module-path stack))))
-         (module-fail :module-cycle
-                      (format nil "module dependency cycle: ~{~A~^ -> ~}"
-                              cycle)
-                      :details (list :cycle cycle))))
-      ((eq status :done)
-       order)
-      (t
-       (let* ((node
-                (or import-node
-                    (make-surface-import :path module-path :span nil))))
-         (multiple-value-bind (path declaration binding)
-             (resolve-module-source-path search-roots module-path node)
+    (context module-path table order stack &optional import-node)
+  (let* ((ctx (ensure-library-context context))
+         (node
+           (or import-node
+               (make-surface-import :path module-path :span nil))))
+    (multiple-value-bind (canonical-id target-ctx path declaration binding)
+        (resolve-module-spec-in-context ctx module-path node)
+      (let ((status (gethash canonical-id table)))
+        (cond
+          ((eq status :loading)
+           (let ((cycle (reverse (cons canonical-id stack))))
+             (module-fail :module-cycle
+                          (format nil "module dependency cycle: ~{~A~^ -> ~}"
+                                  cycle)
+                          :details (list :cycle cycle))))
+          ((eq status :done)
+           order)
+          (t
            (let* ((source (and path (read-source-file path)))
                   (*diagnostic-source* source)
                   (*diagnostic-path* (and path (namestring path))))
@@ -287,7 +568,7 @@
                           (when declaration-surface
                             (surface-module-dependencies
                              declaration-surface)))
-                        (dependencies
+                        (raw-dependencies
                           (merge-module-dependencies
                            declaration-dependencies
                            implementation-dependencies))
@@ -324,37 +605,46 @@
                                (validate-ffi-manifest
                                 manifest oracle-declarations
                                 (namestring binding))))
-                            (t nil))))
-                   (setf (gethash module-path table) :loading)
-                   (dolist (dependency dependencies)
-                     (setf order
-                           (visit-module-dependency
-                            search-roots dependency table order
-                            (cons module-path stack)
-                            surface declaration-surface
-                            declaration-source
-                            (when declaration
-                              (namestring declaration)))))
-                   (setf (gethash module-path table) :done)
-                   (nconc
-                    order
-                    (list
-                     (make-module-source
-                      :name module-path
-                      :path path
-                      :surface surface
-                      :dependencies dependencies
-                      :declarations declarations
-                      :oracles oracle-declarations
-                      :declaration-path
-                      (when declaration (namestring declaration))
-                      :declaration-source declaration-source
-                      :declaration-surface declaration-surface
-                      :declaration-diagnostics declaration-diagnostics
-                      :declaration-standalone-p (null path)
-                      :ffi-manifest ffi-manifest
-                      :source source
-                      :parse-diagnostics parse-diagnostics)))))))))))))
+                            (t nil)))
+                        (decl-path-string
+                          (when declaration (namestring declaration))))
+                   (multiple-value-bind (dependencies dependency-map)
+                       (resolve-dependency-spec-map
+                        target-ctx raw-dependencies
+                        surface declaration-surface
+                        declaration-source decl-path-string)
+                     (setf dependency-map
+                           (resolve-export-impl-spec-map
+                            target-ctx surface declaration-surface
+                            dependencies dependency-map))
+                     (setf (gethash canonical-id table) :loading)
+                     (dolist (dependency raw-dependencies)
+                       (setf order
+                             (visit-module-dependency
+                              target-ctx dependency table order
+                              (cons canonical-id stack)
+                              surface declaration-surface
+                              declaration-source decl-path-string)))
+                     (setf (gethash canonical-id table) :done)
+                     (nconc
+                      order
+                      (list
+                       (make-module-source
+                        :name canonical-id
+                        :path path
+                        :surface surface
+                        :dependencies dependencies
+                        :dependency-map dependency-map
+                        :declarations declarations
+                        :oracles oracle-declarations
+                        :declaration-path decl-path-string
+                        :declaration-source declaration-source
+                        :declaration-surface declaration-surface
+                        :declaration-diagnostics declaration-diagnostics
+                        :declaration-standalone-p (null path)
+                        :ffi-manifest ffi-manifest
+                        :source source
+                        :parse-diagnostics parse-diagnostics))))))))))))))
 
 (defun module-source-defined-names (source)
   (let ((names nil))
@@ -434,6 +724,7 @@
     (list (module-source-name source)
           (when path (source-path-key path))
           (module-source-source source)
+          (module-source-dependency-map source)
           (mapcar (lambda (dependency)
                     (gethash dependency fingerprints))
                   (module-source-dependencies source))
@@ -473,6 +764,7 @@
                  (module-source-surface source)
                  :module-name name
                  :module-imports imports
+                 :module-spec-map (module-source-dependency-map source)
                  :prior-definitions prior-definitions
                  :declarations (module-source-declarations source)
                  :declaration-source
@@ -513,11 +805,11 @@
                 (values checked interface all-diagnostics semantic-info
                         definitions oracle-bindings))))))))
 
-(defun analyze-project-internal (root module-name search-roots)
+(defun analyze-project-internal (root module-name context-or-roots)
   (handler-case
-      (let* ((roots (or search-roots (list root)))
+      (let* ((ctx (ensure-library-context (or context-or-roots (list root))))
              (table (make-hash-table :test #'equal))
-             (order (visit-module-source roots module-name table nil nil))
+             (order (visit-module-source ctx module-name table nil nil))
              (prior-definitions nil)
              (interfaces (make-hash-table :test #'equal))
              (oracle-bindings nil)
@@ -658,11 +950,22 @@
   directory
   name
   root
+  lib-table
   lib-roots
   main-module
   entry
   manifest-p
   search-roots)
+
+(defun project-config-library-context (config)
+  (make-library-context
+   :canonical-lib-id nil
+   :manifest-name (when (project-config-manifest-p config)
+                    (project-config-name config))
+   :root-dir (project-config-root config)
+   :lib-table (project-config-lib-table config)
+   :root-project-dir (project-config-root config)
+   :context-cache (make-hash-table :test #'equal)))
 
 (defun project-directory-name (directory)
   (let* ((trimmed (string-right-trim "/" (root-directory-string directory)))
@@ -771,10 +1074,181 @@
                  (format nil "project manifest field ~S must be a String" field)))
   (rt-string-value value))
 
+(defun semantic-string-type-p (value)
+  (let ((forced (force-semantic-value value)))
+    (and (sem-neutral-p forced)
+         (eq (sem-neutral-head-kind (sem-neutral-head forced)) :global)
+         (null (sem-neutral-spine forced))
+         (string= (sem-neutral-head-value (sem-neutral-head forced))
+                  "std:String"))))
+
+(defun resolve-manifest-list-element-type (term global-env &optional visited)
+  (cond
+    ((null term) (values nil nil))
+    ((core-global-p term)
+     (let ((id (core-global-id term)))
+       (when (member id visited :test #'string=)
+         (return-from resolve-manifest-list-element-type (values nil nil)))
+       (let ((definition (lookup-core-definition global-env id)))
+         (if (and definition
+                  (member (core-definition-kind definition)
+                          '(:alias :function)))
+             (resolve-manifest-list-element-type
+              (core-definition-body definition) global-env (cons id visited))
+             (values nil nil)))))
+    ((core-app-group-p term)
+     (let ((function (core-app-group-function term))
+           (arguments (core-app-group-arguments term)))
+       (cond
+         ((and (core-global-p function)
+               (string= (core-global-id function) "std:List")
+               (= 1 (length arguments)))
+          (values (first arguments) t))
+         ((core-global-p function)
+          (let* ((id (core-global-id function))
+                 (definition
+                   (unless (member id visited :test #'string=)
+                     (lookup-core-definition global-env id))))
+            (if (and definition
+                     (core-lam-group-p (core-definition-body definition)))
+                (let* ((val (eval-core term nil global-env))
+                       (forced (force-semantic-value val)))
+                  (if (and (sem-choice-type-p forced)
+                           (string= (sem-choice-type-nominal-id forced)
+                                    "std:List"))
+                      (values nil nil)
+                      (values nil nil)))
+                (values nil nil))))
+         (t (values nil nil)))))
+    (t (values nil nil))))
+
+(defun manifest-lib-record-field-indices (elem-type global-env)
+  (let ((forced (force-semantic-value (eval-core elem-type nil global-env))))
+    (unless (sem-record-type-p forced)
+      (module-fail :invalid-project-manifest
+                   "project manifest field \"lib\" must be a List({ name: String, path: String })"))
+    (let ((fields (core-record-type-fields (sem-record-type-term forced)))
+          (env (sem-record-type-env forced))
+          (name-index nil)
+          (path-index nil))
+      (unless (= 2 (length fields))
+        (module-fail :invalid-project-manifest
+                     "each project manifest \"lib\" entry must have exact fields name and path"))
+      (loop for field in fields
+            for index from 0
+            do (let ((field-name (core-field-name field))
+                     (field-type (eval-core (core-field-type field)
+                                            env global-env)))
+                 (cond
+                   ((string= field-name "name")
+                    (unless (semantic-string-type-p field-type)
+                      (module-fail :invalid-project-manifest
+                                   "project manifest \"lib\" field \"name\" must be a String"))
+                    (setf name-index index))
+                   ((string= field-name "path")
+                    (unless (semantic-string-type-p field-type)
+                      (module-fail :invalid-project-manifest
+                                   "project manifest \"lib\" field \"path\" must be a String"))
+                    (setf path-index index))
+                   (t
+                    (module-fail :invalid-project-manifest
+                                 (format nil "unknown project manifest \"lib\" entry field ~S"
+                                         field-name))))))
+      (unless (and name-index path-index)
+        (module-fail :invalid-project-manifest
+                     "each project manifest \"lib\" entry must contain fields \"name\" and \"path\""))
+      (values name-index path-index))))
+
+(defun parse-project-manifest-lib
+    (value field-type project-name root global-env)
+  (unless (rt-constructor-p value)
+    (module-fail :invalid-project-manifest
+                 "project manifest field \"lib\" must be a List({ name: String, path: String })"))
+  (let ((empty-p (string= (rt-constructor-name value) "Nil")))
+    (multiple-value-bind (elem-type found-p)
+        (resolve-manifest-list-element-type field-type global-env)
+      (when (and empty-p (not found-p))
+        (return-from parse-project-manifest-lib nil))
+      (unless found-p
+        (module-fail :invalid-project-manifest
+                     "project manifest field \"lib\" must be a List({ name: String, path: String })"))
+      (multiple-value-bind (name-index path-index)
+          (handler-case
+              (manifest-lib-record-field-indices elem-type global-env)
+            (castam-elaboration-error (c) (error c))
+            (error ()
+              (module-fail :invalid-project-manifest
+                           "project manifest field \"lib\" must be a List({ name: String, path: String })")))
+        (when empty-p
+          (return-from parse-project-manifest-lib nil))
+        (let ((entries nil))
+          (labels ((walk (current)
+                     (unless (rt-constructor-p current)
+                       (module-fail :invalid-project-manifest
+                                    "project manifest field \"lib\" must be a List({ name: String, path: String })"))
+                     (cond
+                       ((string= (rt-constructor-name current) "Nil")
+                        (nreverse entries))
+                       ((string= (rt-constructor-name current) "Cons")
+                        (let ((slots (rt-constructor-slots current)))
+                          (unless (= 2 (length slots))
+                            (module-fail :invalid-project-manifest
+                                         "project manifest field \"lib\" has a malformed list"))
+                          (let ((elem (first slots)))
+                            (unless (and (rt-record-p elem)
+                                         (= 2 (length (rt-record-slots elem))))
+                              (module-fail :invalid-project-manifest
+                                           "each project manifest \"lib\" entry must be { name: String, path: String }"))
+                            (let* ((elem-slots (rt-record-slots elem))
+                                   (entry-name
+                                     (manifest-string-field
+                                      (nth name-index elem-slots) "lib.name"))
+                                   (entry-path
+                                     (manifest-string-field
+                                      (nth path-index elem-slots) "lib.path")))
+                              (unless (valid-lib-name-p entry-name)
+                                (module-fail
+                                 :invalid-project-manifest
+                                 (format nil "invalid library name ~S in project manifest"
+                                         entry-name)
+                                 :details (list :field "lib" :name entry-name)))
+                              (when (string= entry-name "std")
+                                (module-fail
+                                 :invalid-project-manifest
+                                 "library name \"std\" is reserved in project manifest"
+                                 :details (list :field "lib" :name entry-name)))
+                              (when (string= entry-name project-name)
+                                (module-fail
+                                 :invalid-project-manifest
+                                 (format nil "library name ~S cannot match the project's own name"
+                                         entry-name)
+                                 :details (list :field "lib" :name entry-name)))
+                              (when (assoc entry-name entries :test #'string=)
+                                (module-fail
+                                 :invalid-project-manifest
+                                 (format nil "duplicate library name ~S in project manifest"
+                                         entry-name)
+                                 :details (list :field "lib" :name entry-name)))
+                              (push (cons entry-name
+                                          (resolve-manifest-directory
+                                           root entry-path "lib" nil))
+                                    entries)))
+                          (walk (second slots))))
+                       (t
+                        (module-fail :invalid-project-manifest
+                                     "project manifest field \"lib\" must be a List({ name: String, path: String })")))))
+            (walk value)))))))
+
 (defun evaluate-project-manifest (manifest-file directory)
   (let* ((directory-string (root-directory-string directory))
-         (roots (cons directory-string (global-library-roots)))
-         (checked (check-project-internal directory-string "project" roots)))
+         (ctx (make-library-context
+               :canonical-lib-id nil
+               :manifest-name nil
+               :root-dir directory-string
+               :lib-table nil
+               :root-project-dir directory-string
+               :context-cache (make-hash-table :test #'equal)))
+         (checked (check-project-internal directory-string "project" ctx)))
     (when (diagnostic-p checked)
       (return-from evaluate-project-manifest checked))
     (let* ((export-definition
@@ -811,7 +1285,8 @@
                   (name-p nil)
                   (root-value nil)
                   (root-p nil)
-                  (lib nil)
+                  (lib-slot nil)
+                  (lib-field-type nil)
                   (lib-p nil)
                   (main nil)
                   (main-p nil)
@@ -828,7 +1303,8 @@
                             (setf root-value (manifest-string-field slot field-name)
                                   root-p t))
                            ((string= field-name "lib")
-                            (setf lib (runtime-string-list-value slot field-name)
+                            (setf lib-slot slot
+                                  lib-field-type (core-field-type field)
                                   lib-p t))
                            ((string= field-name "main")
                             (setf main (manifest-string-field slot field-name)
@@ -840,26 +1316,29 @@
                             (module-fail :invalid-project-manifest
                                          (format nil "unknown project manifest field ~S"
                                                  field-name))))))
-              (let* ((root (if root-value
+              (let* ((default-name (project-directory-name directory-string))
+                     (effective-name (or name default-name))
+                     (root (if root-value
                                (resolve-manifest-directory
                                 directory-string root-value "root" nil)
                                directory-string))
-                     (lib-roots
-                       (mapcar (lambda (entry-path)
-                                 (resolve-manifest-directory
-                                  root entry-path "lib" nil))
-                               lib))
+                     (lib-table
+                       (when lib-p
+                         (parse-project-manifest-lib
+                          lib-slot lib-field-type effective-name root
+                          (checked-program-global-env checked))))
+                     (lib-roots (mapcar #'cdr lib-table))
                      (main-module
                        (when main
                          (manifest-module-path main "main" nil)))
-                     (default-name (project-directory-name directory-string))
                      (search-roots
                        (append (list root) lib-roots (global-library-roots))))
                 (make-project-config
                  :manifest-path manifest-file
                  :directory directory-string
-                 :name (or name default-name)
+                 :name effective-name
                  :root root
+                 :lib-table lib-table
                  :lib-roots lib-roots
                  :main-module main-module
                  :entry entry
@@ -919,7 +1398,9 @@
                      "project manifest has no main module")
                     "main")))
           (effective-roots
-            (or search-roots (project-config-search-roots config))))
+            (if search-roots
+                (ensure-library-context search-roots)
+                (project-config-library-context config))))
       (values config effective-module effective-roots nil))))
 
 (defun analyze-project (root &key (module nil) search-roots source-store)
@@ -1092,11 +1573,18 @@
   (let* ((directory (uiop:pathname-directory-pathname file))
          (name (file-namestring file))
          (module-name (entry-file-base-name name))
-         (root (root-directory-string directory)))
+         (root (root-directory-string directory))
+         (lib-ctx (make-library-context
+                   :canonical-lib-id nil
+                   :manifest-name nil
+                   :root-dir root
+                   :lib-table nil
+                   :root-project-dir root
+                   :context-cache (make-hash-table :test #'equal))))
     (list :root root
           :module module-name
           :file file
-          :search-roots (append (list root) (global-library-roots))
+          :search-roots lib-ctx
           :entry nil)))
 
 (defun resolve-entry-file-context (path)
@@ -1116,7 +1604,7 @@
                 (list :root root
                       :module (entry-file-module-name file root)
                       :file file
-                      :search-roots (project-config-search-roots config)
+                      :search-roots (project-config-library-context config)
                       :entry (project-config-entry config))
                 nil)))
             (t
@@ -1365,16 +1853,35 @@
                                declaration-diagnostics
                                (list config))
                        nil)
-                      (let* ((effective-roots
-                               (project-config-analysis-search-roots
-                                config path search-roots))
+                      (let* ((effective-ctx
+                               (if search-roots
+                                   (ensure-library-context search-roots)
+                                   (let ((ctx (project-config-library-context config)))
+                                     (unless (project-config-manifest-p config)
+                                       (let ((directory (source-path-directory-root path)))
+                                         (when directory
+                                           (setf (library-context-root-dir ctx) directory
+                                                 (library-context-root-project-dir ctx)
+                                                 directory))))
+                                     ctx)))
                              (table (make-hash-table :test #'equal))
-                             (order nil))
+                             (order nil)
+                             (canonical-dependencies nil)
+                             (dependency-map nil))
                         (let ((*diagnostic-path* path))
+                          (multiple-value-setq (canonical-dependencies dependency-map)
+                            (resolve-dependency-spec-map
+                             effective-ctx dependencies
+                             program declaration-surface
+                             declaration-source declaration-path))
+                          (setf dependency-map
+                                (resolve-export-impl-spec-map
+                                 effective-ctx program declaration-surface
+                                 canonical-dependencies dependency-map))
                           (dolist (dependency dependencies)
                             (setf order
                                   (visit-module-dependency
-                                   effective-roots dependency table order nil
+                                   effective-ctx dependency table order nil
                                    program declaration-surface
                                    declaration-source declaration-path))))
                         (let ((prior-definitions nil)
@@ -1461,9 +1968,9 @@
                                     (lambda (dependency)
                                       (cons dependency
                                             (gethash dependency interfaces)))
-                                    dependencies))
+                                    canonical-dependencies))
                                  (failed-imports
-                                   (loop for dependency in dependencies
+                                   (loop for dependency in canonical-dependencies
                                          when (gethash dependency failed-modules)
                                            collect
                                            (cons dependency
@@ -1476,6 +1983,7 @@
                                  program
                                  :module-name module-name
                                  :module-imports imports
+                                 :module-spec-map dependency-map
                                  :prior-definitions prior-definitions
                                  :declarations declarations
                                  :declaration-source declaration-source

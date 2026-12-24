@@ -1,4 +1,4 @@
-HM = import("std/hash-map")
+HM = import("std:hash-map")
 
 HashSet: (A: Type) -> Type
 HashSet = (A: Type) => newtype HM.HashMap(A, Unit)

@@ -1,8 +1,8 @@
 target = "native"
 
-libraries = {
-  libm = { name = "m", mode = "dynamic", search = [] }
-}
+libraries = [
+  { id = "libm", name = "m", mode = "dynamic", search = [] }
+]
 
 cSqrt = oracle {
   library = "libm",

@@ -1,4 +1,4 @@
-M = import("std/map")
+M = import("std:map")
 
 Set: (A: Type) -> Type
 Set = (A: Type) => newtype M.Map(A, Unit)

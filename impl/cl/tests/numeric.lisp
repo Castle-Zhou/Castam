@@ -189,12 +189,12 @@ main: () -> Int = () => modulo(10, 3)")))
               "main: () -> String = () => show(0.0 * (1.0 / 0.0))")))
   (is (equal "\"Infinity\""
              (stdlib-format-module
-              "std/format"
+              "std:format"
               "main: () -> String = () => formatFixed(1.0 / 0.0, 2)"
               :import-impl nil)))
   (is (equal "\"NaN\""
              (stdlib-format-module
-              "std/format"
+              "std:format"
               "main: () -> String = () => formatFixed(0.0 / 0.0, 2)"
               :import-impl nil)))
   (let ((result (numeric-run "main: () -> Int = () => 1 / 0")))
@@ -267,52 +267,52 @@ main: () -> Int32 = () => useU(42 as Int32)")))
 (test numeric-format-stdlib-module
   (is (equal "\"ff\""
              (stdlib-format-module
-              "std/format"
+              "std:format"
               "main: () -> String = () => showIntHex(255)"
               :import-impl nil)))
   (is (equal "\"-ff\""
              (stdlib-format-module
-              "std/format"
+              "std:format"
               "main: () -> String = () => showIntHex(-255)"
               :import-impl nil)))
   (is (equal "\"1010\""
              (stdlib-format-module
-              "std/format"
+              "std:format"
               "main: () -> String = () => showIntBinary(10)"
               :import-impl nil)))
   (is (equal "Some(\"z\")"
              (stdlib-format-module
-              "std/format"
+              "std:format"
               "main: () -> Maybe(String) = () => showIntBase(35, 36)"
               :import-impl nil)))
   (is (equal "None"
              (stdlib-format-module
-              "std/format"
+              "std:format"
               "main: () -> Maybe(String) = () => showIntBase(35, 1)"
               :import-impl nil)))
   (is (equal "\"3.14\""
              (stdlib-format-module
-              "std/format"
+              "std:format"
               "main: () -> String = () => formatFixed(3.14159, 2)"
               :import-impl nil)))
   (is (equal "\"1.2000\""
              (stdlib-format-module
-              "std/format"
+              "std:format"
               "main: () -> String = () => formatFixed(1.2, 4)"
               :import-impl nil)))
   (is (equal "\"2\""
              (stdlib-format-module
-              "std/format"
+              "std:format"
               "main: () -> String = () => formatFixed(2.5, 0)"
               :import-impl nil)))
   (is (equal "\"4\""
              (stdlib-format-module
-              "std/format"
+              "std:format"
               "main: () -> String = () => formatFixed(3.5, 0)"
               :import-impl nil)))
   (is (equal "\"-0.00\""
              (stdlib-format-module
-              "std/format"
+              "std:format"
               "main: () -> String = () => formatFixed(-0.0, 2)"
               :import-impl nil))))
 

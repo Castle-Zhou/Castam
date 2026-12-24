@@ -1,5 +1,5 @@
 import("src/report")
-import("std/map")
+import("std:map")
 
 nextCount: Maybe(Int) -> Int
 nextCount <- (@Some(n)) => n + 1 <| (@None) => 1

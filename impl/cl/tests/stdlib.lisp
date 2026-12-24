@@ -51,7 +51,7 @@
 (test stdlib-prelude-is-not-an-importable-module
   (let ((result
           (stdlib-format-module
-           "std/prelude"
+           "std:prelude"
            "main: () -> Int = () => 1")))
     (is (eq :diagnostic (first result)))
     (is (eq :reserved-module-name (second result)))))
@@ -83,13 +83,13 @@ main: () -> Int = () => (answer where PIN) + PIN.answer - 40")
 (test stdlib-std-set-and-list-core
   (is (equal "3"
              (stdlib-format-module
-              "std/set"
+              "std:set"
               "main: () -> Nat = () =>
   let s = fromList<Int>([3, 1, 2, 2, 1]) in
   length(delete<Int>(1, insert<Int>(4, s)))")))
   (is (equal "True"
              (stdlib-format-module
-              "std/set"
+              "std:set"
               "main: () -> Bool = () =>
   let s = fromList<Int>([1, 2, 3]) in
   member<Int>(2, intersection<Int>(s, fromList<Int>([2, 3, 5])))")))
@@ -131,55 +131,55 @@ main: () -> Int = () => (answer where PIN) + PIN.answer - 40")
 (test stdlib-std-containers
   (is (equal "42"
              (stdlib-format-module
-              "std/map"
+              "std:map"
               "main: () -> Int = () =>
   let m = insert<Int, Int>(1, 42, empty<Int, Int>()) in
   let @Some(v) = lookup<Int, Int>(1, m) else 0 in v")))
   (is (equal "20"
              (stdlib-format-module
-              "std/sequence"
+              "std:sequence"
               "main: () -> Int = () =>
   let s = fromList<Int>([10, 20, 30]) in
   let @Some(v) = index<Int>(1, s) else 0 in v")))
   (is (equal "1"
              (stdlib-format-module
-              "std/queue"
+              "std:queue"
               "main: () -> Int = () =>
   let q = push<Int>(2, push<Int>(1, empty<Int>())) in
   let @Some(v) = head<Int>(q) else 0 in v")))
   (is (equal "2"
              (stdlib-format-module
-              "std/stack"
+              "std:stack"
               "main: () -> Int = () =>
   let s = push<Int>(2, push<Int>(1, empty<Int>())) in
   let @Some(v) = head<Int>(s) else 0 in v")))
   (is (equal "3"
              (stdlib-format-module
-              "std/deque"
+              "std:deque"
               "main: () -> Int = () =>
   let d = pushBack<Int>(3, pushFront<Int>(1, empty<Int>())) in
   let @Some(r) = popBack<Int>(d) else 0 in
   r.value")))
   (is (equal "1"
              (stdlib-format-module
-              "std/heap"
+              "std:heap"
               "main: () -> Int = () =>
   let h = fromList<Int>([3, 1, 2]) in
   let @Some(v) = head<Int>(h) else 0 in v")))
   (is (equal "2"
              (stdlib-format-module
-              "std/hash-set"
+              "std:hash-set"
               "main: () -> Nat = () =>
   length(fromList<Int>([1, 2, 2]))")))
   (is (equal "9"
              (stdlib-format-module
-              "std/hash-map"
+              "std:hash-map"
               "main: () -> Int = () =>
   let m = insert<Int, Int>(1, 9, empty<Int, Int>()) in
   let @Some(v) = lookup<Int, Int>(1, m) else 0 in v")))
   (is (equal "30"
              (stdlib-format-module
-              "std/zipper"
+              "std:zipper"
               "main: () -> Int = () =>
   let z = fromList<Int>(1, [10, 20, 30]) in
   let @Some(z0) = z else 0 in
@@ -305,7 +305,7 @@ export { Iface }")))
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
   (is (equal "3"
              (stdlib-format-module
-              "std/set"
+              "std:set"
               "main: () -> Nat = () => lengthString(\"abc\")"
               :import-impl nil)))
   (is (equal "3"
@@ -665,13 +665,13 @@ main: () -> String = () => show(f)")))
 (test stdlib-tree-zipper-module
   (is (equal "2"
              (stdlib-format-module
-              "std/zipper"
+              "std:zipper"
               "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
 t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 main: () -> Int = () => treeValue(TreeZipper.focus(TreeZipper.fromTree(t)))")))
   (is (equal "3"
              (stdlib-format-module
-              "std/zipper"
+              "std:zipper"
               "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
 t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 main: () -> Int = () =>
@@ -681,7 +681,7 @@ main: () -> Int = () =>
   treeValue(TreeZipper.focus(z2))")))
   (is (equal "2"
              (stdlib-format-module
-              "std/zipper"
+              "std:zipper"
               "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
 t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 main: () -> Int = () =>
@@ -692,7 +692,7 @@ main: () -> Int = () =>
   treeValue(TreeZipper.focus(z3))")))
   (is (equal "1"
              (stdlib-format-module
-              "std/zipper"
+              "std:zipper"
               "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
 t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 main: () -> Int = () =>
@@ -703,7 +703,7 @@ main: () -> Int = () =>
   treeValue(TreeZipper.focus(z3))")))
   (is (equal "9"
              (stdlib-format-module
-              "std/zipper"
+              "std:zipper"
               "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
 t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 main: () -> Int = () =>
@@ -714,7 +714,7 @@ main: () -> Int = () =>
   treeValue(TreeZipper.focus(updated))")))
   (is (equal "9"
              (stdlib-format-module
-              "std/zipper"
+              "std:zipper"
               "treeValue: (Tree(Int)) -> Int = t => t |> ( (@Leaf) => 0 <| (@Node(_, v, _)) => v )
 t: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 main: () -> Int = () =>
@@ -726,12 +726,12 @@ main: () -> Int = () =>
   treeValue(TreeZipper.focus(z2))")))
   (is (equal "7"
              (stdlib-format-module
-              "std/zipper"
+              "std:zipper"
               "main: () -> Int = () =>
   TreeZipper.down(TreeZipper.fromTree(leaf<Int>())) |> ( (@Some(_)) => 0 <| (@None) => 7 )")))
   (is (equal "[10, 99, 30]"
              (stdlib-format-module
-              "std/zipper"
+              "std:zipper"
               "main: () -> List(Int) = () =>
   fromList<Int>(1, [10, 20, 30]) |> (
     (@Some(z)) => toList<Int>(update<Int>(99, z))
@@ -741,19 +741,19 @@ main: () -> Int = () =>
 (test stdlib-container-exports-and-instances
   (is (equal "2"
              (stdlib-format-module
-              "std/set"
+              "std:set"
               "main: () -> Nat = () =>
   let s = fromList<Int>([1, 2, 3]) in
   length(difference<Int>(s, fromList<Int>([2])))")))
   (is (equal "True"
              (stdlib-format-module
-              "std/set"
+              "std:set"
               "main: () -> Bool = () =>
   let s = union<Int>(fromList<Int>([1, 2]), fromList<Int>([2, 3])) in
   member<Int>(3, s) == True")))
   (is (equal "[42]"
              (stdlib-format-module
-              "std/map"
+              "std:map"
               "main: () -> List(Int) = () =>
   let m = insert<Int, Int>(1, 41, empty<Int, Int>()) in
   let m2 = insert<Int, Int>(2, 42, m) in
@@ -761,52 +761,52 @@ main: () -> Int = () =>
   if member<Int, Int>(1, m3) then Nil else values<Int, Int>(m3)")))
   (is (equal "7"
              (stdlib-format-module
-              "std/map"
+              "std:map"
               "d: Dict(Int, Int) = insert<Int, Int>(1, 7, empty<Int, Int>())
 main: () -> Int = () =>
   toList<Int, Int>(d) |> ( (@Cons(p, _)) => p.second <| (@Nil) => 0 )")))
   (is (equal "[3, 1, 2]"
              (stdlib-format-module
-              "std/sequence"
+              "std:sequence"
               "main: () -> List(Int) = () =>
   let s = snoc<Int>(cons<Int>(1, empty<Int>()), 2) in
   let s2 = cons<Int>(3, s) in
   toList<Int>(s2)")))
   (is (equal "[1, 2]"
              (stdlib-format-module
-              "std/sequence"
+              "std:sequence"
               "main: () -> List(Int) = () =>
   let s = fromList<Int>([1, 2, 3]) in
   let parts = splitAt<Int>(2, s) in
   toList<Int>(parts.left)")))
   (is (equal "[11, 22]"
              (stdlib-format-module
-              "std/sequence"
+              "std:sequence"
               "main: () -> List(Int) = () =>
   let a = fromList<Int>([1, 2]) in
   let b = fromList<Int>([10, 20]) in
   toList<Int>(Zip.zipWith<Sequence, Int, Int, Int>((x, y) => x + y, a, b))")))
   (is (equal "2"
              (stdlib-format-module
-              "std/sequence"
+              "std:sequence"
               "main: () -> Nat = () =>
   let s = cons<Int>(1, cons<Int>(2, empty<Int>())) in
   length(s)")))
   (is (equal "[1, 2]"
              (stdlib-format-module
-              "std/queue"
+              "std:queue"
               "main: () -> List(Int) = () =>
   let q = append<Int>(push<Int>(1, empty<Int>()), push<Int>(2, empty<Int>())) in
   toList<Int>(q)")))
   (is (equal "[1, 2]"
              (stdlib-format-module
-              "std/queue"
+              "std:queue"
               "main: () -> List(Int) = () =>
   let q = push<Int>(2, push<Int>(1, fromList<Int>([0]))) in
   tail<Int>(q) |> ( (@Some(q2)) => toList<Int>(q2) <| (@None) => Nil )")))
   (is (equal "[2, 3]"
              (stdlib-format-module
-              "std/deque"
+              "std:deque"
               "main: () -> List(Int) = () =>
   let d = pushBack<Int>(2, pushFront<Int>(1, empty<Int>())) in
   let d2 = pushBack<Int>(3, d) in
@@ -816,45 +816,45 @@ main: () -> Int = () =>
   )")))
   (is (equal "2"
              (stdlib-format-module
-              "std/deque"
+              "std:deque"
               "main: () -> Int = () =>
   let d = pushFront<Int>(1, pushBack<Int>(2, empty<Int>())) in
   popBack<Int>(d) |> ( (@Some(p)) => p.value <| (@None) => 0 )")))
   (is (equal "[3, 2, 1]"
              (stdlib-format-module
-              "std/stack"
+              "std:stack"
               "main: () -> List(Int) = () =>
   let s = push<Int>(3, push<Int>(2, push<Int>(1, empty<Int>()))) in
   toList<Int>(s)")))
   (is (equal "1"
              (stdlib-format-module
-              "std/stack"
+              "std:stack"
               "main: () -> Int = () =>
   let s = fromList<Int>([1, 2]) in
   pop<Int>(s) |> ( (@Some(p)) => p.value <| (@None) => 0 )")))
   (is (equal "1"
              (stdlib-format-module
-              "std/heap"
+              "std:heap"
               "main: () -> Int = () =>
   let h = merge<Int>(insert<Int>(3, empty<Int>()), insert<Int>(1, empty<Int>())) in
   let @Some(v) = head<Int>(h) else 0 in
   v")))
   (is (equal "[2, 3]"
              (stdlib-format-module
-              "std/heap"
+              "std:heap"
               "main: () -> List(Int) = () =>
   let h = fromList<Int>([3, 1, 2]) in
   tail<Int>(h) |> ( (@Some(t)) => toList<Int>(t) <| (@None) => Nil )")))
   (is (equal "[3, 2]"
              (stdlib-format-module
-              "std/hash-set"
+              "std:hash-set"
               "main: () -> List(Int) = () =>
   let s = insert<Int>(2, insert<Int>(1, empty<Int>())) in
   let s2 = delete<Int>(1, s) in
   toList<Int>(union<Int>(s2, fromList<Int>([3])))")))
   (is (equal "9"
              (stdlib-format-module
-              "std/hash-map"
+              "std:hash-map"
               "main: () -> Int = () =>
   let m = insert<Int, Int>(1, 7, empty<Int, Int>()) in
   let m2 = delete<Int, Int>(1, insert<Int, Int>(2, 9, m)) in
@@ -862,19 +862,19 @@ main: () -> Int = () =>
   if member<Int, Int>(1, m2) then 99 else v")))
   (is (equal "[1, 2]"
              (stdlib-format-module
-              "std/hash-map"
+              "std:hash-map"
               "main: () -> List(Int) = () =>
   let m = fromList<Int, Int>([{ first = 2, second = 20 }, { first = 1, second = 10 }]) in
   sort<Int>(keys<Int, Int>(m))")))
   (is (equal "2"
              (stdlib-format-module
-              "std/hash-map"
+              "std:hash-map"
               "main: () -> Nat = () =>
   let m = fromList<Int, Int>([{ first = 1, second = 10 }, { first = 2, second = 20 }]) in
   length(m)")))
   (is (equal "[2, 3, 1]"
              (stdlib-format-module
-              "std/sequence"
+              "std:sequence"
               "main: () -> List(Int) = () =>
   let s = fromList<Int>([1, 2, 3]) in
   let @Some(h) = head<Sequence(Int), Int>(s) else Nil in
@@ -882,7 +882,7 @@ main: () -> Int = () =>
   toList<Int>(append<Sequence(Int)>(t, fromList<Int>([h])))")))
   (is (equal "[2, 1]"
              (stdlib-format-module
-              "std/queue"
+              "std:queue"
               "main: () -> List(Int) = () =>
   let q = push<Int>(2, push<Int>(1, empty<Int>())) in
   let @Some(h) = Head.head<Queue(Int), Int>(q) else Nil in
@@ -890,7 +890,7 @@ main: () -> Int = () =>
   toList<Int>(Append.append<Queue(Int)>(t, push<Int>(h, empty<Int>())))")))
   (is (equal "[99, 10, 20]"
              (stdlib-format-module
-              "std/stack"
+              "std:stack"
               "main: () -> List(Int) = () =>
   let s = fromList<Int>([10, 20]) in
   let p = push<Int>(99, s) in
@@ -901,26 +901,26 @@ main: () -> Int = () =>
 (test stdlib-heap-comparator-api
   (is (equal "[3, 2, 1]"
              (stdlib-format-module
-              "std/heap"
+              "std:heap"
               "main: () -> List(Int) = () =>
   let h = fromListBy<Int>((a: Int, b: Int) => a > b, [3, 1, 2]) in
   let h2 = insert<Int>(4, h) in
   tail<Int>(h2) |> ( (@Some(t)) => toList<Int>(t) <| (@None) => Nil )")))
   (is (equal "[2, 1]"
              (stdlib-format-module
-              "std/heap"
+              "std:heap"
               "main: () -> List(Int) = () =>
   let h = emptyBy<Int>((a: Int, b: Int) => a > b) in
   toList<Int>(insert<Int>(2, insert<Int>(1, h)))")))
   (is (equal "[2, 1]"
              (stdlib-format-module
-              "std/heap"
+              "std:heap"
               "main: () -> List(Int) = () =>
   let h = emptyOn<Int, Int>((x: Int) => -x) in
   toList<Int>(insert<Int>(2, insert<Int>(1, h)))")))
   (is (equal "3"
              (stdlib-format-module
-              "std/heap"
+              "std:heap"
               "main: () -> Int = () =>
   let pairs = mapList<Int, Pair(Int, Int)>(
     (x: Int) => { first = x, second = 100 - x },
@@ -933,7 +933,7 @@ main: () -> Int = () =>
   head<Pair(Int, Int)>(h) |> ( (@Some(p)) => p.first <| (@None) => 0 )")))
   (is (equal "[10, 20, 30]"
              (stdlib-format-module
-              "std/heap"
+              "std:heap"
               "main: () -> List(Int) = () =>
   let h = fromListBy<Pair(Int, Int)>(
     (a: Pair(Int, Int), b: Pair(Int, Int)) => a.first < b.first,
@@ -942,7 +942,7 @@ main: () -> Int = () =>
   sort<Int>(mapList<Pair(Int, Int), Int>((p: Pair(Int, Int)) => p.second, toList<Pair(Int, Int)>(h)))")))
   (is (equal "[9, 7, 5, 2, 1]"
              (stdlib-format-module
-              "std/heap"
+              "std:heap"
               "main: () -> List(Int) = () =>
   let h = fromListBy<Int>((a: Int, b: Int) => a > b, [5, 2, 9]) in
   toList<Int>(merge<Int>(h, fromList<Int>([7, 1])))"))))
@@ -958,7 +958,7 @@ main: () -> Int = () =>
   insertSortedBy<Int>((a: Int, b: Int) => a > b, 5, [7, 3, 1])")))
   (is (equal "[[3, 2, 1], [4, 3, 1], [30], [2, 1]]"
              (stdlib-format-module
-              "std/map"
+              "std:map"
               "main: () -> List(List(Int)) = () =>
   let desc = fromListBy<Int, Int>(
     (a: Int, b: Int) => a > b,
@@ -973,14 +973,14 @@ main: () -> Int = () =>
   [keys<Int, Int>(desc), keys<Int, Int>(m2), [v], keys<Int, Int>(on)]")))
   (is (equal "[[2, 1], [2, 1]]"
              (stdlib-format-module
-              "std/map"
+              "std:map"
               "main: () -> List(List(Int)) = () =>
   let a = insert<Int, Int>(1, 10, insert<Int, Int>(2, 20, emptyBy<Int, Int>((x: Int, y: Int) => x > y))) in
   let b = insert<Int, Int>(1, 10, insert<Int, Int>(2, 20, emptyOn<Int, Int, Int>((x: Int) => -x))) in
   [keys<Int, Int>(a), keys<Int, Int>(b)]")))
   (is (equal "[[3, 2, 1], [4, 2, 1], [5, 4, 2, 1], [4, 1], [2, 1], [3, 2, 1]]"
              (stdlib-format-module
-              "std/set"
+              "std:set"
               "main: () -> List(List(Int)) = () =>
   let desc = fromListBy<Int>((a: Int, b: Int) => a > b, [1, 3, 2]) in
   let d2 = delete<Int>(3, insert<Int>(4, desc)) in
@@ -991,14 +991,14 @@ main: () -> Int = () =>
   [toList<Int>(desc), toList<Int>(d2), toList<Int>(u), toList<Int>(i), toList<Int>(d), toList<Int>(on)]")))
   (is (equal "[[2, 1], [2, 1]]"
              (stdlib-format-module
-              "std/set"
+              "std:set"
               "main: () -> List(List(Int)) = () =>
   let a = insert<Int>(1, insert<Int>(2, emptyBy<Int>((x: Int, y: Int) => x > y))) in
   let b = insert<Int>(1, insert<Int>(2, emptyOn<Int, Int>((x: Int) => -x))) in
   [toList<Int>(a), toList<Int>(b)]")))
   (is (equal "[True, True, False]"
              (stdlib-format-module
-              "std/hash-map"
+              "std:hash-map"
               "same: (String, String) -> Bool = (a, b) => String.toLower(a) == String.toLower(b)
 hashKey: String -> Int = s => hash(String.toLower(s))
 main: () -> List(Bool) = () =>
@@ -1010,7 +1010,7 @@ main: () -> List(Bool) = () =>
    member<String, Int>(\"b\", m3)]")))
   (is (equal "True"
              (stdlib-format-module
-              "std/hash-map"
+              "std:hash-map"
               "same: (String, String) -> Bool = (a, b) => String.toLower(a) == String.toLower(b)
 hashKey: String -> Int = s => hash(String.toLower(s))
 main: () -> Bool = () =>
@@ -1022,7 +1022,7 @@ main: () -> Bool = () =>
   lookup<String, Int>(\"b\", m) |> ( (@Some(x)) => x == 2 <| (@None) => False )")))
   (is (equal "[True, False, True, False]"
              (stdlib-format-module
-              "std/hash-set"
+              "std:hash-set"
               "same: (String, String) -> Bool = (a, b) => String.toLower(a) == String.toLower(b)
 hashKey: String -> Int = s => hash(String.toLower(s))
 main: () -> List(Bool) = () =>
@@ -1061,54 +1061,54 @@ a: Array(2, Int) = Array.fromVect(v)
 main: () -> List(Int) = () => asList(a)"))))
   (is (equal "[1, 2, 3]"
              (stdlib-format-module
-              "std/set"
+              "std:set"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([3, 1, 2]))"))))
   (is (equal "[{\"a\", 2}]"
              (stdlib-format-module
-              "std/map"
+              "std:map"
               (stdlib-listable-source
                "m: Map(String, Int) = fromList<String, Int>([{ first = \"a\", second = 2 }])
 main: () -> List(Pair(String, Int)) = () => asList(m)"))))
   (is (equal "[1, 2]"
              (stdlib-format-module
-              "std/queue"
+              "std:queue"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([1, 2]))"))))
   (is (equal "[1, 2]"
              (stdlib-format-module
-              "std/deque"
+              "std:deque"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([1, 2]))"))))
   (is (equal "[1, 2]"
              (stdlib-format-module
-              "std/stack"
+              "std:stack"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([1, 2]))"))))
   (is (equal "[1, 2]"
              (stdlib-format-module
-              "std/sequence"
+              "std:sequence"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([1, 2]))"))))
   (is (equal "[1, 2, 3]"
              (stdlib-format-module
-              "std/heap"
+              "std:heap"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([3, 1, 2]))"))))
   (is (equal "[3, 2, 1]"
              (stdlib-format-module
-              "std/hash-set"
+              "std:hash-set"
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([1, 2, 3]))"))))
   (is (equal "[{1, \"a\"}]"
              (stdlib-format-module
-              "std/hash-map"
+              "std:hash-map"
               (stdlib-listable-source
                "m: HashMap(Int, String) = fromList<Int, String>([{ first = 1, second = \"a\" }])
 main: () -> List(Pair(Int, String)) = () => asList(m)"))))
   (is (equal "[10, 20, 30]"
              (stdlib-format-module
-              "std/zipper"
+              "std:zipper"
               (stdlib-listable-source
                "main: () -> List(Int) = () =>
   fromList<Int>(1, [10, 20, 30]) |> ( (@Some(z)) => asList(z) <| (@None) => Nil )")))))
@@ -1116,7 +1116,7 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
 (test stdlib-finger-tree
   (is (equal "[0, 1, 2, 3, 4, 6]"
              (stdlib-format-module
-              "std/finger-tree"
+              "std:finger-tree"
               "main: () -> List(Int) = () =>
   let t = append<Int>(fromList<Int>([0, 1, 2]), fromList<Int>([3, 4])) in
   let t2 = snoc<Int>(cons<Int>(5, t), 6) in
@@ -1124,23 +1124,23 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
               :import-impl nil)))
   (is (equal "Some(30)"
              (stdlib-format-module
-              "std/finger-tree"
+              "std:finger-tree"
               "main: () -> Maybe(Int) = () => index<Int>(2, fromList<Int>([10, 20, 30, 40]))"
               :import-impl nil)))
   (is (equal "None"
              (stdlib-format-module
-              "std/finger-tree"
+              "std:finger-tree"
               "main: () -> Maybe(Int) = () => index<Int>(4, fromList<Int>([10, 20, 30, 40]))"
               :import-impl nil)))
   (is (equal "5"
              (stdlib-format-module
-              "std/finger-tree"
+              "std:finger-tree"
               "main: () -> Nat = () =>
   length<Int>(append<Int>(fromList<Int>([1, 2]), fromList<Int>([3, 4, 5])))"
               :import-impl nil)))
   (is (equal "[1, 2, 3, 4, 5]"
              (stdlib-format-module
-              "std/finger-tree"
+              "std:finger-tree"
               "main: () -> List(Int) = () =>
   let parts = splitAt<Int>(3, fromList<Int>([1, 2, 3, 4, 5])) in
   appendList<Int>(toList<Int>(parts.left), toList<Int>(parts.right))"
@@ -1149,20 +1149,20 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
 (test stdlib-sequence-and-heap-with-fingertree
   (is (equal "3"
              (stdlib-format-module
-              "std/sequence"
+              "std:sequence"
               "main: () -> Int = () =>
   let s = append<Sequence(Int)>(fromList<Int>([1, 2, 3, 4]), fromList<Int>([5, 6])) in
   index<Int>(2, s) |> ( (@Some(x)) => x <| (@None) => 0 )")))
   (is (equal "[1, 2, 3, 4]"
              (stdlib-format-module
-              "std/sequence"
+              "std:sequence"
               "main: () -> List(Int) = () =>
   let s = fromList<Int>([1, 2, 3, 4, 5]) in
   let parts = splitAt<Int>(4, s) in
   toList<Int>(parts.left)")))
   (is (equal "[2, 4, 5]"
              (stdlib-format-module
-              "std/heap"
+              "std:heap"
               "main: () -> List(Int) = () =>
   let h = merge<Int>(fromList<Int>([5, 1]), fromList<Int>([4, 2])) in
   tail<Int>(h) |> ( (@Some(t)) => toList<Int>(t) <| (@None) => Nil )"))))
@@ -1207,37 +1207,37 @@ main: () -> List(Bool) = () =>
   [s == s, n1 == n2, ok1 == ok2, er1 == er2, p1 == p2, v1 == v2, arr == arr, e1 == e1, e1 == e2, l1 == Eof, u == {}]")))
   (is (equal "[1, 2, 3]"
              (stdlib-format-module
-              "std/set"
+              "std:set"
               "main: () -> List(Nat) = () =>
   toList<Nat>(fromList<Nat>([3, 1, 2, 2]))")))
   (is (equal "[1, 2, 3]"
              (stdlib-format-module
-              "std/map"
+              "std:map"
               "main: () -> List(Nat) = () =>
   keys<Nat, Int>(fromList<Nat, Int>([{ first = 2, second = 20 }, { first = 3, second = 30 }, { first = 1, second = 10 }]))")))
   (is (equal "True"
              (stdlib-format-module
-              "std/hash-map"
+              "std:hash-map"
               "main: () -> Bool = () =>
   let m = insert<Nat, Int>(2, 20, insert<Nat, Int>(1, 10, empty<Nat, Int>())) in
   lookup<Nat, Int>(2, m) |> ( (@Some(v)) => v == 20 <| (@None) => False )")))
   (is (equal "True"
              (stdlib-format-module
-              "std/hash-map"
+              "std:hash-map"
               "k: Int8 = 3
 main: () -> Bool = () =>
   let m = insert<Int8, Int>(k, 30, empty<Int8, Int>()) in
   member<Int8, Int>(k, m)")))
   (is (equal "True"
              (stdlib-format-module
-              "std/hash-map"
+              "std:hash-map"
               "p: Pair(Int, Int) = { first = 1, second = 2 }
 main: () -> Bool = () =>
   let m = insert<Pair(Int, Int), Int>(p, 9, empty<Pair(Int, Int), Int>()) in
   member<Pair(Int, Int)>(p, m)")))
   (is (equal "True"
              (stdlib-format-module
-              "std/hash-map"
+              "std:hash-map"
               "xs: List(Int) = [1, 2, 3]
 main: () -> Bool = () =>
   let m = insert<List(Int), Int>(xs, 5, empty<List(Int), Int>()) in
@@ -1384,77 +1384,77 @@ main: () -> Bool = () =>
 (test stdlib-container-helper-functions
   (is (equal "[True, False]"
              (stdlib-format-module
-              "std/queue"
+              "std:queue"
               "main: () -> List(Bool) = () =>
   [isEmpty(empty<Int>()), isEmpty(push<Int>(1, empty<Int>()))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
-              "std/stack"
+              "std:stack"
               "main: () -> List(Bool) = () =>
   [isEmpty(empty<Int>()), isEmpty(push<Int>(1, empty<Int>()))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
-              "std/deque"
+              "std:deque"
               "main: () -> List(Bool) = () =>
   [isEmpty(empty<Int>()), isEmpty(pushFront<Int>(1, empty<Int>()))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
-              "std/sequence"
+              "std:sequence"
               "main: () -> List(Bool) = () =>
   [isEmpty(empty<Int>()), isEmpty(cons<Int>(1, empty<Int>()))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
-              "std/heap"
+              "std:heap"
               "main: () -> List(Bool) = () =>
   [isEmpty(empty<Int>()), isEmpty(insert<Int>(1, empty<Int>()))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
-              "std/map"
+              "std:map"
               "main: () -> List(Bool) = () =>
   [isEmpty(empty<Int, Int>()), isEmpty(insert<Int, Int>(1, 1, empty<Int, Int>()))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
-              "std/set"
+              "std:set"
               "main: () -> List(Bool) = () =>
   [isEmpty(empty<Int>()), isEmpty(insert<Int>(1, empty<Int>()))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
-              "std/hash-map"
+              "std:hash-map"
               "main: () -> List(Bool) = () =>
   [isEmpty(empty<Int, Int>()), isEmpty(insert<Int, Int>(1, 1, empty<Int, Int>()))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
-              "std/hash-set"
+              "std:hash-set"
               "main: () -> List(Bool) = () =>
   [isEmpty(empty<Int>()), isEmpty(insert<Int>(1, empty<Int>()))]")))
   (is (equal "[[11, 21], [2]]"
              (stdlib-format-module
-              "std/map"
+              "std:map"
               "main: () -> List(List(Int)) = () =>
   let m = fromList<Int, Int>([{ first = 1, second = 10 }, { first = 2, second = 20 }]) in
   [values<Int, Int>(mapValues<Int, Int, Int>((v: Int) => v + 1, m)),
    keys<Int, Int>(filterEntries<Int, Int>((p: Pair(Int, Int)) => p.second > 10, m))]")))
   (is (equal "[2, 4]"
              (stdlib-format-module
-              "std/set"
+              "std:set"
               "main: () -> List(Int) = () =>
   toList<Int>(filterSet<Int>((x: Int) => x % 2 == 0, fromList<Int>([1, 2, 3, 4])))"))))
 
 (test stdlib-extra-helpers
   (is (equal "30"
              (stdlib-format-module
-              "std/map"
+              "std:map"
               "main: () -> Int = () =>
   let m = fromList<Int, Int>([{ first = 1, second = 10 }, { first = 2, second = 20 }]) in
   foldEntries<Int, Int, Int>((acc: Int, p: Pair(Int, Int)) => acc + p.second, 0, m)")))
   (is (equal "[2, 4, 6]"
              (stdlib-format-module
-              "std/set"
+              "std:set"
               "main: () -> List(Int) = () =>
   toList<Int>(mapSet<Int, Int>((x: Int) => x * 2, fromList<Int>([3, 1, 2])))")))
   (is (equal "[20]"
              (stdlib-format-module
-              "std/hash-map"
+              "std:hash-map"
               "main: () -> List(Int) = () =>
   sort<Int>(values<Int, Int>(
     filterEntries<Int, Int>(
@@ -1464,7 +1464,7 @@ main: () -> Bool = () =>
   ))")))
   (is (equal "[2, 4]"
              (stdlib-format-module
-              "std/hash-set"
+              "std:hash-set"
               "main: () -> List(Int) = () =>
   sort<Int>(toList<Int>(
     filterSet<Int>((x: Int) => x % 2 == 0, fromList<Int>([1, 2, 3, 4]))

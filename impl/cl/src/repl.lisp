@@ -88,7 +88,7 @@
   (write-diagnostic-report diagnostic stream))
 
 (defun repl-shorten-global-id (id)
-  (let ((colon (position #\: id)))
+  (let ((colon (position #\: id :from-end t)))
     (if colon
         (subseq id (1+ colon))
         id)))

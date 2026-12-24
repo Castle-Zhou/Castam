@@ -406,15 +406,15 @@ named = ?todo"))
     (is (search "else !y" (format-ok source)))))
 
 (test format-import-bindings-stay-adjacent-to-import-impl
-  (is (equal "Q @ { Queue } = import(\"std/queue\")
-import impl \"std/queue\"
-M = import(\"std/map\")
-import impl \"std/map\"
+  (is (equal "Q @ { Queue } = import(\"std:queue\")
+import impl \"std:queue\"
+M = import(\"std:map\")
+import impl \"std:map\"
 "
-             (format-ok "Q @ { Queue } = import(\"std/queue\")
-import impl \"std/queue\"
-M = import(\"std/map\")
-import impl \"std/map\""))))
+             (format-ok "Q @ { Queue } = import(\"std:queue\")
+import impl \"std:queue\"
+M = import(\"std:map\")
+import impl \"std:map\""))))
 
 (test format-infix-operator-breaks
   (is (equal "dotRowCol: (Matrix, Fin(3), Matrix, Fin(3)) -> Int

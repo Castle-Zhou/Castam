@@ -195,9 +195,9 @@ main: () -> Int = () => 1")))
 cCos: (Float) -> Float = oracle")
          (math-binding
            "target = \"native\"
-libraries = {
-  libm = { name = \"m\", mode = \"dynamic\", search = [] }
-}
+libraries = [
+  { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] }
+]
 cSin = oracle {
   library = \"libm\", symbol = \"sin\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
@@ -237,7 +237,7 @@ cCos: (Float) -> Float = oracle
 sqrtForeign: (Float) -> Float = oracle")
     (modules-write-file root "math.ffi.ctm"
                        "target = \"native\"
-libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] } ]
 cSin = oracle {
   library = \"libm\", symbol = \"sin\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
@@ -261,9 +261,9 @@ deviceOpen: (String, affine IO) -> { device: linear Device, io: affine IO } = or
 deviceClose: (linear Device, affine IO) -> affine IO = oracle")
          (device-binding
            "target = \"native\"
-libraries = {
-  devicelib = { name = \"mydevice\", mode = \"dynamic\", search = [] }
-}
+libraries = [
+  { id = \"devicelib\", name = \"mydevice\", mode = \"dynamic\", search = [] }
+]
 Device = oracle {
   representation = \"opaque-handle\",
   table = \"device-handles\",
@@ -542,24 +542,45 @@ f = oracle {
 (test modules-ffi-manifest-field-types
   (is (castam::ffi-manifest-p
        (castam::parse-ffi-manifest-source
-        "libraries = {
-  libm = { name = \"m\", mode = \"dynamic\", search = [] }
-}")))
+        "libraries = [
+  { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] }
+]")))
   (is (castam::ffi-manifest-p
        (castam::parse-ffi-manifest-source
-        "libraries = {
-  libm = { name = \"m\", mode = \"dynamic\", search = [\"lib\"] }
-}")))
+        "libraries = [
+  { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [\"lib\"] }
+]")))
+  (signals castam::parser-error
+    (castam::parse-ffi-manifest-source
+     "libraries = [
+  { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [1] }
+]"))
+  (signals castam::parser-error
+    (castam::parse-ffi-manifest-source
+     "libraries = [
+  { id = \"libm\", name = \"m\", mode = \"dynamic\", search = \"lib\" }
+]"))
   (signals castam::parser-error
     (castam::parse-ffi-manifest-source
      "libraries = {
-  libm = { name = \"m\", mode = \"dynamic\", search = [1] }
+  libm = { name = \"m\", mode = \"dynamic\", search = [] }
 }"))
   (signals castam::parser-error
     (castam::parse-ffi-manifest-source
-     "libraries = {
-  libm = { name = \"m\", mode = \"dynamic\", search = \"lib\" }
-}"))
+     "libraries = [
+  { name = \"m\", mode = \"dynamic\", search = [] }
+]"))
+  (signals castam::parser-error
+    (castam::parse-ffi-manifest-source
+     "libraries = [
+  { id = \"\", name = \"m\", mode = \"dynamic\", search = [] }
+]"))
+  (signals castam::parser-error
+    (castam::parse-ffi-manifest-source
+     "libraries = [
+  { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] },
+  { id = \"libm\", name = \"n\", mode = \"dynamic\", search = [] }
+]"))
   (signals castam::parser-error
     (castam::parse-ffi-manifest-source
      "f = oracle {
@@ -573,7 +594,7 @@ f = oracle {
                        "bad: (affine IO) -> affine IO = oracle")
     (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
-libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"lib\", name = \"m\", mode = \"dynamic\", search = [] } ]
 bad = oracle {
   library = \"lib\", symbol = \"bad\", abi = \"c\",
   purity = \"pure\", args = [], result = \"unit\", failure = \"none\"
@@ -590,7 +611,7 @@ export { run }")
                        "bad: (Int) -> Int = oracle")
     (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
-libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"lib\", name = \"m\", mode = \"dynamic\", search = [] } ]
 bad = oracle {
   library = \"lib\", symbol = \"bad\", abi = \"c\",
   purity = \"effect\", args = [\"i64\"], result = \"i64\", failure = \"runtime-error\"
@@ -608,7 +629,7 @@ export { run }")
 peek: () -> Device = oracle")
     (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
-libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"lib\", name = \"m\", mode = \"dynamic\", search = [] } ]
 Device = oracle {
   representation = \"opaque-handle\", table = \"device-handles\"
 }
@@ -635,7 +656,7 @@ export { sample }")
     (modules-write-file root "bad.d.ctm" "f: (Int) -> Int = oracle")
     (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
-libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"lib\", name = \"m\", mode = \"dynamic\", search = [] } ]
 f = oracle {
   library = \"lib\", symbol = \"f\", abi = \"c\",
   purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
@@ -666,7 +687,7 @@ x: Int = 1")
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
-libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"lib\", name = \"m\", mode = \"dynamic\", search = [] } ]
 f = oracle {
   library = \"lib\", symbol = \"f\", abi = \"c\",
   purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
@@ -899,7 +920,7 @@ main = w0 =>
     (modules-write-file root "calc.d.ctm" "cSqrt: (Float) -> Float = oracle")
     (modules-write-file root "calc.ffi.ctm"
                        "target = \"native\"
-libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] } ]
 cSqrt = oracle {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
@@ -918,7 +939,7 @@ main: () -> Float = () => sqrt(16.0)")
     (modules-write-file root "calc.d.ctm" "cSqrt: (Float) -> Float")
     (modules-write-file root "calc.ffi.ctm"
                        "target = \"native\"
-libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] } ]
 cSqrt = oracle {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
@@ -939,7 +960,7 @@ main: () -> Float = () => sqrt(25.0)")
 cSqrt = oracle")
     (modules-write-file root "calc.ffi.ctm"
                        "target = \"native\"
-libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] } ]
 cSqrt = oracle {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
@@ -958,7 +979,7 @@ main: () -> Float = () => sqrt(36.0)")
     (modules-write-file root "bad.d.ctm" "cNope: (Float) -> Float = oracle")
     (modules-write-file root "bad.ffi.ctm"
                        "target = \"native\"
-libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] } ]
 cNope = oracle {
   library = \"libm\", symbol = \"no_such_symbol\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
@@ -987,7 +1008,7 @@ sqrt: (Float) -> Float = x => cSqrt(x)
 export { Point, sqrtPoint, sqrt }")
     (modules-write-file root "geo.ffi.ctm"
                         "target = \"native\"
-libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] } ]
 Point.cSqrtPoint = oracle {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
@@ -1009,7 +1030,7 @@ main: () -> Float = () => sqrtPoint(16.0) + sqrt(9.0)")
 namespace Point = { cSqrtPoint: (Float) -> Float = oracle }")
     (modules-write-file root "ns.ffi.ctm"
                         "target = \"native\"
-libraries = { libm = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"libm\", name = \"m\", mode = \"dynamic\", search = [] } ]
 Point.cSqrtPoint = oracle {
   library = \"libm\", symbol = \"sqrt\", abi = \"c\",
   purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\"
@@ -1154,12 +1175,12 @@ export { flag, count }")
 export {
   name = flag,
   root = \"proj\",
-  lib = [\"lib\"],
+  lib = [{ name = \"lib\", path = \"lib\" }],
   main = if eqInt(count, 7) then \"src/main.ctm\" else \"missing.ctm\",
   entry = \"main\"
 }")
     (modules-write-file root "proj/src/main.ctm"
-                       "import(\"util\")
+                       "import(\"lib:util\")
 main: () -> Int = () => double(21)
 export { main }")
     (modules-write-file root "proj/lib/util.ctm"
@@ -1183,7 +1204,7 @@ export main")
 (test modules-project-manifest-errors
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "project.ctm"
-                       "export { root = \"proj\", lib = [\"lib\"], main = \"src/main.ctm\", entry = \"main\" }")
+                       "export { root = \"proj\", lib = [{ name = \"lib\", path = \"lib\" }], main = \"src/main.ctm\", entry = \"main\" }")
     (modules-write-file root "proj/src/main.ctm"
                        "main: () -> Int = () => 1
 other: () -> Int = () => 2
@@ -1283,9 +1304,9 @@ deviceClose: (linear Device, affine IO) -> affine IO = oracle")
   (modules-write-file
    root "device.ffi.ctm"
    "target = \"native\"
-libraries = {
-  devicelib = { name = \"mydevice\", mode = \"dynamic\", search = [] }
-}
+libraries = [
+  { id = \"devicelib\", name = \"mydevice\", mode = \"dynamic\", search = [] }
+]
 Device = oracle {
   representation = \"opaque-handle\",
   table = \"device-handles\",
@@ -1409,7 +1430,7 @@ main = w0 =>
     (modules-write-file
      root "bad.ffi.ctm"
      "target = \"native\"
-libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"lib\", name = \"m\", mode = \"dynamic\", search = [] } ]
 bad = oracle {
   library = \"lib\", symbol = \"bad\", abi = \"c\",
   purity = \"effect\", args = [\"i64\"], result = \"i64\", failure = \"runtime-error\"
@@ -1429,7 +1450,7 @@ export { useBad }")
     (modules-write-file
      root "pureop.ffi.ctm"
      "target = \"native\"
-libraries = { lib = { name = \"m\", mode = \"dynamic\", search = [] } }
+libraries = [ { id = \"lib\", name = \"m\", mode = \"dynamic\", search = [] } ]
 pureOp = oracle {
   library = \"lib\", symbol = \"pure_op\", abi = \"c\",
   purity = \"pure\", args = [\"i64\"], result = \"i64\", failure = \"none\"
@@ -1448,20 +1469,20 @@ export { usePure }")
   (let* ((root
            (modules-make-project
             "projected"
-            "M = import(\"std/heap\")
+            "M = import(\"std:heap\")
 main: () -> Maybe(Int) = () => M.head<Int>(M.empty<Int>())"
             "inserted"
-            "M = import(\"std/heap\")
+            "M = import(\"std:heap\")
 main: () -> List(Int) = () =>
   M.toList<Int>(M.insert<Int>(2, M.insert<Int>(1, M.empty<Int>())))"
             "fromlist"
-            "M = import(\"std/heap\")
+            "M = import(\"std:heap\")
 main: () -> Maybe(Int) = () => M.head<Int>(M.fromList<Int>([3, 3, 1]))"
             "destructured"
-            "@{ head, empty } = import(\"std/heap\")
+            "@{ head, empty } = import(\"std:heap\")
 main: () -> Maybe(Int) = () => head<Int>(empty<Int>())"
             "opened"
-            "@ = import(\"std/heap\")
+            "@ = import(\"std:heap\")
 main: () -> Maybe(Int) = () => head<Int>(empty<Int>())"))
          (format-result
            (lambda (module)
@@ -1571,3 +1592,328 @@ export { f }")
             (modules-diagnostic-code
              (castam:check-project root :module "baddecl"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
+(test modules-lib-colon-path-and-validation
+  (let* ((root (modules-temp-directory)))
+    (unwind-protect
+         (progn
+           (modules-write-file root "ok.ctm"
+                               "M = import(\"std:map\")
+main: () -> Bool = () => M.isEmpty<Int, Int>(M.empty<Int, Int>())")
+           (let ((value (castam:run-project root :module "ok")))
+             (is (castam::rt-constructor-p value))
+             (is (equal castam::*true-constructor-name*
+                        (castam::rt-constructor-name value))))
+           (dolist (spec '("std/map"))
+             (modules-write-file root "bad_std.ctm"
+                                 (format nil "import(~S)~%main: () -> Int = () => 1" spec))
+             (is (eq :module-not-found
+                     (modules-diagnostic-code
+                      (castam:check-project root :module "bad_std")))))
+           (modules-write-file root "prelude_bad.ctm"
+                               "import(\"std:prelude\")
+main: () -> Int = () => 1")
+           (is (eq :reserved-module-name
+                   (modules-diagnostic-code
+                    (castam:check-project root :module "prelude_bad"))))
+           (dolist (spec '(":a" "std:" "a:b:c" "bad/name:a" "bad name:a" "a::b" "lib:/abs" "lib:../x"))
+             (modules-write-file root "malformed.ctm"
+                                 (format nil "import(~S)~%main: () -> Int = () => 1" spec))
+             (is (eq :invalid-module-path
+                     (modules-diagnostic-code
+                      (castam:check-project root :module "malformed")))
+                 (format nil "expected :invalid-module-path for ~S" spec))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test modules-project-manifest-lib-schema-and-validation
+  (let* ((root (modules-temp-directory)))
+    (unwind-protect
+         (progn
+           (modules-write-file root "project.ctm"
+                               "export {
+  name = \"app\",
+  root = \".\",
+  lib = [
+    { name = \"json\", path = \"vendor/json\" },
+    { name = \"extra\", path = \"vendor/extra\" },
+    { name = \"ghost\", path = \"vendor/ghost\" }
+  ],
+  main = \"src/main.ctm\",
+  entry = \"main\"
+}")
+           (modules-write-file root "vendor/json/parser.ctm"
+                               "answer: () -> Int = () => 40
+export { answer }")
+           (modules-write-file root "vendor/extra/num.ctm"
+                               "two: Int = 2
+export { two }")
+           (modules-write-file root "src/main.ctm"
+                               "J = import(\"json:parser\")
+E = import(\"extra:num\")
+main: () -> Int = () => J.answer() + E.two
+export { main }")
+           (let ((value (castam:run-project root)))
+             (is (castam::rt-integer-p value))
+             (is (= 42 (castam::rt-integer-value value))))
+           ;; Also verify reversed field order { path, name } in project.ctm lib
+           (modules-write-file root "project.ctm"
+                               "export {
+  name = \"app\",
+  root = \".\",
+  lib = [
+    { path = \"vendor/json\", name = \"json\" },
+    { path = \"vendor/extra\", name = \"extra\" }
+  ],
+  main = \"src/main.ctm\",
+  entry = \"main\"
+}")
+           (let ((value (castam:run-project root)))
+             (is (castam::rt-integer-p value))
+             (is (= 42 (castam::rt-integer-value value))))
+           (modules-write-file root "project.ctm"
+                               "export {
+  name = \"app\",
+  root = \".\",
+  lib = [
+    { name = \"json\", path = \"vendor/json\" },
+    { name = \"ghost\", path = \"vendor/ghost\" }
+  ],
+  main = \"src/main.ctm\",
+  entry = \"main\"
+}")
+           (modules-write-file root "src/use_ghost.ctm"
+                               "import(\"ghost:missing\")
+main: () -> Int = () => 0")
+           (is (eq :module-not-found
+                   (modules-diagnostic-code
+                    (castam:check-project root :module "src/use_ghost")))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+  (dolist (manifest
+           '("export { name = \"app\", lib = [\"vendor/json\"], main = \"main.ctm\" }"
+             "export { name = \"app\", lib = [{ path = \"vendor/json\" }], main = \"main.ctm\" }"
+             "export { name = \"app\", lib = [{ name = \"json\" }], main = \"main.ctm\" }"
+             "export { name = \"app\", lib = [{ name = \"json\", path = \"vendor/json\", extra = \"x\" }], main = \"main.ctm\" }"
+             "export { name = \"app\", lib = [{ name = \"json\", path = \"a\" }, { name = \"json\", path = \"b\" }], main = \"main.ctm\" }"
+             "export { name = \"app\", lib = [{ name = \"std\", path = \"vendor/std\" }], main = \"main.ctm\" }"
+             "export { name = \"app\", lib = [{ name = \"app\", path = \"vendor/app\" }], main = \"main.ctm\" }"
+             "export { name = \"app\", lib = [{ name = \"bad/name\", path = \"vendor/bad\" }], main = \"main.ctm\" }"
+             "export { name = \"app\", lib = [{ name = \"json\", path = \"../outside\" }], main = \"main.ctm\" }"
+             "export { name = \"app\", lib = [{ name = \"json\", path = \"/tmp\" }], main = \"main.ctm\" }"))
+    (let ((root (modules-temp-directory)))
+      (unwind-protect
+           (progn
+             (modules-write-file root "project.ctm" manifest)
+             (modules-write-file root "main.ctm" "main: () -> Int = () => 1")
+             (is (eq :invalid-project-manifest
+                     (modules-diagnostic-code (castam:check-project root)))
+                 (format nil "expected :invalid-project-manifest for ~A" manifest)))
+        (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+
+(test modules-self-qualified-diamond-and-impl-dedup
+  (let* ((root (modules-temp-directory)))
+    (unwind-protect
+         (progn
+           (modules-write-file root "project.ctm"
+                               "export { name = \"demo\", root = \".\", main = \"src/main.ctm\", entry = \"main\" }")
+           (modules-write-file root "src/a.ctm"
+                               "Tag = choice { MkTag }
+impl Eq(Tag) = {
+  eq = (@MkTag, @MkTag) => True
+}
+val: Int = 10
+export { Tag, val }
+export impl { Eq(Tag) }")
+           (modules-write-file root "src/b.ctm"
+                               "import(\"src/a\")
+import impl \"src/a\"
+export { val }
+export impl \"src/a\"")
+           (modules-write-file root "src/c.ctm"
+                               "import(\"demo:src/a\")
+import impl \"src/a\"
+useTag: Tag -> Bool = t => eq(t, t)
+export { useTag }
+export impl \"demo:src/a\"")
+           (modules-write-file root "src/main.ctm"
+                               "A1 = import(\"src/a\")
+A2 = import(\"demo:src/a\")
+import(\"src/a\")
+import impl \"src/a\"
+import impl \"demo:src/a\"
+import(\"src/b\")
+import impl \"src/b\"
+import(\"src/c\")
+import impl \"src/c\"
+checkSame: (A1.Tag, A2.Tag) -> Bool = (x, y) => eq(x, y)
+main: () -> Bool = () =>
+  if checkSame(MkTag, MkTag) then useTag(MkTag) else False
+export { main }")
+           (let* ((checked (castam:check-project root :module "src/main"))
+                  (runtime-ids
+                    (when (castam::checked-program-p checked)
+                      (mapcar #'castam::core-definition-id
+                              (castam::checked-program-runtime-definitions checked))))
+                  (value (castam:run-project root)))
+             (is (castam::checked-program-p checked))
+             (is (= 1 (count "src/a:$export" runtime-ids :test #'string=)))
+             (is (= 1 (count "src/a:val" runtime-ids :test #'string=)))
+             (is (castam::rt-constructor-p value))
+             (is (equal castam::*true-constructor-name*
+                        (castam::rt-constructor-name value))))
+           ;; Cycle across bare and self-qualified specs is detected
+           (modules-write-file root "src/cyca.ctm"
+                               "import(\"demo:src/cycb\")
+x: Int = 1")
+           (modules-write-file root "src/cycb.ctm"
+                               "import(\"src/cyca\")
+y: Int = 2")
+           (is (eq :module-cycle
+                   (modules-diagnostic-code
+                    (castam:check-project root :module "src/cyca")))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test modules-private-lib-isolation-and-nested-collision
+  (let* ((root (modules-temp-directory)))
+    (unwind-protect
+         (progn
+           (modules-write-file root "project.ctm"
+                               "export {
+  name = \"app\",
+  root = \".\",
+  lib = [
+    { name = \"bar\", path = \"vendor/bar\" },
+    { name = \"baz\", path = \"vendor/baz\" }
+  ],
+  main = \"main.ctm\",
+  entry = \"main\"
+}")
+           (modules-write-file root "vendor/bar/project.ctm"
+                               "export {
+  name = \"bar-real\",
+  root = \".\",
+  lib = [{ name = \"util\", path = \"vendor/util\" }]
+}")
+           (modules-write-file root "vendor/bar/vendor/util/helper.ctm"
+                               "Tag = choice { BarTag }
+impl Eq(Tag) = { eq = (@BarTag, @BarTag) => True }
+num: Int = 10
+export { Tag, num }
+export impl { Eq(Tag) }")
+           (modules-write-file root "vendor/bar/inner.ctm"
+                               "bonus: Int = 1
+export { bonus }")
+           (modules-write-file root "vendor/bar/api.ctm"
+                               "import(\"util:helper\")
+import impl \"util:helper\"
+import(\"bar-real:inner\")
+sameTag: (Tag, Tag) -> Bool = (a, b) => eq(a, b)
+getBar: () -> Int = () => if sameTag(BarTag, BarTag) then num + bonus else 0
+export { Tag, getBar }
+export impl \"util:helper\"")
+           (modules-write-file root "vendor/baz/project.ctm"
+                               "export {
+  name = \"baz\",
+  root = \".\",
+  lib = [{ name = \"util\", path = \"vendor/util\" }]
+}")
+           (modules-write-file root "vendor/baz/vendor/util/helper.ctm"
+                               "Tag = choice { BazTag }
+impl Eq(Tag) = { eq = (@BazTag, @BazTag) => True }
+num: Int = 20
+export { Tag, num }
+export impl { Eq(Tag) }")
+           (modules-write-file root "vendor/baz/api.ctm"
+                               "import(\"util:helper\")
+import impl \"util:helper\"
+sameTag: (Tag, Tag) -> Bool = (a, b) => eq(a, b)
+getBaz: () -> Int = () => if sameTag(BazTag, BazTag) then num else 0
+export { Tag, getBaz }
+export impl \"util:helper\"")
+           (modules-write-file root "main.ctm"
+                               "B = import(\"bar:api\")
+import impl \"bar:api\"
+Baz = import(\"baz:api\")
+import impl \"baz:api\"
+main: () -> Int = () => B.getBar() + Baz.getBaz()
+export { main }")
+           (let* ((checked (castam:check-project root))
+                  (ids (when (castam::checked-program-p checked)
+                         (mapcar #'castam::core-definition-id
+                                 (castam::checked-program-runtime-definitions checked))))
+                  (value (castam:run-project root)))
+             (is (castam::checked-program-p checked))
+             (is (find "vendor/bar/vendor/util:helper:Tag" ids :test #'string=))
+             (is (find "vendor/baz/vendor/util:helper:Tag" ids :test #'string=))
+             (is (castam::rt-integer-p value))
+             (is (= 31 (castam::rt-integer-value value))))
+           ;; Main project cannot see bar's or baz's private util library
+           (modules-write-file root "leak.ctm"
+                               "import(\"util:helper\")
+main: () -> Int = () => 0")
+           (is (eq :module-not-found
+                   (modules-diagnostic-code
+                    (castam:check-project root :module "leak"))))
+           ;; Caller alias does not match bar's own manifest name
+           (modules-write-file root "vendor/bar/bad_self.ctm"
+                               "import(\"bar:inner\")
+x: Int = 0
+export { x }")
+           (modules-write-file root "call_bad_self.ctm"
+                               "import(\"bar:bad_self\")
+main: () -> Int = () => 0")
+           (is (eq :module-not-found
+                   (modules-diagnostic-code
+                    (castam:check-project root :module "call_bad_self")))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test modules-bare-local-does-not-fall-through-to-libs
+  (let* ((root (modules-temp-directory))
+         (global-dir (modules-temp-directory))
+         (old-env (uiop:getenv "CASTAM_LIB")))
+    (unwind-protect
+         (progn
+           (setf (uiop:getenv "CASTAM_LIB") (namestring global-dir))
+           (modules-write-file root "project.ctm"
+                               "export {
+  name = \"app\",
+  root = \".\",
+  lib = [{ name = \"ext\", path = \"vendor/ext\" }],
+  main = \"main.ctm\",
+  entry = \"main\"
+}")
+           (modules-write-file root "vendor/ext/helper.ctm"
+                               "x: Int = 1
+export { x }")
+           (modules-write-file global-dir "gext/ghelper.ctm"
+                               "y: Int = 42
+export { y }")
+           (modules-write-file root "bad1.ctm"
+                               "import(\"helper\")
+main: () -> Int = () => 1")
+           (is (eq :module-not-found
+                   (modules-diagnostic-code
+                    (castam:check-project root :module "bad1"))))
+           (modules-write-file root "bad2.ctm"
+                               "import(\"ghelper\")
+main: () -> Int = () => 1")
+           (is (eq :module-not-found
+                   (modules-diagnostic-code
+                    (castam:check-project root :module "bad2"))))
+           (modules-write-file root "main.ctm"
+                               "import(\"gext:ghelper\")
+main: () -> Int = () => y
+export { main }")
+           (let* ((checked (castam:check-project root))
+                  (ids (when (castam::checked-program-p checked)
+                         (mapcar #'castam::core-definition-id
+                                 (castam::checked-program-runtime-definitions checked))))
+                  (value (castam:run-project root)))
+             (is (castam::checked-program-p checked))
+             (is (find "gext:ghelper:y" ids :test #'string=))
+             (is (castam::rt-integer-p value))
+             (is (= 42 (castam::rt-integer-value value)))))
+      (if old-env
+          (setf (uiop:getenv "CASTAM_LIB") old-env)
+          (sb-posix:unsetenv "CASTAM_LIB"))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)
+      (uiop:delete-directory-tree global-dir :validate t :if-does-not-exist :ignore))))

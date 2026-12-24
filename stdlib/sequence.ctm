@@ -1,4 +1,4 @@
-FT = import("std/finger-tree")
+FT = import("std:finger-tree")
 
 Sequence: (A: Type) -> Type
 Sequence = (A: Type) => newtype FT.FingerTree(A)

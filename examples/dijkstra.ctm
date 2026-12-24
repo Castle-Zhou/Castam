@@ -1,6 +1,6 @@
-HeapM @ { Heap } = import("std/heap")
-import impl "std/heap"
-MapM @ { Map } = import("std/map")
+HeapM @ { Heap } = import("std:heap")
+import impl "std:heap"
+MapM @ { Map } = import("std:map")
 
 Entry = newtype { dist: Int, vertex: Int }
 

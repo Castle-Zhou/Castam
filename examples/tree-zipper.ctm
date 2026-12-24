@@ -1,4 +1,4 @@
-import("std/zipper")
+import("std:zipper")
 
 inorder: Tree(Int) -> List(Int)
 inorder <-

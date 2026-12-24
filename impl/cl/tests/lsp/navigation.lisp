@@ -1505,9 +1505,9 @@ main: PIN -> MaybeInt -> Int = pin => m => 1")
                   maybe "main" :expand t))))))
 
 (test lsp-type-display-shortens-imported-module-names
-  (is (equal "Tree" (castam::repl-shorten-global-id "std/zipper:Tree")))
+  (is (equal "Tree" (castam::repl-shorten-global-id "std:zipper:Tree")))
   (is (equal "TreeZipper.fromTree"
-             (castam::repl-shorten-global-id "std/zipper:TreeZipper.fromTree")))
+             (castam::repl-shorten-global-id "std:zipper:TreeZipper.fromTree")))
   (is (equal "Int.parse" (castam::repl-shorten-global-id "std:Int.parse")))
   (is (equal "Tree" (castam::repl-shorten-global-id "main:Tree")))
   (let* ((root (cli-temp-directory))

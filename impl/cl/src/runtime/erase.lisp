@@ -123,15 +123,17 @@
 
 (defun runtime-module-from-id (id)
   (when (stringp id)
-    (let ((colon (position #\: id)))
+    (let* ((ctor-pos (search ":ctor:" id))
+           (base (if ctor-pos (subseq id 0 ctor-pos) id))
+           (colon (position #\: base :from-end t)))
       (when (and colon (plusp colon))
-        (subseq id 0 colon)))))
+        (subseq base 0 colon)))))
 
 (defun erase-short-type-name (term)
   (typecase term
     (core-global
      (let* ((id (core-global-id term))
-            (colon (position #\: id)))
+            (colon (position #\: id :from-end t)))
        (if colon (subseq id (1+ colon)) id)))
     (core-var "_")
     (core-app-group

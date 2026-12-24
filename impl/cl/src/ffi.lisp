@@ -33,12 +33,13 @@
 (defparameter *ffi-library-schema*
   (ffi-schema
    :object
-   :fields (list (cons "name" *ffi-string-schema*)
+   :fields (list (cons "id" *ffi-string-schema*)
+                 (cons "name" *ffi-string-schema*)
                  (cons "mode" *ffi-string-schema*)
                  (cons "search" *ffi-string-list-schema*))
    :additional *ffi-any-schema*))
 (defparameter *ffi-libraries-schema*
-  (ffi-schema :object :additional *ffi-library-schema*))
+  (ffi-schema :array :element *ffi-library-schema*))
 (defparameter *ffi-handle-descriptor-schema*
   (ffi-schema
    :object
@@ -181,6 +182,28 @@
     (parser-expect-punctuator parser "]")
     (make-ffi-array :items (nreverse items))))
 
+(defun ffi-find-library (libraries library-id)
+  (when (ffi-array-p libraries)
+    (find-if (lambda (entry)
+               (and (ffi-object-p entry)
+                    (equal (ffi-object-get entry "id") library-id)))
+             (ffi-array-items libraries))))
+
+(defun ffi-validate-libraries-array (libraries parser)
+  (let ((seen-ids nil))
+    (dolist (entry (ffi-array-items libraries))
+      (unless (ffi-object-p entry)
+        (signal-parser-error
+         parser "each FFI libraries entry must be an object"))
+      (let ((lib-id (ffi-object-get entry "id")))
+        (unless (and (stringp lib-id) (plusp (length lib-id)))
+          (signal-parser-error
+           parser "each FFI libraries entry requires a non-empty string id"))
+        (when (member lib-id seen-ids :test #'string=)
+          (signal-parser-error
+           parser (format nil "duplicate FFI library id ~S" lib-id)))
+        (push lib-id seen-ids)))))
+
 (defun parse-ffi-manifest-source (source)
   (let ((parser (make-parser :tokens (tokenize source)))
         (target "native")
@@ -201,8 +224,11 @@
                   (parser-expect-punctuator parser "=")
                   (let ((value (parse-ffi-value parser
                                                 *ffi-libraries-schema*)))
-                    (unless (ffi-object-p value)
-                      (signal-parser-error parser "libraries must be an object"))
+                    (unless (ffi-array-p value)
+                      (signal-parser-error
+                       parser
+                       "libraries must be an array of { id, name, mode, search } objects"))
+                    (ffi-validate-libraries-array value parser)
                     (setf libraries value)))
                  ((string= keyword "oracle")
                   (signal-parser-error
@@ -593,12 +619,34 @@
                          (surface-oracle-annotation declaration)))
                       declarations)))
            (binding-entries (ffi-manifest-oracles manifest))
-           (binding-names (mapcar #'car binding-entries)))
+           (binding-names (mapcar #'car binding-entries))
+           (libraries (ffi-manifest-libraries manifest)))
     (unless (string= target "native")
       (module-fail :ffi-target-mismatch
                    (format nil "FFI manifest targets ~S, current target is native"
                            target)
                    :details (list :path path :target target)))
+    (when libraries
+      (unless (ffi-array-p libraries)
+        (module-fail :invalid-ffi-binding
+                     "FFI libraries must be an array of { id, name, mode, search } objects"
+                     :details (list :path path)))
+      (let ((seen-ids nil))
+        (dolist (entry (ffi-array-items libraries))
+          (unless (ffi-object-p entry)
+            (module-fail :invalid-ffi-binding
+                         "FFI libraries entry must be an object"
+                         :details (list :path path)))
+          (let ((lib-id (ffi-object-get entry "id")))
+            (unless (and (stringp lib-id) (plusp (length lib-id)))
+              (module-fail :invalid-ffi-binding
+                           "FFI libraries entry requires a non-empty string id"
+                           :details (list :path path)))
+            (when (member lib-id seen-ids :test #'string=)
+              (module-fail :invalid-ffi-binding
+                           (format nil "duplicate FFI library id ~S" lib-id)
+                           :details (list :path path :library lib-id)))
+            (push lib-id seen-ids)))))
     (dolist (name binding-names)
       (unless (member name declaration-names :test #'string=)
         (module-fail :unknown-ffi-binding
@@ -660,11 +708,11 @@
               (module-fail :invalid-ffi-binding
                            (format nil "oracle binding ~S is missing required fields" name)
                            :details (list :path path :name name)))
-            (unless (ffi-object-p libraries)
+            (unless (ffi-array-p libraries)
               (module-fail :missing-ffi-library
-                           "FFI manifest has oracle functions but no libraries table"
+                           "FFI manifest has oracle functions but no libraries array"
                            :details (list :path path :name name)))
-            (unless (ffi-object-get libraries library)
+            (unless (ffi-find-library libraries library)
               (module-fail :missing-ffi-library
                            (format nil "library ~S is not declared in libraries" library)
                            :details (list :path path :name name :library library)))

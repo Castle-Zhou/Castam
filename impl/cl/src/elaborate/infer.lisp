@@ -7430,7 +7430,8 @@
       ((surface-sequence-p surface)
        (elaborate-sequence-infer state context surface))
       ((surface-import-p surface)
-       (let* ((path (surface-import-path surface))
+       (let* ((raw-path (surface-import-path surface))
+              (path (resolve-module-spec-id state raw-path))
               (interface
                 (cdr (assoc path
                             (elaboration-state-module-imports state)
@@ -7439,12 +7440,12 @@
            (elaborate-fail :unsupported-module
                            "imports require the module loader"
                            surface
-                           :details (list :path path)))
+                           :details (list :path raw-path)))
          (unless (module-interface-export-core interface)
            (elaborate-fail :module-no-export
-                           (format nil "module ~S has no export" path)
+                           (format nil "module ~S has no export" raw-path)
                            surface
-                           :details (list :path path)))
+                           :details (list :path raw-path)))
          (merge-module-ensures-contracts state interface)
          (values (core-shift (module-interface-export-core interface) 0 0)
                  (module-interface-export-type interface))))
@@ -9792,6 +9793,11 @@
      (elaborate-fail :unsupported-syntax
                      "unsupported top-level item" item))))))
 
+(defun resolve-module-spec-id (state spec)
+  (or (cdr (assoc spec (elaboration-state-module-spec-map state)
+                  :test #'string=))
+      spec))
+
 (defun lookup-module-interface (state path)
   (cdr (assoc path (elaboration-state-module-imports state)
               :test #'string=)))
@@ -10241,21 +10247,22 @@
                  state (surface-export-value export-node)))))))
 
 (defun elaborate-import-item (state item)
-  (let* ((path (if (surface-import-p item)
-                   (surface-import-path item)
-                   (surface-import-impl-path item)))
+  (let* ((raw-path (if (surface-import-p item)
+                       (surface-import-path item)
+                       (surface-import-impl-path item)))
+         (path (resolve-module-spec-id state raw-path))
          (interface (lookup-module-interface state path)))
     (unless interface
       (elaborate-fail :module-not-found
-                      (format nil "module ~S has not been loaded" path)
+                      (format nil "module ~S has not been loaded" raw-path)
                       item
-                      :details (list :path path)))
+                      :details (list :path raw-path)))
     (when (and (surface-import-p item)
                (null (module-interface-export-core interface)))
       (elaborate-fail :module-no-export
-                      (format nil "module ~S has no export" path)
+                      (format nil "module ~S has no export" raw-path)
                       item
-                      :details (list :path path)))
+                      :details (list :path raw-path)))
     (merge-module-interface-into-state
      state interface item
      :names-p (surface-import-p item)
@@ -10403,7 +10410,7 @@
 
 (defun elaborate-program-internal
     (surface-program module-name
-     &key module-imports prior-definitions declarations ffi-manifest
+     &key module-imports module-spec-map prior-definitions declarations ffi-manifest
        declaration-source declaration-path declaration-standalone-p
        failed-module-imports
        (recover-p nil))
@@ -10423,7 +10430,8 @@
           (diagnostics nil))
       (setf (elaboration-state-definitions state) nil
             (elaboration-state-module-name state) module-name
-            (elaboration-state-module-imports state) module-imports)
+            (elaboration-state-module-imports state) module-imports
+            (elaboration-state-module-spec-map state) module-spec-map)
       (dolist (definition prior-definitions)
         (unless (lookup-core-definition
                  (elaboration-state-global-env state)
@@ -10444,10 +10452,11 @@
                           (dolist (item items)
                             (when (or (surface-import-p item)
                                       (surface-import-impl-p item))
-                              (let* ((path
+                              (let* ((raw-path
                                        (if (surface-import-p item)
                                            (surface-import-path item)
                                            (surface-import-impl-path item)))
+                                     (path (resolve-module-spec-id state raw-path))
                                      (key (list
                                            (if (surface-import-p item)
                                                :import
@@ -10502,9 +10511,10 @@
                    (if declaration-p
                        (or declaration-path *diagnostic-path*)
                        *diagnostic-path*))
-                 (path (if (surface-import-p item)
-                           (surface-import-path item)
-                           (surface-import-impl-path item))))
+                 (raw-path (if (surface-import-p item)
+                               (surface-import-path item)
+                               (surface-import-impl-path item)))
+                 (path (resolve-module-spec-id state raw-path)))
             (unless (assoc path failed-module-imports :test #'string=)
               (if recover-p
                   (multiple-value-bind (result ok new-diagnostics)
@@ -10716,6 +10726,7 @@
 
 (defun elaborate-program (surface-program &key (module-name "main")
                                               module-imports
+                                              module-spec-map
                                               prior-definitions
                                               declarations
                                               declaration-source
@@ -10727,6 +10738,7 @@
           (elaborate-program-internal
            surface-program module-name
            :module-imports module-imports
+           :module-spec-map module-spec-map
            :prior-definitions prior-definitions
            :declarations declarations
            :declaration-source declaration-source
@@ -10751,6 +10763,7 @@
 (defun elaborate-program-recovering
     (surface-program &key (module-name "main")
                            module-imports
+                           module-spec-map
                            prior-definitions
                            declarations
                            declaration-source
@@ -10765,6 +10778,7 @@
           (elaborate-program-internal
            surface-program module-name
            :module-imports module-imports
+           :module-spec-map module-spec-map
            :prior-definitions prior-definitions
            :declarations declarations
            :declaration-source declaration-source

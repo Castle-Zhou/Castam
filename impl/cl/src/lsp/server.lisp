@@ -1985,6 +1985,53 @@
               (push name names))))))
     (sort names #'string<)))
 
+(defun lsp-module-path-completion-context (source line character)
+  (when (and (stringp source) (integerp line) (integerp character))
+    (let* ((cursor (lsp-position-to-char-index source line character))
+           (line-start (or (and cursor (plusp cursor)
+                                (let ((nl (position #\Newline source
+                                                    :end cursor :from-end t)))
+                                  (if nl (1+ nl) 0)))
+                           0))
+           (prefix (when cursor (subseq source line-start cursor))))
+      (when prefix
+        (let ((in-string nil)
+              (quote-start nil)
+              (escaped nil))
+          (loop for i from 0 below (length prefix)
+                for ch = (char prefix i)
+                do (cond
+                     (escaped (setf escaped nil))
+                     ((and in-string (char= ch #\\))
+                      (setf escaped t))
+                     ((char= ch #\")
+                      (if in-string
+                          (setf in-string nil quote-start nil)
+                          (setf in-string t quote-start i)))))
+          (when (and in-string quote-start)
+            (let* ((before
+                     (string-right-trim '(#\Space #\Tab)
+                                        (subseq prefix 0 quote-start)))
+                   (len (length before))
+                   (matches-import
+                     (and (>= len 7)
+                          (string= "import(" before :start2 (- len 7))))
+                   (matches-impl
+                     (or (and (>= len 11)
+                              (string= "import impl" before
+                                       :start2 (- len 11))
+                              (or (= len 11)
+                                  (not (lsp-member-identifier-char-p
+                                        (char before (- len 12))))))
+                         (and (>= len 11)
+                              (string= "export impl" before
+                                       :start2 (- len 11))
+                              (or (= len 11)
+                                  (not (lsp-member-identifier-char-p
+                                        (char before (- len 12)))))))))
+              (when (or matches-import matches-impl)
+                (values (subseq prefix (1+ quote-start)) t)))))))))
+
 (defun lsp-completion-result (server params)
   (multiple-value-bind (uri line character)
       (lsp-params-document-and-position params)
@@ -1993,6 +2040,22 @@
       (if (null document)
           (make-json-array :items nil)
           (let ((source (lsp-document-text document)))
+            (multiple-value-bind (module-prefix module-path-p)
+                (lsp-module-path-completion-context source line character)
+              (when module-path-p
+                (let* ((modules
+                         (lsp-collect-available-module-names
+                          (lsp-document-project-root document)))
+                       (items nil))
+                  (dolist (module modules)
+                    (when (lsp-prefix-match-p module-prefix module)
+                      (push (make-json-object
+                             :members (list (cons "label" module)
+                                            (cons "kind" 9)
+                                            (cons "detail" "module")))
+                            items)))
+                  (return-from lsp-completion-result
+                    (make-json-array :items (nreverse items))))))
             (multiple-value-bind
                   (receiver member-prefix member-p dot-index token-end)
                 (lsp-member-completion-context source line character)
@@ -3268,7 +3331,7 @@
                   (list (cons span text))
                   :diagnostic diagnostic))))))))))
 
-(defun lsp-collect-project-module-names (root)
+(defun lsp-collect-directory-module-names (root lib-prefix &key exclude-names)
   (let ((names nil))
     (labels ((walk (directory prefix)
                (when (uiop:directory-exists-p directory)
@@ -3291,17 +3354,45 @@
                                (subseq name 0 (- name-length 4)))
                               (t nil))))
                      (when base
-                       (pushnew
-                        (concatenate 'string prefix base)
-                        names :test #'string=))))
+                       (let* ((rel (concatenate 'string prefix base))
+                              (full (if lib-prefix
+                                        (format nil "~A:~A" lib-prefix rel)
+                                        rel)))
+                         (unless (member rel exclude-names :test #'string=)
+                           (pushnew full names :test #'string=))))))
                  (dolist (subdirectory (uiop:subdirectories directory))
-                   (let ((name (file-namestring subdirectory)))
-                     (unless (and (plusp (length name))
-                                  (char= (char name 0) #\.))
+                   (let ((name (car (last (pathname-directory subdirectory)))))
+                     (when (and (stringp name)
+                                (plusp (length name))
+                                (not (char= (char name 0) #\.)))
                        (walk subdirectory
-                             (concatenate 'string prefix name))))))))
+                             (concatenate 'string prefix name "/"))))))))
       (when root
         (walk (uiop:ensure-directory-pathname root) "")))
+    names))
+
+(defun lsp-collect-project-module-names (root)
+  (sort (lsp-collect-directory-module-names root nil) #'string<))
+
+(defun lsp-collect-available-module-names (root)
+  (let ((names nil))
+    (dolist (name (lsp-collect-directory-module-names
+                   (builtin-std-library-root) "std"
+                   :exclude-names '("prelude")))
+      (pushnew name names :test #'string=))
+    (when root
+      (let ((config (ignore-errors (load-project-config root))))
+        (if (project-config-p config)
+            (progn
+              (dolist (name (lsp-collect-directory-module-names
+                             (project-config-root config) nil))
+                (pushnew name names :test #'string=))
+              (dolist (entry (project-config-lib-table config))
+                (dolist (name (lsp-collect-directory-module-names
+                               (cdr entry) (car entry)))
+                  (pushnew name names :test #'string=))))
+            (dolist (name (lsp-collect-directory-module-names root nil))
+              (pushnew name names :test #'string=)))))
     (sort names #'string<)))
 
 (defun lsp-module-path-quickfix-specs
@@ -3310,7 +3401,7 @@
          (program (analysis-result-surface analysis))
          (span (diagnostic-span diagnostic))
          (modules
-           (lsp-collect-project-module-names
+           (lsp-collect-available-module-names
             (lsp-document-project-root document)))
          (best nil))
     (when (and (stringp path) modules)

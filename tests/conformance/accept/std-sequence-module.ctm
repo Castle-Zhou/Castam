@@ -1,4 +1,4 @@
-import("std/sequence")
-import impl "std/sequence"
+import("std:sequence")
+import impl "std:sequence"
 
 main: () -> Sequence(Int) = () => cons<Int>(1, empty<Int>())

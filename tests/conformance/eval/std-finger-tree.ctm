@@ -1,4 +1,4 @@
-import("std/finger-tree")
+import("std:finger-tree")
 
 main: () -> List(Int) = () =>
   let t = append<Int>(fromList<Int>([1, 2, 3]), fromList<Int>([4, 5])) in

@@ -438,7 +438,7 @@ export { inc }" stream))
              (is (search "42" output)))
            (multiple-value-bind (code output error-output)
                (repl-run-lines
-                '("import(\"std/format\")"
+                '("import(\"std:format\")"
                   "showIntHex(255)")
                 :project-root root)
              (is (= 0 code))

@@ -112,14 +112,14 @@ main = (w0) =>
          (progn
            (single-file-write-file
             root "project.ctm"
-            "export { root = \".\", lib = [\"lib\"], entry = \"run\" }")
+            "export { root = \".\", lib = [{ name = \"lib\", path = \"lib\" }], entry = \"run\" }")
            (single-file-write-file
             root "lib/util.ctm"
             "answer: () -> Int = () => 40
 export { answer }")
            (single-file-write-file
             root "src/main.ctm"
-            "import(\"util\")
+            "import(\"lib:util\")
 run: () -> Int = () => answer() + 2
 other: () -> Int = () => 100
 export { run, other }")
