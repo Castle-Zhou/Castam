@@ -8932,14 +8932,6 @@
                     (elaboration-state-module-name state) saved-module-name)))))
       (values pending nil))))
 
-(defun existing-module-toplevel-name-p (state name)
-  (let ((existing (lookup-surface-global
-                   (elaboration-state-names state) name))
-        (module-name (elaboration-state-module-name state)))
-    (and existing
-         (not (and (not (string= module-name "std"))
-                   (module-prefix-p existing "std"))))))
-
 (defun elaborate-toplevel-item (state item pending)
   (let ((*verification-evidence* nil))
     (with-elaboration-state-slots state ((elaboration-state-definition-coverage-complete-p t))
@@ -8947,7 +8939,8 @@
     ((surface-signature-p item)
      (let ((name (surface-signature-name item)))
        (when (or (reserved-surface-name-p name)
-                 (existing-module-toplevel-name-p state name)
+                 (lookup-surface-global
+                  (elaboration-state-names state) name)
                  (assoc name pending :test #'string=))
          (elaborate-fail :duplicate-definition
                          (format nil "duplicate or reserved top-level name ~S" name)
@@ -8987,7 +8980,8 @@
          (elaborate-fail :duplicate-definition
                          (format nil "cannot redefine built-in name ~S" name)
                          item))
-       (when (existing-module-toplevel-name-p state name)
+       (when (lookup-surface-global
+              (elaboration-state-names state) name)
          (elaborate-fail :duplicate-definition
                          (format nil "duplicate definition ~S" name)
                          item))

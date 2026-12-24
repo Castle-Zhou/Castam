@@ -40,9 +40,6 @@ toUpper = stringToUpper
 toLower: String -> String
 toLower = stringToLower
 
-contains: (String, String) -> Bool
-contains = stringContains
-
 stringStartsWithChars: (List(Char), List(Char)) -> Bool
 stringStartsWithChars <-
   (@Nil, _) => True
@@ -76,8 +73,8 @@ stringLastIndexOfFrom <-
       stringNextIndex(needle, Cons(c, rest), index, found)
     )
 
-indexOf: (String, String) -> Maybe(Nat)
-indexOf = (haystack, needle) =>
+stringIndexOf: (String, String) -> Maybe(Nat)
+stringIndexOf = (haystack, needle) =>
   stringIndexOfChars(stringToChars(needle), stringToChars(haystack), Z)
 
 lastIndexOf: (String, String) -> Maybe(Nat)
@@ -121,8 +118,8 @@ padEnd = (text, width, pad) =>
     let chunk = repeat(pad, needed) in
     text + stringSubstring(Z, needed, chunk)
 
-concat: List(String) -> String
-concat = xs => stringJoin("", xs)
+stringConcat: List(String) -> String
+stringConcat = xs => stringJoin("", xs)
 
 export {
   length,
@@ -139,12 +136,12 @@ export {
   endsWith,
   toUpper,
   toLower,
-  contains,
-  indexOf,
+  contains = stringContains,
+  indexOf = stringIndexOf,
   lastIndexOf,
   replace,
   repeat,
   padStart,
   padEnd,
-  concat
+  concat = stringConcat
 }

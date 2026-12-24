@@ -123,6 +123,44 @@ main: () -> Int = () =>
   let s = Sd.next(Sd.fromInt(42)) in
   if Ch.isAlpha(c) && s.result == 13679457532755275413 then n + F.floor(f) else 0"))))
 
+(test stdlib-prelude-no-shadow-and-cache-merge
+  (is (eq :duplicate-definition
+          (castam::diagnostic-code
+           (stdlib-check-project
+            "List = Int
+main: () -> Int = () => 0"))))
+  (is (eq :duplicate-definition
+          (castam::diagnostic-code
+           (stdlib-check-project
+            "contains: (String, String) -> Bool
+contains = (a, b) => True
+main: () -> Bool = () => contains(\"a\", \"b\")"))))
+  (is (eq :duplicate-definition
+          (castam::diagnostic-code
+           (stdlib-check-project
+            "arrayFromVect: Int = 1
+main: () -> Int = () => arrayFromVect"))))
+  (clrhash castam::*module-analysis-cache*)
+  (is (equal "3"
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> Nat = () => Str.length(\"abc\")")))
+  (is (equal "True"
+             (stdlib-format-project
+              "Arr = import(\"std:array\")
+Str = import(\"std:string\")
+xs: Array(1, Int) = Arr.fromVect([10])
+ys: Array(2, Int) = Arr.fromVect([20, 30])
+joined: Array(3, Int) = Arr.concat(xs, ys)
+main: () -> Bool = () =>
+  let @Some(v) = Arr.getAt(3, 2, joined) else False in
+  let @Some(idx) = Str.indexOf(\"banana\", \"na\") else False in
+  v == 30 &&
+  Arr.length(joined) == 3 &&
+  Str.contains(\"foobar\", \"oba\") &&
+  Str.concat([\"x\", \"y\"]) == \"xy\" &&
+  idx == 2"))))
+
 (test stdlib-std-set-and-list-core
   (is (equal "3"
              (stdlib-format-module

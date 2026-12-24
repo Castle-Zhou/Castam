@@ -7,8 +7,8 @@ toVect = arrayToVect
 at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A
 at = arrayAt
 
-getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
-getAt = <A: Type>(n, i, arr) =>
+arrayGetAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
+arrayGetAt = <A: Type>(n, i, arr) =>
   let r = integerToFin(i, n) in
   r |> (
     (@Some(fi)) => Some(arrayAt(fi, arr))
@@ -22,12 +22,18 @@ slice: <A: Type, n: Nat>(start: Fin(n), len: Nat, arr: Array(n, A)) ->
   Maybe(Array(len, A))
 slice = arraySlice
 
-concat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->
+arrayConcat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->
   Array(plus(n, m), A)
-concat = <A: Type, n: Nat, m: Nat>(xs, ys) =>
+arrayConcat = <A: Type, n: Nat, m: Nat>(xs, ys) =>
   arrayFromVect(appendVect(arrayToVect(xs), arrayToVect(ys)))
 
-length: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
-length = lengthArray
-
-export { fromVect, toVect, at, getAt, modify, slice, concat, length }
+export {
+  fromVect,
+  toVect,
+  at,
+  getAt = arrayGetAt,
+  modify,
+  slice,
+  concat = arrayConcat,
+  length = lengthArray
+}
