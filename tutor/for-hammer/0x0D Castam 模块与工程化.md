@@ -414,7 +414,7 @@ castam fmt [--check] <file.ctm | directory>...
 
 ## 命令行与项目清单
 
-`castam` 当前提供五个子命令：`castam run`（运行文件或项目）、`castam check`（只做静态检查，原名 `castam test` 已改名）、`castam repl`（交互式检查和求值，支持 `:type`、`:load`、`:reload`、`:run`、`:with-world`、`:reset`、`:paste`、`:quit` 等命令，并按项目搜索根解析 `import`）、`castam fmt`（源码格式化，支持 `--check`）和 `castam lsp`（LSP 服务）。`castam` 目前没有 `test`、`build`、`publish`、`upgrade` 子命令；包拉取、发布、版本升级命令以及工具链安装布局尚未实现。REPL 行编辑支持左右键在当前行移动光标、上下键切换历史输入或跳转多行输入；多行输入时上下键在输入行之间移动，行内支持 Backspace、Delete、Home 与 End 等基础编辑键。Enter 提交当前输入，源码尚不完整时会自动续行；Shift+Enter 或 Ctrl-J 强制插入换行而不提交，适合提前输入跨行分支（部分终端可能无法区分 Shift+Enter 与 Enter，可使用 Ctrl-J 或在终端设置中把 Shift+Enter 映射为发送 ESC Enter）。
+`castam` 当前提供六个子命令：`castam run`（运行文件或项目）、`castam check`（只做静态检查）、`castam test`（发现并运行 `*.test.ctm` 单元测试，支持 `--filter` 按测试路径子串过滤）、`castam repl`（交互式检查和求值，支持 `:type`、`:load`、`:reload`、`:run`、`:with-world`、`:reset`、`:paste`、`:quit` 等命令，并按项目搜索根解析 `import`）、`castam fmt`（源码格式化，支持 `--check`）和 `castam lsp`（LSP 服务）。`castam` 目前没有 `build`、`publish`、`upgrade` 子命令；包拉取、发布、版本升级命令以及工具链安装布局尚未实现。REPL 行编辑支持左右键在当前行移动光标、上下键切换历史输入或跳转多行输入；多行输入时上下键在输入行之间移动，行内支持 Backspace、Delete、Home 与 End 等基础编辑键。Enter 提交当前输入，源码尚不完整时会自动续行；Shift+Enter 或 Ctrl-J 强制插入换行而不提交，适合提前输入跨行分支（部分终端可能无法区分 Shift+Enter 与 Enter，可使用 Ctrl-J 或在终端设置中把 Shift+Enter 映射为发送 ESC Enter）。
 
 `project.ctm` 当前是项目清单文件（本身是导出一个组合值的 `.ctm` 模块），上面例子使用的字段为 `root`、`main` 和可选的 `entry`：`root` 指定源码搜索根，`main` 指定入口模块相对路径，`entry` 指定入口导出名。`castam run`、`castam check` 在项目根目录下可读取 `project.ctm`，也可以用 `check-project` / `run-project` 指定目录和模块。清单不要求 `.d.ctm` 或包发布元数据字段。
 
