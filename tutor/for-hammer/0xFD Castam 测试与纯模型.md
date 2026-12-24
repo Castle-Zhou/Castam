@@ -137,7 +137,7 @@ doorProg = <W: DoorState -> Type | Door(W)>(d) =>
 这里给接口方法显式传入类型构造器 `W`，让接口方法解析到当前实现。纯模型实现 `Door(PureWorld)`：
 
 ```ctm
-Door(PureWorld) = impl {
+impl Door(PureWorld) = {
   open = pureOpen,
   close = pureClose,
   ringBell = pureRingBell

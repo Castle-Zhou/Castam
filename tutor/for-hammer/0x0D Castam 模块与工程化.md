@@ -15,13 +15,13 @@ Color = choice { Red, Green, Blue }
 
 ## 导出
 
-模块里的顶层定义默认是私有的，只有用 `export` 或 `exportImpl` 显式导出，才能在模块外访问：
+模块里的顶层定义默认是私有的，只有用 `export` 或 `export impl` 显式导出，才能在模块外访问：
 
 ```ctm
 // color.ctm
 Color = choice { Red, Green, Blue }
 
-Eq(Color) = impl {
+impl Eq(Color) = {
   eq = (@Red, @Red) => True
     <| (@Green, @Green) => True
     <| (@Blue, @Blue) => True
@@ -33,11 +33,11 @@ describe = (@Red) => "Red"
   <| (@Green) => "Green"
   <| (@Blue) => "Blue"
 
-Show(Color) = impl {
+impl Show(Color) = {
   show = describe
 }
 
-exportImpl {
+export impl {
   Eq(Color),
   Show(Color)
 }
@@ -45,34 +45,34 @@ exportImpl {
 export { Color, describe }
 ```
 
-`export` 用于导出类型、值等顶层定义，使其在模块外可见。`exportImpl` 用于导出类型对接口的实现，使其在模块外可见。二者必须放在模块的最后，即它们的后面不能再有其他顶层定义。它们之间的顺序不限。
+`export` 用于导出类型、值等顶层定义，使其在模块外可见。`export impl` 用于导出类型对接口的实现，使其在模块外可见。二者必须放在模块的最后，即它们的后面不能再有其他顶层定义。它们之间的顺序不限。
 
 导出函数时，它的 `total` 属性随函数类型一起导出，不需要单独的导出项。这与 `affine` 等多重性的属性类似。调用方可以直接使用这个终止保证。
 
 `export` 后可以跟任意表达式，特别地，在 `export` 后跟组合时，可以不写键只写值。还可以在 `export` 后跟函数等。
 
-当 `export` 导出类型时，不需要导出它的构造子。因为 `choice` 是结构类型，构造子一直都在，只是因为构造子的期望类型被导出了，所以导入者可以使用构造子来构造该类型。但类型的实现不会自动导出，需要使用 `exportImpl` 显式导出。
+当 `export` 导出类型时，不需要导出它的构造子。因为 `choice` 是结构类型，构造子一直都在，只是因为构造子的期望类型被导出了，所以导入者可以使用构造子来构造该类型。但类型的实现不会自动导出，需要使用 `export impl` 显式导出。
 
-`exportImpl` 后可以跟集合表达式，类似于 `choice` 后跟的集合，表示导出多个类型对接口的实现。当有多个 `exportImpl` 时，会导出集合的并集。
+`export impl` 后可以跟集合表达式，类似于 `choice` 后跟的集合，表示导出多个类型对接口的实现。当有多个 `export impl` 时，会导出集合的并集。
 
-泛型实现的导出需要在 `exportImpl` 中把类型及约束写全：
+泛型实现的导出需要在 `export impl` 中把类型及约束写全：
 
 ```ctm
 // src/util/box.ctm
 Box = (A: Type) => choice { Boxed(A) }
 
-Eq(Box(A)) = impl <A: Type | Eq(A)> {
+impl <A: Type | Eq(A)> Eq(Box(A)) = {
   eq = (@Boxed(x), @Boxed(y)) => eq(x, y)
 }
 
 export { Box }
 
-exportImpl {
+export impl {
   <A: Type | Eq(A)> Eq(Box(A))
 }
 ```
 
-> 提示：`export`、`exportImpl` 和 `importImpl` 用于模块边界，不能放在组合中。命名空间会跟随类型导出，但不能给其它组合或模块中定义的类型追加命名空间。构造子的可见性跟随所属的 `choice`，无论它在顶层还是组合中定义，引入这个 `choice` 时，构造子也会一起引入。
+> 提示：`export`、`export impl` 和 `import impl` 用于模块边界，不能放在组合中。构造子的可见性跟随所属的 `choice`，无论它在顶层还是组合中定义，引入这个 `choice` 时，构造子也会一起引入。
 
 ## 导入
 
@@ -124,30 +124,40 @@ describe = import("src/util/color").describe
 
 `let ... in` 或 `where` 也可以局部导入模块。
 
-`import` 无法导入实现，要导入实现，需要使用 `importImpl`。`importImpl` 的语法与 `import` 不同，它并不像一个函数：
+`import` 无法导入实现，要导入实现，需要使用双关键字 `import impl`。`import impl` 的语法与 `import` 不同，它并不像一个函数：
 
 ```ctm
 @ = import("src/util/color")
-importImpl "src/util/color"
+import impl "src/util/color"
 
 // 此时可以使用 Color 实现的 eq 和 show
 ```
 
-`importImpl` 只把实现加进当前模块的实例表。如果 `importImpl` 中涉及到独特类型身份的类型，需要先 `import` 进来。`importImpl` 只能放在顶层。
+`import impl` 只把实现加进当前模块的实例表。如果 `import impl` 中涉及到独特类型身份的类型，需要先 `import` 进来。`import impl` 只能放在顶层。
 
-`import` 和 `importImpl` 的路径中不能写 `..`，不能逃逸出项目根目录。
+模块路径统一采用 `库:路径` 语法：
+
+```text
+module-spec ::= rel-path | lib-name ":" rel-path
+lib-name    ::= [A-Za-z0-9_-]+
+rel-path    ::= segment ("/" segment)*
+```
+
+- 省略前缀的 `<rel-path>`（如 `"src/util/color"`）只在当前库的 `root` 下查找，不会越界搜到第三方库或全局库。
+- `<lib>:<rel-path>` 引用显式命名的库（如 `"std:map"`、`"json:src/parse"`）；写当前库自身 `project.ctm` 的 `name`（如 `"my-app:src/util/color"`）与无前缀路径 `"src/util/color"` 在缓存、循环检测和实例去重上完全等价。
+- 路径非空且最多含一个 `:`；禁止以 `/` 开头、禁止 `\`、禁止空段、`.`、`..`，末段不能以 `.d` 或 `.ffi` 结尾，且不能逃逸出项目根目录。
 
 ## 重导出
 
-重导出是指在一个模块中导入另一个模块的定义，然后再通过 `export` 或 `exportImpl` 导出，使其在模块外可见。例如：
+重导出是指在一个模块中导入另一个模块的定义，然后再通过 `export` 或 `export impl` 导出，使其在模块外可见。例如：
 
 ```ctm
 // src/util/index.ctm
-importImpl "src/util/color"
-importImpl "src/util/box"
+import impl "src/util/color"
+import impl "src/util/box"
 
-exportImpl "src/util/color"
-exportImpl "src/util/box"
+export impl "src/util/color"
+export impl "src/util/box"
 
 export {
   @ = import("src/util/color")
@@ -155,15 +165,15 @@ export {
 }
 ```
 
-注意 `exportImpl` 跟字符串时表示导出整个模块的实现，此时该模块的实现必须先被导入。
+注意 `export impl` 跟字符串时表示导出整个模块的实现，此时该模块的实现必须先被导入。
 
-实例不会自动穿过模块。假设 `palette` 导入了 `color` 的值和实例，`main` 只导入了 `palette`。`main` 不会自动拿到 `Eq(Color)`。`palette` 要写 `exportImpl "color"`，或者显式列出 `Eq(Color)`，`main` 才能用。
+实例不会自动穿过模块。假设 `palette` 导入了 `color` 的值和实例，`main` 只导入了 `palette`。`main` 不会自动拿到 `Eq(Color)`。`palette` 要写 `export impl "color"`，或者显式列出 `Eq(Color)`，`main` 才能用。
 
-两个模块给同一个类型各写一份 `Eq(Color)` 并导出时不会报错。但如果某个模块同时 `importImpl` 它们就会产生冲突，编译器会报错。
+两个模块给同一个类型各写一份 `Eq(Color)` 并导出时不会报错。但如果某个模块同时 `import impl` 它们就会产生冲突，编译器会报错。
 
-菱形导入时不会重复报错，因为同一来源的实现只算一份。`main` 导入 `a` 和 `b`，`a`、`b` 都 `exportImpl "color"`，`main` 的实例表里 `Eq(Color)` 还是只有一份。
+菱形导入时不会重复报错，因为同一来源的实现只算一份。`main` 导入 `a` 和 `b`，`a`、`b` 都 `export impl "color"`，`main` 的实例表里 `Eq(Color)` 还是只有一份。
 
-模块之间的 `import` 和 `importImpl` 形成一张图。图里不能有环，编译器会拒绝循环 `import`，并列出环上的模块。
+模块之间的 `import` 和 `import impl` 形成一张图。图里不能有环，编译器会拒绝循环 `import`，并列出环上的模块。
 
 ## total 与公开接口
 
@@ -194,32 +204,32 @@ applyTotal = <A, B>(f, x) => f(x)
 
 核心部分自动导入。`Int`、`String`、`List`、`Maybe`、`Eq`、`Show`、`True`、`False` 这些直接可用，`Eq(Int)`、`Eq(String)` 等实现也已经在实例表里。核心的名字也绑定在 `std` 上，想限定访问时写 `std.mapList`、`std.Bool`。
 
-其余的模块按需引入：
+其余的模块通过 `std:<name>` 按需引入（包括集合容器、格式化、基础类型专属操作与 zipper）：
 
 ```ctm
-M = import("std/map")
-importImpl "std/map"
+M = import("std:map")
+import impl "std:map"
 ```
 
-`import("std/map")` 返回模块导出的组合。`M.Map` 是类型，`M.insert` 是函数。也可以只接需要的名字：
+`import("std:map")` 返回模块导出的组合。`M.Map` 是类型，`M.insert` 是函数。也可以只接需要的名字：
 
 ```ctm
-@{ Map, insert } = import("std/map")
+@{ Map, insert } = import("std:map")
 ```
 
-`importImpl` 把模块的实现加进当前模块的实例表。和普通模块一样，实现不会自动跟着 `import` 走。实现挂在独特类型上时，要先引入模块，再 `importImpl`。
+`import impl` 把模块的实现加进当前模块的实例表。和普通模块一样，实现不会自动跟着 `import` 走。实现挂在独特类型上时，要先引入模块，再 `import impl`。
 
-`std/` 前缀只留给标准库。用户模块路径不能以 `std/` 开头，项目 `root`、`lib` 里的 `std/...` 不参与解析，写了就报错。标准库的 `std/...` 只从内置 std 根找。
+`std:` 前缀只留给内置标准库（`"std:prelude"` 保留报错）。任何项目 `lib` 或全局 `~/.castam/lib/std` 都不能覆盖或遮蔽 `std:`；旧的 `"std/..."` 不再视为标准库路径。
 
 ## 声明文件
 
 `.d.ctm` 是 Castam 的声明文件，承担类似 TypeScript `.d.ts` 的职责，只描述类型、接口和签名，不包含运行时实现。它有两种用法：与同名 `.ctm` 配对的声明覆盖层，以及只有声明文件的独立类型声明模块。编辑器还会把核心与内建神谕汇总成只读虚拟文档 `builtins.d.ctm` 用于跳转和 hover。
 
-`oracle` 只是实现来源标记，不是名字语法豁免。`oracle` 声明可以写在普通 `.ctm` 模块，也可以写在 `.d.ctm` 声明文件。带点的名字不能作为顶层声明或 `oracle` 名字出现，限定名只能通过普通类型命名空间块产生，例如 `namespace Array = { oracle fromVect: ... }`，不能写 `oracle Array.fromVect: ...`。
+`oracle` 只是写在 `=` 右侧的实现来源标记（`Name: Type = oracle` 或分离签名 `Name = oracle`），可以写在普通 `.ctm` 模块，也可以写在 `.d.ctm` 声明文件。`oracle` 声明的名字必须是普通标识符，不能带点。
 
 ### 配对声明覆盖层
 
-同名的 `shape.d.ctm` 与 `shape.ctm` 属于同一个模块 `shape`。声明文件中的类型定义、接口、神谕声明和环境签名对 `shape.ctm` 可见，默认不导出，模块导出仍由 `shape.ctm` 的 `export` 与 `exportImpl` 决定：
+同名的 `shape.d.ctm` 与 `shape.ctm` 属于同一个模块 `shape`。声明文件中的类型定义、接口、神谕声明和环境签名对 `shape.ctm` 可见，默认不导出，模块导出仍由 `shape.ctm` 的 `export` 与 `export impl` 决定：
 
 ```ctm
 // shape.d.ctm
@@ -233,13 +243,13 @@ area: (Shape) -> Int
 area = (@Circle(r)) => r * r
   <| (@Rect(w, h)) => w * h
 
-ShapeShow(Shape) = impl {
+impl ShapeShow(Shape) = {
   show = (@Circle(r)) => "circle"
     <| (@Rect(w, h)) => "rect"
 }
 
 export { Shape, ShapeShow, area }
-exportImpl { ShapeShow(Shape) }
+export impl { ShapeShow(Shape) }
 ```
 
 声明文件里的无体环境签名 `area: (Shape) -> Int` 是 `.ctm` 对应实现必须满足的签名。实现时只写 `area = ...` 或递归定义 `area <- ...`，不要再重复类型标注。缺少实现会报 `:missing-definition`，重复标注会报 `:duplicate-definition`，诊断位置和路径指向 `.d.ctm` 中对应的声明。
@@ -248,20 +258,9 @@ exportImpl { ShapeShow(Shape) }
 
 ### 允许与禁止的内容
 
-`.d.ctm` 允许包含文档注释和普通注释、`oracle` 声明、无体环境签名 `name: Type`、类型定义（`choice`、`newtype`、组合类型、类型别名、类型族和 `interface`）、包含 `oracle` 或类型级成员的类型命名空间块，独立声明模块还允许 `import`、`export` 与 `exportImpl`。配对覆盖层中可以写 `import` 引用其他模块导出的类型和接口，但不能写 `export` 或 `exportImpl`。
+`.d.ctm` 允许包含文档注释和普通注释、`Name: Type = oracle` 神谕声明（或同文件前置 `Name: Type` 配对的 `Name = oracle`）、无体环境签名 `name: Type`、类型定义（`choice`、`newtype`、组合类型、类型别名、类型族和 `interface`）；独立声明模块还允许 `import`、`export` 与 `export impl`。配对覆盖层中可以写 `import` 引用其他模块导出的类型和接口，但不能写 `export` 或 `export impl`。
 
-`.d.ctm` 不允许普通顶层值定义 `name = expression`、递归值定义 `name <- expression`、`impl` 实例块、运行时函数体、lambda 值、模式匹配实现或顶层命名空间中的运行时定义。类型级定义可以有类型体，例如 `Color = choice { Red, Green }` 和 `TypeFun <- (A: Type) => choice { Box(A) }`。非法声明统一报 `:invalid-declaration`，span 指向对应顶层项。
-
-命名空间块可以混合普通成员与 `oracle` 成员，命名空间成员本身必须是普通标识符：
-
-```ctm
-namespace Point = {
-  oracle nativeShow: (Point) -> String
-  label: (Point) -> String = p => nativeShow(p)
-}
-```
-
-这里的成员分别登记为 `Point.nativeShow` 与 `Point.label`，限定名来自命名空间块，不来自 `oracle` 关键字。`.ctm` 与 `.d.ctm` 都可以声明 `oracle`，不需要为了一个 oracle 成员把整个命名空间或类型定义搬进 `.d.ctm`。
+`.d.ctm` 不允许普通顶层值定义 `name = expression`（`name = oracle` 与前置签名配对除外）、递归值定义 `name <- expression`、`impl` 实例块、运行时函数体、lambda 值或模式匹配实现。类型级定义可以有类型体，例如 `Color = choice { Red, Green }` 和 `TypeFun <- (A: Type) => choice { Box(A) }`。非法声明统一报 `:invalid-declaration`，span 指向对应顶层项。
 
 ### 独立类型声明模块
 
@@ -275,7 +274,7 @@ export { Color }
 
 独立声明模块可以导出类型定义、类型别名、类型族和接口，不能导出没有运行时提供者的普通值或函数签名。导出环境签名等未实现运行时值时会报 `:unbacked-declaration`。只声明但未导出的运行时签名不提供运行时值，也无法被导入方使用。
 
-需要外部运行时实现的值使用 `.ffi.ctm` 绑定。模块的 `.ctm` 或 `.d.ctm` 含有 `oracle` 声明时就需要同名 `.ffi.ctm`，绑定清单校验模块内所有 `oracle` 声明，包括命名空间块成员，命名空间成员的绑定用限定名引用，例如 `oracle Point.nativeShow = { ... }`。只含类型和普通环境签名的 `.d.ctm` 不需要 `.ffi.ctm`。`.ffi.ctm` 不再强制要求存在 `.d.ctm`，只要同名 `.ctm` 中有对应的 `oracle` 声明即可。只有 `oracle` 声明而没有 `.ctm` 实现的独立声明模块会报 `:missing-module-implementation`。
+需要外部运行时实现的值使用 `.ffi.ctm` 绑定。模块的 `.ctm` 或 `.d.ctm` 含有 `oracle` 声明时就需要同名 `.ffi.ctm`，绑定清单校验模块内所有 `oracle` 声明，绑定条目使用 `Name = oracle { ... }`。只含类型和普通环境签名的 `.d.ctm` 不需要 `.ffi.ctm`。`.ffi.ctm` 不再强制要求存在 `.d.ctm`，只要同名 `.ctm` 中有对应的 `oracle` 声明即可。只有 `oracle` 声明而没有 `.ctm` 实现的独立声明模块会报 `:missing-module-implementation`。
 
 ### 工具链支持
 
@@ -301,19 +300,26 @@ LSP 打开 `.d.ctm` 时会结合配对 `.ctm` 分析，诊断按实际文件归�
 export {
   name = "coins",
   root = ".",
-  lib = ["lib"],
+  lib = [
+    { name = "json", path = "vendor/json" }
+  ],
   main = "src/main.ctm",
   entry = "main"
 }
 ```
 
-其中，`name` 定义了项目的名称。`root` 定义了项目的根目录，这是 `import` 和 `importImpl` 模块时的基准路径。`lib` 定义了库文件所在的目录列表。`main` 定义了主文件。`entry` 定义了程序的入口函数。
+其中，`name` 定义了项目的名称。`root` 定义了项目的根目录，是无前缀 `import` / `import impl` 的基准路径。`lib` 是静态可类型化的 `List({ name: String, path: String })`，列出当前库可见的命名依赖（每项恰好含 `name` 与 `path`；`name` 不能为 `"std"`、不能与当前项目 `name` 重名且列表内唯一；`path` 禁止绝对路径与 `..` 逃逸当前库根目录）。`main` 定义了主文件。`entry` 定义了程序的入口函数。
 
 所有键都可以省略。`name` 默认是清单所在的目录名。`root` 默认是清单所在的目录。`lib` 默认是空列表。`main` 和 `entry` 没有默认值。`main` 省略时，`castam run` 必须显式给入口文件。`entry` 省略时，入口文件的 `export` 值本身就是入口函数。
 
-清单也是程序，会以脚本的形式运行。它自己的 `import` 和 `importImpl` 只按清单所在目录和全局 `lib` 解析，不能用它自己还没求值出的 `root` 和 `lib`。清单里的神谕调用会真的执行，构建结果可能依赖运行环境。清单的 `export` 和 `exportImpl` 不会进入项目的模块系统，其它模块无法 `import` 及 `importImpl` 清单导出的内容。
+清单也是程序，会以脚本的形式运行。它自己的 `import` 和 `import impl` 只按清单所在目录和全局 `lib` 解析，不能用它自己还没求值出的 `root` 和 `lib`。清单里的神谕调用会真的执行，构建结果可能依赖运行环境。清单的 `export` 和 `export impl` 不会进入项目的模块系统，其它模块无法 `import` 及 `import impl` 清单导出的内容。
 
-全局 `lib` 默认是 `~/.castam/lib`，可以用环境变量 `CASTAM_LIB` 换成别的目录或一组目录，分隔符和系统 `PATH` 一样。查找顺序是 `root -> lib -> 全局 lib -> 内置神谕`。
+全局 `lib` 默认是 `~/.castam/lib`，可以用环境变量 `CASTAM_LIB` 换成别的目录或一组目录，分隔符和系统 `PATH` 一样。每库依赖严格私有隔离：
+
+- 无前缀 `<rel-path>` 只查当前库的 `root`；
+- `std:<rel-path>` 只查内置标准库 `stdlib/`，不可被任何项目或全局库遮蔽；
+- `<lib>:<rel-path>` 先匹配当前库自身 `name`（自引用），再查当前库自己的 `lib` 表，最后回退到全局库 `<global-root>/<lib>/`；主项目不可见子库私有的 `lib`。
+- 内部规范模块 ID 对本地嵌套库采用相对于根项目目录的路径（如 `"vendor/bar:src/x"`），对全局库固定为 `"<lib>:<rel-path>"`，不泄漏本机绝对路径，避免子库同名私有依赖碰撞。
 
 ## 入口
 
@@ -392,7 +398,7 @@ castam fmt [--check] <file.ctm | directory>...
 - 非空 `impl` 块始终多行展开，空 `impl {}` 保持单行
 - `choice` 有 3 个及以上构造子时始终多行展开，1–2 个构造子在 80 列内保持单行
 - `export { ... }` 中只有简写导出名时可在 80 列内保持单行，包含 `key = value` 字段绑定时始终多行展开
-- 多行 `export { ... }` 与紧随其后的 `exportImpl` 之间空一行。单行 `export { ... }` 与 `exportImpl` 紧邻不空行
+- 多行 `export { ... }` 与紧随其后的 `export impl` 之间空一行。单行 `export { ... }` 与 `export impl` 紧邻不空行
 - 前导注释块与后续声明在源码中隔有空行时保留该空行
 - 隐式参数包裹分支 lambda（`<A: Type>( ... )`）保持该写法，不转换为 `<A: Type>() => (...)`。带显式 `()` 与 `=>` 的零参 lambda 保持原样
 - 单参数匿名函数类型省略参数括号（如 `Int -> Int`、`affine IO -> affine IO`），带名字参数和多参数保留括号

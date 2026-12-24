@@ -1,14 +1,14 @@
 # 0xFE Castam 标准库 API
 
-> 提示：Castam 的核心部分自动导入，绑定名是 `std`。想限定访问就写 `std.mapList`、`std.Bool`。集合和容器在可选模块里，按需 `import("std/...")`。各章的例子里为了短，可能直接写 `length`、`head`、`append`、`tail`。标准库以本附录的接口名为准。
+> 提示：Castam 的核心部分自动导入，绑定名是 `std`。想限定访问就写 `std.mapList`、`std.Bool`。集合、容器、字符串/字符/数值辅助操作与 zipper 在可选模块里，按需 `import("std:...")`。各章的例子里为了短，可能直接写 `length`、`head`、`append`、`tail`。标准库以本附录的接口名为准。
 
 普通函数签名也可能导出编译器推断出的 total 属性。本附录在需要强调公开契约时显式写出 `total`，不把它当成每个非递归函数都必须重复的标注。
 
-编译器内建的类型名（含 `Type`，在文档中显示为 `TypeUniverse(0)`）和 106 个核心数值运算/转换内建算子的签名汇总在编辑器的只读虚拟声明文档 `builtins.d.ctm` 中。prelude 的 `oracle` 声明（如 `String.length`、`Int.parse`、`eqString`）和 prelude 普通定义则收录在 prelude 模块（`std`）的工作区索引里，跳转会进入只读的 `prelude.ctm`。这些虚拟文档都不是可导入模块，也不会发布诊断。
+编译器内建的类型名（含 `Type`，在文档中显示为 `TypeUniverse(0)`）和 106 个核心数值运算/转换内建算子的签名汇总在编辑器的只读虚拟声明文档 `builtins.d.ctm` 中。prelude 的 `oracle` 声明（如 `stringLength`、`intParse`、`eqString`）和 prelude 普通定义则收录在 prelude 模块（`std`）的工作区索引里，跳转会进入只读的 `prelude.ctm`。这些虚拟文档都不是可导入模块，也不会发布诊断。
 
 ## 失败约定
 
-预期内的缺席用 `Maybe(A)`，例如 `Int.parse`、`String.charAt` 和 `Array.getAt`。调用方可以恢复并只需要展示原因时用 `Result(A, String)`。需要按失败类别分支处理的公开接口使用具名错误类型或领域 `choice`。
+预期内的缺席用 `Maybe(A)`，例如 `std:int` 的 `parse`、`std:string` 的 `charAt` 和 `std:array` 的 `getAt`。调用方可以恢复并只需要展示原因时用 `Result(A, String)`。需要按失败类别分支处理的公开接口使用具名错误类型或领域 `choice`。
 
 运行时错误只用于前置条件违反、内部不变量破坏或不可恢复的宿主故障。运行时错误会终止程序，语言不提供捕获和栈展开。标准库公开函数如果可能触发运行时错误，必须在契约中写明触发条件和错误码。`total` 函数不能调用可能触发运行时错误的操作，除非前置条件已经由类型或契约保证。
 
@@ -41,15 +41,15 @@ TypeUniverse: (i: Nat) -> TypeUniverse(S(i))
 
 `A: TypeUniverse(i)` 且 `i ≤ j` 时，也有 `A: TypeUniverse(j)`。低层类型可以直接用于更高层。
 
-`Int` 是任意精度整数，没有溢出。`Add`、`Mul`、`Neg` 在 `Int` 上是 total。`Int.parse` 解析失败返回 `None`，除零报 `:division-by-zero` 运行时错误。
+`Int` 是任意精度整数，没有溢出。`Add`、`Mul`、`Neg` 在 `Int` 上是 total。`std:int` 的 `parse`（底层 `intParse`）解析失败返回 `None`，除零报 `:division-by-zero` 运行时错误。
 
 固定宽度整数 `Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 采用二进制补码表示；`Add`、`Mul`、`Neg` 溢出时按位宽回绕，`Div` 除零报运行时错误、有符号除法向零截断，`Mod` 与 `Div` 配套且余数符号跟随被除数，除数为 0 时同样报运行时错误。显式数值转换为 total：目标 `UIntN` 取低 N 位（补 0），目标 `IntN` 取低 N 位后按补码解释（符号扩展或截断）。字面量在编译期做范围检查。
 
 `Float` 采用 IEEE-754 binary64；`Float64` 是 `Float` 的别名。`Float32` 采用 IEEE-754 binary32。浮点除零按 IEEE-754 返回带符号无穷或 NaN，不报运行时错误。`NaN` 的比较与相等、`+0.0` 与 `-0.0` 的行为按 IEEE-754 规则定义。prelude 已经提供 `Ord(Float)` 和 `Ord(Float32)` 实例，其 `less` 直接用底层 `<`：由于 `NaN` 下 `<` 双向为假且 `==` 为假，这不是数学意义上的全序，调用方遇到 `NaN` 时需自行处理。
 
-`Char` 表示 Unicode 标量值，是内建原语类型，不是 `newtype String`。字符字面量用单引号，例如 `'a'`，支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义；`String` 表示不可变字符串。两者之间通过 `String.toChars` / `String.fromChars` 转换，不能用 `as`。长度、下标、切片、空白和格式化等规则由编译器中的版本化神谕语义表（`*oracle-semantics-versions*`，当前版本标识 `:string-code-point-v1`、`:ieee-binary64-v1`、`:splitmix64-v1`、`:effect-random-v1`）固定并驱动运行时行为，具体契约写在下面对应段落中。
+`Char` 表示 Unicode 标量值，是内建原语类型，不是 `newtype String`。字符字面量用单引号，例如 `'a'`，支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义；`String` 表示不可变字符串。两者之间通过 `std:string` 的 `toChars` / `fromChars`（或 prelude 的 `stringToChars` / `stringFromChars`）转换，不能用 `as`。长度、下标、切片、空白和格式化等规则由编译器中的版本化神谕语义表（`*oracle-semantics-versions*`，当前版本标识 `:string-code-point-v1`、`:ieee-binary64-v1`、`:splitmix64-v1`、`:effect-random-v1`）固定并驱动运行时行为，具体契约写在下面对应段落中。
 
-字符串与位置的横向单位要分清三套约定：`String.length` 和 `String.charAt`/`String.substring` 使用 **Unicode 码点**（0 起始下标）；编译器内部源码 `span` 使用 **1 起始行号与 1 起始码点列号**；LSP 线协议的 `position.character` 使用 **0 起始 UTF-16 code unit**（LSP 层在两者之间做显式双向换算，遇到 emoji 等增补平面字符时码点宽为 1、UTF-16 宽为 2）。
+字符串与位置的横向单位要分清三套约定：`std:string` 的 `length` 和 `charAt`/`substring` 使用 **Unicode 码点**（0 起始下标）；编译器内部源码 `span` 使用 **1 起始行号与 1 起始码点列号**；LSP 线协议的 `position.character` 使用 **0 起始 UTF-16 code unit**（LSP 层在两者之间做显式双向换算，遇到 emoji 等增补平面字符时码点宽为 1、UTF-16 宽为 2）。
 
 ## 等式与证明
 
@@ -338,16 +338,16 @@ Append = interface (T: Type) => {
 实例：
 
 ```ctm
-Sized(List(A)) = impl <A: Type> { length = lengthList }
-Sized(Vect(n, A)) = impl <n: Nat, A: Type> { length = lengthVect }
-Sized(Array(n, A)) = impl <n: Nat, A: Type> { length = lengthArray }
-Sized(String) = impl { length = lengthString }
+impl <A: Type> Sized(List(A)) = { length = lengthList }
+impl <n: Nat, A: Type> Sized(Vect(n, A)) = { length = lengthVect }
+impl <n: Nat, A: Type> Sized(Array(n, A)) = { length = lengthArray }
+impl Sized(String) = { length = lengthString }
 
-Head(List(A), A) = impl <A: Type> { head = headList }
-Head(Vect(n, A), A) = impl <n: Nat, A: Type> { head = headVect }
+impl <A: Type> Head(List(A), A) = { head = headList }
+impl <n: Nat, A: Type> Head(Vect(n, A), A) = { head = headVect }
 
-Tail(List(A)) = impl <A: Type> { tail = tailList }
-Append(List(A)) = impl <A: Type> { append = appendList }
+impl <A: Type> Tail(List(A)) = { tail = tailList }
+impl <A: Type> Append(List(A)) = { append = appendList }
 ```
 
 具体函数：
@@ -380,15 +380,15 @@ Listable = interface (T: Type, A: Type) => {
 实例：
 
 ```ctm
-Listable(List(A), A) = impl <A: Type> { toList = (xs) => xs }
-Listable(String, Char) = impl { toList = (s) => String.toChars(s) }
-Listable(Vect(n, A), A) = impl <n: Nat, A: Type> { toList = (xs) => toListVect(xs) }
-Listable(Array(n, A), A) = impl <n: Nat, A: Type> {
-  toList = (arr) => toListVect(Array.toVect(arr))
+impl <A: Type> Listable(List(A), A) = { toList = xs => xs }
+impl Listable(String, Char) = { toList = s => stringToChars(s) }
+impl <n: Nat, A: Type> Listable(Vect(n, A), A) = { toList = xs => toListVect(xs) }
+impl <n: Nat, A: Type> Listable(Array(n, A), A) = {
+  toList = arr => toListVect(arrayToVect(arr))
 }
 ```
 
-可选标准库容器也都有 `Listable` 实例：`Set(A)`、`Map(K, V)`、`HashMap(K, V)`、`HashSet(A)`、`Heap(A)`、`Queue(A)`、`Deque(A)`、`Stack(A)`、`Sequence(A)` 和 `ListZipper(A)`。这些实例在各自模块里，通过 `importImpl` 导出后才能在泛型上下文中使用。具体函数：
+可选标准库容器也都有 `Listable` 实例：`Set(A)`、`Map(K, V)`、`HashMap(K, V)`、`HashSet(A)`、`Heap(A)`、`Queue(A)`、`Deque(A)`、`Stack(A)`、`Sequence(A)` 和 `ListZipper(A)`。这些实例在各自模块里，通过 `import impl` 导出/引入后才能在泛型上下文中使用。具体函数：
 
 ```ctm
 toListVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
@@ -421,14 +421,14 @@ Monad = interface (M: Type -> Type | Applicative(M)) => {
 实例：
 
 ```ctm
-Functor(List) = impl { map = mapList }
-Functor(Maybe) = impl { map = mapMaybe }
-Functor((A: Type) => Vect(n, A)) = impl <n: Nat> { map = mapVect }
-Functor((A: Type) => Result(A, E)) = impl <E: Type> { map = mapResult }
+impl Functor(List) = { map = mapList }
+impl Functor(Maybe) = { map = mapMaybe }
+impl <n: Nat> Functor((A: Type) => Vect(n, A)) = { map = mapVect }
+impl <E: Type> Functor((A: Type) => Result(A, E)) = { map = mapResult }
 
-Monad(List) = impl { flatMap = flatMapList }
-Monad(Maybe) = impl { flatMap = flatMapMaybe }
-Monad((A: Type) => Result(A, E)) = impl <E: Type> { flatMap = flatMapResult }
+impl Monad(List) = { flatMap = flatMapList }
+impl Monad(Maybe) = { flatMap = flatMapMaybe }
+impl <E: Type> Monad((A: Type) => Result(A, E)) = { flatMap = flatMapResult }
 ```
 
 `List`、`Maybe`、`Result`、`Vect(n)` 都有 `Applicative` 实例。`Vect` 在标准库里没有 `Monad`，但用户可以用对角线自己实现一个。具体函数：
@@ -457,8 +457,8 @@ zip = <F: Type, A: Type, B: Type>(fa, fb) =>
 实例：
 
 ```ctm
-Zip(List) = impl { zipWith = zipWithList }
-Zip((A: Type) => Vect(n, A)) = impl <n: Nat> { zipWith = zipWithVect }
+impl Zip(List) = { zipWith = zipWithList }
+impl <n: Nat> Zip((A: Type) => Vect(n, A)) = { zipWith = zipWithVect }
 ```
 
 具体函数：
@@ -510,25 +510,30 @@ integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
 
 ## 数组
 
+模块 `std:array`（底层顶层神谕函数在 prelude 中为 `arrayFromVect`、`arrayToVect`、`arrayAt`、`arrayModify`、`arraySlice`，另提供 `lengthArray`）：
+
 ```ctm
 Array: (Nat, Type) -> Type
 
-Array.fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
-Array.toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
-Array.at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A
-Array.modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n, A)
-Array.getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
+// std:array（建议限定导入：Arr = import("std:array")）
+fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
+toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
+at: <A: Type, n: erase Nat>(Fin(n), Array(n, A)) -> A
+getAt: <A: Type>(n: Nat, i: Int, arr: Array(n, A)) -> Maybe(A)
+modify: <A: Type, n: erase Nat>(Fin(n), A, Array(n, A)) -> Array(n, A)
 
-Array.slice: <A: Type, n: Nat>(
+slice: <A: Type, n: Nat>(
   start: Fin(n), len: Nat, arr: Array(n, A)
 ) -> Maybe(Array(len, A))
 
-Array.concat: <A: Type, n: Nat, m: Nat>(
+concat: <A: Type, n: Nat, m: Nat>(
   Array(n, A), Array(m, A)
 ) -> Array(plus(n, m), A)
+
+length: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
 ```
 
-Array 专属 API 都在 `Array` 命名空间。`length` 见 `Sized`。
+因为 `std:array` 的 `getAt` 与 `concat` 和 prelude 的 `List` 同名函数重名，标准用法是限定导入 `Arr = import("std:array")`。`length` 也可走 `Sized` 接口。
 
 ```ctm
 SizedArray = (A: Type) => { n: Nat, arr: Array(n, A) }
@@ -538,23 +543,23 @@ getSizedArray: <A: Type>(sa: SizedArray(A), i: Fin(sa.n)) -> A
 
 ## 集合与容器
 
-这些容器在可选的标准库模块里，按需引入：
+这些容器在可选的标准库模块里，通过 `std:<name>` 按需引入：
 
 ```ctm
-M = import("std/map")
+M = import("std:map")
 ```
 
 `import` 返回模块导出的组合。`M.Map` 是类型，`M.insert` 是函数。也可以只接需要的名字：
 
 ```ctm
-@{ Map, insert } = import("std/map")
+@{ Map, insert } = import("std:map")
 ```
 
-容器自己的实现也在模块里。要用 `Sized(Set(A))`、`Listable(Set(A), A)` 这类实例，写 `importImpl "std/set"`。实现挂在独特类型上，所以先引入模块，再 `importImpl`。
+容器自己的实现也在模块里。要用 `Sized(Set(A))`、`Listable(Set(A), A)` 这类实例，写 `import impl "std:set"`。实现挂在独特类型上，所以先引入模块，再 `import impl`。
 
 ### Set
 
-模块 `std/set`
+模块 `std:set`
 
 ```ctm
 Set: (A: Type) -> Type
@@ -581,7 +586,7 @@ fromList: <A: Type | Ord(A)>(List(A)) -> Set(A)
 
 ### Map
 
-模块 `std/map`
+模块 `std:map`
 
 ```ctm
 Map: (K: Type, V: Type) -> Type
@@ -614,7 +619,7 @@ foldEntries: <K: Type, V: Type, Acc: Type>(
 
 ### Sequence
 
-模块 `std/sequence`
+模块 `std:sequence`
 
 ```ctm
 Sequence: (A: Type) -> Type
@@ -635,7 +640,7 @@ fromList: <A: Type>(List(A)) -> Sequence(A)
 
 ### Queue
 
-模块 `std/queue`
+模块 `std:queue`
 
 ```ctm
 Queue: (A: Type) -> Type
@@ -651,7 +656,7 @@ fromList: <A: Type>(List(A)) -> Queue(A)
 
 ### Deque
 
-模块 `std/deque`
+模块 `std:deque`
 
 ```ctm
 Deque: (A: Type) -> Type
@@ -670,7 +675,7 @@ fromList: <A: Type>(List(A)) -> Deque(A)
 
 ### Stack
 
-模块 `std/stack`
+模块 `std:stack`
 
 ```ctm
 Stack: (A: Type) -> Type
@@ -687,7 +692,7 @@ fromList: <A: Type>(List(A)) -> Stack(A)
 
 ### Heap
 
-模块 `std/heap`
+模块 `std:heap`
 
 ```ctm
 Heap: (A: Type) -> Type
@@ -715,7 +720,7 @@ fromList: <A: Type | Ord(A)>(List(A)) -> Heap(A)
 
 ### HashSet
 
-模块 `std/hash-set`
+模块 `std:hash-set`
 
 ```ctm
 HashSet: (A: Type) -> Type
@@ -739,7 +744,7 @@ fromList: <A: Type | Hash(A)>(List(A)) -> HashSet(A)
 
 ### HashMap
 
-模块 `std/hash-map`
+模块 `std:hash-map`
 
 ```ctm
 HashMap: (K: Type, V: Type) -> Type
@@ -763,7 +768,9 @@ fromList: <K: Type, V: Type | Hash(K)>(List(Pair(K, V))) -> HashMap(K, V)
 
 ### Zipper
 
-模块 `std/zipper`
+原 `std/zipper` 已拆分为两个独立模块：
+
+#### `std:list-zipper`
 
 ```ctm
 ListZipper: (A: Type) -> Type
@@ -776,60 +783,77 @@ update: <A: Type>(A, ListZipper(A)) -> ListZipper(A)
 toList: <A: Type>(ListZipper(A)) -> List(A)
 ```
 
+另导出实例 `impl <A: Type> Listable(ListZipper(A), A)`（通过 `import impl "std:list-zipper"` 引入）。
+
+#### `std:tree-zipper`
+
 ```ctm
 Tree: (A: Type) -> Type
-Tree = (A: Type) => newtype choice { Leaf, Node(Tree(A), A, Tree(A)) }
-
+Tree <- (A: Type) => newtype choice { Leaf, Node(Tree(A), A, Tree(A)) }
 TreeZipper: (A: Type) -> Type
+
+leaf: <A: Type>() -> Tree(A)
+node: <A: Type>(Tree(A), A, Tree(A)) -> Tree(A)
+fromTree: <A: Type>(Tree(A)) -> TreeZipper(A)
+focus: <A: Type>(TreeZipper(A)) -> Tree(A)
+update: <A: Type>(Tree(A), TreeZipper(A)) -> TreeZipper(A)
+down: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
+up: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
+left: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
+right: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
+toTree: <A: Type>(TreeZipper(A)) -> Tree(A)
 ```
 
-`TreeZipper` 提供 `down` / `up` / `left` / `right` / `update` / `focus` / `toTree`。
-
-`FingerTree` 是 `Sequence` 的内部实现，位于 `std/finger-tree` 模块，目前提供基础的按大小缓存序列操作：`empty` / `cons` / `snoc` / `append` / `head` / `tail` / `toList` / `fromList` / `length` / `index` / `splitAt`。该模块不作为稳定的公开 API，需要自定义 measure 的版本时再另行扩展。
+`FingerTree` 是 `Sequence` 的内部实现，位于 `std:finger-tree` 模块，目前提供基础的按大小缓存序列操作：`empty` / `cons` / `snoc` / `append` / `head` / `tail` / `toList` / `fromList` / `length` / `index` / `splitAt`。该模块不作为稳定的公开 API，需要自定义 measure 的版本时再另行扩展。
 
 ## 字符与字符串
 
-```ctm
-Char: Type
-String: Type
+核心类型 `Char`、`String` 与底层顶层神谕函数（如 `stringLength`、`stringCharAt`、`charIsDigit` 等）留在 prelude；用户分组 API 分别位于 `std:string` 与 `std:char`（不重复导出类型名）。
 
-String.length: String -> Nat
-String.charAt: (Nat, String) -> Maybe(Char)
-String.toChars: (String) -> List(Char)
-String.fromChars: (List(Char)) -> String
-String.substring: (Nat, Nat, String) -> String
-String.lines: (String) -> List(String)
-String.words: (String) -> List(String)
-String.split: (String, String) -> List(String)
-String.join: (String, List(String)) -> String
-String.trim: (String) -> String
-String.startsWith: (String, String) -> Bool
-String.endsWith: (String, String) -> Bool
-String.toUpper: (String) -> String
-String.toLower: (String) -> String
-String.contains: (String, String) -> Bool
-String.indexOf: (String, String) -> Maybe(Nat)
-String.lastIndexOf: (String, String) -> Maybe(Nat)
-String.replace: (String, String, String) -> String
-String.repeat: (String, Nat) -> String
-String.padStart: (String, Nat, String) -> String
-String.padEnd: (String, Nat, String) -> String
-String.concat: List(String) -> String
-```
+### `std:string`
 
-`String.length` 直接给出字符串的码点数（如 `"😀"` 的 `length` 为 1），`Sized(String)` 实例同样提供 `length`。`String.charAt(i, s)` 按 **0 起始码点下标** 取字符，越界返回 `None`；`String.substring(start, len, s)` 第二个参数是**长度**而非结束下标，结束位置截断到字符串末尾，`start` 超出末尾时返回 `""`。`String.words` 和 `String.trim` 识别的空白只有四个 ASCII 字符：空格（32）、制表符（9）、换行 LF（10）、回车 CR（13），不含其他 Unicode 空白。`String.lines` 只按 `\n` 切分，不剥离 `\r`（如 `"a\r\nb"` 第一段为 `"a\r"`），并保留末尾空串（`"a\n"` 得到 `["a", ""]`）；`Reader.readLine` 的行尾 `\r` 处理与 `String.lines` 不同。`String.split` 的分隔串为空串时按单码点拆分。`toUpper`/`toLower` 使用宿主的 Unicode 大小写映射。String 的函数都在 `String` 命名空间下。常用操作不必每次都写 `String.`。`@ = String` 把名字全部拿进来，`@{ trim, toLower } = String` 只拿两个。不需要额外的模块。
+建议限定导入 `Str = import("std:string")` 或选择性解构 `@{ trim, toLower } = import("std:string")`（`contains`、`indexOf`、`concat` 与 prelude 的 `List` 同名函数在裸导入时会报 `:import-conflict`）：
 
 ```ctm
-Char.isDigit: (Char) -> Bool
-Char.isAlpha: (Char) -> Bool
-Char.isSpace: (Char) -> Bool
-Char.toUpper: (Char) -> Char
-Char.toLower: (Char) -> Char
-Char.toInt: (Char) -> Int
-Char.fromInt: (Int) -> Maybe(Char)
+length: String -> Nat
+charAt: (Nat, String) -> Maybe(Char)
+toChars: String -> List(Char)
+fromChars: List(Char) -> String
+substring: (Nat, Nat, String) -> String
+lines: String -> List(String)
+words: String -> List(String)
+split: (String, String) -> List(String)
+join: (String, List(String)) -> String
+trim: String -> String
+startsWith: (String, String) -> Bool
+endsWith: (String, String) -> Bool
+toUpper: String -> String
+toLower: String -> String
+contains: (String, String) -> Bool
+indexOf: (String, String) -> Maybe(Nat)
+lastIndexOf: (String, String) -> Maybe(Nat)
+replace: (String, String, String) -> String
+repeat: (String, Nat) -> String
+padStart: (String, Nat, String) -> String
+padEnd: (String, Nat, String) -> String
+concat: List(String) -> String
 ```
 
-Char 的函数也在 `Char` 命名空间下。`@ = Char` 的用法和 `String` 一样。字符字面量写作 `'a'`，转义写法如 `'\n'`、`'\''`、`'\\'`。
+`Str.length` 直接给出字符串的码点数（如 `"😀"` 的 `length` 为 1），`Sized(String)` 实例同样提供 `length`。`Str.charAt(i, s)` 按 **0 起始码点下标** 取字符，越界返回 `None`；`Str.substring(start, len, s)` 第二个参数是**长度**而非结束下标，结束位置截断到字符串末尾，`start` 超出末尾时返回 `""`。`Str.words` 和 `Str.trim` 识别的空白只有四个 ASCII 字符：空格（32）、制表符（9）、换行 LF（10）、回车 CR（13），不含其他 Unicode 空白。`Str.lines` 只按 `\n` 切分，不剥离 `\r`（如 `"a\r\nb"` 第一段为 `"a\r"`），并保留末尾空串（`"a\n"` 得到 `["a", ""]`）；`os.reader.readLine` 的行尾 `\r` 处理与 `Str.lines` 不同。`Str.split` 的分隔串为空串时按单码点拆分。`toUpper`/`toLower` 使用宿主的 Unicode 大小写映射。
+
+### `std:char`
+
+```ctm
+isDigit: Char -> Bool
+isAlpha: Char -> Bool
+isSpace: Char -> Bool
+toUpper: Char -> Char
+toLower: Char -> Char
+toInt: Char -> Int
+fromInt: Int -> Maybe(Char)
+```
+
+字符字面量写作 `'a'`，转义写法如 `'\n'`、`'\''`、`'\\'`。`fromInt`（底层 `charFromInt`）拒绝负数和 surrogate 码点。
 
 ## Nat
 
@@ -845,40 +869,44 @@ halfLessEven: (k: Nat, h: Nat,
 halfLessOdd: (k: Nat, h: Nat,
   erase Equal(S(plus(h, h)), S(S(k)))
 ) -> erase Less(h, S(S(k)))
-Nat.toInt: Nat -> Int
+natToInt: Nat -> Int
 ```
 
-## Int
+`natToInt` 直接在 prelude 中提供，不单独建 `std:nat` 模块。
+
+## 泛型 `min` / `max` 与 `std:int` / `std:float`
+
+prelude 提供泛型 `min` 与 `max`（内核内部宇宙层级算子已更名为 `"std:levelMax"`）：
 
 ```ctm
-Int.parse: String -> Maybe(Int)
-Positive: Int -> Type
-decPositive: (n: Int) -> Dec(Positive(n))
-intMeasure: total (Int -> Nat)
-intMeasureStep: (n: Int, erase Positive(n))
-  -> erase Less(intMeasure(n - 1), intMeasure(n))
-Int.abs: Int -> Int
-Int.min: (Int, Int) -> Int
-Int.max: (Int, Int) -> Int
-Int.pow: (Int, Nat) -> Int
-Int.toNat: Int -> Nat
+min: <A: Type | Ord(A)>(A, A) -> A
+max: <A: Type | Ord(A)>(A, A) -> A
 ```
 
-`intMeasure` 把非正数映射为 `Z`，把正数映射为对应的自然数。`Int.toNat` 使用同一语义。
+prelude 另提供 `Positive`、`decPositive`、`intMeasure`、`intMeasureStep` 以及底层神谕 `intParse`、`floatParse`、`floatFloor`、`floatCeil`、`floatRound`。`intMeasure` 把非正数映射为 `Z`，把正数映射为对应的自然数。
+
+模块 `std:int`：
 
 ```ctm
-Float.parse: String -> Maybe(Float)
-Float.floor: Float -> Int
-Float.ceil: Float -> Int
-Float.round: Float -> Int
-Float.abs: Float -> Float
-Float.min: (Float, Float) -> Float
-Float.max: (Float, Float) -> Float
+parse: String -> Maybe(Int)
+abs: Int -> Int
+pow: (Int, Nat) -> Int
+toNat: Int -> Nat
 ```
 
-`Float.parse` 接受严格十进制浮点语法：可选 `+` 或 `-` 符号、十进制数字序列（至少 1 位数字，因此 `.5` 和 `1.` 合法，单独的 `.` 不合法）、可选 `.` 与小数数字、可选 `e`/`E` 加可选正负号的整数指数；不接受首尾空白、`NaN`/`Infinity` 字样、`#x10` 等 Lisp reader 语法、`1d3` 或多余尾部字符，失败返回 `None`。数值转换先把整数和小数位精确累加为任意精度整数，构造精确有理数后一次性按 IEEE round-to-nearest-even 舍入为 binary64（例如 `"0.1"` 精确等于字面量 `0.1`，长十进制位不会在乘指数前提前丢精度）。结果超出 binary64 最大有限值（如 `1e309`）时返回 `None`；过小正数下溢按最近舍入到 subnormal（如 `"5e-324"` 返回最小的正 subnormal）或带符号零。
+模块 `std:float`：
 
-`Float.floor` 向 `-∞` 取整、`Float.ceil` 向 `+∞` 取整、`Float.round` 使用 round-half-to-even（如 `0.5` 舍入为 `0`、`2.5` 舍入为 `2`），三者都返回任意精度 `Int`；输入为 `NaN` 或 `±Infinity` 时报 `:invalid-argument` 运行时错误（不会抛出宿主 Lisp 异常）。浮点的规范 `Show` 文本：有限值用可往返（round-trip）的定点十进制（不带指数记法，整数浮点带 `.0`），特殊值固定输出 `NaN`、`Infinity`、`-Infinity`，负零输出 `-0.0`。`formatFloatFixed`（`std/format` 的 `formatFixed`）先取该二进制浮点的精确有理数值，乘 `10^digits` 后按 round-half-even 舍入（所以 `2.675` 保留 2 位是 `"2.67"`），负零保留负号（如 `digits=2` 时输出 `"-0.00"`）。`Char.fromInt` 拒绝负数和 surrogate 码点。
+```ctm
+parse: String -> Maybe(Float)
+floor: Float -> Int
+ceil: Float -> Int
+round: Float -> Int
+abs: Float -> Float
+```
+
+`std:float` 的 `parse`（底层 `floatParse`）接受严格十进制浮点语法：可选 `+` 或 `-` 符号、十进制数字序列（至少 1 位数字，因此 `.5` 和 `1.` 合法，单独的 `.` 不合法）、可选 `.` 与小数数字、可选 `e`/`E` 加可选正负号的整数指数；不接受首尾空白、`NaN`/`Infinity` 字样、`#x10` 等 Lisp reader 语法、`1d3` 或多余尾部字符，失败返回 `None`。数值转换先把整数和小数位精确累加为任意精度整数，构造精确有理数后一次性按 IEEE round-to-nearest-even 舍入为 binary64（例如 `"0.1"` 精确等于字面量 `0.1`，长十进制位不会在乘指数前提前丢精度）。结果超出 binary64 最大有限值（如 `1e309`）时返回 `None`；过小正数下溢按最近舍入到 subnormal（如 `"5e-324"` 返回最小的正 subnormal）或带符号零。
+
+`std:float` 的 `floor` 向 `-∞` 取整、`ceil` 向 `+∞` 取整、`round` 使用 round-half-to-even（如 `0.5` 舍入为 `0`、`2.5` 舍入为 `2`），三者都返回任意精度 `Int`；输入为 `NaN` 或 `±Infinity` 时报 `:invalid-argument` 运行时错误（不会抛出宿主 Lisp 异常）。浮点的规范 `Show` 文本：有限值用可往返（round-trip）的定点十进制（不带指数记法，整数浮点带 `.0`），特殊值固定输出 `NaN`、`Infinity`、`-Infinity`，负零输出 `-0.0`。`formatFloatFixed`（`std:format` 的 `formatFixed`）先取该二进制浮点的精确有理数值，乘 `10^digits` 后按 round-half-even 舍入（所以 `2.675` 保留 2 位是 `"2.67"`），负零保留负号（如 `digits=2` 时输出 `"-0.00"`）。
 
 ## 固定宽度数值类型
 
@@ -925,9 +953,9 @@ floatToFloat32: (Float) -> Float32
 
 固定宽度到 `Int` 是精确扩展；`Int` 到固定宽度按目标位宽取模（补 0 / 符号扩展 / 截断），全部为 total，不做范围失败返回。字面量 `x: Int8 = 300` 报编译期范围错误；显式转换 `int8ToInt(cast(300))` 按截断得到 `44`。
 
-## std/format
+## std:format
 
-`import("std/format")` 后可用：
+`import("std:format")` 后可用：
 
 ```ctm
 showIntBase: (Int, Nat) -> Maybe(String) // base 2..36，小写数字
@@ -961,35 +989,35 @@ ReadLine = choice {
 }
 ```
 
-`Reader` 和 `Writer` 是核心 prelude 中的仿射流句柄类型。它们通过 `os` 的标准流和文件打开函数获得，并提供各自的方法：
+`Reader` 和 `Writer` 是核心 prelude 中的仿射流句柄类型。它们通过 `os` 的标准流和文件打开函数获得，流操作挂在 `os.reader` 与 `os.writer` 两个嵌套子组合上（底层 prelude 顶层神谕为 `readerReadLine`、`readerReadAll`、`readerReadAllLines`、`readerClose`、`writerWriteString`、`writerWriteLine`、`writerFlush`、`writerClose`）：
 
 ```ctm
-Reader.readLine: affine Reader -> affine IO
+os.reader.readLine: affine Reader -> affine IO
   -> { result: ReadLine, reader: affine Reader, io: affine IO }
 
-Reader.readAll: affine Reader -> affine IO
+os.reader.readAll: affine Reader -> affine IO
   -> { result: Result(String, IOError), reader: affine Reader, io: affine IO }
 
-Reader.readAllLines: affine Reader -> affine IO
+os.reader.readAllLines: affine Reader -> affine IO
   -> { result: Result(List(String), IOError), reader: affine Reader, io: affine IO }
 
-Reader.close: affine Reader -> affine IO
+os.reader.close: affine Reader -> affine IO
   -> { result: Result(Unit, IOError), io: affine IO }
 
-Writer.writeString: String -> affine Writer -> affine IO
+os.writer.writeString: String -> affine Writer -> affine IO
   -> { result: Result(Unit, IOError), writer: affine Writer, io: affine IO }
 
-Writer.writeLine: String -> affine Writer -> affine IO
+os.writer.writeLine: String -> affine Writer -> affine IO
   -> { result: Result(Unit, IOError), writer: affine Writer, io: affine IO }
 
-Writer.flush: affine Writer -> affine IO
+os.writer.flush: affine Writer -> affine IO
   -> { result: Result(Unit, IOError), writer: affine Writer, io: affine IO }
 
-Writer.close: affine Writer -> affine IO
+os.writer.close: affine Writer -> affine IO
   -> { result: Result(Unit, IOError), io: affine IO }
 ```
 
-`Reader.readLine` 读取一行，返回内容不含行结束符，`\r\n` 和 `\n` 都识别为行结束。空行返回 `Line("")`，到达 EOF 返回 `Eof`。`Reader.readAll` 读取当前位置到 EOF 的全部文本，`Reader.readAllLines` 读取剩余全部行并返回 `Ok(List(String))`。`Writer.writeLine` 写入字符串后追加 `\n`，`Writer.writeString` 不追加换行。`close` 消费句柄。普通文件句柄在作用域丢弃时由运行时关闭，标准流视图关闭时不关闭宿主标准流。
+`os.reader.readLine` 读取一行，返回内容不含行结束符，`\r\n` 和 `\n` 都识别为行结束。空行返回 `Line("")`，到达 EOF 返回 `Eof`。`os.reader.readAll` 读取当前位置到 EOF 的全部文本，`os.reader.readAllLines` 读取剩余全部行并返回 `Ok(List(String))`。`os.writer.writeLine` 写入字符串后追加 `\n`，`os.writer.writeString` 不追加换行。`close` 消费句柄。普通文件句柄在作用域丢弃时由运行时关闭，标准流视图关闭时不关闭宿主标准流。
 
 打开流的结果是专门的 `choice`：
 
@@ -1043,13 +1071,13 @@ printlnErr: String -> affine IO -> affine IO
 
 `os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数列表。`print`、`readLine`、`randomInt` 等都是组合值 `os` 的字段，接收 `affine IO` 令牌（结果放在返回组合的 `result`/`io` 字段里），并不挂在 `IO` 类型上。`os.randomInt(lo, hi)` 返回**闭区间 `[lo, hi]`**（含两端）内的随机 `Int`（`lo > hi` 时报 `:invalid-argument` 运行时错误）；它是非确定性效果操作，**不使用 `Seed` 算法**，也不承诺跨运行可复现。
 
-纯随机序列用 `Seed`：`Seed.fromInt: Int -> Seed` 取 `Int` 的低 64 位（模 `2^64`）作为初始状态，`Seed.next: Seed -> { result: Int, seed: Seed }` 按版本化 SplitMix64 算法（版本 `:splitmix64-v1`，64 位无符号回绕）推进一步，`result` 返回 `[0, 2^64 - 1]` 范围内的无符号 64 位整数，`seed` 是推进后的下一个种子。`Seed` 是纯函数，给定相同种子结果完全确定，并且种子变化显式通过返回值传递。`os.exit` 以退出码 0 退出，`exitWithCode(code)` 允许退出码 `0–255`，`exitFailure(code)` 要求退出码 `1–255`（收到 0 或范围外退出码报 `:invalid-argument` 运行时错误）；这三个退出函数同时消费 `affine IO` 与 `OSWorld` 令牌。
+纯随机序列用 `std:seed`（底层 prelude 顶层神谕为 `seedFromInt`、`seedNext`）：`fromInt: Int -> Seed` 取 `Int` 的低 64 位（模 `2^64`）作为初始状态，`next: Seed -> { result: Int, seed: Seed }` 按版本化 SplitMix64 算法（版本 `:splitmix64-v1`，64 位无符号回绕）推进一步，`result` 返回 `[0, 2^64 - 1]` 范围内的无符号 64 位整数，`seed` 是推进后的下一个种子。`Seed` 是纯函数，给定相同种子结果完全确定，并且种子变化显式通过返回值传递。`os.exit` 以退出码 0 退出，`exitWithCode(code)` 允许退出码 `0–255`，`exitFailure(code)` 要求退出码 `1–255`（收到 0 或范围外退出码报 `:invalid-argument` 运行时错误）；这三个退出函数同时消费 `affine IO` 与 `OSWorld` 令牌。
 
 `os.stdin`、`os.stdout`、`os.stderr` 返回标准流的仿射视图。`openRead` 以只读方式打开文件，`openWrite` 创建或截断文件后写入，`openAppend` 创建文件或追加到末尾。`readFile`、`writeFile`、`appendFile` 按 UTF-8 读写整个文件。`exists` 检查路径是否存在，`listDir` 返回目录项名称列表，不包含 `.` 和 `..`，按 Unicode 标量顺序排序。`getEnv` 在变量不存在时返回 `None`。`currentTimeMillis` 返回 Unix 纪元以来的毫秒数。`printErr` 向标准错误输出，不追加换行。
 
 ## do 与 let!
 
-`do` 块列出要穿线的令牌变量，`let!` 绑定结果组合的 `result` 字段，结果组合中的令牌字段按同名更新。省略的尾部令牌参数由当前令牌自动补齐。`Reader.readLine`、`os.print` 等操作可以在块内省略令牌实参。
+`do` 块列出要穿线的令牌变量，`let!` 绑定结果组合的 `result` 字段，结果组合中的令牌字段按同名更新。省略的尾部令牌参数由当前令牌自动补齐。`os.reader.readLine`、`os.print` 等操作可以在块内省略令牌实参。
 
 ```ctm
 echoOnce: affine IO -> affine IO

@@ -160,32 +160,29 @@ boolToNat =
 
 上面的例子也说明了可以在模式匹配时把隐式参数列表放在每个分支里，而不一定要将所有模式分支包裹起来。
 
-## 泛型类型命名空间
+## 泛型类型的相关函数
 
-泛型类型也有命名空间，但其命名空间挂在类型构造器上，不是每个实例：
+Castam 中一个名称只能表示一种东西，类型名就是类型本身，不能同时挂接编译期方法命名空间。泛型类型相关的辅助函数直接写成带 `<A: Type>` 的普通函数，需要分组时放进单独的组合值或模块里（通过 `import("...")` 获取）：
 
 ```ctm
 Box = (A: Type) => newtype { value: A }
 
-namespace Box = {
-  make: <A: Type>(A) -> Box(A)
-  make = (x) => { value = x } as Box(A)
+boxMake: <A: Type>(A) -> Box(A)
+boxMake = <A: Type>(x) => { value = x } as Box(A)
 
-  map: <A: Type, B: Type>((A) -> B, Box(A)) -> Box(B)
-  map = <A: Type, B: Type>(f, b) => { value = f(b.value) } as Box(B)
-}
+boxMap: <A: Type, B: Type>((A) -> B, Box(A)) -> Box(B)
+boxMap = <A: Type, B: Type>(f, b) => { value = f(b.value) } as Box(B)
 ```
+
+需要限定访问时，使用普通组合值或模块导入绑定：
 
 ```ctm
-Box.make(1)                   // { value = 1 }
-Box.map(`_ * 2`, Box.make(1)) // { value = 2 }
+B = import("box")
+B.make(1)                    // { value = 1 }
+B.map(`_ * 2`, B.make(1))    // { value = 2 }
 ```
 
-命名空间块本身不带类型参数，每个键自己绑 `<A: Type>`、`<B: Type>`。
-
-命名空间本身是组合，可以直接解构。用的时候不必每次都写 `Box.`。`@ = Box` 把 `make`、`map` 这些名字全部拿进来。只想要一个，写 `@{ make } = Box`。写在定义末尾的 `where Box` 也一样，只是作用域限于这个定义。
-
-命名空间挂在 `Box` 上，所以解构写 `Box`，不写 `Box(Int)`。`Box(Int)` 只是 `Box` 的一个实例。
+这样全语言所有的 `a.b` 投影都只作用于普通组合值，不会与类型名混淆。
 
 ## 类型擦除
 

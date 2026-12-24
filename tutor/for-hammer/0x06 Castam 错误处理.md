@@ -93,7 +93,7 @@ maybeToResult: <A: Type, E: Type>(Maybe(A), E) -> Result(A, E) =
 
 运行时错误会中止当前计算，程序不会继续运行。未处理的运行时错误会打印诊断并以退出码 `70` 终止进程，不返回一个值。语言没有捕获机制，也不会自动重启或恢复执行。运行时错误不是 `Err(e)`，不能作为普通返回值传递。
 
-普通函数可以触发运行时错误。`total` 函数不能调用可能在合法输入上触发运行时错误的操作，除非类型或函数的约定已经排除了这种情况。整数除零会报 `:division-by-zero` 运行时错误（`Int` 与各固定宽度整数的 `/`、`%`，以及底层 `divInt`、`modInt` 等整数除/取模原语，其定义级 `total-p` 为 `nil`，`total` 函数无条件直接调用它们会在类型检查时被拒绝；`divFloat` 按 IEEE-754 除零不报错，仍是 `total`）。把整数除法包进 `total` 函数前，必须先用前置条件证明或类型约束排除除数为零的情况。`Float` 的除零遵循 IEEE-754，返回带符号无穷或 NaN，不触发运行时错误。`Float.floor`、`Float.ceil`、`Float.round` 的输入为 `NaN` 或正负无穷时无法给出 `Int` 结果，会报 `:invalid-argument` 运行时错误而不是触发宿主异常。
+普通函数可以触发运行时错误。`total` 函数不能调用可能在合法输入上触发运行时错误的操作，除非类型或函数的约定已经排除了这种情况。整数除零会报 `:division-by-zero` 运行时错误（`Int` 与各固定宽度整数的 `/`、`%`，以及底层 `divInt`、`modInt` 等整数除/取模原语，其定义级 `total-p` 为 `nil`，`total` 函数无条件直接调用它们会在类型检查时被拒绝；`divFloat` 按 IEEE-754 除零不报错，仍是 `total`）。把整数除法包进 `total` 函数前，必须先用前置条件证明或类型约束排除除数为零的情况。`Float` 的除零遵循 IEEE-754，返回带符号无穷或 NaN，不触发运行时错误。`std:float` 中的 `floor`、`ceil`、`round`（底层为 prelude 的 `floatFloor`、`floatCeil`、`floatRound`）的输入为 `NaN` 或正负无穷时无法给出 `Int` 结果，会报 `:invalid-argument` 运行时错误而不是触发宿主异常。
 
 ## total 与失败
 

@@ -79,20 +79,14 @@ stringIndexOf = (haystack, needle) =>
 
 lastIndexOf: (String, String) -> Maybe(Nat)
 lastIndexOf = (haystack, needle) =>
-  stringLastIndexOfFrom(
-    stringToChars(needle),
-    stringToChars(haystack),
-    Z,
-    None
-  )
+  stringLastIndexOfFrom(stringToChars(needle), stringToChars(haystack), Z, None)
 
 replace: (String, String, String) -> String
 replace = (haystack, needle, replacement) =>
   stringJoin(replacement, stringSplit(haystack, needle))
 
 repeat: (String, Nat) -> String
-repeat = (text, count) =>
-  stringJoin("", replicateList<String>(count, text))
+repeat = (text, count) => stringJoin("", replicateList<String>(count, text))
 
 padStart: (String, Nat, String) -> String
 padStart = (text, width, pad) =>

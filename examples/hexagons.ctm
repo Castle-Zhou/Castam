@@ -4,10 +4,7 @@ hexagons: (Nat, Nat) -> List(String)
 hexagons <-
   (x, @Z) => Nil
   <| (x, @S(y)) =>
-    Cons(
-      Str.repeat("/ \\_", x),
-      Cons(Str.repeat("\\_/ ", x), hexagons(x, y))
-    )
+    Cons(Str.repeat("/ \\_", x), Cons(Str.repeat("\\_/ ", x), hexagons(x, y)))
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>

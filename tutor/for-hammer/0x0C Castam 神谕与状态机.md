@@ -18,30 +18,25 @@ World: (M: Type) -> (s: M) -> Type
 
 > 提示：神谕类型指由运行时提供实现或编译器内置的类型，程序无法自己定义其构造子。
 
-神谕类型有稳定身份，可以挂类型命名空间，例如 `Array.slice`、`Array.concat`。
+神谕类型有稳定身份，但和其他类型一样不能挂类型命名空间；底层操作作为 prelude 顶层神谕函数声明（如 `arraySlice`、`stringLength`），用户常用的分组 API 位于 `std:array`、`std:string` 等标准库模块中。
 
 下面每个例子都会给状态机起一个别名，例如 `DoorWorld = World(DoorState)`。`World` 本身是原语，只声明一次。
 
 令牌的操作构成了状态机。
 
-### 神谕声明与命名空间
+### 神谕声明
 
-神谕由 `oracle` 声明提供签名。`oracle` 只标记实现来自运行时、FFI 或内建，不是名字语法豁免。`oracle` 声明可以写在普通 `.ctm` 模块，也可以写在同名 `.d.ctm` 声明文件中，名字必须是普通标识符，不能写成 `os.print` 这种带点形式。
-
-需要把神谕挂在类型命名空间下时，使用普通的类型命名空间块，在块内声明普通成员名的 `oracle` 项：
+神谕由 `=` 右侧的 `oracle` 标记实现来源，可以是内联签名 `Name: Type = oracle`，也可以是分离签名 `Name: Type` 加 `Name = oracle`。`oracle` 声明可以写在普通 `.ctm` 模块，也可以写在同名 `.d.ctm` 声明文件中，名字必须是普通标识符（不能带点），且 `oracle` 仅允许作为顶层绑定的完整右值（不能出现在表达式内部或与 `<-` 连用）：
 
 ```ctm
-oracle Array: (Nat, Type) -> Type
-
-namespace Array = {
-  oracle fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
-  oracle toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
-}
+Array: (Nat, Type) -> Type = oracle
+arrayFromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A) = oracle
+arrayToVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A) = oracle
 ```
 
-`Array.fromVect` 仍然可以用投影语法调用，但限定名由命名空间块产生，`oracle` 关键字只声明成员 `fromVect` 的实现来源。`os.print` 则不是神谕命名空间：`os` 是核心 prelude 提供的组合值，`os.print` 是普通组合字段投影。
+`os.print`、`os.reader.readLine`、`os.writer.writeLine` 都不是命名空间：`os` 是核心 prelude 提供的组合值，`reader` 和 `writer` 是它的嵌套组合字段，`.` 只是普通组合字段投影。
 
-当模块中的 `.ctm` 或 `.d.ctm` 含有 `oracle` 声明时，模块需要 `.ffi.ctm` 绑定清单。`.ffi.ctm` 校验模块内所有 `oracle` 声明，包括命名空间成员，绑定清单用限定名引用成员，例如 `oracle Array.fromVect = { ... }`。神谕的类型与函数区分、绑定校验、效果签名和多线程安全边界保持不变。模块可以使用普通函数包装原始神谕，只导出安全的公开 API。
+当模块中的 `.ctm` 或 `.d.ctm` 含有 `oracle` 声明时，模块需要 `.ffi.ctm` 绑定清单。`.ffi.ctm` 校验模块内所有 `oracle` 声明，绑定条目同样使用 `= oracle { ... }` 与普通标识符名，例如 `arrayFromVect = oracle { ... }`。神谕的类型与函数区分、绑定校验、效果签名和多线程安全边界保持不变。模块可以使用普通函数包装原始神谕，只导出安全的公开 API。
 
 ## 多重性
 
@@ -168,7 +163,7 @@ main = (w0) =>
 { result: A, world: affine OSWorld(s), io: affine IO }
 ```
 
-`let!` 按字段名更新同名令牌变量。`io` 字段更新 `do` 头部的 `io`，`reader` 更新 `reader`，`world` 更新 `world`。结果组合没有出现的已用令牌视为被消费。例如 `Reader.close` 消费 `reader`，返回值只带 `io`，之后的步骤不能再使用 `reader`。
+`let!` 按字段名更新同名令牌变量。`io` 字段更新 `do` 头部的 `io`，`reader` 更新 `reader`，`world` 更新 `world`。结果组合没有出现的已用令牌视为被消费。例如 `os.reader.close` 消费 `reader`，返回值只带 `io`，之后的步骤不能再使用 `reader`。
 
 块内普通 `let` 是纯绑定，不触发令牌补参。需要计算结果时仍写 `let text = show(n) in ...`。
 
@@ -180,7 +175,7 @@ main = (w0) =>
 - 剩余参数包含非令牌参数时报错，需要显式补上普通参数。
 - 显式实参已经覆盖参数表时不补参。
 
-补参只处理 `do` 块内应用之后剩下的整组令牌参数，不会自动柯里化。显式实参必须完整覆盖当前参数组，不能少写参数来等待补参。`Reader.readLine: affine Reader -> affine IO -> ...` 的每组参数都是单个令牌，直接写名字就会依次补齐 `reader` 和 `io`。`os.print("hi")` 已经给出 `String`，剩下的 `affine IO -> ...` 令牌组可以补齐。`os.randomInt: (Int, Int) -> affine IO -> ...` 中 `os.randomInt(1, 10)` 已经完整给出 `(Int, Int)` 参数组，剩下的令牌组可以补齐。`os.writeFile(path)("content")` 的两段实参分别覆盖两个 `String ->` 参数组，最后缺的 `io` 可以补齐。非柯里化参数组不会在组内补参，例如 `f: (String, affine IO) -> affine IO` 中 `f("x")` 缺少同一参数组的第二个参数，会直接报参数数量错误，必须写 `f("x", io)`。
+补参只处理 `do` 块内应用之后剩下的整组令牌参数，不会自动柯里化。显式实参必须完整覆盖当前参数组，不能少写参数来等待补参。`os.reader.readLine: affine Reader -> affine IO -> ...` 的每组参数都是单个令牌，直接写名字就会依次补齐 `reader` 和 `io`。`os.print("hi")` 已经给出 `String`，剩下的 `affine IO -> ...` 令牌组可以补齐。`os.randomInt: (Int, Int) -> affine IO -> ...` 中 `os.randomInt(1, 10)` 已经完整给出 `(Int, Int)` 参数组，剩下的令牌组可以补齐。`os.writeFile(path)("content")` 的两段实参分别覆盖两个 `String ->` 参数组，最后缺的 `io` 可以补齐。非柯里化参数组不会在组内补参，例如 `f: (String, affine IO) -> affine IO` 中 `f("x")` 缺少同一参数组的第二个参数，会直接报参数数量错误，必须写 `f("x", io)`。
 
 ```ctm
 readHello: affine IO -> affine IO
@@ -201,8 +196,8 @@ readHello = (io) =>
 printLine: (affine Reader, affine IO) -> affine IO
 printLine = (reader, io) =>
   do (io, reader) {
-    let! line = Reader.readLine in
-    let! _ = Reader.close in
+    let! line = os.reader.readLine in
+    let! _ = os.reader.close in
     line |> (
       (@Line(text)) => os.print(text)
       <| (@Eof) => io
@@ -211,7 +206,7 @@ printLine = (reader, io) =>
   }
 ```
 
-`Reader.close` 的返回值没有 `reader` 字段，所以 `reader` 在这一步之后被消费，块内只剩 `io` 令牌。
+`os.reader.close` 的返回值没有 `reader` 字段，所以 `reader` 在这一步之后被消费，块内只剩 `io` 令牌。
 
 `let!` 也支持反驳模式。模式匹配的是结果组合的 `result` 字段。结果组合里的令牌字段在模式匹配前已经更新，所以成功分支和失败分支都使用新的令牌。可反驳模式需要写 `else` 或 `else!`：
 
@@ -490,8 +485,8 @@ main = (w0) =>
 集合形式神谕以“内建值 + 纯函数”的形式提供，操作只返回新值，不消费令牌，不改变已有值，遵守持久语义。`Int`、`Float`、`Char`、`String` 的运算、`Array` 的底层原语和纯随机 `Seed` 都属于这一类。这里要区分“能通过类型级 pure/total 门禁”和“能在类型层实际归约”两件事：
 
 - prelude 中的非效果 `oracle` 声明自动获得定义级 `pure-p = t` 和 `total-p = t`（普通用户模块里的纯 FFI oracle 默认 `pure-p = t` 但 `total-p = nil`）。凡 `pure-p` 与 `total-p` 都为 `t` 的全局定义都能通过类型级 pure/total 门禁。
-- 但 `oracle` 是黑盒原语声明，内核求值器 `eval-core` 不会展开它的 `:oracle` 定义体，它的运行时 handler 也不会在类型检查期执行；所以像 `String.length("abc")` 这样的表达式在类型层仍是卡住的中性项，写 `Refl` 证明它等于 `3` 不会成功。
-- 真正的普通 `.ctm` 纯函数（`:function` kind）会由 total 检查器分析函数体，通过后可以在类型层对具体参数归约。prelude 已把一批纯包装下沉为普通 Castam 函数，例如 `eqBool`、`showBool`、`integerToFin`、`lengthArray`、`Array.getAt`、`Array.concat`，它们既能通过门禁也能在类型层归约；其余纯 oracle 仍保持黑盒原语。纯 `Seed` PRNG（SplitMix64）与 `os.randomInt` 效果随机相互独立，后者的行为规则见 `0xFE` 的版本化神谕语义表说明。
+- 但 `oracle` 是黑盒原语声明，内核求值器 `eval-core` 不会展开它的 `:oracle` 定义体，它的运行时 handler 也不会在类型检查期执行；所以像 `stringLength("abc")` 这样的表达式在类型层仍是卡住的中性项，写 `Refl` 证明它等于 `3` 不会成功。
+- 真正的普通 `.ctm` 纯函数（`:function` kind）会由 total 检查器分析函数体，通过后可以在类型层对具体参数归约。prelude 已把一批纯包装下沉为普通 Castam 函数，例如 `eqBool`、`showBool`、`integerToFin`、`lengthArray`、`lengthString`、`min`、`max`，`std:array` 中的 `getAt` 与 `concat` 也是普通 Castam 函数；它们既能通过门禁也能在类型层归约；其余纯 oracle 仍保持黑盒原语。纯 `Seed` PRNG（SplitMix64，经 `std:seed` 或 prelude `seedFromInt`/`seedNext` 使用）与 `os.randomInt` 效果随机相互独立，后者的行为规则见 `0xFE` 的版本化神谕语义表说明。
 
 令牌形式神谕的操作消费并返回线性或仿射令牌，用来表达外部效果和顺序。它们在严格求值下立即执行，只允许出现在值层，不参与类型级归约。`World(M)(s)` 是独占状态令牌，负责资源和协议状态。`affine IO` 是环境能力令牌，`spawn` 是它唯一显式的分叉点。`OSWorld(Ready / Running / Done)` 是进程生命周期令牌，`os.start` 进入运行期，`os.exit`、`os.exitWithCode` 和 `os.exitFailure` 结束运行期。
 

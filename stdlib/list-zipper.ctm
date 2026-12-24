@@ -63,5 +63,4 @@ impl <A: Type> Listable(ListZipper(A), A) = {
 }
 
 export { ListZipper, fromList, focus, left, right, update, toList }
-
 export impl { <A: Type> Listable(ListZipper(A), A) }

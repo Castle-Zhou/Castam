@@ -19,7 +19,7 @@ Eq = interface (A: Type) => {
 ```ctm
 Color = choice { Red, Green, Blue }
 
-Eq(Color) = impl {
+impl Eq(Color) = {
   eq = (@Red, @Red) => True
     <| (@Green, @Green) => True
     <| (@Blue, @Blue) => True
@@ -38,7 +38,7 @@ Show = interface (A: Type) => {
   show: (A) -> String
 }
 
-Show(Color) = impl {
+impl Show(Color) = {
   show =
     @Red => "Red"
     <| @Green => "Green"
@@ -76,7 +76,7 @@ Ord = interface (A: Type | Eq(A)) => {
 则实现 `Ord` 接口的类型必须先实现 `Eq` 接口。在写约束时，如果已有 `Ord` 约束，则编译器会自动推导出 `Eq` 约束，无需再显式写出：
 
 ```ctm
-Ord(Color) = impl {
+impl Ord(Color) = {
   less =
     (@Red, @Green) => True
     <| (@Red, @Blue) => True
@@ -97,7 +97,7 @@ Normalize = interface (A: Type) => {
   normalize: total ((A) -> A)
 }
 
-Normalize(Int) = impl {
+impl Normalize(Int) = {
   normalize = (x) => x
 }
 ```
@@ -133,7 +133,7 @@ Add = interface (A: Type) => {
 `a + b` 等价于 `add(a, b)`。`String` 的 `+` 也走 `Add(String)`：
 
 ```ctm
-Add(String) = impl { add = concat }
+impl Add(String) = { add = concatString }
 
 "Hello, " + "Castam" // "Hello, Castam"
 ```
@@ -222,7 +222,7 @@ quote = '\''
 backslash = '\\'
 ```
 
-字符字面量必须恰好包含一个字符。支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义。`Char` 不是 `newtype String`，不能用 `as` 在 `Char` 与 `String` 之间转换；需要转换时使用 `String.toChars` / `String.fromChars`，例如 `String.fromChars(['a'])`。
+字符字面量必须恰好包含一个字符。支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义。`Char` 不是 `newtype String`，不能用 `as` 在 `Char` 与 `String` 之间转换；需要转换时使用 `std:string` 的 `toChars` / `fromChars`（或 prelude 的 `stringToChars` / `stringFromChars`），例如 `stringFromChars(['a'])`。
 
 ## 类型转换
 
@@ -278,20 +278,20 @@ z: Int = cast(i8)               // Int8 -> Int，精确扩展
 泛型类型也可以实现接口：
 
 ```ctm
-Eq(Maybe(A)) = impl <A: Type | Eq(A)> {
+impl <A: Type | Eq(A)> Eq(Maybe(A)) = {
   eq = (@None, @None) => True
     <| (@Some(x), @Some(y)) => eq(x, y)
     <| _ => False
 }
 ```
 
-这里的 `A` 由后面的 `impl <...>` 引入。`<A: Type | Eq(A)>` 同时说明 `A` 是一个类型，并且有 `Eq(A)`。没有这个绑定，`Maybe(A)` 里的 `A` 就是凭空出现的，编译器不知道它是什么。
+这里的 `A` 由前面的 `<...>` 引入，作用域从左到右覆盖实例头和方法体。`<A: Type | Eq(A)>` 同时说明 `A` 是一个类型，并且有 `Eq(A)`。没有这个绑定，`Maybe(A)` 里的 `A` 就是凭空出现的，编译器不知道它是什么。
 
-`impl <...>` 里的变量要和实例头对得上，头里出现的变量，都要在 `<...>` 里绑定。`<...>` 里的变量，也要在实例头里出现。只出现在约束里的变量，决定不了实例对应哪个类型，编译器就不知道该用哪一份。
+`<...>` 里的变量要和实例头对得上，头里出现的变量，都要在 `<...>` 里绑定。`<...>` 里的变量，也要在实例头里出现。只出现在约束里的变量，决定不了实例对应哪个类型，编译器就不知道该用哪一份。
 
-具体实例不需要隐式绑定，直接写 `Eq(Color) = impl { ... }` 就行。只有头里有自由变量时，才写 `impl <...>`。
+具体实例不需要隐式绑定，直接写 `impl Eq(Color) = { ... }` 就行。只有头里有自由变量时，才写 `impl <...> Head = { ... }`。
 
-实例头本身必须是一个类型应用，比如 `Eq(Maybe(A))`、`Eq(Color)`。不能只写 `Eq = impl { ... }`，因为编译器要用 `Eq(T)` 去匹配目标，光有 `Eq` 不知道是哪个 `T`。
+实例头本身必须是一个类型应用，比如 `Eq(Maybe(A))`、`Eq(Color)`。不能只写 `impl Eq = { ... }`，因为编译器要用 `Eq(T)` 去匹配目标，光有 `Eq` 不知道是哪个 `T`。
 
 匹配实例时，`=` 定义的别名会展开，比如 `IntList = List(Int)`。`newtype` 和 `<-` 定义的递归类型看类型构造子，不展开。
 

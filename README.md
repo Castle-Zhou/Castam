@@ -83,17 +83,17 @@ $ ./impl/cl/dist/castam run shape.ctm
 - 终止性：`total` 函数保证正常返回，支持结构递归、良基递归（`wfRec`、`measureRec`）与视图。
 - 多重性：默认无限制，`affine` 至多使用一次，`linear` 恰好使用一次，`erase` 仅在编译期存在。
 - 效应与并发：`World(M)(s)` 状态机令牌、`OSWorld` 与 `affine IO`；`Actor`、`Sender` / `Receiver` 提供消息传递并发。当前参考运行时内置 `OSWorld` 与 `os` 操作。
-- 模块：每个 `.ctm` 文件是一个模块，`project.ctm` 声明项目，`import` / `importImpl` 与 `export` / `exportImpl` 管理可见性和实例。
+- 模块：每个 `.ctm` 文件是一个模块，`project.ctm` 声明项目，`import` / `import impl` 与 `export` / `export impl` 管理可见性和实例。
 
 ## 标准库
 
 核心 prelude 自动导入，提供 `Int`、`String`、`List`、`Maybe`、`Eq`、`Show` 等类型、函数与实例，也可以用 `std.` 前缀访问。
 
-其余模块按需引入：`std/deque`、`std/finger-tree`、`std/format`、`std/hash-map`、`std/hash-set`、`std/heap`、`std/map`、`std/queue`、`std/sequence`、`std/set`、`std/stack`、`std/zipper`。
+其余模块按需通过 `std:<name>` 引入：`std:array`、`std:char`、`std:deque`、`std:finger-tree`、`std:float`、`std:format`、`std:hash-map`、`std:hash-set`、`std:heap`、`std:int`、`std:list-zipper`、`std:map`、`std:queue`、`std:seed`、`std:sequence`、`std:set`、`std:stack`、`std:tree-zipper`、`std:string`。
 
 ```ctm
-@{ Map, insert, empty } = import("std/map")
-importImpl "std/map"
+@{ Map, insert, empty } = import("std:map")
+import impl "std:map"
 
 m: Map(String, Int) = insert("a", 1, empty())
 ```

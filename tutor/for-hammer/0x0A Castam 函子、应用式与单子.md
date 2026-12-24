@@ -35,8 +35,8 @@ mapMaybe =
   (f, @None) => None
   <| (f, @Some(x)) => Some(f(x))
 
-Functor(List) = impl { map = mapList }
-Functor(Maybe) = impl { map = mapMaybe }
+impl Functor(List) = { map = mapList }
+impl Functor(Maybe) = { map = mapMaybe }
 ```
 
 现在 `map` 就可以按类型工作：
@@ -57,7 +57,7 @@ mapVect <- <A: Type, B: Type, n: erase Nat>(
   <| (f, @Cons(car, cdr)) => Cons(f(car), mapVect(f, cdr))
 )
 
-Functor((A: Type) => Vect(n, A)) = impl <n: Nat> {
+impl <n: Nat> Functor((A: Type) => Vect(n, A)) = {
   map = mapVect
 }
 ```
@@ -70,7 +70,7 @@ mapResult =
   (f, @Err(e)) => Err(e)
   <| (f, @Ok(x)) => Ok(f(x))
 
-Functor((A: Type) => Result(A, E)) = impl <E: Type> {
+impl <E: Type> Functor((A: Type) => Result(A, E)) = {
   map = mapResult
 }
 ```
@@ -120,8 +120,8 @@ zipWithVect <- <A: Type, B: Type, C: Type, n: erase Nat>(
 实现：
 
 ```ctm
-Zip(List) = impl { zipWith = zipWithList }
-Zip((A: Type) => Vect(n, A)) = impl <n: Nat> { zipWith = zipWithVect }
+impl Zip(List) = { zipWith = zipWithList }
+impl <n: Nat> Zip((A: Type) => Vect(n, A)) = { zipWith = zipWithVect }
 ```
 
 `zip` 用 `zipWith` 把两个值配成 `Pair`：
@@ -152,7 +152,7 @@ Applicative = interface (F: Type -> Type | Functor(F)) => {
 `Maybe` 的实现：
 
 ```ctm
-Applicative(Maybe) = impl {
+impl Applicative(Maybe) = {
   pure = Some
   ap = (@Some(f), @Some(x)) => Some(f(x))
     <| _ => None
@@ -162,7 +162,7 @@ Applicative(Maybe) = impl {
 `Result` 遇到 `Err` 就短路：
 
 ```ctm
-Applicative((A: Type) => Result(A, E)) = impl <E: Type> {
+impl <E: Type> Applicative((A: Type) => Result(A, E)) = {
   pure = Ok
   ap = (@Ok(f), @Ok(x)) => Ok(f(x))
     <| (@Err(e), _) => Err(e)
@@ -173,7 +173,7 @@ Applicative((A: Type) => Result(A, E)) = impl <E: Type> {
 `Vect` 的 `pure` 用 `replicate`，`ap` 用 `zipWithVect`：
 
 ```ctm
-Applicative((A: Type) => Vect(n, A)) = impl <n: Nat> {
+impl <n: Nat> Applicative((A: Type) => Vect(n, A)) = {
   pure = `replicate(n, _)`
   ap = (fs, xs) => zipWithVect((f, x) => f(x), fs, xs)
 }
@@ -182,7 +182,7 @@ Applicative((A: Type) => Vect(n, A)) = impl <n: Nat> {
 `List` 的 `ap` 让每个函数作用到每个值：
 
 ```ctm
-Applicative(List) = impl {
+impl Applicative(List) = {
   pure = `Cons(_, Nil)`
   ap = (fs, lst) => concat(mapList((f) => mapList(f, lst), fs))
 }
@@ -235,9 +235,9 @@ flatMapList <- <A: Type, B: Type>(
 实现：
 
 ```ctm
-Monad(List) = impl { flatMap = flatMapList }
-Monad(Maybe) = impl { flatMap = flatMapMaybe }
-Monad((A: Type) => Result(A, E)) = impl <E: Type> { flatMap = flatMapResult }
+impl Monad(List) = { flatMap = flatMapList }
+impl Monad(Maybe) = { flatMap = flatMapMaybe }
+impl <E: Type> Monad((A: Type) => Result(A, E)) = { flatMap = flatMapResult }
 ```
 
 Castam 标准库没有给 `Vect` 实现 `Monad`。按 `List` 直觉，每个元素展开成一个新的 `Vect` 后拼接，长度会变成 `n * m`。如果强行给固定长度的 `Vect` 写 `Monad`，只能取对角线，即把 `Vect(n, Vect(n, A))` 的对角线取出来。这不是标准库想默认提供的语义。下面是一个自己实现的对角 `Monad`：
@@ -258,7 +258,7 @@ diagonal <- <A: Type, n: Nat>(
 flatMapVect: <A: Type, B: Type, n: Nat>((A) -> Vect(n, B), Vect(n, A)) -> Vect(n, B)
 flatMapVect = (f, xs) => diagonal(mapVect(f, xs))
 
-Monad((A: Type) => Vect(n, A)) = impl <n: Nat> { flatMap = flatMapVect }
+impl <n: Nat> Monad((A: Type) => Vect(n, A)) = { flatMap = flatMapVect }
 
 flatMap((x) => replicate(3, x + 1), Cons(1, Cons(2, Cons(3, Nil)))) // Cons(2, Cons(3, Cons(4, Nil)))
 ```

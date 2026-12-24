@@ -2,7 +2,7 @@
 
 ## 神谕与 FFI
 
-前面的章节里，`os.print`、`Array.fromVect` 这些神谕用来表示外部世界和运行时提供的操作。它们由标准库或编译器直接提供，写 Castam 程序时只需要知道签名。
+前面的章节里，`os.print`、`arrayFromVect`（或 `std:array` 的 `fromVect`）这些神谕用来表示外部世界和运行时提供的操作。它们由标准库或编译器直接提供，写 Castam 程序时只需要知道签名。
 
 有些时候，程序要调用的实现不在 Castam 里，而在宿主库中。比如数学库里的 `sin` 和 `sqrt`，设备驱动提供的打开和关闭接口，或者某个业务系统暴露的 C 函数。这些实现由宿主运行时提供。
 
@@ -10,13 +10,13 @@ Castam 用 FFI 接入这类实现。FFI 不会把 C 函数直接搬进语言。C
 
 ## 神谕声明
 
-神谕由 `oracle` 声明提供签名：
+神谕通过在绑定的 `=` 右侧写 `oracle` 来标记实现来源（支持内联签名与分离签名两种写法）：
 
 ```ctm
-oracle cSqrt: (Float) -> Float
+cSqrt: Float -> Float = oracle
 ```
 
-`oracle` 只表示这个定义的实现来自运行时、FFI 或内建。它的名字和普通定义一样，都是标识符。
+`oracle` 只表示这个定义的实现来自运行时、FFI 或内建，仅允许作为顶层绑定的完整右值。它的名字和普通定义一样，都是不带点的普通标识符。
 
 神谕可以写在普通模块里，也可以写在同名的 `.d.ctm` 声明文件里。两种写法对模块外来说没有区别。
 
@@ -26,9 +26,9 @@ oracle cSqrt: (Float) -> Float
 
 ```ctm
 // math.ctm
-oracle cSqrt: (Float) -> Float
+cSqrt: Float -> Float = oracle
 
-sqrt: (Float) -> Float = x => cSqrt(x)
+sqrt: Float -> Float = x => cSqrt(x)
 
 export { sqrt }
 ```
@@ -45,12 +45,12 @@ export { sqrt }
 
 ```ctm
 // math.d.ctm
-oracle cSqrt: (Float) -> Float
+cSqrt: Float -> Float = oracle
 ```
 
 ```ctm
 // math.ctm
-sqrt: (Float) -> Float = x => cSqrt(x)
+sqrt: Float -> Float = x => cSqrt(x)
 
 export { sqrt }
 ```
@@ -59,22 +59,9 @@ export { sqrt }
 
 `.d.ctm` 不需要包含所有神谕。把 oracle 直接写在 `.ctm` 也是合法的。可以把声明集中放在 `.d.ctm`，也可以让模块文件自己包含声明。
 
-### 类型命名空间下的神谕
+### 命名约定与组合包装
 
-如果神谕属于一个类型命名空间，可以在普通的类型命名空间块里写 `oracle` 成员。命名空间成员本身仍然是普通名字：
-
-```ctm
-Point = newtype Int
-
-namespace Point = {
-  oracle nativeShow: (Point) -> String
-  label: (Point) -> String = p => nativeShow(p)
-}
-```
-
-这里的成员分别是 `Point.nativeShow` 和 `Point.label`。限定名来自命名空间块，不是 `oracle` 关键字带来的。`Point.nativeShow` 在 `.ffi.ctm` 中也用完整限定名绑定，例如 `oracle Point.nativeShow = { ... }`。
-
-`Point.nativeShow` 可以从 `Point` 类型命名空间以投影形式调用。`os.print` 不算这类命名空间成员，因为 `os` 是核心 prelude 提供的组合值，`os.print` 只是组合字段投影。
+Castam 已移除类型命名空间，所有神谕声明的名字必须是普通标识符（不能带点，例如写 `pointNativeShow: Point -> String = oracle`）。需要按分组对外提供接口时，用普通函数在模块中包装后 `export`（或放进普通组合值）。`os.print` 等也是如此：`os` 是核心 prelude 提供的组合值，`os.print` 只是普通的组合字段投影。
 
 ## FFI 绑定清单
 
@@ -86,11 +73,11 @@ namespace Point = {
 // math.ffi.ctm
 target = "native"
 
-libraries = {
-  libm = { name = "m", mode = "dynamic", search = [] }
-}
+libraries = [
+  { id = "libm", name = "m", mode = "dynamic", search = [] }
+]
 
-oracle cSqrt = {
+cSqrt = oracle {
   library = "libm",
   symbol = "sqrt",
   abi = "c",
@@ -101,11 +88,11 @@ oracle cSqrt = {
 }
 ```
 
-清单最外层可以写 `target`、`libraries` 和 `oracle`。`target` 是目标平台，值为 `"native"`。`libraries` 是宿主库表，键是库的逻辑名称。`oracle` 是一个绑定条目，同一个名字不能重复出现。
+清单最外层包含 `target`、`libraries` 和各个 `name = oracle { ... }` 绑定条目。`target` 是目标平台，值为 `"native"`。`libraries` 是固定结构的数组 `List({ id: String, name: String, mode: String, search: List(String) })`，每个元素的 `id` 必须为非空唯一字符串；不能传旧的动态键对象 `{ libm = ... }`。每个 `name = oracle { ... }` 条目必须使用不带点的普通标识符名，同一个名字不能重复出现。
 
-每个 `oracle` 条目都必须和模块里的 oracle 声明对应。漏写声明对应的绑定，或者多写模块里没有的 oracle 名，加载模块时都会报错。命名空间成员在两边都用限定名，例如声明 `Point.nativeShow` 时清单里也写 `oracle Point.nativeShow = { ... }`。
+每个 `oracle` 条目都必须和模块里的 oracle 声明对应。漏写声明对应的绑定，或者多写模块里没有的 oracle 名，加载模块时都会报错。
 
-函数 oracle 的绑定需要 `library`、`symbol`、`abi`、`purity`、`args`、`result` 和 `failure` 字段。`library` 必须对应 `libraries` 中的一个键。`symbol` 是宿主库中的符号名，`abi` 是调用约定名称，`purity` 是 `"pure"` 或 `"effect"`。`args` 是参数描述符数组，只描述会在 Castam 值和宿主值之间转换的普通参数，`result` 是结果描述符，`failure` 是描述失败语义的非空字符串。
+函数 oracle 的绑定需要 `library`、`symbol`、`abi`、`purity`、`args`、`result` 和 `failure` 字段。`library` 必须匹配 `libraries` 数组中某个条目的 `id` 字段。`symbol` 是宿主库中的符号名，`abi` 是调用约定名称，`purity` 是 `"pure"` 或 `"effect"`。`args` 是参数描述符数组，只描述会在 Castam 值和宿主值之间转换的普通参数，`result` 是结果描述符，`failure` 是描述失败语义的非空字符串。
 
 清单里的描述符写成字符串，例如 `args = ["f64"]` 和 `result = "f64"`。
 
@@ -118,11 +105,11 @@ oracle cSqrt = {
 纯 FFI 只做无外部状态、无 I/O 的计算。它的签名里不能出现 `affine IO` 或 `World` 令牌，绑定里的 `purity` 必须是 `"pure"`。
 
 ```ctm
-oracle cSqrt: (Float) -> Float
+cSqrt: Float -> Float = oracle
 ```
 
 ```ctm
-oracle cSqrt = {
+cSqrt = oracle {
   library = "libm",
   symbol = "sqrt",
   abi = "c",
@@ -167,10 +154,10 @@ oracle cSqrt = {
 
 ```ctm
 // device.d.ctm
-oracle Device: Type
-oracle deviceOpen: (String, affine IO)
-  -> { device: linear Device, io: affine IO }
-oracle deviceClose: (linear Device, affine IO) -> affine IO
+Device: Type = oracle
+deviceOpen: (String, affine IO)
+  -> { device: linear Device, io: affine IO } = oracle
+deviceClose: (linear Device, affine IO) -> affine IO = oracle
 ```
 
 `deviceOpen` 的参数中，`String` 是普通参数，`affine IO` 是效果令牌。结果表明有一个普通字段 `device` 和一个令牌字段 `io`。运行时调用适配器时，只传入 `String` 对应的原始参数，返回值用于构造 `device` 字段，`io` 令牌则由输入的 `io` 重新放回结果字段。
@@ -181,17 +168,17 @@ oracle deviceClose: (linear Device, affine IO) -> affine IO
 // device.ffi.ctm
 target = "native"
 
-libraries = {
-  devicelib = { name = "mydevice", mode = "dynamic", search = [] }
-}
+libraries = [
+  { id = "devicelib", name = "mydevice", mode = "dynamic", search = [] }
+]
 
-oracle Device = {
+Device = oracle {
   representation = "opaque-handle",
   table = "device-handles",
   cleanup = "deviceClose"
 }
 
-oracle deviceOpen = {
+deviceOpen = oracle {
   library = "devicelib",
   symbol = "device_open",
   abi = "c",
@@ -201,7 +188,7 @@ oracle deviceOpen = {
   failure = "runtime-error"
 }
 
-oracle deviceClose = {
+deviceClose = oracle {
   library = "devicelib",
   symbol = "device_close",
   abi = "c",
@@ -220,7 +207,7 @@ oracle deviceClose = {
 
 ### 不透明神谕类型
 
-`oracle Device: Type` 的签名以宇宙结尾，它不是函数神谕，而是一个不透明神谕类型。
+`Device: Type = oracle` 的签名以宇宙结尾，它不是函数神谕，而是一个不透明神谕类型。
 
 不透明神谕类型没有构造子，也没有定义体，不能像 `choice` 那样模式匹配，不能像组合那样投影，也不能做一般的 `as` 转换。它只能由同一个模块中的 oracle 函数创建和消费。
 

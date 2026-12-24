@@ -133,65 +133,31 @@ f1(c2 as Comb1)               // 正确，独特组合允许显式转换
 
 > 提示：对组合而言，`newtype` 可以包普通组合，也可以包另一个 `newtype`，它们底层表示不变，只增加一层名义上的类型身份。键仍然可见，`as` 可以在表示相同的类型之间显式转换。对普通类型而言也一样。
 
-## 类型命名空间
+## 组合展开更新
 
-独特类型有稳定的类型身份，可以挂一组类型命名空间。用 `namespace` 关键字定义命名空间，用类似投影的 `.` 访问命名空间中的键。结构类型（比如普通组合）没有稳定身份，不能挂类型命名空间：
-
-```ctm
-PIN = newtype String
-
-namespace PIN = {
-  isValid: (PIN) -> Bool
-  empty: PIN = "" as PIN
-}
-```
-
-`newtype` 组合也可以：
+组合值是不可变的，但可以用展开更新语法 `{ ...base, k = v }` 在已有组合值的基础上覆盖部分字段，生成一个新的组合值：
 
 ```ctm
-Comb1 = newtype { x: Int, y: Int }
+Person = { name: String, age: Int }
+bob: Person = { name = "Bob", age = 25 }
 
-namespace Comb1 = {
-  norm: (Comb1) -> Int
-  norm = (c) => c.x * c.x + c.y * c.y
-
-  origin: Comb1 = { x = 0, y = 0 } as Comb1
-
-  Coords = { x: Int, y: Int }
-}
+olderBob: Person = { ...bob, age = 26 } // { name = "Bob", age = 26 }
 ```
 
-访问就是键的投影：
+这条语法也很适合带默认值的配置组合：默认值保留在值层，调用方只覆盖需要修改的字段，不需要把每个字段都包成 `Some(...)`：
 
 ```ctm
-Comb1.norm({ x = 3, y = 4 } as Comb1) // 25
-Comb1.origin                          // { x = 0, y = 0 }
-c: Comb1.Coords = { x = 1, y = 2 }
+FormatOpts = { width: Int, precision: Int, pad: Char }
+defaultOpts: FormatOpts = { width = 0, precision = 2, pad = ' ' }
+
+opts = { ...defaultOpts, precision = 4, width = 10 }
 ```
 
-类型命名空间不是只能放函数。它其实就是一个普通的组合，与普通组合一样，可以放值、函数、类型、嵌套组合。
+展开更新遵循几条明确规则：
 
-> 提示：命名空间块必须和类型在同一个作用域中定义。类型在文件顶层定义，就在顶层写它的命名空间，类型在某个组合内定义，就在同一个组合内写。
-
-既然它是组合，就可以像模块一样解构：
-
-```ctm
-@ = PIN
-
-valid = isValid("1234" as PIN)
-```
-
-`@ = PIN` 把 `PIN` 里的名字全部拿进来。只想要一个，写 `@{ isValid } = PIN`。类型名出现在绑定位置时，指的就是它的命名空间。出现在其它位置，仍然是类型。命名空间里的类型也能这样接：
-
-```ctm
-@{ Coords } = Comb1
-c: Coords = { x = 1, y = 2 }
-```
-
-`where` 也可以直接写类型名，把这个命名空间解构到当前表达式：
-
-```ctm
-isValid("1234" as PIN) where PIN
-```
-
-`where PIN` 和 `where { ... }` 一样，都是整体解构，作用域限于这个表达式。
+- `...baseExpr` 只能出现在组合字面量的**第一项**，且最多出现一次。
+- 覆盖字段之间不要求与类型定义的字段顺序一致，但不能重复出现同一键名，也不能出现目标类型里不存在的键。
+- `baseExpr` 只会被求值一次（展开时先绑定到内部临时变量，再按目标组合类型的静态字段顺序构造新组合）。
+- 依赖组合自然兼容：只改不被依赖的字段直接通过；同时更新依赖键与被依赖键也直接通过；只改 `n` 不改 `xs: Vect(n, A)` 会被类型检查拒绝。
+- 多重性规则不变：覆盖掉一个尚未消费的 `linear` 字段会被拒绝，`affine` 与普通字段正常处理。
+- 展开更新只作用于组合值，不用于组合类型或模式，也不会隐式解包 `newtype`（需要先用 `as` 转成底层组合，再展开并转回）。

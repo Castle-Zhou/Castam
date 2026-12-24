@@ -99,14 +99,11 @@ osStdout: affine IO -> { writer: affine Writer, io: affine IO } = oracle
 
 osStderr: affine IO -> { writer: affine Writer, io: affine IO } = oracle
 
-osOpenRead: String ->
-  affine IO -> { result: OpenReaderResult, io: affine IO } = oracle
+osOpenRead: String -> affine IO -> { result: OpenReaderResult, io: affine IO } = oracle
 
-osOpenWrite: String ->
-  affine IO -> { result: OpenWriterResult, io: affine IO } = oracle
+osOpenWrite: String -> affine IO -> { result: OpenWriterResult, io: affine IO } = oracle
 
-osOpenAppend: String ->
-  affine IO -> { result: OpenWriterResult, io: affine IO } = oracle
+osOpenAppend: String -> affine IO -> { result: OpenWriterResult, io: affine IO } = oracle
 
 osReadFile: String ->
   affine IO -> { result: Result(String, IOError), io: affine IO } = oracle
@@ -204,11 +201,7 @@ OS = {
           },
     flush: affine Writer ->
       affine IO ->
-        {
-          result: Result(Unit, IOError),
-          writer: affine Writer,
-          io: affine IO
-        },
+        { result: Result(Unit, IOError), writer: affine Writer, io: affine IO },
     close: affine Writer ->
       affine IO -> { result: Result(Unit, IOError), io: affine IO }
   }
@@ -2020,10 +2013,7 @@ halfLessEven: (k: Nat, h: Nat, erase Equal(plus(h, h), S(S(k)))) ->
   erase Less(h, S(S(k)))
 halfLessEven =
   (k, @Z, p) => p |> ((@Refl) => impossible)
-  <| (k, @S(h1), p) => {
-    k = h1,
-    proof = trans(sym(cong(S, plusS(h1, h1))), p)
-  }
+  <| (k, @S(h1), p) => { k = h1, proof = trans(sym(cong(S, plusS(h1, h1))), p) }
 
 halfLessOdd: (k: Nat, h: Nat, erase Equal(S(plus(h, h)), S(S(k)))) ->
   erase Less(h, S(S(k)))
@@ -2158,35 +2148,50 @@ wfMeasure = <A: Type>(measure) =>
   (x: A) => accPullback(measure, x, wfNatLess(measure(x)))
 
 accPullback2: <A: Type, B: Type>(
-  f: (A, B) -> Nat, x1: A, x2: B, h: Acc(Less, f(x1, x2))
-) -> Acc((y1: A, y2: B, z1: A, z2: B) => Less(f(y1, y2), f(z1, z2)), x1, x2)
+  f: (A, B) -> Nat,
+  x1: A,
+  x2: B,
+  h: Acc(Less, f(x1, x2))
+) ->
+  Acc((y1: A, y2: B, z1: A, z2: B) => Less(f(y1, y2), f(z1, z2)), x1, x2)
 accPullback2 <- <A: Type, B: Type>(
   (f, x1, x2, h) =>
     h |> (
       (@AccIntro(below)) =>
-        AccIntro((y1, y2, p) => accPullback2<A, B>(f, y1, y2, below(f(y1, y2), p)))
+        AccIntro(
+          (y1, y2, p) => accPullback2<A, B>(f, y1, y2, below(f(y1, y2), p))
+        )
     )
 )
 
 MeasureLess2: <A: Type, B: Type>(
-  measure: total ((A, B) -> Nat), y1: A, y2: B, x1: A, x2: B
-) -> Type
+  measure: total ((A, B) -> Nat),
+  y1: A,
+  y2: B,
+  x1: A,
+  x2: B
+) ->
+  Type
 MeasureLess2 = <A: Type, B: Type>(measure, y1, y2, x1, x2) =>
   Less(measure(y1, y2), measure(x1, x2))
 
 wfMeasure2: <A: Type, B: Type>(measure: total ((A, B) -> Nat)) ->
-  erase total ((x1: A, x2: B) ->
-    Acc((y1: A, y2: B, z1: A, z2: B) =>
-      MeasureLess2<A, B>(measure, y1, y2, z1, z2), x1, x2))
+  erase (total ((x1: A, x2: B) ->
+    Acc(
+      (y1: A, y2: B, z1: A, z2: B) =>
+        MeasureLess2<A, B>(measure, y1, y2, z1, z2),
+      x1,
+      x2
+    )))
 wfMeasure2 = <A: Type, B: Type>(measure) =>
-  (x1: A, x2: B) => accPullback2<A, B>(measure, x1, x2, wfNatLess(measure(x1, x2)))
+  (x1: A, x2: B) =>
+    accPullback2<A, B>(measure, x1, x2, wfNatLess(measure(x1, x2)))
 
 LexNat: (Nat, Nat, Nat, Nat) -> Type
-LexNat = (m1, n1, m2, n2) =>
-  choice {
-    LexLeft(erase Equal(S(m1), m2)),
-    LexRight(erase Equal(m1, m2), erase Equal(S(n1), n2))
-  }
+LexNat = (m1, n1, m2, n2) => choice {
+  LexLeft(erase Equal(S(m1), m2)),
+  LexRight(erase Equal(m1, m2), erase Equal(S(n1), n2))
+}
 
 lexLeft: (m1: Nat, m2: Nat, n1: Nat, n2: Nat, erase Equal(S(m1), m2)) ->
   erase LexNat(m1, n1, m2, n2)
@@ -2199,43 +2204,48 @@ lexRight = (m, n1, n2, e) => LexRight(Refl, e)
 wfLexZero: total ((n: Nat) -> Acc(LexNat, Z, n))
 wfLexZero <-
   (@Z) =>
-    AccIntro((y1, y2, p) =>
-      p |> (
-        (@LexLeft(e)) => e |> ((@Refl) => impossible)
-        <| (@LexRight(_, e)) => e |> ((@Refl) => impossible)
-      ))
+    AccIntro(
+      (y1, y2, p) =>
+        p |> (
+          (@LexLeft(e)) => e |> ((@Refl) => impossible)
+          <| (@LexRight(_, e)) => e |> ((@Refl) => impossible)
+        )
+    )
   <| (@S(n)) =>
-    AccIntro((y1, y2, p) =>
-      p |> (
-        (@LexLeft(e)) => e |> ((@Refl) => impossible)
-        <| (@LexRight(em, en)) =>
-          rewrite(sym(em), rewrite(sym(sInjective(en)), wfLexZero(n)))
-      ))
+    AccIntro(
+      (y1, y2, p) =>
+        p |> (
+          (@LexLeft(e)) => e |> ((@Refl) => impossible)
+          <| (@LexRight(em, en)) =>
+            rewrite(sym(em), rewrite(sym(sInjective(en)), wfLexZero(n)))
+        )
+    )
 
-wfLexStep: (
-  m: Nat,
-  ihM: total ((n: Nat) -> Acc(LexNat, m, n)),
-  n: Nat
-) -> Acc(LexNat, S(m), n)
+wfLexStep: (m: Nat, ihM: total ((n: Nat) -> Acc(LexNat, m, n)), n: Nat) ->
+  Acc(LexNat, S(m), n)
 wfLexStep <-
   (m, ihM, @Z) =>
-    AccIntro((y1, y2, p) =>
-      p |> (
-        (@LexLeft(e)) => rewrite(sym(sInjective(e)), ihM(y2))
-        <| (@LexRight(_, e)) => e |> ((@Refl) => impossible)
-      ))
+    AccIntro(
+      (y1, y2, p) =>
+        p |> (
+          (@LexLeft(e)) => rewrite(sym(sInjective(e)), ihM(y2))
+          <| (@LexRight(_, e)) => e |> ((@Refl) => impossible)
+        )
+    )
   <| (m, ihM, @S(n)) =>
-    AccIntro((y1, y2, p) =>
-      p |> (
-        (@LexLeft(e)) => rewrite(sym(sInjective(e)), ihM(y2))
-        <| (@LexRight(em, en)) =>
-          rewrite(sym(em), rewrite(sym(sInjective(en)), wfLexStep(m, ihM, n)))
-      ))
+    AccIntro(
+      (y1, y2, p) =>
+        p |> (
+          (@LexLeft(e)) => rewrite(sym(sInjective(e)), ihM(y2))
+          <| (@LexRight(em, en)) =>
+            rewrite(sym(em), rewrite(sym(sInjective(en)), wfLexStep(m, ihM, n)))
+        )
+    )
 
-wfLexNat: erase total ((m: Nat, n: Nat) -> Acc(LexNat, m, n))
+wfLexNat: erase (total ((m: Nat, n: Nat) -> Acc(LexNat, m, n)))
 wfLexNat <-
   (@Z, n) => wfLexZero(n)
-  <| (@S(m), n) => wfLexStep(m, (y2) => wfLexNat(m, y2), n)
+  <| (@S(m), n) => wfLexStep(m, y2 => wfLexNat(m, y2), n)
 
 measureRec: <A: Type, B: A -> Type>(
   measure: total (A -> Nat),
@@ -2252,10 +2262,7 @@ wfRecAccUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type>(
   x: A,
   ev: Acc(R, x)
 ) ->
-  Equal(
-    wfRecAcc(ev, step, x),
-    step(x, (y, p) => wfRec(wf, step)(y))
-  )
+  Equal(wfRecAcc(ev, step, x), step(x, (y, p) => wfRec(wf, step)(y)))
 wfRecAccUnfold = <A: Type, R: (A, A) -> Type, B: A -> Type>(wf, step, x, ev) =>
   ev |> ((@AccIntro(below)) => Refl)
 
@@ -2264,10 +2271,7 @@ wfRecUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type>(
   step: (x: A, rec: (y: A, erase R(y, x)) -> B(y)) -> B(x),
   x: A
 ) ->
-  Equal(
-    wfRec(wf, step)(x),
-    step(x, (y, p) => wfRec(wf, step)(y))
-  )
+  Equal(wfRec(wf, step)(x), step(x, (y, p) => wfRec(wf, step)(y)))
 wfRecUnfold = <A: Type, R: (A, A) -> Type, B: A -> Type>(wf, step, x) =>
   wfRecAccUnfold<A, R, B>(wf, step, x, wf(x))
 
