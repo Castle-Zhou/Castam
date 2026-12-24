@@ -207,7 +207,17 @@ useValue: Int = depValue")
       (is (= 0 start-line))
       (is (= 3 start-character))
       (is (= 1 end-line))
-      (is (= 1 end-character)))))
+      (is (= 1 end-character)))
+    ;; Edge cases for cached source-line-start-index and utf16-substring-width
+    (is (= 0 (castam::source-line-start-index "" 1)))
+    (is (null (castam::source-line-start-index "" 2)))
+    (is (null (castam::source-line-start-index source 0)))
+    (is (null (castam::source-line-start-index (format nil "a~%") 2)))
+    (is (= 4 (castam::source-line-start-index crlf-source 2)))
+    (is (null (castam::source-line-start-index crlf-source 3)))
+    (let ((cr-source (format nil "a~Cb" #\Return)))
+      (is (= 2 (castam::source-line-start-index cr-source 2))))
+    (is (= 3 (castam::utf16-substring-width "😀a" 0 2)))))
 
 (test analysis-prelude-cache-and-isolation
   (let ((castam::*prelude-snapshot-cache* nil)

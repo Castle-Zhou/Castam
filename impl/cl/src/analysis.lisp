@@ -332,37 +332,63 @@
 
 ;;;; LSP UTF-16 position conversion
 
+(defun utf16-substring-width (string start end)
+  (let ((limit (min end (length string)))
+        (width 0))
+    (loop for index from (max 0 start) below limit
+          do (incf width (if (> (char-code (char string index)) #xFFFF) 2 1)))
+    width))
+
 (defun utf16-string-width (string)
-  (loop for character across string
-        sum (if (> (char-code character) #xFFFF) 2 1)))
+  (utf16-substring-width string 0 (length string)))
+
+(defvar *source-line-starts-cache* nil)
+
+(defun compute-source-line-starts (source)
+  (let* ((length (length source))
+         (starts (make-array 64 :adjustable t :fill-pointer 0))
+         (index 0))
+    (vector-push-extend 0 starts)
+    (loop while (< index length)
+          for character = (char source index)
+          do (cond
+               ((char= character #\NewLine)
+                (let ((next (1+ index)))
+                  (when (< next length)
+                    (vector-push-extend next starts))
+                  (setf index next)))
+               ((char= character #\Return)
+                (let ((next (if (and (< (1+ index) length)
+                                     (char= (char source (1+ index))
+                                            #\NewLine))
+                                (+ index 2)
+                                (1+ index))))
+                  (when (< next length)
+                    (vector-push-extend next starts))
+                  (setf index next)))
+               (t
+                (incf index))))
+    (make-array (length starts) :initial-contents starts)))
+
+(defun source-line-starts (source)
+  (let ((hit (find-if (lambda (entry)
+                        (and (eq (first entry) source)
+                             (= (second entry) (length source))))
+                      *source-line-starts-cache*)))
+    (if hit
+        (third hit)
+        (let ((starts (compute-source-line-starts source)))
+          (setf *source-line-starts-cache*
+                (cons (list source (length source) starts)
+                      (subseq *source-line-starts-cache*
+                              0 (min 3 (length *source-line-starts-cache*)))))
+          starts))))
 
 (defun source-line-start-index (source target-line)
-  (let ((start 0)
-        (current 1)
-        (length (length source)))
-    (loop
-      (when (= current target-line)
-        (return-from source-line-start-index start))
-      (let ((index start)
-            (next nil))
-        (loop while (< index length)
-              for character = (char source index)
-              do (cond
-                   ((char= character #\NewLine)
-                    (setf next (1+ index))
-                    (return))
-                   ((char= character #\Return)
-                    (setf next (if (and (< (1+ index) length)
-                                        (char= (char source (1+ index))
-                                               #\NewLine))
-                                   (+ index 2)
-                                   (1+ index)))
-                    (return))
-                   (t (incf index))))
-        (when (or (null next) (>= next length))
-          (return-from source-line-start-index nil))
-        (setf start next)
-        (incf current)))))
+  (when (and (integerp target-line) (>= target-line 1))
+    (let ((starts (source-line-starts source)))
+      (when (<= target-line (length starts))
+        (aref starts (1- target-line))))))
 
 (defun source-line-end-index (source line-start)
   (let ((length (length source))
@@ -384,13 +410,12 @@
            (if line-start
                (max 0 (min (1- (or column 1))
                            (- line-end line-start)))
-               0))
-         (prefix
-           (if line-start
-               (subseq source line-start
-                       (+ line-start character-offset))
-               "")))
-    (values (1- (max 1 line)) (utf16-string-width prefix))))
+               0)))
+    (values (1- (max 1 line))
+            (if line-start
+                (utf16-substring-width source line-start
+                                       (+ line-start character-offset))
+                0))))
 
 (defun span->lsp-range (source span)
   (when span

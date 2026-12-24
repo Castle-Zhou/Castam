@@ -4776,9 +4776,8 @@
 (defun lsp-char-column-to-utf16 (source line column)
   (let ((line-start (source-line-start-index source line)))
     (if line-start
-        (utf16-string-width
-         (subseq source line-start
-                 (+ line-start (max 0 (1- column)))))
+        (utf16-substring-width source line-start
+                               (+ line-start (max 0 (1- column))))
         (max 0 (1- column)))))
 
 (defun lsp-semantic-tokens-result (server params)
