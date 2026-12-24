@@ -573,6 +573,7 @@
 (defun fmt-hug-body-p (body)
   (or (surface-sequence-p body)
       (surface-combination-p body)
+      (surface-record-update-p body)
       (surface-choice-p body)))
 
 (defun fmt-body-style (body)

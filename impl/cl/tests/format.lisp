@@ -546,4 +546,17 @@ proof inc = {
     (is (search "// override width" formatted))
     (is (search "width = 10" formatted))
     (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source)))
+  (let* ((source "f = base => {
+  ...base,
+  width = 10,
+  precision = 2,
+  align = Left,
+  padding = \"0\",
+  prefix = True
+}
+")
+         (formatted (format-ok source)))
+    (is (search "f = base => {" formatted))
+    (is (equal formatted (format-ok formatted)))
     (is (format-source-ast-equal-p source))))

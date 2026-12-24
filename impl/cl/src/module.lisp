@@ -1064,33 +1064,6 @@
       (format nil "~{~A~^/~}"
               (append (butlast segments) (list stripped))))))
 
-(defun runtime-string-list-value (value field)
-  (labels ((walk (current collected)
-             (unless (rt-constructor-p current)
-               (module-fail :invalid-project-manifest
-                            (format nil "project manifest field ~S must be a List(String)"
-                                    field)))
-             (cond
-               ((string= (rt-constructor-name current) "Nil")
-                (nreverse collected))
-               ((string= (rt-constructor-name current) "Cons")
-                (let ((slots (rt-constructor-slots current)))
-                  (unless (= 2 (length slots))
-                    (module-fail :invalid-project-manifest
-                                 (format nil "project manifest field ~S has a malformed list"
-                                         field)))
-                  (unless (rt-string-p (first slots))
-                    (module-fail :invalid-project-manifest
-                                 (format nil "project manifest field ~S must contain strings"
-                                         field)))
-                  (walk (second slots)
-                        (cons (rt-string-value (first slots)) collected))))
-               (t
-                (module-fail :invalid-project-manifest
-                             (format nil "project manifest field ~S must be a List(String)"
-                                     field))))))
-    (walk value nil)))
-
 (defun manifest-string-field (value field)
   (unless (rt-string-p value)
     (module-fail :invalid-project-manifest
@@ -1785,18 +1758,6 @@
           (uiop:ensure-absolute-pathname
            (uiop:ensure-pathname path))))
       (error () nil))))
-
-(defun project-config-analysis-search-roots
-    (config path search-roots)
-  (or search-roots
-      (let ((roots (project-config-search-roots config)))
-        (if (project-config-manifest-p config)
-            roots
-            (let ((directory (source-path-directory-root path)))
-              (if (and directory
-                       (not (member directory roots :test #'string=)))
-                  (cons directory roots)
-                  roots))))))
 
 (defun analyze-program-in-project
     (program module-name root &key search-roots source-store path

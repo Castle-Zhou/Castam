@@ -1046,3 +1046,12 @@ main = () => compute(10)
     (is (search "  stack trace:" err-text))
     (is (search "at main:boom" err-text))
     (is (search "3" out-text))))
+
+(test runtime-module-from-id-handles-ctor-edge-cases
+  (is (equal "std" (castam::runtime-module-from-id "std:Nat:ctor:S")))
+  (is (equal "std:map" (castam::runtime-module-from-id "std:map:empty")))
+  (is (equal "main" (castam::runtime-module-from-id "main:ctor:ctor:Mk")))
+  (is (equal "std:foo" (castam::runtime-module-from-id "std:foo:ctor:ctor:Mk")))
+  (is (equal "pkg:ctor" (castam::runtime-module-from-id "pkg:ctor:helper")))
+  (is (equal "pkg:ctor" (castam::runtime-module-from-id "pkg:ctor:Type:ctor:Mk")))
+  (is (equal "pkg:ctor" (castam::runtime-module-from-id "pkg:ctor:ctor:ctor:Mk"))))

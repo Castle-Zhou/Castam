@@ -2002,7 +2002,10 @@
                    (len (length before))
                    (matches-import
                      (and (>= len 7)
-                          (string= "import(" before :start2 (- len 7))))
+                          (string= "import(" before :start2 (- len 7))
+                          (or (= len 7)
+                              (not (lsp-member-identifier-char-p
+                                    (char before (- len 8)))))))
                    (matches-impl
                      (or (and (>= len 11)
                               (string= "import impl" before
@@ -2928,7 +2931,8 @@
            (surface-implicit-application-p node)
            (surface-projection-p node)
            (surface-sequence-p node)
-           (surface-combination-p node))))
+           (surface-combination-p node)
+           (surface-record-update-p node))))
 
 (defun lsp-merge-as-new-text (source outer)
   (let* ((inner (surface-as-expression outer))
@@ -3630,7 +3634,8 @@
       (surface-implicit-application-p node)
       (surface-projection-p node)
       (surface-sequence-p node)
-      (surface-combination-p node)))
+      (surface-combination-p node)
+      (surface-record-update-p node)))
 
 (defun lsp-value-text-for-inline (source node)
   (let ((text (lsp-span-source-text-safe source (surface-span node))))

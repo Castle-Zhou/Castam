@@ -123,8 +123,13 @@
 
 (defun runtime-module-from-id (id)
   (when (stringp id)
-    (let* ((ctor-pos (search ":ctor:" id))
-           (base (if ctor-pos (subseq id 0 ctor-pos) id))
+    (let* ((ctor-pos (search ":ctor:" id :from-end t))
+           (ctor-base (when (and ctor-pos
+                                 (not (position #\: id :start (+ ctor-pos 6))))
+                        (subseq id 0 ctor-pos)))
+           (base (if (and ctor-base (position #\: ctor-base :from-end t))
+                     ctor-base
+                     id))
            (colon (position #\: base :from-end t)))
       (when (and colon (plusp colon))
         (subseq base 0 colon)))))

@@ -188,19 +188,24 @@
                     (equal (ffi-object-get entry "id") library-id)))
              (ffi-array-items libraries))))
 
-(defun ffi-validate-libraries-array (libraries parser)
+(defun ffi-validate-libraries-array (libraries on-error)
+  (unless (ffi-array-p libraries)
+    (funcall on-error
+             "FFI libraries must be an array of { id, name, mode, search } objects"
+             nil))
   (let ((seen-ids nil))
     (dolist (entry (ffi-array-items libraries))
       (unless (ffi-object-p entry)
-        (signal-parser-error
-         parser "each FFI libraries entry must be an object"))
+        (funcall on-error "each FFI libraries entry must be an object" nil))
       (let ((lib-id (ffi-object-get entry "id")))
         (unless (and (stringp lib-id) (plusp (length lib-id)))
-          (signal-parser-error
-           parser "each FFI libraries entry requires a non-empty string id"))
+          (funcall on-error
+                   "each FFI libraries entry requires a non-empty string id"
+                   nil))
         (when (member lib-id seen-ids :test #'string=)
-          (signal-parser-error
-           parser (format nil "duplicate FFI library id ~S" lib-id)))
+          (funcall on-error
+                   (format nil "duplicate FFI library id ~S" lib-id)
+                   lib-id))
         (push lib-id seen-ids)))))
 
 (defun parse-ffi-manifest-source (source)
@@ -227,7 +232,11 @@
                       (signal-parser-error
                        parser
                        "libraries must be an array of { id, name, mode, search } objects"))
-                    (ffi-validate-libraries-array value parser)
+                    (ffi-validate-libraries-array
+                     value
+                     (lambda (message lib-id)
+                       (declare (ignore lib-id))
+                       (signal-parser-error parser message)))
                     (setf libraries value)))
                  ((string= keyword "oracle")
                   (signal-parser-error
@@ -593,126 +602,114 @@
            (binding-entries (ffi-manifest-oracles manifest))
            (binding-names (mapcar #'car binding-entries))
            (libraries (ffi-manifest-libraries manifest)))
-    (unless (string= target "native")
-      (module-fail :ffi-target-mismatch
-                   (format nil "FFI manifest targets ~S, current target is native"
-                           target)
-                   :details (list :path path :target target)))
-    (when libraries
-      (unless (ffi-array-p libraries)
-        (module-fail :invalid-ffi-binding
-                     "FFI libraries must be an array of { id, name, mode, search } objects"
-                     :details (list :path path)))
-      (let ((seen-ids nil))
-        (dolist (entry (ffi-array-items libraries))
-          (unless (ffi-object-p entry)
-            (module-fail :invalid-ffi-binding
-                         "FFI libraries entry must be an object"
-                         :details (list :path path)))
-          (let ((lib-id (ffi-object-get entry "id")))
-            (unless (and (stringp lib-id) (plusp (length lib-id)))
+      (unless (string= target "native")
+        (module-fail :ffi-target-mismatch
+                     (format nil "FFI manifest targets ~S, current target is native"
+                             target)
+                     :details (list :path path :target target)))
+      (when libraries
+        (ffi-validate-libraries-array
+         libraries
+         (lambda (message lib-id)
+           (module-fail :invalid-ffi-binding
+                        message
+                        :details (if lib-id
+                                     (list :path path :library lib-id)
+                                     (list :path path))))))
+      (dolist (name binding-names)
+        (unless (member name declaration-names :test #'string=)
+          (module-fail :unknown-ffi-binding
+                       (format nil "FFI binding ~S has no declaration" name)
+                       :details (list :path path :name name))))
+      (dolist (name declaration-names)
+        (unless (member name binding-names :test #'string=)
+          (module-fail :missing-ffi-binding
+                       (format nil "oracle declaration ~S has no FFI binding" name)
+                       :details (list :path path :name name))))
+      (dolist (declaration declarations)
+        (let* ((name (surface-oracle-name declaration))
+               (binding (cdr (assoc name binding-entries :test #'string=)))
+               (opaque-p (member name opaque-names :test #'string=)))
+          (when opaque-p
+            (when (or (ffi-object-has-p binding "symbol")
+                      (ffi-object-has-p binding "library")
+                      (ffi-object-has-p binding "purity"))
               (module-fail :invalid-ffi-binding
-                           "FFI libraries entry requires a non-empty string id"
-                           :details (list :path path)))
-            (when (member lib-id seen-ids :test #'string=)
-              (module-fail :invalid-ffi-binding
-                           (format nil "duplicate FFI library id ~S" lib-id)
-                           :details (list :path path :library lib-id)))
-            (push lib-id seen-ids)))))
-    (dolist (name binding-names)
-      (unless (member name declaration-names :test #'string=)
-        (module-fail :unknown-ffi-binding
-                     (format nil "FFI binding ~S has no declaration" name)
-                     :details (list :path path :name name))))
-    (dolist (name declaration-names)
-      (unless (member name binding-names :test #'string=)
-        (module-fail :missing-ffi-binding
-                     (format nil "oracle declaration ~S has no FFI binding" name)
-                     :details (list :path path :name name))))
-    (dolist (declaration declarations)
-      (let* ((name (surface-oracle-name declaration))
-             (binding (cdr (assoc name binding-entries :test #'string=)))
-             (opaque-p (member name opaque-names :test #'string=)))
-        (when opaque-p
-          (when (or (ffi-object-has-p binding "symbol")
-                    (ffi-object-has-p binding "library")
-                    (ffi-object-has-p binding "purity"))
-            (module-fail :invalid-ffi-binding
-                         (format nil "opaque oracle type ~S cannot bind a symbol" name)
-                         :details (list :path path :name name)))
-          (unless (and (stringp (ffi-object-get binding "representation"))
-                       (plusp (length (ffi-object-get binding "representation")))
-                       (stringp (ffi-object-get binding "table")))
-            (module-fail :invalid-ffi-binding
-                         (format nil "opaque oracle type ~S requires representation and table"
-                                 name)
-                         :details (list :path path :name name)))
-          (let ((cleanup (ffi-object-get binding "cleanup")))
-            (when (and cleanup
-                       (not (member cleanup declaration-names :test #'string=)))
-              (module-fail :invalid-ffi-binding
-                           (format nil "cleanup oracle ~S is not declared" cleanup)
-                           :details (list :path path :name name :cleanup cleanup)))))
-        (unless opaque-p
-          (let* ((purity (ffi-object-get binding "purity"))
-                 (has-effect
-                   (surface-expression-contains-name-p
-                    (surface-oracle-annotation declaration)
-                    '("IO" "World")))
-                 (library (ffi-object-get binding "library"))
-                 (symbol (ffi-object-get binding "symbol"))
-                 (abi (ffi-object-get binding "abi"))
-                 (args (ffi-object-get binding "args"))
-                 (result (ffi-object-get binding "result"))
-                 (failure (ffi-object-get binding "failure"))
-                 (libraries (ffi-manifest-libraries manifest)))
-            (unless (and (stringp purity)
-                         (member purity '("pure" "effect") :test #'string=))
-              (module-fail :invalid-ffi-binding
-                           (format nil "oracle binding ~S requires purity \"pure\" or \"effect\"" name)
+                           (format nil "opaque oracle type ~S cannot bind a symbol" name)
                            :details (list :path path :name name)))
-            (unless (and (stringp library)
-                         (stringp symbol)
-                         (stringp abi)
-                         (ffi-array-p args)
-                         result
-                         failure)
+            (unless (and (stringp (ffi-object-get binding "representation"))
+                         (plusp (length (ffi-object-get binding "representation")))
+                         (stringp (ffi-object-get binding "table")))
               (module-fail :invalid-ffi-binding
-                           (format nil "oracle binding ~S is missing required fields" name)
+                           (format nil "opaque oracle type ~S requires representation and table"
+                                   name)
                            :details (list :path path :name name)))
-            (unless (ffi-array-p libraries)
-              (module-fail :missing-ffi-library
-                           "FFI manifest has oracle functions but no libraries array"
-                           :details (list :path path :name name)))
-            (unless (ffi-find-library libraries library)
-              (module-fail :missing-ffi-library
-                           (format nil "library ~S is not declared in libraries" library)
-                           :details (list :path path :name name :library library)))
-            (if (string= purity "pure")
-                (progn
-                  (when has-effect
-                    (module-fail :ffi-purity-mismatch
-                                 (format nil "pure FFI ~S has an effect token in its signature" name)
-                                 :details (list :path path :name name)))
-                  (ffi-validate-argument-list args opaque-names t path)
-                  (ffi-validate-descriptor result opaque-names t nil path)
-                  (unless (and (stringp failure)
-                               (plusp (length failure)))
-                    (module-fail :invalid-ffi-binding
-                                 (format nil "pure FFI ~S must declare failure semantics" name)
-                                 :details (list :path path :name name))))
-                (progn
-                  (unless has-effect
-                    (module-fail :ffi-purity-mismatch
-                                 (format nil "effect FFI ~S lacks an effect token in its signature" name)
-                                 :details (list :path path :name name)))
-                  (ffi-validate-argument-list args opaque-names nil path)
-                  (ffi-validate-descriptor result opaque-names nil t path)
-                  (unless (and (stringp failure)
-                               (plusp (length failure)))
-                    (module-fail :invalid-ffi-binding
-                                 (format nil "effect FFI ~S must declare failure semantics" name)
-                                 :details (list :path path :name name))))))))))
+            (let ((cleanup (ffi-object-get binding "cleanup")))
+              (when (and cleanup
+                         (not (member cleanup declaration-names :test #'string=)))
+                (module-fail :invalid-ffi-binding
+                             (format nil "cleanup oracle ~S is not declared" cleanup)
+                             :details (list :path path :name name :cleanup cleanup)))))
+          (unless opaque-p
+            (let* ((purity (ffi-object-get binding "purity"))
+                   (has-effect
+                     (surface-expression-contains-name-p
+                      (surface-oracle-annotation declaration)
+                      '("IO" "World")))
+                   (library (ffi-object-get binding "library"))
+                   (symbol (ffi-object-get binding "symbol"))
+                   (abi (ffi-object-get binding "abi"))
+                   (args (ffi-object-get binding "args"))
+                   (result (ffi-object-get binding "result"))
+                   (failure (ffi-object-get binding "failure"))
+                   (libraries (ffi-manifest-libraries manifest)))
+              (unless (and (stringp purity)
+                           (member purity '("pure" "effect") :test #'string=))
+                (module-fail :invalid-ffi-binding
+                             (format nil "oracle binding ~S requires purity \"pure\" or \"effect\"" name)
+                             :details (list :path path :name name)))
+              (unless (and (stringp library)
+                           (stringp symbol)
+                           (stringp abi)
+                           (ffi-array-p args)
+                           result
+                           failure)
+                (module-fail :invalid-ffi-binding
+                             (format nil "oracle binding ~S is missing required fields" name)
+                             :details (list :path path :name name)))
+              (unless (ffi-array-p libraries)
+                (module-fail :missing-ffi-library
+                             "FFI manifest has oracle functions but no libraries array"
+                             :details (list :path path :name name)))
+              (unless (ffi-find-library libraries library)
+                (module-fail :missing-ffi-library
+                             (format nil "library ~S is not declared in libraries" library)
+                             :details (list :path path :name name :library library)))
+              (if (string= purity "pure")
+                  (progn
+                    (when has-effect
+                      (module-fail :ffi-purity-mismatch
+                                   (format nil "pure FFI ~S has an effect token in its signature" name)
+                                   :details (list :path path :name name)))
+                    (ffi-validate-argument-list args opaque-names t path)
+                    (ffi-validate-descriptor result opaque-names t nil path)
+                    (unless (and (stringp failure)
+                                 (plusp (length failure)))
+                      (module-fail :invalid-ffi-binding
+                                   (format nil "pure FFI ~S must declare failure semantics" name)
+                                   :details (list :path path :name name))))
+                  (progn
+                    (unless has-effect
+                      (module-fail :ffi-purity-mismatch
+                                   (format nil "effect FFI ~S lacks an effect token in its signature" name)
+                                   :details (list :path path :name name)))
+                    (ffi-validate-argument-list args opaque-names nil path)
+                    (ffi-validate-descriptor result opaque-names nil t path)
+                    (unless (and (stringp failure)
+                                 (plusp (length failure)))
+                      (module-fail :invalid-ffi-binding
+                                   (format nil "effect FFI ~S must declare failure semantics" name)
+                                   :details (list :path path :name name))))))))))
     manifest))
 
 (defun ffi-runtime-descriptor (descriptor)
