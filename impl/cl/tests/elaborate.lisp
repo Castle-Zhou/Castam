@@ -1336,4 +1336,68 @@ doMain: affine IO -> affine IO = io =>
                           "checkExpectNone: Bool = toMaybe(0) |> expectNone
 checkLeftNone: Bool = None |> expectNoneStr
 checkBranchMatch: String = toMaybe(1) |> ((@Some(s)) => s <| (@None) => \"\")
-checkLambda: Int = 1 |> (x => x + 1)"))))
+checkLambda: Int = 1 |> (x => x + 1)"))
+    ;; 5. literal checking, checked-position bidirectional literal inference, and trailing implicit PiGroup
+    (elab-ok "expectEqNat: Nat -> Nat -> Bool = expected => actual => True
+checkNatLit: Bool = 1 |> expectEqNat(1)
+addLocal: <A: Type>(A) -> (A) -> A = <A>(a) => b => a
+checkNatBidirectional: Nat = 1 |> addLocal(1)
+checkU8Lit: UInt8 = 1 |> addLocal(1 as UInt8)
+makeTrailingImplicit: (Int) -> <A: Type>(A) -> Bool = n => <A>(x) => True
+checkTrailingImplicit: Bool = \"ok\" |> makeTrailingImplicit(1)
+checkTrailingImplicitInferred = \"ok\" |> makeTrailingImplicit(1)")
+    ;; Pre-existing UInt8 deferred :integer-literal failure matches direct curried call exactly
+    (is (eq (elab-code "addLocal: <A: Type>(A) -> (A) -> A = <A>(a) => b => a
+checkU8Lit: UInt8 = addLocal(1)(1)")
+            (elab-code "addLocal: <A: Type>(A) -> (A) -> A = <A>(a) => b => a
+checkU8Lit: UInt8 = 1 |> addLocal(1)")))
+    (is (eq :negative-nat-literal
+            (elab-code "expectEqNat: Nat -> Nat -> Bool = expected => actual => True
+bad: Bool = -1 |> expectEqNat(1)")))
+    (is (eq :negative-nat-literal
+            (elab-code "expectEqNat: Nat -> Nat -> Bool = expected => actual => True
+bad: Bool = (-1) |> expectEqNat(1)")))
+    ;; 6. partial hint rollback: pipe-domain unifies ?A := choice { Some(String), None }, then
+    ;;    pipe-result-type fails, so ?A must roll back to :unsolved
+    (let* ((state (castam::make-elaboration-state
+                   :module-name "test"
+                   :global-env (castam::standard-core-environment)))
+           (fn-type (elaborate-test-type
+                     "<A: Type>(A) -> (A) -> { first: A, second: Int }"))
+           (arg-type (elaborate-test-type "choice { Some(String), None }"))
+           (bad-result-type (elaborate-test-type
+                             "{ first: choice { Some(String), None }, second: String }"))
+           (ctx (castam::kernel-context-extend
+                 (castam::empty-kernel-context)
+                 "makePair" fn-type))
+           (call-node (parse-expression-raw "makePair(Some(\"I\"))"))
+           (signaled-code nil))
+      (handler-case
+          (castam::elaborate-application-infer
+           state ctx call-node nil
+           :pipe-argument-type arg-type
+           :pipe-result-type bad-result-type)
+        (castam::castam-elaboration-error (condition)
+          (setf signaled-code
+                (castam::diagnostic-code
+                 (castam::castam-elaboration-error-diagnostic condition)))))
+      (is (eq :unknown-name signaled-code))
+      (is (every (lambda (cell)
+                   (not (castam::meta-cell-solved-p cell)))
+                 (castam::elaboration-state-metavariables state))))
+    ;; 7. guard against unifying pipe-argument-type with a trailing implicit PiGroup binder
+    (let* ((state (castam::make-elaboration-state
+                   :module-name "test"
+                   :global-env (castam::standard-core-environment)))
+           (fn-type (elaborate-test-type
+                     "<A: Type>(A) -> <B: Type>(B) -> Bool"))
+           (arg-type (elaborate-test-type "choice { Some(String), None }"))
+           (ctx (castam::kernel-context-extend
+                 (castam::empty-kernel-context)
+                 "wrap" fn-type))
+           (call-node (parse-expression-raw "wrap(1)"))
+           (result (multiple-value-list
+                    (castam::elaborate-application-infer
+                     state ctx call-node nil
+                     :pipe-argument-type arg-type))))
+      (is (castam::sem-pi-group-p (second result))))))

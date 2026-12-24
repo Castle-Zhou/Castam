@@ -3363,6 +3363,39 @@
                             (list (meta-semantic-value cell span))))))
             (values call-core result-type)))))))
 
+(defun instantiate-implicit-pi-groups (state context core type span)
+  (let ((cur-core core)
+        (cur-type type)
+        (dictionary-metas nil))
+    (loop while (pi-group-implicit-p
+                 (unwrap-semantic-multiplicity
+                  (force-semantic-value cur-type)))
+          do (let* ((forced (unwrap-semantic-multiplicity
+                             (force-semantic-value cur-type)))
+                    (binders
+                      (core-pi-group-binders
+                       (sem-pi-group-term forced)))
+                    (prior-values nil)
+                    (core-arguments nil))
+               (dolist (binder binders)
+                 (multiple-value-bind (meta-core meta-value)
+                     (elaborate-implicit-binder-meta
+                      state context forced binder prior-values span)
+                   (when (eq (core-binder-role binder) :dictionary)
+                     (push (cons binder meta-value)
+                           dictionary-metas))
+                   (push meta-core core-arguments)
+                   (setf prior-values
+                         (append prior-values (list meta-value)))))
+               (setf cur-core
+                     (make-core-app-group
+                      :function cur-core
+                      :arguments (nreverse core-arguments)
+                      :span span)
+                     cur-type
+                     (instantiate-pi-result forced prior-values))))
+    (values cur-core cur-type dictionary-metas)))
+
 (defun elaborate-application-infer
     (state context node &optional expected-type
      &key pipe-argument-type pipe-result-type)
@@ -3520,36 +3553,12 @@
       (multiple-value-bind (core-function function-type)
           (with-elaboration-state-slots state ((elaboration-state-threaded-allow-implicit nil))
             (elaborate-infer state context function-surface))
-        (let ((cur-core core-function)
-              (cur-type function-type)
-              (threaded-p (elaboration-state-threaded-allow-implicit state))
-              (dictionary-metas nil))
-          (loop while (pi-group-implicit-p cur-type)
-                do (let ((binders
-                           (core-pi-group-binders
-                            (sem-pi-group-term cur-type)))
-                         (prior-values nil)
-                         (core-arguments nil))
-                     (dolist (binder binders)
-                       (multiple-value-bind (meta-core meta-value)
-                           (elaborate-implicit-binder-meta
-                            state context cur-type binder prior-values
-                            (surface-span node))
-                         (when (eq (core-binder-role binder) :dictionary)
-                           (push (cons binder meta-value)
-                                 dictionary-metas))
-                         (push meta-core core-arguments)
-                         (setf prior-values
-                               (append prior-values (list meta-value)))))
-                     (setf cur-core
-                           (make-core-app-group
-                            :function cur-core
-                            :arguments (nreverse core-arguments)
-                            :span (surface-span node))
-                           cur-type
-                           (instantiate-pi-result cur-type prior-values))))
-          (setf core-function cur-core
-                function-type cur-type)
+        (let ((threaded-p (elaboration-state-threaded-allow-implicit state)))
+          (multiple-value-bind (inst-core inst-type dictionary-metas)
+              (instantiate-implicit-pi-groups
+               state context core-function function-type (surface-span node))
+            (setf core-function inst-core
+                  function-type inst-type)
         (unless (sem-pi-group-p function-type)
           (elaborate-fail :not-a-function
                           "function position does not have a PiGroup type"
@@ -3592,6 +3601,7 @@
                     (force-semantic-value
                      (instantiate-pi-result function-type placeholders)))))
             (when (and (sem-pi-group-p placeholder-result)
+                       (not (pi-group-implicit-p placeholder-result))
                        (= 1 (length (core-pi-group-binders
                                      (sem-pi-group-term placeholder-result)))))
               (let ((pipe-domain
@@ -3675,7 +3685,7 @@
                   (elaborate-threaded-saturate
                    state context result-core result-type
                    (surface-span node))
-                  (values result-core result-type)))))))))))
+                  (values result-core result-type))))))))))))
 
 (defun elaborate-projection-infer (state context node)
   (let* ((global-env (elaboration-state-global-env state))
@@ -3840,71 +3850,101 @@
              (if expected-type
                  (values (elaborate-check state context application expected-type)
                          expected-type)
-                 (elaborate-infer state context application)))))
+                 (elaborate-infer state context application))))
+         (try-pipe-hint ()
+           (multiple-value-bind (left-core left-type)
+               (elaborate-infer state context left)
+             (multiple-value-bind (right-core right-type)
+                 (elaborate-application-infer
+                  state context right nil
+                  :pipe-argument-type left-type
+                  :pipe-result-type expected-type)
+               (multiple-value-bind (inst-core inst-type)
+                   (instantiate-implicit-pi-groups
+                    state context right-core right-type span)
+                 (let ((forced-right-type
+                         (unwrap-semantic-multiplicity
+                          (force-semantic-value inst-type))))
+                   (unless (sem-pi-group-p forced-right-type)
+                     (elaborate-fail :not-a-function
+                                     "function position does not have a PiGroup type"
+                                     right
+                                     :span span
+                                     :actual inst-type
+                                     :term inst-core))
+                   (let* ((binders
+                            (core-pi-group-binders
+                             (sem-pi-group-term forced-right-type)))
+                          (expected-count (length binders)))
+                     (unless (= expected-count 1)
+                       (elaborate-fail :arity-mismatch
+                                       (format nil "expected ~D argument~:P, got 1"
+                                               expected-count)
+                                       right
+                                       :span span
+                                       :details (list :expected expected-count
+                                                      :actual 1)))
+                     (let* ((global-env (elaboration-state-global-env state))
+                            (depth (kernel-context-depth context))
+                            (domain (instantiate-pi-domain forced-right-type nil)))
+                       (ensure-elaborate-type-compatible
+                        state left-type domain context depth
+                        (or (surface-span left) span) left)
+                       (resolve-ready-constraints state)
+                       (let* ((left-value
+                                (safe-elaborate-evaluate-core
+                                 state left-core context global-env))
+                              (result-core
+                                (make-core-app-group
+                                 :function inst-core
+                                 :arguments (list left-core)
+                                 :span span))
+                              (result-type
+                                (instantiate-pi-result
+                                 forced-right-type (list left-value))))
+                         (record-verification-evidence-for-app-core
+                          state context result-core span)
+                         (when expected-type
+                           (ensure-elaborate-type-compatible
+                            state result-type expected-type context depth
+                            span right))
+                         (values result-core result-type))))))))))
     (unless (surface-application-p right)
       (return-from elaborate-pipe-application (fallback)))
-    (let ((cell-snapshots (capture-meta-cell-snapshots state)))
-      (multiple-value-bind (left-values left-ok)
-          (call-with-elaboration-state-snapshot
-           state
-           (lambda ()
-             (multiple-value-list (elaborate-infer state context left))))
-        (unless left-ok
-          (restore-meta-cell-snapshots cell-snapshots)
-          (return-from elaborate-pipe-application (fallback)))
-        (destructuring-bind (left-core left-type) left-values
-          (multiple-value-bind (right-core right-type)
-              (elaborate-application-infer
-               state context right nil
-               :pipe-argument-type left-type
-               :pipe-result-type expected-type)
-            (let ((forced-right-type
-                    (unwrap-semantic-multiplicity
-                     (force-semantic-value right-type))))
-              (unless (sem-pi-group-p forced-right-type)
-                (elaborate-fail :not-a-function
-                                "function position does not have a PiGroup type"
-                                right
-                                :span span
-                                :actual right-type
-                                :term right-core))
-              (let* ((binders
-                       (core-pi-group-binders
-                        (sem-pi-group-term forced-right-type)))
-                     (expected-count (length binders)))
-                (unless (= expected-count 1)
-                  (elaborate-fail :arity-mismatch
-                                  (format nil "expected ~D argument~:P, got 1"
-                                          expected-count)
-                                  right
-                                  :span span
-                                  :details (list :expected expected-count
-                                                 :actual 1)))
-                (let* ((global-env (elaboration-state-global-env state))
-                       (depth (kernel-context-depth context))
-                       (domain (instantiate-pi-domain forced-right-type nil)))
-                  (ensure-elaborate-type-compatible
-                   state left-type domain context depth
-                   (or (surface-span left) span) left)
-                  (resolve-ready-constraints state)
-                  (let* ((left-value
-                           (safe-elaborate-evaluate-core
-                            state left-core context global-env))
-                         (result-core
-                           (make-core-app-group
-                            :function right-core
-                            :arguments (list left-core)
-                            :span span))
-                         (result-type
-                           (instantiate-pi-result
-                            forced-right-type (list left-value))))
-                    (record-verification-evidence-for-app-core
-                     state context result-core span)
-                    (when expected-type
-                      (ensure-elaborate-type-compatible
-                       state result-type expected-type context depth
-                       span right))
-                    (values result-core result-type)))))))))))
+    (let ((fallback-snapshot (capture-elaboration-state state))
+          (fallback-cells (capture-meta-cell-snapshots state))
+          (*verification-evidence* *verification-evidence*))
+      (handler-case
+          (return-from elaborate-pipe-application (fallback))
+        ((or castam-elaboration-error core-type-error core-eval-error)
+         (fallback-error)
+          (restore-meta-cell-snapshots fallback-cells)
+          (restore-elaboration-state state fallback-snapshot)
+          ;; Only enter the pipe-hint path when right itself fails without left's type;
+          ;; if right already elaborated, preserve fallback's error from checking left.
+          (let ((right-snapshot (capture-elaboration-state state))
+                (right-cells (capture-meta-cell-snapshots state))
+                (*verification-evidence* *verification-evidence*))
+            (multiple-value-bind (ignored right-ok)
+                (call-with-elaboration-state-snapshot
+                 state
+                 (lambda () (elaborate-infer state context right)))
+              (declare (ignore ignored))
+              (restore-meta-cell-snapshots right-cells)
+              (restore-elaboration-state state right-snapshot)
+              (when right-ok
+                (error fallback-error))))
+          (let ((hint-snapshot (capture-elaboration-state state))
+                (hint-cells (capture-meta-cell-snapshots state))
+                (*verification-evidence* *verification-evidence*))
+            (handler-case
+                (try-pipe-hint)
+              ((or castam-elaboration-error core-type-error core-eval-error)
+               (hint-error)
+                (declare (ignore hint-error))
+                (restore-meta-cell-snapshots hint-cells)
+                (restore-elaboration-state state hint-snapshot)
+                (error fallback-error)))))))))
 
 (defun elaborate-pipe-check (state context node expected-type)
   (let* ((left (surface-infix-left node))
