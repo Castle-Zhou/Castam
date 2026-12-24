@@ -3,6 +3,10 @@
   (:export #:main
            #:run-cli
            #:run-repl
+           #:cli-parse-test-options
+           #:discover-test-files
+           #:run-test-target
+           #:run-test-command
            #:tokenize
            #:token
            #:token-kind

@@ -53,6 +53,7 @@
                  (:file "module")
                  (:file "format")
                  (:file "repl")
+                 (:file "test-runner")
                  (:module "lsp"
                   :serial t
                   :components ((:file "json")
@@ -85,6 +86,7 @@
                  (:file "stdlib")
                  (:file "format")
                  (:file "cli")
+                 (:file "test-runner")
                  (:file "repl")
                  (:file "numeric")
                  (:file "conformance")

@@ -7,6 +7,7 @@
   (write-line "Usage:" stream)
   (write-line "  castam run [project-root | file.ctm] [--module NAME] [--entry NAME] [-- ARGS...]" stream)
   (write-line "  castam check [project-root | file.ctm] [--module NAME]" stream)
+  (write-line "  castam test [project-root | file.test.ctm] [--filter SUBSTRING]" stream)
   (write-line "  castam repl [project-root] [--module NAME]" stream)
   (write-line "  castam fmt [--check] <file.ctm | directory>..." stream)
   (write-line "  castam lsp [--stdio]" stream)
@@ -212,6 +213,10 @@
                            :entry entry
                            :args program-args)
               output error-output))))
+      ((string= command "test")
+       (run-test-command arguments
+                         :output output
+                         :error-output error-output))
       ((string= command "repl")
        (multiple-value-bind (root module error)
            (cli-parse-repl-options arguments)
