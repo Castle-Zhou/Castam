@@ -21,7 +21,7 @@
   (cv-app-term (cv-global-term "std:S") (list argument)))
 
 (defun cv-level-max (left right)
-  (cv-app-term (cv-global-term "std:max") (list left right)))
+  (cv-app-term (cv-global-term "std:levelMax") (list left right)))
 
 (defun cv-definition (id kind body &key (pure-p t) (total-p t))
   (castam::make-core-definition
@@ -208,7 +208,7 @@
                (castam::core-term->s-expression
                 (castam::level->core succ))))
     (is (equal '(:app-group
-                 (:global "std:max")
+                 (:global "std:levelMax")
                  ((:app-group (:global "std:S") ((:global "std:Z")))
                   (:global "std:Z")))
                (castam::core-term->s-expression

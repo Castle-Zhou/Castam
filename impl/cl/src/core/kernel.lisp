@@ -269,7 +269,7 @@
                                      :runtime-representation :opaque-handle))
        (cons "std:Z" (definition "std:Z" :oracle nat nil))
        (cons "std:S" (definition "std:S" :oracle s-type nil))
-       (cons "std:max" (definition "std:max" :oracle max-type nil))
+       (cons "std:levelMax" (definition "std:levelMax" :oracle max-type nil))
        (cons "std:TypeUniverse"
              (definition "std:TypeUniverse" :function
                          type-universe-type type-universe-body))

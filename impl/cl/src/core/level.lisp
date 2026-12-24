@@ -139,7 +139,7 @@
            (semantic-value->level
             (first (sem-neutral-app-arguments (first spine))))))
          ((and (eq (sem-neutral-head-kind head) :global)
-               (equal (sem-neutral-head-value head) "std:max")
+               (equal (sem-neutral-head-value head) "std:levelMax")
                (= (length spine) 1)
                (sem-neutral-app-p (first spine))
                (= (length (sem-neutral-app-arguments (first spine))) 2))
@@ -178,7 +178,7 @@
                                        depth))))
     ((sem-level-max-p level)
      (make-core-app-group
-      :function (make-core-global :id "std:max")
+      :function (make-core-global :id "std:levelMax")
       :arguments (list (level->core-at (sem-level-max-left level) depth)
                        (level->core-at (sem-level-max-right level) depth))))
     ((sem-level-neutral-p level)

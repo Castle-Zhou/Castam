@@ -115,7 +115,7 @@
           (let ((argument (repl-core-level-integer (first arguments))))
             (and argument (1+ argument))))
          ((and (core-global-p function)
-               (string= (core-global-id function) "std:max")
+               (string= (core-global-id function) "std:levelMax")
                (= 2 (length arguments)))
           (let ((left (repl-core-level-integer (first arguments)))
                 (right (repl-core-level-integer (second arguments))))
