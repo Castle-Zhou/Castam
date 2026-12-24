@@ -46,7 +46,8 @@
   definitions
   global-env
   runtime-definitions
-  (oracles nil))
+  (oracles nil)
+  (module-sources nil))
 
 (defun empty-kernel-context ()
   (make-kernel-context))

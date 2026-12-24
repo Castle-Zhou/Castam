@@ -36,7 +36,11 @@
 (defstruct erased-lam
   params
   body
-  span)
+  span
+  (name nil)
+  (module nil)
+  (wf-step-p nil)
+  (implicit-wrapper-p nil))
 
 (defstruct erased-app
   function
@@ -97,7 +101,9 @@
 (defstruct erased-wf-rec
   step
   indices
-  span)
+  span
+  (name nil)
+  (module nil))
 
 (defstruct erased-definition
   id
@@ -105,11 +111,57 @@
 
 (defstruct erased-program
   definitions
-  (oracles nil))
+  (oracles nil)
+  (module-sources nil))
 
 (defstruct erase-context
   (kernel-context (empty-kernel-context))
-  (erased-flags nil))
+  (erased-flags nil)
+  (owner-id nil)
+  (owner-module nil)
+  (top-level-p nil))
+
+(defun runtime-module-from-id (id)
+  (when (stringp id)
+    (let ((colon (position #\: id)))
+      (when (and colon (plusp colon))
+        (subseq id 0 colon)))))
+
+(defun erase-short-type-name (term)
+  (typecase term
+    (core-global
+     (let* ((id (core-global-id term))
+            (colon (position #\: id)))
+       (if colon (subseq id (1+ colon)) id)))
+    (core-var "_")
+    (core-app-group
+     (format nil "~A(~{~A~^, ~})"
+             (erase-short-type-name (core-app-group-function term))
+             (mapcar #'erase-short-type-name (core-app-group-arguments term))))
+    (t "_")))
+
+(defun erase-display-owner-id (definition)
+  (let ((id (core-definition-id definition)))
+    (if (and (stringp id) (search ":$instance" id))
+        (let ((sig (core-definition-signature definition)))
+          (loop while (core-pi-group-p sig)
+                do (setf sig (core-pi-group-result sig)))
+          (if (core-app-group-p sig)
+              (erase-short-type-name sig)
+              id))
+        id)))
+
+(defun erase-context-with-owner (context owner-id &key (top-level-p nil)
+                                                    (owner-module nil owner-module-p))
+  (make-erase-context
+   :kernel-context (erase-context-kernel-context context)
+   :erased-flags (erase-context-erased-flags context)
+   :owner-id owner-id
+   :owner-module (if owner-module-p
+                     owner-module
+                     (or (erase-context-owner-module context)
+                         (runtime-module-from-id owner-id)))
+   :top-level-p top-level-p))
 
 (defun erase-context-depth (context)
   (kernel-context-depth (erase-context-kernel-context context)))
@@ -138,7 +190,10 @@
     (make-erase-context
      :kernel-context new-kernel-context
      :erased-flags (cons erased-p
-                         (erase-context-erased-flags context)))))
+                         (erase-context-erased-flags context))
+     :owner-id (erase-context-owner-id context)
+     :owner-module (erase-context-owner-module context)
+     :top-level-p (erase-context-top-level-p context))))
 
 (defun core-binder-erased-p (binder &optional domain)
   (or (eq (core-binder-relevance binder) :erased)
@@ -224,13 +279,28 @@
                              (list (make-sem-neutral-var old-depth))))))
     (let* ((result-type
              (instantiate-pi-result expected-type prior-values))
+           (ordered-params (nreverse runtime-params))
+           (implicit-wrapper-p
+             (and (null ordered-params) (plusp (length lambda-binders))))
+           (owner-id (erase-context-owner-id context))
+           (top-level-p (erase-context-top-level-p context))
+           (lam-name
+             (cond
+               ((and top-level-p owner-id) owner-id)
+               (owner-id (format nil "<lambda in ~A>" owner-id))
+               (t "<lambda>")))
+           (lam-module (or (erase-context-owner-module context)
+                           (runtime-module-from-id owner-id)))
+           (body-context
+             (erase-context-with-owner cur owner-id
+                                       :top-level-p implicit-wrapper-p))
            (erased-body
              (if (erasure-uninhabited-result-p result-type)
                  (make-erased-literal
                   :kind :integer
                   :value 0
                   :span (core-lam-group-span term))
-                 (erase-check cur (core-lam-group-body term)
+                 (erase-check body-context (core-lam-group-body term)
                               result-type global-env)))
            (entries (nreverse binder-entries))
            (binder-count (length entries)))
@@ -254,9 +324,12 @@
                             :span (or (core-binder-span binder)
                                       (core-lam-group-span term))))))))
       (make-erased-lam
-       :params (nreverse runtime-params)
+       :params ordered-params
        :body erased-body
-       :span (core-lam-group-span term)))))
+       :span (core-lam-group-span term)
+       :name lam-name
+       :module lam-module
+       :implicit-wrapper-p implicit-wrapper-p))))
 
 (defun erase-record-value-check (context term expected-type global-env)
   (let* ((fields
@@ -284,9 +357,20 @@
                        (append prior-values
                                (list (eval-core entry-term env global-env))))
                  (unless erased-p
-                   (push (erase-check context entry-term
-                                      field-type global-env)
-                         erased-entries))))
+                   (let* ((owner-id (erase-context-owner-id context))
+                          (field-name (core-field-name field))
+                          (field-owner
+                            (if (and owner-id field-name)
+                                (format nil "~A.~A" owner-id field-name)
+                                owner-id))
+                          (field-context
+                            (erase-context-with-owner
+                             context field-owner
+                             :top-level-p (and (erase-context-top-level-p context)
+                                               field-name t))))
+                     (push (erase-check field-context entry-term
+                                        field-type global-env)
+                           erased-entries)))))
       (make-erased-record-value
        :entries (nreverse erased-entries)
        :span (core-record-value-span term)))))
@@ -573,7 +657,10 @@
         (setf extended
               (make-erase-context
                :kernel-context new-kernel-context
-               :erased-flags (erase-context-erased-flags extended))))
+               :erased-flags (erase-context-erased-flags extended)
+               :owner-id (erase-context-owner-id extended)
+               :owner-module (erase-context-owner-module extended)
+               :top-level-p nil)))
       (let* ((motive-term (core-case-motive term))
              (branch-result-type
                (if motive-term
@@ -625,7 +712,10 @@
              (cur-context
                (make-erase-context
                 :kernel-context refined-kctx
-                :erased-flags (erase-context-erased-flags context))))
+                :erased-flags (erase-context-erased-flags context)
+                :owner-id (erase-context-owner-id context)
+                :owner-module (erase-context-owner-module context)
+                :top-level-p nil)))
         (loop for ib in index-binders
               for ib-type in plan-index-types
               do (setf cur-context (erase-kernel-extend cur-context ib ib-type t)))
@@ -784,7 +874,19 @@
       (dolist (pair (reverse erased-entries))
         (let* ((entry (first pair))
                (type-value (second pair))
-               (body (erase-check cur-context
+               (entry-name (core-rec-entry-name entry))
+               (owner-id (erase-context-owner-id cur-context))
+               (mod-name (runtime-module-from-id owner-id))
+               (entry-owner
+                 (cond
+                   ((and mod-name entry-name)
+                    (format nil "~A:~A" mod-name entry-name))
+                   (entry-name entry-name)
+                   (t owner-id)))
+               (entry-context
+                 (erase-context-with-owner cur-context entry-owner
+                                           :top-level-p t))
+               (body (erase-check entry-context
                                   (core-rec-entry-body entry)
                                   type-value
                                   global-env)))
@@ -867,10 +969,20 @@
              do (unless (core-binder-erased-p binder domain)
                   (push (erase-check context index-term domain global-env)
                         erased-indices)))
-       (make-erased-wf-rec
-        :step (erase-check context step-term step-type global-env)
-        :indices (nreverse erased-indices)
-        :span (core-wf-rec-span term))))
+       (let* ((owner-id (erase-context-owner-id context))
+              (mod-name (or (erase-context-owner-module context)
+                            (runtime-module-from-id owner-id)))
+              (step-context
+                (erase-context-with-owner context owner-id :top-level-p t))
+              (erased-step (erase-check step-context step-term step-type global-env)))
+         (when (erased-lam-p erased-step)
+           (setf (erased-lam-wf-step-p erased-step) t))
+         (make-erased-wf-rec
+          :step erased-step
+          :indices (nreverse erased-indices)
+          :span (core-wf-rec-span term)
+          :name owner-id
+          :module mod-name))))
     (core-refl
      (erasure-error :proof-term-in-runtime
                     "Refl proof term reached runtime erasure"
@@ -989,14 +1101,19 @@
                 (type-level-signature-p declared-type)
                 (core-definition-result-erased-p definition)
                 (erased-result-signature-p declared-type))
-      (let* ((context (make-erase-context))
+      (let* ((def-id (core-definition-id definition))
+             (display-owner (erase-display-owner-id definition))
+             (context (make-erase-context
+                       :owner-id display-owner
+                       :owner-module (runtime-module-from-id def-id)
+                       :top-level-p t))
              (erased-body
                (erase-check context
                             (core-definition-body definition)
                             declared-type
                             global-env)))
         (make-erased-definition
-         :id (core-definition-id definition)
+         :id def-id
          :body erased-body)))))
 
 (defun ensure-prelude-erased-definitions (snapshot global-env)
@@ -1033,4 +1150,5 @@
                (push erased erased-definitions)))))))
     (make-erased-program
      :definitions (nreverse erased-definitions)
-     :oracles (checked-program-oracles checked-program))))
+     :oracles (checked-program-oracles checked-program)
+     :module-sources (checked-program-module-sources checked-program))))

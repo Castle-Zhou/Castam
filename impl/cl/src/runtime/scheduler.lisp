@@ -9,24 +9,75 @@
   (ffi-handle-counter 0)
   (random-state (make-random-state t)))
 
+(defparameter *runtime-tail-call-ring-capacity* 4)
+
+(defstruct runtime-stack-frame
+  name
+  module
+  path
+  span
+  (tail-p nil)
+  (elided-tail-count nil))
+
+(defstruct runtime-tail-ring
+  (entries (make-array *runtime-tail-call-ring-capacity* :initial-element nil))
+  (cursor 0)
+  (count 0)
+  (total 0))
+
+(defun runtime-tail-ring-push (ring frame)
+  (let* ((entries (runtime-tail-ring-entries ring))
+         (cap (length entries))
+         (pos (runtime-tail-ring-cursor ring)))
+    (setf (aref entries pos) frame
+          (runtime-tail-ring-cursor ring) (mod (1+ pos) cap)
+          (runtime-tail-ring-count ring)
+          (min cap (1+ (runtime-tail-ring-count ring))))
+    (incf (runtime-tail-ring-total ring))
+    ring))
+
+(defun runtime-tail-ring-newest-first (ring)
+  (when (and ring (plusp (runtime-tail-ring-count ring)))
+    (let* ((entries (runtime-tail-ring-entries ring))
+           (cap (length entries))
+           (count (runtime-tail-ring-count ring))
+           (cursor (runtime-tail-ring-cursor ring))
+           (result nil))
+      (loop for offset from 1 to count
+            do (let ((idx (mod (- cursor offset) cap)))
+                 (push (aref entries idx) result)))
+      (nreverse result))))
+
 (define-condition runtime-error (error)
   ((code :initarg :code :reader runtime-error-code)
    (message :initarg :message :reader runtime-error-message)
-   (span :initarg :span :initform nil :reader runtime-error-span)
+   (span :initarg :span :initform nil :accessor runtime-error-span)
    (term :initarg :term :initform nil :reader runtime-error-term)
-   (value :initarg :value :initform nil :reader runtime-error-value))
+   (value :initarg :value :initform nil :reader runtime-error-value)
+   (stack-trace :initarg :stack-trace :initform nil :accessor runtime-error-stack-trace)
+   (actor-info :initarg :actor-info :initform nil :accessor runtime-error-actor-info)
+   (error-path :initarg :error-path :initform nil :accessor runtime-error-path)
+   (error-source :initarg :error-source :initform nil :accessor runtime-error-source))
   (:report (lambda (condition stream)
              (format stream "Runtime error (~A): ~A"
                      (runtime-error-code condition)
                      (runtime-error-message condition)))))
 
-(defun signal-runtime-error (code message &key span term value)
+(defun signal-runtime-error (code message &key span term value stack-trace actor-info)
   (error 'runtime-error
          :code code
          :message message
-         :span span
-         :term term
-         :value value))
+         :span (or span (and (span-p term) term))
+         :term (if (span-p term) nil term)
+         :value value
+         :stack-trace stack-trace
+         :actor-info actor-info))
+
+(defstruct continuation-call-return
+  caller-name
+  caller-module
+  call-span
+  (tail-ring nil))
 
 (defstruct continuation-app-function
   arguments
@@ -134,10 +185,13 @@
       :span (rt-cell-span cell)))
     (:uninitialized
      (setf (rt-cell-state cell) :evaluating)
-     (let ((value (eval-erased-term (rt-cell-body cell)
-                                    (rt-cell-program cell)
-                                    (rt-cell-env cell)
-                                    exec)))
+     (let ((value (eval-erased-term-in-scheduler
+                   (rt-cell-body cell)
+                   (rt-cell-program cell)
+                   (rt-cell-env cell)
+                   exec
+                   (rt-cell-name cell)
+                   (rt-cell-span cell))))
        (setf (rt-cell-value cell) value
              (rt-cell-state cell) :ready)
        value))
@@ -190,7 +244,9 @@
             (append arguments
                     (list (make-rt-wf-rec :step step
                                           :arity arity
-                                          :span (rt-wf-rec-span function))))
+                                          :span (rt-wf-rec-span function)
+                                          :name (rt-wf-rec-name function)
+                                          :module (rt-wf-rec-module function))))
             term exec))))
       (t
        (signal-runtime-error :not-a-function
@@ -239,20 +295,248 @@
   (status :ready)
   (kind :main)
   actor
-  result)
+  result
+  (current-fn nil)
+  (current-module nil)
+  (current-span nil)
+  (active-primitive nil)
+  (root-tail-ring nil)
+  (parent-task nil)
+  (parent-call-span nil))
 
 (defstruct runtime-scheduler
   context
   (ready (make-runtime-queue))
   (task-counter 0))
 
-(defun runtime-create-task (scheduler term env &key (kind :main) actor)
+(defun runtime-create-task (scheduler term env
+                            &key (kind :main) actor
+                              current-fn current-module current-span
+                              parent-task parent-call-span)
   (make-runtime-task
    :id (incf (runtime-scheduler-task-counter scheduler))
    :control term
    :env env
    :kind kind
-   :actor actor))
+   :actor actor
+   :current-fn current-fn
+   :current-module current-module
+   :current-span current-span
+   :parent-task parent-task
+   :parent-call-span parent-call-span))
+
+(defun runtime-module-source-entry (program module-name)
+  (when (and program module-name)
+    (cdr (assoc module-name (erased-program-module-sources program)
+                :test #'string=))))
+
+(defun runtime-module-path (program module-name)
+  (car (runtime-module-source-entry program module-name)))
+
+(defun runtime-module-source (program module-name)
+  (cdr (runtime-module-source-entry program module-name)))
+
+(defun runtime-erased-term-span (term)
+  (typecase term
+    (erased-var (erased-var-span term))
+    (erased-global (erased-global-span term))
+    (erased-literal (erased-literal-span term))
+    (erased-lam (erased-lam-span term))
+    (erased-app (erased-app-span term))
+    (erased-record-value (erased-record-value-span term))
+    (erased-projection (erased-projection-span term))
+    (erased-let (erased-let-span term))
+    (erased-release (erased-release-span term))
+    (erased-constructor (erased-constructor-span term))
+    (erased-case (erased-case-span term))
+    (erased-rec-group (erased-rec-group-span term))
+    (erased-wf-rec (erased-wf-rec-span term))
+    (t nil)))
+
+(defun runtime-append-tail-ring-frames (ring program accumulator)
+  (when ring
+    (dolist (tf (runtime-tail-ring-newest-first ring))
+      (push (make-runtime-stack-frame
+             :name (runtime-stack-frame-name tf)
+             :module (runtime-stack-frame-module tf)
+             :path (runtime-module-path program (runtime-stack-frame-module tf))
+             :span (runtime-stack-frame-span tf)
+             :tail-p t)
+            accumulator))
+    (let ((elided (- (runtime-tail-ring-total ring)
+                     (runtime-tail-ring-count ring))))
+      (when (plusp elided)
+        (push (make-runtime-stack-frame :elided-tail-count elided)
+              accumulator))))
+  accumulator)
+
+(defun runtime-collect-stack-trace (task error-span program)
+  (let ((frames nil)
+        (cur-task task)
+        (cur-span error-span))
+    (loop while cur-task
+          do (let* ((cur-fn (runtime-task-current-fn cur-task))
+                    (cur-mod (runtime-task-current-module cur-task))
+                    (active-prim (runtime-task-active-primitive cur-task))
+                    (effective-span
+                      (or cur-span
+                          (runtime-task-current-span cur-task)
+                          (runtime-erased-term-span
+                           (runtime-task-control cur-task)))))
+               (cond
+                 (cur-fn
+                  (push (make-runtime-stack-frame
+                         :name cur-fn
+                         :module cur-mod
+                         :path (runtime-module-path program cur-mod)
+                         :span effective-span)
+                        frames))
+                 (active-prim
+                  (let ((prim-mod (runtime-module-from-id active-prim)))
+                    (push (make-runtime-stack-frame
+                           :name active-prim
+                           :module prim-mod
+                           :path (runtime-module-path program prim-mod)
+                           :span effective-span)
+                          frames))))
+               (dolist (frame (runtime-task-continuation cur-task))
+                 (when (continuation-call-return-p frame)
+                   (setf frames
+                         (runtime-append-tail-ring-frames
+                          (continuation-call-return-tail-ring frame)
+                          program frames))
+                   (let ((caller-mod (continuation-call-return-caller-module frame)))
+                     (push (make-runtime-stack-frame
+                            :name (continuation-call-return-caller-name frame)
+                            :module caller-mod
+                            :path (runtime-module-path program caller-mod)
+                            :span (continuation-call-return-call-span frame))
+                           frames))))
+               (setf frames
+                     (runtime-append-tail-ring-frames
+                      (runtime-task-root-tail-ring cur-task)
+                      program frames))
+               (setf cur-span (runtime-task-parent-call-span cur-task)
+                     cur-task (runtime-task-parent-task cur-task))))
+    (nreverse frames)))
+
+(defun attach-runtime-error-context (condition task exec)
+  (when (null (runtime-error-stack-trace condition))
+    (let* ((program (and exec
+                         (runtime-exec-context exec)
+                         (runtime-context-program (runtime-exec-context exec))))
+           (error-span
+             (or (runtime-error-span condition)
+                 (and (span-p (runtime-error-term condition))
+                      (runtime-error-term condition))
+                 (runtime-task-current-span task)
+                 (runtime-erased-term-span (runtime-task-control task))))
+           (frames (runtime-collect-stack-trace task error-span program)))
+      (when (and error-span (null (runtime-error-span condition)))
+        (setf (runtime-error-span condition) error-span))
+      (setf (runtime-error-stack-trace condition) frames)
+      (when (and (eq (runtime-task-kind task) :actor-handler)
+                 (runtime-task-actor task))
+        (let* ((actor (runtime-task-actor task))
+               (spawn-mod (rt-actor-state-spawn-module actor)))
+          (setf (runtime-error-actor-info condition)
+                (list :id (rt-actor-state-id actor)
+                      :spawn-span (rt-actor-state-spawn-span actor)
+                      :spawn-path (runtime-module-path program spawn-mod)))))
+      (let* ((top-frame (find-if (lambda (f)
+                                   (null (runtime-stack-frame-elided-tail-count f)))
+                                 frames))
+             (top-mod (and top-frame (runtime-stack-frame-module top-frame)))
+             (mod-path (runtime-module-path program top-mod))
+             (mod-source (runtime-module-source program top-mod)))
+        (when (and mod-path (null (runtime-error-path condition)))
+          (setf (runtime-error-path condition) mod-path))
+        (when (and mod-source (null (runtime-error-source condition)))
+          (setf (runtime-error-source condition) mod-source))))))
+
+(defun runtime-record-call-transition (task callee-name callee-module call-span)
+  (let ((cur-fn (runtime-task-current-fn task))
+        (cur-mod (runtime-task-current-module task))
+        (cont (runtime-task-continuation task)))
+    (cond
+      ((null cur-fn)
+       (setf (runtime-task-current-fn task) callee-name
+             (runtime-task-current-module task) callee-module))
+      ((or (null cont) (continuation-call-return-p (first cont)))
+       ;; True tail call: do not grow continuation stack; push to fixed ring buffer.
+       (let ((ring
+               (if (and cont (continuation-call-return-p (first cont)))
+                   (or (continuation-call-return-tail-ring (first cont))
+                       (setf (continuation-call-return-tail-ring (first cont))
+                             (make-runtime-tail-ring)))
+                   (or (runtime-task-root-tail-ring task)
+                       (setf (runtime-task-root-tail-ring task)
+                             (make-runtime-tail-ring))))))
+         (runtime-tail-ring-push
+          ring
+          (make-runtime-stack-frame
+           :name cur-fn
+           :module cur-mod
+           :span call-span
+           :tail-p t)))
+       (setf (runtime-task-current-fn task) callee-name
+             (runtime-task-current-module task) callee-module))
+      (t
+       ;; Non-tail call: push lightweight return frame to restore caller on return.
+       (push (make-continuation-call-return
+              :caller-name cur-fn
+              :caller-module cur-mod
+              :call-span call-span)
+             (runtime-task-continuation task))
+       (setf (runtime-task-current-fn task) callee-name
+             (runtime-task-current-module task) callee-module)))))
+
+(defun runtime-apply-in-task (task function arguments call-span exec
+                              &key (wf-entry-p nil))
+  (setf (runtime-task-current-span task) call-span)
+  (let* ((resolved (if (rt-cell-p function)
+                       (runtime-force-cell function exec)
+                       function))
+         (prim-name (cond
+                      ((rt-primitive-p resolved) (rt-primitive-name resolved))
+                      ((rt-foreign-p resolved) (rt-foreign-id resolved))
+                      (t nil))))
+    (setf (runtime-task-active-primitive task) prim-name)
+    (unwind-protect
+         (multiple-value-bind (next-term next-env produced-p produced)
+             (runtime-apply-step resolved arguments call-span exec)
+           (if produced-p
+               (runtime-task-produce task produced)
+               (progn
+                 (cond
+                   ((rt-closure-p resolved)
+                    (cond
+                      ((rt-closure-implicit-wrapper-p resolved) nil)
+                      ((and wf-entry-p (rt-closure-wf-step-p resolved))
+                       (unless (runtime-task-current-fn task)
+                         (setf (runtime-task-current-fn task)
+                               (rt-closure-name resolved)
+                               (runtime-task-current-module task)
+                               (rt-closure-module resolved))))
+                      (t
+                       (runtime-record-call-transition
+                        task
+                        (or (rt-closure-name resolved) "<lambda>")
+                        (rt-closure-module resolved)
+                        call-span))))
+                   ((rt-wf-rec-p resolved)
+                    (let* ((step (rt-wf-rec-step resolved))
+                           (name (or (rt-wf-rec-name resolved)
+                                     (and (rt-closure-p step)
+                                          (rt-closure-name step))
+                                     "<wfRec>"))
+                           (mod (or (rt-wf-rec-module resolved)
+                                    (and (rt-closure-p step)
+                                         (rt-closure-module step)))))
+                      (runtime-record-call-transition
+                       task name mod call-span))))
+                 (runtime-task-enter task next-term next-env))))
+      (setf (runtime-task-active-primitive task) nil))))
 
 (defun runtime-enqueue-ready (scheduler task)
   (setf (runtime-task-status task) :ready)
@@ -561,7 +845,7 @@
     (runtime-actor-wake-blocked-senders scheduler actor)
     (runtime-actor-drain scheduler actor)))
 
-(defun runtime-spawn-actor (initial handler &optional session)
+(defun runtime-spawn-actor (initial handler &optional session spawn-span spawn-module)
   (let ((actor
           (make-rt-actor-state
            :id (incf (runtime-session-actor-counter
@@ -569,6 +853,8 @@
            :handler handler
            :state initial
            :io (runtime-make-io-witness)
+           :spawn-span spawn-span
+           :spawn-module spawn-module
            :mailbox-capacity (max 1 *mailbox-capacity*))))
     (make-rt-record
      :slots (list (runtime-make-io-witness)
@@ -637,8 +923,12 @@
                :scheduler scheduler
                :current-task task)))
     (setf (runtime-task-status task) :running)
-    (catch 'runtime-task-suspend
-      (loop
+    (handler-bind
+        ((runtime-error
+           (lambda (condition)
+             (attach-runtime-error-context condition task exec))))
+      (catch 'runtime-task-suspend
+        (loop
         (if (not (runtime-task-returning task))
             (let ((control (runtime-task-control task))
                   (env (runtime-task-env task)))
@@ -709,7 +999,11 @@
                   (make-rt-closure
                    :params (erased-lam-params control)
                    :body (erased-lam-body control)
-                   :env env)))
+                   :env env
+                   :name (erased-lam-name control)
+                   :module (erased-lam-module control)
+                   :wf-step-p (erased-lam-wf-step-p control)
+                   :implicit-wrapper-p (erased-lam-implicit-wrapper-p control))))
                 (erased-constructor
                  (let ((arguments (erased-constructor-arguments control)))
                    (if (null arguments)
@@ -816,20 +1110,20 @@
                            task (runtime-task-value task) scheduler))
                   (let ((frame (pop (runtime-task-continuation task))))
                     (typecase frame
+                      (continuation-call-return
+                       (setf (runtime-task-current-fn task)
+                             (continuation-call-return-caller-name frame)
+                             (runtime-task-current-module task)
+                             (continuation-call-return-caller-module frame)))
                       (continuation-app-function
                        (let ((arguments
                                (continuation-app-function-arguments frame))
                              (frame-env
                                (continuation-app-function-env frame)))
                          (if (null arguments)
-                             (multiple-value-bind
-                                   (next-term next-env produced-p produced)
-                                 (runtime-apply-step
-                                  (runtime-task-value task) nil
-                                  (continuation-app-function-span frame) exec)
-                               (if produced-p
-                                   (runtime-task-produce task produced)
-                                   (runtime-task-enter task next-term next-env)))
+                             (runtime-apply-in-task
+                              task (runtime-task-value task) nil
+                              (continuation-app-function-span frame) exec)
                              (progn
                                (push (make-continuation-app-argument
                                       :function (runtime-task-value task)
@@ -863,15 +1157,11 @@
                                      (runtime-task-continuation task))
                                (runtime-task-enter
                                 task (first remaining) frame-env))
-                             (multiple-value-bind
-                                   (next-term next-env produced-p produced)
-                                 (runtime-apply-step
-                                  (continuation-app-argument-function frame)
-                                  evaluated
-                                  (continuation-app-argument-span frame) exec)
-                               (if produced-p
-                                   (runtime-task-produce task produced)
-                                   (runtime-task-enter task next-term next-env))))))
+                             (runtime-apply-in-task
+                              task
+                              (continuation-app-argument-function frame)
+                              evaluated
+                              (continuation-app-argument-span frame) exec))))
                       (continuation-record
                        (let ((frame-env (continuation-record-env frame))
                              (evaluated
@@ -1002,18 +1292,18 @@
                              (frame-env (continuation-wf-rec-step-env frame))
                              (frame-span (continuation-wf-rec-step-span frame)))
                          (if (null indices)
-                             (multiple-value-bind
-                                   (next-term next-env produced-p produced)
-                                 (runtime-apply-step
-                                  step-val
-                                  (list (make-rt-wf-rec
-                                         :step step-val
-                                         :arity 0
-                                         :span frame-span))
-                                  frame-span exec)
-                               (if produced-p
-                                   (runtime-task-produce task produced)
-                                   (runtime-task-enter task next-term next-env)))
+                             (runtime-apply-in-task
+                              task
+                              step-val
+                              (list (make-rt-wf-rec
+                                     :step step-val
+                                     :arity 0
+                                     :span frame-span
+                                     :name (and (rt-closure-p step-val)
+                                                (rt-closure-name step-val))
+                                     :module (and (rt-closure-p step-val)
+                                                  (rt-closure-module step-val))))
+                              frame-span exec :wf-entry-p t)
                              (progn
                                (push (make-continuation-wf-rec-indices
                                       :step step-val
@@ -1032,19 +1322,19 @@
                              (frame-span (continuation-wf-rec-indices-span frame)))
                          (if (null remaining)
                              (let ((args (nreverse evaluated)))
-                               (multiple-value-bind
-                                     (next-term next-env produced-p produced)
-                                   (runtime-apply-step
-                                    step-val
-                                    (append args
-                                            (list (make-rt-wf-rec
-                                                   :step step-val
-                                                   :arity (length args)
-                                                   :span frame-span)))
-                                    frame-span exec)
-                                 (if produced-p
-                                     (runtime-task-produce task produced)
-                                     (runtime-task-enter task next-term next-env))))
+                               (runtime-apply-in-task
+                                task
+                                step-val
+                                (append args
+                                        (list (make-rt-wf-rec
+                                               :step step-val
+                                               :arity (length args)
+                                               :span frame-span
+                                               :name (and (rt-closure-p step-val)
+                                                          (rt-closure-name step-val))
+                                               :module (and (rt-closure-p step-val)
+                                                            (rt-closure-module step-val)))))
+                                frame-span exec :wf-entry-p t))
                              (progn
                                (push (make-continuation-wf-rec-indices
                                       :step step-val
@@ -1057,7 +1347,7 @@
                       (t
                        (signal-runtime-error
                         :internal-invariant
-                        "unknown continuation frame")))))))))))
+                        "unknown continuation frame"))))))))))))
 
 (defun run-scheduler-until (scheduler target)
   (loop
@@ -1071,15 +1361,29 @@
          :value target))
       (execute-runtime-task next scheduler))))
 
-(defun eval-erased-term-in-scheduler (term program env &optional exec)
+(defun eval-erased-term-in-scheduler (term program env
+                                      &optional exec init-name init-span)
   (if (and exec (runtime-exec-scheduler exec))
       (let* ((scheduler (runtime-exec-scheduler exec))
-             (task (runtime-create-task scheduler term env :kind :nested)))
+             (parent (runtime-exec-current-task exec))
+             (task (runtime-create-task
+                    scheduler term env
+                    :kind :nested
+                    :current-fn init-name
+                    :current-module (runtime-module-from-id init-name)
+                    :current-span init-span
+                    :parent-task parent
+                    :parent-call-span init-span)))
         (runtime-enqueue-ready scheduler task)
         (run-scheduler-until scheduler task))
       (let* ((context (or (and exec (runtime-exec-context exec))
                           (new-runtime-context program)))
              (scheduler (make-runtime-scheduler :context context))
-             (task (runtime-create-task scheduler term env :kind :main)))
+             (task (runtime-create-task
+                    scheduler term env
+                    :kind :main
+                    :current-fn init-name
+                    :current-module (runtime-module-from-id init-name)
+                    :current-span init-span)))
         (runtime-enqueue-ready scheduler task)
         (run-scheduler-until scheduler task))))

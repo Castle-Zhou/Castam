@@ -1485,9 +1485,14 @@
        (oracle-require-arguments-count arguments 3 term)
        (let ((io (oracle-require-io (nth 0 arguments) term))
              (initial-state (nth 1 arguments))
-             (handler (nth 2 arguments)))
+             (handler (nth 2 arguments))
+             (current-task (and exec (runtime-exec-current-task exec))))
          (declare (ignore io))
-         (runtime-spawn-actor initial-state handler (runtime-exec-session exec))))
+         (runtime-spawn-actor
+          initial-state handler (runtime-exec-session exec)
+          (if (span-p term) term nil)
+          (and current-task
+               (runtime-task-current-module current-task)))))
       ((string= name "std:actorSend")
        (oracle-require-arguments-count arguments 3 term)
        (let* ((actor (oracle-require-actor-handle (nth 0 arguments) term))

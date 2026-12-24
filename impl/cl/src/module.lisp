@@ -593,7 +593,19 @@
                                 (append oracle-bindings
                                         module-oracle-bindings)))))))))
         (when final-checked
-          (setf (checked-program-oracles final-checked) oracle-bindings))
+          (setf (checked-program-oracles final-checked) oracle-bindings)
+          (let ((sources nil))
+            (dolist (source order)
+              (push (cons (module-source-name source)
+                          (cons (module-source-analysis-path source)
+                                (module-source-analysis-source source)))
+                    sources))
+            (when (and (boundp '*prelude-source*) *prelude-source*)
+              (push (cons "std"
+                          (cons "stdlib/prelude.ctm" *prelude-source*))
+                    sources))
+            (setf (checked-program-module-sources final-checked)
+                  (nreverse sources))))
         (let* ((target
                  (find module-name order
                        :key #'module-source-name :test #'string=))

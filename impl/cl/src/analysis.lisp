@@ -46,15 +46,21 @@
    :path *diagnostic-path*))
 
 (defun runtime-error->diagnostic (condition)
-  (make-diagnostic
-   :phase :runtime
-   :code (runtime-error-code condition)
-   :message (runtime-error-message condition)
-   :span (runtime-error-span condition)
-   :term (runtime-error-term condition)
-   :actual (runtime-error-value condition)
-   :source *diagnostic-source*
-   :path *diagnostic-path*))
+  (let ((details nil))
+    (when (runtime-error-actor-info condition)
+      (setf details (list* :actor-info (runtime-error-actor-info condition) details)))
+    (when (runtime-error-stack-trace condition)
+      (setf details (list* :stack-trace (runtime-error-stack-trace condition) details)))
+    (make-diagnostic
+     :phase :runtime
+     :code (runtime-error-code condition)
+     :message (runtime-error-message condition)
+     :span (runtime-error-span condition)
+     :term (runtime-error-term condition)
+     :actual (runtime-error-value condition)
+     :details details
+     :source (or (runtime-error-source condition) *diagnostic-source*)
+     :path (or (runtime-error-path condition) *diagnostic-path*))))
 
 (defun condition->diagnostic (condition)
   (cond

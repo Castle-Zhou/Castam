@@ -10423,7 +10423,21 @@
                               :global-env (elaboration-state-global-env state)
                               :runtime-definitions
                               (append prelude-definitions prior-definitions
-                                      user-definitions)))
+                                      user-definitions)
+                              :module-sources
+                              (let ((entries nil))
+                                (when (or *diagnostic-path* *diagnostic-source*)
+                                  (push (cons module-name
+                                              (cons *diagnostic-path*
+                                                    *diagnostic-source*))
+                                        entries))
+                                (when (and (boundp '*prelude-source*)
+                                           *prelude-source*)
+                                  (push (cons "std"
+                                              (cons "stdlib/prelude.ctm"
+                                                    *prelude-source*))
+                                        entries))
+                                (nreverse entries))))
                            (interface
                              (make-module-interface
                               :name module-name

@@ -142,6 +142,129 @@
                          (setf pending
                                (append pending (list new-cell))))))))))))
 
+(defparameter *runtime-stack-trace-max-frames* 32)
+(defparameter *runtime-stack-trace-head-frames* 24)
+(defparameter *runtime-stack-trace-tail-frames* 8)
+
+(defun runtime-stack-frame-equal-p (left right)
+  (and (null (runtime-stack-frame-elided-tail-count left))
+       (null (runtime-stack-frame-elided-tail-count right))
+       (equal (runtime-stack-frame-name left)
+              (runtime-stack-frame-name right))
+       (equal (runtime-stack-frame-path left)
+              (runtime-stack-frame-path right))
+       (eq (not (null (runtime-stack-frame-tail-p left)))
+           (not (null (runtime-stack-frame-tail-p right))))
+       (let ((ls (runtime-stack-frame-span left))
+             (rs (runtime-stack-frame-span right)))
+         (if (and ls rs)
+             (and (eql (span-start-line ls) (span-start-line rs))
+                  (eql (span-start-column ls) (span-start-column rs)))
+             (and (null ls) (null rs))))))
+
+(defun fold-runtime-stack-frames (frames)
+  (let ((result nil)
+        (cursor frames))
+    (loop while cursor
+          do (let ((head (first cursor)))
+               (if (runtime-stack-frame-elided-tail-count head)
+                   (progn
+                     (push (list :elided-tail
+                                 (runtime-stack-frame-elided-tail-count head))
+                           result)
+                     (setf cursor (rest cursor)))
+                   (let ((count 1)
+                         (next (rest cursor)))
+                     (loop while (and next
+                                      (runtime-stack-frame-equal-p head (first next)))
+                           do (incf count)
+                              (setf next (rest next)))
+                     (cond
+                       ((>= count 3)
+                        (push (list :frame head) result)
+                        (push (list :repeated (1- count)) result))
+                       (t
+                        (loop repeat count
+                              do (push (list :frame head) result))))
+                     (setf cursor next)))))
+    (nreverse result)))
+
+(defun truncate-runtime-stack-entries (entries)
+  (let ((total (length entries)))
+    (if (<= total *runtime-stack-trace-max-frames*)
+        entries
+        (let* ((head-n (min *runtime-stack-trace-head-frames* total))
+               (tail-n (min *runtime-stack-trace-tail-frames*
+                            (max 0 (- total head-n))))
+               (omitted (- total head-n tail-n)))
+          (append (subseq entries 0 head-n)
+                  (list (list :omitted omitted))
+                  (subseq entries (- total tail-n)))))))
+
+(defun write-runtime-stack-trace (details stream)
+  (let ((actor-info (getf details :actor-info))
+        (frames (getf details :stack-trace)))
+    (when actor-info
+      (let* ((actor-id (getf actor-info :id))
+             (spawn-span (getf actor-info :spawn-span))
+             (spawn-path (getf actor-info :spawn-path)))
+        (cond
+          ((and spawn-path spawn-span)
+           (format stream "  in actor #~D (spawned at ~A:~D:~D)~%"
+                   actor-id spawn-path
+                   (span-start-line spawn-span)
+                   (span-start-column spawn-span)))
+          (spawn-span
+           (format stream "  in actor #~D (spawned at ~D:~D)~%"
+                   actor-id
+                   (span-start-line spawn-span)
+                   (span-start-column spawn-span)))
+          (t
+           (format stream "  in actor #~D~%" actor-id)))))
+    (when frames
+      (let ((entries (truncate-runtime-stack-entries
+                      (fold-runtime-stack-frames frames))))
+        (format stream "  stack trace:~%")
+        (dolist (entry entries)
+          (ecase (first entry)
+            (:frame
+             (let* ((frame (second entry))
+                    (name (or (runtime-stack-frame-name frame) "<unknown>"))
+                    (path (runtime-stack-frame-path frame))
+                    (span (runtime-stack-frame-span frame))
+                    (tail-suffix (if (runtime-stack-frame-tail-p frame)
+                                     " [tail call]"
+                                     "")))
+               (cond
+                 ((and path span)
+                  (format stream "    at ~A (~A:~D:~D)~A~%"
+                          name path
+                          (span-start-line span)
+                          (span-start-column span)
+                          tail-suffix))
+                 (span
+                  (format stream "    at ~A (~D:~D)~A~%"
+                          name
+                          (span-start-line span)
+                          (span-start-column span)
+                          tail-suffix))
+                 (path
+                  (format stream "    at ~A (~A)~A~%"
+                          name path tail-suffix))
+                 (t
+                  (format stream "    at ~A~A~%" name tail-suffix)))))
+            (:repeated
+             (let ((count (second entry)))
+               (format stream "    ... repeated ~D time~P ...~%" count count)))
+            (:elided-tail
+             (let ((count (second entry)))
+               (format stream "    ... (~D earlier tail call~P elided)~%"
+                       count count)))
+            (:omitted
+             (let ((count (second entry)))
+               (format stream "    ... (~D frame~P omitted) ...~%"
+                       count count)))))))))
+
 (defun write-diagnostic-details (diagnostic stream)
   (let* ((details (diagnostic-details diagnostic))
          (context (and (eq (diagnostic-code diagnostic) :typed-hole)
@@ -202,6 +325,7 @@
                       (if arguments
                           (format nil "(~{~A~^, ~})" rendered)
                           ""))))))
+      (write-runtime-stack-trace details stream)
       (write-diagnostic-meta-types stream referenced-cells))))
 
 (defun write-diagnostic-report (diagnostic stream)

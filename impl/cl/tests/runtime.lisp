@@ -844,3 +844,205 @@ main: () -> Int = () => helper(41)"))
     (is (not (null helper1)))
     (is (eq helper1 helper2))
     (is (not (eq helper1 helper3)))))
+
+(defun render-diagnostic-to-string (diagnostic)
+  (with-output-to-string (stream)
+    (castam::write-diagnostic-report diagnostic stream)))
+
+(test runtime-stack-trace-formatting-tco-actor-and-cross-module
+  ;; 1. Basic call chain with interface method & anonymous lambda
+  (let* ((diag (castam:run-source
+                "divide: (Int, Int) -> Int
+divide = (x, y) => x / y
+
+compute: (Int) -> Int
+compute = (n) => divide(n, 0) + 1
+
+main: () -> Int
+main = () => compute(10)"
+                :module-name "app"))
+         (report (render-diagnostic-to-string diag)))
+    (is (castam:diagnostic-p diag))
+    (is (eq :division-by-zero (castam:diagnostic-code diag)))
+    (is (search "  stack trace:" report))
+    (is (search "at Div(Int).div (stdlib/prelude.ctm:" report))
+    (is (search "at app:divide (2:20)" report))
+    (is (search "at app:compute (5:18)" report))
+    (is (search "at app:main (8:14)" report))
+    ;; Inner-to-outer order
+    (is (< (search "at app:divide" report)
+           (search "at app:compute" report)))
+    (is (< (search "at app:compute" report)
+           (search "at app:main" report))))
+
+  (let* ((diag (castam:run-source
+                "applyAll: (Int -> Int, Int) -> Int
+applyAll = (f, x) => f(x) + 1
+
+main: () -> Int
+main = () => applyAll((v) => 10 / v, 0)"
+                :module-name "lam"))
+         (report (render-diagnostic-to-string diag)))
+    (is (search "at <lambda in lam:main> (5:30)" report))
+    (is (search "at lam:applyAll (2:22)" report)))
+
+  ;; 2. Deep tail recursion preserves O(1) TCO with fixed ring buffer & elided count,
+  ;;    and completed sibling tail calls do not leak into subsequent errors.
+  (let* ((diag (castam:run-source
+                "okTail: (Int) -> Int
+okTail <- (n) => if n == 0 then 0 else okTail(n - 1)
+
+boomTail: (Int) -> Int
+boomTail <- (n) => if n == 0 then 1 / 0 else boomTail(n - 1)
+
+main: () -> Int
+main = () =>
+  let _ = okTail(50) in
+  boomTail(1000) + 1"
+                :module-name "tail"))
+         (report (render-diagnostic-to-string diag)))
+    (is (eq :division-by-zero (castam:diagnostic-code diag)))
+    (is (search "[tail call]" report))
+    (is (search "earlier tail calls elided)" report))
+    (is (search "at tail:main" report))
+    (is (null (search "okTail" report))))
+
+  ;; 3. Deep non-tail direct recursion folds consecutive identical frames
+  (let* ((diag (castam:run-source
+                "deepRec: (Int) -> Int
+deepRec <- (n) => if n == 0 then 1 / 0 else 1 + deepRec(n - 1)
+
+main: () -> Int
+main = () => deepRec(50)"
+                :module-name "deep"))
+         (report (render-diagnostic-to-string diag)))
+    (is (search "... repeated 49 times ..." report))
+    (is (search "at deep:main" report)))
+
+  ;; 4. Deep alternating non-tail recursion truncates to cap while preserving head & tail
+  (let* ((diag (castam:run-source
+                "@ = mutual {
+  ping: (Int) -> Int
+  ping <- (n) => if n == 0 then 1 / 0 else 1 + pong(n - 1)
+
+  pong: (Int) -> Int
+  pong <- (n) => if n == 0 then 1 / 0 else 1 + ping(n - 1)
+}
+
+main: () -> Int
+main = () => ping(40)"
+                :module-name "alt"))
+         (report (render-diagnostic-to-string diag)))
+    (is (search "frames omitted) ..." report))
+    (is (search "at alt:ping" report))
+    (is (search "at alt:pong" report))
+    (is (search "at alt:main" report)))
+
+  ;; 5. Actor boundary shows actor id, spawn site, and isolates actor stack
+  (let* ((diag (castam:run-source
+                "AccVal = choice { Val(Int) }
+
+worker: (Int, Int) -> Int
+worker = (s, msg) => s / msg
+
+main: (affine OSWorld(Ready)) -> affine OSWorld(Done)
+main = (w) =>
+  let @{ w2 = world, io, _ = args } = os.start(w) in
+  let @{ io2 = io, actor, join } = spawn<AccVal, AccVal>(io, Val(10), (sum, msg, aio) =>
+    let @Val(x) = sum in
+    let @Val(y) = msg in
+    { state = Val(worker(x, y)), io = aio }) in
+  let @{ io3 = io, res = result } = actorSend(actor, Val(0), io2) in
+  res |> (
+    (@Sent) =>
+      let @{ io4 = io, st = state } = actorJoin(join, io3) in
+      let @Val(_) = st in
+      os.exit(io4)(w2)
+    <| (@Closed(@Val(_))) =>
+      let @{ io4 = io, st = state } = actorJoin(join, io3) in
+      let @Val(_) = st in
+      os.exit(io4)(w2)
+  )"
+                :module-name "act"))
+         (report (render-diagnostic-to-string diag)))
+    (is (eq :division-by-zero (castam:diagnostic-code diag)))
+    (is (search "  in actor #1 (spawned at 9:" report))
+    (is (search "at act:worker (4:22)" report))
+    (is (null (search "at act:main" report))))
+
+  ;; 6. wfRec (proof acc = wfPred) displays original function name without $wf-rec
+  (let* ((diag (castam:run-source
+                "boom: (Nat) -> Int
+boom = (_) => Float.floor(0.0 / 0.0)
+
+countdown: total (Nat -> Int)
+countdown <-
+  (@Z) => boom(Z)
+  <| (@S(k)) => countdown(k) + 1
+
+proof countdown = {
+  acc = wfPred
+}
+
+main: () -> Int
+main = () => countdown(3)"
+                :module-name "wf"))
+         (report (render-diagnostic-to-string diag)))
+    (is (eq :invalid-argument (castam:diagnostic-code diag)))
+    (is (search "at wf:boom" report))
+    (is (search "at wf:countdown" report))
+    (is (null (search "$wf-rec" report))))
+
+  ;; 7. Cross-module project displays each module's actual file path
+  (let ((root (uiop:ensure-directory-pathname
+               (merge-pathnames
+                (format nil "castam-stack-trace-~D/" (get-universal-time))
+                (uiop:temporary-directory)))))
+    (ensure-directories-exist root)
+    (unwind-protect
+         (progn
+           (with-open-file (out (merge-pathnames "math.ctm" root)
+                                :direction :output :if-exists :supersede)
+             (write-string
+              "divide: (Int, Int) -> Int
+divide = (x, y) => x / y
+
+export { divide }
+"
+              out))
+           (with-open-file (out (merge-pathnames "main.ctm" root)
+                                :direction :output :if-exists :supersede)
+             (write-string
+              "@{ divide } = import(\"math\")
+
+compute: (Int) -> Int
+compute = (n) => divide(n, 0) + 1
+
+main: () -> Int
+main = () => compute(10)
+"
+              out))
+           (let* ((diag (castam:run-project root :module "main" :entry "main"))
+                  (report (render-diagnostic-to-string diag)))
+             (is (castam:diagnostic-p diag))
+             (is (eq :division-by-zero (castam:diagnostic-code diag)))
+             (is (search "math.ctm:2:20)" report))
+             (is (search "main.ctm:4:18)" report))
+             (is (search "main.ctm:7:14)" report))))
+      (ignore-errors (uiop:delete-directory-tree root :validate t))))
+
+  ;; 8. REPL prints runtime stack trace and preserves session
+  (let* ((input (make-string-input-stream
+                 (format nil "boom = (x: Int) => x / 0~%boom(1)~%1 + 2~%:quit~%")))
+         (output (make-string-output-stream))
+         (error-output (make-string-output-stream))
+         (code (castam::run-repl :input input
+                                 :output output
+                                 :error-output error-output))
+         (out-text (get-output-stream-string output))
+         (err-text (get-output-stream-string error-output)))
+    (is (= 0 code))
+    (is (search "runtime/division-by-zero" err-text))
+    (is (search "  stack trace:" err-text))
+    (is (search "at main:boom" err-text))
+    (is (search "3" out-text))))

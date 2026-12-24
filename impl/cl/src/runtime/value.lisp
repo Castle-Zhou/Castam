@@ -26,6 +26,8 @@
   handler
   state
   io
+  (spawn-span nil)
+  (spawn-module nil)
   (stopped nil)
   (stopping nil)
   (mailbox nil)
@@ -79,7 +81,11 @@
 (defstruct rt-closure
   params
   body
-  env)
+  env
+  (name nil)
+  (module nil)
+  (wf-step-p nil)
+  (implicit-wrapper-p nil))
 
 (defstruct rt-constructor
   tag
@@ -108,7 +114,9 @@
 (defstruct rt-wf-rec
   step
   (arity 1)
-  span)
+  span
+  (name nil)
+  (module nil))
 
 (defstruct rt-io-witness)
 
