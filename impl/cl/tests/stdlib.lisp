@@ -1923,3 +1923,89 @@ main: () -> Bool = () =>
   isPass(expectEq(toMaybe(1), Some(\"ok\"))) &&
   isPass(expectEq(toMaybe(0), None)) &&
   isPass(toMaybe(1) |> `expectEq(_, Some(\"ok\"))`)"))))
+
+(test stdlib-format-structured-options
+  ;; 1. Destructuring import of all exact 16 exports
+  (is (equal "True"
+             (stdlib-format-project
+              "@{
+  showIntBase,
+  showIntHex,
+  showIntBinary,
+  formatFixed,
+  Align,
+  Sign,
+  IntBase,
+  IntOptions,
+  FloatOptions,
+  TextOptions,
+  defaultInt,
+  defaultFloat,
+  defaultText,
+  formatInt,
+  formatFloat,
+  formatText
+} = import(\"std:format\")
+iOpts: IntOptions = { ...defaultInt, base = HexUpper, width = 8, fill = '0', prefix = True }
+fOpts: FloatOptions = { ...defaultFloat, width = 10, precision = Some(2), align = Left }
+tOpts: TextOptions = { ...defaultText, width = 6, align = Center, fill = '-' }
+a: Align = Right
+s: Sign = Always
+b: IntBase = Decimal
+main: () -> Bool = () =>
+  formatInt(255, iOpts) == \"0X0000FF\" &&
+  formatInt(7, { ...defaultInt, base = b, sign = s, align = a }) == \"+7\" &&
+  formatFloat(3.14159, fOpts) == \"3.14      \" &&
+  formatText(\"hi\", tOpts) == \"--hi--\" &&
+  showIntBase(35, 36) == Some(\"z\") &&
+  showIntHex(-255) == \"-ff\" &&
+  showIntBinary(10) == \"1010\" &&
+  formatFixed(-0.0, 2) == \"-0.00\"")))
+  ;; 2. Internal helper functions must not be exported
+  (dolist (private-name '("digitChar" "digitsAcc" "digits" "padSides"
+                          "isZeroRightAlign" "padNumber" "signText"
+                          "basePrefix" "baseDigits" "formatFloatRaw"))
+    (is (eq :missing-field
+            (castam::diagnostic-code
+             (stdlib-check-project
+              (format nil "Fmt = import(\"std:format\")~%main: () -> Int = () => (let _ = Fmt.~A in 0)"
+                      private-name))))))
+  ;; 3. Record spread without module prefix or `as` annotation + edge cases
+  (is (equal "True"
+             (stdlib-format-project
+              "Fmt = import(\"std:format\")
+main: () -> Bool = () =>
+  let nan = 0.0 / 0.0 in
+  let inf = 1.0 / 0.0 in
+  let ninf = -1.0 / 0.0 in
+  Fmt.formatText(\"hi\", { ...Fmt.defaultText, width = 5, align = Center, fill = '-' }) == \"-hi--\" &&
+  Fmt.formatText(\"中文\", { ...Fmt.defaultText, width = 5, align = Right, fill = '_' }) == \"___中文\" &&
+  Fmt.formatText(\"abcdef\", { ...Fmt.defaultText, width = 3 }) == \"abcdef\" &&
+  Fmt.formatInt(-255, { ...Fmt.defaultInt, base = Hex, prefix = True }) == \"-0xff\" &&
+  Fmt.formatInt(-42, { ...Fmt.defaultInt, width = 6, fill = '0' }) == \"-00042\" &&
+  Fmt.formatInt(255, { ...Fmt.defaultInt, base = HexUpper, width = 8, fill = '0', prefix = True }) == \"0X0000FF\" &&
+  Fmt.formatInt(0, { ...Fmt.defaultInt, sign = Always }) == \"+0\" &&
+  Fmt.formatInt(-42, { ...Fmt.defaultInt, width = 5, fill = '-' }) == \"---42\" &&
+  Fmt.formatInt(-42, { ...Fmt.defaultInt, width = 6, fill = '-', align = Left }) == \"-42---\" &&
+  Fmt.formatFloat(3.14159, { ...Fmt.defaultFloat, width = 10, precision = Some(2), align = Left }) == \"3.14      \" &&
+  Fmt.formatFloat(-0.0, { ...Fmt.defaultFloat, precision = Some(2) }) == \"-0.00\" &&
+  Fmt.formatFloat(3.14, { ...Fmt.defaultFloat, precision = Some(2), width = 7, fill = '0', sign = Always }) == \"+003.14\" &&
+  Fmt.formatFloat(-3.14, { ...Fmt.defaultFloat, precision = Some(2), width = 7, fill = '0' }) == \"-003.14\" &&
+  Fmt.formatFloat(nan, { ...Fmt.defaultFloat, width = 6, fill = '0', sign = Always }) == \"   NaN\" &&
+  Fmt.formatFloat(inf, { ...Fmt.defaultFloat, width = 11, fill = '0', sign = Always }) == \"  +Infinity\" &&
+  Fmt.formatFloat(ninf, { ...Fmt.defaultFloat, width = 11, fill = '0' }) == \"  -Infinity\"")))
+  ;; 4. Execute examples/tests/src/format.test.ctm via run-test-target
+  (let* ((test-path (merge-pathnames "examples/tests/src/format.test.ctm"
+                                     (truename (merge-pathnames "../../"
+                                                                (asdf:system-source-directory :castam)))))
+         (output (make-string-output-stream))
+         (error-output (make-string-output-stream))
+         (code (castam::run-test-target (namestring test-path)
+                                        :output output
+                                        :error-output error-output))
+         (stdout (get-output-stream-string output))
+         (stderr (get-output-stream-string error-output)))
+    (is (= 0 code) "Expected format.test.ctm exit code 0, got ~D~%STDOUT:~%~A~%STDERR:~%~A" code stdout stderr)
+    (is (search "15 passed, 0 failed, 0 skipped" stdout)
+        "Expected zero failures in format.test.ctm:~%~A" stdout)
+    (is (equal "" stderr) "Unexpected stderr from format.test.ctm:~%~A" stderr)))

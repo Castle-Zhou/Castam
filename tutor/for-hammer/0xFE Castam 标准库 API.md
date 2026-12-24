@@ -955,16 +955,74 @@ floatToFloat32: (Float) -> Float32
 
 ## std:format
 
-`import("std:format")` 后可用：
+`import("std:format")`（或限定导入 `Fmt = import("std:format")`）共导出 16 项，包含既有快捷函数与结构化格式化选项：
 
 ```ctm
 showIntBase: (Int, Nat) -> Maybe(String) // base 2..36，小写数字
-showIntHex: (Int) -> String             // 等价于 base 16
-showIntBinary: (Int) -> String          // 等价于 base 2
-formatFixed: (Float, Nat) -> String     // 固定小数位数，round-half-even
+showIntHex: (Int) -> String              // 等价于 base 16
+showIntBinary: (Int) -> String           // 等价于 base 2
+formatFixed: (Float, Nat) -> String      // 固定小数位数，round-half-even
+
+Align = choice { Left, Right, Center }
+Sign = choice { MinusOnly, Always, Space }
+IntBase = choice { Binary, Octal, Decimal, Hex, HexUpper }
+
+IntOptions = {
+  base: IntBase,
+  width: Nat,
+  align: Align,
+  fill: Char,
+  sign: Sign,
+  prefix: Bool
+}
+
+FloatOptions = {
+  precision: Maybe(Nat),
+  width: Nat,
+  align: Align,
+  fill: Char,
+  sign: Sign
+}
+
+TextOptions = {
+  width: Nat,
+  align: Align,
+  fill: Char
+}
+
+defaultInt: IntOptions       // Decimal, width=0, Right, ' ', MinusOnly, prefix=False
+defaultFloat: FloatOptions   // None, width=0, Right, ' ', MinusOnly
+defaultText: TextOptions     // width=0, Left, ' '
+
+formatInt: (Int, IntOptions) -> String
+formatFloat: (Float, FloatOptions) -> String
+formatText: (String, TextOptions) -> String
 ```
 
-`showIntBase` 在 base 不在 2..36 时返回 `None`；负数输出带 `-` 号。`formatFixed` 补齐指定小数位，采用 round-half-even；`digits = 0` 时不输出小数点，`-0.0` 保留负号，`NaN` 输出 `NaN`，无穷输出 `Infinity`/`-Infinity`。
+推荐配合记录展开更新使用（受益于双向类型推导，构造子无需模块前缀或 `as` 标注）：
+
+```ctm
+Fmt = import("std:format")
+
+Fmt.formatFloat(3.14159, { ...Fmt.defaultFloat, width = 10, precision = Some(2), align = Left })
+// => "3.14      "
+
+Fmt.formatInt(255, { ...Fmt.defaultInt, base = HexUpper, width = 8, fill = '0', prefix = True })
+// => "0X0000FF"
+
+Fmt.formatText("hi", { ...Fmt.defaultText, width = 5, align = Center, fill = '-' })
+// => "-hi--"
+```
+
+契约与边界规则：
+
+- `IntBase` 使用 `Decimal`（而非 `Dec`），避免与 prelude 的可判定性类型 `Dec` 同名。
+- `showIntBase` 在 base 不在 2..36 时返回 `None`；负数输出带 `-` 号。`formatFixed` 补齐指定小数位，采用 round-half-even；`digits = 0` 时不输出小数点，`-0.0` 保留负号，`NaN` 输出 `NaN`，无穷输出 `Infinity`/`-Infinity`。
+- **进制前缀**（`prefix = True`）：`Binary` -> `"0b"`、`Octal` -> `"0o"`、`Decimal` -> `""`、`Hex` -> `"0x"`、`HexUpper` -> `"0X"`；负号始终在前缀之前（如 `"-0xff"`）。
+- **符号显示**（`Sign`）：`MinusOnly` 仅负数（含 `-0.0`、`-Infinity`）输出 `"-"`；`Always` 非负数（含 `0`）输出 `"+"`；`Space` 非负数（含 `0`）输出 `" "`。`NaN` 在任何 `Sign` 下都不添加 `+` 或空格符号。
+- **对齐与宽度**：按 Unicode 码点长度 `stringLength` 计算；内容长度 ≥ `width` 时原样返回不截断。`Left` 右侧补齐、`Right` 左侧补齐、`Center` 两侧均分（奇数余量**左少右多**，如总需补 3 格 -> 左 1 右 2）。
+- **零填充**：仅当有限整数或有限浮点且 `fill == '0'`、`align == Right` 时，将 `'0'` 插入符号与前缀之后、数字之前（如 `"-00042"`、`"0x00ff"`、`"0X0000FF"`、`"+003.14"`、`"-000.00"`）；其他填充字符或对齐方式一律在外侧填充。
+- **浮点特例**：`precision = None` 使用 `showFloat`，`Some(d)` 使用 `formatFloatFixed`（round-half-even）。`-0.0` 保留负号。`NaN`、`Infinity`、`-Infinity` 不触发数字前零填充，且 `fill == '0'` 时退化为空格 `' '` 对齐。
 
 ## std:test
 

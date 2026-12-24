@@ -1,3 +1,5 @@
+Str = import("std:string")
+
 digitChar: Int -> Char
 digitChar = d =>
   stringCharAt("0123456789abcdefghijklmnopqrstuvwxyz", intMeasure(d)) |> (
@@ -48,4 +50,193 @@ showIntBinary = value =>
 formatFixed: (Float, Nat) -> String
 formatFixed = (value, digits) => formatFloatFixed(value, digits)
 
-export { showIntBase, showIntHex, showIntBinary, formatFixed }
+Align = choice {
+  Left,
+  Right,
+  Center
+}
+
+Sign = choice {
+  MinusOnly,
+  Always,
+  Space
+}
+
+IntBase = choice {
+  Binary,
+  Octal,
+  Decimal,
+  Hex,
+  HexUpper
+}
+
+IntOptions = {
+  base: IntBase,
+  width: Nat,
+  align: Align,
+  fill: Char,
+  sign: Sign,
+  prefix: Bool
+}
+
+FloatOptions = {
+  precision: Maybe(Nat),
+  width: Nat,
+  align: Align,
+  fill: Char,
+  sign: Sign
+}
+
+TextOptions = { width: Nat, align: Align, fill: Char }
+
+defaultInt: IntOptions = {
+  base = Decimal,
+  width = 0,
+  align = Right,
+  fill = ' ',
+  sign = MinusOnly,
+  prefix = False
+}
+
+defaultFloat: FloatOptions = {
+  precision = None,
+  width = 0,
+  align = Right,
+  fill = ' ',
+  sign = MinusOnly
+}
+
+defaultText: TextOptions = { width = 0, align = Left, fill = ' ' }
+
+padSides: (String, Nat, Char, Align) -> String
+padSides = (text, width, fill, align) =>
+  let textLen = stringLength(text) in
+  if !lessNat(textLen, width) then
+    text
+  else
+    let needed = natSub(width, textLen) in
+    let fillStr = showChar(fill) in
+    align |> (
+      (@Left) => Str.padEnd(text, width, fillStr)
+      <| (@Right) => Str.padStart(text, width, fillStr)
+      <| (@Center) =>
+        let leftPad = half(needed) in
+        let rightPad = natSub(needed, leftPad) in
+        Str.repeat(fillStr, leftPad) + text + Str.repeat(fillStr, rightPad)
+    )
+
+isZeroRightAlign: (Char, Align) -> Bool
+isZeroRightAlign = (fill, align) =>
+  if eqChar(fill, '0') then
+    align |> (
+      (@Right) => True
+      <| (@Left) => False
+      <| (@Center) => False
+    )
+  else
+    False
+
+padNumber: (String, String, Nat, Char, Align) -> String
+padNumber = (lead, body, width, fill, align) =>
+  if isZeroRightAlign(fill, align) then
+    let totalLen = plus(stringLength(lead), stringLength(body)) in
+    if !lessNat(totalLen, width) then
+      lead + body
+    else
+      let needed = natSub(width, totalLen) in
+      lead + Str.repeat("0", needed) + body
+  else
+    padSides(lead + body, width, fill, align)
+
+signText: (Bool, Sign) -> String
+signText = (isNeg, sign) =>
+  if isNeg then
+    "-"
+  else
+    sign |> (
+      (@MinusOnly) => ""
+      <| (@Always) => "+"
+      <| (@Space) => " "
+    )
+
+basePrefix: (IntBase, Bool) -> String
+basePrefix = (base, showPrefix) =>
+  if !showPrefix then
+    ""
+  else
+    base |> (
+      (@Binary) => "0b"
+      <| (@Octal) => "0o"
+      <| (@Decimal) => ""
+      <| (@Hex) => "0x"
+      <| (@HexUpper) => "0X"
+    )
+
+baseDigits: (Int, IntBase) -> String
+baseDigits = (absValue, base) =>
+  base |> (
+    (@Binary) => stringFromChars(digits(absValue, 2))
+    <| (@Octal) => stringFromChars(digits(absValue, 8))
+    <| (@Decimal) => stringFromChars(digits(absValue, 10))
+    <| (@Hex) => stringFromChars(digits(absValue, 16))
+    <| (@HexUpper) => Str.toUpper(stringFromChars(digits(absValue, 16)))
+  )
+
+formatInt: (Int, IntOptions) -> String
+formatInt = (value, options) =>
+  let isNeg = value < 0 in
+  let mag = if isNeg then -value else value in
+  let lead = signText(isNeg, options.sign)
+    + basePrefix(options.base, options.prefix) in
+  let body = baseDigits(mag, options.base) in
+  padNumber(lead, body, options.width, options.fill, options.align)
+
+formatFloatRaw: (Float, Maybe(Nat)) -> String
+formatFloatRaw = (value, precision) =>
+  precision |> (
+    (@None) => showFloat(value)
+    <| (@Some(d)) => formatFloatFixed(value, d)
+  )
+
+formatFloat: (Float, FloatOptions) -> String
+formatFloat = (value, options) =>
+  let raw = formatFloatRaw(value, options.precision) in
+  if raw == "NaN" then
+    let fill = if eqChar(options.fill, '0') then ' ' else options.fill in
+    padSides(raw, options.width, fill, options.align)
+  else if raw == "Infinity" then
+    let fill = if eqChar(options.fill, '0') then ' ' else options.fill in
+    let signed = signText(False, options.sign) + raw in
+    padSides(signed, options.width, fill, options.align)
+  else if raw == "-Infinity" then
+    let fill = if eqChar(options.fill, '0') then ' ' else options.fill in
+    padSides(raw, options.width, fill, options.align)
+  else if Str.startsWith(raw, "-") then
+    let body = stringSubstring(raw, 1, natSub(stringLength(raw), 1)) in
+    padNumber("-", body, options.width, options.fill, options.align)
+  else
+    let sign = signText(False, options.sign) in
+    padNumber(sign, raw, options.width, options.fill, options.align)
+
+formatText: (String, TextOptions) -> String
+formatText = (text, options) =>
+  padSides(text, options.width, options.fill, options.align)
+
+export {
+  showIntBase,
+  showIntHex,
+  showIntBinary,
+  formatFixed,
+  Align,
+  Sign,
+  IntBase,
+  IntOptions,
+  FloatOptions,
+  TextOptions,
+  defaultInt,
+  defaultFloat,
+  defaultText,
+  formatInt,
+  formatFloat,
+  formatText
+}

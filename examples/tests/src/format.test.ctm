@@ -1,0 +1,843 @@
+import("std:test")
+Fmt = import("std:format")
+
+tests: List(Test) = [
+  suite(
+    "format",
+    [
+      suite(
+        "text",
+        [
+          test(
+            "default leaves text unchanged",
+            () => expectEq(Fmt.formatText("hello", Fmt.defaultText), "hello")
+          ),
+          test(
+            "left right and center alignment",
+            () =>
+              expectAll(
+                [
+                  expectEq(
+                    Fmt.formatText("hi", { ...Fmt.defaultText, width = 5 }),
+                    "hi   "
+                  ),
+                  expectEq(
+                    Fmt.formatText(
+                      "hi",
+                      { ...Fmt.defaultText, width = 5, align = Right }
+                    ),
+                    "   hi"
+                  ),
+                  expectEq(
+                    Fmt.formatText(
+                      "hi",
+                      {
+                        ...Fmt.defaultText,
+                        width = 6,
+                        align = Center,
+                        fill = '-'
+                      }
+                    ),
+                    "--hi--"
+                  ),
+                  expectEq(
+                    Fmt.formatText(
+                      "hi",
+                      {
+                        ...Fmt.defaultText,
+                        width = 5,
+                        align = Center,
+                        fill = '-'
+                      }
+                    ),
+                    "-hi--"
+                  ),
+                  expectEq(
+                    Fmt.formatText(
+                      "hi",
+                      {
+                        ...Fmt.defaultText,
+                        width = 3,
+                        align = Center,
+                        fill = '-'
+                      }
+                    ),
+                    "hi-"
+                  )
+                ]
+              )
+          ),
+          test(
+            "custom fill and empty text",
+            () =>
+              expectAll(
+                [
+                  expectEq(
+                    Fmt.formatText(
+                      "hi",
+                      {
+                        ...Fmt.defaultText,
+                        width = 5,
+                        align = Right,
+                        fill = '*'
+                      }
+                    ),
+                    "***hi"
+                  ),
+                  expectEq(
+                    Fmt.formatText(
+                      "",
+                      { ...Fmt.defaultText, width = 3, fill = '.' }
+                    ),
+                    "..."
+                  )
+                ]
+              )
+          ),
+          test(
+            "no truncation when length meets or exceeds width",
+            () =>
+              expectAll(
+                [
+                  expectEq(
+                    Fmt.formatText("abcdef", { ...Fmt.defaultText, width = 4 }),
+                    "abcdef"
+                  ),
+                  expectEq(
+                    Fmt.formatText("abc", { ...Fmt.defaultText, width = 3 }),
+                    "abc"
+                  )
+                ]
+              )
+          ),
+          test(
+            "unicode code-point width",
+            () =>
+              expectAll(
+                [
+                  expectEq(
+                    Fmt.formatText(
+                      "中文",
+                      {
+                        ...Fmt.defaultText,
+                        width = 5,
+                        align = Right,
+                        fill = '_'
+                      }
+                    ),
+                    "___中文"
+                  ),
+                  expectEq(
+                    Fmt.formatText(
+                      "中文",
+                      {
+                        ...Fmt.defaultText,
+                        width = 5,
+                        align = Center,
+                        fill = '-'
+                      }
+                    ),
+                    "-中文--"
+                  ),
+                  expectEq(
+                    Fmt.formatText(
+                      "😀",
+                      {
+                        ...Fmt.defaultText,
+                        width = 3,
+                        align = Center,
+                        fill = '-'
+                      }
+                    ),
+                    "-😀-"
+                  ),
+                  expectEq(
+                    Fmt.formatText(
+                      "a",
+                      {
+                        ...Fmt.defaultText,
+                        width = 4,
+                        align = Left,
+                        fill = '·'
+                      }
+                    ),
+                    "a···"
+                  )
+                ]
+              )
+          )
+        ]
+      ),
+      suite(
+        "int",
+        [
+          test(
+            "default decimal formatting",
+            () =>
+              expectAll(
+                [
+                  expectEq(Fmt.formatInt(42, Fmt.defaultInt), "42"),
+                  expectEq(Fmt.formatInt(-42, Fmt.defaultInt), "-42"),
+                  expectEq(Fmt.formatInt(0, Fmt.defaultInt), "0")
+                ]
+              )
+          ),
+          test(
+            "bases and prefixes",
+            () =>
+              expectAll(
+                [
+                  expectEq(
+                    Fmt.formatInt(10, { ...Fmt.defaultInt, base = Binary }),
+                    "1010"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      10,
+                      { ...Fmt.defaultInt, base = Binary, prefix = True }
+                    ),
+                    "0b1010"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      -10,
+                      { ...Fmt.defaultInt, base = Binary, prefix = True }
+                    ),
+                    "-0b1010"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(63, { ...Fmt.defaultInt, base = Octal }),
+                    "77"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      63,
+                      { ...Fmt.defaultInt, base = Octal, prefix = True }
+                    ),
+                    "0o77"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      -63,
+                      { ...Fmt.defaultInt, base = Octal, prefix = True }
+                    ),
+                    "-0o77"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      42,
+                      { ...Fmt.defaultInt, base = Decimal, prefix = True }
+                    ),
+                    "42"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(255, { ...Fmt.defaultInt, base = Hex }),
+                    "ff"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      255,
+                      { ...Fmt.defaultInt, base = Hex, prefix = True }
+                    ),
+                    "0xff"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      -255,
+                      { ...Fmt.defaultInt, base = Hex, prefix = True }
+                    ),
+                    "-0xff"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(255, { ...Fmt.defaultInt, base = HexUpper }),
+                    "FF"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      255,
+                      { ...Fmt.defaultInt, base = HexUpper, prefix = True }
+                    ),
+                    "0XFF"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      -255,
+                      { ...Fmt.defaultInt, base = HexUpper, prefix = True }
+                    ),
+                    "-0XFF"
+                  )
+                ]
+              )
+          ),
+          test(
+            "sign modes including zero and negative",
+            () =>
+              expectAll(
+                [
+                  expectEq(
+                    Fmt.formatInt(42, { ...Fmt.defaultInt, sign = MinusOnly }),
+                    "42"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(0, { ...Fmt.defaultInt, sign = MinusOnly }),
+                    "0"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(-42, { ...Fmt.defaultInt, sign = MinusOnly }),
+                    "-42"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(42, { ...Fmt.defaultInt, sign = Always }),
+                    "+42"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(0, { ...Fmt.defaultInt, sign = Always }),
+                    "+0"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(-42, { ...Fmt.defaultInt, sign = Always }),
+                    "-42"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(42, { ...Fmt.defaultInt, sign = Space }),
+                    " 42"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(0, { ...Fmt.defaultInt, sign = Space }),
+                    " 0"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(-42, { ...Fmt.defaultInt, sign = Space }),
+                    "-42"
+                  )
+                ]
+              )
+          ),
+          test(
+            "zero padding inserts after sign and prefix",
+            () =>
+              expectAll(
+                [
+                  expectEq(
+                    Fmt.formatInt(
+                      -42,
+                      { ...Fmt.defaultInt, width = 6, fill = '0' }
+                    ),
+                    "-00042"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      255,
+                      {
+                        ...Fmt.defaultInt,
+                        base = Hex,
+                        width = 6,
+                        fill = '0',
+                        prefix = True
+                      }
+                    ),
+                    "0x00ff"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      255,
+                      {
+                        ...Fmt.defaultInt,
+                        base = HexUpper,
+                        width = 8,
+                        fill = '0',
+                        prefix = True
+                      }
+                    ),
+                    "0X0000FF"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      -255,
+                      {
+                        ...Fmt.defaultInt,
+                        base = Hex,
+                        width = 8,
+                        fill = '0',
+                        prefix = True
+                      }
+                    ),
+                    "-0x000ff"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      42,
+                      {
+                        ...Fmt.defaultInt,
+                        width = 6,
+                        fill = '0',
+                        sign = Always
+                      }
+                    ),
+                    "+00042"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      42,
+                      { ...Fmt.defaultInt, width = 6, fill = '0', sign = Space }
+                    ),
+                    " 00042"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      0,
+                      {
+                        ...Fmt.defaultInt,
+                        width = 4,
+                        fill = '0',
+                        sign = Always
+                      }
+                    ),
+                    "+000"
+                  )
+                ]
+              )
+          ),
+          test(
+            "non-zero fill or non-right alignment pads externally",
+            () =>
+              expectAll(
+                [
+                  expectEq(
+                    Fmt.formatInt(
+                      -42,
+                      { ...Fmt.defaultInt, width = 5, fill = '-' }
+                    ),
+                    "---42"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      -42,
+                      { ...Fmt.defaultInt, width = 6, fill = '-', align = Left }
+                    ),
+                    "-42---"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      -42,
+                      { ...Fmt.defaultInt, width = 6, fill = '0', align = Left }
+                    ),
+                    "-42000"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      -42,
+                      {
+                        ...Fmt.defaultInt,
+                        width = 6,
+                        fill = '0',
+                        align = Center
+                      }
+                    ),
+                    "0-4200"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      -255,
+                      {
+                        ...Fmt.defaultInt,
+                        base = Hex,
+                        width = 8,
+                        fill = '-',
+                        align = Center,
+                        prefix = True
+                      }
+                    ),
+                    "--0xff--"
+                  ),
+                  expectEq(
+                    Fmt.formatInt(
+                      12345,
+                      { ...Fmt.defaultInt, width = 3, fill = '0' }
+                    ),
+                    "12345"
+                  )
+                ]
+              )
+          )
+        ]
+      ),
+      suite(
+        "float",
+        [
+          test(
+            "precision none and some with round-half-even",
+            () =>
+              expectAll(
+                [
+                  expectEq(Fmt.formatFloat(1.5, Fmt.defaultFloat), "1.5"),
+                  expectEq(
+                    Fmt.formatFloat(
+                      2.5,
+                      { ...Fmt.defaultFloat, precision = Some(0) }
+                    ),
+                    "2"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      3.5,
+                      { ...Fmt.defaultFloat, precision = Some(0) }
+                    ),
+                    "4"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      2.675,
+                      { ...Fmt.defaultFloat, precision = Some(2) }
+                    ),
+                    "2.67"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      1.2,
+                      { ...Fmt.defaultFloat, precision = Some(4) }
+                    ),
+                    "1.2000"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      3.14159,
+                      {
+                        ...Fmt.defaultFloat,
+                        width = 10,
+                        precision = Some(2),
+                        align = Left
+                      }
+                    ),
+                    "3.14      "
+                  )
+                ]
+              )
+          ),
+          test(
+            "sign modes and negative zero",
+            () =>
+              expectAll(
+                [
+                  expectEq(
+                    Fmt.formatFloat(
+                      3.14,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        sign = Always
+                      }
+                    ),
+                    "+3.14"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      3.14,
+                      { ...Fmt.defaultFloat, precision = Some(2), sign = Space }
+                    ),
+                    " 3.14"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      3.14,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        sign = MinusOnly
+                      }
+                    ),
+                    "3.14"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      0.0,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        sign = Always
+                      }
+                    ),
+                    "+0.00"
+                  ),
+                  expectEq(Fmt.formatFloat(-0.0, Fmt.defaultFloat), "-0.0"),
+                  expectEq(
+                    Fmt.formatFloat(
+                      -0.0,
+                      { ...Fmt.defaultFloat, precision = Some(2) }
+                    ),
+                    "-0.00"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      -0.0,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        sign = Always
+                      }
+                    ),
+                    "-0.00"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      -0.0,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        width = 7,
+                        fill = '0'
+                      }
+                    ),
+                    "-000.00"
+                  )
+                ]
+              )
+          ),
+          test(
+            "finite float zero padding and external alignment",
+            () =>
+              expectAll(
+                [
+                  expectEq(
+                    Fmt.formatFloat(
+                      3.14,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        width = 7,
+                        fill = '0',
+                        sign = Always
+                      }
+                    ),
+                    "+003.14"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      -3.14,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        width = 7,
+                        fill = '0'
+                      }
+                    ),
+                    "-003.14"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      3.14,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        width = 7,
+                        fill = '0',
+                        sign = Space
+                      }
+                    ),
+                    " 003.14"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      -3.14,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        width = 7,
+                        fill = '-'
+                      }
+                    ),
+                    "---3.14"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      -3.14,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        width = 7,
+                        fill = '0',
+                        align = Left
+                      }
+                    ),
+                    "-3.1400"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      3.14,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        width = 7,
+                        fill = '-',
+                        align = Center
+                      }
+                    ),
+                    "-3.14--"
+                  )
+                ]
+              )
+          ),
+          test(
+            "non-finite floats suppress zero fill and NaN suppresses sign",
+            () =>
+              let nan = 0.0 / 0.0 in
+              let posInf = 1.0 / 0.0 in
+              let negInf = -1.0 / 0.0 in
+              expectAll(
+                [
+                  expectEq(
+                    Fmt.formatFloat(nan, { ...Fmt.defaultFloat, sign = Always }),
+                    "NaN"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(nan, { ...Fmt.defaultFloat, sign = Space }),
+                    "NaN"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      nan,
+                      {
+                        ...Fmt.defaultFloat,
+                        width = 6,
+                        fill = '0',
+                        sign = Always
+                      }
+                    ),
+                    "   NaN"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      nan,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        width = 6,
+                        fill = '0',
+                        align = Left
+                      }
+                    ),
+                    "NaN   "
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      nan,
+                      {
+                        ...Fmt.defaultFloat,
+                        width = 6,
+                        fill = '0',
+                        align = Center
+                      }
+                    ),
+                    " NaN  "
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      nan,
+                      { ...Fmt.defaultFloat, width = 6, fill = '-' }
+                    ),
+                    "---NaN"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      posInf,
+                      { ...Fmt.defaultFloat, sign = Always }
+                    ),
+                    "+Infinity"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      posInf,
+                      { ...Fmt.defaultFloat, sign = Space }
+                    ),
+                    " Infinity"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      posInf,
+                      { ...Fmt.defaultFloat, sign = MinusOnly }
+                    ),
+                    "Infinity"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      posInf,
+                      {
+                        ...Fmt.defaultFloat,
+                        width = 11,
+                        fill = '0',
+                        sign = Always
+                      }
+                    ),
+                    "  +Infinity"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      posInf,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        width = 11,
+                        fill = '0'
+                      }
+                    ),
+                    "   Infinity"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      negInf,
+                      { ...Fmt.defaultFloat, sign = Always }
+                    ),
+                    "-Infinity"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      negInf,
+                      { ...Fmt.defaultFloat, width = 11, fill = '0' }
+                    ),
+                    "  -Infinity"
+                  ),
+                  expectEq(
+                    Fmt.formatFloat(
+                      negInf,
+                      {
+                        ...Fmt.defaultFloat,
+                        precision = Some(2),
+                        width = 11,
+                        fill = '-'
+                      }
+                    ),
+                    "---Infinity"
+                  )
+                ]
+              )
+          )
+        ]
+      ),
+      suite(
+        "legacy",
+        [
+          test(
+            "existing helpers remain unchanged",
+            () =>
+              expectAll(
+                [
+                  expectEq(Fmt.showIntBase(35, 36), Some("z")),
+                  expectEq(Fmt.showIntBase(-255, 16), Some("-ff")),
+                  expectEq(Fmt.showIntBase(35, 1), None),
+                  expectEq(Fmt.showIntBase(35, 37), None),
+                  expectEq(Fmt.showIntHex(255), "ff"),
+                  expectEq(Fmt.showIntHex(-255), "-ff"),
+                  expectEq(Fmt.showIntBinary(10), "1010"),
+                  expectEq(Fmt.showIntBinary(-10), "-1010"),
+                  expectEq(Fmt.formatFixed(3.14159, 2), "3.14"),
+                  expectEq(Fmt.formatFixed(-0.0, 2), "-0.00")
+                ]
+              )
+          )
+        ]
+      )
+    ]
+  )
+]
+
+export { tests }
