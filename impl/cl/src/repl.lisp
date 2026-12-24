@@ -1886,12 +1886,52 @@
   (write-char #\[ stream)
   (apply #'format stream control arguments))
 
+(defun repl-char-display-width (character)
+  (let ((code (char-code character)))
+    (cond
+      ;; Control chars and common zero-width combining/format chars
+      ((or (< code #x20)
+           (<= #x7F code #x9F)
+           (<= #x0300 code #x036F)
+           (<= #x1AB0 code #x1AFF)
+           (<= #x1DC0 code #x1DFF)
+           (<= #x200B code #x200F)
+           (<= #x20D0 code #x20FF)
+           (<= #xFE00 code #xFE0F)
+           (<= #xFE20 code #xFE2F)
+           (= code #xFEFF))
+       0)
+      ;; East Asian Wide / Fullwidth and common wide emoji ranges
+      ((or (<= #x1100 code #x115F)
+           (<= #x2329 code #x232A)
+           (<= #x2E80 code #x303E)
+           (<= #x3040 code #xA4CF)
+           (<= #xAC00 code #xD7A3)
+           (<= #xF900 code #xFAFF)
+           (<= #xFE10 code #xFE19)
+           (<= #xFE30 code #xFE6F)
+           (<= #xFF00 code #xFF60)
+           (<= #xFFE0 code #xFFE6)
+           (<= #x1F300 code #x1FAFF)
+           (<= #x20000 code #x2FFFD)
+           (<= #x30000 code #x3FFFD))
+       2)
+      (t 1))))
+
+(defun repl-string-display-width (string &key (start 0) (end (length string)))
+  (let ((width 0)
+        (limit (min end (length string))))
+    (loop for index from start below limit
+          do (incf width (repl-char-display-width (char string index))))
+    width))
+
 (defun repl-editor-render (editor output interactive-p prompt-p)
   (when interactive-p
     (let* ((lines (repl-editor-lines editor))
            (old-row (repl-editor-rendered-row editor))
            (row (repl-editor-row editor))
            (col (repl-editor-col editor))
+           (current-line (nth row lines))
            (last-row (1- (length lines)))
            (primary (if (not prompt-p)
                         ""
@@ -1900,7 +1940,9 @@
                             "castam> ")))
            (continuation (if prompt-p "...     " ""))
            (prompt-for-row (if (zerop row) primary continuation))
-           (column (+ (length prompt-for-row) col)))
+           (column (+ (repl-string-display-width prompt-for-row)
+                      (repl-string-display-width
+                       current-line :end (min col (length current-line))))))
       (when old-row
         (when (> old-row 0)
           (repl-write-ansi output "~DA" old-row)))

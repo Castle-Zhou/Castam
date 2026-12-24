@@ -563,3 +563,29 @@ export { inc }" stream))
              (is (search "11" output))
              (is (search "101" output))))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test repl-editor-wide-char-cursor-column
+  (is (= 1 (castam::repl-char-display-width #\a)))
+  (is (= 2 (castam::repl-char-display-width #\中)))
+  (is (= 2 (castam::repl-char-display-width #\文)))
+  (is (= 2 (castam::repl-char-display-width (code-char #xFF01))))
+  (is (= 0 (castam::repl-char-display-width (code-char #x0301))))
+  (is (= 8 (castam::repl-string-display-width "a中文b！")))
+  (let* ((out (make-string-output-stream))
+         (editor (castam::make-repl-editor
+                  :lines (list "a中文b")
+                  :row 0
+                  :col 3)))
+    (castam::repl-editor-render editor out t t)
+    ;; "castam> " (8) + "a" (1) + "中" (2) + "文" (2) = 13
+    (let ((rendered (get-output-stream-string out)))
+      (is (search (format nil "~C[13C" (code-char 27)) rendered))))
+  (let* ((out (make-string-output-stream))
+         (editor (castam::make-repl-editor
+                  :lines (list "中文")
+                  :row 0
+                  :col 1)))
+    (castam::repl-editor-render editor out t t)
+    ;; "castam> " (8) + "中" (2) = 10
+    (let ((rendered (get-output-stream-string out)))
+      (is (search (format nil "~C[10C" (code-char 27)) rendered)))))
