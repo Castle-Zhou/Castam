@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-integration-tests)
+
 ;; Dual-implementation conformance contract:
 ;; - accept: succeeds iff checking produces no diagnostic; an optional `status`
 ;;   key must equal "ok" after normalization.

@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun runtime-interface-recording-backend (calls)
   (let ((base castam::*cl-runtime-backend*))
     (flet ((record (operation function)

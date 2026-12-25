@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-integration-tests)
+
 (defun concurrency-code (source)
   (let ((result (castam:check-source source)))
     (if (castam::diagnostic-p result)

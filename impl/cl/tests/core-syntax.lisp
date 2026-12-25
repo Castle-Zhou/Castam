@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun core-test-global (id)
   (castam::make-core-global :id id))
 

@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun rt-bool (value)
   (castam::oracle-boolean-constructor value))
 

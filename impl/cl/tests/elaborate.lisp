@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun elab-source (source &key (module-name "main"))
   (castam::elaborate-program
    (parse-program-raw source)

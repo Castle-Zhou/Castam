@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun analysis-diagnostic-codes (result)
   (mapcar #'castam:diagnostic-code
           (castam:analysis-result-diagnostics result)))

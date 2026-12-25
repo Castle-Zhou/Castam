@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun alpha-list-equal-p (left right predicate)
   (and (= (length left) (length right))
        (every predicate left right)))

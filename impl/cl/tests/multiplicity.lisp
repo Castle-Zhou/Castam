@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun multiplicity-check (source)
   (castam:check-source source))
 

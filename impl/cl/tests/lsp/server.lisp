@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun lsp-test-request (id method &optional params)
   (castam::lsp-json-object
    "jsonrpc" "2.0"

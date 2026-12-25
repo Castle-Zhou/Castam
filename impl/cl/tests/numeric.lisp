@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun numeric-code (source)
   (let ((result (castam:check-source source)))
     (if (castam::diagnostic-p result)

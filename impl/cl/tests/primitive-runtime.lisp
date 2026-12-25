@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-integration-tests)
+
 (defun primitive-runtime-source-pathname ()
   (asdf:system-relative-pathname :castam "src/runtime/primitive-runtime.lisp"))
 

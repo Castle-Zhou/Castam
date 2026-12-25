@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-integration-tests)
+
 (test lsp-cli-help-and-protocol-streams
   (multiple-value-bind (code output error-output)
       (cli-run-command (list "--help"))

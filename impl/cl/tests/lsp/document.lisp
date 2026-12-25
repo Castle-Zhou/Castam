@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (test lsp-uri-and-path-conversion
   (let* ((path (uiop:ensure-absolute-pathname
                 (uiop:ensure-pathname "/tmp/castam lsp/文件.ctm")))

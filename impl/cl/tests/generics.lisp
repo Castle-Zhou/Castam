@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun generics-run (source &key (entry "main"))
   (let ((value (castam:run-source source :entry entry)))
     (when (castam::diagnostic-p value)

@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun lsp-test-write-binary-file (path octets)
   (with-open-file (stream path
                           :direction :output

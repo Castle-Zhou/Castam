@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-integration-tests)
+
 (defun os-temp-directory ()
   (let* ((root
            (merge-pathnames

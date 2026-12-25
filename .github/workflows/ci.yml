@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  test:
+    name: Build & Test (SBCL)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install SBCL and FiveAM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sbcl cl-fiveam
+
+      - name: Run unit tests
+        working-directory: impl/cl
+        run: |
+          sbcl --noinform --non-interactive \
+            --eval '(require :asdf)' \
+            --eval '(asdf:load-asd (truename "castam.asd"))' \
+            --eval '(asdf:test-system :castam/unit-tests)'
+
+      - name: Run integration and conformance tests
+        working-directory: impl/cl
+        run: |
+          sbcl --noinform --non-interactive \
+            --eval '(require :asdf)' \
+            --eval '(asdf:load-asd (truename "castam.asd"))' \
+            --eval '(asdf:test-system :castam/integration-tests)'
+
+      - name: Build CLI and smoke check
+        run: |
+          ./impl/cl/build.sh
+          ./impl/cl/dist/castam check examples/hello
+          ./impl/cl/dist/castam run examples/hello

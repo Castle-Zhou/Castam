@@ -12,10 +12,23 @@ Castam 是一门静态类型的函数式编程语言。语言提供依赖类型�
 ./impl/cl/build.sh
 ```
 
-生成 `impl/cl/dist/castam`。实现测试需要 FiveAM：
+生成 `impl/cl/dist/castam`。实现测试需要 FiveAM，分为单元测试（`castam/unit-tests`）与集成/标准库/一致性测试（`castam/integration-tests`），全量入口为 `castam/tests`：
 
 ```bash
 cd impl/cl
+# 本地快速验证（仅单元测试）
+sbcl --noinform --non-interactive \
+  --eval '(require :asdf)' \
+  --eval '(asdf:load-asd (truename "castam.asd"))' \
+  --eval '(asdf:test-system :castam/unit-tests)'
+
+# 仅集成、标准库与一致性测试
+sbcl --noinform --non-interactive \
+  --eval '(require :asdf)' \
+  --eval '(asdf:load-asd (truename "castam.asd"))' \
+  --eval '(asdf:test-system :castam/integration-tests)'
+
+# 全量测试（单元测试 + 集成/标准库/一致性测试）
 sbcl --noinform --non-interactive \
   --eval '(require :asdf)' \
   --eval '(asdf:load-asd (truename "castam.asd"))' \

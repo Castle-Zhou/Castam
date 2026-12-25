@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun format-ok (source)
   (let ((result (castam:format-source source)))
     (when (castam::diagnostic-p result)

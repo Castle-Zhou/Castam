@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-integration-tests)
+
 (defun end-to-end-boolean-value (value)
   (unless (castam::rt-constructor-p value)
     (error "expected constructor value, got ~S" value))

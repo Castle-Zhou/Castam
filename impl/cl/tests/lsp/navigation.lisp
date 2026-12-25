@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun lsp-test-position-of (source needle)
   (let* ((index (search needle source))
          (before (subseq source 0 index))

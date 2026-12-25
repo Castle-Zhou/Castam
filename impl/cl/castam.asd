@@ -105,4 +105,19 @@
                                (:file "cli"))))))
   :perform (asdf:test-op (operation component)
              (declare (ignore operation component))
-             (uiop:symbol-call :castam-tests :run-tests)))
+             (unless (uiop:symbol-call :castam-tests :run-tests)
+               (error "Castam test suite failed"))))
+
+(asdf:defsystem #:castam/unit-tests
+  :depends-on (#:castam/tests)
+  :perform (asdf:test-op (operation component)
+             (declare (ignore operation component))
+             (unless (uiop:symbol-call :castam-tests :run-unit-tests)
+               (error "Castam unit test suite failed"))))
+
+(asdf:defsystem #:castam/integration-tests
+  :depends-on (#:castam/tests)
+  :perform (asdf:test-op (operation component)
+             (declare (ignore operation component))
+             (unless (uiop:symbol-call :castam-tests :run-integration-tests)
+               (error "Castam integration test suite failed"))))

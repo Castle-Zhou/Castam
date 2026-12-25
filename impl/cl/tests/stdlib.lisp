@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-integration-tests)
+
 (defun stdlib-temp-directory ()
   (let* ((root
            (merge-pathnames
@@ -1852,7 +1854,7 @@ main: () -> Bool = () =>
     ])
   )"))))
 
-(test stdlib-d23-data-first-consistency
+(test stdlib-data-first-consistency
   ;; 1. Prelude pure functions: data-first bidirectional lambda inference
   (is (equal "[2, 3, 4]"
              (stdlib-format-source

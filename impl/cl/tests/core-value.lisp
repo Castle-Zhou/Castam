@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun cv-span (&optional (line 1))
   (castam::make-span :start-line line
                      :start-column 1

@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defun fc-global (id)
   (castam::make-core-global :id id))
 
@@ -144,7 +146,7 @@
   (let ((r (castam:check-source src)))
     (and (castam::diagnostic-p r) (castam::diagnostic-code r))))
 
-(test indexed-family-erase-pattern-v1-functions
+(test indexed-family-erase-pattern-functions
   (is (equal "0"
              (fc-run-format
               (format nil "f: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%f <- <A: Type, n: erase Nat>(~% (@Nil) => Z~% <| (@Cons(x, rest)) => S(f(rest)))~%main: () -> Nat = () => f(replicate(0, 5))~%"))))

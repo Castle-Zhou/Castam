@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (test lsp-json-parse-values
   (let ((value (castam::json-parse-string
                 " {\"name\": \"Castam\", \"count\": 42, \"ok\": true, \"none\": null, \"items\": [1, 2.5, false]} ")))

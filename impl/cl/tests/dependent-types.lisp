@@ -1,5 +1,7 @@
 (in-package #:castam-tests)
 
+(in-suite castam-unit-tests)
+
 (defparameter *dependent-library*
   "natToBin: total (Nat -> List(Bool))
 natToBin = measureRec(
