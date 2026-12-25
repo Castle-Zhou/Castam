@@ -333,7 +333,7 @@ main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ world, io, args } = os.start(w0) in
   do (io, world) {
-    let! _ = os.print(io, "Hello, Castam!") in
+    let! _ = os.print("Hello, Castam!", io) in
     os.exit(world, io)
   }
 

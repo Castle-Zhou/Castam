@@ -91,11 +91,11 @@ import("std:test")
 tests: List(Test) = [
   suite("io", [
     testIO("roundtrip temp file", io0 =>
-      let @{ wres = result, io1 = io } = os.writeFile(io0, "/tmp/castam-demo.txt", "ok") in
+      let @{ wres = result, io1 = io } = os.writeFile("/tmp/castam-demo.txt", "ok", io0) in
       wres |> (
         (@Err(_)) => { result = fail("write failed"), io = io1 }
         <| (@Ok(_)) =>
-          let @{ rres = result, io2 = io } = os.readFile(io1, "/tmp/castam-demo.txt") in
+          let @{ rres = result, io2 = io } = os.readFile("/tmp/castam-demo.txt", io1) in
           rres |> (
             (@Err(_)) => { result = fail("read failed"), io = io2 }
             <| (@Ok(text)) => { result = expectEq(text, "ok"), io = io2 }

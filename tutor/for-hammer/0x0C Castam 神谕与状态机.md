@@ -107,7 +107,7 @@ os.randomInt: (affine IO, Int, Int) -> { result: Int, io: affine IO }
 
 `ReadLine` 是 `choice { Line(String), Eof, Failed(IOError) }`。`IOError` 包含 `NotFound(String)`、`PermissionDenied(String)`、`InvalidPath(String)` 和 `IoFailure(String)` 四个分支。读到空行是 `Line("")`，没有更多输入是 `Eof`，读取失败是 `Failed(IOError)`。
 
-`os.print` 消费并返回新的 `IO`。`os.readLine` 返回 `ReadLine` 结果和下一个 `IO`。`os.randomInt(io, lo, hi)` 返回闭区间 `[lo, hi]` 内的整数和下一个 `IO`。它们不改变 `OSWorld` 的状态。
+`os.print` 消费并返回新的 `IO`。`os.readLine` 返回 `ReadLine` 结果和下一个 `IO`。`os.randomInt(lo, hi, io)` 返回闭区间 `[lo, hi]` 内的整数和下一个 `IO`。它们不改变 `OSWorld` 的状态。
 
 `os` 是核心 prelude 提供的组合值，字段包含进程控制、标准流、文件和系统查询等神谕。`os.print` 等写法是对该组合字段的投影。
 
@@ -119,7 +119,7 @@ os.randomInt: (affine IO, Int, Int) -> { result: Int, io: affine IO }
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 = world, io0 = io, args } = os.start(w0) in
-  let @ = { io1 = os.print(io0, "Hello World") } in
+  let @ = { io1 = os.print("Hello World", io0) } in
   os.exit(w1, io1)
 ```
 
@@ -130,7 +130,7 @@ readHello: affine IO -> affine IO
 readHello = (io) =>
   let @{ line = result, io1 = io } = os.readLine(io) in
   line |> (
-    (@Line(text)) => os.print(io1, "Hello " + text)
+    (@Line(text)) => os.print("Hello " + text, io1)
     <| (@Eof) => io1
     <| (@Failed(_)) => io1
   )
@@ -147,12 +147,12 @@ main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ world, io, args } = os.start(w0) in
   do (io, world) {
-    let! _ = os.print(io, "Hello World") in
+    let! _ = os.print("Hello World", io) in
     os.exit(world, io)
   }
 ```
 
-`os.print(io, "Hello World")` 直接返回新的 `affine IO`，不返回组合。`let! _ = os.print(io, ...)` 直接用返回值重绑 `io` 令牌。`os.exit(world, io)` 在块的最后表达式位置显式消费 `world` 和更新后的 `io`，块的值是 `OSWorld(Done)`。
+`os.print("Hello World", io)` 直接返回新的 `affine IO`，不返回组合。`let! _ = os.print(..., io)` 直接用返回值重绑 `io` 令牌。`os.exit(world, io)` 在块的最后表达式位置显式消费 `world` 和更新后的 `io`，块的值是 `OSWorld(Done)`。
 
 参与穿线的操作统一返回带 `result` 和令牌字段的组合：
 
@@ -173,7 +173,7 @@ readHello = (io) =>
   do (io) {
     let! line = os.readLine(io) in
     line |> (
-      (@Line(text)) => os.print(io, "Hello " + text)
+      (@Line(text)) => os.print("Hello " + text, io)
       <| (@Eof) => io
       <| (@Failed(_)) => io
     )
@@ -189,7 +189,7 @@ printLine = (reader, io) =>
     let! line = os.reader.readLine(reader, io) in
     let! _ = os.reader.close(reader, io) in
     line |> (
-      (@Line(text)) => os.print(io, text)
+      (@Line(text)) => os.print(text, io)
       <| (@Eof) => io
       <| (@Failed(_)) => io
     )
@@ -205,14 +205,14 @@ readOne: affine IO -> affine IO
 readOne = (io) =>
   do (io) {
     let! @Line(text) = os.readLine(io) else! (
-      (@Eof) => os.print(io, "eof")
-      <| (@Failed(err)) => os.print(io, "read failed")
+      (@Eof) => os.print("eof", io)
+      <| (@Failed(err)) => os.print("read failed", io)
     ) in
-    os.print(io, text)
+    os.print(text, io)
   }
 ```
 
-- `else` 后面是普通兜底值，不需要失败负载时可以写 `let! @Line(text) = os.readLine(io) else os.print(io, "eof") in ...`。
+- `else` 后面是普通兜底值，不需要失败负载时可以写 `let! @Line(text) = os.readLine(io) else os.print("eof", io) in ...`。
 - `else!` 后面是从失败值到结果类型的处理器，可以按失败构造子分支并绑定负载。
 - 可反驳模式没有 `else` 或 `else!` 时报穷尽性错误。
 - 分支覆盖按成功模式和 `else!` 处理器分支合并检查。处理器不用重复覆盖成功模式已经匹配的构造子。
@@ -397,10 +397,10 @@ Sender: (A: Type) -> Type
 Receiver: (A: Type) -> Type
 
 spawn: <S: Type, M: Type>(
-  affine IO,
   linear S,
   linear ((linear S, linear M, affine IO) ->
-          linear { state: linear S, io: affine IO })
+          linear { state: linear S, io: affine IO }),
+  affine IO
 ) -> { io: affine IO, actor: Actor(M), join: linear Join(S) }
 
 actorSend: <M: Type>(Actor(M), linear M, affine IO)
@@ -411,21 +411,21 @@ actorStop: <M: Type>(Actor(M), affine IO) -> affine IO
 actorJoin: <S: Type>(linear Join(S), affine IO)
   -> { state: linear S, io: affine IO }
 
-channel: <A: Type | Unrestricted(A)>(affine IO, Nat)
+channel: <A: Type | Unrestricted(A)>(Nat, affine IO)
   -> { tx: affine Sender(A), rx: affine Receiver(A), io: affine IO }
 
 channelSend: <A: Type | Unrestricted(A)>(affine Sender(A), A, affine IO)
-  -> { result: choice { Sent(affine Sender(A)), Closed }, io: affine IO }
+  -> { result: choice { Sent, Closed }, tx: affine Sender(A), io: affine IO }
 
 channelRecv: <A: Type | Unrestricted(A)>(affine Receiver(A), affine IO)
-  -> { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO }
+  -> { result: choice { Msg(A), Closed }, rx: affine Receiver(A), io: affine IO }
 ```
 
-`Actor(M)` 是可复制的发送句柄，`M` 是消息类型。`spawn(io, state0, handler)` 消费父 `affine IO`、初始状态和 handler，返回新的父 `affine IO`、句柄 `Actor(M)` 和线性结束句柄 `Join(S)`。运行时给子 actor 的 handler 提供自己的 `affine IO`。handler 逐条处理消息，消费状态、消息和 `affine IO`，返回新的 `{ state, io }` 组合。actor 的状态 `S` 对外不可见，可以包含 `affine World(M)(s)`、线性文件、`Sender` 等资源。初始状态整体移动进入 actor，泛型签名不分析内部字段。`actorJoin` 返回最终状态 `S`，线性 `Join(S)` 保证它必须恰好被使用一次。
+`Actor(M)` 是可复制的发送句柄，`M` 是消息类型。`spawn(state0, handler, io)` 消费初始状态、handler 和父 `affine IO`，返回新的父 `affine IO`、句柄 `Actor(M)` 和线性结束句柄 `Join(S)`。运行时给子 actor 的 handler 提供自己的 `affine IO`。handler 逐条处理消息，消费状态、消息和 `affine IO`，返回新的 `{ state, io }` 组合。actor 的状态 `S` 对外不可见，可以包含 `affine World(M)(s)`、线性文件、`Sender` 等资源。初始状态整体移动进入 actor，泛型签名不分析内部字段。`actorJoin` 返回最终状态 `S`，线性 `Join(S)` 保证它必须恰好被使用一次。
 
 每条消息 `M` 以线性方式交给 handler。发送成功就移动给 handler，发送失败用 `Closed(linear M)` 原样返还，不静默丢失资源。每个 actor 的 `mailbox` 按入队顺序处理，跨 actor 没有全局顺序。mailbox 容量由运行时配置决定，不写在 `spawn` 签名里。队列满时 `actorSend` 阻塞，直到出现空位或 actor 停止。`actorStop` 设置停止状态，此前入队的消息处理完后退出。停止后的 `actorSend` 立即返回 `Closed(linear M)`。`actorJoin` 在还没有停止请求时先请求停止，等待退出并返回最终状态。
 
-`channel(io, capacity)` 返回有向的仿射端点 `Sender(A)` 和 `Receiver(A)`。容量 `Nat` 提供有界缓冲和背压。`0` 表示会合，发送阻塞直到有接收方就绪。容量大于 0 时缓冲满则发送阻塞。通道内消息按发送顺序传递。任一端点被丢弃后，通道关闭。`channelRecv` 和 `channelSend` 都返回 `Closed`。`channelSend` 的 `Closed` 分支不带负载，缓冲中未消费的消息可以丢弃。通道收发同时消费并返回 `affine IO`，避免 `OSWorld` 进入 `Done` 后还保留可用端点继续操作。
+`channel(capacity, io)` 返回有向的仿射端点 `Sender(A)` 和 `Receiver(A)`。容量 `Nat` 提供有界缓冲和背压。`0` 表示会合，发送阻塞直到有接收方就绪。容量大于 0 时缓冲满则发送阻塞。通道内消息按发送顺序传递。任一端点被丢弃后，通道关闭；此后 `channelRecv` 和 `channelSend` 都幂等地返回 `{ result = Closed, tx/rx, io }` 并保留端点，便于在 `do (io, tx, rx)` 中自动重绑（可失败模式必须配穷尽 `else!`）。通道收发同时消费并返回 `affine IO`，避免 `OSWorld` 进入 `Done` 后还保留可用端点继续操作。
 
 `A` 带 `Unrestricted(A)` 约束，表示 `A` 的每个运行时值都可以自由复制和丢弃。这个约束由编译器判断并在运行时擦除。`Int`、`List(Int)` 和纯组合满足该约束。`World`、`IO`、`Sender`、`Receiver`、`Join` 不满足。函数类型按外层多重性判断，无限制函数类型满足，`affine`、`linear` 和 `erase` 函数类型不满足。用户不能为 `Unrestricted(A)` 编写 `impl`。通道关闭时缓冲区里未消费的消息可能被丢弃，只有无限制值才能作为负载。需要移动线性资源时走 actor 状态或 actor 消息。多个生产者通过共享可复制的 `Actor(M)` 句柄实现，多个消费者通过 actor 分发。
 
@@ -446,16 +446,16 @@ sendCount = (a, m, io) =>
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  let @{ io1 = io, a = actor, j = join } = spawn<C, C>(io0, Count(0), (sum, msg, io) =>
+  let @{ io1 = io, a = actor, j = join } = spawn<C, C>(Count(0), (sum, msg, io) =>
     let @Count(x) = sum in
     let @Count(y) = msg in
-    { state = Count(x + y), io = io }) in
+    { state = Count(x + y), io = io }, io0) in
   let io2 = sendCount(a, Count(1), io1) in
   let io3 = sendCount(a, Count(2), io2) in
   let io4 = sendCount(a, Count(3), io3) in
   let @{ st = state, io5 = io } = actorJoin<C>(j, io4) in
   let @Count(sumTotal) = st in
-  let @ = { io6 = os.print(io5, show(sumTotal)) } in
+  let @ = { io6 = os.print(show(sumTotal), io5) } in
   os.exit(w1, io6)
 ```
 

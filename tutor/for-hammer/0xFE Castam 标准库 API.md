@@ -213,7 +213,7 @@ zip: <A: Type, B: Type>(List(A), List(B)) -> List(Pair(A, B))
 unzip: <A: Type, B: Type>(List(Pair(A, B))) -> Pair(List(A), List(B))
 filterMap: <A: Type, B: Type>(List(A), (A) -> Maybe(B)) -> List(B)
 replicateList: <A: Type>(Nat, A) -> List(A)
-iterate: <A: Type>(A, Nat, (A) -> A) -> List(A)
+iterate: <A: Type>(Nat, A, (A) -> A) -> List(A)
 updateAt: <A: Type>(List(A), Nat, A) -> Maybe(List(A))
 groupBy: <A: Type>(List(A), (A, A) -> Bool) -> List(List(A))
 range: (Int, Int) -> List(Int)
@@ -399,7 +399,7 @@ foreach: <T: Type, A: Type | Listable(T, A)>(
 ) -> affine IO
 ```
 
-`foreach` 按 `toList` 的顺序依次执行回调并串接 `affine IO`；它是 `foreachList` 在 `Listable` 之上的派生函数，不属于接口方法。回调采用扁平签名 `(A, affine IO) -> affine IO`，例如 `(x, io) => os.print(io, show(x))`。
+`foreach` 按 `toList` 的顺序依次执行回调并串接 `affine IO`；它是 `foreachList` 在 `Listable` 之上的派生函数，不属于接口方法。回调采用扁平签名 `(A, affine IO) -> affine IO`，例如 `(x, io) => os.print(show(x), io)`。
 
 ## Functor、Applicative 与 Monad
 
@@ -574,15 +574,15 @@ member: <A: Type>(Set(A), A) -> Bool
 union: <A: Type>(Set(A), Set(A)) -> Set(A)
 intersection: <A: Type>(Set(A), Set(A)) -> Set(A)
 difference: <A: Type>(Set(A), Set(A)) -> Set(A)
-filterSet: <A: Type>(Set(A), A -> Bool) -> Set(A)
-mapSet: <A: Type, B: Type | Ord(B)>(Set(A), A -> B) -> Set(B)
+filter: <A: Type>(Set(A), A -> Bool) -> Set(A)
+map: <A: Type, B: Type | Ord(B)>(Set(A), A -> B) -> Set(B)
 toList: <A: Type>(Set(A)) -> List(A)
 fromListBy: <A: Type>((A, A) -> Bool, List(A)) -> Set(A)
 fromListOn: <A: Type, B: Type | Ord(B)>(A -> B, List(A)) -> Set(A)
 fromList: <A: Type | Ord(A)>(List(A)) -> Set(A)
 ```
 
-`Set(A)` 会保存创建时的比较函数。`emptyBy` / `fromListBy` 使用自定义比较函数，`emptyOn` / `fromListOn` 使用 key 函数的 `Ord(B)`，`empty` / `fromList` 使用 `Ord(A)`。之后 `insert` / `delete` / `member` / `toList` 自动沿用保存的顺序；`union` / `intersection` / `difference` 保留左边 Set 的顺序。`Sized(Set(A))` 提供 `length`，`isEmpty` 判断空集，`filterSet` 过滤元素，`mapSet` 映射元素（结果按 `Ord(B)` 重新排序）。
+`Set(A)` 会保存创建时的比较函数。`emptyBy` / `fromListBy` 使用自定义比较函数，`emptyOn` / `fromListOn` 使用 key 函数的 `Ord(B)`，`empty` / `fromList` 使用 `Ord(A)`。之后 `insert` / `delete` / `member` / `toList` 自动沿用保存的顺序；`union` / `intersection` / `difference` 保留左边 Set 的顺序。`Sized(Set(A))` 提供 `length`，`isEmpty` 判断空集，`filter` 过滤元素，`map` 映射元素（结果按 `Ord(B)` 重新排序）。
 
 ### Map
 
@@ -734,7 +734,7 @@ member: <A: Type>(HashSet(A), A) -> Bool
 union: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
 intersection: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
 difference: <A: Type>(HashSet(A), HashSet(A)) -> HashSet(A)
-filterSet: <A: Type>(HashSet(A), A -> Bool) -> HashSet(A)
+filter: <A: Type>(HashSet(A), A -> Bool) -> HashSet(A)
 toList: <A: Type>(HashSet(A)) -> List(A)
 fromListBy: <A: Type>((A, A) -> Bool, A -> Int, List(A)) -> HashSet(A)
 fromList: <A: Type | Hash(A)>(List(A)) -> HashSet(A)
@@ -1137,9 +1137,9 @@ OpenWriterResult = choice {
 start: affine OSWorld(Ready)
   -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
 
-print: (affine IO, String) -> affine IO
+print: (String, affine IO) -> affine IO
 readLine: affine IO -> { result: ReadLine, io: affine IO }
-randomInt: (affine IO, Int, Int) -> { result: Int, io: affine IO }
+randomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO }
 
 exit: (affine OSWorld(Running), affine IO) -> affine OSWorld(Done)
 exitWithCode: (affine OSWorld(Running), Int, affine IO) -> affine OSWorld(Done)
@@ -1149,23 +1149,23 @@ stdin: affine IO -> { reader: affine Reader, io: affine IO }
 stdout: affine IO -> { writer: affine Writer, io: affine IO }
 stderr: affine IO -> { writer: affine Writer, io: affine IO }
 
-openRead: (affine IO, String) -> { result: OpenReaderResult, io: affine IO }
-openWrite: (affine IO, String) -> { result: OpenWriterResult, io: affine IO }
-openAppend: (affine IO, String) -> { result: OpenWriterResult, io: affine IO }
+openRead: (String, affine IO) -> { result: OpenReaderResult, io: affine IO }
+openWrite: (String, affine IO) -> { result: OpenWriterResult, io: affine IO }
+openAppend: (String, affine IO) -> { result: OpenWriterResult, io: affine IO }
 
-readFile: (affine IO, String) -> { result: Result(String, IOError), io: affine IO }
-writeFile: (affine IO, String, String) -> { result: Result(Unit, IOError), io: affine IO }
-appendFile: (affine IO, String, String) -> { result: Result(Unit, IOError), io: affine IO }
-exists: (affine IO, String) -> { result: Result(Bool, IOError), io: affine IO }
-listDir: (affine IO, String) -> { result: Result(List(String), IOError), io: affine IO }
-getEnv: (affine IO, String) -> { result: Maybe(String), io: affine IO }
+readFile: (String, affine IO) -> { result: Result(String, IOError), io: affine IO }
+writeFile: (String, String, affine IO) -> { result: Result(Unit, IOError), io: affine IO }
+appendFile: (String, String, affine IO) -> { result: Result(Unit, IOError), io: affine IO }
+exists: (String, affine IO) -> { result: Result(Bool, IOError), io: affine IO }
+listDir: (String, affine IO) -> { result: Result(List(String), IOError), io: affine IO }
+getEnv: (String, affine IO) -> { result: Maybe(String), io: affine IO }
 currentTimeMillis: affine IO -> { result: Int, io: affine IO }
-printErr: (affine IO, String) -> affine IO
-println: (affine IO, String) -> affine IO
-printlnErr: (affine IO, String) -> affine IO
+printErr: (String, affine IO) -> affine IO
+println: (String, affine IO) -> affine IO
+printlnErr: (String, affine IO) -> affine IO
 ```
 
-`os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数列表。`print`、`readLine`、`randomInt` 等都是组合值 `os` 的字段，接收 `affine IO` 令牌（结果放在返回组合的 `result`/`io` 字段里），并不挂在 `IO` 类型上。`os.randomInt(io, lo, hi)` 返回**闭区间 `[lo, hi]`**（含两端）内的随机 `Int`（`lo > hi` 时报 `:invalid-argument` 运行时错误）；它是非确定性效果操作，**不使用 `Seed` 算法**，也不承诺跨运行可复现。
+`os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数列表。`print`、`readLine`、`randomInt` 等都是组合值 `os` 的字段，接收 `affine IO` 令牌（结果放在返回组合的 `result`/`io` 字段里），并不挂在 `IO` 类型上。`os.randomInt(lo, hi, io)` 返回**闭区间 `[lo, hi]`**（含两端）内的随机 `Int`（`lo > hi` 时报 `:invalid-argument` 运行时错误）；它是非确定性效果操作，**不使用 `Seed` 算法**，也不承诺跨运行可复现。
 
 纯随机序列用 `std:seed`（底层 prelude 顶层神谕为 `seedFromInt`、`seedNext`）：`fromInt: Int -> Seed` 取 `Int` 的低 64 位（模 `2^64`）作为初始状态，`next: Seed -> { result: Int, seed: Seed }` 按版本化 SplitMix64 算法（版本 `:splitmix64-v1`，64 位无符号回绕）推进一步，`result` 返回 `[0, 2^64 - 1]` 范围内的无符号 64 位整数，`seed` 是推进后的下一个种子。`Seed` 是纯函数，给定相同种子结果完全确定，并且种子变化显式通过返回值传递。`os.exit(world, io)` 以退出码 0 退出，`exitWithCode(world, code, io)` 允许退出码 `0–255`，`exitFailure(world, code, io)` 要求退出码 `1–255`（收到 0 或范围外退出码报 `:invalid-argument` 运行时错误）；这三个退出函数同时消费 `affine IO` 与 `OSWorld` 令牌。
 
@@ -1180,16 +1180,16 @@ echoOnce: affine IO -> affine IO
 echoOnce = (io) =>
   do (io) {
     let! @Line(text) = os.readLine(io) else! (
-      (@Eof) => os.print(io, "eof")
-      <| (@Failed(_)) => os.print(io, "read failed")
+      (@Eof) => os.print("eof", io)
+      <| (@Failed(_)) => os.print("read failed", io)
     ) in
-    os.print(io, text)
+    os.print(text, io)
   }
 ```
 
 `let!` 支持反驳模式。`else` 是普通兜底值，`else!` 是从失败值到结果类型的处理器。令牌字段在模式匹配前更新，成功分支和失败分支都使用新的令牌。`else!` 的分支覆盖和左侧成功模式合并检查。
 
-结果组合统一使用 `result` 加上具体令牌字段。`io` 字段对应 `affine IO`，`reader` 对应 `affine Reader`，`writer` 对应 `affine Writer`，`world` 对应 `OSWorld` 令牌。块内令牌变量需要与字段同名。直接返回令牌的操作可以写成 `let! _ = os.print(io, "x") in ...`，也可以作为块的最后表达式。
+结果组合统一使用 `result` 加上具体令牌字段。`io` 字段对应 `affine IO`，`reader` 对应 `affine Reader`，`writer` 对应 `affine Writer`，`tx`/`rx` 对应通道端点，`world` 对应 `OSWorld` 令牌。块内令牌变量需要与字段同名。直接返回令牌的操作可以写成 `let! _ = os.print("x", io) in ...`，也可以作为块的最后表达式。
 
 ## 并发
 
@@ -1200,10 +1200,10 @@ Sender: (A: Type) -> Type
 Receiver: (A: Type) -> Type
 
 spawn: <S: Type, M: Type>(
-  affine IO,
   linear S,
   linear ((linear S, linear M, affine IO) ->
-          linear { state: linear S, io: affine IO })
+          linear { state: linear S, io: affine IO }),
+  affine IO
 ) -> { io: affine IO, actor: Actor(M), join: linear Join(S) }
 
 actorSend: <M: Type>(Actor(M), linear M, affine IO)
@@ -1214,17 +1214,17 @@ actorStop: <M: Type>(Actor(M), affine IO) -> affine IO
 actorJoin: <S: Type>(linear Join(S), affine IO)
   -> { state: linear S, io: affine IO }
 
-channel: <A: Type | Unrestricted(A)>(affine IO, Nat)
+channel: <A: Type | Unrestricted(A)>(Nat, affine IO)
   -> { tx: affine Sender(A), rx: affine Receiver(A), io: affine IO }
 
 channelSend: <A: Type | Unrestricted(A)>(affine Sender(A), A, affine IO)
-  -> { result: choice { Sent(affine Sender(A)), Closed }, io: affine IO }
+  -> { result: choice { Sent, Closed }, tx: affine Sender(A), io: affine IO }
 
 channelRecv: <A: Type | Unrestricted(A)>(affine Receiver(A), affine IO)
-  -> { result: choice { Msg(A, affine Receiver(A)), Closed }, io: affine IO }
+  -> { result: choice { Msg(A), Closed }, rx: affine Receiver(A), io: affine IO }
 ```
 
-这是并发计算和并发 IO 的神谕。`spawn` 分叉父 `affine IO`，给子 actor 独立 `affine IO`。actor 的最终状态和其中的 `World` 或线性资源通过线性 `Join` 归还。`Sender(A)` 和 `Receiver(A)` 是仿射端点，通道收发同时消费并返回 `affine IO`。通道负载要求满足 `Unrestricted(A)`。mailbox 容量由运行时配置决定，不写在 `spawn` 签名里。队列满时 `actorSend` 阻塞。通道容量为 0 时会合，大于 0 时有界缓冲，满时发送阻塞。任一端点关闭后，`channelSend` 和 `channelRecv` 返回 `Closed`。当前语义不承诺调度公平性、跨 actor 全局顺序、无死锁或消息必然送达。
+这是并发计算和并发 IO 的神谕。`spawn` 分叉父 `affine IO`，给子 actor 独立 `affine IO`。actor 的最终状态和其中的 `World` 或线性资源通过线性 `Join` 归还。`Sender(A)` 和 `Receiver(A)` 是仿射端点，通道收发同时消费并返回 `affine IO` 与对应端点（便于 `do (io, tx, rx)` 自动重绑）。通道负载要求满足 `Unrestricted(A)`。mailbox 容量由运行时配置决定，不写在 `spawn` 签名里。队列满时 `actorSend` 阻塞。通道容量为 0 时会合，大于 0 时有界缓冲，满时发送阻塞。任一端点关闭后，`channelSend` 和 `channelRecv` 幂等地返回 `{ result = Closed, tx/rx, io }`。当前语义不承诺调度公平性、跨 actor 全局顺序、无死锁或消息必然送达。
 
 ## 运算符
 
