@@ -3216,15 +3216,16 @@
          (span (surface-span node))
          (base-depth (kernel-context-depth context)))
     (dolist (branch branches)
-      (unless (= param-count (length (surface-lambda-parameters branch)))
-        (elaborate-fail
-         :arity-mismatch
-         (format nil "match branch expects ~D pattern~:P, got ~D"
-                 param-count
-                 (length (surface-lambda-parameters branch)))
-         branch
-         :details (list :expected param-count
-                        :actual (length (surface-lambda-parameters branch))))))
+      (let ((parameters (normalized-branch-parameters branch param-count)))
+        (unless (= param-count (length parameters))
+          (elaborate-fail
+           :arity-mismatch
+           (format nil "match branch expects ~D pattern~:P, got ~D"
+                   param-count
+                   (length parameters))
+           branch
+           :details (list :expected param-count
+                          :actual (length parameters))))))
     (let ((match-context context)
           (bound-count 0)
           (let-wrappers nil)

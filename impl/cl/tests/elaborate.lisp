@@ -1345,6 +1345,16 @@ elseBlock = io =>
     } in
     os.print(text, io)
   }")
+  (is (equal "True"
+             (castam::oracle-format-value
+              (castam:run-source
+               "or3: (Bool, Bool, Bool) -> Bool =
+  (a, b, c) =>
+    match (a, b, c) {
+      (@False, @False, @False) => False,
+      _ => True
+    }
+main: () -> Bool = () => or3(False, True, False)"))))
   (is (eq :arity-mismatch
           (elab-code "bad: (Maybe(Int), Maybe(Int)) -> Int
 bad = (a, b) =>
