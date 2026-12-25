@@ -172,7 +172,10 @@ indexTree <- <A: Type>(
       None
     else if k < ls then
       indexTree<A>(k, left)
-    else if k == ls then Some(v) else indexTree<A>(k - ls - 1, right)
+    else if k == ls then
+      Some(v)
+    else
+      indexTree<A>(k - ls - 1, right)
 )
 
 SplitSeq: (A: Type) -> Type

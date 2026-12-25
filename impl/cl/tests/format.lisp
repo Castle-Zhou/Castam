@@ -431,7 +431,24 @@ named = ?todo"))
     (let ((formatted (format-ok source)))
       (is (search "else! {" formatted))
       (is (search "@Eof =>" formatted))
-      (is (string= formatted (format-ok formatted))))))
+      (is (string= formatted (format-ok formatted)))))
+  (let ((source "digitValue = c => if c == 'I' then Some(1) else if c == 'V' then Some(5) else if c == 'X' then Some(10) else if c == 'D' then Some(500) else if c == 'M' then Some(1000) else None"))
+    (is (equal "digitValue = c =>
+  if c == 'I' then
+    Some(1)
+  else if c == 'V' then
+    Some(5)
+  else if c == 'X' then
+    Some(10)
+  else if c == 'D' then
+    Some(500)
+  else if c == 'M' then
+    Some(1000)
+  else
+    None
+"
+               (format-ok source)))
+    (is (format-source-ast-equal-p source))))
 
 (test format-import-bindings-stay-adjacent-to-import-impl
   (is (equal "Q @ { Queue } = import(\"std:queue\")

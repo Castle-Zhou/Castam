@@ -153,7 +153,10 @@ lookupTree <- <K: Type, V: Type>(
   <| (less, k, @TNode(_, nk, nv, left, right)) =>
     if less(k, nk) then
       lookupTree<K, V>(less, k, left)
-    else if less(nk, k) then lookupTree<K, V>(less, k, right) else Some(nv)
+    else if less(nk, k) then
+      lookupTree<K, V>(less, k, right)
+    else
+      Some(nv)
 )
 
 treeToListAcc: <K: Type, V: Type>(Tree(K, V), List(Pair(K, V))) ->

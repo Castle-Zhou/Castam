@@ -35,7 +35,10 @@ toRoman: Int -> Maybe(String)
 toRoman = n =>
   if n <= 0 then
     None
-  else if n > 3999 then None else Some(encodeRoman(n, romanTable))
+  else if n > 3999 then
+    None
+  else
+    Some(encodeRoman(n, romanTable))
 
 digitValue: Char -> Maybe(Int)
 digitValue = c =>
@@ -49,7 +52,12 @@ digitValue = c =>
     Some(50)
   else if c == 'C' then
     Some(100)
-  else if c == 'D' then Some(500) else if c == 'M' then Some(1000) else None
+  else if c == 'D' then
+    Some(500)
+  else if c == 'M' then
+    Some(1000)
+  else
+    None
 
 decodeChars: (List(Char), Int) -> Maybe(Int)
 decodeChars <- (chars, acc) =>

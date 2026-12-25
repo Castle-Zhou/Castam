@@ -641,6 +641,41 @@
                      :prefix (unless first-p (ftext "<| "))))))
     result))
 
+(defun fmt-if-chain-doc (node)
+  (let ((docs nil)
+        (current node))
+    (loop
+      (let* ((condition (fmt-node (surface-if-condition current) 0))
+             (then-node (surface-if-then-branch current))
+             (else-node (surface-if-else-branch current))
+             (prefix (if (null docs)
+                         (fconcat (ftext "if ") condition (ftext " then"))
+                         (fconcat (ftext "else if ") condition (ftext " then"))))
+             (then-doc
+               (fmt-prefix-body-doc
+                prefix
+                (fmt-node then-node 0)
+                :style (fmt-body-style then-node)
+                :indent 2
+                :group nil))
+             (separator (if (fmt-hug-body-p then-node)
+                            (ftext " ")
+                            (fline))))
+        (push then-doc docs)
+        (push separator docs)
+        (if (surface-if-p else-node)
+            (setf current else-node)
+            (progn
+              (push (fmt-prefix-body-doc
+                     (ftext "else")
+                     (fmt-node else-node 0)
+                     :style (fmt-body-style else-node)
+                     :indent 2
+                     :group nil)
+                    docs)
+              (return)))))
+    (fgroup (apply #'fconcat (nreverse docs)))))
+
 (defun fmt-branch-block-doc (branches)
   (let ((*fmt-bare-constructor-pattern-p* t)
         (result (fempty)))
@@ -862,32 +897,7 @@
       (ftext " as ")
       (fmt-node (surface-as-type node) 71)))
     (surface-if
-     (let* ((condition (fmt-node (surface-if-condition node) 0))
-            (then-node (surface-if-then-branch node))
-            (else-node (surface-if-else-branch node))
-            (then-doc
-              (fmt-prefix-body-doc
-               (fconcat (ftext "if ") condition (ftext " then"))
-               (fmt-node then-node 0)
-               :style (fmt-body-style then-node)
-               :indent 2
-               :group nil))
-            (separator (if (fmt-hug-body-p then-node)
-                           (ftext " ")
-                           (fline)))
-            (else-doc
-              (cond
-                ((surface-if-p else-node)
-                 (fconcat (ftext "else ")
-                          (fmt-node else-node 0)))
-                (t
-                 (fmt-prefix-body-doc
-                  (ftext "else")
-                  (fmt-node else-node 0)
-                  :style (fmt-body-style else-node)
-                  :indent 2
-                  :group nil)))))
-       (fgroup (fconcat then-doc separator else-doc))))
+     (fmt-if-chain-doc node))
     (surface-lambda
      (fmt-lambda-doc node context))
     (surface-function-type
@@ -954,7 +964,10 @@
                   (ftext (if (surface-let-else-handler-p node)
                              " else! "
                              " else "))
-                  (fmt-node else-branch 0)))
+                  (let ((*fmt-bare-constructor-pattern-p*
+                          (or *fmt-bare-constructor-pattern-p*
+                              (surface-let-else-handler-p node))))
+                    (fmt-node else-branch 0))))
                (ftext " in"))))
        (fmt-prefix-body-doc head body :style :break :indent 0)))
     (surface-where

@@ -854,7 +854,10 @@ lessList <- <A: Type | Ord(A)>(
   <| (@Cons(x, xs), @Cons(y, ys)) =>
     (if less(x, y) then
       True
-    else if less(y, x) then False else lessList<A>(xs, ys))
+    else if less(y, x) then
+      False
+    else
+      lessList<A>(xs, ys))
   <| (_, _) => False
 )
 
@@ -1396,7 +1399,10 @@ escapeStringChar = c =>
     showChar('\\') + showChar('\\')
   else if eqChar(c, '\n') then
     showChar('\\') + "n"
-  else if eqChar(c, '\t') then showChar('\\') + "t" else showChar(c)
+  else if eqChar(c, '\t') then
+    showChar('\\') + "t"
+  else
+    showChar(c)
 
 showStringLiteral: String -> String
 showStringLiteral = s =>
@@ -1415,7 +1421,10 @@ escapeCharChar = c =>
     showChar('\\') + showChar('\\')
   else if eqChar(c, '\n') then
     showChar('\\') + "n"
-  else if eqChar(c, '\t') then showChar('\\') + "t" else showChar(c)
+  else if eqChar(c, '\t') then
+    showChar('\\') + "t"
+  else
+    showChar(c)
 
 showCharLiteral: Char -> String
 showCharLiteral = c => showChar('\'') + escapeCharChar(c) + showChar('\'')

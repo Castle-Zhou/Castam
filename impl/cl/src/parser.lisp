@@ -1212,6 +1212,15 @@
        :final (car (last items))
        :span (span-between start-token end-token)))))
 
+(defun parse-bare-pattern-lambda (parser)
+  "parse an unparenthesized single-pattern lambda starting with @"
+  (let* ((start-token (parser-peek parser))
+         (pattern (parse-pattern parser :allow-open-p t))
+         (param (make-surface-pattern-parameter
+                 :pattern pattern
+                 :span (surface-span pattern))))
+    (parse-lambda-from-parameters parser (list param) start-token nil nil nil)))
+
 (defun parse-branch-block-entry (parser)
   "parse a single branch entry inside match { ... } or else! { ... }"
   (let ((start-token (parser-peek parser)))
@@ -1480,6 +1489,8 @@
        :span (token-span token)))
      ((parser-punctuator-p parser "(")
       (parse-parenthesized-expression-or-lambda parser))
+     ((parser-punctuator-p parser "@")
+      (parse-bare-pattern-lambda parser))
      ((parser-punctuator-p parser "<")
       (parse-function-heading parser))
      ((parser-punctuator-p parser "{")
