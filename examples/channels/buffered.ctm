@@ -4,12 +4,12 @@ fail = (io, world) => os.exitFailure(world, 1, io)
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ world, io, _ = args } = os.start(w0) in
-  let @{ tx, rx, io } = channel<Int>(io, 2) in
-  do (io, world) {
-    let! @Sent(tx1) = channelSend<Int>(tx, 40, io) else fail(io, world) in
-    let! @Sent(tx2) = channelSend<Int>(tx1, 2, io) else fail(io, world) in
-    let! @Msg(a, rx1) = channelRecv<Int>(rx, io) else fail(io, world) in
-    let! @Msg(b, rx2) = channelRecv<Int>(rx1, io) else fail(io, world) in
-    let! _ = os.println(io, "buffer sum = " + show(a + b)) in
+  let @{ tx, rx, io } = channel<Int>(2, io) in
+  do (io, tx, rx, world) {
+    let! @Sent = channelSend<Int>(tx, 40, io) else fail(io, world) in
+    let! @Sent = channelSend<Int>(tx, 2, io) else fail(io, world) in
+    let! @Msg(a) = channelRecv<Int>(rx, io) else fail(io, world) in
+    let! @Msg(b) = channelRecv<Int>(rx, io) else fail(io, world) in
+    let! _ = os.println("buffer sum = " + show(a + b), io) in
     os.exit(world, io)
   }

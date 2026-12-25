@@ -228,7 +228,7 @@
                    (setf result
                          (castam::apply-oracle-primitive
                           (castam::lookup-oracle-primitive "std:osPrint")
-                          (list io1 (castam::make-rt-string :value "hello"))
+                          (list (castam::make-rt-string :value "hello") io1)
                           nil))))))
         (is (eq io1 result))
         (is (equal "hello" printed)))
@@ -261,7 +261,7 @@
          (channel-result
            (castam::apply-oracle-primitive
             (castam::lookup-oracle-primitive "std:channel")
-            (list io (castam::oracle-rt-nat 1))
+            (list (castam::oracle-rt-nat 1) io)
             nil))
          (slots (castam::rt-record-slots channel-result))
          (tx (first slots))
@@ -281,7 +281,7 @@
              (castam::rt-record-slots
               (castam::apply-oracle-primitive
                (castam::lookup-oracle-primitive "std:channel")
-               (list io2 (castam::oracle-rt-nat 1))
+               (list (castam::oracle-rt-nat 1) io2)
                nil)))
            (rx2 (second results)))
       (castam::release-runtime-value rx2)
@@ -322,13 +322,13 @@
               "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(io0, 1) in
+  let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(1, io0) in
   let sr = channelSend<Int>(tx, 7, io1) in
   let @{ res = result, io2 = io } = sr in
-  let @Sent(tx1) = res else os.exitWithCode(w1, 1, io2) in
+  let @Sent = res else os.exitWithCode(w1, 1, io2) in
   let rr = channelRecv<Int>(rx, io2) in
   let @{ res2 = result, io3 = io } = rr in
-  let @Msg(v, rx1) = res2 else os.exitWithCode(w1, 2, io3) in
+  let @Msg(v) = res2 else os.exitWithCode(w1, 2, io3) in
   os.exitWithCode(w1, v, io3)"))))
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))

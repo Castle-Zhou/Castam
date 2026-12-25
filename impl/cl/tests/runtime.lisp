@@ -948,10 +948,10 @@ worker = (s, msg) => s / msg
 main: (affine OSWorld(Ready)) -> affine OSWorld(Done)
 main = (w) =>
   let @{ w2 = world, io, _ = args } = os.start(w) in
-  let @{ io2 = io, actor, join } = spawn<AccVal, AccVal>(io, Val(10), (sum, msg, aio) =>
+  let @{ io2 = io, actor, join } = spawn<AccVal, AccVal>(Val(10), (sum, msg, aio) =>
     let @Val(x) = sum in
     let @Val(y) = msg in
-    { state = Val(worker(x, y)), io = aio }) in
+    { state = Val(worker(x, y)), io = aio }, io) in
   let @{ io3 = io, res = result } = actorSend(actor, Val(0), io2) in
   res |> (
     (@Sent) =>

@@ -109,7 +109,7 @@ export {
   toList,
   fromListBy,
   fromList,
-  filterSet
+  filter = filterSet
 }
 
 export impl { <A: Type> Sized(HashSet(A)), <A: Type> Listable(HashSet(A), A) }

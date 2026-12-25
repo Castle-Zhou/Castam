@@ -114,6 +114,6 @@ main = w0 =>
     ", "
   ) in
   do (io, world) {
-    let! _ = os.println(io, text) in
+    let! _ = os.println(text, io) in
     os.exit(world, io)
   }

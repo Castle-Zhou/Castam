@@ -8,7 +8,7 @@ sendCount = (a, m, io) =>
       (@Sent) => io
       <| (@Closed(m1)) =>
         let @Count(_) = m1 in
-        os.printlnErr(io, "actor closed before receiving message")
+        os.printlnErr("actor closed before receiving message", io)
     )
   }
 
@@ -16,12 +16,12 @@ main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ world, io, _ = args } = os.start(w0) in
   let @{ actor, join, io } = spawn<C, C>(
-    io,
     Count(0),
     (sum, msg, io) =>
       let @Count(x) = sum in
       let @Count(y) = msg in
-      { state = Count(x + y), io = io }
+      { state = Count(x + y), io = io },
+    io
   ) in
   do (io, world) {
     let! _ = sendCount(actor, Count(1), io) in
@@ -29,6 +29,6 @@ main = w0 =>
     let! _ = sendCount(actor, Count(3), io) in
     let @{ st = state, io } = actorJoin<C>(join, io) in
     let @Count(sumTotal) = st in
-    let! _ = os.println(io, "sum = " + show(sumTotal)) in
+    let! _ = os.println("sum = " + show(sumTotal), io) in
     os.exit(world, io)
   }

@@ -16,18 +16,18 @@ game <- (answer, io) =>
   do (io) {
     let! line = os.readLine(io) in
     line |> (
-      (@Eof) => os.println(io, "No more input.")
-      <| (@Failed(err)) => os.println(io, "Read failed: " + show(err))
+      (@Eof) => os.println("No more input.", io)
+      <| (@Failed(err)) => os.println("Read failed: " + show(err), io)
       <| (@Line(text)) =>
         I.parse(text) |> (
-          (@None) => game(answer, os.println(io, "Please enter an integer."))
+          (@None) => game(answer, os.println("Please enter an integer.", io))
           <| (@Some(guess)) =>
             if guess == answer then
-              os.println(io, "You win!")
+              os.println("You win!", io)
             else if guess < answer then
-              game(answer, os.println(io, "Too small."))
+              game(answer, os.println("Too small.", io))
             else
-              game(answer, os.println(io, "Too Big."))
+              game(answer, os.println("Too Big.", io))
         )
     )
   }
@@ -39,9 +39,9 @@ main = w0 =>
     let @Some(limit) = parseBound(args) else os.exitFailure(
       world,
       1,
-      os.println(io, "Usage: guess [positive-max]")
+      os.println("Usage: guess [positive-max]", io)
     ) in
-    let! _ = os.println(io, "Guess a number between 1 and " + show(limit) + ".") in
-    let! answer = os.randomInt(io, 1, limit) in
+    let! _ = os.println("Guess a number between 1 and " + show(limit) + ".", io) in
+    let! answer = os.randomInt(1, limit, io) in
     os.exit(world, game(answer, io))
   }

@@ -196,11 +196,11 @@ tests: List(Test) = [
   test(\"pure crash\", () => expectEq(boom(1), 1)),
   test(\"pure after crash\", () => expectEq(1 + 1, 2)),
   testIO(\"io write and read\", io0 =>
-    let @{ wres = result, io1 = io } = os.writeFile(io0, ~S, \"hello io\") in
+    let @{ wres = result, io1 = io } = os.writeFile(~S, \"hello io\", io0) in
     wres |> (
       (@Err(_)) => { result = fail(\"write failed\"), io = io1 }
       <| (@Ok(_)) =>
-        let @{ rres = result, io2 = io } = os.readFile(io1, ~S) in
+        let @{ rres = result, io2 = io } = os.readFile(~S, io1) in
         rres |> (
           (@Err(_)) => { result = fail(\"read failed\"), io = io2 }
           <| (@Ok(text)) => { result = expectEq(text, \"hello io\"), io = io2 }
@@ -208,29 +208,29 @@ tests: List(Test) = [
     )
   ),
   testIO(\"io channel deadlock\", io0 =>
-    let @{ wopen = result, io1 = io } = os.openWrite(io0, ~S) in
+    let @{ wopen = result, io1 = io } = os.openWrite(~S, io0) in
     wopen |> (
       (@OpenWriterFailed(_)) => { result = fail(\"open failed\"), io = io1 }
       <| (@OpenedWriter(w)) =>
         let @{ _ = result, w2 = writer, io2 = io } = os.writer.writeString(w, \"flushed\", io1) in
-        let @{ tx = tx, rx = rx, io3 = io } = channel<Int>(io2, 1) in
+        let @{ tx = tx, rx = rx, io3 = io } = channel<Int>(1, io2) in
         let @{ recv = result, io4 = io } = channelRecv<Int>(rx, io3) in
         recv |> (
-          (@Msg(v, _)) => { result = expectEq(v, 1), io = io4 }
+          (@Msg(v)) => { result = expectEq(v, 1), io = io4 }
           <| (@Closed) => { result = fail(\"closed\"), io = io4 }
         )
     )
   ),
   testIO(\"io after deadlock\", io0 =>
-    let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(io0, 1) in
+    let @{ tx = tx, rx = rx, io1 = io } = channel<Int>(1, io0) in
     let @{ sres = result, io2 = io } = channelSend<Int>(tx, 7, io1) in
     sres |> (
       (@Closed) => { result = fail(\"send closed\"), io = io2 }
-      <| (@Sent(_)) =>
+      <| (@Sent) =>
         let @{ rres = result, io3 = io } = channelRecv<Int>(rx, io2) in
         rres |> (
           (@Closed) => { result = fail(\"recv closed\"), io = io3 }
-          <| (@Msg(v, _)) => { result = expectEq(v, 7), io = io3 }
+          <| (@Msg(v)) => { result = expectEq(v, 7), io = io3 }
         )
     )
   )

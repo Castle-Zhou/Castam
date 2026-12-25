@@ -2894,7 +2894,7 @@ badUse = _ => 0"))
   (let* ((source "main: affine IO -> affine IO = io =>
   do (io) {
     let! line = os.readLine(io) in
-    os.print(io, \"x\")
+    os.print(\"x\", io)
   }")
          (analysis (castam::analyze-source source)))
     (is (null (castam::analysis-result-diagnostics analysis)))
@@ -2925,7 +2925,7 @@ badUse = _ => 0"))
          (source "main: affine IO -> affine IO = io =>
   do (io) {
     let! line = os.readLine(io) in
-    os.print(io, \"x\")
+    os.print(\"x\", io)
   }"))
     (unwind-protect
          (multiple-value-bind (code messages error-output)

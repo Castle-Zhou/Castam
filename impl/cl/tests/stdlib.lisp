@@ -163,17 +163,19 @@ main: () -> Bool = () =>
 
 (test stdlib-std-set-and-list-core
   (is (equal "3"
-             (stdlib-format-module
-              "std:set"
-              "main: () -> Nat = () =>
-  let s = fromList<Int>([3, 1, 2, 2, 1]) in
-  length(delete<Int>(insert<Int>(s, 4), 1))")))
+             (stdlib-format-project
+              "Set = import(\"std:set\")
+import impl \"std:set\"
+main: () -> Nat = () =>
+  let s = Set.fromList<Int>([3, 1, 2, 2, 1]) in
+  length(Set.delete<Int>(Set.insert<Int>(s, 4), 1))")))
   (is (equal "True"
-             (stdlib-format-module
-              "std:set"
-              "main: () -> Bool = () =>
-  let s = fromList<Int>([1, 2, 3]) in
-  member<Int>(intersection<Int>(s, fromList<Int>([2, 3, 5])), 2)")))
+             (stdlib-format-project
+              "Set = import(\"std:set\")
+import impl \"std:set\"
+main: () -> Bool = () =>
+  let s = Set.fromList<Int>([1, 2, 3]) in
+  Set.member<Int>(Set.intersection<Int>(s, Set.fromList<Int>([2, 3, 5])), 2)")))
   (is (equal "7"
              (let ((root (stdlib-temp-directory)))
                (unwind-protect
@@ -250,10 +252,11 @@ main: () -> Bool = () =>
   let h = fromList<Int>([3, 1, 2]) in
   let @Some(v) = head<Int>(h) else 0 in v")))
   (is (equal "2"
-             (stdlib-format-module
-              "std:hash-set"
-              "main: () -> Nat = () =>
-  length(fromList<Int>([1, 2, 2]))")))
+             (stdlib-format-project
+              "HS = import(\"std:hash-set\")
+import impl \"std:hash-set\"
+main: () -> Nat = () =>
+  length(HS.fromList<Int>([1, 2, 2]))")))
   (is (equal "9"
              (stdlib-format-module
               "std:hash-map"
@@ -388,10 +391,9 @@ main: () -> String = () =>
                             (castam::oracle-format-value result))))
                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
   (is (equal "3"
-             (stdlib-format-module
-              "std:set"
-              "main: () -> Nat = () => lengthString(\"abc\")"
-              :import-impl nil)))
+             (stdlib-format-project
+              "Set = import(\"std:set\")
+main: () -> Nat = () => lengthString(\"abc\")")))
   (is (equal "3"
              (let ((root (stdlib-temp-directory)))
                (unwind-protect
@@ -848,17 +850,19 @@ main: () -> Int = () =>
 
 (test stdlib-container-exports-and-instances
   (is (equal "2"
-             (stdlib-format-module
-              "std:set"
-              "main: () -> Nat = () =>
-  let s = fromList<Int>([1, 2, 3]) in
-  length(difference<Int>(s, fromList<Int>([2])))")))
+             (stdlib-format-project
+              "Set = import(\"std:set\")
+import impl \"std:set\"
+main: () -> Nat = () =>
+  let s = Set.fromList<Int>([1, 2, 3]) in
+  length(Set.difference<Int>(s, Set.fromList<Int>([2])))")))
   (is (equal "True"
-             (stdlib-format-module
-              "std:set"
-              "main: () -> Bool = () =>
-  let s = union<Int>(fromList<Int>([1, 2]), fromList<Int>([2, 3])) in
-  member<Int>(s, 3) == True")))
+             (stdlib-format-project
+              "Set = import(\"std:set\")
+import impl \"std:set\"
+main: () -> Bool = () =>
+  let s = Set.union<Int>(Set.fromList<Int>([1, 2]), Set.fromList<Int>([2, 3])) in
+  Set.member<Int>(s, 3) == True")))
   (is (equal "[42]"
              (stdlib-format-module
               "std:map"
@@ -954,12 +958,13 @@ main: () -> Int = () =>
   let h = fromList<Int>([3, 1, 2]) in
   tail<Int>(h) |> ( (@Some(t)) => toList<Int>(t) <| (@None) => Nil )")))
   (is (equal "[3, 2]"
-             (stdlib-format-module
-              "std:hash-set"
-              "main: () -> List(Int) = () =>
-  let s = insert<Int>(insert<Int>(empty<Int>(), 1), 2) in
-  let s2 = delete<Int>(s, 1) in
-  toList<Int>(union<Int>(s2, fromList<Int>([3])))")))
+             (stdlib-format-project
+              "HS = import(\"std:hash-set\")
+import impl \"std:hash-set\"
+main: () -> List(Int) = () =>
+  let s = HS.insert<Int>(HS.insert<Int>(HS.empty<Int>(), 1), 2) in
+  let s2 = HS.delete<Int>(s, 1) in
+  HS.toList<Int>(HS.union<Int>(s2, HS.fromList<Int>([3])))")))
   (is (equal "9"
              (stdlib-format-module
               "std:hash-map"
@@ -1087,23 +1092,25 @@ main: () -> Int = () =>
   let b = insert<Int, Int>(insert<Int, Int>(emptyOn<Int, Int, Int>((x: Int) => -x), 2, 20), 1, 10) in
   [keys<Int, Int>(a), keys<Int, Int>(b)]")))
   (is (equal "[[3, 2, 1], [4, 2, 1], [5, 4, 2, 1], [4, 1], [2, 1], [3, 2, 1]]"
-             (stdlib-format-module
-              "std:set"
-              "main: () -> List(List(Int)) = () =>
-  let desc = fromListBy<Int>((a: Int, b: Int) => a > b, [1, 3, 2]) in
-  let d2 = delete<Int>(insert<Int>(desc, 4), 3) in
-  let u = union<Int>(d2, fromList<Int>([5, 1])) in
-  let i = intersection<Int>(u, fromListBy<Int>((a: Int, b: Int) => a > b, [1, 4, 6])) in
-  let d = difference<Int>(u, fromListBy<Int>((a: Int, b: Int) => a > b, [4, 5])) in
-  let on = fromListOn<Int, Int>((x: Int) => -x, [1, 2, 3]) in
-  [toList<Int>(desc), toList<Int>(d2), toList<Int>(u), toList<Int>(i), toList<Int>(d), toList<Int>(on)]")))
+             (stdlib-format-project
+              "Set = import(\"std:set\")
+import impl \"std:set\"
+main: () -> List(List(Int)) = () =>
+  let desc = Set.fromListBy<Int>((a: Int, b: Int) => a > b, [1, 3, 2]) in
+  let d2 = Set.delete<Int>(Set.insert<Int>(desc, 4), 3) in
+  let u = Set.union<Int>(d2, Set.fromList<Int>([5, 1])) in
+  let i = Set.intersection<Int>(u, Set.fromListBy<Int>((a: Int, b: Int) => a > b, [1, 4, 6])) in
+  let d = Set.difference<Int>(u, Set.fromListBy<Int>((a: Int, b: Int) => a > b, [4, 5])) in
+  let on = Set.fromListOn<Int, Int>((x: Int) => -x, [1, 2, 3]) in
+  [Set.toList<Int>(desc), Set.toList<Int>(d2), Set.toList<Int>(u), Set.toList<Int>(i), Set.toList<Int>(d), Set.toList<Int>(on)]")))
   (is (equal "[[2, 1], [2, 1]]"
-             (stdlib-format-module
-              "std:set"
-              "main: () -> List(List(Int)) = () =>
-  let a = insert<Int>(insert<Int>(emptyBy<Int>((x: Int, y: Int) => x > y), 2), 1) in
-  let b = insert<Int>(insert<Int>(emptyOn<Int, Int>((x: Int) => -x), 2), 1) in
-  [toList<Int>(a), toList<Int>(b)]")))
+             (stdlib-format-project
+              "Set = import(\"std:set\")
+import impl \"std:set\"
+main: () -> List(List(Int)) = () =>
+  let a = Set.insert<Int>(Set.insert<Int>(Set.emptyBy<Int>((x: Int, y: Int) => x > y), 2), 1) in
+  let b = Set.insert<Int>(Set.insert<Int>(Set.emptyOn<Int, Int>((x: Int) => -x), 2), 1) in
+  [Set.toList<Int>(a), Set.toList<Int>(b)]")))
   (is (equal "[True, True, False]"
              (stdlib-format-module
               "std:hash-map"
@@ -1131,17 +1138,18 @@ main: () -> Bool = () =>
   ) in
   lookup<String, Int>(m, \"b\") |> ( (@Some(x)) => x == 2 <| (@None) => False )")))
   (is (equal "[True, False, True, False]"
-             (stdlib-format-module
-              "std:hash-set"
-              "Str = import(\"std:string\")
+             (stdlib-format-project
+              "HS = import(\"std:hash-set\")
+import impl \"std:hash-set\"
+Str = import(\"std:string\")
 same: (String, String) -> Bool = (a, b) => Str.toLower(a) == Str.toLower(b)
 hashKey: String -> Int = s => hash(Str.toLower(s))
 main: () -> List(Bool) = () =>
-  let s = fromListBy<String>(same, hashKey, [\"A\", \"a\", \"B\"]) in
-  [member<String>(s, \"b\"),
-   member<String>(s, \"c\"),
-   member<String>(insert<String>(s, \"C\"), \"c\"),
-   member<String>(delete<String>(s, \"A\"), \"a\")]"))))
+  let s = HS.fromListBy<String>(same, hashKey, [\"A\", \"a\", \"B\"]) in
+  [HS.member<String>(s, \"b\"),
+   HS.member<String>(s, \"c\"),
+   HS.member<String>(HS.insert<String>(s, \"C\"), \"c\"),
+   HS.member<String>(HS.delete<String>(s, \"A\"), \"a\")]"))))
 
 (defun stdlib-listable-source (source)
   (concatenate 'string
@@ -1171,10 +1179,14 @@ main: () -> List(Int) = () => asList(v)"))))
 a: Array(2, Int) = arrayFromVect(v)
 main: () -> List(Int) = () => asList(a)"))))
   (is (equal "[1, 2, 3]"
-             (stdlib-format-module
-              "std:set"
-              (stdlib-listable-source
-               "main: () -> List(Int) = () => asList(fromList<Int>([3, 1, 2]))"))))
+             (stdlib-format-project
+              (concatenate
+               'string
+               "Set = import(\"std:set\")
+import impl \"std:set\"
+"
+               (stdlib-listable-source
+                "main: () -> List(Int) = () => asList(Set.fromList<Int>([3, 1, 2]))")))))
   (is (equal "[{\"a\", 2}]"
              (stdlib-format-module
               "std:map"
@@ -1207,10 +1219,14 @@ main: () -> List(Pair(String, Int)) = () => asList(m)"))))
               (stdlib-listable-source
                "main: () -> List(Int) = () => asList(fromList<Int>([3, 1, 2]))"))))
   (is (equal "[3, 2, 1]"
-             (stdlib-format-module
-              "std:hash-set"
-              (stdlib-listable-source
-               "main: () -> List(Int) = () => asList(fromList<Int>([1, 2, 3]))"))))
+             (stdlib-format-project
+              (concatenate
+               'string
+               "HS = import(\"std:hash-set\")
+import impl \"std:hash-set\"
+"
+               (stdlib-listable-source
+                "main: () -> List(Int) = () => asList(HS.fromList<Int>([1, 2, 3]))")))))
   (is (equal "[{1, \"a\"}]"
              (stdlib-format-module
               "std:hash-map"
@@ -1317,10 +1333,11 @@ u: Unit = {}
 main: () -> List(Bool) = () =>
   [s == s, n1 == n2, ok1 == ok2, er1 == er2, p1 == p2, v1 == v2, arr == arr, e1 == e1, e1 == e2, l1 == Eof, u == {}]")))
   (is (equal "[1, 2, 3]"
-             (stdlib-format-module
-              "std:set"
-              "main: () -> List(Nat) = () =>
-  toList<Nat>(fromList<Nat>([3, 1, 2, 2]))")))
+             (stdlib-format-project
+              "Set = import(\"std:set\")
+import impl \"std:set\"
+main: () -> List(Nat) = () =>
+  Set.toList<Nat>(Set.fromList<Nat>([3, 1, 2, 2]))")))
   (is (equal "[1, 2, 3]"
              (stdlib-format-module
               "std:map"
@@ -1405,7 +1422,7 @@ main: () -> Bool = () => show(p) == \"{ first = 1, second = \\\"x\\\" }\""))))
   (is (equal "[[7, 7, 7], [0, 1, 2]]"
              (stdlib-format-source
               "main: () -> List(List(Int)) = () =>
-  [replicateList<Int>(3, 7), iterate<Int>(0, 3, (x: Int) => x + 1)]")))
+  [replicateList<Int>(3, 7), iterate<Int>(3, 0, (x: Int) => x + 1)]")))
   (is (equal "[Some([1, 9, 3]), None]"
              (stdlib-format-source
               "main: () -> List(Maybe(List(Int))) = () =>
@@ -1536,20 +1553,22 @@ main: () -> Bool = () =>
               "main: () -> List(Bool) = () =>
   [isEmpty(empty<Int, Int>()), isEmpty(insert<Int, Int>(empty<Int, Int>(), 1, 1))]")))
   (is (equal "[True, False]"
-             (stdlib-format-module
-              "std:set"
-              "main: () -> List(Bool) = () =>
-  [isEmpty(empty<Int>()), isEmpty(insert<Int>(empty<Int>(), 1))]")))
+             (stdlib-format-project
+              "Set = import(\"std:set\")
+import impl \"std:set\"
+main: () -> List(Bool) = () =>
+  [Set.isEmpty(Set.empty<Int>()), Set.isEmpty(Set.insert<Int>(Set.empty<Int>(), 1))]")))
   (is (equal "[True, False]"
              (stdlib-format-module
               "std:hash-map"
               "main: () -> List(Bool) = () =>
   [isEmpty(empty<Int, Int>()), isEmpty(insert<Int, Int>(empty<Int, Int>(), 1, 1))]")))
   (is (equal "[True, False]"
-             (stdlib-format-module
-              "std:hash-set"
-              "main: () -> List(Bool) = () =>
-  [isEmpty(empty<Int>()), isEmpty(insert<Int>(empty<Int>(), 1))]")))
+             (stdlib-format-project
+              "HS = import(\"std:hash-set\")
+import impl \"std:hash-set\"
+main: () -> List(Bool) = () =>
+  [HS.isEmpty(HS.empty<Int>()), HS.isEmpty(HS.insert<Int>(HS.empty<Int>(), 1))]")))
   (is (equal "[[11, 21], [2]]"
              (stdlib-format-module
               "std:map"
@@ -1558,10 +1577,11 @@ main: () -> Bool = () =>
   [values<Int, Int>(mapValues<Int, Int, Int>(m, (v: Int) => v + 1)),
    keys<Int, Int>(filterEntries<Int, Int>(m, (p: Pair(Int, Int)) => p.second > 10))]")))
   (is (equal "[2, 4]"
-             (stdlib-format-module
-              "std:set"
-              "main: () -> List(Int) = () =>
-  toList<Int>(filterSet<Int>(fromList<Int>([1, 2, 3, 4]), (x: Int) => x % 2 == 0))"))))
+             (stdlib-format-project
+              "Set = import(\"std:set\")
+import impl \"std:set\"
+main: () -> List(Int) = () =>
+  Set.toList<Int>(Set.filter<Int>(Set.fromList<Int>([1, 2, 3, 4]), (x: Int) => x % 2 == 0))"))))
 
 (test stdlib-extra-helpers
   (is (equal "30"
@@ -1571,10 +1591,11 @@ main: () -> Bool = () =>
   let m = fromList<Int, Int>([{ first = 1, second = 10 }, { first = 2, second = 20 }]) in
   foldEntries<Int, Int, Int>(m, 0, (acc: Int, p: Pair(Int, Int)) => acc + p.second)")))
   (is (equal "[2, 4, 6]"
-             (stdlib-format-module
-              "std:set"
-              "main: () -> List(Int) = () =>
-  toList<Int>(mapSet<Int, Int>(fromList<Int>([3, 1, 2]), (x: Int) => x * 2))")))
+             (stdlib-format-project
+              "Set = import(\"std:set\")
+import impl \"std:set\"
+main: () -> List(Int) = () =>
+  Set.toList<Int>(Set.map<Int, Int>(Set.fromList<Int>([3, 1, 2]), (x: Int) => x * 2))")))
   (is (equal "[20]"
              (stdlib-format-module
               "std:hash-map"
@@ -1586,11 +1607,12 @@ main: () -> Bool = () =>
     )
   ))")))
   (is (equal "[2, 4]"
-             (stdlib-format-module
-              "std:hash-set"
-              "main: () -> List(Int) = () =>
-  sort<Int>(toList<Int>(
-    filterSet<Int>(fromList<Int>([1, 2, 3, 4]), (x: Int) => x % 2 == 0)
+             (stdlib-format-project
+              "HS = import(\"std:hash-set\")
+import impl \"std:hash-set\"
+main: () -> List(Int) = () =>
+  sort<Int>(HS.toList<Int>(
+    HS.filter<Int>(HS.fromList<Int>([1, 2, 3, 4]), (x: Int) => x % 2 == 0)
   ))")))
   (is (equal "4"
              (stdlib-format-source
@@ -1846,7 +1868,7 @@ main: () -> Bool = () =>
               "main: () -> Int = () => valueOr(None, 42)")))
   (is (equal "[0, 1, 2, 3]"
              (stdlib-format-source
-              "main: () -> List(Int) = () => iterate(0, 4, x => x + 1)")))
+              "main: () -> List(Int) = () => iterate(4, 0, x => x + 1)")))
   ;; 2. String and Array data-first APIs (including 2-explicit-arg Arr.getAt)
   (is (equal "True"
              (stdlib-format-project
@@ -1881,11 +1903,11 @@ TZ = import(\"std:tree-zipper\")
 main: () -> Bool = () =>
   let m = Map.insert(Map.empty<Int, Int>(), 1, 42) in
   let s = Set.insert(Set.insert(Set.empty<Int>(), 1), 2) in
-  let sEven = Set.filterSet(s, x => x % 2 == 0) in
-  let sScaled = Set.mapSet(sEven, x => x * 10) in
+  let sEven = Set.filter(s, x => x % 2 == 0) in
+  let sScaled = Set.map(sEven, x => x * 10) in
   let hm = HM.insert(HM.empty<Int, Int>(), 1, 7) in
   let hs = HS.insert(HS.insert(HS.empty<Int>(), 1), 2) in
-  let hsEven = HS.filterSet(hs, x => x % 2 == 0) in
+  let hsEven = HS.filter(hs, x => x % 2 == 0) in
   let q = Q.push(Q.push(Q.empty<Int>(), 1), 2) in
   let d = D.pushFront(D.empty<Int>(), 5) in
   let st = St.push(St.empty<Int>(), 9) in

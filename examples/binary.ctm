@@ -43,9 +43,9 @@ main = w0 =>
       os.exitFailure(
         world,
         1,
-        os.println(io, "usage: binary [non-negative-int]\n" + message)
+        os.println("usage: binary [non-negative-int]\n" + message, io)
       )
     <| (@Ok(value)) =>
       let text = show(value) + " = " + bitsString(natToBin(intMeasure(value))) in
-      os.exit(world, os.println(io, text))
+      os.exit(world, os.println(text, io))
   )

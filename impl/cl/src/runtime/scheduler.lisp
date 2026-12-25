@@ -678,7 +678,9 @@
       ((runtime-channel-closed-p channel)
        (setf (rt-channel-tx-closed channel) t)
        (make-rt-record
-        :slots (list (runtime-choice-result "Closed" 0 nil) io)))
+        :slots (list (runtime-choice-result "Closed" 0 nil)
+                     (make-rt-sender :channel channel)
+                     io)))
       ((and (null (rt-channel-buffer channel))
             (rt-channel-waiting-receivers channel))
        (let* ((wait (pop (rt-channel-waiting-receivers channel)))
@@ -686,12 +688,12 @@
          (runtime-wake-task
           scheduler (rt-channel-recv-wait-task wait)
           (make-rt-record
-           :slots (list (runtime-choice-result
-                         "Msg" 1 (list message new-receiver))
+           :slots (list (runtime-choice-result "Msg" 1 (list message))
+                        new-receiver
                         (rt-channel-recv-wait-io wait))))
          (make-rt-record
-          :slots (list (runtime-choice-result
-                        "Sent" 1 (list (make-rt-sender :channel channel)))
+          :slots (list (runtime-choice-result "Sent" 1 nil)
+                       (make-rt-sender :channel channel)
                        io))))
       ((and (> (rt-channel-capacity channel) 0)
             (< (length (rt-channel-buffer channel))
@@ -699,8 +701,8 @@
        (setf (rt-channel-buffer channel)
              (append (rt-channel-buffer channel) (list message)))
        (make-rt-record
-        :slots (list (runtime-choice-result
-                      "Sent" 1 (list (make-rt-sender :channel channel)))
+        :slots (list (runtime-choice-result "Sent" 1 nil)
+                     (make-rt-sender :channel channel)
                      io)))
       (t
        (let ((wait (make-rt-channel-send-wait
@@ -724,8 +726,8 @@
       (runtime-wake-task
        scheduler (rt-channel-send-wait-task wait)
        (make-rt-record
-        :slots (list (runtime-choice-result
-                      "Sent" 1 (list (make-rt-sender :channel channel)))
+        :slots (list (runtime-choice-result "Sent" 1 nil)
+                     (make-rt-sender :channel channel)
                      (rt-channel-send-wait-io wait)))))))
 
 (defun runtime-channel-receive-message (scheduler receiver io &optional task)
@@ -734,15 +736,17 @@
       ((runtime-channel-closed-p channel)
        (setf (rt-channel-rx-closed channel) t)
        (make-rt-record
-        :slots (list (runtime-choice-result "Closed" 0 nil) io)))
+        :slots (list (runtime-choice-result "Closed" 0 nil)
+                     (make-rt-receiver :channel channel)
+                     io)))
       ((and (rt-channel-buffer channel)
             (> (rt-channel-capacity channel) 0))
        (let* ((message (pop (rt-channel-buffer channel)))
               (new-receiver (make-rt-receiver :channel channel)))
          (runtime-channel-admit-one-sender scheduler channel)
          (make-rt-record
-          :slots (list (runtime-choice-result
-                        "Msg" 1 (list message new-receiver))
+          :slots (list (runtime-choice-result "Msg" 1 (list message))
+                       new-receiver
                        io))))
       ((rt-channel-waiting-senders channel)
        (let* ((wait (pop (rt-channel-waiting-senders channel)))
@@ -751,12 +755,12 @@
          (runtime-wake-task
           scheduler (rt-channel-send-wait-task wait)
           (make-rt-record
-           :slots (list (runtime-choice-result
-                         "Sent" 1 (list (make-rt-sender :channel channel)))
+           :slots (list (runtime-choice-result "Sent" 1 nil)
+                        (make-rt-sender :channel channel)
                         (rt-channel-send-wait-io wait))))
          (make-rt-record
-          :slots (list (runtime-choice-result
-                        "Msg" 1 (list message new-receiver))
+          :slots (list (runtime-choice-result "Msg" 1 (list message))
+                       new-receiver
                        io))))
       (t
        (let ((wait (make-rt-channel-recv-wait

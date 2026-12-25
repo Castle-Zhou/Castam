@@ -205,13 +205,13 @@ saveAndExit: (affine OSWorld(Running), affine IO, String, CommandResult) ->
   affine OSWorld(Done)
 saveAndExit = (world, io, path, outcome) =>
   do (io) {
-    let! opened = os.openWrite(io, path) in
+    let! opened = os.openWrite(path, io) in
     opened |> (
       (@OpenWriterFailed(err)) =>
         os.exitFailure(
           world,
           1,
-          os.println(io, "cannot write " + path + ": " + show(err))
+          os.println("cannot write " + path + ": " + show(err), io)
         )
       <| (@OpenedWriter(writer)) =>
         do (io, writer) {
@@ -222,12 +222,12 @@ saveAndExit = (world, io, path, outcome) =>
           ) in
           let! _ = os.writer.close(writer, io) in
           writeResult |> (
-            (@Ok(_)) => os.exit(world, os.println(io, outcome.output))
+            (@Ok(_)) => os.exit(world, os.println(outcome.output, io))
             <| (@Err(err)) =>
               os.exitFailure(
                 world,
                 1,
-                os.println(io, "write failed: " + show(err))
+                os.println("write failed: " + show(err), io)
               )
           )
         }
@@ -246,11 +246,11 @@ finishCommand: (
 finishCommand = (world, io, path, command, args, items) =>
   let outcome = runCommand(command, args, items) in
   if !outcome.success then
-    os.exitFailure(world, 1, os.println(io, outcome.output))
+    os.exitFailure(world, 1, os.println(outcome.output, io))
   else if outcome.changed then
     saveAndExit(world, io, path, outcome)
   else
-    os.exit(world, os.println(io, outcome.output))
+    os.exit(world, os.println(outcome.output, io))
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
@@ -258,28 +258,28 @@ main = w0 =>
   let command = commandOf(args) in
   let commandArgs = restOf(args) in
   do (io, world) {
-    let! envPath = os.getEnv(io, "CASTAM_TODO_FILE") in
+    let! envPath = os.getEnv("CASTAM_TODO_FILE", io) in
     let path = envOr(defaultTodoPath, envPath) in
-    let! existsResult = os.exists(io, path) in
+    let! existsResult = os.exists(path, io) in
     existsResult |> (
       (@Err(err)) =>
         os.exitFailure(
           world,
           1,
-          os.println(io, "cannot stat " + path + ": " + show(err))
+          os.println("cannot stat " + path + ": " + show(err), io)
         )
       <| (@Ok(fileExists)) =>
         if !fileExists then
           finishCommand(world, io, path, command, commandArgs, Nil)
         else
           do (io) {
-            let! opened = os.openRead(io, path) in
+            let! opened = os.openRead(path, io) in
             opened |> (
               (@OpenReaderFailed(err)) =>
                 os.exitFailure(
                   world,
                   1,
-                  os.println(io, "cannot read " + path + ": " + show(err))
+                  os.println("cannot read " + path + ": " + show(err), io)
                 )
               <| (@OpenedReader(reader)) =>
                 do (io, reader) {
@@ -301,14 +301,14 @@ main = w0 =>
                           os.exitFailure(
                             world,
                             1,
-                            os.println(io, "invalid todo file: " + message)
+                            os.println("invalid todo file: " + message, io)
                           )
                       )
                     <| (@Err(err)) =>
                       os.exitFailure(
                         world,
                         1,
-                        os.println(io, "read failed: " + show(err))
+                        os.println("read failed: " + show(err), io)
                       )
                   )
                 }

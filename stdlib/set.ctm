@@ -134,8 +134,8 @@ export {
   fromListBy,
   fromListOn,
   fromList,
-  filterSet,
-  mapSet
+  filter = filterSet,
+  map = mapSet
 }
 
 export impl { <A: Type> Sized(Set(A)), <A: Type> Listable(Set(A), A) }
