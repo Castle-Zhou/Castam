@@ -29,6 +29,9 @@
   #+sbcl (make-hash-table :test #'eq :weakness :key)
   #-sbcl (make-hash-table :test #'eq))
 
+(defvar *last-core-environment* nil)
+(defvar *last-core-environment-index* nil)
+
 (defconstant +core-environment-index-threshold+ 16)
 
 (defun build-core-environment-index (environment)
@@ -36,7 +39,10 @@
         (base-index nil)
         (cursor environment))
     (loop while cursor
-          do (let ((existing (gethash cursor *core-environment-index-cache*)))
+          do (let ((existing
+                     (if (eq cursor *last-core-environment*)
+                         *last-core-environment-index*
+                         (gethash cursor *core-environment-index-cache*))))
                (when existing
                  (setf base-index existing)
                  (return)))
@@ -53,15 +59,22 @@
                  base-index))
       (dolist (entry prefix)
         (setf (gethash (car entry) table) (cdr entry)))
-      (setf (gethash environment *core-environment-index-cache*) table)
+      (setf (gethash environment *core-environment-index-cache*) table
+            *last-core-environment* environment
+            *last-core-environment-index* table)
       table)))
 
 (defun lookup-core-definition (environment id)
   (let ((cursor environment)
         (steps 0))
     (loop while cursor
-          do (let ((index (gethash cursor *core-environment-index-cache*)))
+          do (when (eq cursor *last-core-environment*)
+               (return-from lookup-core-definition
+                 (gethash id *last-core-environment-index*)))
+             (let ((index (gethash cursor *core-environment-index-cache*)))
                (when index
+                 (setf *last-core-environment* cursor
+                       *last-core-environment-index* index)
                  (return-from lookup-core-definition
                    (gethash id index))))
              (let ((entry (car cursor)))
