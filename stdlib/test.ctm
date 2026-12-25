@@ -22,14 +22,14 @@ skip = (name, body) => Skipped(name)
 
 testEachLoop: <A: Type>(String, Int, List(A), A -> TestResult) -> List(Test)
 testEachLoop <- <A: Type>(name, idx, items, body) =>
-  items |> (
-    (@Nil) => Nil
-    <| (@Cons(x, rest)) =>
+  match (items) {
+    @Nil => Nil,
+    @Cons(x, rest) =>
       Cons(
         PureCase(name + " [" + show(idx) + "]", () => body(x)),
         testEachLoop<A>(name, idx + 1, rest, body)
       )
-  )
+  }
 
 testEach: <A: Type>(String, List(A), A -> TestResult) -> Test
 testEach = <A: Type>(name, items, body) =>
@@ -50,31 +50,31 @@ expectFalse = cond => if cond then Fail(["expected False, got True"]) else Pass
 
 expectSome: <A: Type>(Maybe(A)) -> TestResult
 expectSome = <A: Type>(value) =>
-  value |> (
-    (@Some(_)) => Pass
-    <| (@None) => Fail(["expected Some(...), got None"])
-  )
+  match (value) {
+    @Some(_) => Pass,
+    @None => Fail(["expected Some(...), got None"])
+  }
 
 expectNone: <A: Type>(Maybe(A)) -> TestResult
 expectNone = <A: Type>(value) =>
-  value |> (
-    (@None) => Pass
-    <| (@Some(_)) => Fail(["expected None, got Some(...)"])
-  )
+  match (value) {
+    @None => Pass,
+    @Some(_) => Fail(["expected None, got Some(...)"])
+  }
 
 expectOk: <A: Type, E: Type | Show(E)>(Result(A, E)) -> TestResult
 expectOk = <A: Type, E: Type | Show(E)>(value) =>
-  value |> (
-    (@Ok(_)) => Pass
-    <| (@Err(err)) => Fail(["expected Ok(...), got Err(" + show(err) + ")"])
-  )
+  match (value) {
+    @Ok(_) => Pass,
+    @Err(err) => Fail(["expected Ok(...), got Err(" + show(err) + ")"])
+  }
 
 expectErr: <A: Type, E: Type | Show(A)>(Result(A, E)) -> TestResult
 expectErr = <A: Type, E: Type | Show(A)>(value) =>
-  value |> (
-    (@Err(_)) => Pass
-    <| (@Ok(val)) => Fail(["expected Err(...), got Ok(" + show(val) + ")"])
-  )
+  match (value) {
+    @Err(_) => Pass,
+    @Ok(val) => Fail(["expected Err(...), got Ok(" + show(val) + ")"])
+  }
 
 fail: String -> TestResult
 fail = message => Fail([message])
@@ -88,10 +88,10 @@ collectFailures <-
 
 expectAll: List(TestResult) -> TestResult
 expectAll = results =>
-  collectFailures(results) |> (
-    (@Nil) => Pass
-    <| (@Cons(first, rest)) => Fail(Cons(first, rest))
-  )
+  match (collectFailures(results)) {
+    @Nil => Pass,
+    @Cons(first, rest) => Fail(Cons(first, rest))
+  }
 
 export {
   TestResult,

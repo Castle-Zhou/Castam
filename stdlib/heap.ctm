@@ -26,17 +26,17 @@ heapReplaceTree = <A: Type>(h, tree) => heapFromParts<A>(heapLess<A>(h), tree)
 
 heightOf: <A: Type>(HeapTree(A)) -> Int
 heightOf = <A: Type>(tree) =>
-  tree |> (
-    (@HEmpty) => 0
-    <| (@HNode(h, _, _, _, _, _)) => h
-  )
+  match (tree) {
+    @HEmpty => 0,
+    @HNode(h, _, _, _, _, _) => h
+  }
 
 sizeOf: <A: Type>(HeapTree(A)) -> Int
 sizeOf = <A: Type>(tree) =>
-  tree |> (
-    (@HEmpty) => 0
-    <| (@HNode(_, s, _, _, _, _)) => s
-  )
+  match (tree) {
+    @HEmpty => 0,
+    @HNode(_, s, _, _, _, _) => s
+  }
 
 maxInt: (Int, Int) -> Int
 maxInt = (left, right) => if left < right then right else left
@@ -57,9 +57,9 @@ balanceHeap = <A: Type>(values, count, left, right) =>
   let hl = heightOf<A>(left) in
   let hr = heightOf<A>(right) in
   if hl > hr + 1 then
-    left |> (
-      (@HEmpty) => makeHeapNode<A>(values, count, left, right)
-      <| (@HNode(_, _, lc, lvalues, ll, lr)) =>
+    match (left) {
+      @HEmpty => makeHeapNode<A>(values, count, left, right),
+      @HNode(_, _, lc, lvalues, ll, lr) =>
         if heightOf<A>(ll) >= heightOf<A>(lr) then
           makeHeapNode<A>(
             lvalues,
@@ -68,21 +68,21 @@ balanceHeap = <A: Type>(values, count, left, right) =>
             makeHeapNode<A>(values, count, lr, right)
           )
         else
-          lr |> (
-            (@HEmpty) => makeHeapNode<A>(values, count, left, right)
-            <| (@HNode(_, _, rc, rvalues, rll, rlr)) =>
+          match (lr) {
+            @HEmpty => makeHeapNode<A>(values, count, left, right),
+            @HNode(_, _, rc, rvalues, rll, rlr) =>
               makeHeapNode<A>(
                 rvalues,
                 rc,
                 makeHeapNode<A>(lvalues, lc, ll, rll),
                 makeHeapNode<A>(values, count, rlr, right)
               )
-          )
-    )
+          }
+    }
   else if hr > hl + 1 then
-    right |> (
-      (@HEmpty) => makeHeapNode<A>(values, count, left, right)
-      <| (@HNode(_, _, rc, rvalues, rl, rr)) =>
+    match (right) {
+      @HEmpty => makeHeapNode<A>(values, count, left, right),
+      @HNode(_, _, rc, rvalues, rl, rr) =>
         if heightOf<A>(rr) >= heightOf<A>(rl) then
           makeHeapNode<A>(
             rvalues,
@@ -91,17 +91,17 @@ balanceHeap = <A: Type>(values, count, left, right) =>
             rr
           )
         else
-          rl |> (
-            (@HEmpty) => makeHeapNode<A>(values, count, left, right)
-            <| (@HNode(_, _, lc, lvalues, lrl, lrr)) =>
+          match (rl) {
+            @HEmpty => makeHeapNode<A>(values, count, left, right),
+            @HNode(_, _, lc, lvalues, lrl, lrr) =>
               makeHeapNode<A>(
                 lvalues,
                 lc,
                 makeHeapNode<A>(values, count, left, lrl),
                 makeHeapNode<A>(rvalues, rc, lrr, rr)
               )
-          )
-    )
+          }
+    }
   else
     makeHeapNode<A>(values, count, left, right)
 
@@ -109,50 +109,50 @@ insertTree: <A: Type>((A, A) -> Bool, A, HeapTree(A)) -> HeapTree(A)
 insertTree <- <A: Type>(
   (less, x, @HEmpty) => makeHeapNode<A>(Cons(x, Nil), 1, HEmpty, HEmpty)
   <| (less, x, @HNode(_, _, count, values, left, right)) =>
-    values |> (
-      (@Nil) => makeHeapNode<A>(Cons(x, Nil), 1, left, right)
-      <| (@Cons(v, _)) =>
+    match (values) {
+      @Nil => makeHeapNode<A>(Cons(x, Nil), 1, left, right),
+      @Cons(v, _) =>
         if less(x, v) then
           balanceHeap<A>(values, count, insertTree<A>(less, x, left), right)
         else if less(v, x) then
           balanceHeap<A>(values, count, left, insertTree<A>(less, x, right))
         else
           makeHeapNode<A>(Cons(x, values), count + 1, left, right)
-    )
+    }
 )
 
 headTree: <A: Type>(HeapTree(A)) -> Maybe(A)
 headTree <- <A: Type>(
   (@HEmpty) => None
   <| (@HNode(_, _, _, values, left, _)) =>
-    left |> (
-      (@HEmpty) => headList<A>(values)
-      <| (@HNode(_, _, _, _, _, _)) => headTree<A>(left)
-    )
+    match (left) {
+      @HEmpty => headList<A>(values),
+      @HNode(_, _, _, _, _, _) => headTree<A>(left)
+    }
 )
 
 tailTree: <A: Type>(HeapTree(A)) -> Maybe(HeapTree(A))
 tailTree <- <A: Type>(
   (@HEmpty) => None
   <| (@HNode(_, _, count, values, left, right)) =>
-    left |> (
-      (@HEmpty) =>
-        values |> (
-          (@Nil) => Some(right)
-          <| (@Cons(_, rest)) =>
-            rest |> (
-              (@Nil) => Some(right)
-              <| (@Cons(_, _)) =>
+    match (left) {
+      @HEmpty =>
+        match (values) {
+          @Nil => Some(right),
+          @Cons(_, rest) =>
+            match (rest) {
+              @Nil => Some(right),
+              @Cons(_, _) =>
                 Some(makeHeapNode<A>(rest, count - 1, HEmpty, right))
-            )
-        )
-      <| (@HNode(_, _, _, _, _, _)) =>
-        tailTree<A>(left) |> (
-          (@Some(nextLeft)) =>
-            Some(balanceHeap<A>(values, count, nextLeft, right))
-          <| (@None) => None
-        )
-    )
+            }
+        },
+      @HNode(_, _, _, _, _, _) =>
+        match (tailTree<A>(left)) {
+          @Some(nextLeft) =>
+            Some(balanceHeap<A>(values, count, nextLeft, right)),
+          @None => None
+        }
+    }
 )
 
 treeToListAcc: <A: Type>(HeapTree(A), List(A)) -> List(A)
@@ -203,10 +203,10 @@ head = <A: Type>(h) => headTree<A>(heapTree<A>(h))
 
 tail: <A: Type>(Heap(A)) -> Maybe(Heap(A))
 tail = <A: Type>(h) =>
-  tailTree<A>(heapTree<A>(h)) |> (
-    (@Some(tree)) => Some(heapReplaceTree<A>(h, tree))
-    <| (@None) => None
-  )
+  match (tailTree<A>(heapTree<A>(h))) {
+    @Some(tree) => Some(heapReplaceTree<A>(h, tree)),
+    @None => None
+  }
 
 toList: <A: Type>(Heap(A)) -> List(A)
 toList = <A: Type>(h) => treeToList<A>(heapTree<A>(h))
@@ -231,10 +231,10 @@ fromList = <A: Type>(xs) => fromListBy<A>((x: A, y: A) => less(x, y), xs)
 
 isEmpty: <A: Type>(Heap(A)) -> Bool
 isEmpty = <A: Type>(h) =>
-  heapTree<A>(h) |> (
-    (@HEmpty) => True
-    <| (@HNode(_, _, _, _, _, _)) => False
-  )
+  match (heapTree<A>(h)) {
+    @HEmpty => True,
+    @HNode(_, _, _, _, _, _) => False
+  }
 
 impl <A: Type> Sized(Heap(A)) = {
   length = h => intMeasure(sizeOf<A>(heapTree<A>(h)))

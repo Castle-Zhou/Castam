@@ -28,23 +28,23 @@ push = <A: Type>(q, x) =>
 head: <A: Type>(Queue(A)) -> Maybe(A)
 head = <A: Type>(q) =>
   let parts = queueParts<A>(q) in
-  parts.front |> (
-    (@Nil) => lastList<A>(parts.back)
-    <| (@Cons(x, _)) => Some(x)
-  )
+  match (parts.front) {
+    @Nil => lastList<A>(parts.back),
+    @Cons(x, _) => Some(x)
+  }
 
 tail: <A: Type>(Queue(A)) -> Maybe(Queue(A))
 tail = <A: Type>(q) =>
   let parts = queueParts<A>(q) in
-  parts.front |> (
-    (@Nil) => None
-    <| (@Cons(_, @Nil)) =>
-      parts.back |> (
-        (@Nil) => None
-        <| (@Cons(_, _)) => Some(queueFromParts<A>(reverse<A>(parts.back), Nil))
-      )
-    <| (@Cons(_, xs)) => Some(queueFromParts<A>(xs, parts.back))
-  )
+  match (parts.front) {
+    @Nil => None,
+    @Cons(_, @Nil) =>
+      match (parts.back) {
+        @Nil => None,
+        @Cons(_, _) => Some(queueFromParts<A>(reverse<A>(parts.back), Nil))
+      },
+    @Cons(_, xs) => Some(queueFromParts<A>(xs, parts.back))
+  }
 
 toList: <A: Type>(Queue(A)) -> List(A)
 toList = <A: Type>(q) =>

@@ -35,73 +35,68 @@ update = <A: Type>(z, tree) =>
 down: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
 down = <A: Type>(z) =>
   let parts = treeZipperParts<A>(z) in
-  parts.tree |> (
-    (@Leaf) => None
-    <| (@Node(left, value, right)) =>
-      Some(
-        { tree = left, path = WentLeft(right, value, parts.path) } as TreeZipper(
-          A
-        )
-      )
+  let @Node(left, value, right) = parts.tree else None in
+  Some(
+    { tree = left, path = WentLeft(right, value, parts.path) } as TreeZipper(A)
   )
 
 up: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
 up = <A: Type>(z) =>
   let parts = treeZipperParts<A>(z) in
-  parts.path |> (
-    (@AtRoot) => None
-    <| (@WentLeft(right, value, rest)) =>
+  match (parts.path) {
+    @AtRoot => None,
+    @WentLeft(right, value, rest) =>
       Some(
         { tree = Node(parts.tree, value, right), path = rest } as TreeZipper(A)
-      )
-    <| (@WentRight(left, value, rest)) =>
+      ),
+    @WentRight(left, value, rest) =>
       Some(
         { tree = Node(left, value, parts.tree), path = rest } as TreeZipper(A)
       )
-  )
+  }
 
 left: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
 left = <A: Type>(z) =>
   let parts = treeZipperParts<A>(z) in
-  parts.path |> (
-    (@AtRoot) => None
-    <| (@WentLeft(_, _, _)) => None
-    <| (@WentRight(left, value, rest)) =>
+  match (parts.path) {
+    @AtRoot => None,
+    @WentLeft(_, _, _) => None,
+    @WentRight(left, value, rest) =>
       Some(
         { tree = left, path = WentLeft(parts.tree, value, rest) } as TreeZipper(
           A
         )
       )
-  )
+  }
 
 right: <A: Type>(TreeZipper(A)) -> Maybe(TreeZipper(A))
 right = <A: Type>(z) =>
   let parts = treeZipperParts<A>(z) in
-  parts.path |> (
-    (@AtRoot) => None
-    <| (@WentLeft(right, value, rest)) =>
+  match (parts.path) {
+    @AtRoot => None,
+    @WentLeft(right, value, rest) =>
       Some(
         { tree = right, path = WentRight(parts.tree, value, rest) } as TreeZipper(
           A
         )
-      )
-    <| (@WentRight(_, _, _)) => None
-  )
+      ),
+    @WentRight(_, _, _) => None
+  }
 
 toTree: <A: Type>(TreeZipper(A)) -> Tree(A)
 toTree <- <A: Type>(z) =>
   let parts = treeZipperParts<A>(z) in
-  parts.path |> (
-    (@AtRoot) => parts.tree
-    <| (@WentLeft(right, value, rest)) =>
+  match (parts.path) {
+    @AtRoot => parts.tree,
+    @WentLeft(right, value, rest) =>
       toTree<A>(
         { tree = Node(parts.tree, value, right), path = rest } as TreeZipper(A)
-      )
-    <| (@WentRight(left, value, rest)) =>
+      ),
+    @WentRight(left, value, rest) =>
       toTree<A>(
         { tree = Node(left, value, parts.tree), path = rest } as TreeZipper(A)
       )
-  )
+  }
 
 export {
   Tree,

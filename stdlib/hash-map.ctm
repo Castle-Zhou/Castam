@@ -28,10 +28,7 @@ isEmptyList <- <A: Type>(
 
 lookupBucket: <K: Type, V: Type>(Int, BucketMap(K, V)) -> Bucket(K, V)
 lookupBucket = <K: Type, V: Type>(h, buckets) =>
-  M.lookup<Int, Bucket(K, V)>(buckets, h) |> (
-    (@Some(bucket)) => bucket
-    <| (@None) => Nil
-  )
+  valueOr(M.lookup<Int, Bucket(K, V)>(buckets, h), Nil)
 
 bucketInsertList: <K: Type, V: Type>((K, K) -> Bool, K, V, Bucket(K, V)) ->
   Bucket(K, V)
@@ -107,23 +104,20 @@ delete = <K: Type, V: Type>(m, k) =>
   let parts = hashMapParts<K, V>(m) in
   let h = parts.hashKey(k) in
   let bucket = lookupBucket<K, V>(h, parts.buckets) in
-  bucketLookupList<K, V>(parts.same, k, bucket) |> (
-    (@None) => m
-    <| (@Some(_)) =>
-      let updated = bucketDeleteList<K, V>(parts.same, k, bucket) in
-      if isEmptyList<Pair(K, V)>(updated) then
-        hashMapFromParts<K, V>(
-          parts.same,
-          parts.hashKey,
-          M.delete<Int, Bucket(K, V)>(parts.buckets, h)
-        )
-      else
-        hashMapFromParts<K, V>(
-          parts.same,
-          parts.hashKey,
-          M.insert<Int, Bucket(K, V)>(parts.buckets, h, updated)
-        )
-  )
+  let @Some(_) = bucketLookupList<K, V>(parts.same, k, bucket) else m in
+  let updated = bucketDeleteList<K, V>(parts.same, k, bucket) in
+  if isEmptyList<Pair(K, V)>(updated) then
+    hashMapFromParts<K, V>(
+      parts.same,
+      parts.hashKey,
+      M.delete<Int, Bucket(K, V)>(parts.buckets, h)
+    )
+  else
+    hashMapFromParts<K, V>(
+      parts.same,
+      parts.hashKey,
+      M.insert<Int, Bucket(K, V)>(parts.buckets, h, updated)
+    )
 
 member: <K: Type, V: Type>(HashMap(K, V), K) -> Bool
 member = <K: Type, V: Type>(m, k) => isSome(lookup<K, V>(m, k))

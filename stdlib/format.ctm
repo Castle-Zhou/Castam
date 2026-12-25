@@ -2,9 +2,9 @@ Str = import("std:string")
 
 digitChar: Int -> Char
 digitChar = d =>
-  stringCharAt("0123456789abcdefghijklmnopqrstuvwxyz", intMeasure(d)) |> (
-    (@Some(c)) => c
-    <| (@None) => '0'
+  valueOr(
+    stringCharAt("0123456789abcdefghijklmnopqrstuvwxyz", intMeasure(d)),
+    '0'
   )
 
 digitsAcc: (Int, Int, List(Char)) -> List(Char)
@@ -34,18 +34,10 @@ showIntBase = (value, base) =>
     Some(stringFromChars(digits(value, b)))
 
 showIntHex: Int -> String
-showIntHex = value =>
-  showIntBase(value, 16) |> (
-    (@Some(s)) => s
-    <| (@None) => ""
-  )
+showIntHex = value => valueOr(showIntBase(value, 16), "")
 
 showIntBinary: Int -> String
-showIntBinary = value =>
-  showIntBase(value, 2) |> (
-    (@Some(s)) => s
-    <| (@None) => ""
-  )
+showIntBinary = value => valueOr(showIntBase(value, 2), "")
 
 formatFixed: (Float, Nat) -> String
 formatFixed = (value, digits) => formatFloatFixed(value, digits)
@@ -116,23 +108,23 @@ padSides = (text, width, fill, align) =>
   else
     let needed = natSub(width, textLen) in
     let fillStr = showChar(fill) in
-    align |> (
-      (@Left) => Str.padEnd(text, width, fillStr)
-      <| (@Right) => Str.padStart(text, width, fillStr)
-      <| (@Center) =>
+    match (align) {
+      @Left => Str.padEnd(text, width, fillStr),
+      @Right => Str.padStart(text, width, fillStr),
+      @Center =>
         let leftPad = half(needed) in
         let rightPad = natSub(needed, leftPad) in
         Str.repeat(fillStr, leftPad) + text + Str.repeat(fillStr, rightPad)
-    )
+    }
 
 isZeroRightAlign: (Char, Align) -> Bool
 isZeroRightAlign = (fill, align) =>
   if eqChar(fill, '0') then
-    align |> (
-      (@Right) => True
-      <| (@Left) => False
-      <| (@Center) => False
-    )
+    match (align) {
+      @Right => True,
+      @Left => False,
+      @Center => False
+    }
   else
     False
 
@@ -153,34 +145,34 @@ signText = (isNeg, sign) =>
   if isNeg then
     "-"
   else
-    sign |> (
-      (@MinusOnly) => ""
-      <| (@Always) => "+"
-      <| (@Space) => " "
-    )
+    match (sign) {
+      @MinusOnly => "",
+      @Always => "+",
+      @Space => " "
+    }
 
 basePrefix: (IntBase, Bool) -> String
 basePrefix = (base, showPrefix) =>
   if !showPrefix then
     ""
   else
-    base |> (
-      (@Binary) => "0b"
-      <| (@Octal) => "0o"
-      <| (@Decimal) => ""
-      <| (@Hex) => "0x"
-      <| (@HexUpper) => "0X"
-    )
+    match (base) {
+      @Binary => "0b",
+      @Octal => "0o",
+      @Decimal => "",
+      @Hex => "0x",
+      @HexUpper => "0X"
+    }
 
 baseDigits: (Int, IntBase) -> String
 baseDigits = (absValue, base) =>
-  base |> (
-    (@Binary) => stringFromChars(digits(absValue, 2))
-    <| (@Octal) => stringFromChars(digits(absValue, 8))
-    <| (@Decimal) => stringFromChars(digits(absValue, 10))
-    <| (@Hex) => stringFromChars(digits(absValue, 16))
-    <| (@HexUpper) => Str.toUpper(stringFromChars(digits(absValue, 16)))
-  )
+  match (base) {
+    @Binary => stringFromChars(digits(absValue, 2)),
+    @Octal => stringFromChars(digits(absValue, 8)),
+    @Decimal => stringFromChars(digits(absValue, 10)),
+    @Hex => stringFromChars(digits(absValue, 16)),
+    @HexUpper => Str.toUpper(stringFromChars(digits(absValue, 16)))
+  }
 
 formatInt: (Int, IntOptions) -> String
 formatInt = (value, options) =>
@@ -193,10 +185,10 @@ formatInt = (value, options) =>
 
 formatFloatRaw: (Float, Maybe(Nat)) -> String
 formatFloatRaw = (value, precision) =>
-  precision |> (
-    (@None) => showFloat(value)
-    <| (@Some(d)) => formatFloatFixed(value, d)
-  )
+  match (precision) {
+    @None => showFloat(value),
+    @Some(d) => formatFloatFixed(value, d)
+  }
 
 formatFloat: (Float, FloatOptions) -> String
 formatFloat = (value, options) =>

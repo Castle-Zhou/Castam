@@ -769,10 +769,10 @@ integerToFin <-
       Some(FZ)
     else
       let r = integerToFin(addInt(i, negInt(1)), k) in
-      r |> (
-        (@Some(f)) => Some(FS(f))
-        <| (@None) => None
-      )
+      match (r) {
+        @Some(f) => Some(FS(f)),
+        @None => None
+      }
 
 tailVect: total (<A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A))
 tailVect <- <A: Type, n: erase Nat>(
@@ -986,81 +986,81 @@ Dec = (A: Type) => choice { Yes(A), No(A -> Void) }
 
 valueOr: <A: Type>(Maybe(A), A) -> A
 valueOr = <A: Type>(m, default) =>
-  m |> (
-    (@Some(x)) => x
-    <| (@None) => default
-  )
+  match (m) {
+    @Some(x) => x,
+    @None => default
+  }
 
 mapMaybe: <A: Type, B: Type>(Maybe(A), A -> B) -> Maybe(B)
 mapMaybe = <A: Type, B: Type>(m, f) =>
-  m |> (
-    (@Some(x)) => Some(f(x))
-    <| (@None) => None
-  )
+  match (m) {
+    @Some(x) => Some(f(x)),
+    @None => None
+  }
 
 bindMaybe: <A: Type, B: Type>(Maybe(A), A -> Maybe(B)) -> Maybe(B)
 bindMaybe = <A: Type, B: Type>(m, f) =>
-  m |> (
-    (@Some(x)) => f(x)
-    <| (@None) => None
-  )
+  match (m) {
+    @Some(x) => f(x),
+    @None => None
+  }
 
 isSome: <A: Type>(Maybe(A)) -> Bool
 isSome = <A: Type>(m) =>
-  m |> (
-    (@Some(_)) => True
-    <| (@None) => False
-  )
+  match (m) {
+    @Some(_) => True,
+    @None => False
+  }
 
 isNone: <A: Type>(Maybe(A)) -> Bool
 isNone = <A: Type>(m) =>
-  m |> (
-    (@Some(_)) => False
-    <| (@None) => True
-  )
+  match (m) {
+    @Some(_) => False,
+    @None => True
+  }
 
 resultOr: <A: Type, E: Type>(Result(A, E), A) -> A
 resultOr = <A: Type, E: Type>(r, default) =>
-  r |> (
-    (@Ok(x)) => x
-    <| (@Err(_)) => default
-  )
+  match (r) {
+    @Ok(x) => x,
+    @Err(_) => default
+  }
 
 mapResult: <A: Type, B: Type, E: Type>(Result(A, E), A -> B) -> Result(B, E)
 mapResult = <A: Type, B: Type, E: Type>(r, f) =>
-  r |> (
-    (@Ok(x)) => Ok(f(x))
-    <| (@Err(e)) => Err(e)
-  )
+  match (r) {
+    @Ok(x) => Ok(f(x)),
+    @Err(e) => Err(e)
+  }
 
 mapErrResult: <A: Type, E: Type, F: Type>(Result(A, E), E -> F) -> Result(A, F)
 mapErrResult = <A: Type, E: Type, F: Type>(r, f) =>
-  r |> (
-    (@Ok(x)) => Ok(x)
-    <| (@Err(e)) => Err(f(e))
-  )
+  match (r) {
+    @Ok(x) => Ok(x),
+    @Err(e) => Err(f(e))
+  }
 
 bindResult: <A: Type, B: Type, E: Type>(Result(A, E), A -> Result(B, E)) ->
   Result(B, E)
 bindResult = <A: Type, B: Type, E: Type>(r, f) =>
-  r |> (
-    (@Ok(x)) => f(x)
-    <| (@Err(e)) => Err(e)
-  )
+  match (r) {
+    @Ok(x) => f(x),
+    @Err(e) => Err(e)
+  }
 
 resultToMaybe: <A: Type, E: Type>(Result(A, E)) -> Maybe(A)
 resultToMaybe = <A: Type, E: Type>(r) =>
-  r |> (
-    (@Ok(x)) => Some(x)
-    <| (@Err(_)) => None
-  )
+  match (r) {
+    @Ok(x) => Some(x),
+    @Err(_) => None
+  }
 
 maybeToResult: <A: Type, E: Type>(Maybe(A), E) -> Result(A, E)
 maybeToResult = <A: Type, E: Type>(m, e) =>
-  m |> (
-    (@Some(x)) => Ok(x)
-    <| (@None) => Err(e)
-  )
+  match (m) {
+    @Some(x) => Ok(x),
+    @None => Err(e)
+  }
 
 mapList: <A: Type, B: Type>(List(A), A -> B) -> List(B)
 mapList <- <A: Type, B: Type>(
@@ -1201,10 +1201,10 @@ initList <- <A: Type>(
   (@Nil) => None
   <| (@Cons(_, @Nil)) => Some(Nil)
   <| (@Cons(x, xs)) =>
-    initList<A>(xs) |> (
-      (@Some(rest)) => Some(Cons(x, rest))
-      <| (@None) => None
-    )
+    match (initList<A>(xs)) {
+      @Some(rest) => Some(Cons(x, rest)),
+      @None => None
+    }
 )
 
 partition: <A: Type>(List(A), A -> Bool) -> { matching: List(A), rest: List(A) }
@@ -1247,10 +1247,10 @@ filterMap: <A: Type, B: Type>(List(A), A -> Maybe(B)) -> List(B)
 filterMap <- <A: Type, B: Type>(
   (@Nil, f) => Nil
   <| (@Cons(x, xs), f) =>
-    f(x) |> (
-      (@Some(y)) => Cons(y, filterMap<A, B>(xs, f))
-      <| (@None) => filterMap<A, B>(xs, f)
-    )
+    match (f(x)) {
+      @Some(y) => Cons(y, filterMap<A, B>(xs, f)),
+      @None => filterMap<A, B>(xs, f)
+    }
 )
 
 replicateList: <A: Type>(Nat, A) -> List(A)
@@ -1270,26 +1270,26 @@ updateAt <- <A: Type>(
   (@Nil, _, _) => None
   <| (@Cons(_, xs), @Z, x) => Some(Cons(x, xs))
   <| (@Cons(y, xs), @S(k), x) =>
-    updateAt<A>(xs, k, x) |> (
-      (@Some(rest)) => Some(Cons(y, rest))
-      <| (@None) => None
-    )
+    match (updateAt<A>(xs, k, x)) {
+      @Some(rest) => Some(Cons(y, rest)),
+      @None => None
+    }
 )
 
 groupStep: <A: Type>(List(List(A)), A, (A, A) -> Bool) -> List(List(A))
 groupStep = <A: Type>(acc, x, same) =>
-  acc |> (
-    (@Nil) => Cons(Cons(x, Nil), Nil)
-    <| (@Cons(group, restGroups)) =>
-      group |> (
-        (@Nil) => Cons(Cons(x, Nil), restGroups)
-        <| (@Cons(head, _)) =>
+  match (acc) {
+    @Nil => Cons(Cons(x, Nil), Nil),
+    @Cons(group, restGroups) =>
+      match (group) {
+        @Nil => Cons(Cons(x, Nil), restGroups),
+        @Cons(head, _) =>
           if same(head, x) then
             Cons(Cons(x, group), restGroups)
           else
             Cons(Cons(x, Nil), acc)
-      )
-  )
+      }
+  }
 
 groupBy: <A: Type>(List(A), (A, A) -> Bool) -> List(List(A))
 groupBy = <A: Type>(xs, same) =>
@@ -1364,18 +1364,18 @@ flatMapList <- <A: Type, B: Type>(
 
 flatMapMaybe: <A: Type, B: Type>(Maybe(A), A -> Maybe(B)) -> Maybe(B)
 flatMapMaybe = <A: Type, B: Type>(m, f) =>
-  m |> (
-    (@Some(x)) => f(x)
-    <| (@None) => None
-  )
+  match (m) {
+    @Some(x) => f(x),
+    @None => None
+  }
 
 flatMapResult: <A: Type, B: Type, E: Type>(Result(A, E), A -> Result(B, E)) ->
   Result(B, E)
 flatMapResult = <A: Type, B: Type, E: Type>(r, f) =>
-  r |> (
-    (@Ok(x)) => f(x)
-    <| (@Err(e)) => Err(e)
-  )
+  match (r) {
+    @Ok(x) => f(x),
+    @Err(e) => Err(e)
+  }
 
 zipWithList: <A: Type, B: Type, C: Type>(List(A), List(B), (A, B) -> C) ->
   List(C)
@@ -1507,18 +1507,18 @@ impl <A: Type | Show(A)> Show(List(A)) = {
 
 impl <A: Type | Show(A)> Show(Maybe(A)) = {
   show = m =>
-    m |> (
-      (@Some(x)) => "Some(" + show(x) + ")"
-      <| (@None) => "None"
-    )
+    match (m) {
+      @Some(x) => "Some(" + show(x) + ")",
+      @None => "None"
+    }
 }
 
 impl <A: Type, E: Type | Show(A) & Show(E)> Show(Result(A, E)) = {
   show = r =>
-    r |> (
-      (@Err(e)) => "Err(" + show(e) + ")"
-      <| (@Ok(x)) => "Ok(" + show(x) + ")"
-    )
+    match (r) {
+      @Err(e) => "Err(" + show(e) + ")",
+      @Ok(x) => "Ok(" + show(x) + ")"
+    }
 }
 
 impl <A: Type, B: Type | Show(A) & Show(B)> Show(Pair(A, B)) = {
@@ -1528,21 +1528,21 @@ impl <A: Type, B: Type | Show(A) & Show(B)> Show(Pair(A, B)) = {
 
 impl Show(IOError) = {
   show = error =>
-    error |> (
-      (@NotFound(path)) => "NotFound(" + show(path) + ")"
-      <| (@PermissionDenied(path)) => "PermissionDenied(" + show(path) + ")"
-      <| (@InvalidPath(path)) => "InvalidPath(" + show(path) + ")"
-      <| (@IoFailure(message)) => "IoFailure(" + show(message) + ")"
-    )
+    match (error) {
+      @NotFound(path) => "NotFound(" + show(path) + ")",
+      @PermissionDenied(path) => "PermissionDenied(" + show(path) + ")",
+      @InvalidPath(path) => "InvalidPath(" + show(path) + ")",
+      @IoFailure(message) => "IoFailure(" + show(message) + ")"
+    }
 }
 
 impl Show(ReadLine) = {
   show = line =>
-    line |> (
-      (@Line(text)) => "Line(" + show(text) + ")"
-      <| (@Eof) => "Eof"
-      <| (@Failed(error)) => "Failed(" + show(error) + ")"
-    )
+    match (line) {
+      @Line(text) => "Line(" + show(text) + ")",
+      @Eof => "Eof",
+      @Failed(error) => "Failed(" + show(error) + ")"
+    }
 }
 
 impl <n: Nat, A: Type | Show(A)> Show(Vect(n, A)) = {
@@ -1647,18 +1647,18 @@ impl <A: Type | Hash(A)> Hash(List(A)) = {
 
 impl <A: Type | Hash(A)> Hash(Maybe(A)) = {
   hash = m =>
-    m |> (
-      (@Some(x)) => (31 + hash(x)) % 1000000007
-      <| (@None) => 0
-    )
+    match (m) {
+      @Some(x) => (31 + hash(x)) % 1000000007,
+      @None => 0
+    }
 }
 
 impl <A: Type, E: Type | Hash(A) & Hash(E)> Hash(Result(A, E)) = {
   hash = r =>
-    r |> (
-      (@Err(e)) => (17 + hash(e)) % 1000000007
-      <| (@Ok(x)) => (31 + hash(x)) % 1000000007
-    )
+    match (r) {
+      @Err(e) => (17 + hash(e)) % 1000000007,
+      @Ok(x) => (31 + hash(x)) % 1000000007
+    }
 }
 
 impl <A: Type, B: Type | Hash(A) & Hash(B)> Hash(Pair(A, B)) = {
@@ -1824,10 +1824,10 @@ impl Applicative(List) = {
 impl Applicative(Maybe) = {
   pure = <A: Type>(x) => Some(x),
   ap = <A: Type, B: Type>(mf, mx) =>
-    mf |> (
-      (@Some(f)) => mapMaybe<A, B>(mx, f)
-      <| (@None) => None
-    )
+    match (mf) {
+      @Some(f) => mapMaybe<A, B>(mx, f),
+      @None => None
+    }
 }
 
 impl Monad(List) = {
@@ -1850,10 +1850,10 @@ impl <E: Type> Functor((A: Type) => Result(A, E)) = {
 impl <E: Type> Applicative((A: Type) => Result(A, E)) = {
   pure = <A: Type>(x) => Ok(x),
   ap = <A: Type, B: Type>(mf, mx) =>
-    mf |> (
-      (@Ok(f)) => mapResult<A, B, E>(mx, f)
-      <| (@Err(e)) => Err(e)
-    )
+    match (mf) {
+      @Ok(f) => mapResult<A, B, E>(mx, f),
+      @Err(e) => Err(e)
+    }
 }
 
 impl <E: Type> Monad((A: Type) => Result(A, E)) = {
@@ -2010,10 +2010,10 @@ decLess <-
   <| (@Z, @S(b)) => Yes({ k = b, proof = Refl })
   <| (@S(a), @Z) => No(p => noZS(plus(S(a), p.k), p.proof))
   <| (@S(a), @S(b)) =>
-    decLess(a, b) |> (
-      (@Yes(p)) => Yes({ k = p.k, proof = cong(S, p.proof) })
-      <| (@No(f)) => No(p => f({ k = p.k, proof = sInjective(p.proof) }))
-    )
+    match (decLess(a, b)) {
+      @Yes(p) => Yes({ k = p.k, proof = cong(S, p.proof) }),
+      @No(f) => No(p => f({ k = p.k, proof = sInjective(p.proof) }))
+    }
 
 decEqNat: (n: Nat, m: Nat) -> Dec(Equal(n, m))
 decEqNat <-
@@ -2021,10 +2021,10 @@ decEqNat <-
   <| (@Z, @S(k)) => No(p => noSZ(k, p))
   <| (@S(k), @Z) => No(p => noZS(k, p))
   <| (@S(k), @S(j)) =>
-    decEqNat(k, j) |> (
-      (@Yes(p)) => Yes(cong(S, p))
-      <| (@No(c)) => No(p2 => c(sInjective(p2)))
-    )
+    match (decEqNat(k, j)) {
+      @Yes(p) => Yes(cong(S, p)),
+      @No(c) => No(p2 => c(sInjective(p2)))
+    }
 
 decEqBool: (x: Bool, y: Bool) -> Dec(Equal(x, y))
 decEqBool <-
@@ -2054,13 +2054,19 @@ listEqHead: <A: Type, x: A, y: A, xs: List(A), ys: List(A)>(
   Equal<List(A)>(Cons(x, xs), Cons(y, ys))
 ) ->
   Equal(x, y)
-listEqHead = p => p |> ((@Refl) => Refl)
+listEqHead = p =>
+  match (p) {
+    @Refl => Refl
+  }
 
 listEqTail: <A: Type, x: A, y: A, xs: List(A), ys: List(A)>(
   Equal<List(A)>(Cons(x, xs), Cons(y, ys))
 ) ->
   Equal(xs, ys)
-listEqTail = p => p |> ((@Refl) => Refl)
+listEqTail = p =>
+  match (p) {
+    @Refl => Refl
+  }
 
 noNilCons: <A: Type, h: A, t: List(A)>(erase Equal<List(A)>(Nil, Cons(h, t))) ->
   Void
@@ -2076,14 +2082,14 @@ decEqList <- <A: Type | DecEq(A)>(
   <| (@Nil, @Cons(b, bs)) => No(p => noNilCons(p))
   <| (@Cons(a, rest), @Nil) => No(p => noConsNil(p))
   <| (@Cons(a, rest), @Cons(b, bs)) =>
-    decEq(a, b) |> (
-      (@Yes(p)) =>
-        decEqList<A>(rest, bs) |> (
-          (@Yes(q)) => Yes(listConsCong(p, q))
-          <| (@No(c)) => No(r => c(listEqTail(r)))
-        )
-      <| (@No(c)) => No(r => c(listEqHead(r)))
-    )
+    match (decEq(a, b)) {
+      @Yes(p) =>
+        match (decEqList<A>(rest, bs)) {
+          @Yes(q) => Yes(listConsCong(p, q)),
+          @No(c) => No(r => c(listEqTail(r)))
+        },
+      @No(c) => No(r => c(listEqHead(r)))
+    }
 )
 
 impl <A: Type | DecEq(A)> DecEq(List(A)) = {
@@ -2094,13 +2100,19 @@ accPlus: (y: Nat, k: Nat, h: Acc(Less, plus(y, k))) -> Acc(Less, y)
 accPlus <-
   (y, @Z, h) => rewrite(sym(plusZRight(y)), h)
   <| (y, @S(k), h) =>
-    rewrite(plusS(y, k), h) |> (
-      (@AccIntro(below)) => below(y, { k = k, proof = Refl })
-    )
+    match (rewrite(plusS(y, k), h)) {
+      @AccIntro(below) => below(y, { k = k, proof = Refl })
+    }
 
 wfNatLess: erase WellFounded(Less)
 wfNatLess <-
-  (@Z) => AccIntro((y, p) => p.proof |> ((@Refl) => impossible))
+  (@Z) =>
+    AccIntro(
+      (y, p) =>
+        match (p.proof) {
+          @Refl => impossible
+        }
+    )
   <| (@S(k)) =>
     AccIntro(
       (y, p) => accPlus(y, p.k, rewrite(sym(sInjective(p.proof)), wfNatLess(k)))
@@ -2111,17 +2123,22 @@ Pred = (y, x) => Equal(S(y), x)
 
 wfPred: (n: Nat) -> Acc(Pred, n)
 wfPred <-
-  (@Z) => AccIntro((y, p) => p |> ((@Refl) => impossible))
+  (@Z) =>
+    AccIntro(
+      (y, p) =>
+        match (p) {
+          @Refl => impossible
+        }
+    )
   <| (@S(k)) => AccIntro((y, p) => rewrite(sym(sInjective(p)), wfPred(k)))
 
 accPullback: <A: Type>(f: A -> Nat, x: A, h: Acc(Less, f(x))) ->
   Acc((y: A, z: A) => Less(f(y), f(z)), x)
 accPullback <- <A: Type>(
   (f, x, h) =>
-    h |> (
-      (@AccIntro(below)) =>
-        AccIntro((y, p) => accPullback(f, y, below(f(y), p)))
-    )
+    match (h) {
+      @AccIntro(below) => AccIntro((y, p) => accPullback(f, y, below(f(y), p)))
+    }
 )
 
 MeasureLess: <A: Type>(measure: total (A -> Nat), y: A, x: A) -> Type
@@ -2141,12 +2158,12 @@ accPullback2: <A: Type, B: Type>(
   Acc((y1: A, y2: B, z1: A, z2: B) => Less(f(y1, y2), f(z1, z2)), x1, x2)
 accPullback2 <- <A: Type, B: Type>(
   (f, x1, x2, h) =>
-    h |> (
-      (@AccIntro(below)) =>
+    match (h) {
+      @AccIntro(below) =>
         AccIntro(
           (y1, y2, p) => accPullback2<A, B>(f, y1, y2, below(f(y1, y2), p))
         )
-    )
+    }
 )
 
 MeasureLess2: <A: Type, B: Type>(
@@ -2191,19 +2208,28 @@ wfLexZero <-
   (@Z) =>
     AccIntro(
       (y1, y2, p) =>
-        p |> (
-          (@LexLeft(e)) => e |> ((@Refl) => impossible)
-          <| (@LexRight(_, e)) => e |> ((@Refl) => impossible)
-        )
+        match (p) {
+          @LexLeft(e) =>
+            match (e) {
+              @Refl => impossible
+            },
+          @LexRight(_, e) =>
+            match (e) {
+              @Refl => impossible
+            }
+        }
     )
   <| (@S(n)) =>
     AccIntro(
       (y1, y2, p) =>
-        p |> (
-          (@LexLeft(e)) => e |> ((@Refl) => impossible)
-          <| (@LexRight(em, en)) =>
+        match (p) {
+          @LexLeft(e) =>
+            match (e) {
+              @Refl => impossible
+            },
+          @LexRight(em, en) =>
             rewrite(sym(em), rewrite(sym(sInjective(en)), wfLexZero(n)))
-        )
+        }
     )
 
 wfLexStep: (m: Nat, ihM: total ((n: Nat) -> Acc(LexNat, m, n)), n: Nat) ->
@@ -2212,19 +2238,22 @@ wfLexStep <-
   (m, ihM, @Z) =>
     AccIntro(
       (y1, y2, p) =>
-        p |> (
-          (@LexLeft(e)) => rewrite(sym(sInjective(e)), ihM(y2))
-          <| (@LexRight(_, e)) => e |> ((@Refl) => impossible)
-        )
+        match (p) {
+          @LexLeft(e) => rewrite(sym(sInjective(e)), ihM(y2)),
+          @LexRight(_, e) =>
+            match (e) {
+              @Refl => impossible
+            }
+        }
     )
   <| (m, ihM, @S(n)) =>
     AccIntro(
       (y1, y2, p) =>
-        p |> (
-          (@LexLeft(e)) => rewrite(sym(sInjective(e)), ihM(y2))
-          <| (@LexRight(em, en)) =>
+        match (p) {
+          @LexLeft(e) => rewrite(sym(sInjective(e)), ihM(y2)),
+          @LexRight(em, en) =>
             rewrite(sym(em), rewrite(sym(sInjective(en)), wfLexStep(m, ihM, n)))
-        )
+        }
     )
 
 wfLexNat: erase (total ((m: Nat, n: Nat) -> Acc(LexNat, m, n)))
@@ -2249,7 +2278,9 @@ wfRecAccUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type>(
 ) ->
   Equal(wfRecAcc(ev, step, x), step(x, (y, p) => wfRec(wf, step)(y)))
 wfRecAccUnfold = <A: Type, R: (A, A) -> Type, B: A -> Type>(wf, step, x, ev) =>
-  ev |> ((@AccIntro(below)) => Refl)
+  match (ev) {
+    @AccIntro(below) => Refl
+  }
 
 wfRecUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type>(
   wf: (z: A) -> Acc(R, z),

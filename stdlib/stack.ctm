@@ -12,20 +12,16 @@ push = <A: Type>(s, x) => Cons(x, stackItems<A>(s)) as Stack(A)
 
 pop: <A: Type>(Stack(A)) -> Maybe({ value: A, next: Stack(A) })
 pop <- <A: Type>(s) =>
-  stackItems<A>(s) |> (
-    (@Nil) => None
-    <| (@Cons(x, xs)) => Some({ value = x, next = xs as Stack(A) })
-  )
+  let @Cons(x, xs) = stackItems<A>(s) else None in
+  Some({ value = x, next = xs as Stack(A) })
 
 head: <A: Type>(Stack(A)) -> Maybe(A)
 head = <A: Type>(s) => headList<A>(stackItems<A>(s))
 
 tail: <A: Type>(Stack(A)) -> Maybe(Stack(A))
 tail = <A: Type>(s) =>
-  tailList<A>(stackItems<A>(s)) |> (
-    (@Some(xs)) => Some(xs as Stack(A))
-    <| (@None) => None
-  )
+  let @Some(xs) = tailList<A>(stackItems<A>(s)) else None in
+  Some(xs as Stack(A))
 
 append: <A: Type>(Stack(A), Stack(A)) -> Stack(A)
 append = <A: Type>(left, right) =>
@@ -36,10 +32,10 @@ toList = <A: Type>(s) => stackItems<A>(s)
 
 isEmpty: <A: Type>(Stack(A)) -> Bool
 isEmpty = <A: Type>(s) =>
-  stackItems<A>(s) |> (
-    (@Nil) => True
-    <| (@Cons(_, _)) => False
-  )
+  match (stackItems<A>(s)) {
+    @Nil => True,
+    @Cons(_, _) => False
+  }
 
 fromList: <A: Type>(List(A)) -> Stack(A)
 fromList = <A: Type>(xs) => xs as Stack(A)

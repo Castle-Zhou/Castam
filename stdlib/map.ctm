@@ -30,17 +30,17 @@ mapReplaceTree = <K: Type, V: Type>(m, tree) =>
 
 isEmpty: <K: Type, V: Type>(Map(K, V)) -> Bool
 isEmpty = <K: Type, V: Type>(m) =>
-  mapTree<K, V>(m) |> (
-    (@TEmpty) => True
-    <| (@TNode(_, _, _, _, _)) => False
-  )
+  match (mapTree<K, V>(m)) {
+    @TEmpty => True,
+    @TNode(_, _, _, _, _) => False
+  }
 
 heightOf: <K: Type, V: Type>(Tree(K, V)) -> Int
 heightOf = <K: Type, V: Type>(tree) =>
-  tree |> (
-    (@TEmpty) => 0
-    <| (@TNode(h, _, _, _, _)) => h
-  )
+  match (tree) {
+    @TEmpty => 0,
+    @TNode(h, _, _, _, _) => h
+  }
 
 maxInt: (Int, Int) -> Int
 maxInt = (left, right) => if left < right then right else left
@@ -60,41 +60,41 @@ balanceNode = <K: Type, V: Type>(k, v, left, right) =>
   let hl = heightOf<K, V>(left) in
   let hr = heightOf<K, V>(right) in
   if hl > hr + 1 then
-    left |> (
-      (@TEmpty) => makeNode<K, V>(k, v, left, right)
-      <| (@TNode(_, lk, lv, ll, lr)) =>
+    match (left) {
+      @TEmpty => makeNode<K, V>(k, v, left, right),
+      @TNode(_, lk, lv, ll, lr) =>
         if heightOf<K, V>(ll) >= heightOf<K, V>(lr) then
           makeNode<K, V>(lk, lv, ll, makeNode<K, V>(k, v, lr, right))
         else
-          lr |> (
-            (@TEmpty) => makeNode<K, V>(k, v, left, right)
-            <| (@TNode(_, rk, rv, rll, rlr)) =>
+          match (lr) {
+            @TEmpty => makeNode<K, V>(k, v, left, right),
+            @TNode(_, rk, rv, rll, rlr) =>
               makeNode<K, V>(
                 rk,
                 rv,
                 makeNode<K, V>(lk, lv, ll, rll),
                 makeNode<K, V>(k, v, rlr, right)
               )
-          )
-    )
+          }
+    }
   else if hr > hl + 1 then
-    right |> (
-      (@TEmpty) => makeNode<K, V>(k, v, left, right)
-      <| (@TNode(_, rk, rv, rl, rr)) =>
+    match (right) {
+      @TEmpty => makeNode<K, V>(k, v, left, right),
+      @TNode(_, rk, rv, rl, rr) =>
         if heightOf<K, V>(rr) >= heightOf<K, V>(rl) then
           makeNode<K, V>(rk, rv, makeNode<K, V>(k, v, left, rl), rr)
         else
-          rl |> (
-            (@TEmpty) => makeNode<K, V>(k, v, left, right)
-            <| (@TNode(_, lk, lv, lrl, lrr)) =>
+          match (rl) {
+            @TEmpty => makeNode<K, V>(k, v, left, right),
+            @TNode(_, lk, lv, lrl, lrr) =>
               makeNode<K, V>(
                 lk,
                 lv,
                 makeNode<K, V>(k, v, left, lrl),
                 makeNode<K, V>(rk, rv, lrr, rr)
               )
-          )
-    )
+          }
+    }
   else
     makeNode<K, V>(k, v, left, right)
 
@@ -119,9 +119,9 @@ removeMinTree <- <K: Type, V: Type>(
   <| (@TNode(_, k, v, @TEmpty, right)) =>
     Some({ key = k, value = v, rest = right })
   <| (@TNode(_, k, v, left, right)) =>
-    removeMinTree<K, V>(left) |> (
-      (@None) => None
-      <| (@Some(m)) =>
+    match (removeMinTree<K, V>(left)) {
+      @None => None,
+      @Some(m) =>
         Some(
           {
             key = m.key,
@@ -129,7 +129,7 @@ removeMinTree <- <K: Type, V: Type>(
             rest = balanceNode<K, V>(k, v, m.rest, right)
           }
         )
-    )
+    }
 )
 
 deleteTree: <K: Type, V: Type>((K, K) -> Bool, K, Tree(K, V)) -> Tree(K, V)
@@ -141,10 +141,10 @@ deleteTree <- <K: Type, V: Type>(
     else if less(nk, k) then
       balanceNode<K, V>(nk, nv, left, deleteTree<K, V>(less, k, right))
     else
-      removeMinTree<K, V>(right) |> (
-        (@None) => left
-        <| (@Some(m)) => balanceNode<K, V>(m.key, m.value, left, m.rest)
-      )
+      match (removeMinTree<K, V>(right)) {
+        @None => left,
+        @Some(m) => balanceNode<K, V>(m.key, m.value, left, m.rest)
+      }
 )
 
 lookupTree: <K: Type, V: Type>((K, K) -> Bool, K, Tree(K, V)) -> Maybe(V)

@@ -37,10 +37,8 @@ isEmpty = <A: Type>(s) => isNone<A>(FT.head<A>(seqTree<A>(s)))
 
 tailSeq: <A: Type>(Sequence(A)) -> Maybe(Sequence(A))
 tailSeq = <A: Type>(s) =>
-  FT.tail<A>(seqTree<A>(s)) |> (
-    (@Some(tree)) => Some(tree as Sequence(A))
-    <| (@None) => None
-  )
+  let @Some(tree) = FT.tail<A>(seqTree<A>(s)) else None in
+  Some(tree as Sequence(A))
 
 impl <A: Type> Sized(Sequence(A)) = {
   length = s => FT.length<A>(seqTree<A>(s))

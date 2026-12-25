@@ -30,62 +30,46 @@ pushBack = <A: Type>(d, x) =>
 popFront: <A: Type>(Deque(A)) -> Maybe({ value: A, next: Deque(A) })
 popFront = <A: Type>(d) =>
   let parts = dequeParts<A>(d) in
-  parts.front |> (
-    (@Cons(x, xs)) =>
-      Some({ value = x, next = dequeFromParts<A>(xs, parts.back) })
-    <| (@Nil) =>
-      parts.back |> (
-        (@Nil) => None
-        <| (@Cons(_, _)) =>
-          let all = reverse<A>(parts.back) in
-          let k = half(S(lengthList<A>(all))) in
-          let left = take<A>(all, k) in
-          let right = drop<A>(all, k) in
-          left |> (
-            (@Cons(y, ys)) =>
-              Some(
-                { value = y, next = dequeFromParts<A>(ys, reverse<A>(right)) }
-              )
-            <| (@Nil) => None
-          )
-      )
-  )
+  match (parts.front) {
+    @Cons(x, xs) =>
+      Some({ value = x, next = dequeFromParts<A>(xs, parts.back) }),
+    @Nil =>
+      let @Cons(_, _) = parts.back else None in
+      let all = reverse<A>(parts.back) in
+      let k = half(S(lengthList<A>(all))) in
+      let left = take<A>(all, k) in
+      let right = drop<A>(all, k) in
+      let @Cons(y, ys) = left else None in
+      Some({ value = y, next = dequeFromParts<A>(ys, reverse<A>(right)) })
+  }
 
 popBack: <A: Type>(Deque(A)) -> Maybe({ value: A, next: Deque(A) })
 popBack = <A: Type>(d) =>
   let parts = dequeParts<A>(d) in
-  parts.back |> (
-    (@Cons(y, ys)) =>
-      Some({ value = y, next = dequeFromParts<A>(parts.front, ys) })
-    <| (@Nil) =>
-      parts.front |> (
-        (@Nil) => None
-        <| (@Cons(_, _)) =>
-          let k = half(lengthList<A>(parts.front)) in
-          let left = take<A>(parts.front, k) in
-          let right = drop<A>(parts.front, k) in
-          reverse<A>(right) |> (
-            (@Cons(y, ys)) =>
-              Some({ value = y, next = dequeFromParts<A>(left, ys) })
-            <| (@Nil) => None
-          )
-      )
-  )
+  match (parts.back) {
+    @Cons(y, ys) =>
+      Some({ value = y, next = dequeFromParts<A>(parts.front, ys) }),
+    @Nil =>
+      let @Cons(_, _) = parts.front else None in
+      let k = half(lengthList<A>(parts.front)) in
+      let left = take<A>(parts.front, k) in
+      let right = drop<A>(parts.front, k) in
+      let @Cons(y, ys) = reverse<A>(right) else None in
+      Some({ value = y, next = dequeFromParts<A>(left, ys) })
+  }
 
 head: <A: Type>(Deque(A)) -> Maybe(A)
 head = <A: Type>(d) =>
   let parts = dequeParts<A>(d) in
-  parts.front |> (
-    (@Nil) => lastList<A>(parts.back)
-    <| (@Cons(x, _)) => Some(x)
-  )
+  match (parts.front) {
+    @Nil => lastList<A>(parts.back),
+    @Cons(x, _) => Some(x)
+  }
 
 tail: <A: Type>(Deque(A)) -> Maybe(Deque(A))
 tail = <A: Type>(d) =>
-  popFront<A>(d) |> (
-    (@Some(p)) => Some(p.next)
-    <| (@None) => None
-  )
+  let @Some(p) = popFront<A>(d) else None in
+  Some(p.next)
 
 toList: <A: Type>(Deque(A)) -> List(A)
 toList = <A: Type>(d) =>

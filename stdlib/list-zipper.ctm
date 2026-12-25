@@ -23,27 +23,21 @@ focus = <A: Type>(z) => zipperParts<A>(z).focus
 left: <A: Type>(ListZipper(A)) -> Maybe(ListZipper(A))
 left = <A: Type>(z) =>
   let parts = zipperParts<A>(z) in
-  parts.left |> (
-    (@Nil) => None
-    <| (@Cons(l, ls)) =>
-      Some(
-        { left = ls, focus = l, right = Cons(parts.focus, parts.right) } as ListZipper(
-          A
-        )
-      )
+  let @Cons(l, ls) = parts.left else None in
+  Some(
+    { left = ls, focus = l, right = Cons(parts.focus, parts.right) } as ListZipper(
+      A
+    )
   )
 
 right: <A: Type>(ListZipper(A)) -> Maybe(ListZipper(A))
 right = <A: Type>(z) =>
   let parts = zipperParts<A>(z) in
-  parts.right |> (
-    (@Nil) => None
-    <| (@Cons(r, rs)) =>
-      Some(
-        { left = Cons(parts.focus, parts.left), focus = r, right = rs } as ListZipper(
-          A
-        )
-      )
+  let @Cons(r, rs) = parts.right else None in
+  Some(
+    { left = Cons(parts.focus, parts.left), focus = r, right = rs } as ListZipper(
+      A
+    )
   )
 
 update: <A: Type>(ListZipper(A), A) -> ListZipper(A)
