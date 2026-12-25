@@ -305,6 +305,23 @@ impl LocalSized(Int) = { size = x => x, extra = x => x }")))
           (elab-code
            "LocalMaybe = (A: Type) => choice { Some(A), None }
 impl <A: Type, B: Type> Eq(LocalMaybe(A)) = { eq = (x, y) => True }")))
+  (is (eq :orphan-instance
+          (elab-code
+           "impl Eq(Int) = { eq = (_, _) => True }")))
+  (is (eq :orphan-instance
+          (elab-code
+           "MyInt = Int
+impl Eq(MyInt) = { eq = (_, _) => True }")))
+  (is (eq :orphan-instance
+          (elab-code
+           "Color = choice { Red, Green }
+impl Show(List(Color)) = { show = _ => \"colors\" }")))
+  (is (eq :orphan-instance
+          (elab-code
+           "impl <A: Type> Show(A) = { show = _ => \"any\" }")))
+  (is (eq :orphan-instance
+          (elab-code
+           "impl Show({ x: Int }) = { show = _ => \"rec\" }")))
   (is (eq :non-terminating-instance
           (elab-code
            "Box = (A: Type) => choice { Wrap(A) }

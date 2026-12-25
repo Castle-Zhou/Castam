@@ -1035,6 +1035,18 @@
                         :path *diagnostic-path*
                         :method-spans
                         (instance-method-spans implementation))))
+                (unless (instance-head-local-p
+                         (elaboration-state-module-name state)
+                         (interface-info-id interface)
+                         head-arg-cores
+                         head-arg-patterns)
+                  (elaborate-fail
+                   :orphan-instance
+                   (format nil
+                           "orphan impl for ~A: neither the interface nor any head type constructor is defined in the current package"
+                           (interface-info-name interface))
+                   item
+                   :details (list :interface interface-name)))
                 (dolist (existing (elaboration-state-instances state))
                   (when (and (string= (instance-info-interface-id existing)
                                       (instance-info-interface-id instance))
@@ -1111,6 +1123,65 @@
                             (append (elaboration-state-instances state)
                                     (list info))))
                     checked))))))))))
+
+(defun module-package-name (module-name)
+  "Return the owning package name for MODULE-NAME, or NIL for the unnamed root project."
+  (cond
+    ((null module-name) nil)
+    ((string= module-name "std") "std")
+    (t (let ((colon (position #\: module-name)))
+         (when colon
+           (subseq module-name 0 colon))))))
+
+(defun definition-package-name (id)
+  "Return the owning package name for a global definition ID."
+  (if (and (stringp id) (position #\: id :from-end t))
+      (let* ((last-colon (position #\: id :from-end t))
+             (module-name (subseq id 0 last-colon)))
+        (module-package-name module-name))
+      "std"))
+
+(defun core-head-global-id (term)
+  "Extract the head global definition ID of a type-level core term, or NIL."
+  (cond
+    ((core-global-p term) (core-global-id term))
+    ((core-app-group-p term) (core-head-global-id (core-app-group-function term)))
+    ((core-lam-group-p term) (core-head-global-id (core-lam-group-body term)))
+    (t nil)))
+
+(defun instance-arg-owner-id (arg-core arg-pattern)
+  "Return the defining global ID for an instance head argument, or NIL."
+  (let ((pattern (force-semantic-value arg-pattern)))
+    (multiple-value-bind (source args source-p)
+        (source-type-info pattern)
+      (declare (ignore args))
+      (cond
+        (source-p source)
+        ((and (sem-newtype-type-p pattern)
+              (stringp (sem-newtype-type-nominal-id pattern)))
+         (sem-newtype-type-nominal-id pattern))
+        ((and (sem-choice-type-p pattern)
+              (stringp (sem-choice-type-nominal-id pattern)))
+         (sem-choice-type-nominal-id pattern))
+        ((and (sem-neutral-p pattern)
+              (eq (sem-neutral-head-kind (sem-neutral-head pattern)) :global))
+         (sem-neutral-head-value (sem-neutral-head pattern)))
+        ((or (sem-record-type-p pattern)
+             (sem-lam-group-p pattern))
+         (core-head-global-id arg-core))
+        (t nil)))))
+
+(defun instance-head-local-p (module-name interface-id head-arg-cores head-arg-patterns)
+  "Return true when INTERFACE-ID or at least one head type constructor in
+HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
+  (let ((current-pkg (module-package-name module-name)))
+    (or (equal current-pkg (definition-package-name interface-id))
+        (some (lambda (arg-core arg-pattern)
+                (let ((owner-id (instance-arg-owner-id arg-core arg-pattern)))
+                  (and owner-id
+                       (equal current-pkg (definition-package-name owner-id)))))
+              head-arg-cores
+              head-arg-patterns))))
 
 (defun module-prefix-p (id module-name)
   (and (stringp id)

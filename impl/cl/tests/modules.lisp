@@ -1149,7 +1149,34 @@ r: Color = Red
 main: () -> Bool = () => eq(r, r)"))
          (result (castam:check-project root :module "main")))
     (is (eq :overlapping-instance (modules-diagnostic-code result)))
-    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+  ;; Cross-package orphan impl is rejected even when private, while same-package
+  ;; split-file impl (tested above) remains allowed.
+  (let* ((root (modules-temp-directory)))
+    (unwind-protect
+         (progn
+           (modules-write-file root "project.ctm"
+                               "export {
+  name = \"app\",
+  root = \".\",
+  lib = [{ name = \"util\", path = \"vendor/util\" }]
+}")
+           (modules-write-file root "vendor/util/project.ctm"
+                               "export {
+  name = \"util\",
+  root = \".\"
+}")
+           (modules-write-file root "vendor/util/tag.ctm"
+                               "Tag = choice { T1, T2 }
+export { Tag }")
+           (modules-write-file root "main.ctm"
+                               "import(\"util:tag\")
+impl Eq(Tag) = { eq = (_, _) => True }
+main: () -> Bool = () => eq(T1, T2)
+export { main }")
+           (let ((result (castam:check-project root)))
+             (is (eq :orphan-instance (modules-diagnostic-code result)))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
 
 (test modules-impl-export-errors
   (let* ((root
