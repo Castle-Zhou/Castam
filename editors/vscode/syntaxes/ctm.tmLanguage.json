@@ -206,6 +206,10 @@
     "operators": {
       "patterns": [
         {
+          "name": "keyword.operator.spread.ctm",
+          "match": "\\.\\.\\."
+        },
+        {
           "name": "keyword.operator.arrow.ctm",
           "match": "=>|->|<-"
         },

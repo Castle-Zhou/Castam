@@ -2614,7 +2614,7 @@
   (copy-list *surface-keywords*))
 
 (defparameter *lsp-operator-lexemes*
-  '("->" "<-" "=>" "|>" "<|" "==" "!=" "<=" ">=" "&&" "||"
+  '("..." "->" "<-" "=>" "|>" "<|" "==" "!=" "<=" ">=" "&&" "||"
     "+" "-" "*" "/" "%" "=" "<" ">"))
 
 (defun lsp-token-type-index (name)
@@ -3987,6 +3987,7 @@
                                 (surface-let-p parent)
                                 (surface-where-p parent)
                                 (surface-branches-p parent)
+                                (surface-match-p parent)
                                 (surface-combination-p parent)
                                 (surface-record-update-p parent))))
               (let* ((name (lsp-unique-local-name analysis "extracted"))

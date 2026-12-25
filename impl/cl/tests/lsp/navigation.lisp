@@ -4333,4 +4333,6 @@ sumMaybe = m =>
                         (castam::json-object-get item "label"))
                       items)))
         (is (member "value" labels :test #'string=))
-        (is (member "m" labels :test #'string=))))))
+        (is (member "m" labels :test #'string=))))
+    (is (null (castam::lsp-extract-let-refactor-specs
+               analysis source "file:///tmp/main.ctm" 3 4 3 29)))))
