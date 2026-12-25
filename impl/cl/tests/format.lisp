@@ -40,26 +40,26 @@ import impl \"src/util\"
 export { main = main }"))))
 
 (test format-branch-alignment
-  (is (equal "rows = (@Nil) => Nil <| (@Cons(x, xs)) => Cons(x, xs)
+  (is (equal "rows = @Nil => Nil <| @Cons(x, xs) => Cons(x, xs)
 
-f <- (@Z) => Z <| (@S(k)) => S(k)
+f <- @Z => Z <| @S(k) => S(k)
 "
              (format-ok "rows = (@Nil) => Nil
 <| (@Cons(x, xs)) => Cons(x, xs)
 f <- (@Z) => Z
 <| (@S(k)) => S(k)")))
   (is (equal "parseLine: ReadLine -> Maybe(Int) =
-  (@Line(text)) => intParse(text)
-  <| (@Eof) => None
-  <| (@Failed(_)) => None
+  @Line(text) => intParse(text)
+  <| @Eof => None
+  <| @Failed(_) => None
 "
              (format-ok "parseLine: ReadLine -> Maybe(Int) = (@Line(text)) => intParse(text) <| (@Eof) => None <| (@Failed(_)) => None")))
   (is (equal "eval <-
-  (@Lit(n)) => Ok(n)
-  <| (@Negate(e)) =>
+  @Lit(n) => Ok(n)
+  <| @Negate(e) =>
     eval(e) |> (
-      (@Err(message)) => Err(message)
-      <| (@Ok(value)) => Ok(-value)
+      @Err(message) => Err(message)
+      <| @Ok(value) => Ok(-value)
     )
 "
              (format-ok "eval <- (@Lit(n)) => Ok(n)
@@ -70,20 +70,20 @@ f <- (@Z) => Z
        )")))
   (is (equal "g = x =>
   x |> (
-    (@None) => None
-    <| (@Some(y)) => Some(y)
+    @None => None
+    <| @Some(y) => Some(y)
   )
 "
              (format-ok "g = (x) => x |> ( (@None) => None <| (@Some(y)) => Some(y) )")))
-  (is (equal "open = w => w |> ((@PureClosed(log)) => PureOpen(Cons(\"open\", log)))
+  (is (equal "open = w => w |> (@PureClosed(log) => PureOpen(Cons(\"open\", log)))
 "
              (format-ok "open = w => w |> ( (@PureClosed(log)) => PureOpen(Cons(\"open\", log)) )"))))
 
 (test format-implicit-grouped-branches
   (let ((source "valueOf <- <A: Type>(
-  (@FTVal(x)) => Some(x)
-  <| (@FTNode2(_, _)) => None
-  <| (@FTNode3(_, _, _)) => None
+  @FTVal(x) => Some(x)
+  <| @FTNode2(_, _) => None
+  <| @FTNode3(_, _, _) => None
 )
 "))
     (let ((formatted (format-ok source)))
@@ -137,7 +137,7 @@ f = oracle"))))
 f <- (@Z) => (let x = 1 in x)
    <| (@S(k)) => k"))
     (let ((formatted (format-ok source)))
-      (is (search "(@Cons(row, rest)) => if n == 0 then row else rowAt(n - 1, rest)" formatted))
+      (is (search "@Cons(row, rest) => if n == 0 then row else rowAt(n - 1, rest)" formatted))
       (is (not (search "(if n == 0" formatted)))
       (is (not (search "(let x = 1 in" formatted)))
       (is (format-source-ast-equal-p source))
@@ -169,7 +169,7 @@ main: (affine OSWorld(Ready)) -> affine OSWorld(Done) = w => w")))
   (let ((formatted (format-ok "p = (@Some(x)) => x
 q = (whole @ { x, y }) => whole
 r = (whole @ Some(x)) => whole")))
-    (is (search "p = (@Some(x)) => x" formatted))
+    (is (search "p = @Some(x) => x" formatted))
     (is (search "q = (whole @ { x, y }) => whole" formatted))
     (is (search "r = (whole @ Some(x)) => whole" formatted))
     (is (format-source-ast-equal-p "p = (@Some(x)) => x
@@ -390,8 +390,8 @@ named = ?todo"))
   (let ((source "f = (@A) => 1 // tail
   <| (@B) => 2"))
     (is (equal "f =
-  (@A) => 1 // tail
-  <| (@B) => 2
+  @A => 1 // tail
+  <| @B => 2
 "
                (format-ok source)))
     (is (format-source-ast-equal-p source))
@@ -544,7 +544,7 @@ f = (p) =>
 ")
          (formatted (format-ok source)))
     (is (search "Even(half: Nat) proof { Equal(plus(half, half), n) }" formatted))
-    (is (search "(@Even(h) proof { eq }) => h" formatted))
+    (is (search "@Even(h) proof { eq } => h" formatted))
     (is (equal formatted (format-ok formatted)))
     (is (format-source-ast-equal-p source))))
 

@@ -585,8 +585,6 @@
                  ")"
                  (fmt-node (surface-lambda-body node) 0)))
 
-(defvar *fmt-bare-constructor-pattern-p* nil)
-
 (defun fmt-parameter-bare-doc (parameter)
   (typecase parameter
     (surface-parameter
@@ -597,9 +595,8 @@
                 (let ((pattern (surface-pattern-parameter-pattern parameter)))
                   (or (surface-variable-pattern-p pattern)
                       (surface-wildcard-pattern-p pattern)
-                      (and *fmt-bare-constructor-pattern-p*
-                           (or (surface-constructor-pattern-p pattern)
-                               (surface-record-pattern-p pattern))))))
+                      (surface-constructor-pattern-p pattern)
+                      (surface-record-pattern-p pattern))))
        (fmt-node parameter 0)))))
 
 (defun fmt-parameter-list-doc (parameters &key implicit-p result-annotation)
@@ -677,8 +674,7 @@
     (fgroup (apply #'fconcat (nreverse docs)))))
 
 (defun fmt-branch-block-doc (branches)
-  (let ((*fmt-bare-constructor-pattern-p* t)
-        (result (fempty)))
+  (let ((result (fempty)))
     (loop for tail on branches
           for branch = (first tail)
           for first-p = t then nil
@@ -964,10 +960,7 @@
                   (ftext (if (surface-let-else-handler-p node)
                              " else! "
                              " else "))
-                  (let ((*fmt-bare-constructor-pattern-p*
-                          (or *fmt-bare-constructor-pattern-p*
-                              (surface-let-else-handler-p node))))
-                    (fmt-node else-branch 0))))
+                  (fmt-node else-branch 0)))
                (ftext " in"))))
        (fmt-prefix-body-doc head body :style :break :indent 0)))
     (surface-where
