@@ -117,7 +117,7 @@
      root "main.ctm"
      "showArgs: (List(String), affine IO) -> affine IO
 showArgs <- (@Nil, io) => io
-          <| (@Cons(s, rest), io) => showArgs(rest, os.print(s, io))
+          <| (@Cons(s, rest), io) => let @{ io } = os.print(s, io) in showArgs(rest, io)
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in

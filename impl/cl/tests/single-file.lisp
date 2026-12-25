@@ -70,7 +70,7 @@ export { main }")))
                   "main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, _ = args } = os.start(w0) in
-  let io1 = os.print(\"single\", io0) in
+  let @{ io1 = io } = os.print(\"single\", io0) in
   os.exit(w1, io1)")))
            (let ((result nil))
              (let ((output

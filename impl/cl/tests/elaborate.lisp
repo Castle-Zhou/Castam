@@ -1034,7 +1034,7 @@ main: () -> Int = () => f(None as LocalMaybe)")))
                (castam::oracle-format-value value)))))
 
 (test elaborate-do-token-threading
-  (elab-ok "main: affine IO -> affine IO = io =>
+  (elab-ok "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     os.print(\"hi\", io)
   }")
@@ -1047,23 +1047,23 @@ main: () -> Int = () => f(None as LocalMaybe)")))
   do (io) {
     os.writeFile(\"path\", \"content\", io)
   }")
-  (elab-ok "run: (affine Reader, affine IO) -> affine IO = (reader, io) =>
+  (elab-ok "run: (affine Reader, affine IO) -> { result: Unit, io: affine IO } = (reader, io) =>
   do (io, reader) {
     let! line = os.reader.readLine(reader, io) in
     os.print(\"x\", io)
   }")
-  (elab-ok "run: (affine Reader, affine IO) -> affine IO = (reader, io) =>
+  (elab-ok "run: (affine Reader, affine IO) -> { result: Unit, io: affine IO } = (reader, io) =>
   do (io, reader) {
     let f = os.reader.readLine in
     let! line = f(reader, io) in
     os.print(\"x\", io)
   }")
-  (elab-ok "main: affine IO -> affine IO = io =>
+  (elab-ok "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! _ = os.print(\"a\", io) in
     os.print(\"b\", io)
   }")
-  (elab-ok "main: affine IO -> affine IO = io =>
+  (elab-ok "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     if False then os.print(\"a\", io) else os.print(\"b\", io)
   }")
@@ -1085,10 +1085,10 @@ main: affine IO -> affine IO = io =>
   }")
   (elab-ok "main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
-  let @{ w1 @ world, io0 @ io, _ = args } = os.start(w0) in
-  do (io0, w1) {
-    let! _ = os.print(\"done\", io0) in
-    os.exit(w1, io0)
+  let @{ world, io, _ = args } = os.start(w0) in
+  do (io, world) {
+    let! _ = os.print(\"done\", io) in
+    os.exit(world, io)
   }"))
 
 (test elaborate-do-diagnostics
@@ -1115,7 +1115,7 @@ main: affine IO -> affine IO = io =>
     os.reader.readLine(io)
   }")))
   (is (eq :multiplicity-conflict
-          (elab-code "run: (affine Reader, affine IO) -> affine IO = (reader, io) =>
+          (elab-code "run: (affine Reader, affine IO) -> { result: Unit, io: affine IO } = (reader, io) =>
   do (io, reader) {
     let! _ = os.reader.close(reader, io) in
     let! _ = os.reader.close(reader, io) in
@@ -1124,23 +1124,29 @@ main: affine IO -> affine IO = io =>
   (is (eq :threaded-let-outside-do
           (elab-code "main: () -> Int = () => let! x = 1 in x")))
   (is (eq :non-exhaustive-pattern
-          (elab-code "main: affine IO -> affine IO = io =>
+          (elab-code "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! @Line(s) = os.readLine(io) in
     os.print(s, io)
   }")))
   (is (eq :threaded-result-not-record
-          (elab-code "main: affine IO -> affine IO = io =>
+          (elab-code "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! x = 1 in
     os.print(\"x\", io)
   }")))
-  (is (eq :threaded-pattern-unsupported
-          (elab-code "main: affine IO -> affine IO = io =>
+  (is (eq :threaded-result-not-record
+          (elab-code "step: affine IO -> affine IO = oracle
+main: affine IO -> affine IO = io =>
+  do (io) {
+    let! _ = step(io) in
+    io
+  }")))
+  (elab-ok "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! x = os.print(\"a\", io) in
     os.print(\"b\", io)
-  }")))
+  }")
   (is (eq :missing-field
           (elab-code "open: affine IO -> { io: affine IO, count: Int } = oracle
 main: affine IO -> { io: affine IO, count: Int } = io =>
@@ -1149,7 +1155,7 @@ main: affine IO -> { io: affine IO, count: Int } = io =>
     open(io)
   }")))
   (is (eq :unknown-name
-          (elab-code "main: affine IO -> affine IO = io =>
+          (elab-code "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (other) {
     os.print(\"x\", io)
   }")))
@@ -1182,12 +1188,12 @@ main: Int =
   x"))))
 
 (test elaborate-do-refutable-let-bang
-  (elab-ok "main: affine IO -> affine IO = io =>
+  (elab-ok "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! @Line(text) = os.readLine(io) else os.print(\"eof\", io) in
     os.print(text, io)
   }")
-  (elab-ok "main: affine IO -> affine IO = io =>
+  (elab-ok "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! @Line(text) = os.readLine(io) else! (
       (@Eof) => os.print(\"eof\", io)
@@ -1195,13 +1201,13 @@ main: Int =
     ) in
     os.print(text, io)
   }")
-  (elab-ok "main: affine IO -> affine IO = io =>
+  (elab-ok "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! @Line(text) = os.readLine(io) else! _ => os.print(\"eof\", io) in
     os.print(text, io)
   }")
   (is (eq :non-exhaustive-pattern
-          (elab-code "main: affine IO -> affine IO = io =>
+          (elab-code "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! @Line(text) = os.readLine(io) else! (
       (@Eof) => os.print(\"eof\", io)
@@ -1209,13 +1215,13 @@ main: Int =
     os.print(text, io)
   }")))
   (is (eq :non-exhaustive-pattern
-          (elab-code "main: affine IO -> affine IO = io =>
+          (elab-code "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! @Line(text) = os.readLine(io) in
     os.print(text, io)
   }")))
   (is (eq :type-mismatch
-          (elab-code "main: affine IO -> affine IO = io =>
+          (elab-code "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! @Line(text) = os.readLine(io) else! (
       (@Eof) => 1
@@ -1366,7 +1372,7 @@ resNone = toMaybe(0) |> expectEq(None)"))
     (elab-ok "exitMain: affine OSWorld(Ready) -> affine OSWorld(Done) = w0 =>
   let @{ w1 @ world, io0 @ io, _ = args } = os.start(w0) in
   os.exitFailure(w1, 1, io0)
-doMain: affine IO -> affine IO = io =>
+doMain: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! _ = os.print(\"hi\", io) in
     os.print(\"bye\", io)

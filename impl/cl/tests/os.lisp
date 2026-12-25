@@ -50,7 +50,7 @@ main = w0 =>
            "main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
-  let io1 = os.print(\"Hello World\", io0) in
+  let @{ io1 = io } = os.print(\"Hello World\", io0) in
   os.exit(w1, io1)")
          (result nil)
          (output
@@ -66,7 +66,7 @@ main = (w0) =>
            "main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, _ = args } = os.start(w0) in
-  let io1 = os.print(\"direct\", io0) in
+  let @{ io1 = io } = os.print(\"direct\", io0) in
   os.exit(w1, io1)")
          (result nil)
          (output
@@ -117,7 +117,7 @@ main = (w0) =>
 
 (test os-foreach-effectful-traversal
   (let* ((source
-           "printItem: (Int, affine IO) -> affine IO = (x, io) => os.print(show(x), io)
+           "printItem: (Int, affine IO) -> affine IO = (x, io) => let @{ io } = os.print(show(x), io) in io
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
@@ -139,7 +139,7 @@ main = w0 =>
        "main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 @ world, io0 @ io, args } = os.start(w0) in
-  let io1 = os.print(\"from builtins\", io0) in
+  let @{ io1 = io } = os.print(\"from builtins\", io0) in
   os.exit(w1, io1)")
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
@@ -183,7 +183,7 @@ useStreams = io =>
   io3")))
   (is (castam::checked-program-p
        (castam:check-source
-        "useDoWriter: (affine Writer, affine IO) -> affine IO
+        "useDoWriter: (affine Writer, affine IO) -> { result: Unit, io: affine IO }
 useDoWriter = (writer, io) =>
   do (io, writer) {
     let! _ = os.writer.writeString(writer, \"a\", io) in
@@ -194,7 +194,7 @@ useDoWriter = (writer, io) =>
   }")))
   (is (castam::checked-program-p
        (castam:check-source
-        "useDoReader: (affine Reader, affine IO) -> affine IO
+        "useDoReader: (affine Reader, affine IO) -> { result: Unit, io: affine IO }
 useDoReader = (reader, io) =>
   do (io, reader) {
     let! _ = os.reader.readLine(reader, io) in

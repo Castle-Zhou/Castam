@@ -1,15 +1,12 @@
 C = choice { Count(Int) }
 
-sendCount: (Actor(C), linear C, affine IO) -> affine IO
+sendCount: (Actor(C), linear C, affine IO) -> { result: Unit, io: affine IO }
 sendCount = (a, m, io) =>
   do (io) {
-    let! r = actorSend<C>(a, m, io) in
-    r |> (
-      (@Sent) => io
-      <| (@Closed(m1)) =>
-        let @Count(_) = m1 in
-        os.printlnErr("actor closed before receiving message", io)
-    )
+    let! @Sent = actorSend<C>(a, m, io) else! (@Closed(m1)) =>
+      let @Count(_) = m1 in
+      os.printlnErr("actor closed before receiving message", io) in
+    { result = {}, io = io }
   }
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)

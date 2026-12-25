@@ -371,8 +371,8 @@ named = ?todo"))
       (is (string= formatted (format-ok formatted))))))
 
 (test format-do-block-and-let-bang
-  (let ((source "main: affine IO -> affine IO = io => do (io) { let! _ = os.print(\"a\", io) in os.print(\"b\", io) }"))
-    (is (equal "main: affine IO -> affine IO = io =>
+  (let ((source "main: affine IO -> { result: Unit, io: affine IO } = io => do (io) { let! _ = os.print(\"a\", io) in os.print(\"b\", io) }"))
+    (is (equal "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! _ = os.print(\"a\", io) in
     os.print(\"b\", io)
@@ -396,7 +396,7 @@ named = ?todo"))
       (is (string= formatted (format-ok formatted))))))
 
 (test format-let-else-handler-and-refutable-let-bang
-  (let ((source "main: affine IO -> affine IO = io => do (io) { let! @Line(text) = os.readLine(io) else! ((@Eof) => os.print(\"eof\", io) <| (@Failed(err)) => os.print(\"failed\", io)) in os.print(text, io) }"))
+  (let ((source "main: affine IO -> { result: Unit, io: affine IO } = io => do (io) { let! @Line(text) = os.readLine(io) else! ((@Eof) => os.print(\"eof\", io) <| (@Failed(err)) => os.print(\"failed\", io)) in os.print(text, io) }"))
     (is (format-source-ast-equal-p source))
     (let ((formatted (format-ok source)))
       (is (search "else!" formatted))

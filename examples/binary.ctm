@@ -40,12 +40,14 @@ main = w0 =>
   let @{ world, io, args } = os.start(w0) in
   parseInput(args) |> (
     (@Err(message)) =>
-      os.exitFailure(
-        world,
-        1,
-        os.println("usage: binary [non-negative-int]\n" + message, io)
-      )
+      (do (io) {
+        let! _ = os.println("usage: binary [non-negative-int]\n" + message, io) in
+        os.exitFailure(world, 1, io)
+      })
     <| (@Ok(value)) =>
       let text = show(value) + " = " + bitsString(natToBin(intMeasure(value))) in
-      os.exit(world, os.println(text, io))
+      do (io) {
+        let! _ = os.println(text, io) in
+        os.exit(world, io)
+      }
   )

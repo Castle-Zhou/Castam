@@ -702,7 +702,7 @@ f = oracle {
            "main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in
-  let io1 = os.print(\"hello\\n\", r.io) in
+  let @{ io1 = io } = os.print(\"hello\\n\", r.io) in
   os.exit(r.world, io1)")
          (result nil)
          (output
@@ -716,7 +716,7 @@ main = w0 =>
   (let* ((source
            "showArgs: (List(String), affine IO) -> affine IO
 showArgs <- (@Nil, io) => io
-          <| (@Cons(s, rest), io) => showArgs(rest, os.print(s, io))
+          <| (@Cons(s, rest), io) => let @{ io } = os.print(s, io) in showArgs(rest, io)
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in
@@ -897,7 +897,7 @@ main = w0 =>
   let r = os.start(w0) in
   let @{ line = result, io1 = io } = os.readLine(r.io) in
   let text = render(line) in
-  let io2 = os.print(text, io1) in
+  let @{ io2 = io } = os.print(text, io1) in
   os.exit(r.world, io2)"))))))
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
@@ -1294,7 +1294,7 @@ export { message }")
 main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
 main = w0 =>
   let r = os.start(w0) in
-  let io1 = os.print(message, r.io) in
+  let @{ io1 = io } = os.print(message, r.io) in
   os.exit(r.world, io1)
 export { main }")
     (let ((result nil))

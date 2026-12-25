@@ -83,8 +83,8 @@ bad: (a: Actor(C), x: linear C, io: affine IO) -> affine IO = (a, x, io) =>
   consumeSend(res2, io3)")))
   (is (eq :multiplicity-conflict
           (concurrency-code
-           "bad: (io: affine IO) -> affine IO = io =>
-  let io1 = os.print(\"a\", io) in
+           "bad: (io: affine IO) -> { result: Unit, io: affine IO } = io =>
+  let @{ io1 = io } = os.print(\"a\", io) in
   os.print(\"b\", io)")))
   (is (eq :multiplicity-conflict
           (concurrency-code

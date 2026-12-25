@@ -1179,19 +1179,22 @@
      (let ((text (oracle-string-argument arguments 0 term))
            (io (oracle-require-io (nth 1 arguments) term)))
        (pr:write-and-flush text *error-output* nil)
-       (values t io)))
+       (values t (make-rt-record
+                  :slots (list (make-rt-record :slots nil) io)))))
     ((string= name "std:osPrintLine")
      (oracle-require-arguments-count arguments 2 term)
      (let ((text (oracle-string-argument arguments 0 term))
            (io (oracle-require-io (nth 1 arguments) term)))
        (pr:write-and-flush text *standard-output* t)
-       (values t io)))
+       (values t (make-rt-record
+                  :slots (list (make-rt-record :slots nil) io)))))
     ((string= name "std:osPrintLineErr")
      (oracle-require-arguments-count arguments 2 term)
      (let ((text (oracle-string-argument arguments 0 term))
            (io (oracle-require-io (nth 1 arguments) term)))
        (pr:write-and-flush text *error-output* t)
-       (values t io)))
+       (values t (make-rt-record
+                  :slots (list (make-rt-record :slots nil) io)))))
     (t
      (values nil nil))))
 
@@ -1321,7 +1324,8 @@
        (let ((string (oracle-string-argument arguments 0 term))
              (io (oracle-require-io (nth 1 arguments) term)))
          (pr:write-and-flush string *standard-output* nil)
-         io))
+         (make-rt-record
+          :slots (list (make-rt-record :slots nil) io))))
       ((string= name "std:osReadLine")
        (oracle-require-arguments-count arguments 1 term)
        (let ((io (oracle-require-io (nth 0 arguments) term)))

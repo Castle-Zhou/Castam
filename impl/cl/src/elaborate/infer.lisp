@@ -5428,29 +5428,6 @@
 
 ;;; Threaded do blocks
 
-(defun threaded-types-equal-p (left right)
-  (multiple-value-bind (ok reason)
-      (convert-type (force-semantic-value left)
-                    (force-semantic-value right))
-    (declare (ignore reason))
-    ok))
-
-(defun threaded-type-head-equal-p (left right)
-  (let ((left (unwrap-semantic-multiplicity
-               (force-semantic-value left)))
-        (right (unwrap-semantic-multiplicity
-                (force-semantic-value right))))
-    (and (sem-neutral-p left)
-         (sem-neutral-p right)
-         (let ((left-head (sem-neutral-head left))
-               (right-head (sem-neutral-head right)))
-           (and (eq (sem-neutral-head-kind left-head)
-                    (sem-neutral-head-kind right-head))
-                (equal (sem-neutral-head-value left-head)
-                       (sem-neutral-head-value right-head))
-                (= (length (sem-neutral-spine left))
-                   (length (sem-neutral-spine right))))))))
-
 (defun threaded-normalize-result-type (type)
   (unwrap-semantic-multiplicity
    (unwrap-semantic-newtype (force-semantic-value type))))
@@ -5594,70 +5571,6 @@
                   :multiplicity (threaded-token-multiplicity token)
                   :span (threaded-token-span token))
                  result)))))
-    (nreverse result)))
-
-(defun threaded-direct-token-target (rhs-type tokens node)
-  (let ((exact
-          (remove-if-not
-           (lambda (token)
-             (threaded-types-equal-p
-              (threaded-token-type token) rhs-type))
-           tokens)))
-    (cond
-      ((= 1 (length exact))
-       (first exact))
-      ((> (length exact) 1)
-       (elaborate-fail
-        :threaded-token-ambiguous
-        "multiple active tokens match the direct token result"
-        node
-        :expected rhs-type
-        :details (list :tokens
-                       (mapcar #'threaded-token-name exact))))
-      (t
-       (let ((by-head
-               (remove-if-not
-                (lambda (token)
-                  (threaded-type-head-equal-p
-                   (threaded-token-type token) rhs-type))
-                tokens)))
-         (cond
-           ((= 1 (length by-head))
-            (first by-head))
-           ((> (length by-head) 1)
-            (elaborate-fail
-             :threaded-token-ambiguous
-             "multiple active tokens match the direct token result"
-             node
-             :expected rhs-type
-             :details (list :tokens
-                            (mapcar #'threaded-token-name by-head))))
-           (t
-            (elaborate-fail
-             :threaded-result-not-record
-             "operation result is neither a result record nor an active token"
-             node
-             :actual rhs-type))))))))
-
-(defun threaded-update-tokens-for-direct
-    (tokens target rhs-type rhs-multiplicity)
-  (let ((result nil))
-    (dolist (token tokens)
-      (cond
-        ((eq token target)
-         (push (make-threaded-token
-                :name (threaded-token-name token)
-                :type rhs-type
-                :multiplicity rhs-multiplicity
-                :span (threaded-token-span token))
-               result))
-        (t
-         (push (make-threaded-token
-                :name (threaded-token-name token)
-                :type (threaded-token-type token)
-                :multiplicity (threaded-token-multiplicity token)
-                :span (threaded-token-span token))
-               result))))
     (nreverse result)))
 
 (defun elaborate-threaded-let-result-infer
@@ -6087,111 +6000,6 @@
             (make-pattern-subject-let
              rhs-core rhs-type wrapped base-depth span rhs-mult)))))))
 
-(defun elaborate-threaded-let-direct-infer
-    (state context node rhs-core rhs-type)
-  (let* ((pattern (surface-let-pattern node))
-         (body-surface (surface-let-body node))
-         (span (surface-span node))
-         (global-env (elaboration-state-global-env state))
-         (base-depth (kernel-context-depth context)))
-    (let* ((target
-             (threaded-direct-token-target
-              rhs-type (elaboration-state-threaded-token-scope state) node))
-           (rhs-mult
-             (core-expression-known-multiplicity
-              state context rhs-core))
-           (erased (or (eq rhs-mult :erased)
-                       (sem-universe-p rhs-type)))
-           (stored-mult (if erased :default rhs-mult))
-           (token-span (threaded-token-span target))
-           (binder
-             (make-core-binder
-              :name (threaded-token-name target)
-              :type (readback-value rhs-type base-depth)
-              :multiplicity stored-mult
-              :visibility :explicit
-              :relevance (if erased :erased :runtime)
-              :span token-span))
-           (body-context
-             (kernel-context-extend
-              context
-              (threaded-token-name target)
-              rhs-type
-              :multiplicity stored-mult
-              :relevance (if erased :erased :runtime)
-              :span token-span))
-           (new-tokens
-             (threaded-update-tokens-for-direct
-              (elaboration-state-threaded-token-scope state) target rhs-type rhs-mult)))
-      (unless (surface-wildcard-pattern-p pattern)
-        (elaborate-fail
-         :threaded-pattern-unsupported
-         "direct token results in let! require a _ pattern"
-         pattern))
-      (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens))
-        (let* ((body-core
-                 (elaborate-threaded-body-infer
-                  state body-context body-surface))
-               (full-core
-                 (make-core-let
-                  :binder binder
-                  :value rhs-core
-                  :body body-core
-                  :span span))
-               (result-type
-                 (infer-core-term global-env context full-core)))
-          (values full-core result-type))))))
-
-(defun elaborate-threaded-let-direct-check
-    (state context node expected-type rhs-core rhs-type)
-  (let* ((pattern (surface-let-pattern node))
-         (body-surface (surface-let-body node))
-         (span (surface-span node))
-         (base-depth (kernel-context-depth context)))
-    (let* ((target
-             (threaded-direct-token-target
-              rhs-type (elaboration-state-threaded-token-scope state) node))
-           (rhs-mult
-             (core-expression-known-multiplicity
-              state context rhs-core))
-           (erased (or (eq rhs-mult :erased)
-                       (sem-universe-p rhs-type)))
-           (stored-mult (if erased :default rhs-mult))
-           (token-span (threaded-token-span target))
-           (binder
-             (make-core-binder
-              :name (threaded-token-name target)
-              :type (readback-value rhs-type base-depth)
-              :multiplicity stored-mult
-              :visibility :explicit
-              :relevance (if erased :erased :runtime)
-              :span token-span))
-           (body-context
-             (kernel-context-extend
-              context
-              (threaded-token-name target)
-              rhs-type
-              :multiplicity stored-mult
-              :relevance (if erased :erased :runtime)
-              :span token-span))
-           (new-tokens
-             (threaded-update-tokens-for-direct
-              (elaboration-state-threaded-token-scope state) target rhs-type rhs-mult)))
-      (unless (surface-wildcard-pattern-p pattern)
-        (elaborate-fail
-         :threaded-pattern-unsupported
-         "direct token results in let! require a _ pattern"
-         pattern))
-      (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens))
-        (let* ((body-core
-                 (elaborate-threaded-body-check
-                  state body-context body-surface expected-type)))
-          (make-core-let
-           :binder binder
-           :value rhs-core
-           :body body-core
-           :span span))))))
-
 (defun elaborate-threaded-let-infer (state context node)
   (multiple-value-bind (rhs-core rhs-type)
       (elaborate-infer state context (surface-let-value node))
@@ -6204,14 +6012,11 @@
                state context node rhs-core rhs-type normalized)
               (elaborate-threaded-let-record-infer
                state context node rhs-core rhs-type normalized))
-          (progn
-            (when (surface-let-else-branch node)
-              (elaborate-fail
-               :unsupported-syntax
-               "direct token results in let! do not use else branches"
-               node))
-            (elaborate-threaded-let-direct-infer
-             state context node rhs-core rhs-type))))))
+          (elaborate-fail
+           :threaded-result-not-record
+           "operation result in let! must be a combination with active token fields"
+           node
+           :actual rhs-type)))))
 
 (defun elaborate-threaded-let-check (state context node expected-type)
   (multiple-value-bind (rhs-core rhs-type)
@@ -6227,14 +6032,11 @@
               (elaborate-threaded-let-record-check
                state context node expected-type
                rhs-core rhs-type normalized))
-          (progn
-            (when (surface-let-else-branch node)
-              (elaborate-fail
-               :unsupported-syntax
-               "direct token results in let! do not use else branches"
-               node))
-            (elaborate-threaded-let-direct-check
-             state context node expected-type rhs-core rhs-type))))))
+          (elaborate-fail
+           :threaded-result-not-record
+           "operation result in let! must be a combination with active token fields"
+           node
+           :actual rhs-type)))))
 
 (defun elaborate-threaded-body-infer (state context body)
   (if (surface-let-p body)

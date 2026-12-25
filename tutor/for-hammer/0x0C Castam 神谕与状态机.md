@@ -100,14 +100,14 @@ os.exitFailure: (affine OSWorld(Running), Int, affine IO) -> affine OSWorld(Done
 控制台和效果随机操作是 prelude 组合值 `os` 的字段（下面是字段签名，不是挂在 `IO` 类型上的方法）：
 
 ```ctm
-os.print: (affine IO, String) -> affine IO
+os.print: (String, affine IO) -> { result: Unit, io: affine IO }
 os.readLine: affine IO -> { result: ReadLine, io: affine IO }
-os.randomInt: (affine IO, Int, Int) -> { result: Int, io: affine IO }
+os.randomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO }
 ```
 
 `ReadLine` 是 `choice { Line(String), Eof, Failed(IOError) }`。`IOError` 包含 `NotFound(String)`、`PermissionDenied(String)`、`InvalidPath(String)` 和 `IoFailure(String)` 四个分支。读到空行是 `Line("")`，没有更多输入是 `Eof`，读取失败是 `Failed(IOError)`。
 
-`os.print` 消费并返回新的 `IO`。`os.readLine` 返回 `ReadLine` 结果和下一个 `IO`。`os.randomInt(lo, hi, io)` 返回闭区间 `[lo, hi]` 内的整数和下一个 `IO`。它们不改变 `OSWorld` 的状态。
+`os.print` 返回 `{ result: Unit, io: affine IO }`。`os.readLine` 返回 `ReadLine` 结果和下一个 `IO`。`os.randomInt(lo, hi, io)` 返回闭区间 `[lo, hi]` 内的整数和下一个 `IO`。它们不改变 `OSWorld` 的状态。
 
 `os` 是核心 prelude 提供的组合值，字段包含进程控制、标准流、文件和系统查询等神谕。`os.print` 等写法是对该组合字段的投影。
 
@@ -119,20 +119,20 @@ os.randomInt: (affine IO, Int, Int) -> { result: Int, io: affine IO }
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = (w0) =>
   let @{ w1 = world, io0 = io, args } = os.start(w0) in
-  let @ = { io1 = os.print("Hello World", io0) } in
+  let @{ io1 = io } = os.print("Hello World", io0) in
   os.exit(w1, io1)
 ```
 
 试试读操作：
 
 ```ctm
-readHello: affine IO -> affine IO
+readHello: affine IO -> { result: Unit, io: affine IO }
 readHello = (io) =>
   let @{ line = result, io1 = io } = os.readLine(io) in
   line |> (
     (@Line(text)) => os.print("Hello " + text, io1)
-    <| (@Eof) => io1
-    <| (@Failed(_)) => io1
+    <| (@Eof) => { result = {}, io = io1 }
+    <| (@Failed(_)) => { result = {}, io = io1 }
   )
 ```
 
@@ -152,9 +152,9 @@ main = (w0) =>
   }
 ```
 
-`os.print("Hello World", io)` 直接返回新的 `affine IO`，不返回组合。`let! _ = os.print(..., io)` 直接用返回值重绑 `io` 令牌。`os.exit(world, io)` 在块的最后表达式位置显式消费 `world` 和更新后的 `io`，块的值是 `OSWorld(Done)`。
+`os.print("Hello World", io)` 与其他 `os.*` 操作一样返回 `{ result: Unit, io: affine IO }`。`let! _ = os.print(..., io)` 按字段名自动重绑 `io` 令牌。`os.exit(world, io)` 在块的最后表达式位置显式消费 `world` 和更新后的 `io`，块的值是 `OSWorld(Done)`。
 
-参与穿线的操作统一返回带 `result` 和令牌字段的组合：
+参与穿线的操作统一返回带 `result` 和令牌字段的组合（`let!` 右侧必须返回组合；不接受直接返回单个裸令牌的函数，纯 `T1 -> T2` 转换请直接写 `let tok = f(tok) in`）：
 
 ```ctm
 { result: A, io: affine IO }
@@ -168,14 +168,14 @@ main = (w0) =>
 `do` 块不做任何隐式参数注入：无论是 `let!` 右侧、`else!` 分支、普通 `let` 还是尾表达式，所有调用都与块外一样显式传入全部参数。普通 `let` 只做常规绑定，不重绑令牌。需要从返回值中同时取出非托管字段（如 `reader` / `writer` / `tx` / `rx`）时，继续使用普通 `let @{ reader, io } = os.stdin(io) in ...`。
 
 ```ctm
-readHello: affine IO -> affine IO
+readHello: affine IO -> { result: Unit, io: affine IO }
 readHello = (io) =>
   do (io) {
     let! line = os.readLine(io) in
     line |> (
       (@Line(text)) => os.print("Hello " + text, io)
-      <| (@Eof) => io
-      <| (@Failed(_)) => io
+      <| (@Eof) => { result = {}, io = io }
+      <| (@Failed(_)) => { result = {}, io = io }
     )
   }
 ```
@@ -183,15 +183,15 @@ readHello = (io) =>
 `do (io, reader)` 同时托管两个令牌：
 
 ```ctm
-printLine: (affine Reader, affine IO) -> affine IO
+printLine: (affine Reader, affine IO) -> { result: Unit, io: affine IO }
 printLine = (reader, io) =>
   do (io, reader) {
     let! line = os.reader.readLine(reader, io) in
     let! _ = os.reader.close(reader, io) in
     line |> (
       (@Line(text)) => os.print(text, io)
-      <| (@Eof) => io
-      <| (@Failed(_)) => io
+      <| (@Eof) => { result = {}, io = io }
+      <| (@Failed(_)) => { result = {}, io = io }
     )
   }
 ```
@@ -201,7 +201,7 @@ printLine = (reader, io) =>
 `let!` 也支持反驳模式。模式匹配的是结果组合的 `result` 字段。结果组合里的令牌字段在模式匹配前已经更新，所以成功分支和失败分支都使用新的令牌。可反驳模式需要写 `else` 或 `else!`：
 
 ```ctm
-readOne: affine IO -> affine IO
+readOne: affine IO -> { result: Unit, io: affine IO }
 readOne = (io) =>
   do (io) {
     let! @Line(text) = os.readLine(io) else! (

@@ -69,7 +69,7 @@ OSState = choice {
 
 OSWorld = World(OSState)
 
-osPrint: (String, affine IO) -> affine IO = oracle
+osPrint: (String, affine IO) -> { result: Unit, io: affine IO } = oracle
 
 osReadLine: affine IO -> { result: ReadLine, io: affine IO } = oracle
 
@@ -116,14 +116,14 @@ osGetEnv: (String, affine IO) -> { result: Maybe(String), io: affine IO } = orac
 
 osCurrentTimeMillis: affine IO -> { result: Int, io: affine IO } = oracle
 
-osPrintErr: (String, affine IO) -> affine IO = oracle
+osPrintErr: (String, affine IO) -> { result: Unit, io: affine IO } = oracle
 
-osPrintLine: (String, affine IO) -> affine IO = oracle
+osPrintLine: (String, affine IO) -> { result: Unit, io: affine IO } = oracle
 
-osPrintLineErr: (String, affine IO) -> affine IO = oracle
+osPrintLineErr: (String, affine IO) -> { result: Unit, io: affine IO } = oracle
 
 OS = {
-  print: (String, affine IO) -> affine IO,
+  print: (String, affine IO) -> { result: Unit, io: affine IO },
   readLine: affine IO -> { result: ReadLine, io: affine IO },
   randomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO },
   start: affine OSWorld(Ready) ->
@@ -150,9 +150,9 @@ OS = {
     { result: Result(List(String), IOError), io: affine IO },
   getEnv: (String, affine IO) -> { result: Maybe(String), io: affine IO },
   currentTimeMillis: affine IO -> { result: Int, io: affine IO },
-  printErr: (String, affine IO) -> affine IO,
-  println: (String, affine IO) -> affine IO,
-  printlnErr: (String, affine IO) -> affine IO,
+  printErr: (String, affine IO) -> { result: Unit, io: affine IO },
+  println: (String, affine IO) -> { result: Unit, io: affine IO },
+  printlnErr: (String, affine IO) -> { result: Unit, io: affine IO },
   reader: {
     readLine: (affine Reader, affine IO) ->
       { result: ReadLine, reader: affine Reader, io: affine IO },

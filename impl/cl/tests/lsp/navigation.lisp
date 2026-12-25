@@ -2891,7 +2891,7 @@ badUse = _ => 0"))
                                   :if-does-not-exist :ignore))))
 
 (test lsp-do-block-local-completion-and-hover
-  (let* ((source "main: affine IO -> affine IO = io =>
+  (let* ((source "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! line = os.readLine(io) in
     os.print(\"x\", io)
@@ -2922,7 +2922,7 @@ badUse = _ => 0"))
          (server (castam::make-lsp-server :root-path root))
          (file (merge-pathnames "main.ctm" root))
          (uri (castam::lsp-file-uri file))
-         (source "main: affine IO -> affine IO = io =>
+         (source "main: affine IO -> { result: Unit, io: affine IO } = io =>
   do (io) {
     let! line = os.readLine(io) in
     os.print(\"x\", io)

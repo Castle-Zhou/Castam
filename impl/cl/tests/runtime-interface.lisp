@@ -230,7 +230,12 @@
                           (castam::lookup-oracle-primitive "std:osPrint")
                           (list (castam::make-rt-string :value "hello") io1)
                           nil))))))
-        (is (eq io1 result))
+        (is (castam::rt-record-p result))
+        (is (= 2 (length (castam::rt-record-slots result))))
+        (is (castam::rt-record-p (first (castam::rt-record-slots result))))
+        (is (null (castam::rt-record-slots
+                   (first (castam::rt-record-slots result)))))
+        (is (eq io1 (second (castam::rt-record-slots result))))
         (is (equal "hello" printed)))
       (is (eq :invalid-osworld-token
               (runtime-interface-error-code
