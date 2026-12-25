@@ -456,7 +456,14 @@
 (defun mc-required-result-multiplicity (type)
   (if (mc-erased-type-p type)
       :erased
-      (mc-semantic-outer-multiplicity type)))
+      (let ((outer (mc-semantic-outer-multiplicity type)))
+        (if (not (eq outer :default))
+            outer
+            (mc-join-all
+             (mapcar #'cdr
+                     (mc-type-leaves
+                      type '(0) :default
+                      (make-hash-table :test #'equal) 0)))))))
 
 (defun mc-eval-binder-type (context binder)
   (handler-case
@@ -753,7 +760,13 @@
             for argument in arguments
             do (let* ((domain
                         (instantiate-pi-domain function-type prior-values))
-                      (required (core-effective-binder-multiplicity binder))
+                      (binder-mult (core-effective-binder-multiplicity binder))
+                      (required
+                        (if (eq binder-mult :erased)
+                            :erased
+                            (mc-combine
+                             binder-mult
+                             (mc-required-result-multiplicity domain))))
                       (argument-runtime-p
                         (and runtime-p (not (eq required :erased)))))
                  (multiple-value-bind (arg-actual arg-usage)
@@ -829,7 +842,7 @@
                                 :erased
                                 (mc-combine
                                  field-mult
-                                 (mc-semantic-outer-multiplicity
+                                 (mc-required-result-multiplicity
                                   field-type))))
                           (entry-runtime-p
                             (and runtime-p

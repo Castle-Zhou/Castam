@@ -1224,6 +1224,46 @@ main: Int =
     os.print(text, io)
   }"))))
 
+(test elaborate-let-else-affine-single-scrutiny
+  (elab-ok "pureTest: affine (choice { newtype A(affine IO), newtype B(Int) }) -> Int
+pureTest = x =>
+  let @A(io) = x else! (
+    (@B(n)) => n
+  ) in
+  0")
+  (elab-ok "pureInfer = (x: affine (choice { newtype IA(affine IO), newtype IB(Int) })) =>
+  let @IA(io) = x else! (
+    (@IB(n)) => n
+  ) in
+  0")
+  (elab-ok "openTest: (String, affine IO) -> affine IO
+openTest = (path, io) =>
+  do (io) {
+    let! @OpenedWriter(writer) = os.openWrite(path, io) else! (
+      (@OpenWriterFailed(_)) => io
+    ) in
+    let! _ = os.writer.close(writer, io) in
+    io
+  }")
+  (is (eq :multiplicity-conflict
+          (elab-code "badElse: (affine IO, affine (choice { newtype BA(Int), newtype BB(Int) })) -> Int
+badElse = (io, x) =>
+  let @BA(a) = x else! (
+    (@BB(b)) => let _ = io in let _ = io in b
+  ) in
+  a")))
+  (is (eq :multiplicity-conflict
+          (elab-code "badBody: (String, affine IO) -> affine IO
+badBody = (path, io) =>
+  do (io) {
+    let! @OpenedWriter(writer) = os.openWrite(path, io) else! (
+      (@OpenWriterFailed(_)) => io
+    ) in
+    let! _ = os.writer.close(writer, io) in
+    let! _ = os.writer.close(writer, io) in
+    io
+  }"))))
+
 (test elaborate-record-spread-update
   (let ((defs "Point = { x: Int, y: Int }
 origin: Point = { x = 1, y = 2 }

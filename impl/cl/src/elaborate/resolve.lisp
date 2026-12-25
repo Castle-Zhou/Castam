@@ -61,6 +61,7 @@
 
 (defvar *semantic-occurrence-context* nil)
 (defvar *pattern-binding-as-parameter-p* nil)
+(defvar *branch-compile-threaded-branches* nil)
 
 (defun context-user-binder-name (name)
   (and (stringp name)

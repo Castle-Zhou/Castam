@@ -570,3 +570,28 @@ f: (r: R) -> linear R = r => { ...r, n = 2 }")))
   (is (eq :linear-unused
           (multiplicity-code "R = { tok: linear Int, n: Int }
 f: (r: R) -> linear R = r => { ...r, tok = 2 }"))))
+
+(test multiplicity-record-leaf-requirements
+  (is (eq :ok
+          (multiplicity-code "f: affine IO -> { result: Unit, io: affine IO }
+f = io => { result = {}, io = io }")))
+  (is (eq :ok
+          (multiplicity-code "f: affine IO -> { result: Unit, io: affine IO }
+f = io =>
+  do (io) {
+    let! _ = os.println(\"hi\", io) in
+    { result = {}, io = io }
+  }")))
+  (is (eq :ok
+          (multiplicity-code "consume: ({ result: Unit, io: affine IO }) -> affine IO
+consume = r => r.io
+main: affine IO -> affine IO
+main = io => consume({ result = {}, io = io })")))
+  (is (eq :ok
+          (multiplicity-code "proj: affine IO -> affine IO
+proj = io => os.printlnErr(\"hi\", io).io")))
+  (is (eq :multiplicity-mismatch
+          (multiplicity-code "bad: (affine Int) -> Int = x => x")))
+  (is (eq :multiplicity-mismatch
+          (multiplicity-code "bad: (linear Int) -> { result: Unit, io: affine Int }
+bad = x => { result = {}, io = x }"))))

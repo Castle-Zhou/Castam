@@ -1735,12 +1735,16 @@
          (leaf-depth (kernel-context-depth context))
          (body-context (extend-match-context state context bindings))
          (raw-body
-           (progn
+           (let ((branch (branch-row-branch row)))
              (record-branch-row-bindings state row body-context)
-             (elaborate-check state body-context
-                              (surface-lambda-body
-                               (branch-row-branch row))
-                              result-type-value)))
+             (if (member branch *branch-compile-threaded-branches* :test #'eq)
+                 (elaborate-threaded-body-check
+                  state body-context
+                  (surface-lambda-body branch)
+                  result-type-value)
+                 (elaborate-check state body-context
+                                  (surface-lambda-body branch)
+                                  result-type-value))))
          (wrapped-body (wrap-match-bindings raw-body bindings leaf-depth)))
     wrapped-body))
 
