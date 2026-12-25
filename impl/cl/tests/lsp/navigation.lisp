@@ -2103,7 +2103,7 @@ id: Int -> Int = (x) => x
 anon = (y: Int) => y + 1
 data: Type -> Type
 data <- (A: Type) => choice { Some(A), None }
-match: data(Int) -> Int = x => 1
+matchData: data(Int) -> Int = x => 1
 main: Int = 1 + (2 * 3)
 inlineable: Int = let value = 41 + 1 in value + 1
 whereInline: Int = base where { base = 41 + 1 }
@@ -4315,3 +4315,22 @@ useReader = r => r
                  (is (= param-index (fourth tok))))))
         (uiop:delete-directory-tree root :validate t
                                     :if-does-not-exist :ignore)))))
+
+(test lsp-match-local-completion-and-hover
+  (let* ((source "sumMaybe: Maybe(Int) -> Int
+sumMaybe = m =>
+  match (m) {
+    @Some(value) => value + 1,
+    @None => 0
+  }")
+         (analysis (castam::analyze-source source)))
+    (is (null (castam::analysis-result-diagnostics analysis)))
+    (multiple-value-bind (items error-output)
+        (lsp-test-completion-items source 3 20)
+      (is (equal "" error-output))
+      (let ((labels
+              (mapcar (lambda (item)
+                        (castam::json-object-get item "label"))
+                      items)))
+        (is (member "value" labels :test #'string=))
+        (is (member "m" labels :test #'string=))))))

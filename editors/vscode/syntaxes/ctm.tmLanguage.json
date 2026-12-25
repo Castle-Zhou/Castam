@@ -119,7 +119,7 @@
       "patterns": [
         {
           "name": "keyword.control.ctm",
-          "match": "\\b(?:if|then|impossible)\\b"
+          "match": "\\b(?:if|then|match|impossible)\\b"
         },
         {
           "name": "keyword.control.ctm",

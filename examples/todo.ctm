@@ -70,28 +70,34 @@ encodeTodo: TodoList -> String
 encodeTodo = items => Str.join(encodeItems(items), "\n")
 
 addItem: (String, TodoList) -> TodoList
-addItem <-
-  (title, @Nil) => Cons({ done = False, title = title }, Nil)
-  <| (title, @Cons(item, rest)) => Cons(item, addItem(title, rest))
+addItem <- (title, items) =>
+  match (items) {
+    @Nil => Cons({ done = False, title = title }, Nil),
+    @Cons(item, rest) => Cons(item, addItem(title, rest))
+  }
 
 markDone: (Int, TodoList) -> { changed: Bool, items: TodoList }
-markDone <-
-  (index, @Nil) => { changed = False, items = Nil }
-  <| (index, @Cons(item, rest)) =>
-    if index == 0 then {
-      changed = True,
-      items = Cons({ done = True, title = item.title }, rest)
-    } else
-      let updated = markDone(index - 1, rest) in
-      { changed = updated.changed, items = Cons(item, updated.items) }
+markDone <- (index, items) =>
+  match (items) {
+    @Nil => { changed = False, items = Nil },
+    @Cons(item, rest) =>
+      if index == 0 then {
+        changed = True,
+        items = Cons({ done = True, title = item.title }, rest)
+      } else
+        let updated = markDone(index - 1, rest) in
+        { changed = updated.changed, items = Cons(item, updated.items) }
+  }
 
 removeAt: (Int, TodoList) -> { changed: Bool, items: TodoList }
-removeAt <-
-  (index, @Nil) => { changed = False, items = Nil }
-  <| (index, @Cons(item, rest)) =>
-    if index == 0 then { changed = True, items = rest } else
-      let updated = removeAt(index - 1, rest) in
-      { changed = updated.changed, items = Cons(item, updated.items) }
+removeAt <- (index, items) =>
+  match (items) {
+    @Nil => { changed = False, items = Nil },
+    @Cons(item, rest) =>
+      if index == 0 then { changed = True, items = rest } else
+        let updated = removeAt(index - 1, rest) in
+        { changed = updated.changed, items = Cons(item, updated.items) }
+  }
 
 commandOf: List(String) -> String
 commandOf = (@Nil) => "list" <| (@Cons(command, _)) => command

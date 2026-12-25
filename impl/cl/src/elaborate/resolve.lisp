@@ -424,6 +424,11 @@
       state (surface-lambda-body node) path definition))
     ((surface-branches-p node)
      (dolist (branch (surface-branches-branches node))
+       (record-surface-choice-definitions state branch path definition)))
+    ((surface-match-p node)
+     (dolist (scrutinee (surface-match-scrutinees node))
+       (record-surface-choice-definitions state scrutinee path definition))
+     (dolist (branch (surface-match-branches node))
        (record-surface-choice-definitions state branch path definition)))))
 
 (define-condition castam-elaboration-error (error)

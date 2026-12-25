@@ -405,6 +405,34 @@ named = ?todo"))
     (is (format-source-ast-equal-p source))
     (is (search "else !y" (format-ok source)))))
 
+(test format-match-and-else-block
+  (let ((source "f = (xs) => match (xs) { (@Nil) => 0, (whole @ Cons(h, t)) => h }"))
+    (is (equal "f = xs =>
+  match (xs) {
+    @Nil => 0,
+    (whole @ Cons(h, t)) => h
+  }
+"
+               (format-ok source)))
+    (is (format-source-ast-equal-p source))
+    (let ((formatted (format-ok source)))
+      (is (string= formatted (format-ok formatted)))))
+  (let ((source "g = (a, b) => match (a, b) { (@Nil, _) => 0, (@Cons(x, _), @Cons(y, _)) => x + y }"))
+    (is (equal "g = (a, b) =>
+  match (a, b) {
+    (@Nil, _) => 0,
+    (@Cons(x, _), @Cons(y, _)) => x + y
+  }
+"
+               (format-ok source)))
+    (is (format-source-ast-equal-p source)))
+  (let ((source "h = io => do (io) { let! @Line(text) = os.readLine(io) else! { (@Eof) => os.print(\"eof\", io), (@Failed(err)) => os.print(\"failed\", io) } in os.print(text, io) }"))
+    (is (format-source-ast-equal-p source))
+    (let ((formatted (format-ok source)))
+      (is (search "else! {" formatted))
+      (is (search "@Eof =>" formatted))
+      (is (string= formatted (format-ok formatted))))))
+
 (test format-import-bindings-stay-adjacent-to-import-impl
   (is (equal "Q @ { Queue } = import(\"std:queue\")
 import impl \"std:queue\"

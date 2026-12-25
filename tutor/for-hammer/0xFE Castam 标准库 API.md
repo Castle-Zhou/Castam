@@ -1179,15 +1179,15 @@ printlnErr: (String, affine IO) -> affine IO
 echoOnce: affine IO -> { result: Unit, io: affine IO }
 echoOnce = (io) =>
   do (io) {
-    let! @Line(text) = os.readLine(io) else! (
-      (@Eof) => os.print("eof", io)
-      <| (@Failed(_)) => os.print("read failed", io)
-    ) in
+    let! @Line(text) = os.readLine(io) else! {
+      @Eof => os.print("eof", io),
+      @Failed(_) => os.print("read failed", io)
+    } in
     os.print(text, io)
   }
 ```
 
-`let!` 支持反驳模式。`else` 是普通兜底值，`else!` 是从失败值到结果类型的处理器。令牌字段在模式匹配前更新，成功分支和失败分支都使用新的令牌。`else!` 的分支覆盖和左侧成功模式合并检查。
+`let!` 支持反驳模式。`else` 是普通兜底值，`else!` 是从失败值到结果类型的处理器（支持 `{ @Pat => body, ... }` 分支块，与 `match (x) { ... }` / `match (a, b) { ... }` 语法一致）。令牌字段在模式匹配前更新，成功分支和失败分支都使用新的令牌。`else!` 的分支覆盖和左侧成功模式合并检查。
 
 结果组合统一使用 `result` 加上具体令牌字段。`io` 字段对应 `affine IO`，`reader` 对应 `affine Reader`，`writer` 对应 `affine Writer`，`tx`/`rx` 对应通道端点，`world` 对应 `OSWorld` 令牌。块内令牌变量需要与字段同名。`let!` 右侧必须返回记录（不接受直接返回单个裸令牌的函数；纯 `T1 -> T2` 转换请直接用 `let tok = f(tok) in`）。
 

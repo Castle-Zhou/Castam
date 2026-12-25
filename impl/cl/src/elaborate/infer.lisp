@@ -3208,6 +3208,109 @@
                     state context subject-core)))
        expected-type branches span))))
 
+(defun elaborate-match-check (state context node expected-type)
+  (let* ((global-env (elaboration-state-global-env state))
+         (scrutinees (surface-match-scrutinees node))
+         (branches (surface-match-branches node))
+         (param-count (length scrutinees))
+         (span (surface-span node))
+         (base-depth (kernel-context-depth context)))
+    (dolist (branch branches)
+      (unless (= param-count (length (surface-lambda-parameters branch)))
+        (elaborate-fail
+         :arity-mismatch
+         (format nil "match branch expects ~D pattern~:P, got ~D"
+                 param-count
+                 (length (surface-lambda-parameters branch)))
+         branch
+         :details (list :expected param-count
+                        :actual (length (surface-lambda-parameters branch))))))
+    (let ((match-context context)
+          (bound-count 0)
+          (let-wrappers nil)
+          (raw-items nil))
+      (dolist (scrutinee scrutinees)
+        (multiple-value-bind (rhs-core rhs-type)
+            (elaborate-infer state context scrutinee)
+          (let ((rhs-mult
+                  (core-expression-known-multiplicity
+                   state context rhs-core)))
+            (if (core-var-p rhs-core)
+                (push (list :var rhs-core rhs-type rhs-mult) raw-items)
+                (let* ((slot-offset bound-count)
+                       (erased (or (eq rhs-mult :erased)
+                                   (sem-universe-p rhs-type)))
+                       (stored-mult (if erased :default rhs-mult)))
+                  (setf match-context
+                        (kernel-context-extend
+                         match-context
+                         *pattern-subject-temp-name*
+                         rhs-type
+                         :multiplicity stored-mult
+                         :relevance (if erased :erased :runtime)
+                         :span (surface-span scrutinee)))
+                  (push (list rhs-core rhs-type rhs-mult slot-offset
+                              (surface-span scrutinee))
+                        let-wrappers)
+                  (push (list :bound slot-offset rhs-type rhs-mult
+                              (surface-span scrutinee))
+                        raw-items)
+                  (incf bound-count))))))
+      (let* ((final-depth (+ base-depth bound-count))
+             (param-items
+               (mapcar
+                (lambda (item)
+                  (ecase (first item)
+                    (:var
+                     (let* ((shifted (core-shift (second item) bound-count 0))
+                            (ty (third item))
+                            (mult (fourth item))
+                            (val
+                              (handler-case
+                                  (kernel-evaluate-type
+                                   global-env match-context shifted)
+                                (core-eval-error ()
+                                  (make-sem-neutral-var final-depth)))))
+                       (list nil shifted ty val mult)))
+                    (:bound
+                     (let* ((slot-offset (second item))
+                            (ty (third item))
+                            (mult (fourth item))
+                            (item-span (fifth item))
+                            (var-core
+                              (make-core-var
+                               :index (- bound-count 1 slot-offset)
+                               :span item-span))
+                            (val (make-sem-neutral-var
+                                  (+ base-depth slot-offset))))
+                       (list nil var-core ty val mult)))))
+                (nreverse raw-items)))
+             (rows (branch-pattern-matrix-rows branches param-count))
+             (subject-types (mapcar #'third param-items))
+             (subject-values (mapcar #'fourth param-items)))
+        (unless (branch-patterns-covered-p
+                 state subject-types subject-values rows final-depth)
+          (setf (elaboration-state-definition-coverage-complete-p state) nil))
+        (let ((core
+                (compile-branch-decision-tree
+                 state match-context param-items
+                 expected-type branches span)))
+          (dolist (wrapper let-wrappers core)
+            (destructuring-bind (rhs-core rhs-type rhs-mult slot-offset wspan)
+                wrapper
+              (setf core
+                    (make-pattern-subject-let
+                     (core-shift rhs-core slot-offset 0)
+                     rhs-type core (+ base-depth slot-offset)
+                     wspan rhs-mult)))))))))
+
+(defun elaborate-match-infer (state context node)
+  (let* ((result-meta
+           (fresh-elaboration-type-meta
+            state context (surface-span node) :match-result))
+         (core (elaborate-match-check state context node result-meta)))
+    (values core result-meta)))
+
 (defun elaborate-direct-branch-match-application
     (state context node branches subject-core subject-type expected-type)
   (values
@@ -6707,6 +6810,8 @@
        (elaborate-let-infer-node state context surface))
       ((surface-do-p surface)
        (elaborate-do-infer state context surface))
+      ((surface-match-p surface)
+       (elaborate-match-infer state context surface))
       ((surface-implicit-application-p surface)
        (elaborate-implicit-application-infer state context surface))
       ((surface-choice-p surface)
@@ -6970,6 +7075,8 @@
        (elaborate-let-check-node state context surface expected-type))
       ((surface-do-p surface)
        (elaborate-do-check state context surface expected-type))
+      ((surface-match-p surface)
+       (elaborate-match-check state context surface expected-type))
       ((surface-where-p surface)
        (elaborate-where-check state context surface expected-type))
       ((and (surface-literal-p surface)
@@ -7567,6 +7674,11 @@
     ((surface-branches-p node)
      (some (lambda (b) (surface-mentions-name-p b name))
            (surface-branches-branches node)))
+    ((surface-match-p node)
+     (or (some (lambda (s) (surface-mentions-name-p s name))
+               (surface-match-scrutinees node))
+         (some (lambda (b) (surface-mentions-name-p b name))
+               (surface-match-branches node))))
     ((surface-function-type-p node)
      (or (some (lambda (p) (surface-mentions-name-p
                             (surface-pattern-parameter-annotation p) name))

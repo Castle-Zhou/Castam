@@ -27,6 +27,7 @@ const KEYWORDS = new Set([
   "interface",
   "let",
   "linear",
+  "match",
   "mutual",
   "newtype",
   "oracle",

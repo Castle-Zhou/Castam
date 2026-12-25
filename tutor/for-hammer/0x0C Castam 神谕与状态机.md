@@ -204,16 +204,16 @@ printLine = (reader, io) =>
 readOne: affine IO -> { result: Unit, io: affine IO }
 readOne = (io) =>
   do (io) {
-    let! @Line(text) = os.readLine(io) else! (
-      (@Eof) => os.print("eof", io)
-      <| (@Failed(err)) => os.print("read failed", io)
-    ) in
+    let! @Line(text) = os.readLine(io) else! {
+      @Eof => os.print("eof", io),
+      @Failed(err) => os.print("read failed", io)
+    } in
     os.print(text, io)
   }
 ```
 
 - `else` 后面是普通兜底值，不需要失败负载时可以写 `let! @Line(text) = os.readLine(io) else os.print("eof", io) in ...`。
-- `else!` 后面是从失败值到结果类型的处理器，可以按失败构造子分支并绑定负载。
+- `else!` 后面是从失败值到结果类型的处理器，推荐直接写 `{ @Pat => body, ... }` 分支块（与 `match (x) { ... }` 同构），也兼容单分支 lambda 或具名处理函数。
 - 可反驳模式没有 `else` 或 `else!` 时报穷尽性错误。
 - 分支覆盖按成功模式和 `else!` 处理器分支合并检查。处理器不用重复覆盖成功模式已经匹配的构造子。
 

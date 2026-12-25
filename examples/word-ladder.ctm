@@ -8,18 +8,15 @@ Str = import("std:string")
 
 mismatchCount: (List(Char), List(Char), Int) -> Int
 mismatchCount <- (left, right, count) =>
-  left |> (
-    (@Nil) => count
-    <| (@Cons(a, restLeft)) =>
-      right |> (
-        (@Nil) => count + 1
-        <| (@Cons(b, restRight)) =>
-          if a == b then
-            mismatchCount(restLeft, restRight, count)
-          else
-            mismatchCount(restLeft, restRight, count + 1)
-      )
-  )
+  match (left, right) {
+    (@Nil, _) => count,
+    (@Cons(_, _), @Nil) => count + 1,
+    (@Cons(a, restLeft), @Cons(b, restRight)) =>
+      if a == b then
+        mismatchCount(restLeft, restRight, count)
+      else
+        mismatchCount(restLeft, restRight, count + 1)
+  }
 
 adjacent: (String, String) -> Bool
 adjacent = (left, right) =>

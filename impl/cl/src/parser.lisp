@@ -143,7 +143,7 @@
 (defparameter *surface-keywords*
   '("affine" "as" "choice" "decide" "do" "else" "erase" "export"
     "if" "impl" "import" "impossible" "in" "interface"
-    "let" "linear" "mutual" "newtype" "oracle" "proof" "rewrite"
+    "let" "linear" "match" "mutual" "newtype" "oracle" "proof" "rewrite"
     "then" "total" "where"))
 
 (defun surface-keyword-name-p (name)
@@ -1166,8 +1166,17 @@
                t))
            (else-branch
              (when else-token
-               (let ((*disallow-branches-p* nil))
-                 (parse-expression parser)))))
+               (if (and else-handler-p
+                        (parser-punctuator-p parser "{"))
+                   (let ((block-start (parser-peek parser)))
+                     (multiple-value-bind (branches end-token)
+                         (parse-branch-block parser block-start)
+                       (make-surface-branches
+                        :branches branches
+                        :span (span-between block-start end-token)
+                        :block-p t)))
+                   (let ((*disallow-branches-p* nil))
+                     (parse-expression parser))))))
       (parser-expect-keyword parser "in")
       (let ((body (let ((*disallow-branches-p*
                           (or *disallow-branches-p*
@@ -1202,6 +1211,84 @@
        :steps (butlast items)
        :final (car (last items))
        :span (span-between start-token end-token)))))
+
+(defun parse-branch-block-entry (parser)
+  "parse a single branch entry inside match { ... } or else! { ... }"
+  (let ((start-token (parser-peek parser)))
+    (cond
+      ((parser-punctuator-p parser "(")
+       (let ((parameters (parse-pattern-parameter-list parser :allow-open-p t)))
+         (parser-expect-punctuator parser "=>")
+         (let ((*disallow-branches-p* t))
+           (let ((body (parse-expression parser)))
+             (make-surface-lambda
+              :parameters parameters
+              :body body
+              :span (span-between start-token (parser-peek parser -1)))))))
+      (t
+       (let* ((pattern (parse-pattern parser :allow-open-p t))
+              (param (make-surface-pattern-parameter
+                      :pattern pattern
+                      :span (surface-span pattern))))
+         (parser-expect-punctuator parser "=>")
+         (let ((*disallow-branches-p* t))
+           (let ((body (parse-expression parser)))
+             (make-surface-lambda
+              :parameters (list param)
+              :body body
+              :span (span-between start-token (parser-peek parser -1))))))))))
+
+(defun parse-branch-block (parser start-token)
+  "parse a brace-delimited comma-separated branch block { pat => body, ... }"
+  (declare (ignore start-token))
+  (parser-expect-punctuator parser "{")
+  (let ((branches '()))
+    (loop until (parser-punctuator-p parser "}")
+          do (push (parse-branch-block-entry parser) branches)
+             (cond
+               ((parser-punctuator-p parser ",")
+                (parser-consume parser))
+               ((parser-punctuator-p parser "}")
+                (return))
+               (t
+                (signal-parser-error
+                 parser
+                 (format nil
+                         "expected ',' or '}' after branch, got ~S"
+                         (token-lexeme (parser-peek parser)))))))
+    (let ((end-token (parser-expect-punctuator parser "}")))
+      (when (null branches)
+        (signal-parser-error
+         parser
+         "match and else! blocks require at least one branch"))
+      (values (nreverse branches) end-token))))
+
+(defun parse-match (parser)
+  "parse a match expression: match (e1, ...) { pat => body, ... }"
+  (let ((start-token (parser-expect-keyword parser "match")))
+    (parser-expect-punctuator parser "(")
+    (let ((scrutinees '()))
+      (unless (parser-punctuator-p parser ")")
+        (loop
+          (let ((*disallow-branches-p* nil))
+            (push (parse-expression parser) scrutinees))
+          (if (parser-punctuator-p parser ",")
+              (progn
+                (parser-consume parser)
+                (when (parser-punctuator-p parser ")")
+                  (return)))
+              (return))))
+      (when (null scrutinees)
+        (signal-parser-error
+         parser
+         "match expression requires at least one scrutinee"))
+      (parser-expect-punctuator parser ")")
+      (multiple-value-bind (branches end-token)
+          (parse-branch-block parser start-token)
+        (make-surface-match
+         :scrutinees (nreverse scrutinees)
+         :branches branches
+         :span (span-between start-token end-token))))))
 
 (defun parse-do (parser)
   "parse a do block"
@@ -1351,6 +1438,8 @@
       (parse-let parser min-binding-power))
      ((parser-keyword-p parser "do")
       (parse-do parser))
+     ((parser-keyword-p parser "match")
+      (parse-match parser))
      ((parser-keyword-p parser "rewrite")
       (if (token-punctuator-p (parser-peek parser 1) "{")
           (parse-rewrite-block parser)

@@ -241,6 +241,13 @@
 ;; branches
 (defstruct surface-branches
   branches
+  span
+  block-p)
+
+;; match expression
+(defstruct surface-match
+  scrutinees
+  branches
   span)
 
 ;; do block token name
@@ -578,6 +585,12 @@
      `(:branches
        ,@(mapcar #'surface-ast->s-expression
                  (surface-branches-branches node))))
+    (surface-match
+     `(:match
+       ,(mapcar #'surface-ast->s-expression
+                (surface-match-scrutinees node))
+       ,(mapcar #'surface-ast->s-expression
+                (surface-match-branches node))))
     (surface-do
      `(:do
        ,(mapcar (lambda (token)

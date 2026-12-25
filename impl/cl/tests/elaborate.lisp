@@ -1285,6 +1285,62 @@ bad = m =>
     (@{ a }) => a
   )"))))
 
+(test elaborate-match-and-else-block
+  (is (equal "3"
+             (castam::oracle-format-value
+              (castam:run-source
+               "len: List(Int) -> Int
+len <- xs =>
+  match (xs) {
+    @Nil => 0,
+    @Cons(_, rest) => 1 + len(rest)
+  }
+main: () -> Int = () => len([10, 20, 30])"))))
+  (is (equal "5"
+             (castam::oracle-format-value
+              (castam:run-source
+               "pairSum: (Maybe(Int), Maybe(Int)) -> Int
+pairSum = (a, b) =>
+  match (a, b) {
+    (@Some(x), @Some(y)) => x + y,
+    (@Some(x), @None) => x,
+    (@None, @Some(y)) => y,
+    (@None, @None) => 0
+  }
+main: () -> Int = () => pairSum(Some(2), Some(3))"))))
+  (elab-ok "myHeadVect: <A: Type, n: erase Nat>(xs: Vect(S(n), A)) -> A
+myHeadVect = <A, n>(xs) =>
+  match (xs) {
+    @Cons(x, _) => x
+  }")
+  (elab-ok "affineMatch: affine (choice { newtype MA(affine IO), newtype MB(Int) }) -> Int
+affineMatch = x =>
+  match (x) {
+    @MA(io) => 0,
+    @MB(n) => n
+  }")
+  (elab-ok "elseBlock: affine IO -> { result: Unit, io: affine IO }
+elseBlock = io =>
+  do (io) {
+    let! @Line(text) = os.readLine(io) else! {
+      @Eof => os.print(\"eof\", io),
+      @Failed(_) => os.print(\"failed\", io)
+    } in
+    os.print(text, io)
+  }")
+  (is (eq :arity-mismatch
+          (elab-code "bad: (Maybe(Int), Maybe(Int)) -> Int
+bad = (a, b) =>
+  match (a, b) {
+    @Some(x) => x
+  }")))
+  (is (eq :not-total
+          (elab-code "bad: total (Maybe(Int) -> Int)
+bad = m =>
+  match (m) {
+    @Some(x) => x
+  }"))))
+
 (test elaborate-record-spread-update
   (let ((defs "Point = { x: Int, y: Int }
 origin: Point = { x = 1, y = 2 }

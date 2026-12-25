@@ -392,6 +392,7 @@
     (surface-function-type . 20)
     (surface-if . 0)
     (surface-do . 0)
+    (surface-match . 0)
     (surface-let . 0)
     (surface-infix . nil)
     (surface-prefix . 70)
@@ -584,6 +585,8 @@
                  ")"
                  (fmt-node (surface-lambda-body node) 0)))
 
+(defvar *fmt-bare-constructor-pattern-p* nil)
+
 (defun fmt-parameter-bare-doc (parameter)
   (typecase parameter
     (surface-parameter
@@ -593,7 +596,10 @@
      (when (and (null (surface-pattern-parameter-annotation parameter))
                 (let ((pattern (surface-pattern-parameter-pattern parameter)))
                   (or (surface-variable-pattern-p pattern)
-                      (surface-wildcard-pattern-p pattern))))
+                      (surface-wildcard-pattern-p pattern)
+                      (and *fmt-bare-constructor-pattern-p*
+                           (or (surface-constructor-pattern-p pattern)
+                               (surface-record-pattern-p pattern))))))
        (fmt-node parameter 0)))))
 
 (defun fmt-parameter-list-doc (parameters &key implicit-p result-annotation)
@@ -633,6 +639,23 @@
                       (make-fmt-render-context
                        :non-last-p non-last-p))
                      :prefix (unless first-p (ftext "<| "))))))
+    result))
+
+(defun fmt-branch-block-doc (branches)
+  (let ((*fmt-bare-constructor-pattern-p* t)
+        (result (fempty)))
+    (loop for tail on branches
+          for branch = (first tail)
+          for first-p = t then nil
+          for non-last-p = (not (null (rest tail)))
+          do (setf result
+                   (fconcat
+                    result
+                    (unless first-p (fhardline))
+                    (fmt-item-doc
+                     branch
+                     (fmt-node-core branch 0 (make-fmt-render-context))
+                     :suffix (when non-last-p (ftext ","))))))
     result))
 
 (defun fmt-lambda-doc (node context)
@@ -906,6 +929,15 @@
        (ftext ") {"))
       "}"
       (fmt-node (surface-do-body node) 0)))
+    (surface-match
+     (fmt-block-doc
+      (fconcat
+       (ftext "match ")
+       (fmt-delimited-doc "(" ")" (surface-match-scrutinees node)
+                          :padding :tight)
+       (ftext " {"))
+      "}"
+      (fmt-branch-block-doc (surface-match-branches node))))
     (surface-let
      (let* ((pattern (fmt-node (surface-let-pattern node) 0))
             (value (fmt-node (surface-let-value node) 0))
@@ -1151,8 +1183,13 @@
      (fmt-delimited-doc "[" "]" (surface-sequence-elements node)
                         :padding :tight))
     (surface-branches
-     (fmt-branch-chain-core (surface-branches-branches node)
-                            :layout :expand))))
+     (if (surface-branches-block-p node)
+         (fmt-block-doc
+          (ftext "{")
+          "}"
+          (fmt-branch-block-doc (surface-branches-branches node)))
+         (fmt-branch-chain-core (surface-branches-branches node)
+                                :layout :expand)))))
 
 (defun fmt-import-binding-p (item)
   (cond
