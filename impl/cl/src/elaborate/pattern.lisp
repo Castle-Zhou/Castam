@@ -1920,33 +1920,41 @@
                       pattern subject-core subject-type
                       (branch-column-multiplicity column)))
                (kind (branch-pattern-info-kind info)))
-          (when (eq kind :constructor)
-            (let* ((constructor-pattern (branch-pattern-info-pattern info))
-                   (name (surface-constructor-pattern-name constructor-pattern))
-                   (spec (find name specs
-                               :key #'core-constructor-spec-name
-                               :test #'string=)))
-              (unless spec
-                (if (and (null specs)
-                         (branch-impossible-body-p (branch-row-branch row)))
-                    nil
-                    (elaborate-fail
-                     :unknown-constructor
-                     (format nil "choice has no constructor ~S" name)
-                     constructor-pattern)))
-              (when spec
-                (let ((payload-types
-                        (eval-choice-payload-types choice-type spec)))
-                  (pattern-constructor-all-arguments
-                   constructor-pattern spec (surface-span constructor-pattern))
-                  (record-semantic-occurrence
-                   state :name name
-                   :span (pattern-constructor-name-span constructor-pattern)
-                   :target-kind :constructor
-                   :target-id (core-constructor-spec-unique-id spec)
-                   :type (constructor-callable-type
-                          state context choice-type spec payload-types)
-                   :context context)))))))
+          (cond
+            ((member kind '(:record :open))
+             (elaborate-fail
+              :not-a-record
+              "record pattern requires a combination type"
+              pattern
+              :span (or (surface-span pattern) span)
+              :actual subject-type))
+            ((eq kind :constructor)
+             (let* ((constructor-pattern (branch-pattern-info-pattern info))
+                    (name (surface-constructor-pattern-name constructor-pattern))
+                    (spec (find name specs
+                                :key #'core-constructor-spec-name
+                                :test #'string=)))
+               (unless spec
+                 (if (and (null specs)
+                          (branch-impossible-body-p (branch-row-branch row)))
+                     nil
+                     (elaborate-fail
+                      :unknown-constructor
+                      (format nil "choice has no constructor ~S" name)
+                      constructor-pattern)))
+               (when spec
+                 (let ((payload-types
+                         (eval-choice-payload-types choice-type spec)))
+                   (pattern-constructor-all-arguments
+                    constructor-pattern spec (surface-span constructor-pattern))
+                   (record-semantic-occurrence
+                    state :name name
+                    :span (pattern-constructor-name-span constructor-pattern)
+                    :target-kind :constructor
+                    :target-id (core-constructor-spec-unique-id spec)
+                    :type (constructor-callable-type
+                           state context choice-type spec payload-types)
+                    :context context))))))))
       (dolist (spec specs)
         (let* ((runtime-types (eval-choice-payload-types choice-type spec))
                (runtime-count (length runtime-types))
@@ -2421,7 +2429,14 @@
                :patterns (rest (branch-row-patterns row))
                :bindings bindings
                :branch row-branch)
-              specialized-rows))))))
+              specialized-rows)))
+          (t
+           (elaborate-fail
+            :not-a-choice
+            "constructor pattern requires a choice type"
+            pattern
+            :span (or (surface-span pattern) span)
+            :actual (branch-column-type column))))))
     (compile-branch-matrix
      state context
      (append field-columns rest-columns)
@@ -2660,6 +2675,12 @@
 (defun compile-branch-matrix
     (state context columns rows result-type-value span)
   (cond
+    ((null rows)
+     (elaborate-fail
+      :non-exhaustive-pattern
+      "no branch matches the scrutinee"
+      nil
+      :span span))
     ((null columns)
      (branch-compile-leaft-row
       state context (first rows) result-type-value))

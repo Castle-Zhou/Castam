@@ -1270,6 +1270,21 @@ badBody = (path, io) =>
     io
   }"))))
 
+(test elaborate-branch-match-pattern-kind-mismatch
+  (is (eq :not-a-choice
+          (elab-code "bad: (String, affine IO) -> Int
+bad = (path, io) =>
+  os.openRead(path, io) |> (
+    (@OpenedReader(r)) => 1
+    <| (@OpenReaderFailed(e)) => 2
+  )")))
+  (is (eq :not-a-record
+          (elab-code "bad: Maybe(Int) -> Int
+bad = m =>
+  m |> (
+    (@{ a }) => a
+  )"))))
+
 (test elaborate-record-spread-update
   (let ((defs "Point = { x: Int, y: Int }
 origin: Point = { x = 1, y = 2 }
