@@ -29,9 +29,8 @@ parseItems <-
     if Str.trim(line) == "" then
       parseItems(rest)
     else
-      let @Some(item) = parseLine(line) else Err(
-        "invalid todo line: " + show(line)
-      ) in
+      let @Some(item) = parseLine(line)
+        else Err("invalid todo line: " + show(line)) in
       let @Ok(items) = parseItems(rest) else! @Err(message) => Err(message) in
       Ok(Cons(item, items))
 
@@ -139,12 +138,13 @@ runCommand = (command, args, items) =>
         output = "added \"" + title + "\"\n" + renderTodo(next)
       }
   else if command == "done" then
-    let @Some(index) = parseIndex(args) else {
-      success = False,
-      changed = False,
-      items = items,
-      output = "usage: done <index>"
-    } in
+    let @Some(index) = parseIndex(args)
+      else {
+        success = False,
+        changed = False,
+        items = items,
+        output = "usage: done <index>"
+      } in
     let updated = markDone(index, items) in
     if updated.changed then {
       success = True,
@@ -158,12 +158,13 @@ runCommand = (command, args, items) =>
       output = "no todo #" + show(index)
     }
   else if command == "remove" then
-    let @Some(index) = parseIndex(args) else {
-      success = False,
-      changed = False,
-      items = items,
-      output = "usage: remove <index>"
-    } in
+    let @Some(index) = parseIndex(args)
+      else {
+        success = False,
+        changed = False,
+        items = items,
+        output = "usage: remove <index>"
+      } in
     let updated = removeAt(index, items) in
     if updated.changed then {
       success = True,
@@ -203,10 +204,9 @@ saveAndExit: (affine OSWorld(Running), affine IO, String, CommandResult) ->
   affine OSWorld(Done)
 saveAndExit = (world, io, path, outcome) =>
   do (io) {
-    let! @OpenedWriter(writer) = os.openWrite(path, io) else! @OpenWriterFailed(
-      err
-    ) =>
-      failWith(world, io, "cannot write " + path + ": " + show(err)) in
+    let! @OpenedWriter(writer) = os.openWrite(path, io)
+      else! @OpenWriterFailed(err) =>
+        failWith(world, io, "cannot write " + path + ": " + show(err)) in
     do (io, writer) {
       let! writeResult = os.writer.writeString(
         writer,
@@ -214,8 +214,8 @@ saveAndExit = (world, io, path, outcome) =>
         io
       ) in
       let! _ = os.writer.close(writer, io) in
-      let @Ok(_) = writeResult else! @Err(err) =>
-        failWith(world, io, "write failed: " + show(err)) in
+      let @Ok(_) = writeResult
+        else! @Err(err) => failWith(world, io, "write failed: " + show(err)) in
       exitWith(world, io, outcome.output)
     }
   }
@@ -227,8 +227,7 @@ finishCommand: (
   String,
   List(String),
   TodoList
-) ->
-  affine OSWorld(Done)
+) -> affine OSWorld(Done)
 finishCommand = (world, io, path, command, args, items) =>
   let outcome = runCommand(command, args, items) in
   if !outcome.success then
@@ -246,23 +245,25 @@ main = w0 =>
   do (io, world) {
     let! envPath = os.getEnv("CASTAM_TODO_FILE", io) in
     let path = valueOr(envPath, defaultTodoPath) in
-    let! @Ok(fileExists) = os.exists(path, io) else! @Err(err) =>
-      failWith(world, io, "cannot stat " + path + ": " + show(err)) in
+    let! @Ok(fileExists) = os.exists(path, io)
+      else! @Err(err) =>
+        failWith(world, io, "cannot stat " + path + ": " + show(err)) in
     if !fileExists then
       finishCommand(world, io, path, command, commandArgs, Nil)
     else
       do (io) {
-        let! @OpenedReader(reader) = os.openRead(path, io) else! @OpenReaderFailed(
-          err
-        ) =>
-          failWith(world, io, "cannot read " + path + ": " + show(err)) in
+        let! @OpenedReader(reader) = os.openRead(path, io)
+          else! @OpenReaderFailed(err) =>
+            failWith(world, io, "cannot read " + path + ": " + show(err)) in
         do (io, reader) {
           let! linesResult = os.reader.readAllLines(reader, io) in
           let! _ = os.reader.close(reader, io) in
-          let @Ok(lines) = linesResult else! @Err(err) =>
-            failWith(world, io, "read failed: " + show(err)) in
-          let @Ok(items) = parseItems(lines) else! @Err(message) =>
-            failWith(world, io, "invalid todo file: " + message) in
+          let @Ok(lines) = linesResult
+            else! @Err(err) =>
+              failWith(world, io, "read failed: " + show(err)) in
+          let @Ok(items) = parseItems(lines)
+            else! @Err(message) =>
+              failWith(world, io, "invalid todo file: " + message) in
           finishCommand(world, io, path, command, commandArgs, items)
         }
       }

@@ -264,8 +264,10 @@ length = <A: Type>(tree) => intMeasure(sizeOf<A>(seqTree<A>(tree)))
 index: <A: Type>(FingerTree(A), Nat) -> Maybe(A)
 index = <A: Type>(tree, n) => indexTree<A>(natToInt(n), seqTree<A>(tree))
 
-splitAt: <A: Type>(FingerTree(A), Nat) ->
-  { left: FingerTree(A), right: FingerTree(A) }
+splitAt: <A: Type>(FingerTree(A), Nat) -> {
+  left: FingerTree(A),
+  right: FingerTree(A)
+}
 splitAt = <A: Type>(tree, n) =>
   let part = splitTree<A>(natToInt(n), seqTree<A>(tree)) in
   { left = seqFromTree<A>(part.left), right = seqFromTree<A>(part.right) }

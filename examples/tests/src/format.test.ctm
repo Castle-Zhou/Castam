@@ -686,7 +686,10 @@ tests: List(Test) = [
               expectAll(
                 [
                   expectEq(
-                    Fmt.formatFloat(nan, { ...Fmt.defaultFloat, sign = Always }),
+                    Fmt.formatFloat(
+                      nan,
+                      { ...Fmt.defaultFloat, sign = Always }
+                    ),
                     "NaN"
                   ),
                   expectEq(

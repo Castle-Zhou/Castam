@@ -9,8 +9,10 @@ Map = (K: Type, V: Type) => newtype { less: (K, K) -> Bool, tree: Tree(K, V) }
 
 Dict = Map
 
-mapParts: <K: Type, V: Type>(Map(K, V)) ->
-  { less: (K, K) -> Bool, tree: Tree(K, V) }
+mapParts: <K: Type, V: Type>(Map(K, V)) -> {
+  less: (K, K) -> Bool,
+  tree: Tree(K, V)
+}
 mapParts = <K: Type, V: Type>(m) =>
   m as { less: (K, K) -> Bool, tree: Tree(K, V) }
 
@@ -267,8 +269,7 @@ foldEntries: <K: Type, V: Type, Acc: Type>(
   Map(K, V),
   Acc,
   (Acc, Pair(K, V)) -> Acc
-) ->
-  Acc
+) -> Acc
 foldEntries = <K: Type, V: Type, Acc: Type>(m, acc, f) =>
   foldl<Pair(K, V), Acc>(toList<K, V>(m), acc, f)
 

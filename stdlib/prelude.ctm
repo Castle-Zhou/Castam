@@ -23,33 +23,51 @@ Reader: Type = oracle
 
 Writer: Type = oracle
 
-readerReadLine: (affine Reader, affine IO) ->
-  { result: ReadLine, reader: affine Reader, io: affine IO } = oracle
+readerReadLine: (affine Reader, affine IO) -> {
+  result: ReadLine,
+  reader: affine Reader,
+  io: affine IO
+} = oracle
 
-readerReadAll: (affine Reader, affine IO) ->
-  { result: Result(String, IOError), reader: affine Reader, io: affine IO } = oracle
+readerReadAll: (affine Reader, affine IO) -> {
+  result: Result(String, IOError),
+  reader: affine Reader,
+  io: affine IO
+} = oracle
 
-readerReadAllLines: (affine Reader, affine IO) ->
-  {
-    result: Result(List(String), IOError),
-    reader: affine Reader,
-    io: affine IO
-  } = oracle
+readerReadAllLines: (affine Reader, affine IO) -> {
+  result: Result(List(String), IOError),
+  reader: affine Reader,
+  io: affine IO
+} = oracle
 
-readerClose: (affine Reader, affine IO) ->
-  { result: Result(Unit, IOError), io: affine IO } = oracle
+readerClose: (affine Reader, affine IO) -> {
+  result: Result(Unit, IOError),
+  io: affine IO
+} = oracle
 
-writerWriteString: (affine Writer, String, affine IO) ->
-  { result: Result(Unit, IOError), writer: affine Writer, io: affine IO } = oracle
+writerWriteString: (affine Writer, String, affine IO) -> {
+  result: Result(Unit, IOError),
+  writer: affine Writer,
+  io: affine IO
+} = oracle
 
-writerWriteLine: (affine Writer, String, affine IO) ->
-  { result: Result(Unit, IOError), writer: affine Writer, io: affine IO } = oracle
+writerWriteLine: (affine Writer, String, affine IO) -> {
+  result: Result(Unit, IOError),
+  writer: affine Writer,
+  io: affine IO
+} = oracle
 
-writerFlush: (affine Writer, affine IO) ->
-  { result: Result(Unit, IOError), writer: affine Writer, io: affine IO } = oracle
+writerFlush: (affine Writer, affine IO) -> {
+  result: Result(Unit, IOError),
+  writer: affine Writer,
+  io: affine IO
+} = oracle
 
-writerClose: (affine Writer, affine IO) ->
-  { result: Result(Unit, IOError), io: affine IO } = oracle
+writerClose: (affine Writer, affine IO) -> {
+  result: Result(Unit, IOError),
+  io: affine IO
+} = oracle
 
 OpenReaderResult = choice {
   OpenedReader(affine Reader),
@@ -75,15 +93,19 @@ osReadLine: affine IO -> { result: ReadLine, io: affine IO } = oracle
 
 osRandomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO } = oracle
 
-osStart: affine OSWorld(Ready) ->
-  { world: affine OSWorld(Running), io: affine IO, args: List(String) } = oracle
+osStart: affine OSWorld(Ready) -> {
+  world: affine OSWorld(Running),
+  io: affine IO,
+  args: List(String)
+} = oracle
 
 osExit: (affine OSWorld(Running), affine IO) -> affine OSWorld(Done) = oracle
 
 osExitWithCode: (affine OSWorld(Running), Int, affine IO) ->
   affine OSWorld(Done) = oracle
 
-osExitFailure: (affine OSWorld(Running), Int, affine IO) -> affine OSWorld(Done) = oracle
+osExitFailure: (affine OSWorld(Running), Int, affine IO) ->
+  affine OSWorld(Done) = oracle
 
 osStdin: affine IO -> { reader: affine Reader, io: affine IO } = oracle
 
@@ -91,28 +113,50 @@ osStdout: affine IO -> { writer: affine Writer, io: affine IO } = oracle
 
 osStderr: affine IO -> { writer: affine Writer, io: affine IO } = oracle
 
-osOpenRead: (String, affine IO) -> { result: OpenReaderResult, io: affine IO } = oracle
+osOpenRead: (String, affine IO) -> {
+  result: OpenReaderResult,
+  io: affine IO
+} = oracle
 
-osOpenWrite: (String, affine IO) -> { result: OpenWriterResult, io: affine IO } = oracle
+osOpenWrite: (String, affine IO) -> {
+  result: OpenWriterResult,
+  io: affine IO
+} = oracle
 
-osOpenAppend: (String, affine IO) -> { result: OpenWriterResult, io: affine IO } = oracle
+osOpenAppend: (String, affine IO) -> {
+  result: OpenWriterResult,
+  io: affine IO
+} = oracle
 
-osReadFile: (String, affine IO) ->
-  { result: Result(String, IOError), io: affine IO } = oracle
+osReadFile: (String, affine IO) -> {
+  result: Result(String, IOError),
+  io: affine IO
+} = oracle
 
-osWriteFile: (String, String, affine IO) ->
-  { result: Result(Unit, IOError), io: affine IO } = oracle
+osWriteFile: (String, String, affine IO) -> {
+  result: Result(Unit, IOError),
+  io: affine IO
+} = oracle
 
-osAppendFile: (String, String, affine IO) ->
-  { result: Result(Unit, IOError), io: affine IO } = oracle
+osAppendFile: (String, String, affine IO) -> {
+  result: Result(Unit, IOError),
+  io: affine IO
+} = oracle
 
-osExists: (String, affine IO) ->
-  { result: Result(Bool, IOError), io: affine IO } = oracle
+osExists: (String, affine IO) -> {
+  result: Result(Bool, IOError),
+  io: affine IO
+} = oracle
 
-osListDir: (String, affine IO) ->
-  { result: Result(List(String), IOError), io: affine IO } = oracle
+osListDir: (String, affine IO) -> {
+  result: Result(List(String), IOError),
+  io: affine IO
+} = oracle
 
-osGetEnv: (String, affine IO) -> { result: Maybe(String), io: affine IO } = oracle
+osGetEnv: (String, affine IO) -> {
+  result: Maybe(String),
+  io: affine IO
+} = oracle
 
 osCurrentTimeMillis: affine IO -> { result: Int, io: affine IO } = oracle
 
@@ -126,56 +170,91 @@ OS = {
   print: (String, affine IO) -> { result: Unit, io: affine IO },
   readLine: affine IO -> { result: ReadLine, io: affine IO },
   randomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO },
-  start: affine OSWorld(Ready) ->
-    { world: affine OSWorld(Running), io: affine IO, args: List(String) },
+  start: affine OSWorld(Ready) -> {
+    world: affine OSWorld(Running),
+    io: affine IO,
+    args: List(String)
+  },
   exit: (affine OSWorld(Running), affine IO) -> affine OSWorld(Done),
   exitWithCode: (affine OSWorld(Running), Int, affine IO) ->
     affine OSWorld(Done),
-  exitFailure: (affine OSWorld(Running), Int, affine IO) -> affine OSWorld(Done),
+  exitFailure: (affine OSWorld(Running), Int, affine IO) ->
+    affine OSWorld(Done),
   stdin: affine IO -> { reader: affine Reader, io: affine IO },
   stdout: affine IO -> { writer: affine Writer, io: affine IO },
   stderr: affine IO -> { writer: affine Writer, io: affine IO },
   openRead: (String, affine IO) -> { result: OpenReaderResult, io: affine IO },
   openWrite: (String, affine IO) -> { result: OpenWriterResult, io: affine IO },
-  openAppend: (String, affine IO) -> { result: OpenWriterResult, io: affine IO },
-  readFile: (String, affine IO) ->
-    { result: Result(String, IOError), io: affine IO },
-  writeFile: (String, String, affine IO) ->
-    { result: Result(Unit, IOError), io: affine IO },
-  appendFile: (String, String, affine IO) ->
-    { result: Result(Unit, IOError), io: affine IO },
-  exists: (String, affine IO) ->
-    { result: Result(Bool, IOError), io: affine IO },
-  listDir: (String, affine IO) ->
-    { result: Result(List(String), IOError), io: affine IO },
+  openAppend: (String, affine IO) -> {
+    result: OpenWriterResult,
+    io: affine IO
+  },
+  readFile: (String, affine IO) -> {
+    result: Result(String, IOError),
+    io: affine IO
+  },
+  writeFile: (String, String, affine IO) -> {
+    result: Result(Unit, IOError),
+    io: affine IO
+  },
+  appendFile: (String, String, affine IO) -> {
+    result: Result(Unit, IOError),
+    io: affine IO
+  },
+  exists: (String, affine IO) -> {
+    result: Result(Bool, IOError),
+    io: affine IO
+  },
+  listDir: (String, affine IO) -> {
+    result: Result(List(String), IOError),
+    io: affine IO
+  },
   getEnv: (String, affine IO) -> { result: Maybe(String), io: affine IO },
   currentTimeMillis: affine IO -> { result: Int, io: affine IO },
   printErr: (String, affine IO) -> { result: Unit, io: affine IO },
   println: (String, affine IO) -> { result: Unit, io: affine IO },
   printlnErr: (String, affine IO) -> { result: Unit, io: affine IO },
   reader: {
-    readLine: (affine Reader, affine IO) ->
-      { result: ReadLine, reader: affine Reader, io: affine IO },
-    readAll: (affine Reader, affine IO) ->
-      { result: Result(String, IOError), reader: affine Reader, io: affine IO },
-    readAllLines: (affine Reader, affine IO) ->
-      {
-        result: Result(List(String), IOError),
-        reader: affine Reader,
-        io: affine IO
-      },
-    close: (affine Reader, affine IO) ->
-      { result: Result(Unit, IOError), io: affine IO }
+    readLine: (affine Reader, affine IO) -> {
+      result: ReadLine,
+      reader: affine Reader,
+      io: affine IO
+    },
+    readAll: (affine Reader, affine IO) -> {
+      result: Result(String, IOError),
+      reader: affine Reader,
+      io: affine IO
+    },
+    readAllLines: (affine Reader, affine IO) -> {
+      result: Result(List(String), IOError),
+      reader: affine Reader,
+      io: affine IO
+    },
+    close: (affine Reader, affine IO) -> {
+      result: Result(Unit, IOError),
+      io: affine IO
+    }
   },
   writer: {
-    writeString: (affine Writer, String, affine IO) ->
-      { result: Result(Unit, IOError), writer: affine Writer, io: affine IO },
-    writeLine: (affine Writer, String, affine IO) ->
-      { result: Result(Unit, IOError), writer: affine Writer, io: affine IO },
-    flush: (affine Writer, affine IO) ->
-      { result: Result(Unit, IOError), writer: affine Writer, io: affine IO },
-    close: (affine Writer, affine IO) ->
-      { result: Result(Unit, IOError), io: affine IO }
+    writeString: (affine Writer, String, affine IO) -> {
+      result: Result(Unit, IOError),
+      writer: affine Writer,
+      io: affine IO
+    },
+    writeLine: (affine Writer, String, affine IO) -> {
+      result: Result(Unit, IOError),
+      writer: affine Writer,
+      io: affine IO
+    },
+    flush: (affine Writer, affine IO) -> {
+      result: Result(Unit, IOError),
+      writer: affine Writer,
+      io: affine IO
+    },
+    close: (affine Writer, affine IO) -> {
+      result: Result(Unit, IOError),
+      io: affine IO
+    }
   }
 }
 
@@ -233,7 +312,8 @@ arrayToVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A) = oracle
 
 arrayAt: <A: Type, n: erase Nat>(Array(n, A), Fin(n)) -> A = oracle
 
-arrayModify: <A: Type, n: erase Nat>(Array(n, A), Fin(n), A) -> Array(n, A) = oracle
+arrayModify: <A: Type, n: erase Nat>(Array(n, A), Fin(n), A) ->
+  Array(n, A) = oracle
 
 arraySlice: <A: Type, n: Nat>(arr: Array(n, A), start: Fin(n), len: Nat) ->
   Maybe(Array(len, A)) = oracle
@@ -267,25 +347,37 @@ spawn: <S: Type, M: Type>(
   linear ((linear S, linear M, affine IO) ->
     linear { state: linear S, io: affine IO }),
   affine IO
-) ->
-  { io: affine IO, actor: Actor(M), join: linear Join(S) } = oracle
+) -> { io: affine IO, actor: Actor(M), join: linear Join(S) } = oracle
 
-actorSend: <M: Type>(Actor(M), linear M, affine IO) ->
-  { result: choice { Sent, Closed(linear M) }, io: affine IO } = oracle
+actorSend: <M: Type>(Actor(M), linear M, affine IO) -> {
+  result: choice { Sent, Closed(linear M) },
+  io: affine IO
+} = oracle
 
 actorStop: <M: Type>(Actor(M), affine IO) -> affine IO = oracle
 
-actorJoin: <S: Type>(linear Join(S), affine IO) ->
-  { state: linear S, io: affine IO } = oracle
+actorJoin: <S: Type>(linear Join(S), affine IO) -> {
+  state: linear S,
+  io: affine IO
+} = oracle
 
-channel: <A: Type | Unrestricted(A)>(Nat, affine IO) ->
-  { tx: affine Sender(A), rx: affine Receiver(A), io: affine IO } = oracle
+channel: <A: Type | Unrestricted(A)>(Nat, affine IO) -> {
+  tx: affine Sender(A),
+  rx: affine Receiver(A),
+  io: affine IO
+} = oracle
 
-channelSend: <A: Type | Unrestricted(A)>(affine Sender(A), A, affine IO) ->
-  { result: choice { Sent, Closed }, tx: affine Sender(A), io: affine IO } = oracle
+channelSend: <A: Type | Unrestricted(A)>(affine Sender(A), A, affine IO) -> {
+  result: choice { Sent, Closed },
+  tx: affine Sender(A),
+  io: affine IO
+} = oracle
 
-channelRecv: <A: Type | Unrestricted(A)>(affine Receiver(A), affine IO) ->
-  { result: choice { Msg(A), Closed }, rx: affine Receiver(A), io: affine IO } = oracle
+channelRecv: <A: Type | Unrestricted(A)>(affine Receiver(A), affine IO) -> {
+  result: choice { Msg(A), Closed },
+  rx: affine Receiver(A),
+  io: affine IO
+} = oracle
 
 eqBool: (Bool, Bool) -> Bool
 eqBool = (a, b) => if a then b else if b then False else True
@@ -314,8 +406,10 @@ cong = <A: Type, B: Type, x: A, y: A>(f, @Refl) => Refl
 sym: <A: Type, x: A, y: A>(p: erase Equal(x, y)) -> Equal(y, x)
 sym = <A: Type, x: A, y: A>(@Refl) => Refl
 
-trans: <A: Type, x: A, y: A, z: A>(p: erase Equal(x, y), q: erase Equal(y, z)) ->
-  Equal(x, z)
+trans: <A: Type, x: A, y: A, z: A>(
+  p: erase Equal(x, y),
+  q: erase Equal(y, z)
+) -> Equal(x, z)
 trans = <A: Type, x: A, y: A, z: A>(@Refl, q) => q
 
 Eq = interface (A: Type) => { eq: (A, A) -> Bool }
@@ -790,8 +884,7 @@ zipWithVect: total (<A: Type, B: Type, C: Type, n: erase Nat>(
   Vect(n, A),
   Vect(n, B),
   (A, B) -> C
-) ->
-  Vect(n, C))
+) -> Vect(n, C))
 zipWithVect <- <A: Type, B: Type, C: Type, n: erase Nat>(
   (@Nil, @Nil, f) => Nil
   <| (@Cons(x, rest), @Cons(y, rest2), f) =>
@@ -812,8 +905,10 @@ impl Mul(Nat) = {
   mul = (left, right) => mulNat(left, right)
 }
 
-appendVect: total (<A: Type, n: erase Nat, m: erase Nat>(Vect(n, A), Vect(m, A)) ->
-  Vect(plus(n, m), A))
+appendVect: total (<A: Type, n: erase Nat, m: erase Nat>(
+  Vect(n, A),
+  Vect(m, A)
+) -> Vect(plus(n, m), A))
 appendVect <- <A: Type, n: erase Nat, m: erase Nat>(
   (@Nil, ys) => ys
   <| (@Cons(x, rest), ys) => Cons(x, appendVect(rest, ys))
@@ -1910,8 +2005,7 @@ foreach: <T: Type, A: Type | Listable(T, A)>(
   T,
   (A, affine IO) -> affine IO,
   affine IO
-) ->
-  affine IO
+) -> affine IO
 foreach = <T: Type, A: Type | Listable(T, A)>(container, f, io) =>
   foreachList<A>(toList(container), f, io)
 
@@ -2046,14 +2140,12 @@ impl DecEq(Bool) = {
 listConsCong: <A: Type, x: A, y: A, xs: List(A), ys: List(A)>(
   p: Equal(x, y),
   q: Equal(xs, ys)
-) ->
-  Equal<List(A)>(Cons(x, xs), Cons(y, ys))
+) -> Equal<List(A)>(Cons(x, xs), Cons(y, ys))
 listConsCong = (@Refl, @Refl) => Refl
 
 listEqHead: <A: Type, x: A, y: A, xs: List(A), ys: List(A)>(
   Equal<List(A)>(Cons(x, xs), Cons(y, ys))
-) ->
-  Equal(x, y)
+) -> Equal(x, y)
 listEqHead = p =>
   match (p) {
     @Refl => Refl
@@ -2061,8 +2153,7 @@ listEqHead = p =>
 
 listEqTail: <A: Type, x: A, y: A, xs: List(A), ys: List(A)>(
   Equal<List(A)>(Cons(x, xs), Cons(y, ys))
-) ->
-  Equal(xs, ys)
+) -> Equal(xs, ys)
 listEqTail = p =>
   match (p) {
     @Refl => Refl
@@ -2142,8 +2233,7 @@ accPullback2: <A: Type, B: Type>(
   x1: A,
   x2: B,
   h: Acc(Less, f(x1, x2))
-) ->
-  Acc((y1: A, y2: B, z1: A, z2: B) => Less(f(y1, y2), f(z1, z2)), x1, x2)
+) -> Acc((y1: A, y2: B, z1: A, z2: B) => Less(f(y1, y2), f(z1, z2)), x1, x2)
 accPullback2 <- <A: Type, B: Type>(
   (f, x1, x2, h) =>
     match (h) {
@@ -2160,8 +2250,7 @@ MeasureLess2: <A: Type, B: Type>(
   y2: B,
   x1: A,
   x2: B
-) ->
-  Type
+) -> Type
 MeasureLess2 = <A: Type, B: Type>(measure, y1, y2, x1, x2) =>
   Less(measure(y1, y2), measure(x1, x2))
 
@@ -2239,10 +2328,11 @@ wfLexNat <-
 
 measureRec: <A: Type, B: A -> Type>(
   measure: total (A -> Nat),
-  step: total ((x: A, rec: (y: A, erase Less(measure(y), measure(x))) -> B(y)) ->
-    B(x))
-) ->
-  total ((x: A) -> B(x))
+  step: total ((
+    x: A,
+    rec: (y: A, erase Less(measure(y), measure(x))) -> B(y)
+  ) -> B(x))
+) -> total ((x: A) -> B(x))
 measureRec = <A: Type, B: A -> Type>(measure, step) =>
   wfRec(wfMeasure(measure), step)
 
@@ -2251,8 +2341,7 @@ wfRecAccUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type>(
   step: (x: A, rec: (y: A, erase R(y, x)) -> B(y)) -> B(x),
   x: A,
   ev: Acc(R, x)
-) ->
-  Equal(wfRecAcc(ev, step, x), step(x, (y, p) => wfRec(wf, step)(y)))
+) -> Equal(wfRecAcc(ev, step, x), step(x, (y, p) => wfRec(wf, step)(y)))
 wfRecAccUnfold = <A: Type, R: (A, A) -> Type, B: A -> Type>(wf, step, x, ev) =>
   match (ev) {
     @AccIntro(below) => Refl
@@ -2262,8 +2351,7 @@ wfRecUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type>(
   wf: (z: A) -> Acc(R, z),
   step: (x: A, rec: (y: A, erase R(y, x)) -> B(y)) -> B(x),
   x: A
-) ->
-  Equal(wfRec(wf, step)(x), step(x, (y, p) => wfRec(wf, step)(y)))
+) -> Equal(wfRec(wf, step)(x), step(x, (y, p) => wfRec(wf, step)(y)))
 wfRecUnfold = <A: Type, R: (A, A) -> Type, B: A -> Type>(wf, step, x) =>
   wfRecAccUnfold<A, R, B>(wf, step, x, wf(x))
 

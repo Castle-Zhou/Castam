@@ -65,10 +65,8 @@ buildPath <- (word, start, parent) =>
   if word == start then
     Cons(word, Nil)
   else
-    let @Some(previous) = HM.lookup<String, String>(parent, word) else Cons(
-      word,
-      Nil
-    ) in
+    let @Some(previous) = HM.lookup<String, String>(parent, word)
+      else Cons(word, Nil) in
     Cons(word, buildPath(previous, start, parent))
 
 wordList: List(String) = [
@@ -100,5 +98,6 @@ initialState: BfsState = {
 dictionary: Set(String) = SetM.fromList<String>(wordList)
 
 main: () -> String = () =>
-  let @Some(parent) = search(toList(dictionary), targetWord, initialState) else "no path found" in
+  let @Some(parent) = search(toList(dictionary), targetWord, initialState)
+    else "no path found" in
   Str.join(reverse<String>(buildPath(targetWord, startWord, parent)), " -> ")

@@ -608,3 +608,150 @@ proof inc = {
     (is (search "f = base => {" formatted))
     (is (equal formatted (format-ok formatted)))
     (is (format-source-ast-equal-p source))))
+
+(test format-record-as-and-trailing-suffix-fit
+  (let* ((source "left = z =>
+  Some({ left = ls, focus = l, right = Cons(parts.focus, parts.right) } as ListZipper(A))
+")
+         (formatted (format-ok source)))
+    (is (equal "left = z =>
+  Some(
+    {
+      left = ls,
+      focus = l,
+      right = Cons(parts.focus, parts.right)
+    } as ListZipper(A)
+  )
+"
+               formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))
+
+(test format-function-type-hug-and-multiline-params
+  (let* ((source "readerReadAllLines: (affine Reader, affine IO) -> { result: Result(List(String), IOError), reader: affine Reader, io: affine IO } = oracle
+")
+         (formatted (format-ok source)))
+    (is (equal "readerReadAllLines: (affine Reader, affine IO) -> {
+  result: Result(List(String), IOError),
+  reader: affine Reader,
+  io: affine IO
+} = oracle
+"
+               formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source)))
+  (let* ((source "chain: <A: Type, x: A, y: A, z: A, w: A>(p: Equal(x, y), q: Equal(y, z), r: Equal(z, w)) -> Equal(x, w)
+")
+         (formatted (format-ok source)))
+    (is (equal "chain: <A: Type, x: A, y: A, z: A, w: A>(
+  p: Equal(x, y),
+  q: Equal(y, z),
+  r: Equal(z, w)
+) -> Equal(x, w)
+"
+               formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source)))
+  (let* ((source "osOpenAppend: (String, affine IO) -> { result: OpenWriterResult, io: affine IO } = oracle
+")
+         (formatted (format-ok source)))
+    (is (search "-> {" formatted))
+    (is (search "} = oracle" formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))
+
+(test format-let-else-breaks-before-else
+  (let* ((source "f = () =>
+  let @Some(parent) = search(toList(dictionary), targetWord, initialState) else \"no path found\" in
+  parent
+")
+         (formatted (format-ok source)))
+    (is (equal "f = () =>
+  let @Some(parent) = search(toList(dictionary), targetWord, initialState)
+    else \"no path found\" in
+  parent
+"
+               formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))
+
+(test format-let-bang-else-pattern-not-split
+  (let* ((source "f = (world, io, path) =>
+  do (io) {
+    let! @OpenedReader(reader) = os.openRead(path, io) else! @OpenReaderFailed(err) => failWith(world, io, \"cannot read \" + path + \": \" + show(err)) in
+    reader
+  }
+")
+         (formatted (format-ok source)))
+    (is (not (search "@OpenReaderFailed(
+" formatted)))
+    (is (search "@OpenReaderFailed(err) =>" formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))
+
+(test format-implicit-and-interface-constrained-headers
+  (let* ((source "wfRecAccUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type, C: (A, B(A)) -> Type>(x: A) -> Type
+")
+         (formatted (format-ok source)))
+    (is (equal "wfRecAccUnfold: <
+  A: Type,
+  R: (A, A) -> Type,
+  B: A -> Type,
+  C: (A, B(A)) -> Type
+>(x: A) -> Type
+"
+               formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source)))
+  (let* ((source "longConstraintFn: <FirstType: Type, SecondType: Type, ThirdType: Type | Eq(FirstType) & Ord(SecondType) & Eq(ThirdType)>(FirstType, SecondType) -> Bool
+")
+         (formatted (format-ok source)))
+    (is (equal "longConstraintFn: <
+  FirstType: Type,
+  SecondType: Type,
+  ThirdType: Type
+  | Eq(FirstType)
+  & Ord(SecondType)
+  & Eq(ThirdType)
+>(FirstType, SecondType) -> Bool
+"
+               formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source)))
+  (let* ((source "Ord = interface (A: Type | Eq(A)) => { less: (A, A) -> Bool }
+")
+         (formatted (format-ok source)))
+    (is (equal source formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))
+
+(test format-implicit-application-indentation
+  (let* ((source "f = (graph, formatDist) =>
+  let text = Str.join(mapList<Pair(Int, Int), String>(MapM.toList<Int, Int>(dijkstra(graph, 0)), formatDist), \", \") in
+  text
+")
+         (formatted (format-ok source)))
+    (is (equal "f = (graph, formatDist) =>
+  let text = Str.join(
+    mapList<Pair(Int, Int), String>(
+      MapM.toList<Int, Int>(dijkstra(graph, 0)),
+      formatDist
+    ),
+    \", \"
+  ) in
+  text
+"
+               formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source)))
+  (let* ((source "x = someVeryLongGenericFunction<VeryLongFirstTypeArgument, VeryLongSecondTypeArgument>(value)
+")
+         (formatted (format-ok source)))
+    (is (equal "x = someVeryLongGenericFunction<
+  VeryLongFirstTypeArgument,
+  VeryLongSecondTypeArgument
+>(value)
+"
+               formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))

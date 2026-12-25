@@ -1,8 +1,11 @@
 ListZipper: (A: Type) -> Type
 ListZipper = (A: Type) => newtype { left: List(A), focus: A, right: List(A) }
 
-zipperParts: <A: Type>(ListZipper(A)) ->
-  { left: List(A), focus: A, right: List(A) }
+zipperParts: <A: Type>(ListZipper(A)) -> {
+  left: List(A),
+  focus: A,
+  right: List(A)
+}
 zipperParts = <A: Type>(z) => z as { left: List(A), focus: A, right: List(A) }
 
 fromListAt: <A: Type>(Nat, List(A), List(A)) -> Maybe(ListZipper(A))
@@ -26,9 +29,11 @@ left = <A: Type>(z) =>
   let parts = zipperParts<A>(z) in
   let @Cons(l, ls) = parts.left else None in
   Some(
-    { left = ls, focus = l, right = Cons(parts.focus, parts.right) } as ListZipper(
-      A
-    )
+    {
+      left = ls,
+      focus = l,
+      right = Cons(parts.focus, parts.right)
+    } as ListZipper(A)
   )
 
 right: <A: Type>(ListZipper(A)) -> Maybe(ListZipper(A))
@@ -36,9 +41,11 @@ right = <A: Type>(z) =>
   let parts = zipperParts<A>(z) in
   let @Cons(r, rs) = parts.right else None in
   Some(
-    { left = Cons(parts.focus, parts.left), focus = r, right = rs } as ListZipper(
-      A
-    )
+    {
+      left = Cons(parts.focus, parts.left),
+      focus = r,
+      right = rs
+    } as ListZipper(A)
   )
 
 update: <A: Type>(ListZipper(A), A) -> ListZipper(A)

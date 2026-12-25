@@ -7,8 +7,7 @@ chain: <A: Type, x: A, y: A, z: A, w: A>(
   p: Equal(x, y),
   q: Equal(y, z),
   r: Equal(z, w)
-) ->
-  Equal(x, w)
+) -> Equal(x, w)
 chain = (p, q, r) => rewrite { p, q, r, Refl }
 
 lessProof: Less(2, 5) = decide(decLess(2, 5))

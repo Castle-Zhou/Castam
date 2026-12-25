@@ -8,9 +8,12 @@
 (defstruct fmt-line)
 (defstruct fmt-softline)
 (defstruct fmt-hardline)
+(defstruct fmt-break-parent)
+(defstruct fmt-hug-fence)
 (defstruct fmt-concat parts)
 (defstruct fmt-nest amount doc)
-(defstruct fmt-group doc)
+(defstruct fmt-group doc id)
+(defstruct fmt-if-break break-doc flat-doc group-id)
 
 (defun fempty ()
   (make-fmt-concat :parts nil))
@@ -28,6 +31,12 @@
 
 (defun fhardline ()
   (make-fmt-hardline))
+
+(defun fbreak-parent ()
+  (make-fmt-break-parent))
+
+(defun fhug-fence ()
+  (make-fmt-hug-fence))
 
 (defun fconcat (&rest docs)
   (let ((parts nil))
@@ -54,8 +63,13 @@
       doc
       (make-fmt-nest :amount amount :doc doc)))
 
-(defun fgroup (doc)
-  (make-fmt-group :doc doc))
+(defun fgroup (doc &key id)
+  (make-fmt-group :doc doc :id id))
+
+(defun fif-break (break-doc flat-doc &optional group-id)
+  (make-fmt-if-break :break-doc break-doc
+                     :flat-doc flat-doc
+                     :group-id group-id))
 
 (defun fjoin (separator docs)
   (if (null docs)
@@ -63,6 +77,36 @@
       (let ((result (first docs)))
         (dolist (doc (rest docs) result)
           (setf result (fconcat result separator doc))))))
+
+(defun fmt-compute-forced-breaks (doc)
+  "Return two hash tables: forced-groups (by fmt-group object) and forced-ids (by group id)."
+  (let ((forced-groups (make-hash-table :test #'eq))
+        (forced-ids (make-hash-table :test #'eq)))
+    (labels ((walk (current)
+               (typecase current
+                 (fmt-hardline t)
+                 (fmt-break-parent t)
+                 (fmt-concat
+                  (let ((breaks-p nil))
+                    (dolist (part (fmt-concat-parts current) breaks-p)
+                      (when (walk part)
+                        (setf breaks-p t)))))
+                 (fmt-nest
+                  (walk (fmt-nest-doc current)))
+                 (fmt-group
+                  (let ((child-breaks-p (walk (fmt-group-doc current))))
+                    (when child-breaks-p
+                      (setf (gethash current forced-groups) t)
+                      (when (fmt-group-id current)
+                        (setf (gethash (fmt-group-id current) forced-ids) t)))
+                    child-breaks-p))
+                 (fmt-if-break
+                  (let ((b (walk (fmt-if-break-break-doc current)))
+                        (f (walk (fmt-if-break-flat-doc current))))
+                    (or f (and b nil))))
+                 (t nil))))
+      (walk doc)
+      (values forced-groups forced-ids))))
 
 (defun fmt-doc-flat-width (doc limit)
   (let ((remaining limit))
@@ -76,6 +120,8 @@
                   (decf remaining 0))
                  (fmt-hardline
                   (return-from fmt-doc-flat-width nil))
+                 (fmt-break-parent
+                  (return-from fmt-doc-flat-width nil))
                  (fmt-concat
                   (dolist (part (fmt-concat-parts current))
                     (when (< remaining 0)
@@ -85,67 +131,150 @@
                   (walk (fmt-nest-doc current)))
                  (fmt-group
                   (walk (fmt-group-doc current)))
+                 (fmt-if-break
+                  (walk (fmt-if-break-flat-doc current)))
                  (t nil))))
       (walk doc)
       (when (>= remaining 0)
         (- limit remaining)))))
 
+(defun fmt-group-broken-p (id current-mode forced-ids broken-ids)
+  (if id
+      (or (gethash id broken-ids)
+          (gethash id forced-ids))
+      (eq current-mode :break)))
+
+(defun fmt-fits-p (next rest-cmds rem forced-groups forced-ids broken-ids)
+  "Check whether NEXT followed by REST-CMDS fits on the current line within REM columns."
+  (let ((remaining rem)
+        (work (list (list (first next) (second next) (third next) nil)))
+        (rest-tail rest-cmds))
+    (loop
+      (when (< remaining 0)
+        (return nil))
+      (let ((cmd (cond
+                   (work (pop work))
+                   (rest-tail
+                    (let ((item (pop rest-tail)))
+                      (list (first item) (second item) (third item) t)))
+                   (t (return t)))))
+        (destructuring-bind (indent mode current rest-p) cmd
+          (declare (ignore indent))
+          (cond
+            ((fmt-text-p current)
+             (decf remaining (length (fmt-text-text current))))
+            ((fmt-line-p current)
+             (if (eq mode :flat)
+                 (decf remaining)
+                 (return t)))
+            ((fmt-softline-p current)
+             (unless (eq mode :flat)
+               (return t)))
+            ((fmt-hardline-p current)
+             (return t))
+            ((fmt-break-parent-p current)
+             nil)
+            ((fmt-hug-fence-p current)
+             (when rest-p
+               (return t)))
+            ((fmt-concat-p current)
+             (dolist (part (reverse (fmt-concat-parts current)))
+               (push (list 0 mode part rest-p) work)))
+            ((fmt-nest-p current)
+             (push (list 0 mode (fmt-nest-doc current) rest-p) work))
+            ((fmt-group-p current)
+             (let ((child-mode (if (gethash current forced-groups)
+                                   :break
+                                   :flat)))
+               (push (list 0 child-mode (fmt-group-doc current) rest-p) work)))
+            ((fmt-if-break-p current)
+             (let ((chosen (if (fmt-group-broken-p
+                                (fmt-if-break-group-id current)
+                                mode forced-ids broken-ids)
+                               (fmt-if-break-break-doc current)
+                               (fmt-if-break-flat-doc current))))
+               (push (list 0 mode chosen rest-p) work)))))))))
+
 (defun render-fmt-doc (doc width)
-  (let ((output (make-string-output-stream))
-        (col 0)
-        (pending-indent nil))
-    (labels ((write-indent ()
-               (when pending-indent
-                 (loop repeat pending-indent
-                       do (write-char #\Space output))
-                 (setf col pending-indent
-                       pending-indent nil)))
-             (write-text (text)
-               (when (plusp (length text))
-                 (write-indent)
-                 (write-string text output)
-                 (incf col (length text))))
-             (newline (indent)
-               (write-char #\Newline output)
-               (setf col indent
-                     pending-indent indent)))
-      (let ((stack (list (list 0 :break doc))))
-        (loop while stack
-              do (destructuring-bind (indent mode current) (pop stack)
-                   (cond
-                     ((fmt-text-p current)
-                      (write-text (fmt-text-text current)))
-                     ((fmt-line-p current)
-                      (if (eq mode :flat)
-                          (progn
-                            (write-indent)
-                            (write-char #\Space output)
-                            (incf col))
+  (multiple-value-bind (forced-groups forced-ids)
+      (fmt-compute-forced-breaks doc)
+    (let ((output (make-string-output-stream))
+          (col 0)
+          (pending-indent nil)
+          (broken-ids (make-hash-table :test #'eq)))
+      (labels ((write-indent ()
+                 (when pending-indent
+                   (loop repeat pending-indent
+                         do (write-char #\Space output))
+                   (setf col pending-indent
+                         pending-indent nil)))
+               (write-text (text)
+                 (when (plusp (length text))
+                   (write-indent)
+                   (write-string text output)
+                   (incf col (length text))))
+               (newline (indent)
+                 (write-char #\Newline output)
+                 (setf col indent
+                       pending-indent indent)))
+        (let ((stack (list (list 0 :break doc))))
+          (loop while stack
+                do (destructuring-bind (indent mode current) (pop stack)
+                     (cond
+                       ((fmt-text-p current)
+                        (write-text (fmt-text-text current)))
+                       ((fmt-line-p current)
+                        (if (eq mode :flat)
+                            (progn
+                              (write-indent)
+                              (write-char #\Space output)
+                              (incf col))
+                            (newline indent)))
+                       ((fmt-softline-p current)
+                        (unless (eq mode :flat)
                           (newline indent)))
-                     ((fmt-softline-p current)
-                      (unless (eq mode :flat)
-                        (newline indent)))
-                     ((fmt-hardline-p current)
-                      (newline indent))
-                     ((fmt-concat-p current)
-                      (dolist (part (reverse (fmt-concat-parts current)))
-                        (push (list indent mode part) stack)))
-                     ((fmt-nest-p current)
-                      (push (list (+ indent (fmt-nest-amount current))
-                                  mode
-                                  (fmt-nest-doc current))
-                            stack))
-                     ((fmt-group-p current)
-                      (let* ((child (fmt-group-doc current))
-                             (child-mode
-                               (if (eq mode :flat)
-                                   :flat
-                                   (let ((flat-width
-                                           (fmt-doc-flat-width
-                                            child (max 0 (- width col)))))
-                                     (if flat-width :flat :break)))))
-                        (push (list indent child-mode child) stack)))))))
-      (get-output-stream-string output))))
+                       ((fmt-hardline-p current)
+                        (newline indent))
+                       ((fmt-break-parent-p current)
+                        nil)
+                       ((fmt-hug-fence-p current)
+                        nil)
+                       ((fmt-concat-p current)
+                        (dolist (part (reverse (fmt-concat-parts current)))
+                          (push (list indent mode part) stack)))
+                       ((fmt-nest-p current)
+                        (push (list (+ indent (fmt-nest-amount current))
+                                    mode
+                                    (fmt-nest-doc current))
+                              stack))
+                       ((fmt-group-p current)
+                        (let* ((child (fmt-group-doc current))
+                               (id (fmt-group-id current))
+                               (forced-p (gethash current forced-groups))
+                               (child-mode
+                                 (cond
+                                   (forced-p :break)
+                                   ((eq mode :flat) :flat)
+                                   ((fmt-fits-p
+                                     (list indent :flat child)
+                                     stack
+                                     (- width col)
+                                     forced-groups
+                                     forced-ids
+                                     broken-ids)
+                                    :flat)
+                                   (t :break))))
+                          (when (and id (eq child-mode :break))
+                            (setf (gethash id broken-ids) t))
+                          (push (list indent child-mode child) stack)))
+                       ((fmt-if-break-p current)
+                        (let ((chosen (if (fmt-group-broken-p
+                                           (fmt-if-break-group-id current)
+                                           mode forced-ids broken-ids)
+                                          (fmt-if-break-break-doc current)
+                                          (fmt-if-break-flat-doc current))))
+                          (push (list indent mode chosen) stack)))))))
+        (get-output-stream-string output)))))
 
 ;;;; Comment attachment
 
@@ -468,23 +597,39 @@
                (otherwise (write-char character stream))))
     (write-char #\" stream)))
 
-(defun fmt-implicit-header (parameters constraints)
+(defun fmt-constrained-header-doc (open close parameters constraints &key group-id)
+  (let* ((param-docs (mapcar (lambda (parameter)
+                               (fmt-node parameter 0))
+                             parameters))
+         (constraint-docs (mapcar (lambda (constraint)
+                                    (fmt-node constraint 0))
+                                  constraints))
+         (params-part
+           (when param-docs
+             (fjoin (fconcat (ftext ",") (fline)) param-docs)))
+         (constraints-part
+           (when constraint-docs
+             (fconcat
+              (ftext "| ")
+              (fjoin (fconcat (fline) (ftext "& ")) constraint-docs)))))
+    (fgroup
+     (fconcat
+      (ftext open)
+      (fnest 2
+             (fconcat
+              (fsoftline)
+              params-part
+              (when (and params-part constraints-part)
+                (fline))
+              constraints-part))
+      (fsoftline)
+      (ftext close))
+     :id group-id)))
+
+(defun fmt-implicit-header (parameters constraints &key group-id)
   (if (and (null parameters) (null constraints))
       (fempty)
-      (fconcat
-       (ftext "<")
-       (fjoin (ftext ", ")
-              (mapcar (lambda (parameter)
-                        (fmt-node parameter 0))
-                      parameters))
-       (when constraints
-         (fconcat
-          (ftext " | ")
-          (fjoin (ftext " & ")
-                 (mapcar (lambda (constraint)
-                           (fmt-node constraint 0))
-                         constraints))))
-       (ftext ">"))))
+      (fmt-constrained-header-doc "<" ">" parameters constraints :group-id group-id)))
 
 (defun fmt-doc-breaks-p (doc)
   (not (null
@@ -510,7 +655,8 @@
 
 (defun fmt-delimited-doc (open close items
                           &key (padding :space) (layout :fit)
-                               (separator ",") render-core)
+                               (separator ",") render-core group-id
+                               (hug-fence-p nil))
   (let ((render-core
           (or render-core
               (lambda (node)
@@ -525,14 +671,13 @@
                (content
                  (fmt-delimited-items-doc items render-core separator))
                (doc
-                 (if (eq padding :none)
-                     (fconcat (ftext open) content (ftext close))
-                     (fconcat
-                      (ftext open)
-                      (fnest 2 (fconcat edge content))
-                      edge
-                      (ftext close)))))
-          (if expand-p doc (fgroup doc))))))
+                 (fconcat
+                  (ftext open)
+                  (when hug-fence-p (fhug-fence))
+                  (fnest 2 (fconcat edge content))
+                  edge
+                  (ftext close))))
+          (if expand-p doc (fgroup doc :id group-id))))))
 
 (defun fmt-block-doc (open close body &key (indent 2))
   (fconcat open
@@ -574,6 +719,7 @@
 (defun fmt-hug-body-p (body)
   (or (surface-sequence-p body)
       (surface-combination-p body)
+      (surface-combination-type-p body)
       (surface-record-update-p body)
       (surface-choice-p body)))
 
@@ -599,14 +745,17 @@
                       (surface-record-pattern-p pattern))))
        (fmt-node parameter 0)))))
 
-(defun fmt-parameter-list-doc (parameters &key implicit-p result-annotation)
+(defun fmt-parameter-list-doc (parameters &key implicit-p result-annotation group-id)
   (let ((bare (when (and (= 1 (length parameters))
                          (not implicit-p)
                          (null result-annotation))
                 (fmt-parameter-bare-doc (first parameters)))))
     (if bare
         bare
-        (fmt-delimited-doc "(" ")" parameters :padding :tight))))
+        (fmt-delimited-doc "(" ")" parameters
+                           :padding :tight
+                           :group-id group-id
+                           :hug-fence-p t))))
 
 (defun fmt-lambda-parameters-doc (node)
   (fmt-parameter-list-doc
@@ -708,9 +857,11 @@
         (fmt-grouped-body-lambda-doc node implicit)
         (fmt-prefix-body-doc
          head
-         (fmt-lambda-body-doc
-          body
-          :non-last (fmt-render-context-non-last-p context))
+         (fconcat
+          (fhug-fence)
+          (fmt-lambda-body-doc
+           body
+           :non-last (fmt-render-context-non-last-p context)))
          :style (fmt-body-style body)
          :indent 2))))
 
@@ -844,7 +995,8 @@
       (fmt-node (surface-application-function node) 80)
       (fmt-delimited-doc "(" ")"
                          (surface-application-arguments node)
-                         :padding :tight)))
+                         :padding :tight
+                         :hug-fence-p t)))
     (surface-rewrite-block
      (fmt-delimited-doc "rewrite {" "}"
                         (surface-rewrite-block-items node)
@@ -854,7 +1006,7 @@
       (fmt-node (surface-implicit-application-function node) 80)
       (fmt-delimited-doc "<" ">"
                          (surface-implicit-application-arguments node)
-                         :padding :none)))
+                         :padding :tight)))
     (surface-prefix
      (fconcat
       (ftext (surface-prefix-operator node))
@@ -897,20 +1049,34 @@
     (surface-lambda
      (fmt-lambda-doc node context))
     (surface-function-type
-     (let* ((implicit (fmt-implicit-header
+     (let* ((implicit-gid (gensym "FN-IMPLICIT-"))
+            (params-gid (gensym "FN-PARAMS-"))
+            (implicit (fmt-implicit-header
                        (surface-function-type-implicit-parameters node)
-                       (surface-function-type-implicit-constraints node)))
+                       (surface-function-type-implicit-constraints node)
+                       :group-id implicit-gid))
             (parameter-doc
               (fmt-parameter-list-doc
                (surface-function-type-parameters node)
                :implicit-p (or (surface-function-type-implicit-parameters node)
-                               (surface-function-type-implicit-constraints node))))
-            (result (fmt-node (surface-function-type-result node) 0)))
-       (fmt-prefix-body-doc
-        (fconcat implicit parameter-doc (ftext " ->"))
-        result
-        :style :fit
-        :indent 2)))
+                               (surface-function-type-implicit-constraints node))
+               :group-id params-gid))
+            (result-node (surface-function-type-result node))
+            (result (fmt-node result-node 0)))
+       (if (fmt-hug-body-p result-node)
+           (fconcat implicit parameter-doc (ftext " -> ") result)
+           (fgroup
+            (fconcat
+             implicit
+             parameter-doc
+             (ftext " ->")
+             (fnest 2
+                    (fconcat
+                     (fif-break
+                      (ftext " ")
+                      (fif-break (ftext " ") (fline) implicit-gid)
+                      params-gid)
+                     result)))))))
     (surface-pattern-parameter
      (let ((annotation (surface-pattern-parameter-annotation node)))
        (if annotation
@@ -946,22 +1112,26 @@
       (fmt-branch-block-doc (surface-match-branches node))))
     (surface-let
      (let* ((pattern (fmt-node (surface-let-pattern node) 0))
-            (value (fmt-node (surface-let-value node) 0))
+            (value-node (surface-let-value node))
+            (value (fmt-node value-node 0))
             (else-branch (surface-let-else-branch node))
             (body (fmt-node (surface-let-body node) 6))
             (head
-              (fconcat
-               (ftext (if (surface-let-threaded-p node) "let! " "let "))
-               pattern
-               (ftext " = ")
-               value
-               (when else-branch
-                 (fconcat
-                  (ftext (if (surface-let-else-handler-p node)
-                             " else! "
-                             " else "))
-                  (fmt-node else-branch 0)))
-               (ftext " in"))))
+              (fgroup
+               (fconcat
+                (ftext (if (surface-let-threaded-p node) "let! " "let "))
+                pattern
+                (ftext " = ")
+                value
+                (when else-branch
+                  (fnest 2
+                         (fconcat
+                          (fline)
+                          (ftext (if (surface-let-else-handler-p node)
+                                     "else! "
+                                     "else "))
+                          (fmt-node else-branch 0))))
+                (ftext " in")))))
        (fmt-prefix-body-doc head body :style :break :indent 0)))
     (surface-where
      (fconcat
@@ -983,10 +1153,11 @@
     (surface-oracle
      (let ((annotation (surface-oracle-annotation node)))
        (if (and annotation (not (surface-oracle-separated-p node)))
-           (fconcat (ftext (surface-oracle-name node))
-                    (ftext ": ")
-                    (fmt-node annotation 0)
-                    (ftext " = oracle"))
+           (fgroup
+            (fconcat (ftext (surface-oracle-name node))
+                     (ftext ": ")
+                     (fmt-node annotation 0)
+                     (ftext " = oracle")))
            (fconcat (ftext (surface-oracle-name node))
                     (ftext " = oracle")))))
     (surface-import
@@ -1099,14 +1270,9 @@
      (let* ((parameters (surface-interface-parameters node))
             (constraints (surface-interface-constraints node)))
        (fconcat
-        (ftext "interface (")
-        (fjoin (ftext ", ") (mapcar (lambda (parameter) (fmt-node parameter 0)) parameters))
-        (when constraints
-          (fconcat (ftext " | ")
-                   (fjoin (ftext " & ")
-                          (mapcar (lambda (constraint) (fmt-node constraint 0))
-                                  constraints))))
-        (ftext ") => ")
+        (ftext "interface ")
+        (fmt-constrained-header-doc "(" ")" parameters constraints)
+        (ftext " => ")
         (fmt-node (surface-interface-body node) 0))))
     (surface-impl
      (fconcat (ftext "impl ")
@@ -1128,13 +1294,14 @@
                     (fmt-node body 0)))))
     (surface-combination
      (fmt-delimited-doc "{" "}" (surface-combination-keys node)
-                        :padding :space))
+                        :padding :space :hug-fence-p t))
     (surface-record-update
      (let* ((base (surface-record-update-base node))
             (items (cons base (surface-record-update-updates node))))
        (fmt-delimited-doc
         "{" "}" items
         :padding :space
+        :hug-fence-p t
         :render-core
         (lambda (item)
           (if (eq item base)
@@ -1143,7 +1310,7 @@
               (fmt-node-core item 0 nil))))))
     (surface-combination-type
      (fmt-delimited-doc "{" "}" (surface-combination-type-keys node)
-                        :padding :space))
+                        :padding :space :hug-fence-p t))
     (surface-newtype
      (fconcat (ftext "newtype ") (fmt-node (surface-newtype-type node) 80)))
     (surface-total
@@ -1187,7 +1354,7 @@
            (fmt-delimited-doc "{" "}" proof-types :padding :space))))))
     (surface-sequence
      (fmt-delimited-doc "[" "]" (surface-sequence-elements node)
-                        :padding :tight))
+                        :padding :tight :hug-fence-p t))
     (surface-branches
      (if (surface-branches-block-p node)
          (fmt-block-doc

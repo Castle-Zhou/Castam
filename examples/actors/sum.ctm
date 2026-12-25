@@ -3,9 +3,10 @@ C = choice { Count(Int) }
 sendCount: (Actor(C), linear C, affine IO) -> { result: Unit, io: affine IO }
 sendCount = (a, m, io) =>
   do (io) {
-    let! @Sent = actorSend<C>(a, m, io) else! @Closed(m1) =>
-      let @Count(_) = m1 in
-      os.printlnErr("actor closed before receiving message", io) in
+    let! @Sent = actorSend<C>(a, m, io)
+      else! @Closed(m1) =>
+        let @Count(_) = m1 in
+        os.printlnErr("actor closed before receiving message", io) in
     { result = {}, io = io }
   }
 

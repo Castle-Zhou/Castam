@@ -10,13 +10,19 @@ HashMap: (K: Type, V: Type) -> Type
 HashMap = (K: Type, V: Type) =>
   newtype { same: (K, K) -> Bool, hashKey: K -> Int, buckets: BucketMap(K, V) }
 
-hashMapParts: <K: Type, V: Type>(HashMap(K, V)) ->
-  { same: (K, K) -> Bool, hashKey: K -> Int, buckets: BucketMap(K, V) }
+hashMapParts: <K: Type, V: Type>(HashMap(K, V)) -> {
+  same: (K, K) -> Bool,
+  hashKey: K -> Int,
+  buckets: BucketMap(K, V)
+}
 hashMapParts = <K: Type, V: Type>(m) =>
   m as { same: (K, K) -> Bool, hashKey: K -> Int, buckets: BucketMap(K, V) }
 
-hashMapFromParts: <K: Type, V: Type>((K, K) -> Bool, K -> Int, BucketMap(K, V)) ->
-  HashMap(K, V)
+hashMapFromParts: <K: Type, V: Type>(
+  (K, K) -> Bool,
+  K -> Int,
+  BucketMap(K, V)
+) -> HashMap(K, V)
 hashMapFromParts = <K: Type, V: Type>(same, hashKey, buckets) =>
   { same = same, hashKey = hashKey, buckets = buckets } as HashMap(K, V)
 

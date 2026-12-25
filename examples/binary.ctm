@@ -35,11 +35,15 @@ main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ world, io, args } = os.start(w0) in
   do (io, world) {
-    let @Ok(value) = parseInput(args) else! @Err(message) =>
-      do (io) {
-        let! _ = os.println("usage: binary [non-negative-int]\n" + message, io) in
-        os.exitFailure(world, 1, io)
-      } in
+    let @Ok(value) = parseInput(args)
+      else! @Err(message) =>
+        do (io) {
+          let! _ = os.println(
+            "usage: binary [non-negative-int]\n" + message,
+            io
+          ) in
+          os.exitFailure(world, 1, io)
+        } in
     let text = show(value) + " = " + bitsString(natToBin(intMeasure(value))) in
     let! _ = os.println(text, io) in
     os.exit(world, io)

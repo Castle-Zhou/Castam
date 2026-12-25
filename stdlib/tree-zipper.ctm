@@ -17,8 +17,10 @@ TreePath <- (A: Type) => choice {
 TreeZipper: (A: Type) -> Type
 TreeZipper = (A: Type) => newtype { tree: Tree(A), path: TreePath(A) }
 
-treeZipperParts: <A: Type>(TreeZipper(A)) ->
-  { tree: Tree(A), path: TreePath(A) }
+treeZipperParts: <A: Type>(TreeZipper(A)) -> {
+  tree: Tree(A),
+  path: TreePath(A)
+}
 treeZipperParts = <A: Type>(z) => z as { tree: Tree(A), path: TreePath(A) }
 
 fromTree: <A: Type>(Tree(A)) -> TreeZipper(A)
@@ -76,9 +78,10 @@ right = <A: Type>(z) =>
     @AtRoot => None,
     @WentLeft(right, value, rest) =>
       Some(
-        { tree = right, path = WentRight(parts.tree, value, rest) } as TreeZipper(
-          A
-        )
+        {
+          tree = right,
+          path = WentRight(parts.tree, value, rest)
+        } as TreeZipper(A)
       ),
     @WentRight(_, _, _) => None
   }

@@ -20,8 +20,10 @@ snoc = <A: Type>(s, x) => FT.snoc<A>(seqTree<A>(s), x) as Sequence(A)
 index: <A: Type>(Sequence(A), Nat) -> Maybe(A)
 index = <A: Type>(s, n) => FT.index<A>(seqTree<A>(s), n)
 
-splitAt: <A: Type>(Sequence(A), Nat) ->
-  { left: Sequence(A), right: Sequence(A) }
+splitAt: <A: Type>(Sequence(A), Nat) -> {
+  left: Sequence(A),
+  right: Sequence(A)
+}
 splitAt = <A: Type>(s, n) =>
   let parts = FT.splitAt<A>(seqTree<A>(s), n) in
   { left = parts.left as Sequence(A), right = parts.right as Sequence(A) }

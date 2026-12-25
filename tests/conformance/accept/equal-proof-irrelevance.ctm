@@ -13,6 +13,5 @@ localSwap: (
   p: Equal(plus(n, Z), n),
   q: Equal(plus(n, Z), n),
   v: P(p)
-) ->
-  P(q)
+) -> P(q)
 localSwap = (n, P, p, q, v) => v

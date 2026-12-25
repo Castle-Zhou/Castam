@@ -50,10 +50,8 @@ addUrgent = (job, state) => {
 
 printNext: SpoolState -> Step
 printNext = state =>
-  let @Some(popped) = D.popFront<PrintJob>(state.tray) else {
-    state = state,
-    message = "nothing to print"
-  } in
+  let @Some(popped) = D.popFront<PrintJob>(state.tray)
+    else { state = state, message = "nothing to print" } in
   let nextState = {
     ...state,
     tray = popped.next,
@@ -63,10 +61,8 @@ printNext = state =>
 
 cancelLast: SpoolState -> Step
 cancelLast = state =>
-  let @Some(popped) = D.popBack<PrintJob>(state.tray) else {
-    state = state,
-    message = "nothing to cancel"
-  } in
+  let @Some(popped) = D.popBack<PrintJob>(state.tray)
+    else { state = state, message = "nothing to cancel" } in
   let nextState = {
     ...state,
     tray = popped.next,
@@ -76,10 +72,8 @@ cancelLast = state =>
 
 restoreLast: SpoolState -> Step
 restoreLast = state =>
-  let @Some(popped) = St.pop<PrintJob>(state.cancelled) else {
-    state = state,
-    message = "no cancelled jobs"
-  } in
+  let @Some(popped) = St.pop<PrintJob>(state.cancelled)
+    else { state = state, message = "no cancelled jobs" } in
   let nextState = {
     ...state,
     tray = D.pushBack<PrintJob>(state.tray, popped.value),
@@ -103,8 +97,10 @@ applyCommand = (command, state) =>
     @RestoreLast => restoreLast(state)
   }
 
-runScript: (List(Command), SpoolState, List(String)) ->
-  { state: SpoolState, log: List(String) }
+runScript: (List(Command), SpoolState, List(String)) -> {
+  state: SpoolState,
+  log: List(String)
+}
 runScript <- (commands, state, log) =>
   match (commands) {
     @Nil => { state = state, log = log },
