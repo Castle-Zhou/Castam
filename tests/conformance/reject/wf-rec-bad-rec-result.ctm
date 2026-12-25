@@ -1,11 +1,15 @@
 BadF: Nat -> Type
-BadF = (n) => n |> ((@Z) => Unit <| (@S(_)) => Void)
+BadF = n =>
+  n |> (
+    @Z => Unit
+    <| @S(_) => Void
+  )
 
 badStep: (x: Nat, rec: (y: Nat, erase Equal(S(y), x)) -> Void) -> BadF(x)
 badStep = (x, rec) =>
   x |> (
-    (@Z) => {}
-    <| (@S(k)) => rec(k, Refl)
+    @Z => {}
+    <| @S(k) => rec(k, Refl)
   )
 
 exploit: Void

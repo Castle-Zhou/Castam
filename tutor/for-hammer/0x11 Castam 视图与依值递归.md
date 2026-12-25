@@ -2,18 +2,18 @@
 
 ## 匹配中间结果
 
-有时需要匹配的不是函数参数，而是一个中间计算的结果。把表达式送入管道，就可以直接对它做模式匹配：
+有时需要匹配的不是函数参数，而是一个中间计算的结果。直接用 `match` 就可以对表达式的结果做模式匹配：
 
 ```ctm
 describeHalf: Nat -> String
-describeHalf = (n) =>
-  half(n) |> (
-    (@Z) => "small"
-    <| (@S(_)) => "large"
-  )
+describeHalf = n =>
+  match (half(n)) {
+    @Z => "small",
+    @S(_) => "large"
+  }
 ```
 
-多个中间结果可以先组成组合，再一次解构。嵌套的中间匹配也可以写成嵌套管道。这里不需要额外的匹配语法。
+需要同时匹配多个中间结果时，直接把它们一起放进 `match (e1, e2) { ... }` 即可。
 
 ## 视图与构造子 proof 尾部
 
@@ -46,23 +46,23 @@ Equal(plus(h, h), n)
 ```ctm
 parity: (n: Nat) -> Parity(n)
 parity <-
-  (@Z) => Even(Z)
-  <| (@S(Z)) => Odd(Z)
-  <| (@S(S(k))) =>
-    parity(k) |> (
-      (@Even(h) proof { p }) =>
+  @Z => Even(Z)
+  <| @S(Z) => Odd(Z)
+  <| @S(S(k)) =>
+    match (parity(k)) {
+      @Even(h) proof { p } =>
         let _ = trans(
           cong(S, plusS(h, h)),
           cong(S, cong(S, p))
         ) in
-        Even(S(h))
-      <| (@Odd(h) proof { p }) =>
+        Even(S(h)),
+      @Odd(h) proof { p } =>
         let _ = trans(
           cong(S, cong(S, plusS(h, h))),
           cong(S, cong(S, p))
         ) in
         Odd(S(h))
-    )
+    }
 ```
 
 构造调用处只写运行时参数：`Even(Z)`、`Odd(Z)`、`Even(S(h))` 和 `Odd(S(h))`。背后的证明参数由编译器的证明求解器自动填充：
@@ -74,11 +74,11 @@ parity <-
 
 ```ctm
 halfOf: (n: Nat) -> Nat
-halfOf = (n) =>
-  parity(n) |> (
-    (@Even(h)) => h
-    <| (@Odd(h)) => h
-  )
+halfOf = n =>
+  match (parity(n)) {
+    @Even(h) => h,
+    @Odd(h) => h
+  }
 ```
 
 即使省略了 `proof { ... }`，隐藏证明仍然会自动进入该分支的验证上下文：证明求解器可以直接按类型取用它，`impossible` 也能利用它排除不可达分支。
@@ -110,17 +110,17 @@ halfLessOdd: (k: Nat, h: Nat,
 ```ctm
 natToBinView: total (Nat -> List(Bool))
 natToBinView <-
-  (@Z) => Nil
-  <| (@S(Z)) => Cons(True, Nil)
+  @Z => Nil
+  <| @S(Z) => Cons(True, Nil)
   <| (whole @ S(S(k))) =>
-    parity(whole) |> (
-      (@Even(h) proof { p }) =>
+    match (parity(whole)) {
+      @Even(h) proof { p } =>
         let _ = halfLessEven(k, h, p) in
-        Cons(False, natToBinView(h))
-      <| (@Odd(h) proof { p }) =>
+        Cons(False, natToBinView(h)),
+      @Odd(h) proof { p } =>
         let _ = halfLessOdd(k, h, p) in
         Cons(True, natToBinView(h))
-    )
+    }
 
 proof natToBinView = {
   decreases = (n) => n

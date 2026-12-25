@@ -3,11 +3,11 @@ ack = wfRec(
   wfLexNat,
   (m, n, rec) =>
     m |> (
-      (@Z) => S(n)
-      <| (@S(m1)) =>
+      @Z => S(n)
+      <| @S(m1) =>
         n |> (
-          (@Z) => rec(m1, S(Z), LexLeft(Refl))
-          <| (@S(n1)) =>
+          @Z => rec(m1, S(Z), LexLeft(Refl))
+          <| @S(n1) =>
             rec(m1, rec(S(m1), n1, LexRight(Refl, Refl)), LexLeft(Refl))
         )
     )

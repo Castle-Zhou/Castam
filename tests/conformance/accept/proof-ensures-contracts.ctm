@@ -15,7 +15,8 @@ myRev = <A: Type>(xs) => myRevAcc<A>(xs, Nil)
 proof myRev = {
   ensures: Equal(length(result), length(xs)) = revLen
 } where {
-  revAccLen: <A: Type>(xs: List(A), acc: List(A)) -> Equal(length(myRevAcc<A>(xs, acc)), plus(length(xs), length(acc)))
+  revAccLen: <A: Type>(xs: List(A), acc: List(A)) ->
+    Equal(length(myRevAcc<A>(xs, acc)), plus(length(xs), length(acc)))
   revAccLen <- <A: Type>(
     (@Nil, acc) => Refl
     <| (@Cons(x, xs), acc) =>
@@ -23,8 +24,7 @@ proof myRev = {
   )
 
   revLen: <A: Type>(xs: List(A)) -> Equal(length(myRev<A>(xs)), length(xs))
-  revLen = <A: Type>(xs) =>
-    trans(revAccLen<A>(xs, Nil), plusZRight(length(xs)))
+  revLen = <A: Type>(xs) => trans(revAccLen<A>(xs, Nil), plusZRight(length(xs)))
 }
 
 wrapDirect: <A: Type>(xs: List(A)) -> SameLen<A>(xs)
@@ -36,33 +36,33 @@ wrapLet = <A: Type>(xs) =>
   MkSameLen(ys)
 
 idResult: (result: Nat) -> Nat
-idResult = (result) => result
+idResult = result => result
 
 proof idResult = {
   ensures (r): Equal(r, result) = Refl
 }
 
 IsZero: Nat -> Type
-IsZero = (n) => choice { MkZero proof { Equal(n, Z) } }
+IsZero = n => choice { MkZero proof { Equal(n, Z) } }
 
 cdStep: (x: Nat, rec: (y: Nat, erase Pred(y, x)) -> Nat) -> Nat
 cdStep = (x, rec) =>
   x |> (
-    (@Z) => Z
-    <| (@S(k)) => rec(k, Refl)
+    @Z => Z
+    <| @S(k) => rec(k, Refl)
   )
 
 countDown: total ((n: Nat) -> Nat)
-countDown = (n) => wfRec(wfPred, cdStep)(n)
+countDown = n => wfRec(wfPred, cdStep)(n)
 
 countDownZero: (n: Nat) -> Equal(countDown(n), Z)
 countDownZero <-
-  (@Z) => Refl
-  <| (@S(k)) => rewrite(wfRecUnfold(wfPred, cdStep, S(k)), countDownZero(k))
+  @Z => Refl
+  <| @S(k) => rewrite(wfRecUnfold(wfPred, cdStep, S(k)), countDownZero(k))
 
 proof countDown = {
   ensures: Equal(result, Z) = countDownZero
 }
 
 mkZeroFromCd: (n: Nat) -> IsZero(countDown(n))
-mkZeroFromCd = (n) => MkZero
+mkZeroFromCd = n => MkZero

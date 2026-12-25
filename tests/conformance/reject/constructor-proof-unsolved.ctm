@@ -1,5 +1,5 @@
 Parity: Nat -> Type
-Parity = (n) => choice {
+Parity = n => choice {
   Even(half: Nat) proof { Equal(plus(half, half), n) },
   Odd(half: Nat) proof { Equal(S(plus(half, half)), n) }
 }

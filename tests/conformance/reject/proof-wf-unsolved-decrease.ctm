@@ -1,7 +1,5 @@
 badDec: total (Nat -> Nat)
-badDec <-
-  (@Z) => Z
-  <| (@S(k)) => badDec(S(k))
+badDec <- @Z => Z <| @S(k) => badDec(S(k))
 
 proof badDec = {
   acc = wfPred

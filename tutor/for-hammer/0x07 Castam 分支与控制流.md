@@ -8,8 +8,8 @@
 
 ```ctm
 not: Bool -> Bool =
-  (@False) => True
-  <| (@True) => False
+  @False => True
+  <| @True => False
 ```
 
 对 `Bool` 类型也有一套逻辑运算符。`&&` 表示逻辑与，`||` 表示逻辑或，`!` 表示逻辑非。`!`、`&&`、`||` 和 `if` 都是 `Bool` 上的语法糖，编译器把它们降为 `Bool` 的 `case`；`if` 只求值选中的分支，`&&` 和 `||` 保持短路。

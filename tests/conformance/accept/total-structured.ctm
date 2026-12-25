@@ -1,2 +1,2 @@
 plus2: total (Nat -> Nat)
-plus2 <- (@Z) => Z <| (@S(k)) => S(plus2(k))
+plus2 <- @Z => Z <| @S(k) => S(plus2(k))

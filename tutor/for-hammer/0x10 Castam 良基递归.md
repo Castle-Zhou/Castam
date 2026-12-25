@@ -92,10 +92,8 @@ Pred = (y, x) => Equal(S(y), x)
 ```ctm
 wfPred: (n: Nat) -> Acc(Pred, n)
 wfPred <-
-  (@Z) =>
-    AccIntro((y, p) => p |> ((@Refl) => impossible))
-
-  <| (@S(k)) =>
+  @Z => AccIntro((y, p) => p |> (@Refl => impossible))
+  <| @S(k) =>
     AccIntro((y, p) =>
       rewrite(
         sym(sInjective(p)),
@@ -212,15 +210,15 @@ natToBin: total (Nat -> List(Bool))
 natToBin = measureRec(
   n => n,
   (n, rec) =>
-    n |> (
-      (@Z) => Nil
-      <| (@S(Z)) => Cons(True, Nil)
-      <| (whole @ S(S(k))) =>
+    match (n) {
+      @Z => Nil,
+      @S(Z) => Cons(True, Nil),
+      (whole @ S(S(k))) =>
         Cons(
           isOdd(whole),
           rec(half(whole), halfLess(k))
         )
-    )
+    }
 )
 ```
 
@@ -377,18 +375,17 @@ logFloorLoop: total (LogCall -> Nat)
 logFloorLoop = measureRec(
   logMeasure,
   (call, rec) =>
-    call |> (
-      (@LogFloor(n)) =>
-        n |> (
-          (@Z) => Z
-          <| (@S(Z)) => Z
-          <| (@S(S(k))) =>
+    match (call) {
+      @LogFloor(n) =>
+        match (n) {
+          @Z => Z,
+          @S(Z) => Z,
+          @S(S(k)) =>
             rec(LogFloorSucc(half(n)), logHalfLess(k))
-        )
-
-      <| (@LogFloorSucc(n)) =>
+        },
+      @LogFloorSucc(n) =>
         S(rec(LogFloor(n), logSuccLess(n)))
-    )
+    }
 )
 
 logFloor: total (Nat -> Nat)
@@ -443,11 +440,11 @@ factorialTotal: total (Int -> Int)
 factorialTotal = measureRec(
   intMeasure,
   (n, rec) =>
-    decPositive(n) |> (
-      (@No(_)) => 1
-      <| (@Yes(p)) =>
+    match (decPositive(n)) {
+      @No(_) => 1,
+      @Yes(p) =>
         n * rec(n - 1, intMeasureStep(n, p))
-    )
+    }
 )
 ```
 

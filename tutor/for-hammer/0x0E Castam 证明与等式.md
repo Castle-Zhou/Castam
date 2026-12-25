@@ -276,10 +276,10 @@ decEq12 = No(no12)
 
 ```ctm
 noZS: (n: Nat, Equal(S(n), Z)) -> Void
-noZS = (n, p) => p |> ((@Refl) => impossible)
+noZS = (n, p) => p |> (@Refl => impossible)
 
 noSZ: (n: Nat, Equal(Z, S(n))) -> Void
-noSZ = (n, p) => p |> ((@Refl) => impossible)
+noSZ = (n, p) => p |> (@Refl => impossible)
 ```
 
 `@Refl` 匹配时 `Z` 和 `S(k)` 归约后不同，这个分支不可能，所以用 `impossible`。`sInjective` 则说明 `S` 是单射（证明思路如下）：
@@ -300,10 +300,10 @@ decEqNat <-
   <| (@Z, @S(k)) => No(p => noSZ(k, p))
   <| (@S(k), @Z) => No(p => noZS(k, p))
   <| (@S(k), @S(j)) =>
-    decEqNat(k, j) |> (
-      (@Yes(p)) => Yes(cong(S, p))
-      <| (@No(c)) => No(p2 => c(sInjective(p2)))
-    )
+    match (decEqNat(k, j)) {
+      @Yes(p) => Yes(cong(S, p)),
+      @No(c) => No(p2 => c(sInjective(p2)))
+    }
 ```
 
 `Z` / `Z` 直接 `Yes(Refl)`。`Z` / `S(k)` 和 `S(k)` / `Z` 分别用 `noSZ` / `noZS` 包装反证。`S(k)` / `S(j)` 先递归判定 `k` 和 `j`。`Yes(p)` 时用 `cong(S, p)` 得到 `Equal(S(k), S(j))` 的证明；`No(c)` 时用 `sInjective` 从 `Equal(S(k), S(j))` 反证中提取 `Equal(k, j)` 交给 `c`，得到 `Void`。

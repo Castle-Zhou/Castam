@@ -1,7 +1,7 @@
 badEsc: total (Nat -> Nat)
 badEsc <-
-  (@Z) => Z
-  <| (@S(k)) =>
+  @Z => Z
+  <| @S(k) =>
     let f = badEsc in
     f(k)
 

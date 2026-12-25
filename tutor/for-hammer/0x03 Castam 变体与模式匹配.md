@@ -94,7 +94,7 @@ map(xs, @None => 0 <| @Some(n) => n)
 
 ```ctm
 boundBox: Shape -> Shape =
-  (@Circle(r)) => Rectangle(2 * r, 2 * r)
+  @Circle(r) => Rectangle(2 * r, 2 * r)
   <| (rect @ Rectangle(w, h)) => rect
 ```
 
@@ -108,8 +108,8 @@ orElse: (MaybeInt, MaybeInt) -> MaybeInt =
   <| (_, b) => b
 
 describe: Shape -> String =
-  (@Circle(_)) => "circle"
-  <| (@Rectangle(_, _)) => "rectangle"
+  @Circle(_) => "circle"
+  <| @Rectangle(_, _) => "rectangle"
 ```
 
 ### 组合匹配

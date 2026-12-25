@@ -210,8 +210,8 @@ get = <A>(sv, i) => index(sv.n, i, sv.vec)
 ```ctm
 sizedHead: <A: Type>(SizedVect(A)) -> Maybe(A)
 sizedHead = <A>(sv) =>
-  sv.vec |> (
-    (@Nil) => None
-    <| (@Cons(car, _)) => Some(car)
-  )
+  match (sv.vec) {
+    @Nil => None,
+    @Cons(car, _) => Some(car)
+  }
 ```

@@ -15,7 +15,8 @@ myRev = <A: Type>(xs) => myRevAcc<A>(xs, Nil)
 proof myRev = {
   ensures: Equal(length(result), length(xs)) = revLen
 } where {
-  revAccLen: <A: Type>(xs: List(A), acc: List(A)) -> Equal(length(myRevAcc<A>(xs, acc)), plus(length(xs), length(acc)))
+  revAccLen: <A: Type>(xs: List(A), acc: List(A)) ->
+    Equal(length(myRevAcc<A>(xs, acc)), plus(length(xs), length(acc)))
   revAccLen <- <A: Type>(
     (@Nil, acc) => Refl
     <| (@Cons(x, xs), acc) =>
@@ -23,8 +24,7 @@ proof myRev = {
   )
 
   revLen: <A: Type>(xs: List(A)) -> Equal(length(myRev<A>(xs)), length(xs))
-  revLen = <A: Type>(xs) =>
-    trans(revAccLen<A>(xs, Nil), plusZRight(length(xs)))
+  revLen = <A: Type>(xs) => trans(revAccLen<A>(xs, Nil), plusZRight(length(xs)))
 }
 
 wrapLet: <A: Type>(xs: List(A)) -> SameLen<A>(xs)
@@ -33,5 +33,4 @@ wrapLet = <A: Type>(xs) =>
   MkSameLen(ys)
 
 main: () -> Nat
-main = () =>
-  wrapLet<Int>([1, 2, 3, 4]) |> ((@MkSameLen(items)) => length(items))
+main = () => wrapLet<Int>([1, 2, 3, 4]) |> (@MkSameLen(items) => length(items))

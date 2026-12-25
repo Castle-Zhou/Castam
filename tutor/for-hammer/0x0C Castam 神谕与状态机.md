@@ -127,13 +127,13 @@ main = (w0) =>
 
 ```ctm
 readHello: affine IO -> { result: Unit, io: affine IO }
-readHello = (io) =>
+readHello = io =>
   let @{ line = result, io1 = io } = os.readLine(io) in
-  line |> (
-    (@Line(text)) => os.print("Hello " + text, io1)
-    <| (@Eof) => { result = {}, io = io1 }
-    <| (@Failed(_)) => { result = {}, io = io1 }
-  )
+  match (line) {
+    @Line(text) => os.print("Hello " + text, io1),
+    @Eof => { result = {}, io = io1 },
+    @Failed(_) => { result = {}, io = io1 }
+  }
 ```
 
 ## 令牌穿线
@@ -169,14 +169,14 @@ main = (w0) =>
 
 ```ctm
 readHello: affine IO -> { result: Unit, io: affine IO }
-readHello = (io) =>
+readHello = io =>
   do (io) {
     let! line = os.readLine(io) in
-    line |> (
-      (@Line(text)) => os.print("Hello " + text, io)
-      <| (@Eof) => { result = {}, io = io }
-      <| (@Failed(_)) => { result = {}, io = io }
-    )
+    match (line) {
+      @Line(text) => os.print("Hello " + text, io),
+      @Eof => { result = {}, io = io },
+      @Failed(_) => { result = {}, io = io }
+    }
   }
 ```
 
@@ -188,11 +188,11 @@ printLine = (reader, io) =>
   do (io, reader) {
     let! line = os.reader.readLine(reader, io) in
     let! _ = os.reader.close(reader, io) in
-    line |> (
-      (@Line(text)) => os.print(text, io)
-      <| (@Eof) => { result = {}, io = io }
-      <| (@Failed(_)) => { result = {}, io = io }
-    )
+    match (line) {
+      @Line(text) => os.print(text, io),
+      @Eof => { result = {}, io = io },
+      @Failed(_) => { result = {}, io = io }
+    }
   }
 ```
 
@@ -261,11 +261,11 @@ tryOpen: affine DoorWorld(Closed) ->
          choice { Opened(affine DoorWorld(Open)), Jammed(affine DoorWorld(Closed)) }
 
 tryOpenProg: affine DoorWorld(Closed) -> affine DoorWorld(Closed)
-tryOpenProg = (d0) =>
-  d0 |> tryOpen |> (
-    (@Opened(d1)) => d1 |> close
-    <| (@Jammed(d2)) => d2
-  )
+tryOpenProg = d0 =>
+  match (tryOpen(d0)) {
+    @Opened(d1) => close(d1),
+    @Jammed(d2) => d2
+  }
 ```
 
 `tryOpenProg` 会根据 `tryOpen` 的结果选择不同的执行路径。但最终只会有一个令牌返回，不会复制令牌。
@@ -316,15 +316,15 @@ ejectCard: (s: ATMState, HasCard(s), affine ATMWorl(s)) -> affine ATMWorl(Ready)
 
 ```ctm
 atm: affine ATMWorl(Ready) -> affine ATMWorl(Ready)
-atm = (d0) =>
-  let @ = { d1 = insertCard(d0) } in
+atm = d0 =>
+  let d1 = insertCard(d0) in
   let @{ pin, d2 = next } = getPIN(d1) in
-  checkPIN(d2, pin) |> (
-    (@Correct(d3)) =>
+  match (checkPIN(d2, pin)) {
+    @Correct(d3) =>
       let @{ amount, d4 = next } = getAmount(d3) in
-        ejectCard(Session, {}, dispense(d4, amount))
-    <| (@Incorrect(d3)) => ejectCard(CardInserted, {}, d3)
-  )
+      ejectCard(Session, {}, dispense(d4, amount)),
+    @Incorrect(d3) => ejectCard(CardInserted, {}, d3)
+  }
 ```
 
 可以发现，Castam 的标准库与世界操作统一采用扁平非柯里化与 data-first 签名：状态机/句柄主体通常排在第一参数，业务参数在中间，附带 `affine IO` 时放在最后一位；依赖参数（如上例 `ejectCard` 中的 `s`）保持在被引用参数之前。
@@ -358,24 +358,24 @@ bad = (d0) =>
 DoorState = choice { Closed, Open }
 
 PureWorld: DoorState -> Type
-PureWorld <- (@Closed) => choice { PureClosed(List(String)) }
-  <| (@Open) => choice { PureOpen(List(String)) }
+PureWorld <-
+  @Closed => choice { PureClosed(List(String)) }
+  <| @Open => choice { PureOpen(List(String)) }
 
 pureInitial: affine PureWorld(Closed) = PureClosed(Nil)
 
 pureOpen: affine PureWorld(Closed) -> affine PureWorld(Open)
-pureOpen = (w) =>
-  w |> ( (@PureClosed(log)) => PureOpen(Cons("open", log)) )
+pureOpen = w => w |> (@PureClosed(log) => PureOpen(Cons("open", log)))
 ```
 
 `PureWorld(Closed)` 和 `PureWorld(Open)` 是不同类型，`pureOpen` 只能作用在关着的纯世界上。测试时可以这样读出日志：
 
 ```ctm
 pureLog: affine PureWorld(Closed) -> List(String)
-pureLog = (w) => w |> ( (@PureClosed(log)) => log )
+pureLog = w => w |> (@PureClosed(log) => log)
 
 pureLogOpen: affine PureWorld(Open) -> List(String)
-pureLogOpen = (w) => w |> ( (@PureOpen(log)) => log )
+pureLogOpen = w => w |> (@PureOpen(log) => log)
 
 pureLogOpen(pureOpen(pureInitial)) // Cons("open", Nil)
 ```
@@ -436,15 +436,16 @@ C = choice { Count(Int) }
 
 sendCount: (Actor(C), linear C, affine IO) -> affine IO
 sendCount = (a, m, io) =>
-  let r = actorSend<C>(a, m, io) in
-  let @{ res = result, io1 = io } = r in
-  res |> (
-    (@Sent) => io1
-    <| (@Closed(m1)) => let @Count(_) = m1 in io1
-  )
+  let @{ res = result, io1 = io } = actorSend<C>(a, m, io) in
+  match (res) {
+    @Sent => io1,
+    @Closed(m1) =>
+      let @Count(_) = m1 in
+      io1
+  }
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
-main = (w0) =>
+main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
   let @{ io1 = io, a = actor, j = join } = spawn<C, C>(Count(0), (sum, msg, io) =>
     let @Count(x) = sum in
@@ -455,7 +456,7 @@ main = (w0) =>
   let io4 = sendCount(a, Count(3), io3) in
   let @{ st = state, io5 = io } = actorJoin<C>(j, io4) in
   let @Count(sumTotal) = st in
-  let @ = { io6 = os.print(show(sumTotal), io5) } in
+  let @{ io6 = io } = os.print(show(sumTotal), io5) in
   os.exit(w1, io6)
 ```
 

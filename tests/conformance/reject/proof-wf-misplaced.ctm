@@ -1,7 +1,5 @@
 toZero: total (Nat -> Nat)
-toZero <-
-  (@Z) => Z
-  <| (@S(k)) => toZero(k)
+toZero <- @Z => Z <| @S(k) => toZero(k)
 
 spacer: Nat = Z
 

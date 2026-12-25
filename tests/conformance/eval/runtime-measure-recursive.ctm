@@ -3,8 +3,8 @@ factorialTotal = measureRec(
   intMeasure,
   (n, rec) =>
     decPositive(n) |> (
-      (@No(_)) => 1
-      <| (@Yes(p)) => n * rec(n - 1, intMeasureStep(n, p))
+      @No(_) => 1
+      <| @Yes(p) => n * rec(n - 1, intMeasureStep(n, p))
     )
 )
 

@@ -117,11 +117,10 @@ integerToFin(-1, 5) // None
 ```ctm
 arrayGetAt: <A: Type, n: Nat>(arr: Array(n, A), i: Int) -> Maybe(A)
 arrayGetAt = <A: Type, n: Nat>(arr, i) =>
-  let r = integerToFin(i, n) in
-  r |> (
-    (@Some(fi)) => Some(arrayAt(arr, fi))
-    <| (@None) => None
-  )
+  match (integerToFin(i, n)) {
+    @Some(fi) => Some(arrayAt(arr, fi)),
+    @None => None
+  }
 
 Arr.getAt(arr, 1) // Some(2)
 Arr.getAt(arr, 5) // None

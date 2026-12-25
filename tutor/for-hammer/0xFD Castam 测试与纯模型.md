@@ -90,17 +90,14 @@ import("std:test")
 
 tests: List(Test) = [
   suite("io", [
-    testIO("roundtrip temp file", io0 =>
-      let @{ wres = result, io1 = io } = os.writeFile("/tmp/castam-demo.txt", "ok", io0) in
-      wres |> (
-        (@Err(_)) => { result = fail("write failed"), io = io1 }
-        <| (@Ok(_)) =>
-          let @{ rres = result, io2 = io } = os.readFile("/tmp/castam-demo.txt", io1) in
-          rres |> (
-            (@Err(_)) => { result = fail("read failed"), io = io2 }
-            <| (@Ok(text)) => { result = expectEq(text, "ok"), io = io2 }
-          )
-      )
+    testIO("roundtrip temp file", io =>
+      do (io) {
+        let! @Ok(_) = os.writeFile("/tmp/castam-demo.txt", "ok", io) else! _ =>
+          { result = fail("write failed"), io = io } in
+        let! @Ok(text) = os.readFile("/tmp/castam-demo.txt", io) else! _ =>
+          { result = fail("read failed"), io = io } in
+        { result = expectEq(text, "ok"), io = io }
+      }
     )
   ])
 ]
@@ -119,32 +116,30 @@ DoorState = choice { Closed, Open }
 DoorWorld = World(DoorState)
 
 PureWorld: DoorState -> Type
-PureWorld <- (@Closed) => choice { PureClosed(List(String)) }
-  <| (@Open) => choice { PureOpen(List(String)) }
+PureWorld <-
+  @Closed => choice { PureClosed(List(String)) }
+  <| @Open => choice { PureOpen(List(String)) }
 
 pureInitial: affine PureWorld(Closed) = PureClosed(Nil)
 
 pureOpen: affine PureWorld(Closed) -> affine PureWorld(Open)
-pureOpen = w =>
-  w |> ( (@PureClosed(log)) => PureOpen(Cons("open", log)) )
+pureOpen = w => w |> (@PureClosed(log) => PureOpen(Cons("open", log)))
 
 pureClose: affine PureWorld(Open) -> affine PureWorld(Closed)
-pureClose = w =>
-  w |> ( (@PureOpen(log)) => PureClosed(Cons("close", log)) )
+pureClose = w => w |> (@PureOpen(log) => PureClosed(Cons("close", log)))
 
 pureRingBell: affine PureWorld(Closed) -> affine PureWorld(Closed)
-pureRingBell = w =>
-  w |> ( (@PureClosed(log)) => PureClosed(Cons("ringBell", log)) )
+pureRingBell = w => w |> (@PureClosed(log) => PureClosed(Cons("ringBell", log)))
 ```
 
 `PureWorld` 按状态返回不同的 `choice` 类型，`PureClosed` / `PureOpen` 的负载保存日志，所以 `PureWorld(Closed)` 和 `PureWorld(Open)` 是不同类型。这里不用带 `affine` 的组合投影：仿射组合的投影会保持仿射多重性，日志无法直接传给 `Cons`；模式匹配 `choice` 后取出的 `log` 是无限制的 `List(String)`。测试时用同一个帮助函数读取日志：
 
 ```ctm
 pureLog: affine PureWorld(Closed) -> List(String)
-pureLog = w => w |> ( (@PureClosed(log)) => log )
+pureLog = w => w |> (@PureClosed(log) => log)
 
 pureLogOpen: affine PureWorld(Open) -> List(String)
-pureLogOpen = w => w |> ( (@PureOpen(log)) => log )
+pureLogOpen = w => w |> (@PureOpen(log) => log)
 
 pureLogOpen(pureOpen(pureInitial)) // Cons("open", Nil)
 ```
