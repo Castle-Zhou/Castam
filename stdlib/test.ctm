@@ -81,10 +81,9 @@ fail = message => Fail([message])
 
 collectFailures: List(TestResult) -> List(String)
 collectFailures <-
-  (@Nil) => Nil
-  <| (@Cons(@Pass, rest)) => collectFailures(rest)
-  <| (@Cons(@Fail(msgs), rest)) =>
-    appendList<String>(msgs, collectFailures(rest))
+  @Nil => Nil
+  <| @Cons(@Pass, rest) => collectFailures(rest)
+  <| @Cons(@Fail(msgs), rest) => appendList<String>(msgs, collectFailures(rest))
 
 expectAll: List(TestResult) -> TestResult
 expectAll = results =>

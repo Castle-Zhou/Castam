@@ -8,19 +8,19 @@ Expr <- choice {
 
 eval: Expr -> Result(Int, String)
 eval <-
-  (@Lit(n)) => Ok(n)
-  <| (@Negate(e)) =>
+  @Lit(n) => Ok(n)
+  <| @Negate(e) =>
     let @Ok(value) = eval(e) else! (err @ Err(msg)) => err in
     Ok(-value)
-  <| (@Plus(left, right)) =>
+  <| @Plus(left, right) =>
     let @Ok(a) = eval(left) else! (err @ Err(msg)) => err in
     let @Ok(b) = eval(right) else! (err @ Err(msg)) => err in
     Ok(a + b)
-  <| (@Times(left, right)) =>
+  <| @Times(left, right) =>
     let @Ok(a) = eval(left) else! (err @ Err(msg)) => err in
     let @Ok(b) = eval(right) else! (err @ Err(msg)) => err in
     Ok(a * b)
-  <| (@Divide(left, right)) =>
+  <| @Divide(left, right) =>
     let @Ok(a) = eval(left) else! (err @ Err(msg)) => err in
     let @Ok(b) = eval(right) else! (err @ Err(msg)) => err in
     if b == 0 then Err("division by zero") else Ok(a / b)

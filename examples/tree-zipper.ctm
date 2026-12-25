@@ -2,8 +2,8 @@ TZ @ { Tree, leaf, node } = import("std:tree-zipper")
 
 inorder: Tree(Int) -> List(Int)
 inorder <-
-  (@Leaf) => Nil
-  <| (@Node(left, value, right)) =>
+  @Leaf => Nil
+  <| @Node(left, value, right) =>
     appendList<Int>(inorder(left), Cons(value, inorder(right)))
 
 sample: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))

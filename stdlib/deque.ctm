@@ -10,8 +10,8 @@ dequeFromParts = <A: Type>(front, back) =>
 
 isEmptyList: <A: Type>(List(A)) -> Bool
 isEmptyList <- <A: Type>(
-  (@Nil) => True
-  <| (@Cons(_, _)) => False
+  @Nil => True
+  <| @Cons(_, _) => False
 )
 
 empty: <A: Type>() -> Deque(A)

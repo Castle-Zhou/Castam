@@ -3,7 +3,7 @@ M @ { Map } = import("std:map")
 Str = import("std:string")
 
 nextCount: Maybe(Int) -> Int
-nextCount <- (@Some(n)) => n + 1 <| (@None) => 1
+nextCount <- @Some(n) => n + 1 <| @None => 1
 
 addWord: (String, Map(String, Int)) -> Map(String, Int)
 addWord = (word, counts) =>
@@ -24,7 +24,7 @@ tally = words =>
   )
 
 isEmptyArgs: List(String) -> Bool
-isEmptyArgs = (@Nil) => True <| (@Cons(_, _)) => False
+isEmptyArgs = @Nil => True <| @Cons(_, _) => False
 
 chooseText: List(String) -> String
 chooseText = args =>

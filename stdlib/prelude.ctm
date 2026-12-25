@@ -223,7 +223,7 @@ Vect <-
   <| (@S(k), A) => choice { Cons(A, Vect(k, A)) }
 
 Fin: Nat -> Type
-Fin <- (@Z) => Void <| (@S(k)) => choice { FZ, FS(Fin(k)) }
+Fin <- @Z => Void <| @S(k) => choice { FZ, FS(Fin(k)) }
 
 Array: (Nat, Type) -> Type = oracle
 
@@ -740,8 +740,8 @@ charFromInt: Int -> Maybe(Char) = oracle
 
 lengthVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> Nat)
 lengthVect <- <A: Type, n: erase Nat>(
-  (@Nil) => Z
-  <| (@Cons(x, rest)) => S(lengthVect(rest))
+  @Nil => Z
+  <| @Cons(x, rest) => S(lengthVect(rest))
 )
 
 lengthArray: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
@@ -749,14 +749,14 @@ lengthArray = <A: Type, n: erase Nat>(arr) => lengthVect(arrayToVect(arr))
 
 headVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A))
 headVect <- <A: Type, n: erase Nat>(
-  (@Nil) => None
-  <| (@Cons(x, rest)) => Some(x)
+  @Nil => None
+  <| @Cons(x, rest) => Some(x)
 )
 
 toListVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> List(A))
 toListVect <- <A: Type, n: erase Nat>(
-  (@Nil) => Nil
-  <| (@Cons(x, rest)) => Cons(x, toListVect(rest))
+  @Nil => Nil
+  <| @Cons(x, rest) => Cons(x, toListVect(rest))
 )
 
 integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
@@ -776,7 +776,7 @@ integerToFin <-
 
 tailVect: total (<A: Type, n: erase Nat>(Vect(S(n), A)) -> Vect(n, A))
 tailVect <- <A: Type, n: erase Nat>(
-  (@Cons(x, rest)) => rest
+  @Cons(x, rest) => rest
 )
 
 mapVect: total (<A: Type, B: Type, n: erase Nat>(Vect(n, A), A -> B) ->
@@ -1070,20 +1070,20 @@ mapList <- <A: Type, B: Type>(
 
 tailList: <A: Type>(List(A)) -> Maybe(List(A))
 tailList <- <A: Type>(
-  (@Nil) => None
-  <| (@Cons(_, xs)) => Some(xs)
+  @Nil => None
+  <| @Cons(_, xs) => Some(xs)
 )
 
 headList: <A: Type>(List(A)) -> Maybe(A)
 headList <- <A: Type>(
-  (@Nil) => None
-  <| (@Cons(x, _)) => Some(x)
+  @Nil => None
+  <| @Cons(x, _) => Some(x)
 )
 
 lengthList: <A: Type>(List(A)) -> Nat
 lengthList <- <A: Type>(
-  (@Nil) => Z
-  <| (@Cons(_, xs)) => S(lengthList<A>(xs))
+  @Nil => Z
+  <| @Cons(_, xs) => S(lengthList<A>(xs))
 )
 
 filter: <A: Type>(List(A), A -> Bool) -> List(A)
@@ -1101,8 +1101,8 @@ appendList <- <A: Type>(
 
 concat: <A: Type>(List(List(A))) -> List(A)
 concat <- <A: Type>(
-  (@Nil) => Nil
-  <| (@Cons(xs, xss)) => appendList<A>(xs, concat<A>(xss))
+  @Nil => Nil
+  <| @Cons(xs, xss) => appendList<A>(xs, concat<A>(xss))
 )
 
 reverseAcc: <A: Type>(List(A), List(A)) -> List(A)
@@ -1191,16 +1191,16 @@ indexOf = <A: Type | Eq(A)>(xs, x) => findIndex<A>(xs, (y: A) => eq(x, y))
 
 lastList: <A: Type>(List(A)) -> Maybe(A)
 lastList <- <A: Type>(
-  (@Nil) => None
-  <| (@Cons(x, @Nil)) => Some(x)
-  <| (@Cons(_, xs)) => lastList<A>(xs)
+  @Nil => None
+  <| @Cons(x, @Nil) => Some(x)
+  <| @Cons(_, xs) => lastList<A>(xs)
 )
 
 initList: <A: Type>(List(A)) -> Maybe(List(A))
 initList <- <A: Type>(
-  (@Nil) => None
-  <| (@Cons(_, @Nil)) => Some(Nil)
-  <| (@Cons(x, xs)) =>
+  @Nil => None
+  <| @Cons(_, @Nil) => Some(Nil)
+  <| @Cons(x, xs) =>
     match (initList<A>(xs)) {
       @Some(rest) => Some(Cons(x, rest)),
       @None => None
@@ -1237,8 +1237,8 @@ zip <- <A: Type, B: Type>(
 
 unzip: <A: Type, B: Type>(List(Pair(A, B))) -> Pair(List(A), List(B))
 unzip <- <A: Type, B: Type>(
-  (@Nil) => { first = Nil, second = Nil }
-  <| (@Cons(p, rest)) =>
+  @Nil => { first = Nil, second = Nil }
+  <| @Cons(p, rest) =>
     let r = unzip<A, B>(rest) in
     { first = Cons(p.first, r.first), second = Cons(p.second, r.second) }
 )
@@ -1305,7 +1305,7 @@ groupBy = <A: Type>(xs, same) =>
   )
 
 half: total (Nat -> Nat)
-half <- (@Z) => Z <| (@S(@Z)) => Z <| (@S(@S(k))) => S(half(k))
+half <- @Z => Z <| @S(@Z) => Z <| @S(@S(k)) => S(half(k))
 
 mergeSortedBy: <A: Type>(List(A), List(A), (A, A) -> Bool) -> List(A)
 mergeSortedBy <- <A: Type>(
@@ -1389,7 +1389,7 @@ zipWithList <- <A: Type, B: Type, C: Type>(
 Show = interface (A: Type) => { show: A -> String }
 
 natToInt: Nat -> Int
-natToInt <- (@Z) => 0 <| (@S(k)) => 1 + natToInt(k)
+natToInt <- @Z => 0 <| @S(k) => 1 + natToInt(k)
 
 escapeStringChar: Char -> String
 escapeStringChar = c =>
@@ -1431,9 +1431,9 @@ showCharLiteral = c => showChar('\'') + escapeCharChar(c) + showChar('\'')
 
 showListItems: <A: Type | Show(A)>(List(A)) -> String
 showListItems <- <A: Type | Show(A)>(
-  (@Nil) => ""
-  <| (@Cons(x, @Nil)) => show(x)
-  <| (@Cons(x, xs)) => show(x) + ", " + showListItems<A>(xs)
+  @Nil => ""
+  <| @Cons(x, @Nil) => show(x)
+  <| @Cons(x, xs) => show(x) + ", " + showListItems<A>(xs)
 )
 
 Cast = interface (A: Type, B: Type) => { cast: A -> B }
@@ -1950,7 +1950,7 @@ Less: (Nat, Nat) -> Type
 Less = (m, n) => { k: Nat, proof: erase Equal(S(plus(m, k)), n) }
 
 plusZRight: (n: Nat) -> Equal(plus(n, Z), n)
-plusZRight <- (@Z) => Refl <| (@S(k)) => cong(S, plusZRight(k))
+plusZRight <- @Z => Refl <| @S(k) => cong(S, plusZRight(k))
 
 plusS: (a: Nat, b: Nat) -> Equal(plus(a, S(b)), S(plus(a, b)))
 plusS <- (@Z, b) => Refl <| (@S(k), b) => cong(S, plusS(k, b))
@@ -1962,10 +1962,10 @@ sInjective: <k: Nat, j: Nat>(Equal(S(k), S(j))) -> Equal(k, j)
 sInjective = <k, j>(@Refl) => Refl
 
 noZS: (n: Nat, Equal(S(n), Z)) -> Void
-noZS = (n, p) => p |> ((@Refl) => impossible)
+noZS = (n, p) => p |> (@Refl => impossible)
 
 noSZ: (n: Nat, Equal(Z, S(n))) -> Void
-noSZ = (n, p) => p |> ((@Refl) => impossible)
+noSZ = (n, p) => p |> (@Refl => impossible)
 
 plusZLeft: (n: Nat) -> Equal(plus(Z, n), n)
 plusZLeft = n => Refl
@@ -1976,16 +1976,16 @@ plusComm <-
   <| (@S(a), b) => trans(cong(S, plusComm(a, b)), sym(plusS(b, a)))
 
 pred: Nat -> Maybe(Nat)
-pred <- (@Z) => None <| (@S(k)) => Some(k)
+pred <- @Z => None <| @S(k) => Some(k)
 
 isOdd: total (Nat -> Bool)
-isOdd <- (@Z) => False <| (@S(k)) => if isOdd(k) then False else True
+isOdd <- @Z => False <| @S(k) => if isOdd(k) then False else True
 
 halfPlusHalfUp: (k: Nat) -> Equal(plus(half(k), half(S(k))), k)
 halfPlusHalfUp <-
-  (@Z) => Refl
-  <| (@S(@Z)) => Refl
-  <| (@S(@S(j))) =>
+  @Z => Refl
+  <| @S(@Z) => Refl
+  <| @S(@S(j)) =>
     trans(
       cong(S, plusS(half(j), half(S(j)))),
       cong(S, cong(S, halfPlusHalfUp(j)))
@@ -1997,7 +1997,7 @@ halfLess = n => { k = half(S(n)), proof = cong(S, cong(S, halfPlusHalfUp(n))) }
 halfLessEven: (k: Nat, h: Nat, erase Equal(plus(h, h), S(S(k)))) ->
   erase Less(h, S(S(k)))
 halfLessEven =
-  (k, @Z, p) => p |> ((@Refl) => impossible)
+  (k, @Z, p) => p |> (@Refl => impossible)
   <| (k, @S(h1), p) => { k = h1, proof = trans(sym(cong(S, plusS(h1, h1))), p) }
 
 halfLessOdd: (k: Nat, h: Nat, erase Equal(S(plus(h, h)), S(S(k)))) ->
@@ -2030,8 +2030,8 @@ decEqBool: (x: Bool, y: Bool) -> Dec(Equal(x, y))
 decEqBool <-
   (@True, @True) => Yes(Refl)
   <| (@False, @False) => Yes(Refl)
-  <| (@True, @False) => No(p => p |> ((@Refl) => impossible))
-  <| (@False, @True) => No(p => p |> ((@Refl) => impossible))
+  <| (@True, @False) => No(p => p |> (@Refl => impossible))
+  <| (@False, @True) => No(p => p |> (@Refl => impossible))
 
 DecEq = interface (A: Type) => { decEq: (x: A, y: A) -> Dec(Equal(x, y)) }
 
@@ -2070,11 +2070,11 @@ listEqTail = p =>
 
 noNilCons: <A: Type, h: A, t: List(A)>(erase Equal<List(A)>(Nil, Cons(h, t))) ->
   Void
-noNilCons = p => p |> ((@Refl) => impossible)
+noNilCons = p => p |> (@Refl => impossible)
 
 noConsNil: <A: Type, h: A, t: List(A)>(erase Equal<List(A)>(Cons(h, t), Nil)) ->
   Void
-noConsNil = p => p |> ((@Refl) => impossible)
+noConsNil = p => p |> (@Refl => impossible)
 
 decEqList: <A: Type | DecEq(A)>(xs: List(A), ys: List(A)) -> Dec(Equal(xs, ys))
 decEqList <- <A: Type | DecEq(A)>(
@@ -2106,14 +2106,8 @@ accPlus <-
 
 wfNatLess: erase WellFounded(Less)
 wfNatLess <-
-  (@Z) =>
-    AccIntro(
-      (y, p) =>
-        match (p.proof) {
-          @Refl => impossible
-        }
-    )
-  <| (@S(k)) =>
+  @Z => AccIntro((y, p) => p.proof |> (@Refl => impossible))
+  <| @S(k) =>
     AccIntro(
       (y, p) => accPlus(y, p.k, rewrite(sym(sInjective(p.proof)), wfNatLess(k)))
     )
@@ -2123,14 +2117,8 @@ Pred = (y, x) => Equal(S(y), x)
 
 wfPred: (n: Nat) -> Acc(Pred, n)
 wfPred <-
-  (@Z) =>
-    AccIntro(
-      (y, p) =>
-        match (p) {
-          @Refl => impossible
-        }
-    )
-  <| (@S(k)) => AccIntro((y, p) => rewrite(sym(sInjective(p)), wfPred(k)))
+  @Z => AccIntro((y, p) => p |> (@Refl => impossible))
+  <| @S(k) => AccIntro((y, p) => rewrite(sym(sInjective(p)), wfPred(k)))
 
 accPullback: <A: Type>(f: A -> Nat, x: A, h: Acc(Less, f(x))) ->
   Acc((y: A, z: A) => Less(f(y), f(z)), x)
@@ -2205,28 +2193,19 @@ lexRight = (m, n1, n2, e) => LexRight(Refl, e)
 
 wfLexZero: total ((n: Nat) -> Acc(LexNat, Z, n))
 wfLexZero <-
-  (@Z) =>
+  @Z =>
     AccIntro(
       (y1, y2, p) =>
         match (p) {
-          @LexLeft(e) =>
-            match (e) {
-              @Refl => impossible
-            },
-          @LexRight(_, e) =>
-            match (e) {
-              @Refl => impossible
-            }
+          @LexLeft(e) => e |> (@Refl => impossible),
+          @LexRight(_, e) => e |> (@Refl => impossible)
         }
     )
-  <| (@S(n)) =>
+  <| @S(n) =>
     AccIntro(
       (y1, y2, p) =>
         match (p) {
-          @LexLeft(e) =>
-            match (e) {
-              @Refl => impossible
-            },
+          @LexLeft(e) => e |> (@Refl => impossible),
           @LexRight(em, en) =>
             rewrite(sym(em), rewrite(sym(sInjective(en)), wfLexZero(n)))
         }
@@ -2240,10 +2219,7 @@ wfLexStep <-
       (y1, y2, p) =>
         match (p) {
           @LexLeft(e) => rewrite(sym(sInjective(e)), ihM(y2)),
-          @LexRight(_, e) =>
-            match (e) {
-              @Refl => impossible
-            }
+          @LexRight(_, e) => e |> (@Refl => impossible)
         }
     )
   <| (m, ihM, @S(n)) =>

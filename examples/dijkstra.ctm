@@ -48,12 +48,14 @@ relaxEdge = (current, edge, dists, heap) =>
 
 relaxNeighbors: (Entry, List(Pair(Int, Int)), Map(Int, Int), Heap(Entry)) ->
   RelaxResult
-relaxNeighbors <-
-  (current, @Nil, dists, heap) => { dists = dists, heap = heap }
-  <| (current, @Cons(edge, rest), dists, heap) =>
-    let next = relaxEdge(current, edge, dists, heap) in
-    let @{ dists1 = dists, heap1 = heap } = next in
-    relaxNeighbors(current, rest, dists1, heap1)
+relaxNeighbors <- (current, edges, dists, heap) =>
+  match (edges) {
+    @Nil => { dists = dists, heap = heap },
+    @Cons(edge, rest) =>
+      let next = relaxEdge(current, edge, dists, heap) in
+      let @{ dists1 = dists, heap1 = heap } = next in
+      relaxNeighbors(current, rest, dists1, heap1)
+  }
 
 run: (Graph, Map(Int, Int), Heap(Entry)) -> Map(Int, Int)
 run <- (graph, dists, heap) =>

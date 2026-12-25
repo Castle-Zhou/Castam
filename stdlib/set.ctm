@@ -10,10 +10,11 @@ setFromMap: <A: Type>(M.Map(A, Unit)) -> Set(A)
 setFromMap = <A: Type>(m) => m as Set(A)
 
 insertAll: <A: Type>(List(A), M.Map(A, Unit)) -> M.Map(A, Unit)
-insertAll <- <A: Type>(
-  (@Nil, m) => m
-  <| (@Cons(x, xs), m) => insertAll<A>(xs, M.insert<A, Unit>(m, x, {}))
-)
+insertAll <- <A: Type>(items, m) =>
+  match (items) {
+    @Nil => m,
+    @Cons(x, xs) => insertAll<A>(xs, M.insert<A, Unit>(m, x, {}))
+  }
 
 setItems: <A: Type>(Set(A)) -> List(A)
 setItems = <A: Type>(s) =>

@@ -99,74 +99,79 @@ balanceNode = <K: Type, V: Type>(k, v, left, right) =>
     makeNode<K, V>(k, v, left, right)
 
 insertTree: <K: Type, V: Type>((K, K) -> Bool, K, V, Tree(K, V)) -> Tree(K, V)
-insertTree <- <K: Type, V: Type>(
-  (less, k, v, @TEmpty) => makeNode<K, V>(k, v, TEmpty, TEmpty)
-  <| (less, k, v, @TNode(_, nk, nv, left, right)) =>
-    if less(k, nk) then
-      balanceNode<K, V>(nk, nv, insertTree<K, V>(less, k, v, left), right)
-    else if less(nk, k) then
-      balanceNode<K, V>(nk, nv, left, insertTree<K, V>(less, k, v, right))
-    else
-      makeNode<K, V>(k, v, left, right)
-)
+insertTree <- <K: Type, V: Type>(less, k, v, tree) =>
+  match (tree) {
+    @TEmpty => makeNode<K, V>(k, v, TEmpty, TEmpty),
+    @TNode(_, nk, nv, left, right) =>
+      if less(k, nk) then
+        balanceNode<K, V>(nk, nv, insertTree<K, V>(less, k, v, left), right)
+      else if less(nk, k) then
+        balanceNode<K, V>(nk, nv, left, insertTree<K, V>(less, k, v, right))
+      else
+        makeNode<K, V>(k, v, left, right)
+  }
 
 MinEntry: (K: Type, V: Type) -> Type
 MinEntry = (K: Type, V: Type) => { key: K, value: V, rest: Tree(K, V) }
 
 removeMinTree: <K: Type, V: Type>(Tree(K, V)) -> Maybe(MinEntry(K, V))
-removeMinTree <- <K: Type, V: Type>(
-  (@TEmpty) => None
-  <| (@TNode(_, k, v, @TEmpty, right)) =>
-    Some({ key = k, value = v, rest = right })
-  <| (@TNode(_, k, v, left, right)) =>
-    match (removeMinTree<K, V>(left)) {
-      @None => None,
-      @Some(m) =>
-        Some(
-          {
-            key = m.key,
-            value = m.value,
-            rest = balanceNode<K, V>(k, v, m.rest, right)
-          }
-        )
-    }
-)
+removeMinTree <- <K: Type, V: Type>(tree) =>
+  match (tree) {
+    @TEmpty => None,
+    @TNode(_, k, v, @TEmpty, right) =>
+      Some({ key = k, value = v, rest = right }),
+    @TNode(_, k, v, left, right) =>
+      match (removeMinTree<K, V>(left)) {
+        @None => None,
+        @Some(m) =>
+          Some(
+            {
+              key = m.key,
+              value = m.value,
+              rest = balanceNode<K, V>(k, v, m.rest, right)
+            }
+          )
+      }
+  }
 
 deleteTree: <K: Type, V: Type>((K, K) -> Bool, K, Tree(K, V)) -> Tree(K, V)
-deleteTree <- <K: Type, V: Type>(
-  (less, k, @TEmpty) => TEmpty
-  <| (less, k, @TNode(_, nk, nv, left, right)) =>
-    if less(k, nk) then
-      balanceNode<K, V>(nk, nv, deleteTree<K, V>(less, k, left), right)
-    else if less(nk, k) then
-      balanceNode<K, V>(nk, nv, left, deleteTree<K, V>(less, k, right))
-    else
-      match (removeMinTree<K, V>(right)) {
-        @None => left,
-        @Some(m) => balanceNode<K, V>(m.key, m.value, left, m.rest)
-      }
-)
+deleteTree <- <K: Type, V: Type>(less, k, tree) =>
+  match (tree) {
+    @TEmpty => TEmpty,
+    @TNode(_, nk, nv, left, right) =>
+      if less(k, nk) then
+        balanceNode<K, V>(nk, nv, deleteTree<K, V>(less, k, left), right)
+      else if less(nk, k) then
+        balanceNode<K, V>(nk, nv, left, deleteTree<K, V>(less, k, right))
+      else
+        match (removeMinTree<K, V>(right)) {
+          @None => left,
+          @Some(m) => balanceNode<K, V>(m.key, m.value, left, m.rest)
+        }
+  }
 
 lookupTree: <K: Type, V: Type>((K, K) -> Bool, K, Tree(K, V)) -> Maybe(V)
-lookupTree <- <K: Type, V: Type>(
-  (less, k, @TEmpty) => None
-  <| (less, k, @TNode(_, nk, nv, left, right)) =>
-    if less(k, nk) then
-      lookupTree<K, V>(less, k, left)
-    else if less(nk, k) then
-      lookupTree<K, V>(less, k, right)
-    else
-      Some(nv)
-)
+lookupTree <- <K: Type, V: Type>(less, k, tree) =>
+  match (tree) {
+    @TEmpty => None,
+    @TNode(_, nk, nv, left, right) =>
+      if less(k, nk) then
+        lookupTree<K, V>(less, k, left)
+      else if less(nk, k) then
+        lookupTree<K, V>(less, k, right)
+      else
+        Some(nv)
+  }
 
 treeToListAcc: <K: Type, V: Type>(Tree(K, V), List(Pair(K, V))) ->
   List(Pair(K, V))
-treeToListAcc <- <K: Type, V: Type>(
-  (@TEmpty, acc) => acc
-  <| (@TNode(_, k, v, left, right), acc) =>
-    let rest = treeToListAcc<K, V>(right, acc) in
-    treeToListAcc<K, V>(left, Cons({ first = k, second = v }, rest))
-)
+treeToListAcc <- <K: Type, V: Type>(tree, acc) =>
+  match (tree) {
+    @TEmpty => acc,
+    @TNode(_, k, v, left, right) =>
+      let rest = treeToListAcc<K, V>(right, acc) in
+      treeToListAcc<K, V>(left, Cons({ first = k, second = v }, rest))
+  }
 
 treeToList: <K: Type, V: Type>(Tree(K, V)) -> List(Pair(K, V))
 treeToList = <K: Type, V: Type>(tree) => treeToListAcc<K, V>(tree, Nil)

@@ -6,13 +6,14 @@ zipperParts: <A: Type>(ListZipper(A)) ->
 zipperParts = <A: Type>(z) => z as { left: List(A), focus: A, right: List(A) }
 
 fromListAt: <A: Type>(Nat, List(A), List(A)) -> Maybe(ListZipper(A))
-fromListAt <- <A: Type>(
-  (@Z, @Nil, _) => None
-  <| (@Z, @Cons(x, xs), rev) =>
-    Some({ left = reverse<A>(rev), focus = x, right = xs } as ListZipper(A))
-  <| (@S(k), @Nil, _) => None
-  <| (@S(k), @Cons(x, xs), rev) => fromListAt<A>(k, xs, Cons(x, rev))
-)
+fromListAt <- <A: Type>(index, items, rev) =>
+  match (index, items) {
+    (@Z, @Nil) => None,
+    (@Z, @Cons(x, xs)) =>
+      Some({ left = reverse<A>(rev), focus = x, right = xs } as ListZipper(A)),
+    (@S(k), @Nil) => None,
+    (@S(k), @Cons(x, xs)) => fromListAt<A>(k, xs, Cons(x, rev))
+  }
 
 fromList: <A: Type>(List(A), Nat) -> Maybe(ListZipper(A))
 fromList = <A: Type>(xs, n) => fromListAt<A>(n, xs, Nil)

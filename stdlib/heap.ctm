@@ -106,62 +106,66 @@ balanceHeap = <A: Type>(values, count, left, right) =>
     makeHeapNode<A>(values, count, left, right)
 
 insertTree: <A: Type>((A, A) -> Bool, A, HeapTree(A)) -> HeapTree(A)
-insertTree <- <A: Type>(
-  (less, x, @HEmpty) => makeHeapNode<A>(Cons(x, Nil), 1, HEmpty, HEmpty)
-  <| (less, x, @HNode(_, _, count, values, left, right)) =>
-    match (values) {
-      @Nil => makeHeapNode<A>(Cons(x, Nil), 1, left, right),
-      @Cons(v, _) =>
-        if less(x, v) then
-          balanceHeap<A>(values, count, insertTree<A>(less, x, left), right)
-        else if less(v, x) then
-          balanceHeap<A>(values, count, left, insertTree<A>(less, x, right))
-        else
-          makeHeapNode<A>(Cons(x, values), count + 1, left, right)
-    }
-)
+insertTree <- <A: Type>(less, x, tree) =>
+  match (tree) {
+    @HEmpty => makeHeapNode<A>(Cons(x, Nil), 1, HEmpty, HEmpty),
+    @HNode(_, _, count, values, left, right) =>
+      match (values) {
+        @Nil => makeHeapNode<A>(Cons(x, Nil), 1, left, right),
+        @Cons(v, _) =>
+          if less(x, v) then
+            balanceHeap<A>(values, count, insertTree<A>(less, x, left), right)
+          else if less(v, x) then
+            balanceHeap<A>(values, count, left, insertTree<A>(less, x, right))
+          else
+            makeHeapNode<A>(Cons(x, values), count + 1, left, right)
+      }
+  }
 
 headTree: <A: Type>(HeapTree(A)) -> Maybe(A)
-headTree <- <A: Type>(
-  (@HEmpty) => None
-  <| (@HNode(_, _, _, values, left, _)) =>
-    match (left) {
-      @HEmpty => headList<A>(values),
-      @HNode(_, _, _, _, _, _) => headTree<A>(left)
-    }
-)
+headTree <- <A: Type>(tree) =>
+  match (tree) {
+    @HEmpty => None,
+    @HNode(_, _, _, values, left, _) =>
+      match (left) {
+        @HEmpty => headList<A>(values),
+        @HNode(_, _, _, _, _, _) => headTree<A>(left)
+      }
+  }
 
 tailTree: <A: Type>(HeapTree(A)) -> Maybe(HeapTree(A))
-tailTree <- <A: Type>(
-  (@HEmpty) => None
-  <| (@HNode(_, _, count, values, left, right)) =>
-    match (left) {
-      @HEmpty =>
-        match (values) {
-          @Nil => Some(right),
-          @Cons(_, rest) =>
-            match (rest) {
-              @Nil => Some(right),
-              @Cons(_, _) =>
-                Some(makeHeapNode<A>(rest, count - 1, HEmpty, right))
-            }
-        },
-      @HNode(_, _, _, _, _, _) =>
-        match (tailTree<A>(left)) {
-          @Some(nextLeft) =>
-            Some(balanceHeap<A>(values, count, nextLeft, right)),
-          @None => None
-        }
-    }
-)
+tailTree <- <A: Type>(tree) =>
+  match (tree) {
+    @HEmpty => None,
+    @HNode(_, _, count, values, left, right) =>
+      match (left) {
+        @HEmpty =>
+          match (values) {
+            @Nil => Some(right),
+            @Cons(_, rest) =>
+              match (rest) {
+                @Nil => Some(right),
+                @Cons(_, _) =>
+                  Some(makeHeapNode<A>(rest, count - 1, HEmpty, right))
+              }
+          },
+        @HNode(_, _, _, _, _, _) =>
+          match (tailTree<A>(left)) {
+            @Some(nextLeft) =>
+              Some(balanceHeap<A>(values, count, nextLeft, right)),
+            @None => None
+          }
+      }
+  }
 
 treeToListAcc: <A: Type>(HeapTree(A), List(A)) -> List(A)
-treeToListAcc <- <A: Type>(
-  (@HEmpty, acc) => acc
-  <| (@HNode(_, _, _, values, left, right), acc) =>
-    let rest = treeToListAcc<A>(right, acc) in
-    treeToListAcc<A>(left, appendList<A>(values, rest))
-)
+treeToListAcc <- <A: Type>(tree, acc) =>
+  match (tree) {
+    @HEmpty => acc,
+    @HNode(_, _, _, values, left, right) =>
+      let rest = treeToListAcc<A>(right, acc) in
+      treeToListAcc<A>(left, appendList<A>(values, rest))
+  }
 
 treeToList: <A: Type>(HeapTree(A)) -> List(A)
 treeToList = <A: Type>(tree) => treeToListAcc<A>(tree, Nil)

@@ -82,99 +82,106 @@ balanceSeq = <A: Type>(v, left, right) =>
     makeSeqNode<A>(v, left, right)
 
 consTree: <A: Type>(A, SeqTree(A)) -> SeqTree(A)
-consTree <- <A: Type>(
-  (x, @SEmpty) => makeSeqNode<A>(x, SEmpty, SEmpty)
-  <| (x, @SNode(_, _, v, left, right)) =>
-    balanceSeq<A>(v, consTree<A>(x, left), right)
-)
+consTree <- <A: Type>(x, tree) =>
+  match (tree) {
+    @SEmpty => makeSeqNode<A>(x, SEmpty, SEmpty),
+    @SNode(_, _, v, left, right) =>
+      balanceSeq<A>(v, consTree<A>(x, left), right)
+  }
 
 snocTree: <A: Type>(A, SeqTree(A)) -> SeqTree(A)
-snocTree <- <A: Type>(
-  (x, @SEmpty) => makeSeqNode<A>(x, SEmpty, SEmpty)
-  <| (x, @SNode(_, _, v, left, right)) =>
-    balanceSeq<A>(v, left, snocTree<A>(x, right))
-)
+snocTree <- <A: Type>(x, tree) =>
+  match (tree) {
+    @SEmpty => makeSeqNode<A>(x, SEmpty, SEmpty),
+    @SNode(_, _, v, left, right) =>
+      balanceSeq<A>(v, left, snocTree<A>(x, right))
+  }
 
 headTree: <A: Type>(SeqTree(A)) -> Maybe(A)
-headTree <- <A: Type>(
-  (@SEmpty) => None
-  <| (@SNode(_, _, v, left, _)) =>
-    match (left) {
-      @SEmpty => Some(v),
-      @SNode(_, _, _, _, _) => headTree<A>(left)
-    }
-)
+headTree <- <A: Type>(tree) =>
+  match (tree) {
+    @SEmpty => None,
+    @SNode(_, _, v, left, _) =>
+      match (left) {
+        @SEmpty => Some(v),
+        @SNode(_, _, _, _, _) => headTree<A>(left)
+      }
+  }
 
 tailTree: <A: Type>(SeqTree(A)) -> Maybe(SeqTree(A))
-tailTree <- <A: Type>(
-  (@SEmpty) => None
-  <| (@SNode(_, _, v, left, right)) =>
-    match (left) {
-      @SEmpty => Some(right),
-      @SNode(_, _, _, _, _) =>
-        match (tailTree<A>(left)) {
-          @Some(nextLeft) => Some(balanceSeq<A>(v, nextLeft, right)),
-          @None => None
-        }
-    }
-)
+tailTree <- <A: Type>(tree) =>
+  match (tree) {
+    @SEmpty => None,
+    @SNode(_, _, v, left, right) =>
+      match (left) {
+        @SEmpty => Some(right),
+        @SNode(_, _, _, _, _) =>
+          match (tailTree<A>(left)) {
+            @Some(nextLeft) => Some(balanceSeq<A>(v, nextLeft, right)),
+            @None => None
+          }
+      }
+  }
 
 MinSeq: (A: Type) -> Type
 MinSeq = (A: Type) => { value: A, rest: SeqTree(A) }
 
 popMinTree: <A: Type>(SeqTree(A)) -> Maybe(MinSeq(A))
-popMinTree <- <A: Type>(
-  (@SEmpty) => None
-  <| (@SNode(_, _, v, left, right)) =>
-    match (left) {
-      @SEmpty => Some({ value = v, rest = right }),
-      @SNode(_, _, _, _, _) =>
-        match (popMinTree<A>(left)) {
-          @Some(m) =>
-            Some({ value = m.value, rest = balanceSeq<A>(v, m.rest, right) }),
-          @None => None
-        }
-    }
-)
+popMinTree <- <A: Type>(tree) =>
+  match (tree) {
+    @SEmpty => None,
+    @SNode(_, _, v, left, right) =>
+      match (left) {
+        @SEmpty => Some({ value = v, rest = right }),
+        @SNode(_, _, _, _, _) =>
+          match (popMinTree<A>(left)) {
+            @Some(m) =>
+              Some({ value = m.value, rest = balanceSeq<A>(v, m.rest, right) }),
+            @None => None
+          }
+      }
+  }
 
 joinTrees: <A: Type>(SeqTree(A), SeqTree(A)) -> SeqTree(A)
-joinTrees <- <A: Type>(
-  (@SEmpty, right) => right
-  <| (left, @SEmpty) => left
-  <| (left, right) =>
-    let hl = heightOf<A>(left) in
-    let hr = heightOf<A>(right) in
-    if hl > hr + 1 then
-      match (left) {
-        @SEmpty => right,
-        @SNode(_, _, v, ll, lr) => balanceSeq<A>(v, ll, joinTrees<A>(lr, right))
-      }
-    else if hr > hl + 1 then
-      match (right) {
-        @SEmpty => left,
-        @SNode(_, _, v, rl, rr) => balanceSeq<A>(v, joinTrees<A>(left, rl), rr)
-      }
-    else
-      match (popMinTree<A>(right)) {
-        @Some(m) => balanceSeq<A>(m.value, left, m.rest),
-        @None => left
-      }
-)
+joinTrees <- <A: Type>(left, right) =>
+  match (left, right) {
+    (@SEmpty, r) => r,
+    (l, @SEmpty) => l,
+    (l, r) =>
+      let hl = heightOf<A>(l) in
+      let hr = heightOf<A>(r) in
+      if hl > hr + 1 then
+        match (l) {
+          @SEmpty => r,
+          @SNode(_, _, v, ll, lr) => balanceSeq<A>(v, ll, joinTrees<A>(lr, r))
+        }
+      else if hr > hl + 1 then
+        match (r) {
+          @SEmpty => l,
+          @SNode(_, _, v, rl, rr) => balanceSeq<A>(v, joinTrees<A>(l, rl), rr)
+        }
+      else
+        match (popMinTree<A>(r)) {
+          @Some(m) => balanceSeq<A>(m.value, l, m.rest),
+          @None => l
+        }
+  }
 
 indexTree: <A: Type>(Int, SeqTree(A)) -> Maybe(A)
-indexTree <- <A: Type>(
-  (k, @SEmpty) => None
-  <| (k, @SNode(_, _, v, left, right)) =>
-    let ls = sizeOf<A>(left) in
-    if k < 0 then
-      None
-    else if k < ls then
-      indexTree<A>(k, left)
-    else if k == ls then
-      Some(v)
-    else
-      indexTree<A>(k - ls - 1, right)
-)
+indexTree <- <A: Type>(k, tree) =>
+  match (tree) {
+    @SEmpty => None,
+    @SNode(_, _, v, left, right) =>
+      let ls = sizeOf<A>(left) in
+      if k < 0 then
+        None
+      else if k < ls then
+        indexTree<A>(k, left)
+      else if k == ls then
+        Some(v)
+      else
+        indexTree<A>(k - ls - 1, right)
+  }
 
 SplitSeq: (A: Type) -> Type
 SplitSeq = (A: Type) => { left: SeqTree(A), right: SeqTree(A) }
@@ -183,32 +190,37 @@ splitSeqOf: <A: Type>(SeqTree(A), SeqTree(A)) -> SplitSeq(A)
 splitSeqOf = <A: Type>(left, right) => { left = left, right = right }
 
 splitTree: <A: Type>(Int, SeqTree(A)) -> SplitSeq(A)
-splitTree <- <A: Type>(
-  (k, @SEmpty) => splitSeqOf<A>(SEmpty, SEmpty)
-  <| (k, @SNode(_, _, v, left, right)) =>
-    let ls = sizeOf<A>(left) in
-    let treeLen = ls + 1 + sizeOf<A>(right) in
-    if k <= 0 then
-      splitSeqOf<A>(SEmpty, makeSeqNode<A>(v, left, right))
-    else if k >= treeLen then
-      splitSeqOf<A>(makeSeqNode<A>(v, left, right), SEmpty)
-    else if k <= ls then
-      let part = splitTree<A>(k, left) in
-      splitSeqOf<A>(part.left, joinTrees<A>(part.right, consTree<A>(v, right)))
-    else if k == ls + 1 then
-      splitSeqOf<A>(snocTree<A>(v, left), right)
-    else
-      let part = splitTree<A>(k - ls - 1, right) in
-      splitSeqOf<A>(joinTrees<A>(snocTree<A>(v, left), part.left), part.right)
-)
+splitTree <- <A: Type>(k, tree) =>
+  match (tree) {
+    @SEmpty => splitSeqOf<A>(SEmpty, SEmpty),
+    @SNode(_, _, v, left, right) =>
+      let ls = sizeOf<A>(left) in
+      let treeLen = ls + 1 + sizeOf<A>(right) in
+      if k <= 0 then
+        splitSeqOf<A>(SEmpty, makeSeqNode<A>(v, left, right))
+      else if k >= treeLen then
+        splitSeqOf<A>(makeSeqNode<A>(v, left, right), SEmpty)
+      else if k <= ls then
+        let part = splitTree<A>(k, left) in
+        splitSeqOf<A>(
+          part.left,
+          joinTrees<A>(part.right, consTree<A>(v, right))
+        )
+      else if k == ls + 1 then
+        splitSeqOf<A>(snocTree<A>(v, left), right)
+      else
+        let part = splitTree<A>(k - ls - 1, right) in
+        splitSeqOf<A>(joinTrees<A>(snocTree<A>(v, left), part.left), part.right)
+  }
 
 toListAcc: <A: Type>(SeqTree(A), List(A)) -> List(A)
-toListAcc <- <A: Type>(
-  (@SEmpty, acc) => acc
-  <| (@SNode(_, _, v, left, right), acc) =>
-    let rest = toListAcc<A>(right, acc) in
-    toListAcc<A>(left, Cons(v, rest))
-)
+toListAcc <- <A: Type>(tree, acc) =>
+  match (tree) {
+    @SEmpty => acc,
+    @SNode(_, _, v, left, right) =>
+      let rest = toListAcc<A>(right, acc) in
+      toListAcc<A>(left, Cons(v, rest))
+  }
 
 empty: <A: Type>() -> FingerTree(A)
 empty = <A: Type>() => seqFromTree<A>(SEmpty)

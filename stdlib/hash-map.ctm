@@ -22,8 +22,8 @@ hashMapFromParts = <K: Type, V: Type>(same, hashKey, buckets) =>
 
 isEmptyList: <A: Type>(List(A)) -> Bool
 isEmptyList <- <A: Type>(
-  (@Nil) => True
-  <| (@Cons(_, _)) => False
+  @Nil => True
+  <| @Cons(_, _) => False
 )
 
 lookupBucket: <K: Type, V: Type>(Int, BucketMap(K, V)) -> Bucket(K, V)
@@ -32,36 +32,39 @@ lookupBucket = <K: Type, V: Type>(h, buckets) =>
 
 bucketInsertList: <K: Type, V: Type>((K, K) -> Bool, K, V, Bucket(K, V)) ->
   Bucket(K, V)
-bucketInsertList <- <K: Type, V: Type>(
-  (same, k, v, @Nil) => Cons({ first = k, second = v }, Nil)
-  <| (same, k, v, @Cons(p, rest)) =>
-    if same(k, p.first) then
-      Cons({ first = k, second = v }, rest)
-    else
-      Cons(p, bucketInsertList<K, V>(same, k, v, rest))
-)
+bucketInsertList <- <K: Type, V: Type>(same, k, v, bucket) =>
+  match (bucket) {
+    @Nil => Cons({ first = k, second = v }, Nil),
+    @Cons(p, rest) =>
+      if same(k, p.first) then
+        Cons({ first = k, second = v }, rest)
+      else
+        Cons(p, bucketInsertList<K, V>(same, k, v, rest))
+  }
 
 bucketLookupList: <K: Type, V: Type>((K, K) -> Bool, K, Bucket(K, V)) ->
   Maybe(V)
-bucketLookupList <- <K: Type, V: Type>(
-  (same, k, @Nil) => None
-  <| (same, k, @Cons(p, rest)) =>
-    if same(k, p.first) then
-      Some(p.second)
-    else
-      bucketLookupList<K, V>(same, k, rest)
-)
+bucketLookupList <- <K: Type, V: Type>(same, k, bucket) =>
+  match (bucket) {
+    @Nil => None,
+    @Cons(p, rest) =>
+      if same(k, p.first) then
+        Some(p.second)
+      else
+        bucketLookupList<K, V>(same, k, rest)
+  }
 
 bucketDeleteList: <K: Type, V: Type>((K, K) -> Bool, K, Bucket(K, V)) ->
   Bucket(K, V)
-bucketDeleteList <- <K: Type, V: Type>(
-  (same, k, @Nil) => Nil
-  <| (same, k, @Cons(p, rest)) =>
-    if same(k, p.first) then
-      rest
-    else
-      Cons(p, bucketDeleteList<K, V>(same, k, rest))
-)
+bucketDeleteList <- <K: Type, V: Type>(same, k, bucket) =>
+  match (bucket) {
+    @Nil => Nil,
+    @Cons(p, rest) =>
+      if same(k, p.first) then
+        rest
+      else
+        Cons(p, bucketDeleteList<K, V>(same, k, rest))
+  }
 
 hashMapEntries: <K: Type, V: Type>(HashMap(K, V)) -> List(Pair(K, V))
 hashMapEntries = <K: Type, V: Type>(m) =>
