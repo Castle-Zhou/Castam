@@ -39,27 +39,54 @@ Tagged = choice { Tag({ name: String, value: Int }) }
 
 ## 模式匹配
 
-### 变体匹配
+### 变体匹配与 `match`
 
-要使用变体值，就需要知道它属于哪个变体，是由哪个构造子构造的。模式匹配就是用来检查变体值的构造子，并提取其负载的机制：
-
-```ctm
-valueOr: (MaybeInt, Int) -> Int =
-  (@Some(n), default) => n
-  <| (@None, default) => default
-```
-
-其中，`@` 用于标示模式匹配。`@Some(n)` 表示匹配 `Some` 构造子，并将其负载绑定到变量 `n` 上。`@None` 则表示匹配 `None` 构造子。模式匹配会按照顺序依次尝试每个分支，直到找到匹配的构造子为止。
-
-每一个分支都是一个函数，分支之间用 `<|` 分隔。
-
-多参数构造子按位置绑定：
+要使用变体值，就需要知道它是由哪个构造子构造的。`match` 用来按构造子分发并提取负载：
 
 ```ctm
-area: Shape -> Float =
-  (@Circle(r)) => 3.14 * r * r
-  <| (@Rectangle(w, h)) => w * h
+valueOr: (MaybeInt, Int) -> Int
+valueOr = (m, default) =>
+  match (m) {
+    @Some(n) => n,
+    @None => default
+  }
 ```
+
+其中，`@` 用于标示模式匹配。`@Some(n)` 表示匹配 `Some` 构造子，并将其负载绑定到变量 `n` 上；`@None` 表示匹配 `None` 构造子。分支之间用逗号 `,` 分隔（允许可选尾逗号），编译器按顺序尝试每一条分支。
+
+多参数构造子按位置绑定，组合负载可以直接解构：
+
+```ctm
+area: Shape -> Float
+area = shape =>
+  match (shape) {
+    @Circle(r) => 3.14 * r * r,
+    @Rectangle(w, h) => w * h
+  }
+```
+
+需要同时匹配多个值时，把它们一起放进 `match (...)` 里即可（不需要元组）：
+
+```ctm
+orElse: (MaybeInt, MaybeInt) -> MaybeInt
+orElse = (a, b) =>
+  match (a, b) {
+    (whole @ Some(_), _) => whole,
+    (_, other) => other
+  }
+```
+
+如果函数的参数直接就是被匹配的对象（不需要透传其他参数），或者只是写一个分支很少的短 lambda，也可以直接用 `<|` 把分支函数拼在一起：
+
+```ctm
+or3: (Bool, Bool, Bool) -> Bool =
+  (@False, @False, @False) => False
+  <| _ => True
+
+map(xs, @None => 0 <| @Some(n) => n)
+```
+
+> 提示：匹配中间表达式，或者函数还有不需要匹配、只想透传的其他参数时，优先用 `match (...) { ... }`，免得在每条分支里重复写透传参数。纯分支匹配的函数定义和分支很少的短 lambda 可以直接用 `<|`。
 
 ### 命名匹配
 
@@ -143,20 +170,19 @@ let @Some(n) = None else 0 in n // 0
 - 成功路径和失败路径上的线性、仿射令牌都必须各自恰好使用一次。
 - 顶层的模式绑定要求模式穷尽，例如 `@ = { x = 1, y = 2 }`。`@Some(n) = None` 这种可失败模式必须改用带 `else` 的 `let` 或穷尽模式。
 
-失败分支需要拿到被匹配的值时，把 `else` 换成 `else!`。`else` 后面是普通结果值，`else!` 后面是一个从失败值到结果类型的处理器，通常写成分支 lambda：
+失败分支需要拿到被匹配的值时，把 `else` 换成 `else!`。`else` 后面是普通结果值，`else!` 后面是从失败值到结果类型的处理器。单条失败分支直接写 `@Pat => expr`，多条失败分支写 `{ @Pat1 => expr1, @Pat2 => expr2 }`（与 `match` 块同构）：
 
 ```ctm
 Res = choice { newtype Err(String), newtype Ok(Int) }
 
 work: Res -> Res =
   r =>
-    let @Ok(value) = r else! (@Err(message)) => Err(message) in
+    let @Ok(value) = r else! @Err(message) => Err(message) in
     Ok(value + 1)
 ```
 
 - `else!` 的 `!` 必须紧贴 `else`，`let!` 的 `!` 也必须紧贴 `let`。
-- 处理器是一个函数，参数类型是 `let` 右值的类型，结果类型和 `in` 后主体的结果类型相同。
-- 处理器可以写多个分支，例如 `else! ((@Eof) => ... <| (@Failed(err)) => ...)`。
+- 处理器可以写成单条无括号模式 lambda（`else! @Err(message) => ...`）、分支块（`else! { @Eof => ..., @Failed(err) => ... }`），或具名处理函数（`else! handleError`）。
 - 分支覆盖按成功模式和处理器分支合并检查。处理器只需要覆盖成功模式没有覆盖的构造子，不需要重复覆盖左侧模式已经匹配的情况。
 - `else!` 处理器只能看见前面的 `let` 绑定和传给它的失败值，看不见成功模式的变量。
 

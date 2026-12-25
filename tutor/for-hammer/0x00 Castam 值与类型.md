@@ -26,9 +26,7 @@
 
 从上面的例子我们可以发现，每个值都有类型，类型写在值的右边，中间用 `:` 隔开，如 `1: Int` 表示 `1` 的类型是 `Int`。
 
-内建数值类型包括任意精度 `Int`、IEEE-754 binary64 的 `Float`（别名 `Float64`）、IEEE-754 binary32 的 `Float32`，以及固定宽度整数 `Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64`。固定宽度整数运算按位宽使用二进制补码回绕；显式转换遵循补 0、符号扩展和截断语义。
-
-`Char` 是表示单个 Unicode 字符的内建原语类型，字面量用单引号包住一个字符，例如 `'a'`；`String` 是内建原语类型，字面量用双引号。`Char` 不是 `String` 的别名或 `newtype`，两者之间通过 `std:string` 中的 `toChars` 与 `fromChars`（或 prelude 中的 `stringToChars` 与 `stringFromChars`）转换。
+> 提示：除了常用的 `Int` 和 `Float`，Castam 还内置了 `Int8`–`Int64`、`UInt8`–`UInt64`、`Float32` 等定宽数值类型。它们的位宽、回绕与 `Char`/`String` 转换细节见附录 `0xFE`。
 
 > 提示：`{}` 不是“无值”或“未定义”，也不表示“失败”，它是 Unit 类型的唯一值。
 

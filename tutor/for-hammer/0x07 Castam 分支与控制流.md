@@ -38,7 +38,7 @@ or3: (Bool, Bool, Bool) -> Bool =
       c
 ```
 
-有时模式匹配可读性更优：
+有时用函数分支会更简洁：
 
 ```ctm
 or3: (Bool, Bool, Bool) -> Bool =
