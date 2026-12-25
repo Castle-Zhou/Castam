@@ -10,16 +10,16 @@ eval: Expr -> Result(Int, String)
 eval <-
   (@Lit(n)) => Ok(n)
   <| (@Negate(e)) =>
-    (let @Ok(value) = eval(e) else! (err @ Err(msg)) => err in
-    Ok(-value))
+    let @Ok(value) = eval(e) else! (err @ Err(msg)) => err in
+    Ok(-value)
   <| (@Plus(left, right)) =>
-    (let @Ok(a) = eval(left) else! (err @ Err(msg)) => err in
+    let @Ok(a) = eval(left) else! (err @ Err(msg)) => err in
     let @Ok(b) = eval(right) else! (err @ Err(msg)) => err in
-    Ok(a + b))
+    Ok(a + b)
   <| (@Times(left, right)) =>
-    (let @Ok(a) = eval(left) else! (err @ Err(msg)) => err in
+    let @Ok(a) = eval(left) else! (err @ Err(msg)) => err in
     let @Ok(b) = eval(right) else! (err @ Err(msg)) => err in
-    Ok(a * b))
+    Ok(a * b)
   <| (@Divide(left, right)) =>
     let @Ok(a) = eval(left) else! (err @ Err(msg)) => err in
     let @Ok(b) = eval(right) else! (err @ Err(msg)) => err in

@@ -387,13 +387,13 @@
 
 (defparameter *fmt-node-precedence-table*
   '((surface-branches . 5)
-    (surface-where . 5)
+    (surface-where . 8)
     (surface-lambda . 10)
     (surface-function-type . 20)
-    (surface-if . 0)
-    (surface-do . 0)
-    (surface-match . 0)
-    (surface-let . 0)
+    (surface-if . 10)
+    (surface-let . 10)
+    (surface-do . 80)
+    (surface-match . 80)
     (surface-infix . nil)
     (surface-prefix . 70)
     (surface-as . 70)
@@ -668,7 +668,7 @@
             (progn
               (push (fmt-prefix-body-doc
                      (ftext "else")
-                     (fmt-node else-node 0)
+                     (fmt-node else-node 6)
                      :style (fmt-body-style else-node)
                      :indent 2
                      :group nil)
@@ -952,7 +952,7 @@
      (let* ((pattern (fmt-node (surface-let-pattern node) 0))
             (value (fmt-node (surface-let-value node) 0))
             (else-branch (surface-let-else-branch node))
-            (body (fmt-node (surface-let-body node) 0))
+            (body (fmt-node (surface-let-body node) 6))
             (head
               (fconcat
                (ftext (if (surface-let-threaded-p node) "let! " "let "))

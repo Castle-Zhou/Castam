@@ -50,7 +50,7 @@ stringStartsWithChars <-
 stringIndexOfChars: (List(Char), List(Char), Nat) -> Maybe(Nat)
 stringIndexOfChars <-
   (needle, @Nil, index) =>
-    (if stringStartsWithChars(needle, Nil) then Some(index) else None)
+    if stringStartsWithChars(needle, Nil) then Some(index) else None
   <| (needle, @Cons(c, rest), index) =>
     if stringStartsWithChars(needle, Cons(c, rest)) then
       Some(index)
@@ -64,7 +64,7 @@ stringNextIndex = (needle, haystack, index, found) =>
 stringLastIndexOfFrom: (List(Char), List(Char), Nat, Maybe(Nat)) -> Maybe(Nat)
 stringLastIndexOfFrom <-
   (needle, @Nil, index, found) =>
-    (if stringStartsWithChars(needle, Nil) then Some(index) else found)
+    if stringStartsWithChars(needle, Nil) then Some(index) else found
   <| (needle, @Cons(c, rest), index, found) =>
     stringLastIndexOfFrom(
       needle,

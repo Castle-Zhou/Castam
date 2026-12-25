@@ -843,7 +843,7 @@ eqList: <A: Type | Eq(A)>(List(A), List(A)) -> Bool
 eqList <- <A: Type | Eq(A)>(
   (@Nil, @Nil) => True
   <| (@Cons(x, xs), @Cons(y, ys)) =>
-    (if eq(x, y) then eqList<A>(xs, ys) else False)
+    if eq(x, y) then eqList<A>(xs, ys) else False
   <| (_, _) => False
 )
 
@@ -852,12 +852,12 @@ lessList <- <A: Type | Ord(A)>(
   (@Nil, @Nil) => False
   <| (@Nil, @Cons(_, _)) => True
   <| (@Cons(x, xs), @Cons(y, ys)) =>
-    (if less(x, y) then
+    if less(x, y) then
       True
     else if less(y, x) then
       False
     else
-      lessList<A>(xs, ys))
+      lessList<A>(xs, ys)
   <| (_, _) => False
 )
 

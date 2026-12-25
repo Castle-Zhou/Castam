@@ -83,7 +83,7 @@
 (defparameter *disallow-branches-p* nil)
 
 (defconstant +branches-priority+ 5)
-(defconstant +where-priority+ 5)
+(defconstant +where-priority+ 8)
 (defconstant +lambda-priority+ 10)
 (defconstant +function-type-priority+ 20)
 (defconstant +postfix-priority+ 80)
@@ -1178,10 +1178,7 @@
                    (let ((*disallow-branches-p* nil))
                      (parse-expression parser))))))
       (parser-expect-keyword parser "in")
-      (let ((body (let ((*disallow-branches-p*
-                          (or *disallow-branches-p*
-                              (> min-binding-power +branches-priority+))))
-                    (parse-expression parser))))
+      (let ((body (parse-expression parser (1+ +branches-priority+))))
         (make-surface-let
          :pattern pattern
          :value value
@@ -1393,7 +1390,7 @@
       (parser-expect-keyword parser "then")
       (let ((then-branch (parse-expression parser)))
         (parser-expect-keyword parser "else")
-        (let ((else-branch (parse-expression parser)))
+        (let ((else-branch (parse-expression parser (1+ +branches-priority+))))
           (make-surface-if
            :condition condition
            :then-branch then-branch
