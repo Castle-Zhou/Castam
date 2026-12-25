@@ -25,8 +25,55 @@
 (defun empty-core-environment ()
   nil)
 
+(defvar *core-environment-index-cache*
+  #+sbcl (make-hash-table :test #'eq :weakness :key)
+  #-sbcl (make-hash-table :test #'eq))
+
+(defconstant +core-environment-index-threshold+ 16)
+
+(defun build-core-environment-index (environment)
+  (let ((prefix nil)
+        (base-index nil)
+        (cursor environment))
+    (loop while cursor
+          do (let ((existing (gethash cursor *core-environment-index-cache*)))
+               (when existing
+                 (setf base-index existing)
+                 (return)))
+             (push (car cursor) prefix)
+             (setf cursor (cdr cursor)))
+    (let ((table (make-hash-table
+                  :test #'equal
+                  :size (+ (if base-index (hash-table-count base-index) 0)
+                           (length prefix)
+                           16))))
+      (when base-index
+        (maphash (lambda (k v)
+                   (setf (gethash k table) v))
+                 base-index))
+      (dolist (entry prefix)
+        (setf (gethash (car entry) table) (cdr entry)))
+      (setf (gethash environment *core-environment-index-cache*) table)
+      table)))
+
 (defun lookup-core-definition (environment id)
-  (cdr (assoc id environment :test #'string=)))
+  (let ((cursor environment)
+        (steps 0))
+    (loop while cursor
+          do (let ((index (gethash cursor *core-environment-index-cache*)))
+               (when index
+                 (return-from lookup-core-definition
+                   (gethash id index))))
+             (let ((entry (car cursor)))
+               (when (string= (car entry) id)
+                 (return-from lookup-core-definition (cdr entry))))
+             (incf steps)
+             (when (>= steps +core-environment-index-threshold+)
+               (let ((index (build-core-environment-index environment)))
+                 (return-from lookup-core-definition
+                   (gethash id index))))
+             (setf cursor (cdr cursor)))
+    nil))
 
 (defun register-core-definition (environment definition)
   (let ((id (core-definition-id definition)))

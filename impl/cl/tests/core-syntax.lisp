@@ -148,6 +148,43 @@
        (castam::make-core-definition
         :id "example:Invalid" :kind :unknown)))))
 
+(test core-environment-indexed-lookup-preserves-persistence
+  (let ((env (castam::empty-core-environment)))
+    (dotimes (index 30)
+      (setf env
+            (castam::register-core-definition
+             env
+             (castam::make-core-definition
+              :id (format nil "example:Def~D" index)
+              :kind :function
+              :signature (core-test-global "std:Int")
+              :body nil
+              :total-p t
+              :pure-p t))))
+    ;; Query deepest entry to trigger hash index construction
+    (let ((first-def (castam::lookup-core-definition env "example:Def0"))
+          (mid-def (castam::lookup-core-definition env "example:Def15"))
+          (last-def (castam::lookup-core-definition env "example:Def29")))
+      (is (not (null first-def)))
+      (is (string= "example:Def0" (castam::core-definition-id first-def)))
+      (is (string= "example:Def15" (castam::core-definition-id mid-def)))
+      (is (string= "example:Def29" (castam::core-definition-id last-def)))
+      (is (null (castam::lookup-core-definition env "example:Missing")))
+      ;; Extending an indexed environment must not mutate the base environment
+      (let* ((extra (castam::make-core-definition
+                     :id "example:Extra"
+                     :kind :function
+                     :signature (core-test-global "std:Int")
+                     :body nil
+                     :total-p t
+                     :pure-p t))
+             (extended (castam::register-core-definition env extra)))
+        (is (eq extra (castam::lookup-core-definition extended "example:Extra")))
+        (is (eq first-def (castam::lookup-core-definition extended "example:Def0")))
+        (is (null (castam::lookup-core-definition env "example:Extra")))
+        (signals castam::core-definition-error
+          (castam::register-core-definition extended first-def))))))
+
 (test core-printer-covers-current-core-forms
   (let* ((nat (core-test-global "std:Nat"))
          (binder (core-test-binder "x" nat))

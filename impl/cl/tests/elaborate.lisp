@@ -15,6 +15,21 @@
   (castam::diagnostic-code
    (elab-diagnostic source :module-name module-name)))
 
+(defvar *elab-ok-prelude-kernel-env-cache* nil)
+
+(defun elab-ok-prelude-kernel-env ()
+  (let* ((snapshot (castam::prelude-snapshot-for-source castam::*prelude-source*))
+         (entry (assoc snapshot *elab-ok-prelude-kernel-env-cache* :test #'eq)))
+    (if entry
+        (cdr entry)
+        (let* ((checked
+                 (castam::check-core-program
+                  (castam::standard-core-environment)
+                  (castam::prelude-snapshot-definitions snapshot)))
+               (env (castam::checked-program-global-env checked)))
+          (push (cons snapshot env) *elab-ok-prelude-kernel-env-cache*)
+          env))))
+
 (defun elab-ok (source &key (module-name "main"))
   (let ((result (elab-source source :module-name module-name)))
     (when (castam::diagnostic-p result)
@@ -22,11 +37,11 @@
              (castam::diagnostic-code result)
              (castam::diagnostic-message result)))
     (is (castam::checked-program-p result))
-    (let ((rechecked
-            (castam::check-core-program
-             (castam::standard-core-environment)
-             (or (castam::checked-program-runtime-definitions result)
-                 (castam::checked-program-definitions result)))))
+    (let* ((prelude-env (elab-ok-prelude-kernel-env))
+           (rechecked
+             (castam::check-core-program
+              prelude-env
+              (castam::checked-program-definitions result))))
       (is (castam::checked-program-p rechecked))
       result)))
 
