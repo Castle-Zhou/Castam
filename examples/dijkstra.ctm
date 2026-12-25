@@ -15,24 +15,24 @@ lessEntry = (a, b) =>
 
 better: (Int, Maybe(Int)) -> Bool
 better = (candidate, previous) =>
-  previous |> (
-    (@None) => True
-    <| (@Some(value)) => candidate < value
-  )
+  match (previous) {
+    @None => True,
+    @Some(value) => candidate < value
+  }
 
 isCurrent: (Entry, Map(Int, Int)) -> Bool
 isCurrent = (entry, dists) =>
-  MapM.lookup<Int, Int>(dists, entry.vertex) |> (
-    (@Some(value)) => value == entry.dist
-    <| (@None) => False
-  )
+  match (MapM.lookup<Int, Int>(dists, entry.vertex)) {
+    @Some(value) => value == entry.dist,
+    @None => False
+  }
 
 rowAt: (Int, Graph) -> List(Pair(Int, Int))
 rowAt <- (n, rows) =>
-  rows |> (
-    (@Cons(row, rest)) => (if n == 0 then row else rowAt(n - 1, rest))
-    <| (@Nil) => Nil
-  )
+  match (rows) {
+    @Cons(row, rest) => if n == 0 then row else rowAt(n - 1, rest),
+    @Nil => Nil
+  }
 
 relaxEdge: (Entry, Pair(Int, Int), Map(Int, Int), Heap(Entry)) -> RelaxResult
 relaxEdge = (current, edge, dists, heap) =>
@@ -57,25 +57,19 @@ relaxNeighbors <-
 
 run: (Graph, Map(Int, Int), Heap(Entry)) -> Map(Int, Int)
 run <- (graph, dists, heap) =>
-  head<Heap(Entry), Entry>(heap) |> (
-    (@None) => dists
-    <| (@Some(current)) =>
-      tail<Heap(Entry)>(heap) |> (
-        (@None) => dists
-        <| (@Some(rest)) =>
-          if !isCurrent(current, dists) then
-            run(graph, dists, rest)
-          else
-            let next = relaxNeighbors(
-              current,
-              rowAt(current.vertex, graph),
-              dists,
-              rest
-            ) in
-            let @{ dists1 = dists, heap1 = heap } = next in
-            run(graph, dists1, heap1)
-      )
-  )
+  let @Some(current) = head<Heap(Entry), Entry>(heap) else dists in
+  let @Some(rest) = tail<Heap(Entry)>(heap) else dists in
+  if !isCurrent(current, dists) then
+    run(graph, dists, rest)
+  else
+    let next = relaxNeighbors(
+      current,
+      rowAt(current.vertex, graph),
+      dists,
+      rest
+    ) in
+    let @{ dists1 = dists, heap1 = heap } = next in
+    run(graph, dists1, heap1)
 
 dijkstra: (Graph, Int) -> Map(Int, Int)
 dijkstra = (graph, source) =>

@@ -30,17 +30,13 @@ BfsState = {
 }
 
 popQueue: Queue(String) -> Queue(String)
-popQueue = queue =>
-  tail(queue) |> (
-    (@Some(rest)) => rest
-    <| (@None) => Q.empty<String>()
-  )
+popQueue = queue => valueOr(tail(queue), Q.empty<String>())
 
 enqueueNeighbors: (List(String), String, BfsState) -> BfsState
 enqueueNeighbors <- (words, current, state) =>
-  words |> (
-    (@Nil) => state
-    <| (@Cons(word, rest)) =>
+  match (words) {
+    @Nil => state,
+    @Cons(word, rest) =>
       if adjacent(current, word) && !HS.member<String>(state.visited, word) then
         enqueueNeighbors(
           rest,
@@ -53,33 +49,27 @@ enqueueNeighbors <- (words, current, state) =>
         )
       else
         enqueueNeighbors(rest, current, state)
-  )
+  }
 
 search: (List(String), String, BfsState) -> Maybe(HashMap(String, String))
 search <- (words, target, state) =>
-  head(state.queue) |> (
-    (@None) => None
-    <| (@Some(current)) =>
-      if current == target then
-        Some(state.parent)
-      else
-        let nextState = {
-          queue = popQueue(state.queue),
-          visited = state.visited,
-          parent = state.parent
-        } in
-        search(words, target, enqueueNeighbors(words, current, nextState))
-  )
+  let @Some(current) = head(state.queue) else None in
+  if current == target then
+    Some(state.parent)
+  else
+    let nextState = { ...state, queue = popQueue(state.queue) } in
+    search(words, target, enqueueNeighbors(words, current, nextState))
 
 buildPath: (String, String, HashMap(String, String)) -> List(String)
 buildPath <- (word, start, parent) =>
   if word == start then
     Cons(word, Nil)
   else
-    HM.lookup<String, String>(parent, word) |> (
-      (@Some(previous)) => Cons(word, buildPath(previous, start, parent))
-      <| (@None) => Cons(word, Nil)
-    )
+    let @Some(previous) = HM.lookup<String, String>(parent, word) else Cons(
+      word,
+      Nil
+    ) in
+    Cons(word, buildPath(previous, start, parent))
 
 wordList: List(String) = [
   "cold",
@@ -110,11 +100,5 @@ initialState: BfsState = {
 dictionary: Set(String) = SetM.fromList<String>(wordList)
 
 main: () -> String = () =>
-  search(toList(dictionary), targetWord, initialState) |> (
-    (@Some(parent)) =>
-      Str.join(
-        reverse<String>(buildPath(targetWord, startWord, parent)),
-        " -> "
-      )
-    <| (@None) => "no path found"
-  )
+  let @Some(parent) = search(toList(dictionary), targetWord, initialState) else "no path found" in
+  Str.join(reverse<String>(buildPath(targetWord, startWord, parent)), " -> ")

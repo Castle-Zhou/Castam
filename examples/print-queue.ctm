@@ -17,8 +17,8 @@ SpoolState = {
 Step = { state: SpoolState, message: String }
 
 Command <- choice {
-  AddNormal(String, Int),
-  AddUrgent(String, Int),
+  AddNormal(PrintJob),
+  AddUrgent(PrintJob),
   PrintNext,
   CancelLast,
   RestoreLast
@@ -38,93 +38,91 @@ emptySpool: SpoolState = {
 
 addNormal: (PrintJob, SpoolState) -> SpoolState
 addNormal = (job, state) => {
-  tray = D.pushBack<PrintJob>(state.tray, job),
-  printed = state.printed,
-  cancelled = state.cancelled
+  ...state,
+  tray = D.pushBack<PrintJob>(state.tray, job)
 }
 
 addUrgent: (PrintJob, SpoolState) -> SpoolState
 addUrgent = (job, state) => {
-  tray = D.pushFront<PrintJob>(state.tray, job),
-  printed = state.printed,
-  cancelled = state.cancelled
+  ...state,
+  tray = D.pushFront<PrintJob>(state.tray, job)
 }
 
 printNext: SpoolState -> Step
 printNext = state =>
-  D.popFront<PrintJob>(state.tray) |> (
-    (@None) => { state = state, message = "nothing to print" }
-    <| (@Some(popped)) =>
-      let nextState = {
-        tray = popped.next,
-        printed = Q.push<PrintJob>(state.printed, popped.value),
-        cancelled = state.cancelled
-      } in
-      { state = nextState, message = "printed " + jobLabel(popped.value) }
-  )
+  let @Some(popped) = D.popFront<PrintJob>(state.tray) else {
+    state = state,
+    message = "nothing to print"
+  } in
+  let nextState = {
+    ...state,
+    tray = popped.next,
+    printed = Q.push<PrintJob>(state.printed, popped.value)
+  } in
+  { state = nextState, message = "printed " + jobLabel(popped.value) }
 
 cancelLast: SpoolState -> Step
 cancelLast = state =>
-  D.popBack<PrintJob>(state.tray) |> (
-    (@None) => { state = state, message = "nothing to cancel" }
-    <| (@Some(popped)) =>
-      let nextState = {
-        tray = popped.next,
-        printed = state.printed,
-        cancelled = St.push<PrintJob>(state.cancelled, popped.value)
-      } in
-      { state = nextState, message = "cancelled " + jobLabel(popped.value) }
-  )
+  let @Some(popped) = D.popBack<PrintJob>(state.tray) else {
+    state = state,
+    message = "nothing to cancel"
+  } in
+  let nextState = {
+    ...state,
+    tray = popped.next,
+    cancelled = St.push<PrintJob>(state.cancelled, popped.value)
+  } in
+  { state = nextState, message = "cancelled " + jobLabel(popped.value) }
 
 restoreLast: SpoolState -> Step
 restoreLast = state =>
-  St.pop<PrintJob>(state.cancelled) |> (
-    (@None) => { state = state, message = "no cancelled jobs" }
-    <| (@Some(popped)) =>
-      let nextState = {
-        tray = D.pushBack<PrintJob>(state.tray, popped.value),
-        printed = state.printed,
-        cancelled = popped.next
-      } in
-      { state = nextState, message = "restored " + jobLabel(popped.value) }
-  )
+  let @Some(popped) = St.pop<PrintJob>(state.cancelled) else {
+    state = state,
+    message = "no cancelled jobs"
+  } in
+  let nextState = {
+    ...state,
+    tray = D.pushBack<PrintJob>(state.tray, popped.value),
+    cancelled = popped.next
+  } in
+  { state = nextState, message = "restored " + jobLabel(popped.value) }
 
 applyCommand: (Command, SpoolState) -> Step
 applyCommand = (command, state) =>
-  command |> (
-    (@AddNormal(name, pages)) => {
-      state = addNormal(newJob(name, pages), state),
-      message = "queued " + name
-    }
-    <| (@AddUrgent(name, pages)) => {
-      state = addUrgent(newJob(name, pages), state),
-      message = "urgent " + name
-    }
-    <| (@PrintNext) => printNext(state)
-    <| (@CancelLast) => cancelLast(state)
-    <| (@RestoreLast) => restoreLast(state)
-  )
+  match (command) {
+    @AddNormal(job) => {
+      state = addNormal(job, state),
+      message = "queued " + job.name
+    },
+    @AddUrgent(job) => {
+      state = addUrgent(job, state),
+      message = "urgent " + job.name
+    },
+    @PrintNext => printNext(state),
+    @CancelLast => cancelLast(state),
+    @RestoreLast => restoreLast(state)
+  }
 
 runScript: (List(Command), SpoolState, List(String)) ->
   { state: SpoolState, log: List(String) }
 runScript <- (commands, state, log) =>
-  commands |> (
-    (@Nil) => { state = state, log = log }
-    <| (@Cons(command, rest)) =>
+  match (commands) {
+    @Nil => { state = state, log = log },
+    @Cons(command, rest) =>
       let step = applyCommand(command, state) in
       runScript(rest, step.state, Cons(step.message, log))
-  )
+  }
 
 showJobs: List(PrintJob) -> String
 showJobs = jobs =>
   "[" + Str.join(mapList<PrintJob, String>(jobs, jobLabel), ", ") + "]"
 
 script: List(Command) = [
-  AddNormal("report", 12),
-  AddNormal("invoice", 3),
-  AddUrgent("board-deck", 8),
+  AddNormal(newJob("report", 12)),
+  AddNormal(newJob("invoice", 3)),
+  AddUrgent(newJob("board-deck", 8)),
   PrintNext,
-  AddUrgent("urgent-fix", 2),
+  AddUrgent(newJob("urgent-fix", 2)),
   CancelLast,
   PrintNext,
   RestoreLast,

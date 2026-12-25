@@ -2,7 +2,7 @@ TestResult = choice { Pass, Fail(List(String)) }
 
 Test <- choice {
   PureCase(String, () -> TestResult),
-  IOCase(String, affine IO -> affine { result: TestResult, io: affine IO }),
+  IOCase(String, affine IO -> { result: TestResult, io: affine IO }),
   Skipped(String),
   Suite(String, List(Test)),
   Group(List(Test))
@@ -14,8 +14,7 @@ suite = (name, tests) => Suite(name, tests)
 test: (String, () -> TestResult) -> Test
 test = (name, body) => PureCase(name, body)
 
-testIO: (String, affine IO -> affine { result: TestResult, io: affine IO }) ->
-  Test
+testIO: (String, affine IO -> { result: TestResult, io: affine IO }) -> Test
 testIO = (name, body) => IOCase(name, body)
 
 skip: (String, () -> TestResult) -> Test

@@ -28,13 +28,13 @@ rat = {
 }
 
 harmonic: Nat -> Rat
-harmonic <-
-  (@Z) => rat.zero
-  <| (@S(n)) =>
-    let previous = harmonic(n) in
-    rat.make(1, natToInt(S(n))) |> (
-      (@Some(term)) => rat.add(previous, term)
-      <| (@None) => previous
-    )
+harmonic <- n =>
+  match (n) {
+    @Z => rat.zero,
+    @S(k) =>
+      let previous = harmonic(k) in
+      let @Some(term) = rat.make(1, natToInt(S(k))) else previous in
+      rat.add(previous, term)
+  }
 
 main: () -> String = () => "H_10 = " + rat.format(harmonic(10))

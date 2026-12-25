@@ -11,16 +11,10 @@ sample: Tree(Int) = node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, leaf()))
 edit: Tree(Int) -> Tree(Int)
 edit = tree =>
   let root = TZ.fromTree(tree) in
-  TZ.down(root) |> (
-    (@None) => tree
-    <| (@Some(leftChild)) =>
-      TZ.right(leftChild) |> (
-        (@None) => tree
-        <| (@Some(rightChild)) =>
-          let updated = TZ.update(rightChild, node(leaf(), 30, leaf())) in
-          TZ.toTree(updated)
-      )
-  )
+  let @Some(leftChild) = TZ.down(root) else tree in
+  let @Some(rightChild) = TZ.right(leftChild) else tree in
+  let updated = TZ.update(rightChild, node(leaf(), 30, leaf())) in
+  TZ.toTree(updated)
 
 main: () -> String = () =>
   "before = "

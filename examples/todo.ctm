@@ -16,11 +16,11 @@ CommandResult = {
 
 parseLine: String -> Maybe(TodoItem)
 parseLine = line =>
-  Str.split(line, "\t") |> (
-    (@Cons(flag, @Cons(title, @Nil))) =>
-      Some({ done = flag == "1", title = title })
-    <| _ => None
-  )
+  match (Str.split(line, "\t")) {
+    @Cons(flag, @Cons(title, @Nil)) =>
+      Some({ done = flag == "1", title = title }),
+    _ => None
+  }
 
 parseItems: List(String) -> Result(TodoList, String)
 parseItems <-

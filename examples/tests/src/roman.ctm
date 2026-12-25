@@ -20,16 +20,16 @@ romanTable: List(RomanValue) = [
 
 encodeRoman: (Int, List(RomanValue)) -> String
 encodeRoman <- (n, table) =>
-  table |> (
-    (@Nil) => ""
-    <| (@Cons(entry, rest)) =>
+  match (table) {
+    @Nil => "",
+    @Cons(entry, rest) =>
       if n <= 0 then
         ""
       else if n < entry.value then
         encodeRoman(n, rest)
       else
         entry.symbol + encodeRoman(n - entry.value, table)
-  )
+  }
 
 toRoman: Int -> Maybe(String)
 toRoman = n =>
@@ -53,26 +53,17 @@ digitValue = c =>
 
 decodeChars: (List(Char), Int) -> Maybe(Int)
 decodeChars <- (chars, acc) =>
-  chars |> (
-    (@Nil) => Some(acc)
-    <| (@Cons(current, rest)) =>
-      digitValue(current) |> (
-        (@None) => None
-        <| (@Some(value)) =>
-          rest |> (
-            (@Nil) => Some(acc + value)
-            <| (@Cons(next, _)) =>
-              digitValue(next) |> (
-                (@None) => None
-                <| (@Some(nextValue)) =>
-                  if value < nextValue then
-                    decodeChars(rest, acc - value)
-                  else
-                    decodeChars(rest, acc + value)
-              )
-          )
-      )
-  )
+  match (chars) {
+    @Nil => Some(acc),
+    @Cons(current, rest) =>
+      let @Some(value) = digitValue(current) else None in
+      let @Cons(next, _) = rest else Some(acc + value) in
+      let @Some(nextValue) = digitValue(next) else None in
+      if value < nextValue then
+        decodeChars(rest, acc - value)
+      else
+        decodeChars(rest, acc + value)
+  }
 
 fromRoman: String -> Maybe(Int)
 fromRoman = text =>

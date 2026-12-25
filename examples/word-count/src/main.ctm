@@ -1,5 +1,5 @@
 import("src/report")
-import("std:map")
+M @ { Map } = import("std:map")
 Str = import("std:string")
 
 nextCount: Maybe(Int) -> Int
@@ -7,18 +7,18 @@ nextCount <- (@Some(n)) => n + 1 <| (@None) => 1
 
 addWord: (String, Map(String, Int)) -> Map(String, Int)
 addWord = (word, counts) =>
-  insert<String, Int>(
+  M.insert<String, Int>(
     counts,
     word,
-    nextCount(lookup<String, Int>(counts, word))
+    nextCount(M.lookup<String, Int>(counts, word))
   )
 
 tally: List(String) -> List(Pair(String, Int))
 tally = words =>
-  toList<String, Int>(
+  M.toList<String, Int>(
     foldl<String, Map(String, Int)>(
       words,
-      empty<String, Int>(),
+      M.empty<String, Int>(),
       (counts: Map(String, Int), word: String) => addWord(word, counts)
     )
   )

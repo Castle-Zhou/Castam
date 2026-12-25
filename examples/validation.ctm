@@ -38,21 +38,16 @@ buildOrder = (item, quantity, price, subtotal, coupon) => {
 
 discountOf: Maybe(String) -> Int
 discountOf = coupon =>
-  coupon |> (
-    (@Some(code)) => (if code == "CASTAM10" then 10 else 0)
-    <| (@None) => 0
-  )
+  let @Some(code) = coupon else 0 in
+  if code == "CASTAM10" then 10 else 0
 
 validateCoupon: Order -> Result(Order, String)
 validateCoupon = order =>
-  order.coupon |> (
-    (@None) => Ok(order)
-    <| (@Some(code)) =>
-      if discountOf(order.coupon) > 0 then
-        Ok(order)
-      else
-        Err("unknown coupon: " + code)
-  )
+  let @Some(code) = order.coupon else Ok(order) in
+  if discountOf(order.coupon) > 0 then
+    Ok(order)
+  else
+    Err("unknown coupon: " + code)
 
 validateOrder: (String, Int, Int, Maybe(String)) -> Result(Order, String)
 validateOrder = (item, quantity, price, coupon) =>

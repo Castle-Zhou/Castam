@@ -5,11 +5,11 @@ natToBin: total (Nat -> List(Bool))
 natToBin = measureRec(
   n => n,
   (n, rec) =>
-    n |> (
-      (@Z) => Nil
-      <| (@S(@Z)) => Cons(True, Nil)
-      <| (whole @ S(@S(k))) => Cons(isOdd(whole), rec(half(whole), halfLess(k)))
-    )
+    match (n) {
+      @Z => Nil,
+      @S(@Z) => Cons(True, Nil),
+      (whole @ S(@S(k))) => Cons(isOdd(whole), rec(half(whole), halfLess(k)))
+    }
 )
 
 bitText: Bool -> String
@@ -17,37 +17,30 @@ bitText = bit => if bit then "1" else "0"
 
 bitsString: List(Bool) -> String
 bitsString = bits =>
-  bits |> (
-    (@Nil) => "0"
-    <| _ => Str.join(mapList<Bool, String>(reverse<Bool>(bits), bitText), "")
-  )
+  match (bits) {
+    @Nil => "0",
+    _ => Str.join(mapList<Bool, String>(reverse<Bool>(bits), bitText), "")
+  }
 
 parseInput: List(String) -> Result(Int, String)
-parseInput <-
-  (@Nil) => Ok(13)
-  <| (@Cons(text, _)) =>
-    I.parse(text) |> (
-      (@Some(value)) =>
-        (if value < 0 then
-          Err("expected a non-negative integer: " + text)
-        else
-          Ok(value))
-      <| (@None) => Err("not an integer: " + text)
-    )
+parseInput = args =>
+  let @Cons(text, _) = args else Ok(13) in
+  let @Some(value) = I.parse(text) else Err("not an integer: " + text) in
+  if value < 0 then
+    Err("expected a non-negative integer: " + text)
+  else
+    Ok(value)
 
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ world, io, args } = os.start(w0) in
-  parseInput(args) |> (
-    (@Err(message)) =>
-      (do (io) {
+  do (io, world) {
+    let @Ok(value) = parseInput(args) else! (@Err(message)) =>
+      do (io) {
         let! _ = os.println("usage: binary [non-negative-int]\n" + message, io) in
         os.exitFailure(world, 1, io)
-      })
-    <| (@Ok(value)) =>
-      let text = show(value) + " = " + bitsString(natToBin(intMeasure(value))) in
-      do (io) {
-        let! _ = os.println(text, io) in
-        os.exit(world, io)
-      }
-  )
+      } in
+    let text = show(value) + " = " + bitsString(natToBin(intMeasure(value))) in
+    let! _ = os.println(text, io) in
+    os.exit(world, io)
+  }

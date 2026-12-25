@@ -2,37 +2,23 @@ I = import("std:int")
 
 parseBound: List(String) -> Maybe(Int)
 parseBound = args =>
-  args |> (
-    (@Nil) => Some(100)
-    <| (@Cons(s, _)) =>
-      I.parse(s) |> (
-        (@None) => None
-        <| (@Some(n)) => if n > 0 then Some(n) else None
-      )
-  )
+  let @Cons(s, _) = args else Some(100) in
+  let @Some(n) = I.parse(s) else None in
+  if n > 0 then Some(n) else None
 
 game: (Int, affine IO) -> affine IO
 game <- (answer, io) =>
   do (io) {
-    let! @Line(text) = os.readLine(io) else! (@Eof) =>
-      (do (io) {
-        let! _ = os.println("No more input.", io) in
-        io
-      })
-    <| (@Failed(err)) =>
-      do (io) {
-        let! _ = os.println("Read failed: " + show(err), io) in
-        io
-      } in
+    let! @Line(text) = os.readLine(io) else! {
+      @Eof => os.println("No more input.", io).io,
+      @Failed(err) => os.println("Read failed: " + show(err), io).io
+    } in
     let @Some(guess) = I.parse(text) else do (io) {
       let! _ = os.println("Please enter an integer.", io) in
       game(answer, io)
     } in
     if guess == answer then
-      do (io) {
-        let! _ = os.println("You win!", io) in
-        io
-      }
+      os.println("You win!", io).io
     else if guess < answer then
       do (io) {
         let! _ = os.println("Too small.", io) in

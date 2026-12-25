@@ -41,14 +41,9 @@ b: Matrix = [[2, 0, 1], [1, 3, 2], [0, 1, 0]]
 
 lookupCell: (Matrix, Int, Int) -> Maybe(Int)
 lookupCell = (m, row, col) =>
-  integerToFin(row, 3) |> (
-    (@None) => None
-    <| (@Some(i)) =>
-      integerToFin(col, 3) |> (
-        (@None) => None
-        <| (@Some(j)) => Some(cellAt(m, i, j))
-      )
-  )
+  let @Some(i) = integerToFin(row, 3) else None in
+  let @Some(j) = integerToFin(col, 3) else None in
+  Some(cellAt(m, i, j))
 
 main: () -> List(String) = () => [
   "product = " + show(matMul(a, b)),
