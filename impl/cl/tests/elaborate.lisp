@@ -1555,3 +1555,112 @@ actual: Maybe(String) = Some(\"I\")"))
          (castam::surface-infix-right hint-node)
          (castam::surface-span hint-node))
         (is (= 1 (length castam::*verification-evidence*)))))))
+
+(test elaborate-do-control-flow-penetration
+  ;; Positive: if, match, else! { ... }, where, and nested do inside do
+  (is (castam:checked-program-p
+       (elab-ok "runIf: (Bool, affine OSWorld(Ready)) -> affine OSWorld(Done)
+runIf = (flag, w0) =>
+  let @{ world, io, _ = args } = os.start(w0) in
+  do (io, world) {
+    if flag then
+      let! _ = os.println(\"yes\", io) in
+      os.exit(world, io)
+    else
+      let! _ = os.println(\"no\", io) in
+      os.exitFailure(world, 1, io)
+  }
+
+runMatch: (Maybe(String), affine OSWorld(Ready)) -> affine OSWorld(Done)
+runMatch = (opt, w0) =>
+  let @{ world, io, _ = args } = os.start(w0) in
+  do (io, world) {
+    match (opt) {
+      @Some(s) =>
+        let! _ = os.println(s, io) in
+        os.exit(world, io),
+      @None =>
+        let! _ = os.println(\"none\", io) in
+        os.exit(world, io)
+    }
+  }
+
+runElseBlock: affine OSWorld(Ready) -> affine OSWorld(Done)
+runElseBlock = w0 =>
+  let @{ world, io, _ = args } = os.start(w0) in
+  do (io, world) {
+    let! @Line(text) = os.readLine(io) else! {
+      @Eof =>
+        let! _ = os.println(\"eof\", io) in
+        os.exitFailure(world, 1, io),
+      @Failed(_) =>
+        let! _ = os.println(\"failed\", io) in
+        os.exitFailure(world, 1, io)
+    } in
+    let! _ = os.println(text, io) in
+    os.exit(world, io)
+  }
+
+runWhere: affine OSWorld(Ready) -> affine OSWorld(Done)
+runWhere = w0 =>
+  let @{ world, io, _ = args } = os.start(w0) in
+  do (io, world) {
+    (let! _ = os.println(msg, io) in os.exit(world, io)) where {
+      msg = \"ok\"
+    }
+  }
+
+runNestedDo: (String, affine OSWorld(Ready)) -> affine OSWorld(Done)
+runNestedDo = (path, w0) =>
+  let @{ world, io, _ = args } = os.start(w0) in
+  do (io, world) {
+    let! @OpenedWriter(writer) = os.openWrite(path, io) else! {
+      @OpenWriterFailed(_) =>
+        let! _ = os.println(\"open failed\", io) in
+        os.exitFailure(world, 1, io)
+    } in
+    let! _ = do (io, writer) {
+      let! _ = os.writer.writeLine(writer, \"hello\", io) in
+      os.writer.close(writer, io)
+    } in
+    os.exit(world, io)
+  }")))
+  ;; Negative: lambda, section, pipe branch-lambda, callback else! lambda, and if condition must NOT penetrate
+  (is (eq :threaded-let-outside-do
+          (elab-code "badLambda: affine IO -> Int -> affine IO
+badLambda = io =>
+  do (io) {
+    x => let! _ = os.println(show(x), io) in io
+  }")))
+  (is (eq :threaded-let-outside-do
+          (elab-code "badSection: affine IO -> String -> affine IO
+badSection = io =>
+  do (io) {
+    `let! _ = os.println(_, io) in io`
+  }")))
+  (is (eq :threaded-let-outside-do
+          (elab-code "badPipeBranch: (Maybe(String), affine IO) -> affine IO
+badPipeBranch = (opt, io) =>
+  do (io) {
+    opt |> (
+      (@Some(s)) => let! _ = os.println(s, io) in io
+      <| (@None) => io
+    )
+  }")))
+  (is (eq :threaded-let-outside-do
+          (elab-code "badElseLambda: affine OSWorld(Ready) -> affine OSWorld(Done)
+badElseLambda = w0 =>
+  let @{ world, io, _ = args } = os.start(w0) in
+  do (io, world) {
+    let! @Line(text) = os.readLine(io) else! (
+      (@Eof) => let! _ = os.println(\"eof\", io) in os.exit(world, io)
+      <| (@Failed(_)) => os.exit(world, io)
+    ) in
+    os.exit(world, io)
+  }")))
+  (is (eq :threaded-let-outside-do
+          (elab-code "badCond: affine IO -> affine IO
+badCond = io =>
+  do (io) {
+    if (let! _ = os.println(\"a\", io) in True) then io else io
+  }"))))

@@ -3208,7 +3208,7 @@
                     state context subject-core)))
        expected-type branches span))))
 
-(defun elaborate-match-check (state context node expected-type)
+(defun elaborate-match-check (state context node expected-type &key threaded-body-p)
   (let* ((global-env (elaboration-state-global-env state))
          (scrutinees (surface-match-scrutinees node))
          (branches (surface-match-branches node))
@@ -3291,10 +3291,14 @@
         (unless (branch-patterns-covered-p
                  state subject-types subject-values rows final-depth)
           (setf (elaboration-state-definition-coverage-complete-p state) nil))
-        (let ((core
-                (compile-branch-decision-tree
-                 state match-context param-items
-                 expected-type branches span)))
+        (let* ((*branch-compile-threaded-branches*
+                 (if threaded-body-p
+                     (append branches *branch-compile-threaded-branches*)
+                     *branch-compile-threaded-branches*))
+               (core
+                 (compile-branch-decision-tree
+                  state match-context param-items
+                  expected-type branches span)))
           (dolist (wrapper let-wrappers core)
             (destructuring-bind (rhs-core rhs-type rhs-mult slot-offset wspan)
                 wrapper
@@ -3304,11 +3308,12 @@
                      rhs-type core (+ base-depth slot-offset)
                      wspan rhs-mult)))))))))
 
-(defun elaborate-match-infer (state context node)
+(defun elaborate-match-infer (state context node &key threaded-body-p)
   (let* ((result-meta
            (fresh-elaboration-type-meta
             state context (surface-span node) :match-result))
-         (core (elaborate-match-check state context node result-meta)))
+         (core (elaborate-match-check state context node result-meta
+                                      :threaded-body-p threaded-body-p)))
     (values core result-meta)))
 
 (defun elaborate-direct-branch-match-application
@@ -4188,16 +4193,22 @@
        :span span))
      :span span)))
 
-(defun elaborate-if-infer (state context node)
+(defun elaborate-if-infer (state context node &key threaded-body-p)
   (let* ((bool-type (elaborate-bool-type state))
          (condition
            (elaborate-check
             state context (surface-if-condition node) bool-type))
          (depth (kernel-context-depth context)))
     (multiple-value-bind (then-core then-type)
-        (elaborate-infer state context (surface-if-then-branch node))
+        (if threaded-body-p
+            (elaborate-threaded-body-infer
+             state context (surface-if-then-branch node))
+            (elaborate-infer state context (surface-if-then-branch node)))
       (multiple-value-bind (else-core else-type)
-          (elaborate-infer state context (surface-if-else-branch node))
+          (if threaded-body-p
+              (elaborate-threaded-body-infer
+               state context (surface-if-else-branch node))
+              (elaborate-infer state context (surface-if-else-branch node)))
         (ensure-elaborate-type-compatible
          state then-type else-type context depth
          (surface-span node) node
@@ -4209,17 +4220,23 @@
           then-core else-core (surface-span node))
          then-type)))))
 
-(defun elaborate-if-check (state context node expected-type)
+(defun elaborate-if-check (state context node expected-type &key threaded-body-p)
   (let* ((bool-type (elaborate-bool-type state))
          (condition
            (elaborate-check
             state context (surface-if-condition node) bool-type))
          (then-core
-           (elaborate-check
-            state context (surface-if-then-branch node) expected-type))
+           (if threaded-body-p
+               (elaborate-threaded-body-check
+                state context (surface-if-then-branch node) expected-type)
+               (elaborate-check
+                state context (surface-if-then-branch node) expected-type)))
          (else-core
-           (elaborate-check
-            state context (surface-if-else-branch node) expected-type)))
+           (if threaded-body-p
+               (elaborate-threaded-body-check
+                state context (surface-if-else-branch node) expected-type)
+               (elaborate-check
+                state context (surface-if-else-branch node) expected-type))))
     (bool-case-core
      state context condition
      (readback-value expected-type (kernel-context-depth context))
@@ -5063,9 +5080,12 @@
             :body body-surface
             :span span))
          (all-branches (cons let-branch else-branches))
+         (else-block-p (and (surface-branches-p else-surface)
+                            (surface-branches-block-p else-surface)))
          (*branch-compile-threaded-branches*
            (if threaded-body-p
-               (cons let-branch *branch-compile-threaded-branches*)
+               (append (if else-block-p all-branches (list let-branch))
+                       *branch-compile-threaded-branches*)
                *branch-compile-threaded-branches*)))
     (with-elaboration-state-slots
         state
@@ -5477,7 +5497,7 @@
                  :span (surface-span binding))))))
     (values (funcall prepare cur) (nreverse specs))))
 
-(defun elaborate-where-infer (state context node)
+(defun elaborate-where-infer (state context node &key threaded-body-p)
   (let ((*verification-evidence* *verification-evidence*))
     (ecase (surface-where-kind node)
     (:bindings
@@ -5487,7 +5507,10 @@
            (elaborate-where-binding-specs
             state context bindings
             (lambda (cur)
-              (elaborate-infer state cur (surface-where-body node))))
+              (if threaded-body-p
+                  (elaborate-threaded-body-infer
+                   state cur (surface-where-body node))
+                  (elaborate-infer state cur (surface-where-body node)))))
          (let* ((full-core (wrap-record-value-lets specs body-core))
                 (result-type
                   (infer-core-term global-env context full-core)))
@@ -5502,9 +5525,10 @@
                :else-branch nil
                :body (surface-where-body node)
                :span span)))
-       (elaborate-let-infer-node state context let-node))))))
+       (elaborate-let-infer-node state context let-node
+                                 :threaded-body-p threaded-body-p))))))
 
-(defun elaborate-where-check (state context node expected-type)
+(defun elaborate-where-check (state context node expected-type &key threaded-body-p)
   (let ((*verification-evidence* *verification-evidence*))
     (ecase (surface-where-kind node)
     (:bindings
@@ -5513,8 +5537,11 @@
            (elaborate-where-binding-specs
             state context bindings
             (lambda (cur)
-              (elaborate-check
-               state cur (surface-where-body node) expected-type)))
+              (if threaded-body-p
+                  (elaborate-threaded-body-check
+                   state cur (surface-where-body node) expected-type)
+                  (elaborate-check
+                   state cur (surface-where-body node) expected-type))))
          (wrap-record-value-lets specs body-core))))
     (:open
      (let* ((span (surface-span node))
@@ -5527,7 +5554,8 @@
                :body (surface-where-body node)
                :span span)))
        (elaborate-let-check-node
-        state context let-node expected-type))))))
+        state context let-node expected-type
+        :threaded-body-p threaded-body-p))))))
 
 ;;; Threaded do blocks
 
@@ -6142,19 +6170,35 @@
            :actual rhs-type)))))
 
 (defun elaborate-threaded-body-infer (state context body)
-  (if (surface-let-p body)
-      (if (surface-let-threaded-p body)
-          (elaborate-threaded-let-infer state context body)
-          (elaborate-let-infer-node state context body :threaded-body-p t))
-      (elaborate-infer state context body)))
+  (cond
+    ((surface-let-p body)
+     (if (surface-let-threaded-p body)
+         (elaborate-threaded-let-infer state context body)
+         (elaborate-let-infer-node state context body :threaded-body-p t)))
+    ((surface-if-p body)
+     (elaborate-if-infer state context body :threaded-body-p t))
+    ((surface-match-p body)
+     (elaborate-match-infer state context body :threaded-body-p t))
+    ((surface-where-p body)
+     (elaborate-where-infer state context body :threaded-body-p t))
+    (t
+     (elaborate-infer state context body))))
 
 (defun elaborate-threaded-body-check (state context body expected-type)
-  (if (surface-let-p body)
-      (if (surface-let-threaded-p body)
-          (elaborate-threaded-let-check state context body expected-type)
-          (elaborate-let-check-node
-           state context body expected-type :threaded-body-p t))
-      (elaborate-check state context body expected-type)))
+  (cond
+    ((surface-let-p body)
+     (if (surface-let-threaded-p body)
+         (elaborate-threaded-let-check state context body expected-type)
+         (elaborate-let-check-node
+          state context body expected-type :threaded-body-p t)))
+    ((surface-if-p body)
+     (elaborate-if-check state context body expected-type :threaded-body-p t))
+    ((surface-match-p body)
+     (elaborate-match-check state context body expected-type :threaded-body-p t))
+    ((surface-where-p body)
+     (elaborate-where-check state context body expected-type :threaded-body-p t))
+    (t
+     (elaborate-check state context body expected-type))))
 
 (defun elaborate-do-infer (state context node)
   (let ((tokens (threaded-do-token-entries state context node)))
