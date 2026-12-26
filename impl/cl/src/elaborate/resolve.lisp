@@ -459,6 +459,9 @@
      (loop for binding in (kernel-context-bindings context)
            collect (list
                     :name (kernel-binding-name binding)
+                    :multiplicity (kernel-binding-multiplicity binding)
+                    :dictionary-p
+                    (not (null (kernel-binding-dictionary-interface-id binding)))
                     :type (handler-case
                               (readback-value
                                (kernel-binding-type binding) depth)

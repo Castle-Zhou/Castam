@@ -52,7 +52,124 @@
      "end" (lsp-json-object "line" end-line
                              "character" end-character))))
 
-(defun lsp-diagnostic-object (source diagnostic)
+(defun lsp-collapse-whitespace (text)
+  (let ((output (make-string-output-stream))
+        (space-p nil))
+    (loop for character across text
+          do (if (member character '(#\Space #\Tab #\NewLine #\Return))
+                 (unless space-p
+                   (write-char #\Space output)
+                   (setf space-p t))
+                 (progn
+                   (write-char character output)
+                   (setf space-p nil))))
+    (string-trim " " (get-output-stream-string output))))
+
+(defun lsp-typed-hole-label (diagnostic)
+  (let ((name (getf (diagnostic-details diagnostic) :hole-name)))
+    (if (and (stringp name) (plusp (length name)))
+        (format nil "?~A" name)
+        "?")))
+
+(defun lsp-typed-hole-context-binders (diagnostic)
+  (let ((context (getf (diagnostic-details diagnostic) :context)))
+    (mapcar (lambda (entry) (getf entry :name)) context)))
+
+(defun lsp-typed-hole-expected-type-string
+    (diagnostic module-name &key single-line expand)
+  (let* ((details (diagnostic-details diagnostic))
+         (binders (lsp-typed-hole-context-binders diagnostic))
+         (target-core (and (not expand) (getf details :target-type)))
+         (expected (diagnostic-expected diagnostic))
+         (formatted
+           (handler-case
+               (let* ((*repl-format-module-name* (or module-name "main"))
+                      (*format-line-width*
+                        (if single-line 1000000 *format-line-width*))
+                      (*repl-binder-scope* binders)
+                      (term
+                        (or target-core
+                            (when expected
+                              (if expand
+                                  (readback-value-expanded
+                                   expected (length binders))
+                                  (readback-value
+                                   expected (length binders)))))))
+                 (when term
+                   (repl-format-doc-string (repl-core-term-doc term))))
+             (error () nil))))
+    (when (and (stringp formatted) (plusp (length formatted)))
+      (if single-line
+          (lsp-collapse-whitespace formatted)
+          formatted))))
+
+(defun lsp-diagnostic-severity (diagnostic)
+  (if (eq (diagnostic-code diagnostic) :typed-hole)
+      4
+      1))
+
+(defun lsp-diagnostic-type-mismatch-reason-p (message)
+  (and (stringp message)
+       (> (length message) 16)
+       (string= "type mismatch (" message :end2 15)
+       (char= #\) (char message (1- (length message))))))
+
+(defun lsp-diagnostic-value-single-line (value)
+  (when (and value (not (integerp value)))
+    (let ((rendered
+            (handler-case (diagnostic-value-string value)
+              (error () nil))))
+      (when (and (stringp rendered) (plusp (length rendered)))
+        (lsp-collapse-whitespace rendered)))))
+
+(defun lsp-diagnostic-display-message (diagnostic &optional module-name)
+  (if (eq (diagnostic-code diagnostic) :typed-hole)
+      (let* ((name (getf (diagnostic-details diagnostic) :hole-name))
+             (expected-text
+               (lsp-typed-hole-expected-type-string
+                diagnostic module-name :single-line t)))
+        (cond
+          ((and expected-text (stringp name) (plusp (length name)))
+           (format nil "hole ?~A: ~A" name expected-text))
+          (expected-text
+           (format nil "hole: ~A" expected-text))
+          (t
+           (diagnostic-message diagnostic))))
+      (let ((base (diagnostic-message diagnostic)))
+        (if (and (null (diagnostic-expected diagnostic))
+                 (null (diagnostic-actual diagnostic)))
+            base
+            (call-with-diagnostic-display-context
+             (lambda ()
+               (let* ((*repl-format-module-name* (or module-name "main"))
+                      (*format-line-width* 1000000)
+                      (expected
+                        (lsp-diagnostic-value-single-line
+                         (diagnostic-expected diagnostic)))
+                      (actual
+                        (lsp-diagnostic-value-single-line
+                         (diagnostic-actual diagnostic))))
+                 (cond
+                   ((lsp-diagnostic-type-mismatch-reason-p base)
+                    (cond
+                      ((and expected actual)
+                       (format nil "type mismatch: expected ~A, got ~A"
+                               expected actual))
+                      (expected
+                       (format nil "type mismatch: expected ~A" expected))
+                      (actual
+                       (format nil "type mismatch: got ~A" actual))
+                      (t base)))
+                   ((and expected actual)
+                    (format nil "~A (expected ~A, got ~A)"
+                            base expected actual))
+                   (expected
+                    (format nil "~A (expected ~A)" base expected))
+                   (actual
+                    (format nil "~A (got ~A)" base actual))
+                   (t base)))))))))
+
+(defun lsp-diagnostic-object (source diagnostic &optional module-name)
   (let* ((code (diagnostic-code diagnostic))
          (code-string
            (if code
@@ -60,10 +177,10 @@
                "error")))
     (lsp-json-object
      "range" (lsp-range-object source (diagnostic-span diagnostic))
-     "severity" 1
+     "severity" (lsp-diagnostic-severity diagnostic)
      "code" code-string
      "source" "castam"
-     "message" (diagnostic-message diagnostic))))
+     "message" (lsp-diagnostic-display-message diagnostic module-name))))
 
 (defun lsp-virtual-document-semantic-info (server)
   (let ((entries (or (lsp-server-virtual-document-entries server)
@@ -252,18 +369,24 @@
   (lsp-analysis-diagnostics-for-document
    (lsp-analyze-document server document) document))
 
+(defparameter *lsp-default-debounce-ms* 500)
+
 (defun lsp-send-document-diagnostics (server document diagnostics)
   (let* ((version (lsp-document-version document))
+         (module-name (lsp-document-module-name document))
          (diagnostic-objects
            (mapcar
             (lambda (diagnostic)
               (lsp-diagnostic-object
-               (lsp-document-text document) diagnostic))
+               (lsp-document-text document) diagnostic module-name))
             diagnostics)))
     (when (and (eq document
                    (lsp-document-lookup
                     server (lsp-document-uri document)))
                (= version (lsp-document-version document)))
+      (setf (gethash (lsp-document-uri document)
+                     (lsp-server-published-diagnostics server))
+            (lsp-diagnostic-identities diagnostics))
       (lsp-send
        server
        (lsp-json-object
@@ -302,21 +425,20 @@
 (defun lsp-diagnostic-identities (diagnostics)
   (mapcar #'diagnostic-identity-key diagnostics))
 
-(defun lsp-analyze-document-and-update (server document)
+(defun lsp-analyze-document-and-update
+    (server document &key (publish-diagnostics-p t))
   (let* ((uri (lsp-document-uri document))
-         (old-analysis (gethash uri (lsp-server-analyses server)))
-         (old-diagnostics
-           (when old-analysis
-             (lsp-analysis-diagnostics-for-document
-              old-analysis document)))
          (analysis (lsp-analyze-document server document))
          (new-diagnostics
            (lsp-analysis-diagnostics-for-document analysis document)))
     (setf (gethash uri (lsp-server-analyses server)) analysis)
-    (unless (and old-analysis
-                 (equal (lsp-diagnostic-identities old-diagnostics)
-                        (lsp-diagnostic-identities new-diagnostics)))
-      (lsp-send-document-diagnostics server document new-diagnostics))
+    (when publish-diagnostics-p
+      (multiple-value-bind (old-identities published-p)
+          (gethash uri (lsp-server-published-diagnostics server))
+        (unless (and published-p
+                     (equal old-identities
+                            (lsp-diagnostic-identities new-diagnostics)))
+          (lsp-send-document-diagnostics server document new-diagnostics))))
     analysis))
 
 (defun lsp-document-dependents (server document)
@@ -358,14 +480,45 @@
                           (if path (namestring path) ""))))
            :fallback-entries (lsp-builtin-workspace-entries server)))))
 
-(defun lsp-recheck-documents (server documents)
+(defun lsp-recheck-documents (server documents &key (publish-diagnostics-p t))
   (let ((seen (make-hash-table :test #'equal)))
     (dolist (document documents)
       (when (and document
                  (not (gethash (lsp-document-uri document) seen)))
         (setf (gethash (lsp-document-uri document) seen) t)
-        (lsp-analyze-document-and-update server document))))
+        (lsp-analyze-document-and-update
+         server document :publish-diagnostics-p publish-diagnostics-p))))
   (lsp-rebuild-workspace-from-analyses server))
+
+(defun lsp-refresh-pending-analyses-silently (server)
+  (let ((documents nil)
+        (pending (lsp-server-pending-document-uris server)))
+    (when (plusp (hash-table-count pending))
+      (maphash
+       (lambda (uri value)
+         (declare (ignore value))
+         (let ((document (lsp-document-lookup server uri)))
+           (when document
+             (let ((cached (gethash uri (lsp-server-analyses server))))
+               (unless (and cached
+                            (string= (analysis-result-source cached)
+                                     (lsp-document-text document)))
+                 (push document documents))))))
+       pending)
+      (when documents
+        (let ((affected nil)
+              (seen (make-hash-table :test #'equal)))
+          (dolist (document (sort documents #'string< :key #'lsp-document-uri))
+            (unless (gethash (lsp-document-uri document) seen)
+              (setf (gethash (lsp-document-uri document) seen) t)
+              (push document affected))
+            (dolist (dependent
+                     (lsp-document-dependents server document))
+              (unless (gethash (lsp-document-uri dependent) seen)
+                (setf (gethash (lsp-document-uri dependent) seen) t)
+                (push dependent affected))))
+          (lsp-recheck-documents
+           server (nreverse affected) :publish-diagnostics-p nil))))))
 
 (defun lsp-mark-document-dirty (server uri)
   (setf (gethash uri (lsp-server-pending-document-uris server)) t)
@@ -1270,6 +1423,110 @@
              "Well-founded recursion driven directly by an accessibility proof."))
     (t (values nil nil))))
 
+(defun lsp-typed-hole-diagnostic-at (analysis document source line character)
+  (let ((column (lsp-position-to-char-column source line character))
+        (line1 (1+ line)))
+    (find-if
+     (lambda (diagnostic)
+       (and (eq (diagnostic-code diagnostic) :typed-hole)
+            (lsp-point-in-occurrence-span-p
+             line1 column (diagnostic-span diagnostic))))
+     (lsp-analysis-diagnostics-for-document analysis document))))
+
+(defun lsp-typed-hole-context-lines (diagnostic module-name)
+  (let* ((details (diagnostic-details diagnostic))
+         (context (getf details :context))
+         (*repl-format-module-name* (or module-name "main"))
+         (*repl-binder-scope* (lsp-typed-hole-context-binders diagnostic))
+         (lines nil))
+    (dolist (entry context (nreverse lines))
+      (let ((name (getf entry :name))
+            (type-term (getf entry :type))
+            (multiplicity (or (getf entry :multiplicity) :default))
+            (dictionary-p (getf entry :dictionary-p)))
+        (when (and (not dictionary-p)
+                   (stringp name)
+                   (plusp (length name)))
+          (let ((type-text
+                  (when type-term
+                    (handler-case
+                        (repl-format-doc-string
+                         (repl-annotated-type-doc type-term multiplicity))
+                      (error () nil)))))
+            (push (format nil "~A: ~A" name (or type-text "?"))
+                  lines)))))))
+
+(defun lsp-typed-hole-constraint-lines (diagnostic module-name)
+  (let* ((details (diagnostic-details diagnostic))
+         (constraints (getf details :constraints))
+         (*repl-format-module-name* (or module-name "main"))
+         (*repl-binder-scope* (lsp-typed-hole-context-binders diagnostic))
+         (lines nil))
+    (dolist (constraint constraints (nreverse lines))
+      (let* ((interface (getf constraint :interface))
+             (arguments (getf constraint :arguments))
+             (rendered
+               (mapcar
+                (lambda (argument)
+                  (handler-case
+                      (repl-format-doc-string (repl-core-term-doc argument))
+                    (error () "?")))
+                arguments)))
+        (push (format nil "~A~A"
+                      interface
+                      (if arguments
+                          (format nil "(~{~A~^, ~})" rendered)
+                          ""))
+              lines)))))
+
+(defun lsp-typed-hole-hover-result (source document diagnostic)
+  (let* ((module-name (lsp-document-module-name document))
+         (label (lsp-typed-hole-label diagnostic))
+         (expected (diagnostic-expected diagnostic))
+         (type-text
+           (lsp-typed-hole-expected-type-string diagnostic module-name))
+         (expanded-type
+           (when (and expected (lsp-semantic-type-alias-expandable-p expected))
+             (lsp-typed-hole-expected-type-string
+              diagnostic module-name :expand t)))
+         (newtype-expansion
+           (when expected
+             (lsp-semantic-newtype-chain-lines expected module-name)))
+         (expansion-lines
+           (cond
+             (newtype-expansion newtype-expansion)
+             ((and type-text expanded-type
+                   (not (equal type-text expanded-type)))
+              (list (format nil "~A: ~A" label expanded-type)))
+             (t nil)))
+         (context-lines
+           (lsp-typed-hole-context-lines diagnostic module-name))
+         (constraint-lines
+           (lsp-typed-hole-constraint-lines diagnostic module-name))
+         (parts nil))
+    (if type-text
+        (push (format nil "```castam~%~A: ~A~%```" label type-text) parts)
+        (push (format nil "`~A` (type unknown)" label) parts))
+    (when expansion-lines
+      (push (format nil "Expanded:~%```castam~%~{~A~%~}```" expansion-lines)
+            parts))
+    (when context-lines
+      (push (format nil "Context:~%```castam~%~{~A~%~}```" context-lines)
+            parts))
+    (when constraint-lines
+      (push (format nil "Constraints:~%```castam~%~{~A~%~}```" constraint-lines)
+            parts))
+    (let ((contents
+            (lsp-json-object
+             "kind" "markdown"
+             "value" (format nil "~{~A~%~^~%~}" (nreverse parts))))
+          (span (diagnostic-span diagnostic)))
+      (if span
+          (lsp-json-object
+           "contents" contents
+           "range" (lsp-range-object source span))
+          (lsp-json-object "contents" contents)))))
+
 (defun lsp-hover-result (server params)
   (multiple-value-bind (uri line character)
       (lsp-params-document-and-position params)
@@ -1283,16 +1540,22 @@
                  (analysis
                    (or (gethash uri (lsp-server-analyses server))
                        (lsp-analyze-document server document)))
-                 (occurrence
-                   (lsp-document-occurrence-at
-                    analysis source line character
-                    (lsp-document-path document)))
-                 (index (lsp-server-workspace server))
-                 (name nil)
-                 (type-text nil)
-                 (expansion-lines nil)
-                 (documentation nil)
-                 (range-span nil))
+                 (hole-diagnostic
+                   (lsp-typed-hole-diagnostic-at
+                    analysis document source line character)))
+            (when hole-diagnostic
+              (return-from lsp-hover-result
+                (lsp-typed-hole-hover-result source document hole-diagnostic)))
+            (let* ((occurrence
+                     (lsp-document-occurrence-at
+                      analysis source line character
+                      (lsp-document-path document)))
+                   (index (lsp-server-workspace server))
+                   (name nil)
+                   (type-text nil)
+                   (expansion-lines nil)
+                   (documentation nil)
+                   (range-span nil))
             (if occurrence
                 (let* ((occurrence-span
                          (semantic-occurrence-span occurrence))
@@ -1448,7 +1711,7 @@
                         (lsp-json-object
                          "contents" contents
                          "range" (lsp-range-object source range-span))
-                        (lsp-json-object "contents" contents))))))))))
+                        (lsp-json-object "contents" contents)))))))))))
 
 (defun lsp-completion-kind (entry)
   (case (lsp-workspace-entry-kind entry)
@@ -1865,13 +2128,26 @@
                        (lsp-member-identifier-char-p (char receiver 0)))
               (values receiver prefix t receiver-end token-end))))))))
 
-(defun lsp-record-fields-from-core-type (type)
+(defun lsp-record-fields-from-core-type (type &optional index visited)
   (cond
+    ((null type) nil)
     ((core-record-type-p type)
      (core-record-type-fields type))
     ((core-newtype-p type)
      (lsp-record-fields-from-core-type
-      (core-newtype-underlying type)))
+      (core-newtype-underlying type) index visited))
+    ((core-multiplicity-p type)
+     (lsp-record-fields-from-core-type
+      (core-multiplicity-type type) index visited))
+    ((and index (core-global-p type))
+     (let ((id (core-global-id type)))
+       (unless (member id visited :test #'string=)
+         (loop for entry in (lsp-workspace-entries-for-id index id)
+               for expansion = (lsp-workspace-entry-expansion entry)
+               for fields = (when expansion
+                              (lsp-record-fields-from-core-type
+                               expansion index (cons id visited)))
+               when fields return fields))))
     (t nil)))
 
 (defun lsp-record-fields-from-semantic-type (type)
@@ -1898,7 +2174,7 @@
                             :test #'string=)))
           (when field
             (lsp-record-fields-from-core-type
-             (core-field-type field))))
+             (core-field-type field) index)))
         (let ((local (find receiver local-bindings
                            :key #'lsp-local-binding-name
                            :test #'string=)))
@@ -1911,7 +2187,7 @@
                     (loop for entry in entries
                           for fields =
                             (lsp-record-fields-from-core-type
-                             (lsp-workspace-entry-signature entry))
+                             (lsp-workspace-entry-signature entry) index)
                           when fields return fields))
                   (let* ((semantic-info
                            (analysis-result-semantic-info analysis))
@@ -2765,6 +3041,40 @@
                                      "paddingLeft" :false
                                      "paddingRight" :false))
                                    items))))))))))
+                (dolist (diagnostic
+                         (lsp-analysis-diagnostics-for-document
+                          analysis document))
+                  (when (eq (diagnostic-code diagnostic) :typed-hole)
+                    (let ((span (diagnostic-span diagnostic)))
+                      (when span
+                        (multiple-value-bind (hint-line hint-character)
+                            (lsp-span-end-lsp-position source span)
+                          (when (and
+                                 (lsp-position<= start-line start-character
+                                                 hint-line hint-character)
+                                 (lsp-position<= hint-line hint-character
+                                                 end-line end-character))
+                            (let ((type-text
+                                    (lsp-typed-hole-expected-type-string
+                                     diagnostic module-name :single-line t)))
+                              (when (and type-text (plusp (length type-text)))
+                                (let ((key (list hint-line hint-character
+                                                 type-text)))
+                                  (unless (gethash key seen)
+                                    (setf (gethash key seen) t)
+                                    (push
+                                     (list
+                                      hint-line hint-character
+                                      (lsp-json-object
+                                       "position"
+                                       (lsp-json-object
+                                        "line" hint-line
+                                        "character" hint-character)
+                                       "label" (format nil ": ~A" type-text)
+                                       "kind" 1
+                                       "paddingLeft" :false
+                                       "paddingRight" :false))
+                                     items)))))))))))
                 (make-json-array
                  :items
                  (mapcar
@@ -2977,7 +3287,7 @@
         :diagnostic diagnostic
         :preferred-p preferred-p))
 
-(defun lsp-action-spec->json (spec source)
+(defun lsp-action-spec->json (spec source &optional module-name)
   (let* ((uri (getf spec :uri))
          (edits (getf spec :edits))
          (changes
@@ -3004,7 +3314,8 @@
                           (make-json-array
                            :items
                            (list (lsp-diagnostic-object
-                                  source (getf spec :diagnostic)))))))
+                                  source (getf spec :diagnostic)
+                                  module-name))))))
             (when (getf spec :preferred-p)
               (list (cons "isPreferred" :true))))))
     (make-json-object :members members)))
@@ -4714,7 +5025,8 @@
                 (make-json-array
                  :items
                  (mapcar (lambda (spec)
-                           (lsp-action-spec->json spec source))
+                           (lsp-action-spec->json
+                            spec source (lsp-document-module-name document)))
                          specs))))))))
 
 (defun lsp-occurrence-span-key (span)
@@ -5092,6 +5404,7 @@
                              (lsp-server-pending-document-uris server))
                     (lsp-document-close server uri)
                     (remhash uri (lsp-server-analyses server))
+                    (remhash uri (lsp-server-published-diagnostics server))
                     (lsp-publish-empty-diagnostics server uri)
                     (if dependents
                         (lsp-recheck-documents server dependents)
@@ -5154,6 +5467,8 @@
           (lsp-handle-did-open server params))
          ((string= method "textDocument/didChange")
           (lsp-handle-did-change server params))
+         ((string= method "textDocument/didSave")
+          nil)
          ((string= method "textDocument/didClose")
           (lsp-handle-did-close server params))
          ((string= method "textDocument/formatting")
@@ -5298,10 +5613,33 @@
            (/ (- deadline (get-internal-real-time))
               (float internal-time-units-per-second))))))
 
-(defun lsp-message-did-change-p (message)
-  (and (json-object-p message)
-       (equal "textDocument/didChange"
-              (json-object-get message "method"))))
+(defun lsp-message-defers-diagnostic-flush-p (message)
+  (let ((method (and (json-object-p message)
+                     (json-object-get message "method"))))
+    (and (stringp method)
+         (member method
+                 '("textDocument/didChange"
+                   "$/cancelRequest"
+                   "textDocument/completion"
+                   "textDocument/signatureHelp"
+                   "textDocument/semanticTokens/full"
+                   "textDocument/inlayHint"
+                   "textDocument/codeAction"
+                   "textDocument/documentSymbol")
+                 :test #'string=))))
+
+(defun lsp-message-needs-silent-analysis-p (message)
+  (let ((method (and (json-object-p message)
+                     (json-object-get message "method"))))
+    (and (stringp method)
+         (member method
+                 '("textDocument/completion"
+                   "textDocument/signatureHelp"
+                   "textDocument/semanticTokens/full"
+                   "textDocument/inlayHint"
+                   "textDocument/codeAction"
+                   "textDocument/documentSymbol")
+                 :test #'string=))))
 
 (defun run-lsp-server (server)
   (unwind-protect
@@ -5330,8 +5668,12 @@
                    (return-from run-lsp-server 1))
                   (:message
                    (let ((message (second entry)))
-                     (unless (lsp-message-did-change-p message)
-                       (lsp-flush-pending-documents server))
+                     (cond
+                       ((lsp-message-defers-diagnostic-flush-p message)
+                        (when (lsp-message-needs-silent-analysis-p message)
+                          (lsp-refresh-pending-analyses-silently server)))
+                       (t
+                        (lsp-flush-pending-documents server)))
                      (lsp-handle-message server message)
                      (when (lsp-server-exit-code server)
                        (return-from run-lsp-server
@@ -5339,7 +5681,7 @@
     (lsp-cleanup-virtual-document server)))
 
 (defun run-lsp (&key input output error-output root-path
-                       (debounce-ms 50))
+                       (debounce-ms *lsp-default-debounce-ms*))
   (let ((server
           (make-lsp-server
            :input input
