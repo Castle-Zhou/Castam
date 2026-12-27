@@ -685,6 +685,11 @@
               (surface-application-function surface))
              (mapcan #'surface-referenced-variable-names
                      (surface-application-arguments surface))))
+    ((surface-implicit-application-p surface)
+     (append (surface-referenced-variable-names
+              (surface-implicit-application-function surface))
+             (mapcan #'surface-referenced-variable-names
+                     (surface-implicit-application-arguments surface))))
     ((surface-projection-p surface)
      (surface-referenced-variable-names (surface-projection-object surface)))
     ((surface-prefix-p surface)
@@ -758,6 +763,101 @@
                     (surface-binding-annotation key))))
                  (t (surface-referenced-variable-names key))))
              (surface-combination-keys surface)))
+    ((surface-total-p surface)
+     (surface-referenced-variable-names (surface-total-type surface)))
+    ((surface-multiplicity-p surface)
+     (surface-referenced-variable-names (surface-multiplicity-type surface)))
+    ((surface-newtype-p surface)
+     (surface-referenced-variable-names (surface-newtype-type surface)))
+    ((surface-choice-p surface)
+     (mapcan (lambda (ctor)
+               (append
+                (mapcan #'surface-referenced-variable-names
+                        (surface-constructor-payload-types ctor))
+                (mapcan #'surface-referenced-variable-names
+                        (surface-constructor-proof-types ctor))))
+             (surface-choice-constructors surface)))
+    ((surface-sequence-p surface)
+     (mapcan #'surface-referenced-variable-names
+             (surface-sequence-elements surface)))
+    ((surface-record-update-p surface)
+     (append
+      (surface-referenced-variable-names (surface-record-update-base surface))
+      (mapcan (lambda (key)
+                (if (surface-binding-p key)
+                    (append
+                     (surface-referenced-variable-names (surface-binding-value key))
+                     (surface-referenced-variable-names (surface-binding-annotation key)))
+                    (surface-referenced-variable-names key)))
+              (surface-record-update-updates surface))))
+    ((surface-if-p surface)
+     (append
+      (surface-referenced-variable-names (surface-if-condition surface))
+      (surface-referenced-variable-names (surface-if-then-branch surface))
+      (surface-referenced-variable-names (surface-if-else-branch surface))))
+    ((surface-let-p surface)
+     (let* ((bound (surface-pattern-bound-names (surface-let-pattern surface)))
+            (body-refs
+              (remove-if (lambda (n) (member n bound :test #'string=))
+                         (surface-referenced-variable-names
+                          (surface-let-body surface)))))
+       (append
+        (surface-referenced-variable-names (surface-let-value surface))
+        (surface-referenced-variable-names (surface-let-else-branch surface))
+        body-refs)))
+    ((surface-where-p surface)
+     (append
+      (surface-referenced-variable-names (surface-where-target surface))
+      (surface-referenced-variable-names (surface-where-body surface))))
+    ((surface-match-p surface)
+     (append
+      (mapcan #'surface-referenced-variable-names
+              (surface-match-scrutinees surface))
+      (mapcan #'surface-referenced-variable-names
+              (surface-match-branches surface))))
+    ((surface-branches-p surface)
+     (mapcan #'surface-referenced-variable-names
+             (surface-branches-branches surface)))
+    ((surface-section-p surface)
+     (surface-referenced-variable-names (surface-section-body surface)))
+    ((surface-do-p surface)
+     (surface-referenced-variable-names (surface-do-body surface)))
+    ((surface-rewrite-block-p surface)
+     (mapcan #'surface-referenced-variable-names
+             (surface-rewrite-block-items surface)))
+    ((surface-interface-p surface)
+     (append
+      (mapcan (lambda (p)
+                (surface-referenced-variable-names
+                 (surface-pattern-parameter-annotation p)))
+              (surface-interface-parameters surface))
+      (mapcan #'surface-referenced-variable-names
+              (surface-interface-constraints surface))
+      (surface-referenced-variable-names (surface-interface-body surface))))
+    ((surface-impl-p surface)
+     (append
+      (mapcan (lambda (p)
+                (surface-referenced-variable-names
+                 (surface-pattern-parameter-annotation p)))
+              (surface-impl-implicit-parameters surface))
+      (mapcan #'surface-referenced-variable-names
+              (surface-impl-implicit-constraints surface))
+      (surface-referenced-variable-names (surface-impl-body surface))))
+    ((surface-mutual-p surface)
+     (mapcan (lambda (it)
+               (cond
+                 ((surface-signature-p it)
+                  (surface-referenced-variable-names (surface-signature-annotation it)))
+                 ((surface-binding-p it)
+                  (append
+                   (surface-referenced-variable-names (surface-binding-annotation it))
+                   (surface-referenced-variable-names (surface-binding-value it))))
+                 ((surface-instance-binding-p it)
+                  (append
+                   (surface-referenced-variable-names (surface-instance-binding-head it))
+                   (surface-referenced-variable-names (surface-instance-binding-implementation it))))
+                 (t nil)))
+             (surface-mutual-items surface)))
     (t nil)))
 
 (defun pattern-parameter-name (parameter)
@@ -938,7 +1038,7 @@
         (incf field-index))
       (make-core-record-value :entries (nreverse entries) :span span))))
 
-(defun elaborate-toplevel-instance-binding (state item)
+(defun elaborate-instance-binding-header (state item)
   (let* ((head-surface (surface-instance-binding-head item))
          (implementation (surface-instance-binding-implementation item))
          (span (surface-span item))
@@ -1021,9 +1121,13 @@
                      (subgoals
                        (instance-binder-subgoals
                         state implicit-binders global-env))
+                     (id (format nil "~A:$instance~D"
+                                 (elaboration-state-module-name state)
+                                 (incf (elaboration-state-instance-counter
+                                        state))))
                      (instance
                        (make-instance-info
-                        :id nil
+                        :id id
                         :interface-id (interface-info-id interface)
                         :interface-name (interface-info-name interface)
                         :head-args head-arg-patterns
@@ -1058,12 +1162,7 @@
                              (interface-info-name interface))
                      item
                      :details (list :interface interface-name))))
-                (let* ((record-value
-                         (instance-record-value
-                          state interface implicit-context
-                          expected-record-type head-arg-cores
-                          implementation span))
-                       (record-type-core
+                (let* ((record-type-core
                          (readback-value expected-record-type context-depth))
                        (signature-core
                          (if (null implicit-binders)
@@ -1073,56 +1172,89 @@
                               :result record-type-core
                               :total-p nil
                               :span span)))
-                       (body-core
-                         (if (null implicit-binders)
-                             record-value
-                             (make-core-lam-group
-                              :binders implicit-binders
-                              :body record-value
-                              :span span)))
-                       (id (format nil "~A:$instance~D"
-                                   (elaboration-state-module-name state)
-                                   (incf (elaboration-state-instance-counter
-                                          state))))
-                       (definition
-                         (make-core-definition
-                          :id id
-                          :kind (if (null implicit-binders)
-                                    :alias
-                                    :function)
-                          :signature signature-core
-                          :body body-core
-                          :total-p t
-                          :pure-p t
-                          :span span)))
-                  (let* ((checked
-                           (finalize-core-definition
-                            state definition global-env))
-                         (checked
-                           (funcall 'finalize-definition-totality
-                                    state checked global-env)))
-                    (setf (elaboration-state-global-env state)
-                          (register-core-definition global-env checked)
-                          (elaboration-state-definitions state)
-                          (cons checked
-                                (elaboration-state-definitions state)))
-                    (let ((info (copy-instance-info instance)))
-                      (setf (instance-info-id info) id
-                            (instance-info-head-args info)
-                            (mapcar
-                             (lambda (core)
-                               (eval-core
-                                (zonk-core-term-maybe core state context-depth)
-                                (kernel-env-for-depth context-depth)
-                                global-env))
-                             head-arg-cores)
-                            (instance-info-subgoals info)
-                            (instance-binder-subgoals state implicit-binders
-                                                     global-env))
-                      (setf (elaboration-state-instances state)
-                            (append (elaboration-state-instances state)
-                                    (list info))))
-                    checked))))))))))
+                       (kind (if (null implicit-binders) :alias :function)))
+                  (list :id id
+                        :signature-core signature-core
+                        :kind kind
+                        :instance-info instance
+                        :interface interface
+                        :implicit-binders implicit-binders
+                        :implicit-context implicit-context
+                        :context-depth context-depth
+                        :expected-record-type expected-record-type
+                        :head-arg-cores head-arg-cores
+                        :implementation implementation
+                        :span span))))))))))
+
+(defun elaborate-instance-binding-body (state header)
+  (let* ((id (getf header :id))
+         (kind (getf header :kind))
+         (signature-core (getf header :signature-core))
+         (interface (getf header :interface))
+         (implicit-binders (getf header :implicit-binders))
+         (implicit-context (getf header :implicit-context))
+         (expected-record-type (getf header :expected-record-type))
+         (head-arg-cores (getf header :head-arg-cores))
+         (implementation (getf header :implementation))
+         (span (getf header :span))
+         (record-value
+           (instance-record-value
+            state interface implicit-context
+            expected-record-type head-arg-cores
+            implementation span))
+         (body-core
+           (if (null implicit-binders)
+               record-value
+               (make-core-lam-group
+                :binders implicit-binders
+                :body record-value
+                :span span))))
+    (make-core-definition
+     :id id
+     :kind kind
+     :signature signature-core
+     :body body-core
+     :total-p t
+     :pure-p t
+     :coverage-complete-p
+     (elaboration-state-definition-coverage-complete-p state)
+     :span span)))
+
+(defun finalize-instance-info-for-env (state header env)
+  (let* ((instance (getf header :instance-info))
+         (id (getf header :id))
+         (context-depth (getf header :context-depth))
+         (head-arg-cores (getf header :head-arg-cores))
+         (implicit-binders (getf header :implicit-binders))
+         (info (copy-instance-info instance)))
+    (setf (instance-info-id info) id
+          (instance-info-head-args info)
+          (mapcar
+           (lambda (core)
+             (eval-core
+              (zonk-core-term-maybe core state context-depth)
+              (kernel-env-for-depth context-depth)
+              env))
+           head-arg-cores)
+          (instance-info-subgoals info)
+          (instance-binder-subgoals state implicit-binders env))
+    info))
+
+(defun elaborate-toplevel-instance-binding (state item)
+  (let* ((global-env (elaboration-state-global-env state))
+         (header (elaborate-instance-binding-header state item))
+         (definition (elaborate-instance-binding-body state header))
+         (checked (finalize-core-definition state definition global-env))
+         (checked (funcall 'finalize-definition-totality
+                           state checked global-env))
+         (new-env (register-core-definition global-env checked))
+         (info (finalize-instance-info-for-env state header global-env)))
+    (setf (elaboration-state-global-env state) new-env
+          (elaboration-state-definitions state)
+          (cons checked (elaboration-state-definitions state))
+          (elaboration-state-instances state)
+          (append (elaboration-state-instances state) (list info)))
+    checked))
 
 (defun module-package-name (module-name)
   "Return the owning package name for MODULE-NAME, or NIL for the unnamed root project."
@@ -1757,12 +1889,14 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
              ((sem-universe-p value) 1)
              ((sem-meta-p value) 1)
              ((sem-choice-type-p value)
-              (if (sem-choice-type-source-args value)
-                  (+ 1 (reduce #'+ (mapcar (lambda (arg)
-                                             (semantic-type-size arg visited))
-                                           (sem-choice-type-source-args value))
-                               :initial-value 0))
-                  1))
+              (let ((args (or (sem-choice-type-source-args value)
+                              (sem-choice-type-env value))))
+                (if args
+                    (+ 1 (reduce #'+ (mapcar (lambda (arg)
+                                               (semantic-type-size arg visited))
+                                             args)
+                                 :initial-value 0))
+                    1)))
              ((sem-multiplicity-type-p value)
               (+ 1 (semantic-type-size
                     (sem-multiplicity-type-type value) visited)))
@@ -1804,18 +1938,25 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
           (values (cdr pair) t))))))
 
 (defun source-type-info (value)
-  (cond
-    ((sem-choice-type-p value)
-     (let ((source (sem-choice-type-source-global-id value)))
-       (if source
-           (values source (sem-choice-type-source-args value) t)
-           (values nil nil nil))))
-    ((sem-newtype-type-p value)
-     (let ((source (sem-newtype-type-source-global-id value)))
-       (if source
-           (values source (sem-newtype-type-source-args value) t)
-           (values nil nil nil))))
-    (t (values nil nil nil))))
+  (let ((origin (semantic-type-origin value)))
+    (cond
+      ((sem-choice-type-p value)
+       (let ((source (and origin (sem-type-source-global-id origin))))
+         (if source
+             (values source
+                     (sem-choice-type-source-args value)
+                     t
+                     (sem-type-source-projections origin))
+             (values nil nil nil nil))))
+      ((sem-newtype-type-p value)
+       (let ((source (and origin (sem-type-source-global-id origin))))
+         (if source
+             (values source
+                     (sem-newtype-type-source-args value)
+                     t
+                     (sem-type-source-projections origin))
+             (values nil nil nil nil))))
+      (t (values nil nil nil nil)))))
 
 (defun match-instance-pattern (state pattern goal var-level-map bindings
                                &key (depth 24))
@@ -1836,13 +1977,14 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
               (progn
                 (setf (gethash index bindings) goal)
                 (return-from match-instance-pattern :match))))))
-    (multiple-value-bind (pattern-source pattern-args pattern-source-p)
+    (multiple-value-bind (pattern-source pattern-args pattern-source-p pattern-projs)
         (source-type-info pattern)
-      (multiple-value-bind (goal-source goal-args goal-source-p)
+      (multiple-value-bind (goal-source goal-args goal-source-p goal-projs)
           (source-type-info goal)
         (when (and pattern-source-p goal-source-p)
           (if (and pattern-source goal-source
                    (string= pattern-source goal-source)
+                   (equal pattern-projs goal-projs)
                    (= (length pattern-args) (length goal-args)))
               (loop for parg in pattern-args
                     for garg in goal-args
@@ -1858,9 +2000,10 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
                    (sem-newtype-type-p goal)))
       (multiple-value-bind (pattern-id pattern-args pattern-ok)
           (neutral-global-application-arguments pattern)
-        (multiple-value-bind (goal-source goal-args goal-source-p)
+        (multiple-value-bind (goal-source goal-args goal-source-p goal-projs)
             (source-type-info goal)
           (when (and pattern-ok goal-source-p
+                     (null goal-projs)
                      pattern-id goal-source
                      (string= pattern-id goal-source))
             (unless (= (length pattern-args) (length goal-args))
@@ -1894,7 +2037,13 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
          (when (or pid gid)
            (unless (and pid gid (equal pid gid))
              (return-from match-instance-pattern :no-match))
-           (return-from match-instance-pattern :match)))
+           (let ((psrc (sem-choice-type-source-global-id pattern))
+                 (gsrc (sem-choice-type-source-global-id goal)))
+             (when (and psrc gsrc
+                        (string= psrc gsrc)
+                        (string= psrc pid))
+               ;; source-type-info block above already matched all source args.
+               (return-from match-instance-pattern :match)))))
        (when (<= depth 0)
          (return-from match-instance-pattern :match))
        (let ((pspecs (sem-choice-constructor-specs pattern))
@@ -2074,13 +2223,14 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
     (when (or (nth-value 1 (pattern-var-index left left-map))
               (nth-value 1 (pattern-var-index right right-map)))
       (return-from patterns-overlap-p t))
-    (multiple-value-bind (lsource largs lsource-p)
+    (multiple-value-bind (lsource largs lsource-p lprojs)
         (source-type-info left)
-      (multiple-value-bind (rsource rargs rsource-p)
+      (multiple-value-bind (rsource rargs rsource-p rprojs)
           (source-type-info right)
         (when (and lsource-p rsource-p)
           (if (and lsource rsource
                    (string= lsource rsource)
+                   (equal lprojs rprojs)
                    (= (length largs) (length rargs)))
               (return-from patterns-overlap-p
                 (every (lambda (larg rarg)
@@ -2103,8 +2253,9 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
        (let ((lid (sem-choice-type-nominal-id left))
              (rid (sem-choice-type-nominal-id right)))
          (cond
-           ((and lid rid (equal lid rid)) t)
-           ((or lid rid) nil)
+           ((and (or lid rid)
+                 (not (and lid rid (equal lid rid))))
+            nil)
            ((<= depth 0) t)
            (t
             (let ((lspecs (sem-choice-constructor-specs left))

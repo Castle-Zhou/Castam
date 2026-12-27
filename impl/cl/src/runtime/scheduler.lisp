@@ -199,6 +199,152 @@
      (signal-runtime-error :internal-invariant
                            "runtime cell has an invalid state"))))
 
+(defun runtime-make-constructor (tag name unique-id slots)
+  (cond
+    ((and (equal unique-id "std:Nat:ctor:Z") (null slots))
+     (make-rt-nat-value 0))
+    ((and (equal unique-id "std:Nat:ctor:S") (= 1 (length slots)))
+     (make-rt-nat-value (1+ (oracle-nat-value (first slots) nil))))
+    ((and (equal unique-id "std:Fin:ctor:FZ") (null slots))
+     (make-rt-fin-value 0))
+    ((and (equal unique-id "std:Fin:ctor:FS") (= 1 (length slots)))
+     (make-rt-fin-value (1+ (oracle-fin-index (first slots) nil))))
+    (t
+     (make-rt-constructor
+      :tag tag
+      :name name
+      :unique-id unique-id
+      :slots slots))))
+
+(defun runtime-match-case-scrutinee (alternatives scrutinee span)
+  (cond
+    ((rt-nat-p scrutinee)
+     (let* ((n (rt-nat-value scrutinee))
+            (zero-p (zerop n))
+            (expected-uid (if zero-p "std:Nat:ctor:Z" "std:Nat:ctor:S"))
+            (expected-name (if zero-p "Z" "S"))
+            (alternative
+              (find-if
+               (lambda (candidate)
+                 (let ((uid (erased-case-alternative-constructor-unique-id candidate))
+                       (tag (erased-case-alternative-tag candidate))
+                       (cname (erased-case-alternative-constructor-name candidate)))
+                   (or (equal uid expected-uid)
+                       (equal tag expected-uid)
+                       (and cname (string= cname expected-name)))))
+               alternatives)))
+       (unless alternative
+         (signal-runtime-error
+          :pattern-match-failure
+          "case scrutinee did not match any alternative"
+          :span span
+          :value scrutinee))
+       (values alternative (if zero-p nil (list (make-rt-nat-value (1- n)))))))
+    ((rt-fin-p scrutinee)
+     (let* ((n (rt-fin-value scrutinee))
+            (zero-p (zerop n))
+            (expected-uid (if zero-p "std:Fin:ctor:FZ" "std:Fin:ctor:FS"))
+            (expected-name (if zero-p "FZ" "FS"))
+            (alternative
+              (find-if
+               (lambda (candidate)
+                 (let ((uid (erased-case-alternative-constructor-unique-id candidate))
+                       (tag (erased-case-alternative-tag candidate))
+                       (cname (erased-case-alternative-constructor-name candidate)))
+                   (or (equal uid expected-uid)
+                       (equal tag expected-uid)
+                       (and cname (string= cname expected-name)))))
+               alternatives)))
+       (unless alternative
+         (signal-runtime-error
+          :pattern-match-failure
+          "case scrutinee did not match any alternative"
+          :span span
+          :value scrutinee))
+       (values alternative (if zero-p nil (list (make-rt-fin-value (1- n)))))))
+    ((rt-constructor-p scrutinee)
+     (let ((alternative
+             (find-if
+              (lambda (candidate)
+                (runtime-case-alternative-matches-p candidate scrutinee))
+              alternatives)))
+       (unless alternative
+         (signal-runtime-error
+          :pattern-match-failure
+          "case scrutinee did not match any alternative"
+          :span span
+          :value scrutinee))
+       (values alternative (rt-constructor-slots scrutinee))))
+    (t
+     (signal-runtime-error
+      :pattern-match-failure
+      "case scrutinee is not a constructor value"
+      :span span
+      :value scrutinee))))
+
+(defparameter *runtime-std-fast-fns*
+  (let ((table (make-hash-table :test #'equal)))
+    (flet ((reg (id arity handler)
+             (setf (gethash id table)
+                   (make-rt-fast-fn :name id :arity arity :handler handler))))
+      (reg "std:plus" 2
+           (lambda (args term)
+             (make-rt-nat-value
+              (+ (oracle-nat-value (first args) term)
+                 (oracle-nat-value (second args) term)))))
+      (reg "std:mulNat" 2
+           (lambda (args term)
+             (make-rt-nat-value
+              (* (oracle-nat-value (first args) term)
+                 (oracle-nat-value (second args) term)))))
+      (reg "std:eqNat" 2
+           (lambda (args term)
+             (oracle-rt-boolean
+              (= (oracle-nat-value (first args) term)
+                 (oracle-nat-value (second args) term)))))
+      (reg "std:lessNat" 2
+           (lambda (args term)
+             (oracle-rt-boolean
+              (< (oracle-nat-value (first args) term)
+                 (oracle-nat-value (second args) term)))))
+      (reg "std:natSub" 2
+           (lambda (args term)
+             (let ((diff (- (oracle-nat-value (first args) term)
+                            (oracle-nat-value (second args) term))))
+               (make-rt-nat-value (if (plusp diff) diff 0)))))
+      (reg "std:natToInt" 1
+           (lambda (args term)
+             (make-rt-integer :value (oracle-nat-value (first args) term))))
+      (reg "std:finToInt" 2
+           (lambda (args term)
+             (let ((bound (oracle-nat-value (first args) term)))
+               (if (zerop bound)
+                   (make-rt-integer :value 0)
+                   (make-rt-integer :value (oracle-fin-index (second args) term))))))
+      (reg "std:integerToFin" 2
+           (lambda (args term)
+             (let ((index (oracle-int-argument args 0 term))
+                   (bound (oracle-nat-value (second args) term)))
+               (if (and (>= index 0) (< index bound))
+                   (oracle-rt-maybe-some (make-rt-fin-value index))
+                   (oracle-rt-maybe-none)))))
+      (reg "std:half" 1
+           (lambda (args term)
+             (make-rt-nat-value (ash (oracle-nat-value (first args) term) -1))))
+      (reg "std:isOdd" 1
+           (lambda (args term)
+             (oracle-rt-boolean (oddp (oracle-nat-value (first args) term)))))
+      (reg "std:pred" 1
+           (lambda (args term)
+             (let ((n (oracle-nat-value (first args) term)))
+               (if (zerop n)
+                   (oracle-rt-maybe-none)
+                   (oracle-rt-maybe-some (make-rt-nat-value (1- n))))))))
+    table))
+
+(defun lookup-runtime-std-fast-fn (id)
+  (gethash id *runtime-std-fast-fns*))
+
 (defun runtime-apply-step (function arguments term &optional exec)
   (let ((function (if (rt-cell-p function)
                       (runtime-force-cell function exec)
@@ -216,6 +362,16 @@
                  (append (reverse arguments)
                          (rt-closure-env function))
                  nil nil)))
+      ((rt-fast-fn-p function)
+       (let ((arity (rt-fast-fn-arity function)))
+         (unless (= arity (length arguments))
+           (signal-runtime-error
+            :arity-mismatch
+            (format nil "function ~A expects ~D argument~:P, got ~D"
+                    (rt-fast-fn-name function) arity (length arguments))
+            :term term))
+         (values nil nil t
+                 (funcall (rt-fast-fn-handler function) arguments term))))
       ((rt-primitive-p function)
        (let* ((arity (rt-primitive-arity function))
               (supplied (append (rt-primitive-arguments function)
@@ -499,6 +655,7 @@
                        function))
          (prim-name (cond
                       ((rt-primitive-p resolved) (rt-primitive-name resolved))
+                      ((rt-fast-fn-p resolved) (rt-fast-fn-name resolved))
                       ((rt-foreign-p resolved) (rt-foreign-id resolved))
                       (t nil))))
     (setf (runtime-task-active-primitive task) prim-name)
@@ -953,25 +1110,28 @@
                                      (runtime-exec-context exec)))))
                      (cond
                        (definition
-                        (let ((cell (or (gethash id (runtime-context-global-cells
-                                                     (runtime-exec-context exec)))
-                                        (let ((new-cell
-                                                (make-rt-cell
-                                                 :name id
-                                                 :state :uninitialized
-                                                 :body (erased-definition-body
-                                                        definition)
-                                                 :program (runtime-context-program
-                                                           (runtime-exec-context exec))
-                                                 :span (erased-global-span
-                                                        control))))
-                                          (setf (gethash id
-                                                         (runtime-context-global-cells
-                                                          (runtime-exec-context exec)))
-                                                new-cell)
-                                          new-cell))))
-                          (runtime-task-produce
-                           task (runtime-force-cell cell exec))))
+                        (let ((fast-fn (lookup-runtime-std-fast-fn id)))
+                          (if fast-fn
+                              (runtime-task-produce task fast-fn)
+                              (let ((cell (or (gethash id (runtime-context-global-cells
+                                                           (runtime-exec-context exec)))
+                                              (let ((new-cell
+                                                      (make-rt-cell
+                                                       :name id
+                                                       :state :uninitialized
+                                                       :body (erased-definition-body
+                                                              definition)
+                                                       :program (runtime-context-program
+                                                                 (runtime-exec-context exec))
+                                                       :span (erased-global-span
+                                                              control))))
+                                                (setf (gethash id
+                                                               (runtime-context-global-cells
+                                                                (runtime-exec-context exec)))
+                                                      new-cell)
+                                                new-cell))))
+                                (runtime-task-produce
+                                 task (runtime-force-cell cell exec))))))
                        (t
                         (let ((oracle
                                 (assoc id
@@ -1013,11 +1173,11 @@
                    (if (null arguments)
                        (runtime-task-produce
                         task
-                        (make-rt-constructor
-                         :tag (erased-constructor-tag control)
-                         :name (erased-constructor-name control)
-                         :unique-id (erased-constructor-unique-id control)
-                         :slots nil))
+                        (runtime-make-constructor
+                         (erased-constructor-tag control)
+                         (erased-constructor-name control)
+                         (erased-constructor-unique-id control)
+                         nil))
                        (progn
                          (push (make-continuation-constructor
                                 :tag (erased-constructor-tag control)
@@ -1215,34 +1375,19 @@
                                (setf (runtime-task-env task) frame-env)
                                (runtime-task-produce
                                 task
-                                (make-rt-constructor
-                                 :tag (continuation-constructor-tag frame)
-                                 :name (continuation-constructor-name frame)
-                                 :unique-id
+                                (runtime-make-constructor
+                                 (continuation-constructor-tag frame)
+                                 (continuation-constructor-name frame)
                                  (continuation-constructor-unique-id frame)
-                                 :slots evaluated))))))
+                                 evaluated))))))
                       (continuation-case
                        (let ((scrutinee (runtime-task-value task)))
-                         (unless (rt-constructor-p scrutinee)
-                           (signal-runtime-error
-                            :pattern-match-failure
-                            "case scrutinee is not a constructor value"
-                            :span (continuation-case-span frame)
-                            :value scrutinee))
-                         (let ((alternative
-                                 (find-if
-                                  (lambda (candidate)
-                                    (runtime-case-alternative-matches-p
-                                     candidate scrutinee))
-                                  (continuation-case-alternatives frame))))
-                           (unless alternative
-                             (signal-runtime-error
-                              :pattern-match-failure
-                              "case scrutinee did not match any alternative"
-                              :span (continuation-case-span frame)
-                              :value scrutinee))
-                           (let ((slots (rt-constructor-slots scrutinee))
-                                 (binders
+                         (multiple-value-bind (alternative slots)
+                             (runtime-match-case-scrutinee
+                              (continuation-case-alternatives frame)
+                              scrutinee
+                              (continuation-case-span frame))
+                           (let ((binders
                                    (erased-case-alternative-binders alternative))
                                  (frame-env (continuation-case-env frame)))
                              (unless (= (length slots) (length binders))

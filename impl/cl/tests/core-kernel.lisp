@@ -1101,3 +1101,295 @@
       (is (eq :wf-rec-arity-mismatch
               (kt-error-code
                (lambda () (castam::infer-core-term env ctx bad-arity-wf2))))))))
+
+(test kernel-mutual-definitions-positivity-and-cycle-guards
+  (let* ((env (castam::standard-core-environment))
+         (type0 (castam::make-core-universe :level (kt-global "std:Z")))
+         (int (kt-global "std:Int"))
+         (list-global (kt-global "std:List"))
+         (maybe-global (kt-global "std:Maybe"))
+         ;; Helper to register std:List and std:Maybe into env if needed
+         (prelude-env
+           (castam::elaboration-state-snapshot-global-env
+            (castam::prelude-snapshot-state
+             (castam::prelude-snapshot-for-source castam::*prelude-source*)))))
+    ;; 1. Valid mutual group: Binder (record alias) + CoreTerm (:inductive) through List, Maybe, affine
+    (let* ((binder-def
+             (castam::make-core-definition
+              :id "m:Binder" :kind :alias
+              :signature type0
+              :body (castam::make-core-record-type
+                     :fields (list (castam::make-core-field
+                                    :name "ty"
+                                    :type (kt-global "m:CoreTerm"))
+                                   (castam::make-core-field
+                                    :name "opt"
+                                    :type (kt-app maybe-global
+                                                  (list (kt-global "m:CoreTerm"))))
+                                   (castam::make-core-field
+                                    :name "aff"
+                                    :type (castam::make-core-multiplicity
+                                           :kind :affine
+                                           :type (kt-global "m:CoreTerm")))))
+              :total-p t :pure-p t :mutual-group-id "g1"))
+           (core-def
+             (castam::make-core-definition
+              :id "m:CoreTerm" :kind :inductive
+              :signature type0
+              :body (castam::make-core-choice
+                     :nominal-id "m:CoreTerm"
+                     :constructors
+                     (list (castam::make-core-constructor-spec
+                            :name "Leaf" :payload-types (list int))
+                           (castam::make-core-constructor-spec
+                            :name "Pi"
+                            :payload-types
+                            (list (kt-app list-global
+                                          (list (kt-global "m:Binder")))))))
+              :total-p t :pure-p t :mutual-group-id "g1")))
+      (is (= 2 (length (castam::check-core-mutual-definitions
+                        prelude-env (list binder-def core-def)))))
+      (let ((checked (castam::check-core-program
+                      prelude-env (list binder-def core-def))))
+        (is (= 2 (length (castam::checked-program-definitions checked))))))
+    ;; 2. Parameterized container MyList + Expr in the same mutual group (type SCC decomposition)
+    (let* ((mylist-sig (kt-pi (list (kt-binder "A" type0)) type0))
+           (mylist-def
+             (castam::make-core-definition
+              :id "m:MyList" :kind :inductive
+              :signature mylist-sig
+              :body (kt-lam
+                     (list (kt-binder "A" type0))
+                     (castam::make-core-choice
+                      :nominal-id "m:MyList"
+                      :constructors
+                      (list (castam::make-core-constructor-spec :name "MyNil" :payload-types nil)
+                            (castam::make-core-constructor-spec
+                             :name "MyCons"
+                             :payload-types (list (kt-var 0)
+                                                  (kt-app (kt-global "m:MyList")
+                                                          (list (kt-var 0))))))))
+              :total-p t :pure-p t :mutual-group-id "g2"))
+           (expr-def
+             (castam::make-core-definition
+              :id "m:Expr" :kind :inductive
+              :signature type0
+              :body (castam::make-core-choice
+                     :nominal-id "m:Expr"
+                     :constructors
+                     (list (castam::make-core-constructor-spec
+                            :name "Block"
+                            :payload-types (list (kt-app (kt-global "m:MyList")
+                                                         (list (kt-global "m:Expr")))))))
+              :total-p t :pure-p t :mutual-group-id "g2")))
+      (is (= 2 (length (castam::check-core-mutual-definitions
+                        env (list expr-def mylist-def))))))
+    ;; 3. Cross-arity mutual SCC: Expr <-> Box(Int)
+    (let* ((box-sig (kt-pi (list (kt-binder "A" type0)) type0))
+           (box-def
+             (castam::make-core-definition
+              :id "m:Box" :kind :inductive
+              :signature box-sig
+              :body (kt-lam
+                     (list (kt-binder "A" type0))
+                     (castam::make-core-choice
+                      :nominal-id "m:Box"
+                      :constructors
+                      (list (castam::make-core-constructor-spec
+                             :name "Wrap"
+                             :payload-types (list (kt-var 0) (kt-global "m:Expr"))))))
+              :total-p t :pure-p t :mutual-group-id "g3"))
+           (expr-def
+             (castam::make-core-definition
+              :id "m:Expr" :kind :inductive
+              :signature type0
+              :body (castam::make-core-choice
+                     :nominal-id "m:Expr"
+                     :constructors
+                     (list (castam::make-core-constructor-spec
+                            :name "Mk"
+                            :payload-types (list (kt-app (kt-global "m:Box")
+                                                         (list int))))))
+              :total-p t :pure-p t :mutual-group-id "g3")))
+      (is (= 2 (length (castam::check-core-mutual-definitions
+                        env (list expr-def box-def))))))
+    ;; 4. Negative occurrence through record alias Binder = { f: CoreTerm -> Int }
+    (let* ((bad-binder
+             (castam::make-core-definition
+              :id "m:BadBinder" :kind :alias
+              :signature type0
+              :body (castam::make-core-record-type
+                     :fields (list (castam::make-core-field
+                                    :name "f"
+                                    :type (kt-pi (list (kt-binder "x" (kt-global "m:BadTerm")))
+                                                 int))))
+              :total-p t :pure-p t :mutual-group-id "g4"))
+           (bad-term
+             (castam::make-core-definition
+              :id "m:BadTerm" :kind :inductive
+              :signature type0
+              :body (castam::make-core-choice
+                     :nominal-id "m:BadTerm"
+                     :constructors
+                     (list (castam::make-core-constructor-spec
+                            :name "Pi"
+                            :payload-types (list (kt-global "m:BadBinder")))))
+              :total-p t :pure-p t :mutual-group-id "g4")))
+      (is (eq :non-positive-recursive-type
+              (kt-error-code
+               (lambda ()
+                 (castam::check-core-mutual-definitions
+                  env (list bad-binder bad-term)))))))
+    ;; 5a. Pure record alias cycle rejected
+    (let* ((a-def (castam::make-core-definition
+                   :id "m:RecA" :kind :alias :signature type0
+                   :body (castam::make-core-record-type
+                          :fields (list (castam::make-core-field
+                                         :name "b" :type (kt-global "m:RecB"))))
+                   :total-p t :pure-p t :mutual-group-id "g5a"))
+           (b-def (castam::make-core-definition
+                   :id "m:RecB" :kind :alias :signature type0
+                   :body (castam::make-core-record-type
+                          :fields (list (castam::make-core-field
+                                         :name "a" :type (kt-global "m:RecA"))))
+                   :total-p t :pure-p t :mutual-group-id "g5a")))
+      (is (eq :non-positive-recursive-type
+              (kt-error-code
+               (lambda ()
+                 (castam::check-core-mutual-definitions env (list a-def b-def)))))))
+    ;; 5b. Pure structural (=) choice cycle rejected
+    (let* ((a-def (castam::make-core-definition
+                   :id "m:ChA" :kind :alias :signature type0
+                   :body (castam::make-core-choice
+                          :nominal-id nil
+                          :constructors
+                          (list (castam::make-core-constructor-spec
+                                 :name "MkA" :payload-types (list (kt-global "m:ChB")))))
+                   :total-p t :pure-p t :mutual-group-id "g5b"))
+           (b-def (castam::make-core-definition
+                   :id "m:ChB" :kind :alias :signature type0
+                   :body (castam::make-core-choice
+                          :nominal-id nil
+                          :constructors
+                          (list (castam::make-core-constructor-spec
+                                 :name "MkB" :payload-types (list (kt-global "m:ChA")))))
+                   :total-p t :pure-p t :mutual-group-id "g5b")))
+      (is (eq :non-positive-recursive-type
+              (kt-error-code
+               (lambda ()
+                 (castam::check-core-mutual-definitions env (list a-def b-def)))))))
+    ;; 5c. Non-choice newtype cycle rejected
+    (let* ((a-def (castam::make-core-definition
+                   :id "m:NtA" :kind :nominal :signature type0
+                   :body (castam::make-core-newtype
+                          :nominal-id "m:NtA"
+                          :underlying (castam::make-core-record-type
+                                       :fields (list (castam::make-core-field
+                                                      :name "b" :type (kt-global "m:NtB")))))
+                   :total-p t :pure-p t :mutual-group-id "g5c"))
+           (b-def (castam::make-core-definition
+                   :id "m:NtB" :kind :nominal :signature type0
+                   :body (castam::make-core-newtype
+                          :nominal-id "m:NtB"
+                          :underlying (castam::make-core-record-type
+                                       :fields (list (castam::make-core-field
+                                                      :name "a" :type (kt-global "m:NtA")))))
+                   :total-p t :pure-p t :mutual-group-id "g5c")))
+      (is (eq :non-positive-recursive-type
+              (kt-error-code
+               (lambda ()
+                 (castam::check-core-mutual-definitions env (list a-def b-def)))))))
+    ;; 6. Expression core-rec-group positivity through List + negative record check
+    (let* ((good-group
+             (castam::make-core-rec-group
+              :entries
+              (list
+               (castam::make-core-rec-entry
+                :name "Binder" :type type0
+                :body (castam::make-core-record-type
+                       :fields (list (castam::make-core-field
+                                      :name "ty" :type (kt-var 0)))))
+               (castam::make-core-rec-entry
+                :name "CoreTerm" :type type0
+                :body (castam::make-core-choice
+                       :constructors
+                       (list (castam::make-core-constructor-spec
+                              :name "Pi"
+                              :payload-types
+                              (list (kt-app list-global (list (kt-var 1)))))))))))
+           (bad-group
+             (castam::make-core-rec-group
+              :entries
+              (list
+               (castam::make-core-rec-entry
+                :name "Binder" :type type0
+                :body (castam::make-core-record-type
+                       :fields (list (castam::make-core-field
+                                      :name "f"
+                                      :type (kt-pi (list (kt-binder "x" (kt-var 0)))
+                                                   int)))))
+               (castam::make-core-rec-entry
+                :name "CoreTerm" :type type0
+                :body (castam::make-core-choice
+                       :constructors
+                       (list (castam::make-core-constructor-spec
+                              :name "Pi"
+                              :payload-types (list (kt-var 1))))))))))
+      (is (castam::sem-record-type-p
+           (castam::infer-core-term prelude-env (castam::empty-kernel-context) good-group)))
+      (is (eq :non-positive-recursive-type
+              (kt-error-code
+               (lambda ()
+                 (castam::infer-core-term prelude-env
+                                          (castam::empty-kernel-context)
+                                          bad-group))))))))
+
+(test kernel-mutual-soundness-and-conversion-fixes
+  (let* ((env (castam::standard-core-environment))
+         (type0 (castam::make-core-universe :level (kt-global "std:Z"))))
+    ;; #3: Impure definition in mutual group cannot be referenced in sibling type signature
+    (let* ((impure-def
+             (castam::make-core-definition
+              :id "m:imp"
+              :kind :alias
+              :signature type0
+              :body (kt-global "std:Int")
+              :total-p t
+              :pure-p nil))
+           (sib-def
+             (castam::make-core-definition
+              :id "m:sib"
+              :kind :alias
+              :signature (kt-global "m:imp")
+              :body (kt-global "std:Int")
+              :total-p t
+              :pure-p t)))
+      (is (eq :impure-in-type
+              (kt-error-code
+               (lambda ()
+                 (castam::check-core-mutual-definitions env (list impure-def sib-def)))))))
+    ;; #4: Active structural choice cycle guard rejects differing env lengths
+    (let* ((choice-term
+             (castam::make-core-choice
+              :nominal-id nil
+              :constructors (list (castam::make-core-constructor-spec
+                                   :name "Mk"
+                                   :payload-types nil
+                                   :payload-multiplicities nil))))
+           (c1 (castam::make-sem-choice-type
+                :term choice-term
+                :env (list (castam::make-sem-neutral-global "std:Int"))
+                :global-env env
+                :nominal-id nil))
+           (c2 (castam::make-sem-choice-type
+                :term choice-term
+                :env nil
+                :global-env env
+                :nominal-id nil))
+           (ctx (castam::make-compare-context)))
+      (setf (castam::compare-context-active-nominal-choices ctx)
+            (list (list :structural choice-term choice-term)))
+      (multiple-value-bind (ok reason)
+          (castam::%convert-type c1 c2 ctx)
+        (is (null ok))
+        (is (eq :source-argument-mismatch reason))))))

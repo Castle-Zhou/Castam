@@ -399,7 +399,8 @@ main: () -> Nat = () => add(2, 3)")
                   :function (castam::erased-definition-body main-def)
                   :arguments nil)
                  erased)))
-    (is (castam::rt-constructor-p value))
+    (is (castam::rt-nat-p value))
+    (is (= 5 (castam::rt-nat-value value)))
     (is (equal "5"
                (castam::oracle-format-value value)))
     (is (equal "5"

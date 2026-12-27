@@ -1098,9 +1098,17 @@
         (items '()))
     (parser-expect-punctuator parser "{")
     (loop until (parser-punctuator-p parser "}")
-          do (push (parse-item parser) items)
-          (when (parser-punctuator-p parser ",")
-            (parser-consume parser)))
+          do (cond
+               ((parser-keyword-p parser "proof")
+                (signal-parser-error
+                 parser
+                 "proof blocks are not allowed inside mutual blocks; place proof after the mutual block"))
+               ((parser-keyword-p parser "impl")
+                (push (parse-instance-binding parser) items))
+               (t
+                (push (parse-item parser) items)))
+             (when (parser-punctuator-p parser ",")
+               (parser-consume parser)))
     (parser-expect-punctuator parser "}")
     (make-surface-mutual
      :items (nreverse items)
@@ -1801,6 +1809,8 @@
     (parse-proof-block parser))
    ((parser-keyword-p parser "impl")
     (parse-instance-binding parser))
+   ((parser-keyword-p parser "mutual")
+    (parse-mutual parser))
    ((parser-keyword-p parser "import")
     (if (and (eq (token-kind (parser-peek parser 1)) :identifier)
              (string= (token-lexeme (parser-peek parser 1)) "impl"))
@@ -1997,38 +2007,45 @@
   item)
 
 (defun attach-program-documentation (program docs)
-  (let ((items (surface-program-items program))
-        (remaining docs)
+  (let ((remaining docs)
         (previous-end-line 1)
         (previous-end-column 0))
-    (dolist (item items)
-      (let ((span (surface-node-span item)))
-        (when span
-          (let ((item-line (span-start-line span))
-                (item-column (span-start-column span))
-                (matched nil))
-            (loop while (and remaining
-                             (doc-position<=
-                              (getf (first remaining) :end-line)
-                              (getf (first remaining) :end-column)
-                              item-line item-column))
-                  do (let ((doc (pop remaining)))
-                       (when (doc-position<=
-                              previous-end-line previous-end-column
-                              (getf doc :start-line)
-                              (getf doc :start-column))
-                         (push doc matched))))
-            (when matched
-              (set-item-documentation
-               item
-               (format nil "~{~A~^~%~}"
-                       (mapcar
-                        (lambda (doc)
-                          (normalize-doc-comment-content
-                           (getf doc :content)))
-                        (nreverse matched)))))
-            (setf previous-end-line (span-end-line span)
-                  previous-end-column (span-end-column span))))))
+    (labels ((attach-items (items)
+               (dolist (item items)
+                 (if (surface-mutual-p item)
+                     (let ((span (surface-node-span item)))
+                       (attach-items (surface-mutual-items item))
+                       (when span
+                         (setf previous-end-line (span-end-line span)
+                               previous-end-column (span-end-column span))))
+                     (let ((span (surface-node-span item)))
+                       (when span
+                         (let ((item-line (span-start-line span))
+                               (item-column (span-start-column span))
+                               (matched nil))
+                           (loop while (and remaining
+                                            (doc-position<=
+                                             (getf (first remaining) :end-line)
+                                             (getf (first remaining) :end-column)
+                                             item-line item-column))
+                                 do (let ((doc (pop remaining)))
+                                      (when (doc-position<=
+                                             previous-end-line previous-end-column
+                                             (getf doc :start-line)
+                                             (getf doc :start-column))
+                                        (push doc matched))))
+                           (when matched
+                             (set-item-documentation
+                              item
+                              (format nil "~{~A~^~%~}"
+                                      (mapcar
+                                       (lambda (doc)
+                                         (normalize-doc-comment-content
+                                          (getf doc :content)))
+                                       (nreverse matched)))))
+                           (setf previous-end-line (span-end-line span)
+                                 previous-end-column (span-end-column span)))))))))
+      (attach-items (surface-program-items program)))
     program))
 
 (defun parse-program (parser)
@@ -2066,7 +2083,7 @@
                   (next (when (< (1+ index) (length tokens))
                           (aref tokens (1+ index)))))
               (or (member lexeme
-                          '("proof" "impl" "import" "export")
+                          '("proof" "impl" "import" "export" "mutual")
                           :test #'string=)
                   (and next
                        (eq (token-kind next) :punctuator)

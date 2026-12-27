@@ -2077,6 +2077,10 @@
          (lsp-first-containing-child
           (list (surface-impl-body node))
           env line column type-table))
+        ((surface-instance-binding-p node)
+         (lsp-first-containing-child
+          (list (surface-instance-binding-implementation node))
+          env line column type-table))
         ((surface-mutual-p node)
          (lsp-first-containing-child
           (surface-mutual-items node)
@@ -3471,6 +3475,17 @@
              specs)))))
     (nreverse specs)))
 
+(defun lsp-flattened-program-items (program)
+  (when (and program (surface-program-p program))
+    (let ((result nil))
+      (labels ((collect (items)
+                 (dolist (item items)
+                   (if (surface-mutual-p item)
+                       (collect (surface-mutual-items item))
+                       (push item result)))))
+        (collect (surface-program-items program)))
+      (nreverse result))))
+
 (defun lsp-missing-definition-quickfix-specs
     (analysis source uri diagnostic)
   (let* ((name (getf (diagnostic-details diagnostic) :name))
@@ -3482,7 +3497,7 @@
               (lambda (item)
                 (and (surface-signature-p item)
                      (string= (surface-signature-name item) name)))
-              (surface-program-items program)))))
+              (lsp-flattened-program-items program)))))
     (when (and name signature)
       (list
        (lsp-action-spec
@@ -3880,6 +3895,8 @@
                   (walk-item child)))
                ((surface-impl-p item)
                 (funcall function (surface-impl-body item)))
+               ((surface-instance-binding-p item)
+                (funcall function (surface-instance-binding-implementation item)))
                (t nil))))
     (when program
       (dolist (item (surface-program-items program))
@@ -4105,7 +4122,7 @@
 (defun lsp-top-level-item-names (program)
   (let ((names nil))
     (when program
-      (dolist (item (surface-program-items program))
+      (dolist (item (lsp-flattened-program-items program))
         (cond
           ((surface-binding-p item)
            (pushnew (surface-binding-name item) names :test #'string=))
@@ -4118,7 +4135,7 @@
 (defun lsp-add-signature-refactor-specs
     (analysis source uri start-line start-character end-line end-character)
   (let* ((program (analysis-result-surface analysis))
-         (items (when program (surface-program-items program)))
+         (items (when program (lsp-flattened-program-items program)))
          (module-name (analysis-result-module-name analysis))
          (semantic-info (analysis-result-semantic-info analysis))
          (definitions (when semantic-info
@@ -4618,7 +4635,7 @@
 (defun lsp-newtype-helper-refactor-specs
     (analysis source uri start-line start-character end-line end-character)
   (let* ((program (analysis-result-surface analysis))
-         (items (when program (surface-program-items program)))
+         (items (when program (lsp-flattened-program-items program)))
          (existing-names (lsp-top-level-item-names program))
          (semantic-info (analysis-result-semantic-info analysis))
          (definitions (when semantic-info
@@ -4894,7 +4911,7 @@
                  (t nil))))
         (let ((annotation
                 (some #'item-annotation
-                      (surface-program-items program))))
+                      (lsp-flattened-program-items program))))
           (when (and annotation
                      (not (surface-total-p annotation))
                      (surface-span annotation))

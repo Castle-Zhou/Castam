@@ -727,3 +727,123 @@ main: Int = id(5)
     (let ((symbol (find-symbol name :castam)))
       (when symbol
         (is (not (boundp symbol)))))))
+
+(test parameterized-nominal-choice-implicit-unification-and-instances
+  ;; Implicit parameterized newtype choice must not equate distinct type arguments
+  (let ((bad-box (castam:check-source
+                  "Box = <A: Type>() => newtype choice { Mk(A) }
+bad: Box<Int>() -> Box<String>() = x => x
+main: () -> Int = () => 0
+")))
+    (is (typep bad-box 'castam::diagnostic))
+    (is (eq :type-mismatch (castam::diagnostic-code bad-box))))
+  ;; Indexed newtype choice family must not equate distinct indices
+  (let ((bad-fin (castam:check-source
+                  "MyFin: Nat -> Type
+MyFin <- @Z => Void <| @S(k) => newtype choice { MFZ, MFS(MyFin(k)) }
+bad: MyFin(1) -> MyFin(2) = x => x
+main: () -> Int = () => 0
+")))
+    (is (typep bad-fin 'castam::diagnostic))
+    (is (eq :type-mismatch (castam::diagnostic-code bad-fin))))
+  ;; Instance for Box<Int>() must not resolve Eq(Box<String>())
+  (let ((wrong-inst (castam:check-source
+                     "Box = <A: Type>() => newtype choice { Mk(A) }
+impl Eq(Box<Int>()) = { eq = (a, b) => True }
+f: (Box<String>(), Box<String>()) -> Bool = (a, b) => eq(a, b)
+main: () -> Bool = () => f(Mk(\"a\"), Mk(\"b\"))
+")))
+    (is (typep wrong-inst 'castam::diagnostic))
+    (is (eq :no-instance (castam::diagnostic-code wrong-inst))))
+  ;; Disjoint instances for Box<Int>() and Box<String>() must not overlap
+  (let ((disjoint (castam:check-source
+                   "Box = <A: Type>() => newtype choice { Mk(A) }
+impl Eq(Box<Int>()) = { eq = (a, b) => True }
+impl Eq(Box<String>()) = { eq = (a, b) => False }
+main: () -> Bool = () => eq(Mk(1) as Box<Int>(), Mk(2) as Box<Int>())
+")))
+    (is (castam::checked-program-p disjoint)))
+  ;; Generic instance for Box<A>() must bind A and resolve Eq(A)
+  (let ((generic-eq (castam:check-source
+                     "Box = <A: Type>() => newtype choice { Mk(A) }
+impl <A: Type | Eq(A)> Eq(Box<A>()) = { eq = (@Mk(x), @Mk(y)) => eq(x, y) }
+f: (Box<Int>(), Box<Int>()) -> Bool = (a, b) => eq(a, b)
+main: () -> Bool = () => f(Mk(1), Mk(2))
+")))
+    (is (castam::checked-program-p generic-eq))))
+
+(test elaborate-toplevel-mutual-impls
+  ;; 1. Mutual impl Eq(Binder) <-> Eq(CoreTerm) including List(Binder) and Maybe(CoreTerm), proven total & runnable
+  (let ((source "
+mutual {
+  Binder = {
+    name: String,
+    ty: CoreTerm,
+    opt: Maybe(CoreTerm)
+  }
+
+  CoreTerm <- choice {
+    Leaf(Int),
+    Pi(List(Binder), CoreTerm)
+  }
+}
+
+mutual {
+  impl Eq(Binder) = {
+    eq = (a, b) => eq(a.name, b.name) && eq(a.ty, b.ty) && eq(a.opt, b.opt)
+  }
+
+  impl Eq(CoreTerm) = {
+    eq = (x, y) => match (x, y) {
+      (@Leaf(a), @Leaf(b)) => eq(a, b),
+      (@Pi(bs1, r1), @Pi(bs2, r2)) => eq(bs1, bs2) && eq(r1, r2),
+      _ => False
+    }
+  }
+}
+
+checkTotal: total (CoreTerm, CoreTerm) -> Bool = (a, b) => eq(a, b)
+
+main: () -> Bool = () =>
+  let b1 = ({ name = \"x\", ty = Leaf(1), opt = Some(Leaf(2)) } as Binder) in
+  let b2 = ({ name = \"x\", ty = Leaf(1), opt = Some(Leaf(2)) } as Binder) in
+  checkTotal(Pi([b1], Leaf(3)), Pi([b2], Leaf(3)))
+"))
+    (is (castam::checked-program-p (castam:check-source source)))
+    (is (equal "True" (castam::oracle-format-value (castam:run-source source)))))
+  ;; 2. Mixing mutual types and mutual impl in one single mutual block
+  (let ((mixed "
+mutual {
+  TreePair = { first: Tree, second: Int }
+  Tree <- choice { Tip(Int), Node(TreePair) }
+
+  impl Eq(TreePair) = {
+    eq = (a, b) => eq(a.first, b.first) && eq(a.second, b.second)
+  }
+
+  impl Eq(Tree) = {
+    eq = (x, y) => match (x, y) {
+      (@Tip(a), @Tip(b)) => eq(a, b),
+      (@Node(p1), @Node(p2)) => eq(p1, p2),
+      _ => False
+    }
+  }
+}
+
+main: () -> Bool = () => eq(Node({ first = Tip(1), second = 2 }) as Tree, Node({ first = Tip(1), second = 2 }) as Tree)
+"))
+    (is (castam::checked-program-p (castam:check-source mixed)))
+    (is (equal "True" (castam::oracle-format-value (castam:run-source mixed)))))
+  ;; 3. Orphan and overlapping impl inside mutual still rejected
+  (let ((orphan (castam:check-source "mutual { impl Show(Int) = { show = x => \"bad\" } }")))
+    (is (typep orphan 'castam::diagnostic))
+    (is (eq :orphan-instance (castam::diagnostic-code orphan))))
+  (let ((overlap (castam:check-source "
+MyT <- choice { Mk(Int) }
+mutual {
+  impl Eq(MyT) = { eq = (a, b) => True }
+  impl Eq(MyT) = { eq = (a, b) => False }
+}
+")))
+    (is (typep overlap 'castam::diagnostic))
+    (is (eq :overlapping-instance (castam::diagnostic-code overlap)))))

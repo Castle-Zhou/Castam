@@ -89,17 +89,19 @@
                 :message "unknown semantic neutral spine frame"))))))
 
 (defun readback-source-frame (source depth span)
-  (let ((global (make-core-global :id (sem-type-source-global-id source)
-                                  :span (or (sem-type-source-span source)
-                                            span))))
-    (dolist (group (sem-type-source-groups source) global)
-      (setf global
+  (let* ((frame-span (or (sem-type-source-span source) span))
+         (term (make-core-global :id (sem-type-source-global-id source)
+                                 :span frame-span)))
+    (dolist (key (sem-type-source-projections source))
+      (setf term (make-core-projection :object term :key key :span frame-span)))
+    (dolist (group (sem-type-source-groups source) term)
+      (setf term
             (make-core-app-group
-             :function global
+             :function term
              :arguments (mapcar (lambda (argument)
                                   (readback-value argument depth))
                                 group)
-             :span (or (sem-type-source-span source) span))))))
+             :span frame-span)))))
 
 (defun readback-pi-group (pi-value depth)
   (readback-pi-group-structure pi-value depth))

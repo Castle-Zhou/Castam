@@ -291,12 +291,19 @@
       (reduce #'make-sem-level-max (rest levels)
               :initial-value (first levels))))
 
+(defun kernel-context-definition-allowed-p (allowed id)
+  (cond
+    ((null allowed) nil)
+    ((stringp allowed) (string= id allowed))
+    ((consp allowed) (not (null (member id allowed :test #'string=))))
+    (t nil)))
+
 (defun kernel-check-type-term-globals (term global-env &optional allowed-id)
   (when global-env
     (dolist (entry global-env)
       (let* ((definition (cdr entry))
              (id (core-definition-id definition)))
-        (when (and (not (equal id allowed-id))
+        (when (and (not (kernel-context-definition-allowed-p allowed-id id))
                    (or (not (core-definition-pure-p definition))
                        (not (core-definition-total-p definition)))
                    (core-term-contains-global-p term id))
@@ -2044,7 +2051,10 @@
                  (core-term-target-var-occurs-p index-term targets depth))
                (core-wf-rec-indices term))))))
 
-(defun core-mutual-positive-p (term targets depth)
+(declaim (ftype (function (t t t &optional t) t)
+                core-type-constructor-parameter-positive-p))
+
+(defun core-mutual-positive-p (term targets global-env depth)
   (etypecase term
     (core-var t)
     (core-global t)
@@ -2059,7 +2069,7 @@
            (return-from core-mutual-positive-p nil))
          (incf current))
        (core-mutual-positive-p
-        (core-pi-group-result term) targets current)))
+        (core-pi-group-result term) targets global-env current)))
     (core-lam-group
      (let ((current depth))
        (dolist (binder (core-lam-group-binders term))
@@ -2068,54 +2078,72 @@
            (return-from core-mutual-positive-p nil))
          (incf current))
        (core-mutual-positive-p
-        (core-lam-group-body term) targets current)))
+        (core-lam-group-body term) targets global-env current)))
     (core-app-group
      (let ((function (core-app-group-function term))
            (arguments (core-app-group-arguments term)))
-       (if (and (core-var-p function)
-                (member (- (core-var-index function) depth)
-                        targets :test #'eql))
-           (every (lambda (argument)
-                    (not (core-term-target-var-occurs-p
-                          argument targets depth)))
-                  arguments)
-           (not (core-term-target-var-occurs-p term targets depth)))))
+       (cond
+         ((and (core-var-p function)
+               (member (- (core-var-index function) depth)
+                       targets :test #'eql))
+          (every (lambda (argument)
+                   (not (core-term-target-var-occurs-p
+                         argument targets depth)))
+                 arguments))
+         ((core-global-p function)
+          (let ((head-id (core-global-id function)))
+            (loop for argument in arguments
+                  for index from 0
+                  do (when (core-term-target-var-occurs-p
+                            argument targets depth)
+                       (unless (and
+                                (core-type-constructor-parameter-positive-p
+                                 global-env head-id index)
+                                (core-mutual-positive-p
+                                 argument targets global-env depth))
+                         (return-from core-mutual-positive-p nil)))
+                  finally (return t))))
+         (t
+          (not (core-term-target-var-occurs-p term targets depth))))))
     (core-record-type
      (let ((current depth))
        (dolist (field (core-record-type-fields term))
          (unless (core-mutual-positive-p
-                  (core-field-type field) targets current)
+                  (core-field-type field) targets global-env current)
            (return-from core-mutual-positive-p nil))
          (incf current))
        t))
     (core-choice
      (every (lambda (spec)
-              (core-mutual-positive-p spec targets depth))
+              (core-mutual-positive-p spec targets global-env depth))
             (core-choice-constructors term)))
     (core-constructor-spec
      (and (every (lambda (payload)
-                   (core-mutual-positive-p payload targets depth))
+                   (core-mutual-positive-p payload targets global-env depth))
                  (core-constructor-spec-payload-types term))
           (let ((current (+ depth (length (core-constructor-spec-payload-types term)))))
             (every (lambda (pb)
                      (prog1
                          (core-mutual-positive-p
-                          (core-binder-type pb) targets current)
+                          (core-binder-type pb) targets global-env current)
                        (incf current)))
                    (core-constructor-spec-proof-binders term)))))
     (core-let
      (and (not (core-term-target-var-occurs-p
                 (core-let-value term) targets depth))
           (core-mutual-positive-p
-           (core-let-body term) targets (1+ depth))))
+           (core-let-body term) targets global-env (1+ depth))))
     (core-newtype
      (core-mutual-positive-p
-      (core-newtype-underlying term) targets depth))
+      (core-newtype-underlying term) targets global-env depth))
     (core-coerce
      (and (core-mutual-positive-p
-           (core-coerce-term term) targets depth)
+           (core-coerce-term term) targets global-env depth)
           (core-mutual-positive-p
-           (core-coerce-type term) targets depth)))
+           (core-coerce-type term) targets global-env depth)))
+    (core-multiplicity
+     (core-mutual-positive-p
+      (core-multiplicity-type term) targets global-env depth))
     (t
      (not (core-term-target-var-occurs-p term targets depth)))))
 
@@ -2157,8 +2185,11 @@
                                 (or (core-choice-p
                                      (core-leading-lambda-body body))
                                     (core-newtype-p
+                                     (core-leading-lambda-body body))
+                                    (core-record-type-p
                                      (core-leading-lambda-body body)))
-                                (not (core-mutual-positive-p body targets 0)))
+                                (not (core-mutual-positive-p
+                                      body targets global-env 0)))
                        (kernel-error
                         :non-positive-recursive-type
                         (format nil
@@ -3116,6 +3147,7 @@
           (make-sem-type-source
            :global-id (sem-type-source-global-id source)
            :groups new-groups
+           :projections (sem-type-source-projections source)
            :expandable-p (sem-type-source-expandable-p source)
            :kind (sem-type-source-kind source)
            :inner new-inner
@@ -3905,8 +3937,12 @@
            (body (and definition (core-definition-body definition))))
       (unless (and definition
                    body
-                   (member (core-definition-kind definition)
-                           '(:inductive :nominal)))
+                   (or (member (core-definition-kind definition)
+                               '(:inductive :nominal))
+                       (and (member (core-definition-kind definition)
+                                    '(:alias :function))
+                            (core-definition-total-p definition)
+                            (core-definition-pure-p definition))))
         (return-from core-type-constructor-parameter-positive-p nil))
       (let* ((param-count (core-leading-lambda-parameter-count body))
              (inner (core-leading-lambda-body body)))
@@ -3919,19 +3955,27 @@
                       (core-parameter-positive-p
                        spec index param-count id global-env next-seen))
                     (core-choice-constructors inner)))
+            ((core-record-type-p inner)
+             (core-parameter-positive-p
+              inner index param-count id global-env next-seen))
             ((core-newtype-p inner)
              (core-parameter-positive-p
               (core-newtype-underlying inner) index param-count
               id global-env next-seen))
             (t nil)))))))
 
-(defun core-strictly-positive-p
-    (term target-id global-env &optional param-count (depth 0))
+(defun core-term-contains-any-global-p (term target-ids)
+  (some (lambda (id) (core-term-contains-global-p term id)) target-ids))
+
+(defun core-strictly-positive-in-targets-p
+    (term target-ids global-env
+     &optional (depth 0) uniform-target-id uniform-param-count)
   (etypecase term
     (core-global
-     (if (string= (core-global-id term) target-id)
-         (zerop param-count)
-         t))
+     (let ((id (core-global-id term)))
+       (if (and uniform-target-id (string= id uniform-target-id))
+           (zerop uniform-param-count)
+           t)))
     (core-var t)
     (core-universe t)
     (core-literal t)
@@ -3939,98 +3983,114 @@
     (core-pi-group
      (let ((current depth))
        (dolist (binder (core-pi-group-binders term))
-         (when (core-term-contains-global-p
-                (core-binder-type binder) target-id)
-           (return-from core-strictly-positive-p nil))
+         (when (core-term-contains-any-global-p
+                (core-binder-type binder) target-ids)
+           (return-from core-strictly-positive-in-targets-p nil))
          (incf current))
-       (core-strictly-positive-p
-        (core-pi-group-result term) target-id global-env
-        param-count current)))
+       (core-strictly-positive-in-targets-p
+        (core-pi-group-result term) target-ids global-env
+        current uniform-target-id uniform-param-count)))
     (core-record-type
      (let ((current depth))
        (dolist (field (core-record-type-fields term))
-         (unless (core-strictly-positive-p
-                  (core-field-type field) target-id global-env
-                  param-count current)
-           (return-from core-strictly-positive-p nil))
+         (unless (core-strictly-positive-in-targets-p
+                  (core-field-type field) target-ids global-env
+                  current uniform-target-id uniform-param-count)
+           (return-from core-strictly-positive-in-targets-p nil))
          (incf current))
        t))
     (core-choice
      (every (lambda (spec)
-              (core-strictly-positive-p
-               spec target-id global-env param-count depth))
+              (core-strictly-positive-in-targets-p
+               spec target-ids global-env
+               depth uniform-target-id uniform-param-count))
             (core-choice-constructors term)))
     (core-constructor-spec
      (and (every (lambda (payload)
-                   (core-strictly-positive-p
-                    payload target-id global-env param-count depth))
+                   (core-strictly-positive-in-targets-p
+                    payload target-ids global-env
+                    depth uniform-target-id uniform-param-count))
                  (core-constructor-spec-payload-types term))
           (let ((current (+ depth (length (core-constructor-spec-payload-types term)))))
             (every (lambda (pb)
                      (prog1
-                         (core-strictly-positive-p
-                          (core-binder-type pb) target-id global-env
-                          param-count current)
+                         (core-strictly-positive-in-targets-p
+                          (core-binder-type pb) target-ids global-env
+                          current uniform-target-id uniform-param-count)
                        (incf current)))
                    (core-constructor-spec-proof-binders term)))))
     (core-lam-group
      (let ((current depth))
        (dolist (binder (core-lam-group-binders term))
-         (when (core-term-contains-global-p
-                (core-binder-type binder) target-id)
-           (return-from core-strictly-positive-p nil))
+         (when (core-term-contains-any-global-p
+                (core-binder-type binder) target-ids)
+           (return-from core-strictly-positive-in-targets-p nil))
          (incf current))
-       (core-strictly-positive-p
-        (core-lam-group-body term) target-id global-env
-        param-count current)))
+       (core-strictly-positive-in-targets-p
+        (core-lam-group-body term) target-ids global-env
+        current uniform-target-id uniform-param-count)))
     (core-app-group
      (let ((function (core-app-group-function term))
            (arguments (core-app-group-arguments term)))
        (cond
          ((and (core-global-p function)
-               (string= target-id (core-global-id function)))
-          (and (= (length arguments) param-count)
+               uniform-target-id
+               (string= uniform-target-id (core-global-id function)))
+          (and (= (length arguments) uniform-param-count)
                (loop for argument in arguments
                      for index from 0
-                     always (and (not (core-term-contains-global-p
-                                       argument target-id))
+                     always (and (not (core-term-contains-any-global-p
+                                       argument target-ids))
                                  (core-var-p argument)
                                  (= (core-var-index argument)
                                     (- depth 1 index))))))
+         ((and (core-global-p function)
+               (member (core-global-id function) target-ids :test #'string=))
+          (every (lambda (argument)
+                   (not (core-term-contains-any-global-p argument target-ids)))
+                 arguments))
          ((core-global-p function)
           (let ((head-id (core-global-id function)))
             (loop for argument in arguments
                   for index from 0
-                  do (when (core-term-contains-global-p argument target-id)
+                  do (when (core-term-contains-any-global-p argument target-ids)
                        (unless (and
                                 (core-type-constructor-parameter-positive-p
                                  global-env head-id index)
-                                (core-strictly-positive-p
-                                 argument target-id global-env
-                                 param-count depth))
-                         (return-from core-strictly-positive-p nil)))
+                                (core-strictly-positive-in-targets-p
+                                 argument target-ids global-env
+                                 depth uniform-target-id uniform-param-count))
+                         (return-from core-strictly-positive-in-targets-p nil)))
                   finally (return t))))
          (t
-          (not (core-term-contains-global-p term target-id))))))
+          (not (core-term-contains-any-global-p term target-ids))))))
     (core-let
-     (and (not (core-term-contains-global-p (core-let-value term) target-id))
-          (core-strictly-positive-p
-           (core-let-body term) target-id global-env
-           param-count (1+ depth))))
+     (and (not (core-term-contains-any-global-p (core-let-value term) target-ids))
+          (core-strictly-positive-in-targets-p
+           (core-let-body term) target-ids global-env
+           (1+ depth) uniform-target-id uniform-param-count)))
     (core-newtype
-     (core-strictly-positive-p
-      (core-newtype-underlying term) target-id global-env
-      param-count depth))
+     (core-strictly-positive-in-targets-p
+      (core-newtype-underlying term) target-ids global-env
+      depth uniform-target-id uniform-param-count))
     (core-coerce
-     (and (core-strictly-positive-p
-           (core-coerce-term term) target-id global-env param-count depth)
-          (core-strictly-positive-p
-           (core-coerce-type term) target-id global-env param-count depth)))
+     (and (core-strictly-positive-in-targets-p
+           (core-coerce-term term) target-ids global-env
+           depth uniform-target-id uniform-param-count)
+          (core-strictly-positive-in-targets-p
+           (core-coerce-type term) target-ids global-env
+           depth uniform-target-id uniform-param-count)))
     (core-multiplicity
-     (core-strictly-positive-p
-      (core-multiplicity-type term) target-id global-env param-count depth))
+     (core-strictly-positive-in-targets-p
+      (core-multiplicity-type term) target-ids global-env
+      depth uniform-target-id uniform-param-count))
     (t
-     (not (core-term-contains-global-p term target-id)))))
+     (not (core-term-contains-any-global-p term target-ids)))))
+
+(defun core-strictly-positive-p
+    (term target-id global-env &optional param-count (depth 0))
+  (core-strictly-positive-in-targets-p
+   term (list target-id) global-env depth target-id param-count))
 
 (defun core-term-has-meta-p (term)
   (let ((found nil))
@@ -4166,32 +4226,310 @@
             (check-core-definition-multiplicity check-env definition)))
     definition))
 
+(defun core-definition-type-level-p (definition)
+  (core-type-level-result-p (core-definition-signature definition)))
+
+(defun core-type-definition-nominal-choice-p (definition)
+  (and (member (core-definition-kind definition) '(:inductive :nominal))
+       (core-definition-body definition)
+       (core-choice-p (core-leading-lambda-body (core-definition-body definition)))))
+
+(defun core-definition-referenced-group-ids (definition group-ids)
+  (let ((body (core-definition-body definition))
+        (sig (core-definition-signature definition)))
+    (remove-if-not
+     (lambda (target-id)
+       (or (and body (core-term-contains-global-p body target-id))
+           (and sig (core-term-contains-global-p sig target-id))))
+     group-ids)))
+
+(defun core-type-dependency-sccs (type-definitions)
+  "Return strongly connected components of TYPE-DEFINITIONS in topological dependency order (dependencies first)."
+  (let* ((ids (mapcar #'core-definition-id type-definitions))
+         (by-id (make-hash-table :test #'equal))
+         (deps (make-hash-table :test #'equal))
+         (index-counter 0)
+         (indices (make-hash-table :test #'equal))
+         (lowlink (make-hash-table :test #'equal))
+         (on-stack (make-hash-table :test #'equal))
+         (stack nil)
+         (sccs nil))
+    (dolist (def type-definitions)
+      (let ((id (core-definition-id def)))
+        (setf (gethash id by-id) def
+              (gethash id deps) (core-definition-referenced-group-ids def ids))))
+    (labels ((strongconnect (v)
+               (setf (gethash v indices) index-counter
+                     (gethash v lowlink) index-counter)
+               (incf index-counter)
+               (push v stack)
+               (setf (gethash v on-stack) t)
+               (dolist (w (gethash v deps))
+                 (cond
+                   ((null (gethash w indices))
+                    (strongconnect w)
+                    (setf (gethash v lowlink)
+                          (min (gethash v lowlink) (gethash w lowlink))))
+                   ((gethash w on-stack)
+                    (setf (gethash v lowlink)
+                          (min (gethash v lowlink) (gethash w indices))))))
+               (when (= (gethash v lowlink) (gethash v indices))
+                 (let ((component nil))
+                   (loop
+                     (let ((w (pop stack)))
+                       (remhash w on-stack)
+                       (push (gethash w by-id) component)
+                       (when (string= w v)
+                         (return))))
+                   (push (nreverse component) sccs)))))
+      (dolist (id ids)
+        (unless (gethash id indices)
+          (strongconnect id))))
+    ;; Tarjan emits sink SCCs (dependencies) first into SCCS via push, so nreverse gives dependencies first!
+    (nreverse sccs)))
+
+(defun core-type-subgraph-has-cycle-p (definitions)
+  "Return T when DEFINITIONS form a cycle in their direct global reference graph."
+  (let* ((ids (mapcar #'core-definition-id definitions))
+         (deps (make-hash-table :test #'equal))
+         (state (make-hash-table :test #'equal)))
+    (dolist (def definitions)
+      (setf (gethash (core-definition-id def) deps)
+            (core-definition-referenced-group-ids def ids)))
+    (labels ((visit (id)
+               (case (gethash id state)
+                 (:visiting t)
+                 (:done nil)
+                 (otherwise
+                  (setf (gethash id state) :visiting)
+                  (dolist (dep (gethash id deps))
+                    (when (visit dep)
+                      (return-from visit t)))
+                  (setf (gethash id state) :done)
+                  nil))))
+      (some #'visit ids))))
+
+(defun core-mutual-build-check-env (base-env entries)
+  (let ((env base-env))
+    (dolist (entry entries env)
+      (setf env (acons (core-definition-id entry) entry env)))))
+
+(defun check-core-mutual-definitions (global-env definitions)
+  (when (null definitions)
+    (return-from check-core-mutual-definitions nil))
+  (let ((seen-ids nil)
+        (all-ids nil))
+    (dolist (definition definitions)
+      (let ((id (core-definition-id definition))
+            (kind (core-definition-kind definition))
+            (span (core-definition-span definition))
+            (signature (core-definition-signature definition))
+            (body (core-definition-body definition)))
+        (unless (and (stringp id) (plusp (length id)))
+          (kernel-error :invalid-definition
+                        "definition id must be a non-empty string"
+                        :span span :id id))
+        (when (or (member id seen-ids :test #'string=)
+                  (lookup-core-definition global-env id))
+          (kernel-error :duplicate-definition
+                        (format nil "duplicate definition ~S" id)
+                        :span span :id id))
+        (unless (member kind '(:alias :function :recursive-function
+                               :inductive :nominal :oracle))
+          (kernel-error :unsupported-definition-kind
+                        (format nil "unsupported definition kind ~S" kind)
+                        :span span :id id))
+        (unless signature
+          (kernel-error :invalid-signature
+                        "definition has no signature"
+                        :span span :id id))
+        (when (or (core-term-has-meta-p signature)
+                  (and body (core-term-has-meta-p body)))
+          (kernel-error :unsolved-metavariable
+                        "definition contains an unsolved metavariable"
+                        :span span :id id))
+        (when (and (not (eq kind :oracle)) (null body))
+          (kernel-error :missing-body
+                        "definition has no body"
+                        :span span :id id))
+        (push id seen-ids)
+        (push id all-ids)))
+    (setf all-ids (nreverse all-ids))
+    ;; Build placeholder map for the group
+    (let* ((type-defs (remove-if-not #'core-definition-type-level-p definitions))
+           (other-defs (remove-if #'core-definition-type-level-p definitions))
+           (pure-type-ids
+             (mapcar #'core-definition-id
+                     (remove-if-not #'core-definition-pure-p type-defs)))
+           (env-entries
+             (mapcar
+              (lambda (definition)
+                (make-core-definition
+                 :id (core-definition-id definition)
+                 :kind (core-definition-kind definition)
+                 :signature (core-definition-signature definition)
+                 :body nil
+                 :total-p (core-definition-total-p definition)
+                 :pure-p (core-definition-pure-p definition)
+                 :span (core-definition-span definition)))
+              definitions))
+           (check-env (core-mutual-build-check-env global-env env-entries)))
+      (flet ((promote-entry (definition)
+               (setf env-entries
+                     (mapcar (lambda (entry)
+                               (if (string= (core-definition-id entry)
+                                            (core-definition-id definition))
+                                   definition
+                                   entry))
+                             env-entries))
+               (setf check-env
+                     (core-mutual-build-check-env global-env env-entries)))
+             (choice-expression-p (term)
+               (core-choice-p (core-leading-lambda-body term)))
+             (newtype-expression-p (term)
+               (core-newtype-p (core-leading-lambda-body term))))
+        ;; Step 1: check all signatures are valid types
+        (let ((sig-context (make-kernel-context
+                            :allowed-definition-id pure-type-ids
+                            :type-position-global-env check-env)))
+          (dolist (definition definitions)
+            (let* ((signature (core-definition-signature definition))
+                   (sig-type (infer-core-term check-env sig-context signature)))
+              (kernel-require-universe sig-type signature sig-context))))
+        ;; Step 2 & 3: verify type SCCs in topological order
+        (let ((type-sccs (core-type-dependency-sccs type-defs)))
+          (dolist (scc type-sccs)
+            (let* ((scc-ids (mapcar #'core-definition-id scc))
+                   (self-recursive-p
+                     (and (= 1 (length scc))
+                          (let ((def (first scc)))
+                            (core-term-contains-global-p
+                             (core-definition-body def)
+                             (core-definition-id def)))))
+                   (recursive-scc-p (or (> (length scc) 1) self-recursive-p)))
+              ;; Guard check: every recursive type SCC must pass through a nominal choice
+              (when recursive-scc-p
+                (let ((non-guard-defs
+                        (remove-if #'core-type-definition-nominal-choice-p scc)))
+                  (when (core-type-subgraph-has-cycle-p non-guard-defs)
+                    (let ((offender (first non-guard-defs)))
+                      (kernel-error
+                       :non-positive-recursive-type
+                       "mutual type cycle must pass through a recursive choice ('<-') or 'newtype choice'"
+                       :span (core-definition-span offender)
+                       :id (core-definition-id offender))))))
+              ;; Check bodies for all members in this type SCC
+              (dolist (definition scc)
+                (let* ((id (core-definition-id definition))
+                       (kind (core-definition-kind definition))
+                       (span (core-definition-span definition))
+                       (body (core-definition-body definition))
+                       (context (make-kernel-context
+                                 :allowed-definition-id pure-type-ids
+                                 :type-position-global-env check-env))
+                       (declared-type
+                         (eval-core (core-definition-signature definition)
+                                    nil check-env)))
+                  (check-core-term check-env context body declared-type)
+                  (when (member kind '(:inductive :nominal))
+                    (unless (or (choice-expression-p body)
+                                (newtype-expression-p body))
+                      (kernel-error :invalid-choice-definition
+                                    "inductive or nominal definition must contain a choice or newtype"
+                                    :span span :id id)))
+                  (promote-entry definition)))
+              ;; Strict positivity check for this SCC
+              (when recursive-scc-p
+                (if (= 1 (length scc))
+                    (let* ((def (first scc))
+                           (id (core-definition-id def))
+                           (body (core-definition-body def)))
+                      (unless (core-strictly-positive-p
+                               body id check-env
+                               (core-leading-lambda-parameter-count body) 0)
+                        (kernel-error
+                         :non-positive-recursive-type
+                         (format nil
+                                 "recursive type ~S contains a non-positive occurrence"
+                                 id)
+                         :span (core-definition-span def)
+                         :id id)))
+                    (dolist (def scc)
+                      (let ((id (core-definition-id def))
+                            (body (core-definition-body def)))
+                        (unless (core-strictly-positive-in-targets-p
+                                 body scc-ids check-env 0)
+                          (kernel-error
+                           :non-positive-recursive-type
+                           (format nil
+                                   "mutual recursive type ~S contains a non-positive occurrence"
+                                   id)
+                           :span (core-definition-span def)
+                           :id id))))))))
+          ;; Step 4: check non-type definitions (functions, values, impls)
+          (dolist (definition other-defs)
+            (let* ((kind (core-definition-kind definition))
+                   (body (core-definition-body definition))
+                   (context (make-kernel-context
+                             :allowed-definition-id pure-type-ids
+                             :type-position-global-env check-env)))
+              (unless (eq kind :oracle)
+                (let ((declared-type
+                        (eval-core (core-definition-signature definition)
+                                   nil check-env)))
+                  (check-core-term check-env context body declared-type))))
+            (promote-entry definition))
+          ;; Step 5: check multiplicities with final check-env
+          (dolist (definition definitions)
+            (check-core-definition-multiplicity check-env definition))))))
+  definitions)
+
 (defun check-core-program (global-env definitions &key (prelude-definitions nil))
   (let ((env global-env)
         (checked nil)
         (checked-prelude nil))
-    (labels ((check-one (definition)
-               (let ((id (core-definition-id definition)))
-                 (when (lookup-core-definition env id)
-                   (kernel-error :duplicate-definition
-                                 (format nil "duplicate definition ~S" id)
-                                 :span (core-definition-span definition)
-                                 :id id))
-                 (let ((checked-definition
-                         (check-core-definition env definition)))
-                   (handler-case
-                       (setf env
-                             (register-core-definition env checked-definition))
-                     (core-definition-error (condition)
-                       (kernel-error :duplicate-definition
-                                     (core-definition-error-message condition)
-                                     :span (core-definition-span definition)
-                                     :id id)))
-                   checked-definition))))
-      (dolist (definition prelude-definitions)
-        (push (check-one definition) checked-prelude))
-      (dolist (definition definitions)
-        (push (check-one definition) checked)))
+    (labels ((register-checked (checked-definition)
+               (let ((id (core-definition-id checked-definition)))
+                 (handler-case
+                     (setf env
+                           (register-core-definition env checked-definition))
+                   (core-definition-error (condition)
+                     (kernel-error :duplicate-definition
+                                   (core-definition-error-message condition)
+                                   :span (core-definition-span checked-definition)
+                                   :id id)))
+                 checked-definition))
+             (check-list (defs target-acc)
+               (let ((cursor defs))
+                 (loop while cursor
+                       do (let* ((head (first cursor))
+                                 (group-id (core-definition-mutual-group-id head)))
+                            (if group-id
+                                (let ((group nil))
+                                  (loop while (and cursor
+                                                   (equal group-id
+                                                          (core-definition-mutual-group-id
+                                                           (first cursor))))
+                                        do (push (pop cursor) group))
+                                  (let ((checked-group
+                                          (check-core-mutual-definitions
+                                           env (nreverse group))))
+                                    (dolist (def checked-group)
+                                      (push (register-checked def) target-acc))))
+                                (let ((id (core-definition-id head)))
+                                  (pop cursor)
+                                  (when (lookup-core-definition env id)
+                                    (kernel-error
+                                     :duplicate-definition
+                                     (format nil "duplicate definition ~S" id)
+                                     :span (core-definition-span head)
+                                     :id id))
+                                  (push (register-checked
+                                         (check-core-definition env head))
+                                        target-acc))))))
+               target-acc))
+      (setf checked-prelude (check-list prelude-definitions checked-prelude)
+            checked (check-list definitions checked)))
     (let ((checked-user (nreverse checked))
           (checked-prelude (nreverse checked-prelude)))
       (make-checked-program

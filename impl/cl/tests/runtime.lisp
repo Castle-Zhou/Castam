@@ -1057,3 +1057,67 @@ main = () => compute(10)
   (is (equal "pkg:ctor" (castam::runtime-module-from-id "pkg:ctor:helper")))
   (is (equal "pkg:ctor" (castam::runtime-module-from-id "pkg:ctor:Type:ctor:Mk")))
   (is (equal "pkg:ctor" (castam::runtime-module-from-id "pkg:ctor:ctor:ctor:Mk"))))
+
+(test runtime-nat-and-fin-compact-integer-representation
+  ;; Large Nat and Fin arithmetic/comparisons/conversions execute in O(1) without stack overflow
+  (let* ((source
+           "main: () -> Int = () =>
+  let n = intMeasure(200000) in
+  let m = plus(n, n) in
+  let prod = mulNat(intMeasure(300), intMeasure(400)) in
+  let diff = natSub(m, n) in
+  let zeroDiff = natSub(intMeasure(10), n) in
+  let h = half(m) in
+  let odd = isOdd(S(m)) in
+  let @Some(p0) = pred(n) else -1 in
+  let @None = pred(Z) else -2 in
+  let @S(p) = n else -10 in
+  let @Some(f) = integerToFin(199999, S(p)) else -3 in
+  let @None = integerToFin(200000, S(p)) else -4 in
+  let @None = integerToFin(-1, S(p)) else -5 in
+  let peeled = match (p0) { @Z => 0, @S(@S(k)) => natToInt(k), @S(_) => -6 } in
+  let fPeeled = match (f) { @FZ => -7, @FS(r) => finToInt(p, r) } in
+  if eqNat(diff, n) && eqNat(zeroDiff, Z) && eqNat(h, n) && lessNat(n, m) && odd then
+    natToInt(prod) + peeled + fPeeled
+  else
+    -99
+")
+         (val (castam:run-source source)))
+    ;; 120000 + 199997 + 199998 = 519995
+    (is (not (castam:diagnostic-p val)))
+    (is (equal "519995" (castam::oracle-format-value val))))
+  ;; First-class references to fast-path Nat functions work identically
+  (let* ((source
+           "main: () -> List(Int) = () =>
+  map([intMeasure(100000), intMeasure(200000)], natToInt)
+")
+         (val (castam:run-source source)))
+    (is (equal "[100000, 200000]" (castam::oracle-format-value val))))
+  ;; User-defined structural Z/S choice is not hijacked by std:Nat optimization
+  (let* ((source
+           "MyNum <- choice { Z, S(MyNum) }
+count: MyNum -> Int
+count <- @Z => 0 <| @S(k) => 1 + count(k)
+main: () -> Int = () => count(S(S(Z)))
+")
+         (val (castam:run-source source)))
+    (is (equal "2" (castam::oracle-format-value val))))
+  ;; Direct runtime representation and equality checks
+  (let ((n0 (castam:run-source "main: () -> Nat = () => Z"))
+        (n7 (castam:run-source "main: () -> Nat = () => 7"))
+        (f0 (castam:run-source "main: () -> Fin(3) = () => 0"))
+        (f2 (castam:run-source "main: () -> Fin(3) = () => 2"))
+        (i0 (castam:run-source "main: () -> Int = () => 0")))
+    (is (castam::rt-nat-p n0))
+    (is (= 0 (castam::rt-nat-value n0)))
+    (is (castam::rt-nat-p n7))
+    (is (= 7 (castam::rt-nat-value n7)))
+    (is (castam::rt-fin-p f0))
+    (is (= 0 (castam::rt-fin-value f0)))
+    (is (castam::rt-fin-p f2))
+    (is (= 2 (castam::rt-fin-value f2)))
+    (is (castam::cl-values-equal-p n0 (castam::make-rt-nat-value 0)))
+    (is (castam::cl-values-equal-p f2 (castam::make-rt-fin-value 2)))
+    (is (not (castam::cl-values-equal-p n0 f0)))
+    (is (not (castam::cl-values-equal-p n0 i0)))
+    (is (not (castam::cl-values-equal-p f0 i0)))))

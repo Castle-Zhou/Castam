@@ -23,6 +23,7 @@
 (defstruct sem-type-source
   global-id
   groups
+  (projections nil)
   expandable-p
   kind
   inner
@@ -111,6 +112,8 @@
   env
   global-env
   value
+  (source-global-id nil)
+  (source-definition nil)
   span)
 
 (defstruct sem-lam-group
@@ -349,6 +352,7 @@
     (make-sem-type-source
      :global-id (sem-type-source-global-id source)
      :groups (append (sem-type-source-groups source) (list group))
+     :projections (sem-type-source-projections source)
      :expandable-p (sem-type-source-expandable-p source)
      :kind (sem-type-source-kind source)
      :inner (sem-type-source-append-group
@@ -380,7 +384,7 @@
     (t nil)))
 
 (defun semantic-type-attach-source
-    (value global-id groups expandable-p &key kind span)
+    (value global-id groups expandable-p &key kind projections span)
   (if (semantic-type-source-capable-p value)
       (let ((source (semantic-type-source value)))
         (semantic-type-copy-with-source
@@ -388,6 +392,7 @@
          (make-sem-type-source
           :global-id global-id
           :groups groups
+          :projections projections
           :expandable-p expandable-p
           :kind kind
           :inner source
@@ -401,6 +406,7 @@
      :groups (mapcar (lambda (group)
                        (mapcar fn group))
                      (sem-type-source-groups source))
+     :projections (sem-type-source-projections source)
      :expandable-p (sem-type-source-expandable-p source)
      :kind (sem-type-source-kind source)
      :inner (sem-type-source-map-groups (sem-type-source-inner source) fn)

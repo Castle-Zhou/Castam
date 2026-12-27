@@ -1421,12 +1421,33 @@
             previous item
             first-p nil))))
 
+(defun fmt-toplevel-mutual-doc (node)
+  (let ((items (surface-mutual-items node)))
+    (fmt-item-doc
+     node
+     (if (null items)
+         (ftext "mutual {}")
+         (fconcat
+          (ftext "mutual {")
+          (fnest 2
+                 (fconcat
+                  (fhardline)
+                  (fmt-stack-doc
+                   items
+                   :render (lambda (item) (fmt-node item 0))
+                   :separator #'fmt-program-separator-doc)))
+          (fhardline)
+          (ftext "}"))))))
+
 (defun fmt-program-doc (program)
   (let* ((items (surface-program-items program))
          (doc
            (fmt-stack-doc
             items
-            :render (lambda (item) (fmt-node item 0))
+            :render (lambda (item)
+                      (if (surface-mutual-p item)
+                          (fmt-toplevel-mutual-doc item)
+                          (fmt-node item 0)))
             :separator #'fmt-program-separator-doc))
          (first-p (null items)))
     (dolist (comment (fmt-state-tail *fmt-state*) doc)

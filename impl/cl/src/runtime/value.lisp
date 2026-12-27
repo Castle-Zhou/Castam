@@ -93,6 +93,39 @@
   unique-id
   slots)
 
+(defstruct rt-nat
+  (value 0))
+
+(defstruct rt-fin
+  (value 0))
+
+(defparameter *rt-nat-cache-limit* 1024)
+
+(defparameter *rt-nat-cache*
+  (let ((vec (make-array 1024)))
+    (dotimes (i 1024 vec)
+      (setf (aref vec i) (make-rt-nat :value i)))))
+
+(defparameter *rt-fin-cache*
+  (let ((vec (make-array 1024)))
+    (dotimes (i 1024 vec)
+      (setf (aref vec i) (make-rt-fin :value i)))))
+
+(defun make-rt-nat-value (n)
+  (if (and (integerp n) (<= 0 n) (< n *rt-nat-cache-limit*))
+      (aref *rt-nat-cache* n)
+      (make-rt-nat :value n)))
+
+(defun make-rt-fin-value (n)
+  (if (and (integerp n) (<= 0 n) (< n *rt-nat-cache-limit*))
+      (aref *rt-fin-cache* n)
+      (make-rt-fin :value n)))
+
+(defstruct rt-fast-fn
+  name
+  arity
+  handler)
+
 (defstruct rt-cell
   name
   (state :uninitialized)

@@ -12,13 +12,15 @@
 (defun fin-choice-type-p (type)
   (let ((type (force-semantic-value type)))
     (and (sem-choice-type-p type)
-         (let ((specs (sem-choice-constructor-specs type)))
-           (or (find "FZ" specs
-                     :key #'core-constructor-spec-name
-                     :test #'string=)
-               (find "FS" specs
-                     :key #'core-constructor-spec-name
-                     :test #'string=))))))
+         (or (equal "std:Fin" (sem-choice-type-nominal-id type))
+             (equal "std:Fin" (sem-choice-type-source-global-id type))
+             (let ((specs (sem-choice-constructor-specs type)))
+               (or (find "std:Fin:ctor:FZ" specs
+                         :key #'core-constructor-spec-unique-id
+                         :test #'equal)
+                   (find "std:Fin:ctor:FS" specs
+                         :key #'core-constructor-spec-unique-id
+                         :test #'equal)))))))
 
 (defun build-nat-literal-core (value type-value depth span node)
   (when (minusp value)

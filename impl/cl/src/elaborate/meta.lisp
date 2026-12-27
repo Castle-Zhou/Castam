@@ -48,6 +48,7 @@
                  ((or (null value) (numberp value) (stringp value)
                       (symbolp value) (keywordp value))
                   nil)
+                 ((gethash value visited) nil)
                  ((sem-meta-p value)
                   (let ((other (sem-meta-cell value)))
                     (or (meta-cell-same-p other cell)
@@ -59,6 +60,7 @@
                                      (visit (meta-cell-solution-value other)))
                             t)
                           (some #'visit (sem-meta-arguments value))))))
+                 ((progn (setf (gethash value visited) t) nil) nil)
                  ((some #'visit (semantic-type-source-arguments value))
                   t)
                  ((sem-pi-group-p value)
@@ -141,11 +143,13 @@
                  ((or (null value) (numberp value) (stringp value)
                       (symbolp value) (keywordp value))
                   nil)
+                 ((gethash value visited) nil)
                  ((sem-meta-p value)
                   (let ((other (sem-meta-cell value)))
                     (or (when (meta-cell-solved-p other)
                           (visit (meta-cell-solution-value other)))
                         (some #'visit (sem-meta-arguments value)))))
+                 ((progn (setf (gethash value visited) t) nil) nil)
                  ((sem-neutral-p value)
                   (let* ((head (sem-neutral-head value))
                          (kind (sem-neutral-head-kind head))
@@ -716,12 +720,15 @@
              (left-source (sem-choice-type-source-global-id left))
              (right-source (sem-choice-type-source-global-id right))
              (left-args (sem-choice-type-source-args left))
-             (right-args (sem-choice-type-source-args right)))
+             (right-args (sem-choice-type-source-args right))
+             (saved-active (elaboration-state-active-nominal-choices state))
+             (pushed-nominal-p nil))
          (when (or left-id right-id)
            (unless (and left-id right-id (equal left-id right-id))
              (return-from unify-elab-values (values nil :nominal-mismatch)))
            (when (and left-source right-source
-                      (string= left-source right-source))
+                      (string= left-source right-source)
+                      (string= left-source left-id))
              (unless (= (length left-args) (length right-args))
                (return-from unify-elab-values
                  (values nil :source-argument-mismatch)))
@@ -733,81 +740,151 @@
                         (unless ok
                           (return-from unify-elab-values
                             (values nil (or reason
-                                            :source-argument-mismatch)))))))
-           (return-from unify-elab-values (values t :equal))))
-       (let ((left-specs (sem-choice-constructor-specs left))
-             (right-specs (sem-choice-constructor-specs right)))
-         (unless (= (length left-specs) (length right-specs))
-           (return-from unify-elab-values (values nil :constructor-mismatch)))
-         (dolist (left-spec left-specs)
-           (let ((right-spec
-                   (find-choice-constructor-spec-by-key
-                    right
-                    (core-constructor-spec-name left-spec)
-                    (core-constructor-spec-unique-id left-spec))))
-             (unless right-spec
-               (return-from unify-elab-values
-                 (values nil :constructor-mismatch)))
-             (let ((left-payloads
-                     (eval-choice-payload-types left left-spec))
-                   (right-payloads
-                     (eval-choice-payload-types right right-spec)))
-               (unless (= (length left-payloads) (length right-payloads))
-                 (return-from unify-elab-values
-                   (values nil :constructor-arity)))
-               (loop for l in left-payloads
-                     for r in right-payloads
-                     do (multiple-value-bind (ok reason)
-                            (unify-elab-types state l r context depth span)
-                          (unless ok
-                            (return-from unify-elab-values
-                              (values nil (or reason :constructor-payload))))))
-               (let ((left-proofs (core-constructor-spec-proof-binders left-spec))
-                     (right-proofs (core-constructor-spec-proof-binders right-spec)))
-                 (unless (= (length left-proofs) (length right-proofs))
-                   (return-from unify-elab-values
-                     (values nil :constructor-arity)))
-                 (when left-proofs
-                   (let* ((runtime-count (length left-payloads))
-                          (runtime-vars
-                            (loop for i from 0 below runtime-count
-                                  collect (make-sem-neutral-var (+ depth i))))
-                          (left-env (semantic-env-extend
-                                     (sem-choice-type-env left) runtime-vars))
-                          (right-env (semantic-env-extend
-                                      (sem-choice-type-env right) runtime-vars))
-                          (left-genv (sem-choice-type-global-env left))
-                          (right-genv (sem-choice-type-global-env right))
-                          (inner-ctx context))
-                     (loop for lt in left-payloads
-                           for i from 0
-                           do (setf inner-ctx
-                                    (kernel-context-extend
-                                     inner-ctx (format nil "$unify-p~D" i) lt)))
-                     (loop for lp in left-proofs
-                           for rp in right-proofs
-                           for j from 0
-                           do (let ((ltype (force-semantic-value
-                                            (eval-core (core-binder-type lp)
-                                                       left-env left-genv)))
-                                    (rtype (force-semantic-value
-                                            (eval-core (core-binder-type rp)
-                                                       right-env right-genv))))
-                                (multiple-value-bind (ok reason)
-                                    (unify-elab-types
-                                     state ltype rtype inner-ctx
-                                     (+ depth runtime-count j) span)
-                                  (unless ok
-                                    (return-from unify-elab-values
-                                      (values nil (or reason :constructor-proof)))))
-                                (let ((fresh (make-sem-neutral-var
-                                              (+ depth runtime-count j))))
-                                  (setf left-env (semantic-env-extend left-env (list fresh))
-                                        right-env (semantic-env-extend right-env (list fresh))
-                                        inner-ctx (kernel-context-extend
-                                                   inner-ctx (format nil "$unify-pr~D" j)
-                                                   ltype :relevance :erased)))))))))))
-         (values t :equal)))
+                                            :source-argument-mismatch))))))
+             (return-from unify-elab-values (values t :equal)))
+           (when (member left-id saved-active :test #'equal)
+             (let ((env-marker (cons left-id :env))
+                   (left-env (sem-choice-type-env left))
+                   (right-env (sem-choice-type-env right)))
+               (when (or (member env-marker saved-active :test #'equal)
+                         (/= (length left-env) (length right-env)))
+                 (return-from unify-elab-values (values t :equal)))
+               (setf (elaboration-state-active-nominal-choices state)
+                     (cons env-marker saved-active))
+               (unwind-protect
+                    (loop for le in left-env
+                          for re in right-env
+                          do (multiple-value-bind (ok reason)
+                                 (unify-elab-values state le re
+                                                    context depth span)
+                               (unless ok
+                                 (return-from unify-elab-values
+                                   (values nil (or reason
+                                                   :source-argument-mismatch))))))
+                 (setf (elaboration-state-active-nominal-choices state)
+                       saved-active))
+               (return-from unify-elab-values (values t :equal))))
+           (setf (elaboration-state-active-nominal-choices state)
+                 (cons left-id saved-active)
+                 pushed-nominal-p t))
+         (when (and (null left-id) (null right-id))
+           (let* ((left-term (sem-choice-type-term left))
+                  (right-term (sem-choice-type-term right))
+                  (pair-active-p
+                    (some (lambda (entry)
+                            (and (consp entry)
+                                 (eq (first entry) :structural)
+                                 (eq (second entry) left-term)
+                                 (eq (third entry) right-term)))
+                          saved-active)))
+             (when pair-active-p
+               (let ((env-active-p
+                       (some (lambda (entry)
+                               (and (consp entry)
+                                    (eq (first entry) :structural-env)
+                                    (eq (second entry) left-term)
+                                    (eq (third entry) right-term)))
+                             saved-active))
+                     (left-env (sem-choice-type-env left))
+                     (right-env (sem-choice-type-env right)))
+                 (when env-active-p
+                   (return-from unify-elab-values (values t :equal)))
+                 (when (/= (length left-env) (length right-env))
+                   (return-from unify-elab-values (values nil :source-argument-mismatch)))
+                 (setf (elaboration-state-active-nominal-choices state)
+                       (cons (list :structural-env left-term right-term) saved-active))
+                 (unwind-protect
+                      (loop for le in left-env
+                            for re in right-env
+                            do (multiple-value-bind (ok reason)
+                                   (unify-elab-values state le re
+                                                      context depth span)
+                                 (unless ok
+                                   (return-from unify-elab-values
+                                     (values nil (or reason
+                                                     :source-argument-mismatch))))))
+                   (setf (elaboration-state-active-nominal-choices state)
+                         saved-active))
+                 (return-from unify-elab-values (values t :equal))))
+             (setf (elaboration-state-active-nominal-choices state)
+                   (cons (list :structural left-term right-term) saved-active)
+                   pushed-nominal-p t)))
+         (unwind-protect
+              (let ((left-specs (sem-choice-constructor-specs left))
+                    (right-specs (sem-choice-constructor-specs right)))
+                (unless (= (length left-specs) (length right-specs))
+                  (return-from unify-elab-values (values nil :constructor-mismatch)))
+                (dolist (left-spec left-specs)
+                  (let ((right-spec
+                          (find-choice-constructor-spec-by-key
+                           right
+                           (core-constructor-spec-name left-spec)
+                           (core-constructor-spec-unique-id left-spec))))
+                    (unless right-spec
+                      (return-from unify-elab-values
+                        (values nil :constructor-mismatch)))
+                    (let ((left-payloads
+                            (eval-choice-payload-types left left-spec))
+                          (right-payloads
+                            (eval-choice-payload-types right right-spec)))
+                      (unless (= (length left-payloads) (length right-payloads))
+                        (return-from unify-elab-values
+                          (values nil :constructor-arity)))
+                      (loop for l in left-payloads
+                            for r in right-payloads
+                            do (multiple-value-bind (ok reason)
+                                   (unify-elab-types state l r context depth span)
+                                 (unless ok
+                                   (return-from unify-elab-values
+                                     (values nil (or reason :constructor-payload))))))
+                      (let ((left-proofs (core-constructor-spec-proof-binders left-spec))
+                            (right-proofs (core-constructor-spec-proof-binders right-spec)))
+                        (unless (= (length left-proofs) (length right-proofs))
+                          (return-from unify-elab-values
+                            (values nil :constructor-arity)))
+                        (when left-proofs
+                          (let* ((runtime-count (length left-payloads))
+                                 (runtime-vars
+                                   (loop for i from 0 below runtime-count
+                                         collect (make-sem-neutral-var (+ depth i))))
+                                 (left-env (semantic-env-extend
+                                            (sem-choice-type-env left) runtime-vars))
+                                 (right-env (semantic-env-extend
+                                             (sem-choice-type-env right) runtime-vars))
+                                 (left-genv (sem-choice-type-global-env left))
+                                 (right-genv (sem-choice-type-global-env right))
+                                 (inner-ctx context))
+                            (loop for lt in left-payloads
+                                  for i from 0
+                                  do (setf inner-ctx
+                                           (kernel-context-extend
+                                            inner-ctx (format nil "$unify-p~D" i) lt)))
+                            (loop for lp in left-proofs
+                                  for rp in right-proofs
+                                  for j from 0
+                                  do (let ((ltype (force-semantic-value
+                                                   (eval-core (core-binder-type lp)
+                                                              left-env left-genv)))
+                                           (rtype (force-semantic-value
+                                                   (eval-core (core-binder-type rp)
+                                                              right-env right-genv))))
+                                       (multiple-value-bind (ok reason)
+                                           (unify-elab-types
+                                            state ltype rtype inner-ctx
+                                            (+ depth runtime-count j) span)
+                                         (unless ok
+                                           (return-from unify-elab-values
+                                             (values nil (or reason :constructor-proof)))))
+                                       (let ((fresh (make-sem-neutral-var
+                                                     (+ depth runtime-count j))))
+                                         (setf left-env (semantic-env-extend left-env (list fresh))
+                                               right-env (semantic-env-extend right-env (list fresh))
+                                               inner-ctx (kernel-context-extend
+                                                          inner-ctx (format nil "$unify-pr~D" j)
+                                                          ltype :relevance :erased)))))))))))
+                (values t :equal))
+           (when pushed-nominal-p
+             (setf (elaboration-state-active-nominal-choices state) saved-active)))))
       ((and (sem-equal-type-p left) (sem-equal-type-p right))
        (multiple-value-bind (ok reason)
            (unify-elab-types state

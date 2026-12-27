@@ -902,3 +902,44 @@ y = 2")))))
   (signals castam::parser-error (expr "{ ...base, a: Int = 1 }"))
   (signals castam::parser-error (expr "{ ...base, a <- 1 }"))
   (signals castam::parser-error (expr "x where { ...base }")))
+
+(test toplevel-mutual-and-doc-comments
+  (let* ((program (program* "
+mutual {
+  /** Multiplicity doc */
+  Multiplicity = choice { Default, Affine }
+
+  Binder = { ty: CoreTerm }
+
+  CoreTerm <- choice { Pi(List(Binder)) }
+
+  impl Eq(Binder) = {
+    eq = (a, b) => True
+  }
+}"))
+         (items (castam::surface-program-items program))
+         (mutual-node (first items))
+         (members (castam::surface-mutual-items mutual-node)))
+    (is (= 1 (length items)))
+    (is (castam::surface-mutual-p mutual-node))
+    (is (= 4 (length members)))
+    (is (castam::surface-binding-p (first members)))
+    (is (equal "Multiplicity doc"
+               (castam::surface-binding-documentation (first members))))
+    (is (castam::surface-instance-binding-p (fourth members))))
+  (handler-case
+      (progn
+        (program* "mutual { f: Int -> Int  f <- x => f(x)  proof f = { f(x) = x } }")
+        (fail "expected parser-error for proof inside mutual"))
+    (castam::parser-error (condition)
+      (is (search "proof blocks are not allowed inside mutual blocks"
+                  (castam::parser-error-message condition)))))
+  (multiple-value-bind (program docs lex-errors parse-errors)
+      (castam::parse-program-recovering-raw "bad = )
+mutual {
+  A <- choice { MkA }
+}")
+    (declare (ignore docs lex-errors))
+    (is (= 1 (length parse-errors)))
+    (is (some #'castam::surface-mutual-p
+              (castam::surface-program-items program)))))

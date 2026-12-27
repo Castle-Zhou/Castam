@@ -258,7 +258,8 @@ plusLocal <- (@Z, b) => b
             <| (@S(a), b) => S(plusLocal(a, b))
 main: () -> Nat = () => plusLocal(S(Z), S(S(Z)))")
          (value (castam:run-source source)))
-    (is (castam::rt-constructor-p value))
+    (is (castam::rt-nat-p value))
+    (is (= 3 (castam::rt-nat-value value)))
     (is (equal "3" (castam::oracle-format-value value))))
   (let* ((source "IntList <- choice { Nil, Cons(Int, IntList) }
 lenIntList: IntList -> Nat

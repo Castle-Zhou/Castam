@@ -2021,3 +2021,55 @@ export { main }")
           (sb-posix:unsetenv "CASTAM_LIB"))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)
       (uiop:delete-directory-tree global-dir :validate t :if-does-not-exist :ignore))))
+
+(test modules-export-toplevel-mutual-types-and-d-ctm
+  (let ((root (modules-temp-directory)))
+    (unwind-protect
+         (progn
+           (modules-write-file root "project.ctm"
+                               "export { name = \"mutproj\", root = \".\", main = \"main.ctm\", entry = \"main\" }")
+           (modules-write-file root "ast.ctm"
+                               "mutual {
+  Binder = { name: String, ty: CoreTerm }
+  CoreTerm <- choice { Leaf(Int), Pi(List(Binder), CoreTerm) }
+}
+export { Binder, CoreTerm }")
+           (modules-write-file root "main.ctm"
+                               "ast = import(\"ast\")
+evalTag: ast.CoreTerm -> Int
+evalTag <- t => match (t) {
+  @Leaf(n) => n,
+  @Pi(_, body) => evalTag(body)
+}
+main: () -> Int = () => evalTag(Pi([{ name = \"x\", ty = Leaf(1) }], Leaf(9)))
+export { main }")
+           (let ((checked (castam:check-project root))
+                 (value (castam:run-project root)))
+             (is (castam::checked-program-p checked))
+             (is (castam::rt-integer-p value))
+             (is (= 9 (castam::rt-integer-value value))))
+           ;; Valid type-only .d.ctm with mutual
+           (modules-write-file root "types.d.ctm"
+                               "mutual {
+  Node = { children: List(Tree) }
+  Tree <- choice { Leaf, Branch(Node) }
+}
+export { Node, Tree }")
+           (is (castam::checked-program-p
+                (castam:check-file (merge-pathnames "types.d.ctm" root))))
+           ;; Runtime binding inside .d.ctm mutual rejected
+           (modules-write-file root "bad_val.d.ctm"
+                               "mutual { x: Int = 1 }")
+           (is (eq :invalid-declaration
+                   (modules-diagnostic-code
+                    (castam:check-file (merge-pathnames "bad_val.d.ctm" root)))))
+           ;; impl inside .d.ctm mutual rejected
+           (modules-write-file root "bad_impl.d.ctm"
+                               "mutual {
+  T <- choice { Mk }
+  impl Eq(T) = { eq = (a, b) => True }
+}")
+           (is (eq :invalid-declaration
+                   (modules-diagnostic-code
+                    (castam:check-file (merge-pathnames "bad_impl.d.ctm" root))))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))

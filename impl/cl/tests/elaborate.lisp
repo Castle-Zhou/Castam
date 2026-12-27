@@ -1691,3 +1691,269 @@ badCond = io =>
   do (io) {
     if (let! _ = os.println(\"a\", io) in True) then io else io
   }"))))
+
+(test elaborate-toplevel-mutual-types-functions-and-errors
+  ;; 1. Full ast.ctm-style mutual block: no : Type annotations, List/Maybe, out-of-order
+  (let ((ast-source "
+mutual {
+  Multiplicity = choice { Default, Affine, Linear, Erased }
+  Visibility = choice { Explicit, Implicit }
+  Relevance = choice { Runtime, Erased }
+
+  BinderRole = choice {
+    NoneRole,
+    Dictionary(String, List(CoreTerm))
+  }
+
+  LiteralKind = choice { IntLit, StringLit, BoolLit }
+  LiteralValue = choice { IntVal(Int), StringVal(String), BoolVal(Bool) }
+
+  Binder = {
+    name: Maybe(String),
+    ty: CoreTerm,
+    multiplicity: Multiplicity,
+    visibility: Visibility,
+    relevance: Relevance,
+    role: BinderRole
+  }
+
+  Field = {
+    name: String,
+    ty: CoreTerm,
+    multiplicity: Multiplicity,
+    relevance: Relevance
+  }
+
+  RecordEntry = { name: String, value: CoreTerm }
+
+  ConstructorSpec = {
+    name: String,
+    uniqueId: Maybe(String),
+    payloadTypes: List(CoreTerm),
+    payloadMultiplicities: List(Multiplicity),
+    proofBinders: List(Binder)
+  }
+
+  CaseAlternative = {
+    constructorName: String,
+    constructorUniqueId: Maybe(String),
+    binders: List(Binder),
+    indexBinders: List(Binder),
+    impossibleP: Bool,
+    body: Maybe(CoreTerm)
+  }
+
+  CoreTerm <- choice {
+    Var(Nat),
+    Global(String),
+    PiGroup(List(Binder), CoreTerm, Bool, Relevance, Multiplicity, Multiplicity),
+    RecordType(List(Field)),
+    RecordValue(List(RecordEntry)),
+    Literal(LiteralKind, LiteralValue),
+    Choice(Maybe(String), List(ConstructorSpec)),
+    Case(CoreTerm, CoreTerm, CoreTerm, Maybe(CoreTerm), List(CaseAlternative))
+  }
+}
+
+mkSample: () -> CoreTerm = () =>
+  let b = ({
+    name = Some(\"x\"),
+    ty = Global(\"std:Int\"),
+    multiplicity = Default,
+    visibility = Explicit,
+    relevance = Runtime,
+    role = Dictionary(\"Eq\", [Var(0)])
+  } as Binder) in
+  PiGroup([b], Var(0), True, Runtime, Default, Default)
+
+describeTag: CoreTerm -> Int = t => match (t) {
+  @Var(_) => 1,
+  @Global(_) => 2,
+  @PiGroup(_, _, _, _, _, _) => 3,
+  @RecordType(_) => 4,
+  @RecordValue(_) => 5,
+  @Literal(_, _) => 6,
+  @Choice(_, _) => 7,
+  @Case(_, _, _, _, _) => 8
+}
+
+main: () -> Int = () => describeTag(mkSample())
+"))
+    (is (castam:checked-program-p (elab-ok ast-source)))
+    (is (equal "3" (castam::oracle-format-value (castam:run-source ast-source)))))
+  ;; 2. Out-of-order signature after binding + unannotated alias before mutual type
+  (is (castam:checked-program-p
+       (elab-ok "
+mutual {
+  TermList = List(Tree)
+  Tree <- choice { Leaf(Int), Branch(TermList) }
+
+  even <- (@Z) => True <| (@S(k)) => odd(k)
+  even: total (Nat -> Bool)
+
+  odd: total (Nat -> Bool)
+  odd <- (@Z) => False <| (@S(k)) => even(k)
+}
+
+proof even = {
+  ensures: Equal(result, result) = _ => Refl
+}
+")))
+  ;; 3. Unannotated non-type cycle reports :missing-annotation
+  (is (eq :missing-annotation
+          (elab-code "mutual { a = b  b = a }")))
+  ;; 4. Shared ordinary constructors allowed; duplicate newtype constructors rejected
+  (is (castam:checked-program-p
+       (elab-ok "mutual { A = choice { Mk(Int) }  B = choice { Mk(String) } }")))
+  (is (eq :duplicate-constructor
+          (elab-code "mutual { A = choice { newtype U(Int) }  B = choice { newtype U(String) } }")))
+  ;; 5. Unguarded cycles (pure = choice, record alias, non-choice newtype) rejected
+  (is (eq :non-positive-recursive-type
+          (elab-code "mutual { A = choice { MkA(B) }  B = choice { MkB(A) } }")))
+  (is (eq :non-positive-recursive-type
+          (elab-code "mutual { A = { b: B }  B = { a: A } }")))
+  (is (eq :non-positive-recursive-type
+          (elab-code "mutual { A = newtype { b: B }  B = newtype { a: A } }")))
+  ;; 6. Typed hole inside mutual reports :typed-hole cleanly
+  (is (eq :typed-hole
+          (elab-code "mutual { f: Int -> Int  f <- x => ? }")))
+  ;; 7. Error rollback: failed mutual does not leak placeholders into subsequent defs
+  (let* ((analysis (castam::analyze-source "
+mutual {
+  bad: Int -> Int
+  bad <- x => \"wrong\"
+}
+ok: Int = 42
+"))
+         (diags (castam::analysis-result-diagnostics analysis))
+         (defs (and (castam::analysis-result-semantic-info analysis)
+                    (castam::semantic-info-definitions
+                     (castam::analysis-result-semantic-info analysis)))))
+    (is (= 1 (length diags)))
+    (is (eq :type-mismatch (castam::diagnostic-code (first diags))))
+    (is (find "ok" defs :key #'castam::semantic-definition-name :test #'string=))
+    (is (null (find "bad" defs :key #'castam::semantic-definition-name :test #'string=)))))
+
+(test elaborate-expression-mutual-fixes
+  ;; 1. @ = mutual without : Type, plus constructing and pattern-matching values (no stack overflow)
+  (let ((source "
+@ = mutual {
+  A <- choice { MkA(B) },
+  B <- choice { MkB(A), End }
+}
+
+x: A = MkA(MkB(MkA(End)))
+
+depth: A -> Int = a => match (a) {
+  @MkA(b) => match (b) {
+    @MkB(_) => 2,
+    @End => 1
+  }
+}
+
+main: () -> Int = () => depth(x)
+"))
+    (is (castam:checked-program-p (elab-ok source)))
+    (is (equal "2" (castam::oracle-format-value (castam:run-source source)))))
+  ;; 2. c = mutual omitting : Type and traversing List(Binder)
+  (is (castam:checked-program-p
+       (elab-ok "
+c = mutual {
+  Binder = { ty: CoreTerm },
+  CoreTerm <- choice { Pi(List(Binder)), Leaf }
+}
+")))
+  ;; 3. impl inside expression-level mutual is rejected with exact message
+  (let ((diag (elab-diagnostic "c = mutual { impl Eq(Int) = { eq = (a, b) => True } }")))
+    (is (eq :unsupported-syntax (castam::diagnostic-code diag)))
+    (is (equal "impl declarations are only allowed in top-level mutual blocks"
+               (castam::diagnostic-message diag)))))
+
+(test mutual-review-fixes
+  ;; #5a: surface-referenced-variable-names handles lists; cycle gives :missing-annotation
+  (is (castam:checked-program-p
+       (elab-ok "mutual { a = [b]  b = 1 }")))
+  (is (eq :missing-annotation
+          (elab-code "mutual { a = [b]  b = [a] }")))
+  ;; #5b: surface-total in signature sees later parameterized type
+  (is (castam:checked-program-p
+       (elab-ok "
+mutual {
+  f: total (Int -> MyBox(Int))
+  f <- n => Mk(n)
+  MyBox = (A: Type) => choice { Mk(A) }
+}
+")))
+  ;; #5c: unannotated value bindings using mutual choice constructor / record alias
+  (is (castam:checked-program-p
+       (elab-ok "
+mutual {
+  T <- choice { Mk(Int) }
+  defaultT = Mk(0) as T
+}
+")))
+  (is (castam:checked-program-p
+       (elab-ok "
+mutual {
+  R = { x: Int }
+  defaultR = { x = 1 } as R
+}
+")))
+  ;; #6: kernel-subst-type-source preserves :projections
+  (let* ((src (castam::make-sem-type-source
+               :global-id "main:c"
+               :groups (list (list (castam::make-sem-neutral-var 0)))
+               :projections (list "F")
+               :expandable-p t
+               :kind :alias))
+         (substituted
+           (castam::kernel-subst-type-source
+            src 0 (castam::make-sem-neutral-global "std:Int"))))
+    (is (equal '("F") (castam::sem-type-source-projections substituted))))
+  ;; #7: eval-core on projected applied global does not reorder groups after projections
+  (let* ((src "
+mkRec: Type -> { T: Type } = A => { T = choice { Mk(A) } }
+x: mkRec(Int).T = Mk(1)
+")
+         (prog (elab-ok src)))
+    (is (castam:checked-program-p prog)))
+  ;; #8: c = mutual { A, B } distinct impls do not falsely overlap
+  (let ((src "
+c = mutual {
+  A = choice { MkA(Int) },
+  B = choice { MkB(Int) }
+}
+impl Eq(c.A) = { eq = (@MkA(x), @MkA(y)) => eq(x, y) }
+impl Eq(c.B) = { eq = (@MkB(x), @MkB(y)) => eq(x, y) }
+main: () -> Bool = () => eq(MkA(1) as c.A, MkA(1) as c.A) && eq(MkB(2) as c.B, MkB(2) as c.B)
+"))
+    (is (castam:checked-program-p (elab-ok src)))
+    (is (equal "True" (castam::oracle-format-value (castam:run-source src)))))
+  ;; #9: Real deferred constraint error is NOT swallowed when a sibling has a typed hole ?
+  (let* ((analysis (castam::analyze-source "
+mutual {
+  NoEq = choice { Mk }
+  bad: (NoEq, NoEq) -> Bool
+  bad <- (x, y) => eq(x, y)
+  holeFn: Int -> Int
+  holeFn <- x => ?
+}
+"))
+         (codes (mapcar #'castam::diagnostic-code
+                        (castam::analysis-result-diagnostics analysis))))
+    (is (member :no-instance codes)))
+  ;; #10: Non-recovering elaborate-declaration-toplevel-item rolls back state on :invalid-declaration
+  (let* ((prelude (castam::prelude-snapshot-for-source castam::*prelude-source*))
+         (state (castam::make-elaboration-state
+                 :module-name "main"
+                 :global-env (castam::standard-core-environment)))
+         (prog (parse-program-raw "mutual { x = 1 }"))
+         (item (first (castam::surface-program-items prog))))
+    (castam::restore-elaboration-state state (castam::prelude-snapshot-state prelude))
+    (setf (castam::elaboration-state-module-name state) "main")
+    (signals castam::castam-elaboration-error
+      (castam::elaborate-declaration-toplevel-item state item nil))
+    (is (null (castam::lookup-surface-global
+               (castam::elaboration-state-names state) "x")))
+    (is (null (castam::lookup-core-definition
+               (castam::elaboration-state-global-env state) "main:x")))))

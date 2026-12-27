@@ -12,6 +12,7 @@
   (value-multiplicity :default)
   (unrestricted-p nil)
   (runtime-representation nil)
+  (mutual-group-id nil)
   span)
 
 (define-condition core-definition-error (error)

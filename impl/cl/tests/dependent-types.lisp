@@ -1382,3 +1382,327 @@ main: () -> Vect(3, Int) = () => resized.xs")))))
             (dependent-raw-code
              (concatenate 'string header
                           "stale: DepRec = { ...base, n = 3 }"))))))
+
+(test dependent-fin-is-nominal
+  ;; Fin(S(k)) is nominal: an unrelated structural choice { FZ, FS(Fin(1)) } must not unify with Fin(2)
+  (is (eq :type-mismatch
+          (dependent-raw-code
+           "FakeFin = choice { FZ, FS(Fin(1)) }
+bad: FakeFin -> Fin(2) = x => x")))
+  ;; Distinct Fin indices remain incompatible
+  (is (eq :type-mismatch
+          (dependent-raw-code
+           "bad: Fin(1) -> Fin(2) = x => x")))
+  ;; Fin literals and pattern matching still work
+  (is (equal "1"
+             (castam::oracle-format-value
+              (castam:run-source
+               "f: Fin(3) -> Int = x => match (x) { @FZ => 0, @FS(@FZ) => 1, @FS(@FS(_)) => 2 }
+main: () -> Int = () => f(1)")))))
+
+(test totality-mutual-functions-and-impl-methods
+  (let* ((env (castam::elaboration-state-snapshot-global-env
+               (castam::prelude-snapshot-state
+                (castam::prelude-snapshot-for-source castam::*prelude-source*))))
+         (nat (castam::make-core-global :id "std:Nat"))
+         (bool (castam::make-core-global :id "std:Bool"))
+         (int (castam::make-core-global :id "std:Int"))
+         (nat->bool (castam::make-core-pi-group
+                     :binders (list (castam::make-core-binder :name "n" :type nat))
+                     :result bool :total-p t))
+         (nat->bool-nontotal (castam::make-core-pi-group
+                              :binders (list (castam::make-core-binder :name "n" :type nat))
+                              :result bool :total-p nil))
+         (true-val (castam::make-core-global :id castam::*true-constructor-unique-id*))
+         (false-val (castam::make-core-global :id castam::*false-constructor-unique-id*))
+         ;; 1. Mutual even / odd (structurally decreasing -> total)
+         (even-def
+           (castam::make-core-definition
+            :id "m:even" :kind :recursive-function :signature nat->bool :total-p nil :pure-p t
+            :body (castam::make-core-lam-group
+                   :binders (list (castam::make-core-binder :name "n" :type nat))
+                   :body (castam::make-core-case
+                          :scrutinee (castam::make-core-var :index 0)
+                          :scrutinee-type nat :result-type bool
+                          :alternatives
+                          (list
+                           (castam::make-core-case-alternative
+                            :constructor-name "Z" :binders nil :body true-val)
+                           (castam::make-core-case-alternative
+                            :constructor-name "S"
+                            :binders (list (castam::make-core-binder :name "k" :type nat))
+                            :body (castam::make-core-app-group
+                                   :function (castam::make-core-global :id "m:odd")
+                                   :arguments (list (castam::make-core-var :index 0)))))))))
+         (odd-def
+           (castam::make-core-definition
+            :id "m:odd" :kind :recursive-function :signature nat->bool :total-p nil :pure-p t
+            :body (castam::make-core-lam-group
+                   :binders (list (castam::make-core-binder :name "n" :type nat))
+                   :body (castam::make-core-case
+                          :scrutinee (castam::make-core-var :index 0)
+                          :scrutinee-type nat :result-type bool
+                          :alternatives
+                          (list
+                           (castam::make-core-case-alternative
+                            :constructor-name "Z" :binders nil :body false-val)
+                           (castam::make-core-case-alternative
+                            :constructor-name "S"
+                            :binders (list (castam::make-core-binder :name "k" :type nat))
+                            :body (castam::make-core-app-group
+                                   :function (castam::make-core-global :id "m:even")
+                                   :arguments (list (castam::make-core-var :index 0))))))))))
+    (let ((results (castam::analyze-mutual-definitions-total
+                    (list even-def odd-def) env)))
+      (is (eq t (car (gethash "m:even" results))))
+      (is (eq t (car (gethash "m:odd" results)))))
+    ;; 2. Non-decreasing mutual badA / badB + caller propagation + explicit total failure
+    (let* ((bad-a
+             (castam::make-core-definition
+              :id "m:badA" :kind :recursive-function :signature nat->bool-nontotal
+              :total-p nil :pure-p t
+              :body (castam::make-core-lam-group
+                     :binders (list (castam::make-core-binder :name "n" :type nat))
+                     :body (castam::make-core-app-group
+                            :function (castam::make-core-global :id "m:badB")
+                            :arguments (list (castam::make-core-var :index 0))))))
+           (bad-b
+             (castam::make-core-definition
+              :id "m:badB" :kind :recursive-function :signature nat->bool-nontotal
+              :total-p nil :pure-p t
+              :body (castam::make-core-lam-group
+                     :binders (list (castam::make-core-binder :name "n" :type nat))
+                     :body (castam::make-core-app-group
+                            :function (castam::make-core-global :id "m:badA")
+                            :arguments (list (castam::make-core-var :index 0))))))
+           (caller
+             (castam::make-core-definition
+              :id "m:caller" :kind :function :signature nat->bool-nontotal
+              :total-p nil :pure-p t
+              :body (castam::make-core-lam-group
+                     :binders (list (castam::make-core-binder :name "n" :type nat))
+                     :body (castam::make-core-app-group
+                            :function (castam::make-core-global :id "m:badA")
+                            :arguments (list (castam::make-core-var :index 0))))))
+           (results (castam::analyze-mutual-definitions-total
+                     (list bad-a bad-b caller) env)))
+      (is (null (car (gethash "m:badA" results))))
+      (is (null (car (gethash "m:badB" results))))
+      (is (null (car (gethash "m:caller" results))))
+      (let ((bad-a-total (castam::copy-core-definition bad-a)))
+        (setf (castam::core-definition-signature bad-a-total) nat->bool)
+        (signals castam::castam-elaboration-error
+          (castam::finalize-mutual-definitions-totality
+           nil (list bad-a-total bad-b) env))))
+    ;; 3. Mutual impl record definitions: structurally decreasing vs non-decreasing
+    (let* ((eq-sig-total
+             (castam::make-core-record-type
+              :fields (list (castam::make-core-field
+                             :name "eq"
+                             :type (castam::make-core-pi-group
+                                    :binders (list (castam::make-core-binder :name "a" :type nat)
+                                                   (castam::make-core-binder :name "b" :type nat))
+                                    :result bool :total-p t)))))
+           (eq-sig-nontotal
+             (castam::make-core-record-type
+              :fields (list (castam::make-core-field
+                             :name "eq"
+                             :type (castam::make-core-pi-group
+                                    :binders (list (castam::make-core-binder :name "a" :type nat)
+                                                   (castam::make-core-binder :name "b" :type nat))
+                                    :result bool :total-p nil)))))
+           ;; inst1.eq(a, b) calls inst2.eq(a.ty, b.ty) (projection strictly smaller)
+           (inst1
+             (castam::make-core-definition
+              :id "m:$instance1" :kind :alias :signature eq-sig-total :total-p nil :pure-p t
+              :body (castam::make-core-record-value
+                     :entries
+                     (list
+                      (castam::make-core-record-entry
+                       :name "eq"
+                       :value (castam::make-core-lam-group
+                               :binders (list (castam::make-core-binder :name "a" :type nat)
+                                              (castam::make-core-binder :name "b" :type nat))
+                               :body (castam::make-core-app-group
+                                      :function (castam::make-core-projection
+                                                 :object (castam::make-core-global :id "m:$instance2")
+                                                 :key "eq")
+                                      :arguments (list (castam::make-core-projection
+                                                        :object (castam::make-core-var :index 1)
+                                                        :key "ty")
+                                                       (castam::make-core-projection
+                                                        :object (castam::make-core-var :index 0)
+                                                        :key "ty")))))))))
+           ;; inst2.eq(x, y) matches S(k) and calls inst1.eq(k, y)
+           (inst2
+             (castam::make-core-definition
+              :id "m:$instance2" :kind :alias :signature eq-sig-total :total-p nil :pure-p t
+              :body (castam::make-core-record-value
+                     :entries
+                     (list
+                      (castam::make-core-record-entry
+                       :name "eq"
+                       :value (castam::make-core-lam-group
+                               :binders (list (castam::make-core-binder :name "x" :type nat)
+                                              (castam::make-core-binder :name "y" :type nat))
+                               :body (castam::make-core-case
+                                      :scrutinee (castam::make-core-var :index 1)
+                                      :scrutinee-type nat :result-type bool
+                                      :alternatives
+                                      (list
+                                       (castam::make-core-case-alternative
+                                        :constructor-name "Z" :binders nil :body true-val)
+                                       (castam::make-core-case-alternative
+                                        :constructor-name "S"
+                                        :binders (list (castam::make-core-binder :name "k" :type nat))
+                                        :body (castam::make-core-app-group
+                                               :function (castam::make-core-projection
+                                                          :object (castam::make-core-global :id "m:$instance1")
+                                                          :key "eq")
+                                               :arguments (list (castam::make-core-var :index 0)
+                                                                (castam::make-core-var :index 1))))))))))))
+           ;; non-decreasing cyclic impl pair
+           (bad-inst1
+             (castam::make-core-definition
+              :id "m:$badInst1" :kind :alias :signature eq-sig-nontotal :total-p nil :pure-p t
+              :body (castam::make-core-record-value
+                     :entries
+                     (list
+                      (castam::make-core-record-entry
+                       :name "eq"
+                       :value (castam::make-core-lam-group
+                               :binders (list (castam::make-core-binder :name "a" :type int)
+                                              (castam::make-core-binder :name "b" :type int))
+                               :body (castam::make-core-app-group
+                                      :function (castam::make-core-projection
+                                                 :object (castam::make-core-global :id "m:$badInst2")
+                                                 :key "eq")
+                                      :arguments (list (castam::make-core-var :index 1)
+                                                       (castam::make-core-var :index 0)))))))))
+           (bad-inst2
+             (castam::make-core-definition
+              :id "m:$badInst2" :kind :alias :signature eq-sig-nontotal :total-p nil :pure-p t
+              :body (castam::make-core-record-value
+                     :entries
+                     (list
+                      (castam::make-core-record-entry
+                       :name "eq"
+                       :value (castam::make-core-lam-group
+                               :binders (list (castam::make-core-binder :name "a" :type int)
+                                              (castam::make-core-binder :name "b" :type int))
+                               :body (castam::make-core-app-group
+                                      :function (castam::make-core-projection
+                                                 :object (castam::make-core-global :id "m:$badInst1")
+                                                 :key "eq")
+                                      :arguments (list (castam::make-core-var :index 1)
+                                                       (castam::make-core-var :index 0))))))))))
+      (let ((good-res (castam::analyze-mutual-definitions-total
+                       (list inst1 inst2) env))
+            (bad-res (castam::analyze-mutual-definitions-total
+                      (list bad-inst1 bad-inst2) env)))
+        (is (eq t (car (gethash "m:$instance1" good-res))))
+        (is (eq t (car (gethash "m:$instance2" good-res))))
+        (is (null (car (gethash "m:$badInst1" bad-res))))
+        (is (null (car (gethash "m:$badInst2" bad-res))))
+        (is (castam::core-type-requires-total-p eq-sig-total))
+        (is (null (castam::core-type-requires-total-p eq-sig-nontotal)))
+        (let ((bad-req (castam::copy-core-definition bad-inst1)))
+          (setf (castam::core-definition-signature bad-req) eq-sig-total)
+          (signals castam::castam-elaboration-error
+            (castam::finalize-mutual-definitions-totality
+             nil (list bad-req bad-inst2) env)))))))
+
+(test totality-mutual-soundness-fixes
+  ;; #1a: External total helper receiving mutual impl dict must NOT prove total
+  (let ((res (castam:check-source "
+helper: <A: Type | Eq(A)>(A, A) -> Bool = <A>(a, b) => eq(a, b)
+mutual {
+  T <- choice { Mk(Int) }
+  impl Eq(T) = {
+    eq = (a, b) => helper(a, b)
+  }
+}
+checkT: total (T, T) -> Bool = (a, b) => eq(a, b)
+")))
+    (is (typep res 'castam::diagnostic))
+    (is (eq :not-total (castam::diagnostic-code res))))
+  ;; #1b: Bare method projection passed to higher-order total function must NOT prove total
+  (let ((res (castam:check-source "
+apply2: <A: Type>((A, A) -> Bool, A, A) -> Bool = <A>(f, a, b) => f(a, b)
+mutual {
+  T <- choice { Mk(Int) }
+  impl Eq(T) = {
+    eq = (a, b) => apply2((x, y) => eq(x, y), a, b)
+  }
+}
+checkT: total (T, T) -> Bool = (a, b) => eq(a, b)
+")))
+    (is (typep res 'castam::diagnostic))
+    (is (eq :not-total (castam::diagnostic-code res))))
+  ;; #2a: Non-structural external total polymorphic instance must NOT prove mutual impl total
+  (let ((res (castam:check-source "
+Loop = interface(A: Type) => {
+  base: () -> A,
+  go: total (A -> Nat)
+}
+impl <A: Type | Loop(A)> Loop(Maybe(A)) = {
+  base = () => None,
+  go = _ => go<A>(base<A>())
+}
+mutual {
+  T <- choice { Wrap(Maybe(T)) }
+  impl Loop(T) = {
+    base = () => Wrap(None),
+    go = (@Wrap(m)) => go(m)
+  }
+}
+")))
+    (is (typep res 'castam::diagnostic))
+    (is (eq :not-total (castam::diagnostic-code res))))
+  ;; #2b: Parameterized mutual impl calling through Eq(List(...)) proves total and runs
+  (let ((src "
+mutual {
+  MyBox = (A: Type) => choice { MkBox(A, List(MyNode(A))) }
+  MyNode <- (A: Type) => choice { Tip(A), Wrap(MyBox(A)) }
+
+  impl <A: Type | Eq(A)> Eq(MyBox(A)) = {
+    eq = (x, y) => match (x, y) {
+      (@MkBox(a1, ns1), @MkBox(a2, ns2)) => eq(a1, a2) && eq(ns1, ns2)
+    }
+  }
+
+  impl <A: Type | Eq(A)> Eq(MyNode(A)) = {
+    eq = (x, y) => match (x, y) {
+      (@Tip(a), @Tip(b)) => eq(a, b),
+      (@Wrap(b1), @Wrap(b2)) => eq(b1, b2),
+      _ => False
+    }
+  }
+}
+
+checkNode: total (MyNode(Int), MyNode(Int)) -> Bool = (a, b) => eq(a, b)
+main: () -> Bool = () => checkNode(Wrap(MkBox(1, [Tip(2)])), Wrap(MkBox(1, [Tip(2)])))
+"))
+    (is (castam:checked-program-p (castam:check-source src)))
+    (is (equal "True" (castam::oracle-format-value (castam:run-source src)))))
+  ;; #3a: Non-total mutual function in :inductive constructor payload rejected
+  (let ((res (castam:check-source "
+mutual {
+  loop: Nat -> Nat
+  loop <- n => loop(n)
+  T <- choice { Mk(Vect(loop(0), Int)) }
+}
+")))
+    (is (typep res 'castam::diagnostic))
+    (is (eq :non-total-in-type (castam::diagnostic-code res))))
+  ;; #3b: Non-total mutual function in sibling signature rejected
+  (let ((res (castam:check-source "
+mutual {
+  loop: Nat -> Nat
+  loop <- n => loop(n)
+  f: Vect(loop(0), Int) -> Int
+  f <- x => 0
+}
+")))
+    (is (typep res 'castam::diagnostic))
+    (is (eq :non-total-in-type (castam::diagnostic-code res)))))

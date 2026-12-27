@@ -595,12 +595,36 @@
                    (push (erase-check context argument
                                       payload-type global-env)
                          erased-arguments)))
-        (make-erased-constructor
-         :tag (erase-choice-constructor-tag choice spec)
-         :name name
-         :unique-id unique-id
-         :arguments (nreverse erased-arguments)
-         :span (core-constructor-span term))))))
+        (let ((args (nreverse erased-arguments))
+              (span (core-constructor-span term)))
+          (cond
+            ((and (equal unique-id "std:Nat:ctor:Z") (null args))
+             (make-erased-literal :kind :nat :value 0 :span span))
+            ((and (equal unique-id "std:Nat:ctor:S")
+                  (= 1 (length args))
+                  (erased-literal-p (first args))
+                  (eq (erased-literal-kind (first args)) :nat))
+             (make-erased-literal
+              :kind :nat
+              :value (1+ (erased-literal-value (first args)))
+              :span span))
+            ((and (equal unique-id "std:Fin:ctor:FZ") (null args))
+             (make-erased-literal :kind :fin :value 0 :span span))
+            ((and (equal unique-id "std:Fin:ctor:FS")
+                  (= 1 (length args))
+                  (erased-literal-p (first args))
+                  (eq (erased-literal-kind (first args)) :fin))
+             (make-erased-literal
+              :kind :fin
+              :value (1+ (erased-literal-value (first args)))
+              :span span))
+            (t
+             (make-erased-constructor
+              :tag (erase-choice-constructor-tag choice spec)
+              :name name
+              :unique-id unique-id
+              :arguments args
+              :span span))))))))
 
 (defun erase-case-refine-branch-context
     (context term scrutinee choice spec binders payload-types span global-env)
@@ -867,41 +891,45 @@
       (let* ((type-value
                (kernel-evaluate-type global-env kernel-context
                                      (core-rec-entry-type entry)))
+             (erased-p (or (type-level-signature-p type-value)
+                           (erased-result-signature-p type-value)))
              (binder
                (make-core-binder
                 :name (core-rec-entry-name entry)
                 :type (readback-value type-value
                                       (erase-context-depth cur-context))
-                :relevance :runtime
+                :relevance (if erased-p :erased :runtime)
                 :span (core-rec-entry-span entry))))
         (setf cur-context
-              (erase-kernel-extend cur-context binder type-value nil))
-        (push (list entry type-value) erased-entries)))
+              (erase-kernel-extend cur-context binder type-value erased-p))
+        (push (list entry type-value erased-p) erased-entries)))
     (let ((result-entries nil))
-      (dolist (pair (reverse erased-entries))
-        (let* ((entry (first pair))
-               (type-value (second pair))
-               (entry-name (core-rec-entry-name entry))
-               (owner-id (erase-context-owner-id cur-context))
-               (mod-name (runtime-module-from-id owner-id))
-               (entry-owner
-                 (cond
-                   ((and mod-name entry-name)
-                    (format nil "~A:~A" mod-name entry-name))
-                   (entry-name entry-name)
-                   (t owner-id)))
-               (entry-context
-                 (erase-context-with-owner cur-context entry-owner
-                                           :top-level-p t))
-               (body (erase-check entry-context
-                                  (core-rec-entry-body entry)
-                                  type-value
-                                  global-env)))
-          (push (make-erased-rec-entry
-                 :name (core-rec-entry-name entry)
-                 :body body
-                 :span (core-rec-entry-span entry))
-                result-entries)))
+      (dolist (triple (reverse erased-entries))
+        (let* ((entry (first triple))
+               (type-value (second triple))
+               (erased-p (third triple)))
+          (unless erased-p
+            (let* ((entry-name (core-rec-entry-name entry))
+                   (owner-id (erase-context-owner-id cur-context))
+                   (mod-name (runtime-module-from-id owner-id))
+                   (entry-owner
+                     (cond
+                       ((and mod-name entry-name)
+                        (format nil "~A:~A" mod-name entry-name))
+                       (entry-name entry-name)
+                       (t owner-id)))
+                   (entry-context
+                     (erase-context-with-owner cur-context entry-owner
+                                               :top-level-p t))
+                   (body (erase-check entry-context
+                                      (core-rec-entry-body entry)
+                                      type-value
+                                      global-env)))
+              (push (make-erased-rec-entry
+                     :name (core-rec-entry-name entry)
+                     :body body
+                     :span (core-rec-entry-span entry))
+                    result-entries)))))
       (make-erased-rec-group
        :entries (nreverse result-entries)
        :span (core-rec-group-span term)))))

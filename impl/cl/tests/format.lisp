@@ -755,3 +755,23 @@ proof inc = {
                formatted))
     (is (equal formatted (format-ok formatted)))
     (is (format-source-ast-equal-p source))))
+
+(test format-toplevel-mutual-block
+  (let* ((source "mutual {
+  Binder = { ty: CoreTerm }
+  CoreTerm <- choice { Pi(List(Binder)), Leaf }
+  impl Eq(Binder) = {
+    eq = (a, b) => True
+  }
+}
+")
+         (formatted (format-ok source)))
+    (is (stringp formatted))
+    ;; No commas separating top-level mutual items
+    (is (null (search "}," formatted)))
+    ;; Multi-line / distinct top-level items inside mutual are separated cleanly
+    (is (search "mutual {
+  Binder = { ty: CoreTerm }" formatted))
+    ;; Idempotent & AST-preserving
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))

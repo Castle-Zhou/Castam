@@ -502,3 +502,85 @@
       (is (eq t (castam::convert-canonical wf1 wf2)))
       (is (not (castam::convert-canonical wf1 wf-diff-idx)))
       (is (not (castam::convert-canonical wf1 wf-diff-step))))))
+
+(test core-conversion-parameterized-nominal-choice
+  (let* ((source
+           "Box = (A: Type) => newtype choice { Mk(A) }
+ImpBox = <A: Type>() => newtype choice { IMk(A) }
+Tree <- (A: Type) => newtype choice { Leaf(A), Node(Tree(A), Tree(A)) }
+Phantom <- (A: Type) => newtype choice { PDone, PNext(Phantom(A)) }
+MyFin: Nat -> Type
+MyFin <- @Z => Void <| @S(k) => newtype choice { MFZ, MFS(MyFin(k)) }
+main: () -> Int = () => 0
+")
+         (program (castam:check-source source))
+         (genv (castam::checked-program-global-env program))
+         (int-t (castam::make-core-global :id "std:Int"))
+         (str-t (castam::make-core-global :id "std:String"))
+         (nat-t (castam::make-core-global :id "std:Nat"))
+         (zero (castam::make-core-constructor
+                :owner nat-t :name "Z" :unique-id "std:Nat:ctor:Z" :arguments nil))
+         (one (castam::make-core-constructor
+               :owner nat-t :name "S" :unique-id "std:Nat:ctor:S" :arguments (list zero)))
+         (two (castam::make-core-constructor
+               :owner nat-t :name "S" :unique-id "std:Nat:ctor:S" :arguments (list one))))
+    (is (castam::checked-program-p program))
+    (flet ((eval-app (id &rest args)
+             (castam::eval-core
+              (castam::make-core-app-group
+               :function (castam::make-core-global :id id)
+               :arguments args)
+              nil genv))
+           (eval-imp-app (id arg)
+             (castam::eval-core
+              (castam::make-core-app-group
+               :function (castam::make-core-app-group
+                          :function (castam::make-core-global :id id)
+                          :arguments (list arg))
+               :arguments nil)
+              nil genv))
+           (strip-source (choice)
+             (let ((copy (castam::copy-sem-choice-type choice)))
+               (setf (castam::sem-choice-type-source copy) nil)
+               copy)))
+      ;; std:List (inductive parameterized nominal choice, with and without source)
+      (let ((l-int (eval-app "std:List" int-t))
+            (l-str (eval-app "std:List" str-t)))
+        (is (eq t (castam::convert-type l-int l-int)))
+        (is (not (castam::convert-type l-int l-str)))
+        (is (eq t (castam::convert-type (strip-source l-int) (strip-source l-int))))
+        (is (not (castam::convert-type (strip-source l-int) (strip-source l-str)))))
+      ;; Explicit parameterized newtype choice
+      (is (eq t (castam::convert-type (eval-app "main:Box" int-t)
+                                      (eval-app "main:Box" int-t))))
+      (is (not (castam::convert-type (eval-app "main:Box" int-t)
+                                     (eval-app "main:Box" str-t))))
+      ;; Implicit parameterized newtype choice (no sem-type-source)
+      (is (eq t (castam::convert-type (eval-imp-app "main:ImpBox" int-t)
+                                      (eval-imp-app "main:ImpBox" int-t))))
+      (is (not (castam::convert-type (eval-imp-app "main:ImpBox" int-t)
+                                     (eval-imp-app "main:ImpBox" str-t))))
+      ;; Recursive nominal choices (with and without source)
+      (let ((t-int (eval-app "main:Tree" int-t))
+            (t-str (eval-app "main:Tree" str-t))
+            (p-int (eval-app "main:Phantom" int-t))
+            (p-str (eval-app "main:Phantom" str-t)))
+        (is (eq t (castam::convert-type t-int t-int)))
+        (is (not (castam::convert-type t-int t-str)))
+        (is (eq t (castam::convert-type (strip-source t-int) (strip-source t-int))))
+        (is (not (castam::convert-type (strip-source t-int) (strip-source t-str))))
+        (is (eq t (castam::convert-type p-int p-int)))
+        (is (not (castam::convert-type p-int p-str)))
+        (is (eq t (castam::convert-type (strip-source p-int) (strip-source p-int))))
+        (is (not (castam::convert-type (strip-source p-int) (strip-source p-str)))))
+      ;; Indexed newtype choice family (with and without source)
+      (let ((f1 (eval-app "main:MyFin" one))
+            (f2 (eval-app "main:MyFin" two)))
+        (is (eq t (castam::convert-type f1 f1)))
+        (is (not (castam::convert-type f1 f2)))
+        (is (eq t (castam::convert-type (strip-source f1) (strip-source f1))))
+        (is (not (castam::convert-type (strip-source f1) (strip-source f2)))))
+      ;; Zero-parameter recursive nominal choice (std:Nat)
+      (let ((nat-v (castam::eval-core nat-t nil genv)))
+        (is (eq t (castam::convert-type nat-v nat-v)))
+        (is (eq t (castam::convert-type (strip-source nat-v) (strip-source nat-v))))))))

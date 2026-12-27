@@ -264,6 +264,17 @@
 
 (defun record-top-level-semantic-definition
     (state item definition)
+  (when (and state (surface-mutual-p item))
+    (dolist (child (surface-mutual-items item))
+      (let* ((name (surface-item-primary-name child))
+             (id (and name
+                      (lookup-surface-global
+                       (elaboration-state-names state) name)))
+             (child-def (and id
+                             (lookup-core-definition
+                              (elaboration-state-global-env state) id))))
+        (record-top-level-semantic-definition state child child-def)))
+    (return-from record-top-level-semantic-definition nil))
   (when state
     (let* ((name (surface-item-primary-name item))
            (span (surface-span item))
@@ -713,6 +724,7 @@
   (semantic-occurrences nil)
   (semantic-definitions nil)
   (solving-meta-stack nil)
+  (active-nominal-choices nil)
   (current-definition-id nil)
   (current-choice-nominal-id nil)
   (definition-coverage-complete-p t)
@@ -973,13 +985,17 @@
                         0 (min limit (length scored))))))))
 
 (defun register-unique-constructor (state name choice-id unique-id)
-  (when (lookup-unique-constructor state name)
-    (elaborate-fail :duplicate-constructor
-                    (format nil
-                            "duplicate global unique constructor ~S"
-                            name)
-                    nil
-                    :details (list :name name)))
+  (let ((existing (lookup-unique-constructor state name)))
+    (when existing
+      (when (and (equal (unique-constructor-entry-choice-id existing) choice-id)
+                 (equal (unique-constructor-entry-unique-id existing) unique-id))
+        (return-from register-unique-constructor existing))
+      (elaborate-fail :duplicate-constructor
+                      (format nil
+                              "duplicate global unique constructor ~S"
+                              name)
+                      nil
+                      :details (list :name name))))
   (push (make-unique-constructor-entry
          :name name :choice-id choice-id :unique-id unique-id)
         (elaboration-state-unique-constructors state))

@@ -69,9 +69,22 @@
                                   (sem-cell-name value))))
          (:uninitialized
           (setf (sem-cell-state value) :evaluating)
-          (let ((result (eval-core (sem-cell-body value)
-                                   (sem-cell-env value)
-                                   (sem-cell-global-env value))))
+          (let* ((raw (eval-core (sem-cell-body value)
+                                 (sem-cell-env value)
+                                 (sem-cell-global-env value)))
+                 (src-id (sem-cell-source-global-id value))
+                 (src-def (sem-cell-source-definition value))
+                 (result
+                   (if (and src-id
+                            (semantic-type-source-capable-p raw)
+                            (null (semantic-type-source raw)))
+                       (semantic-type-attach-source
+                        raw src-id nil
+                        (definition-source-expandable-p src-def)
+                        :kind (and src-def (core-definition-kind src-def))
+                        :projections (list (sem-cell-name value))
+                        :span (sem-cell-span value))
+                       raw)))
             (setf (sem-cell-value value) result
                   (sem-cell-state value) :ready)
             (setf value result)))
@@ -152,6 +165,7 @@
                             (list arguments))
                     (sem-type-source-expandable-p fn-source)
                     :kind (sem-type-source-kind fn-source)
+                    :projections (sem-type-source-projections fn-source)
                     :span (sem-type-source-span fn-source))))
              result))))
     ((sem-neutral-p function)
@@ -291,6 +305,10 @@
                  value
                  (core-global-id term)
                  definition))))
+         ((and (unfold-definition-p definition)
+               (core-rec-group-p body))
+          (eval-core-rec-group body nil global-env
+                               (core-global-id term) definition))
          ((unfold-definition-p definition)
           (eval-core body nil global-env))
          ((and (member kind '(:inductive :nominal))
@@ -397,9 +415,38 @@
       :term term
       :span (core-record-value-span term)))
     (core-projection
-     (project-semantic-record
-      (eval-core (core-projection-object term) env global-env)
-      (core-projection-key term)))
+     (let* ((obj-term (core-projection-object term))
+            (key (core-projection-key term))
+            (obj-val (eval-core obj-term env global-env))
+            (result (project-semantic-record obj-val key)))
+       (when (and (semantic-type-source-capable-p result)
+                  (null (semantic-type-source result)))
+         (cond
+           ((core-global-p obj-term)
+            (let* ((gid (core-global-id obj-term))
+                   (def (lookup-core-definition global-env gid)))
+              (when def
+                (setf result
+                      (semantic-type-attach-source
+                       result gid nil
+                       (definition-source-expandable-p def)
+                       :kind (core-definition-kind def)
+                       :projections (list key)
+                       :span (core-projection-span term))))))
+           ((and (semantic-type-source obj-val)
+                 (null (sem-type-source-groups (semantic-type-source obj-val))))
+            (let ((src (semantic-type-source obj-val)))
+              (setf result
+                    (semantic-type-attach-source
+                     result
+                     (sem-type-source-global-id src)
+                     nil
+                     (sem-type-source-expandable-p src)
+                     :kind (sem-type-source-kind src)
+                     :projections (append (sem-type-source-projections src)
+                                          (list key))
+                     :span (core-projection-span term)))))))
+       result))
     (core-let
      (let ((value (eval-core (core-let-value term) env global-env)))
        (eval-core (core-let-body term)
@@ -589,30 +636,35 @@
        (eval-wf-rec-value evidence step indices
                           (core-wf-rec-span term))))
     (core-rec-group
-     (let* ((entries (core-rec-group-entries term))
-            (cells (mapcar
-                    (lambda (entry)
-                      (make-sem-cell
-                       :name (core-rec-entry-name entry)
-                       :state :uninitialized
-                       :body (core-rec-entry-body entry)
-                       :span (core-rec-entry-span entry)))
-                    entries))
-            (group-env (semantic-env-extend env cells)))
-       (loop for cell in cells
-             for entry in entries
-             do (setf (sem-cell-env cell) group-env
-                      (sem-cell-global-env cell) global-env))
-       (let ((values (mapcar #'force-semantic-value cells)))
-         (make-sem-record-value
-          :entries (loop for entry in entries
-                         for value in values
-                         collect (make-sem-record-entry
-                                  :name (core-rec-entry-name entry)
-                                  :value value
-                                  :span (core-rec-entry-span entry)))
-          :term nil
-          :span (core-rec-group-span term)))))))
+     (eval-core-rec-group term env global-env nil nil))))
+
+(defun eval-core-rec-group (term env global-env &optional source-global-id source-definition)
+  (let* ((entries (core-rec-group-entries term))
+         (cells (mapcar
+                 (lambda (entry)
+                   (make-sem-cell
+                    :name (core-rec-entry-name entry)
+                    :state :uninitialized
+                    :body (core-rec-entry-body entry)
+                    :source-global-id source-global-id
+                    :source-definition source-definition
+                    :span (core-rec-entry-span entry)))
+                 entries))
+         (group-env (semantic-env-extend env cells)))
+    (loop for cell in cells
+          for entry in entries
+          do (setf (sem-cell-env cell) group-env
+                   (sem-cell-global-env cell) global-env))
+    (let ((values (mapcar #'force-semantic-value cells)))
+      (make-sem-record-value
+       :entries (loop for entry in entries
+                      for value in values
+                      collect (make-sem-record-entry
+                               :name (core-rec-entry-name entry)
+                               :value value
+                               :span (core-rec-entry-span entry)))
+       :term nil
+       :span (core-rec-group-span term)))))
 
 (defun sem-choice-constructor-specs (choice)
   (core-choice-constructors (sem-choice-type-term choice)))

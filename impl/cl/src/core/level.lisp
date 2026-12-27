@@ -18,7 +18,8 @@
 
 (defstruct compare-context
   (next-level -1)
-  (variable-types nil))
+  (variable-types nil)
+  (active-nominal-choices nil))
 
 (defun compare-fresh-variable (context &optional variable-type)
   (let ((level (compare-context-next-level context)))

@@ -503,78 +503,164 @@
          (%convert-type left-result right-result context))))
     ((and (sem-choice-type-p left) (sem-choice-type-p right))
      (let ((left-id (sem-choice-type-nominal-id left))
-           (right-id (sem-choice-type-nominal-id right)))
+           (right-id (sem-choice-type-nominal-id right))
+           (left-source (sem-choice-type-source-global-id left))
+           (right-source (sem-choice-type-source-global-id right))
+           (left-args (sem-choice-type-source-args left))
+           (right-args (sem-choice-type-source-args right))
+           (saved-active (compare-context-active-nominal-choices context))
+           (pushed-nominal-p nil))
        (when (or left-id right-id)
          (unless (and left-id right-id (equal left-id right-id))
            (return-from %convert-type
              (values nil :nominal-mismatch)))
-         (return-from %convert-type (values t :equal))))
-     (let ((left-specs (sem-choice-constructor-specs left))
-           (right-specs (sem-choice-constructor-specs right)))
-       (unless (= (length left-specs) (length right-specs))
-         (return-from %convert-type
-           (values nil :constructor-mismatch)))
-       (dolist (left-spec left-specs)
-         (let ((right-spec
-                 (find-choice-constructor-spec-by-key
-                  right
-                  (core-constructor-spec-name left-spec)
-                  (core-constructor-spec-unique-id left-spec))))
-           (unless right-spec
+         (when (and left-source right-source
+                    (string= left-source right-source)
+                    (string= left-source left-id))
+           (unless (= (length left-args) (length right-args))
              (return-from %convert-type
-               (values nil :constructor-mismatch)))
-           (let ((left-payloads
-                   (eval-choice-payload-types left left-spec))
-                 (right-payloads
-                   (eval-choice-payload-types right right-spec)))
-             (unless (= (length left-payloads) (length right-payloads))
-               (return-from %convert-type
-                 (values nil :constructor-arity)))
-             (unless (equal
-                      (core-constructor-spec-payload-multiplicities left-spec)
-                      (core-constructor-spec-payload-multiplicities right-spec))
-               (return-from %convert-type
-                 (values nil :multiplicity-mismatch)))
-             (loop for left-payload in left-payloads
-                   for right-payload in right-payloads
-                   do (multiple-value-bind (ok reason)
-                          (%convert-type left-payload right-payload context)
-                        (unless ok
-                          (return-from %convert-type
-                            (values nil reason)))))
-             (let ((left-proofs (core-constructor-spec-proof-binders left-spec))
-                   (right-proofs (core-constructor-spec-proof-binders right-spec)))
-               (unless (= (length left-proofs) (length right-proofs))
-                 (return-from %convert-type
-                   (values nil :constructor-arity)))
-               (when left-proofs
-                 (let* ((runtime-vars
-                          (mapcar (lambda (pt)
-                                    (compare-fresh-variable context pt))
-                                  left-payloads))
-                        (left-env (semantic-env-extend
-                                   (sem-choice-type-env left) runtime-vars))
-                        (right-env (semantic-env-extend
-                                    (sem-choice-type-env right) runtime-vars))
-                        (left-genv (sem-choice-type-global-env left))
-                        (right-genv (sem-choice-type-global-env right)))
-                   (loop for lp in left-proofs
-                         for rp in right-proofs
-                         do (let ((ltype (force-semantic-value
-                                          (eval-core (core-binder-type lp)
-                                                     left-env left-genv)))
-                                  (rtype (force-semantic-value
-                                          (eval-core (core-binder-type rp)
-                                                     right-env right-genv))))
-                              (multiple-value-bind (ok reason)
-                                  (%convert-type ltype rtype context)
-                                (unless ok
-                                  (return-from %convert-type
-                                    (values nil reason))))
-                              (let ((fresh (compare-fresh-variable context ltype)))
-                                (setf left-env (semantic-env-extend left-env (list fresh))
-                                      right-env (semantic-env-extend right-env (list fresh))))))))))))
-       (values t :equal)))
+               (values nil :source-argument-mismatch)))
+           (loop for left-arg in left-args
+                 for right-arg in right-args
+                 do (multiple-value-bind (ok reason)
+                        (%convert-canonical left-arg right-arg context)
+                      (unless ok
+                        (return-from %convert-type
+                          (values nil (or reason :source-argument-mismatch))))))
+           (return-from %convert-type (values t :equal)))
+         ;; Nominal choice without matching source origin (e.g. implicit parameters,
+         ;; readback, or local nominal choice): compare constructor specs & payloads
+         ;; with a cycle guard on active nominal IDs.
+         (when (member left-id saved-active :test #'equal)
+           (let ((env-marker (cons left-id :env))
+                 (left-env (sem-choice-type-env left))
+                 (right-env (sem-choice-type-env right)))
+             (when (or (member env-marker saved-active :test #'equal)
+                       (/= (length left-env) (length right-env)))
+               (return-from %convert-type (values t :equal)))
+             (setf (compare-context-active-nominal-choices context)
+                   (cons env-marker saved-active))
+             (unwind-protect
+                  (loop for le in left-env
+                        for re in right-env
+                        do (multiple-value-bind (ok reason)
+                               (%convert-canonical le re context)
+                             (unless ok
+                               (return-from %convert-type
+                                 (values nil (or reason :source-argument-mismatch))))))
+               (setf (compare-context-active-nominal-choices context) saved-active))
+             (return-from %convert-type (values t :equal))))
+         (setf (compare-context-active-nominal-choices context)
+               (cons left-id saved-active)
+               pushed-nominal-p t))
+       (when (and (null left-id) (null right-id))
+         (let* ((left-term (sem-choice-type-term left))
+                (right-term (sem-choice-type-term right))
+                (pair-active-p
+                  (some (lambda (entry)
+                          (and (consp entry)
+                               (eq (first entry) :structural)
+                               (eq (second entry) left-term)
+                               (eq (third entry) right-term)))
+                        saved-active)))
+           (when pair-active-p
+             (let ((env-active-p
+                     (some (lambda (entry)
+                             (and (consp entry)
+                                  (eq (first entry) :structural-env)
+                                  (eq (second entry) left-term)
+                                  (eq (third entry) right-term)))
+                           saved-active))
+                   (left-env (sem-choice-type-env left))
+                   (right-env (sem-choice-type-env right)))
+               (when env-active-p
+                 (return-from %convert-type (values t :equal)))
+               (when (/= (length left-env) (length right-env))
+                 (return-from %convert-type (values nil :source-argument-mismatch)))
+               (setf (compare-context-active-nominal-choices context)
+                     (cons (list :structural-env left-term right-term) saved-active))
+               (unwind-protect
+                    (loop for le in left-env
+                          for re in right-env
+                          do (multiple-value-bind (ok reason)
+                                 (%convert-canonical le re context)
+                               (unless ok
+                                 (return-from %convert-type
+                                   (values nil (or reason :source-argument-mismatch))))))
+                 (setf (compare-context-active-nominal-choices context) saved-active))
+               (return-from %convert-type (values t :equal))))
+           (setf (compare-context-active-nominal-choices context)
+                 (cons (list :structural left-term right-term) saved-active)
+                 pushed-nominal-p t)))
+       (unwind-protect
+            (let ((left-specs (sem-choice-constructor-specs left))
+                  (right-specs (sem-choice-constructor-specs right)))
+              (unless (= (length left-specs) (length right-specs))
+                (return-from %convert-type
+                  (values nil :constructor-mismatch)))
+              (dolist (left-spec left-specs)
+                (let ((right-spec
+                        (find-choice-constructor-spec-by-key
+                         right
+                         (core-constructor-spec-name left-spec)
+                         (core-constructor-spec-unique-id left-spec))))
+                  (unless right-spec
+                    (return-from %convert-type
+                      (values nil :constructor-mismatch)))
+                  (let ((left-payloads
+                          (eval-choice-payload-types left left-spec))
+                        (right-payloads
+                          (eval-choice-payload-types right right-spec)))
+                    (unless (= (length left-payloads) (length right-payloads))
+                      (return-from %convert-type
+                        (values nil :constructor-arity)))
+                    (unless (equal
+                             (core-constructor-spec-payload-multiplicities left-spec)
+                             (core-constructor-spec-payload-multiplicities right-spec))
+                      (return-from %convert-type
+                        (values nil :multiplicity-mismatch)))
+                    (loop for left-payload in left-payloads
+                          for right-payload in right-payloads
+                          do (multiple-value-bind (ok reason)
+                                 (%convert-type left-payload right-payload context)
+                               (unless ok
+                                 (return-from %convert-type
+                                   (values nil reason)))))
+                    (let ((left-proofs (core-constructor-spec-proof-binders left-spec))
+                          (right-proofs (core-constructor-spec-proof-binders right-spec)))
+                      (unless (= (length left-proofs) (length right-proofs))
+                        (return-from %convert-type
+                          (values nil :constructor-arity)))
+                      (when left-proofs
+                        (let* ((runtime-vars
+                                 (mapcar (lambda (pt)
+                                           (compare-fresh-variable context pt))
+                                         left-payloads))
+                               (left-env (semantic-env-extend
+                                          (sem-choice-type-env left) runtime-vars))
+                               (right-env (semantic-env-extend
+                                           (sem-choice-type-env right) runtime-vars))
+                               (left-genv (sem-choice-type-global-env left))
+                               (right-genv (sem-choice-type-global-env right)))
+                          (loop for lp in left-proofs
+                                for rp in right-proofs
+                                do (let ((ltype (force-semantic-value
+                                                 (eval-core (core-binder-type lp)
+                                                            left-env left-genv)))
+                                         (rtype (force-semantic-value
+                                                 (eval-core (core-binder-type rp)
+                                                            right-env right-genv))))
+                                     (multiple-value-bind (ok reason)
+                                         (%convert-type ltype rtype context)
+                                       (unless ok
+                                         (return-from %convert-type
+                                           (values nil reason))))
+                                     (let ((fresh (compare-fresh-variable context ltype)))
+                                       (setf left-env (semantic-env-extend left-env (list fresh))
+                                             right-env (semantic-env-extend right-env (list fresh))))))))))))
+              (values t :equal))
+         (when pushed-nominal-p
+           (setf (compare-context-active-nominal-choices context) saved-active)))))
     ((and (sem-record-type-p left) (sem-record-type-p right))
      (let ((left-fields (%record-type-fields left))
            (right-fields (%record-type-fields right)))

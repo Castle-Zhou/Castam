@@ -302,7 +302,7 @@ Vect <-
   <| (@S(k), A) => choice { Cons(A, Vect(k, A)) }
 
 Fin: Nat -> Type
-Fin <- @Z => Void <| @S(k) => choice { FZ, FS(Fin(k)) }
+Fin <- @Z => Void <| @S(k) => newtype choice { newtype FZ, newtype FS(Fin(k)) }
 
 Array: (Nat, Type) -> Type = oracle
 

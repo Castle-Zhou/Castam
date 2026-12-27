@@ -4723,3 +4723,175 @@ badSeq: List(Int) = [1, \"a\"]"))
                    (is (< resp-pos publish-v2-position)))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-toplevel-mutual-symbols-hover-definition-and-holes
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         ;; Line 0: mutual {
+         ;; Line 1:   /** A binder record */
+         ;; Line 2:   Binder = { ty: CoreTerm }
+         ;; Line 3:   CoreTerm <- choice { Leaf(Int), Pi(List(Binder)) }
+         ;; Line 4:   even: total (Nat -> Bool)
+         ;; Line 5:   even <- (@Z) => True <| (@S(k)) => odd(k)
+         ;; Line 6:   odd: total (Nat -> Bool)
+         ;; Line 7:   odd <- (@Z) => False <| (@S(k)) => even(k)
+         ;; Line 8:   impl Eq(Binder) = { eq = (a, b) => True }
+         ;; Line 9:   holeFn: Int -> Int
+         ;; Line 10:  holeFn <- x => ?
+         ;; Line 11: }
+         (source "mutual {
+  /** A binder record */
+  Binder = { ty: CoreTerm }
+  CoreTerm <- choice { Leaf(Int), Pi(List(Binder)) }
+  even: total (Nat -> Bool)
+  even <- (@Z) => True <| (@S(k)) => odd(k)
+  odd: total (Nat -> Bool)
+  odd <- (@Z) => False <| (@S(k)) => even(k)
+  impl Eq(Binder) = { eq = (a, b) => True }
+  holeFn: Int -> Int
+  holeFn <- x => ?
+}
+"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/documentSymbol"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)))
+               ;; Hover on Binder (line 2, char 3)
+               (lsp-test-request
+                2 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object "line" 2 "character" 3)))
+               ;; Hover on ? (line 10, char 17)
+               (lsp-test-request
+                3 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object "line" 10 "character" 17)))
+               ;; Go-to-definition on CoreTerm inside Binder (line 2, char 18)
+               (lsp-test-request
+                4 "textDocument/definition"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object "line" 2 "character" 18)))
+               ;; Inlay hints across document
+               (lsp-test-request
+                5 "textDocument/inlayHint"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "range" (castam::lsp-json-object
+                          "start" (castam::lsp-json-object "line" 0 "character" 0)
+                          "end" (castam::lsp-json-object "line" 12 "character" 0))))
+               ;; Semantic tokens across document
+               (lsp-test-request
+                6 "textDocument/semanticTokens/full"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)))
+               ;; Completion inside impl Eq(Binder) body (line 8, char 37 -> right before True, empty prefix)
+               (lsp-test-request
+                7 "textDocument/completion"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object "line" 8 "character" 37)))
+               (lsp-test-request 8 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((diag-msg
+                    (find-if
+                     (lambda (m)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get m "method")))
+                     messages))
+                  (diags
+                    (and diag-msg
+                         (castam::json-array-items
+                          (castam::json-object-get
+                           (castam::json-object-get diag-msg "params")
+                           "diagnostics"))))
+                  (responses
+                    (remove-if
+                     (lambda (m)
+                       (equal "textDocument/publishDiagnostics"
+                              (castam::json-object-get m "method")))
+                     messages)))
+             (labels ((result-for (id)
+                        (let ((resp (find id responses
+                                          :key (lambda (m) (castam::json-object-get m "id"))
+                                          :test #'equal)))
+                          (and resp (castam::json-object-get resp "result")))))
+               ;; Diagnostics: only the typed hole Hint (severity = 4)
+               (is (= 1 (length diags)))
+               (when diags
+                 (is (= 4 (castam::json-object-get (first diags) "severity"))))
+               ;; Document symbols include Binder, CoreTerm, even, odd, Eq(Binder), holeFn
+               (let* ((syms (castam::json-array-items (result-for 1)))
+                      (names (mapcar (lambda (s) (castam::json-object-get s "name")) syms)))
+                 (is (member "Binder" names :test #'string=))
+                 (is (member "CoreTerm" names :test #'string=))
+                 (is (member "even" names :test #'string=))
+                 (is (member "odd" names :test #'string=))
+                 (is (member "Eq(Binder)" names :test #'string=))
+                 (is (member "holeFn" names :test #'string=)))
+               ;; Hover on Binder includes doc comment
+               (let* ((hover (result-for 2))
+                      (contents (and (castam::json-object-p hover)
+                                     (castam::json-object-get hover "contents")))
+                      (value (and (castam::json-object-p contents)
+                                  (castam::json-object-get contents "value"))))
+                 (is (stringp value))
+                 (when (stringp value)
+                   (is (search "A binder record" value))))
+               ;; Hover on ? shows goal Int and context x: Int
+               (let* ((hover (result-for 3))
+                      (contents (and (castam::json-object-p hover)
+                                     (castam::json-object-get hover "contents")))
+                      (value (and (castam::json-object-p contents)
+                                  (castam::json-object-get contents "value"))))
+                 (is (stringp value))
+                 (when (stringp value)
+                   (is (search "Int" value))
+                   (is (search "x: Int" value))))
+               ;; Definition of CoreTerm inside Binder jumps to line 3
+               (let* ((locs (castam::json-array-items (result-for 4)))
+                      (def (first locs))
+                      (range (and (castam::json-object-p def)
+                                  (castam::json-object-get def "range")))
+                      (start (and (castam::json-object-p range)
+                                  (castam::json-object-get range "start"))))
+                 (is (not (null start)))
+                 (when start
+                   (is (= 3 (castam::json-object-get start "line")))))
+               ;; Inlay hints include typed hole hint
+               (let* ((hints (castam::json-array-items (result-for 5)))
+                      (labels (mapcar (lambda (h) (castam::json-object-get h "label")) hints)))
+                 (is (some (lambda (lbl) (and (stringp lbl) (search "Int" lbl))) labels)))
+               ;; Semantic tokens non-empty
+               (let* ((toks (result-for 6))
+                      (data (and (castam::json-object-p toks)
+                                 (castam::json-array-items
+                                  (castam::json-object-get toks "data")))))
+                 (is (plusp (length data))))
+               ;; Completion inside impl Eq(Binder) includes local params a, b and mutual symbol CoreTerm
+               (let* ((items (castam::json-array-items (result-for 7)))
+                      (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+                 (is (member "a" labels :test #'string=))
+                 (is (member "b" labels :test #'string=))
+                 (is (member "CoreTerm" labels :test #'string=))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))

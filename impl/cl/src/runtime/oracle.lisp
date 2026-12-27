@@ -33,6 +33,20 @@
                                :span (erased-literal-span literal)
                                :term literal))
        (make-rt-integer :value value))
+      (:nat
+       (unless (and (integerp value) (>= value 0))
+         (signal-runtime-error :invalid-erased-term
+                               "nat literal is malformed"
+                               :span (erased-literal-span literal)
+                               :term literal))
+       (make-rt-nat-value value))
+      (:fin
+       (unless (and (integerp value) (>= value 0))
+         (signal-runtime-error :invalid-erased-term
+                               "fin literal is malformed"
+                               :span (erased-literal-span literal)
+                               :term literal))
+       (make-rt-fin-value value))
       (:float
        (unless (floatp value)
          (signal-runtime-error :invalid-erased-term
@@ -94,27 +108,39 @@
   (format-character-literal character))
 
 (defun rt-nat-integer (value)
-  (when (rt-constructor-p value)
-    (let ((unique-id (rt-constructor-unique-id value))
-          (slots (rt-constructor-slots value)))
-      (cond
-        ((equal unique-id "std:Nat:ctor:Z") 0)
-        ((and (equal unique-id "std:Nat:ctor:S")
-              (= 1 (length slots)))
-         (let ((inner (rt-nat-integer (first slots))))
-           (and inner (1+ inner))))
-        (t nil)))))
+  (cond
+    ((rt-nat-p value) (rt-nat-value value))
+    ((rt-constructor-p value)
+     (let ((unique-id (rt-constructor-unique-id value))
+           (slots (rt-constructor-slots value)))
+       (cond
+         ((equal unique-id "std:Nat:ctor:Z") 0)
+         ((and (equal unique-id "std:Nat:ctor:S")
+               (= 1 (length slots)))
+          (let ((inner (rt-nat-integer (first slots))))
+            (and inner (1+ inner))))
+         (t nil))))
+    (t nil)))
 
 (defun rt-fin-integer (value)
-  (when (rt-constructor-p value)
-    (let ((name (rt-constructor-name value))
-          (slots (rt-constructor-slots value)))
-      (cond
-        ((and (string= name "FZ") (null slots)) 0)
-        ((and (string= name "FS") (= 1 (length slots)))
-         (let ((inner (rt-fin-integer (first slots))))
-           (and inner (1+ inner))))
-        (t nil)))))
+  (cond
+    ((rt-fin-p value) (rt-fin-value value))
+    ((rt-constructor-p value)
+     (let ((unique-id (rt-constructor-unique-id value))
+           (name (rt-constructor-name value))
+           (slots (rt-constructor-slots value)))
+       (cond
+         ((and (or (equal unique-id "std:Fin:ctor:FZ")
+                   (and (null unique-id) (string= name "FZ")))
+               (null slots))
+          0)
+         ((and (or (equal unique-id "std:Fin:ctor:FS")
+                   (and (null unique-id) (string= name "FS")))
+               (= 1 (length slots)))
+          (let ((inner (rt-fin-integer (first slots))))
+            (and inner (1+ inner))))
+         (t nil))))
+    (t nil)))
 
 (defun rt-list-elements (value)
   (let ((current value)
@@ -166,6 +192,10 @@
      "#<sender>")
     (rt-receiver
      "#<receiver>")
+    (rt-nat
+     (format nil "~D" (rt-nat-value value)))
+    (rt-fin
+     (format nil "~D" (rt-fin-value value)))
     (rt-constructor
      (let ((nat-value (rt-nat-integer value)))
        (cond
@@ -203,6 +233,8 @@
      "#<function>")
     (rt-primitive
      "#<primitive>")
+    (rt-fast-fn
+     "#<function>")
     (rt-foreign
      (format nil "#<foreign ~A>" (rt-foreign-id value)))
     (rt-io-witness
@@ -403,6 +435,8 @@
   arguments)
 
 (defun oracle-nat-value (value term)
+  (when (rt-nat-p value)
+    (return-from oracle-nat-value (rt-nat-value value)))
   (unless (rt-constructor-p value)
     (signal-runtime-error :invalid-argument
                           "expected a Nat value"
@@ -422,19 +456,11 @@
                            :term term :value value))))
 
 (defun oracle-rt-nat (value)
-  (if (zerop value)
-      (make-rt-constructor
-       :tag "std:Nat:ctor:Z"
-       :name "Z"
-       :unique-id "std:Nat:ctor:Z"
-       :slots nil)
-      (make-rt-constructor
-       :tag "std:Nat:ctor:S"
-       :name "S"
-       :unique-id "std:Nat:ctor:S"
-       :slots (list (oracle-rt-nat (1- value))))))
+  (make-rt-nat-value value))
 
 (defun oracle-fin-index (value term)
+  (when (rt-fin-p value)
+    (return-from oracle-fin-index (rt-fin-value value)))
   (unless (rt-constructor-p value)
     (signal-runtime-error :invalid-argument
                           "expected a Fin value"
@@ -653,18 +679,11 @@
     (walk value nil)))
 
 (defun oracle-rt-fin (index depth term)
-  (cond
-    ((<= depth 0)
-     (signal-runtime-error :invalid-argument
-                           "Fin index is out of bounds"
-                           :term term :value index))
-    ((zerop index)
-     (make-rt-constructor
-      :tag 1 :name "FZ" :unique-id nil :slots nil))
-    (t
-     (make-rt-constructor
-      :tag 0 :name "FS" :unique-id nil
-      :slots (list (oracle-rt-fin (1- index) (1- depth) term))))))
+  (if (or (<= depth 0) (< index 0) (>= index depth))
+      (signal-runtime-error :invalid-argument
+                            "Fin index is out of bounds"
+                            :term term :value index)
+      (make-rt-fin-value index)))
 
 
 
@@ -1577,6 +1596,10 @@
            (right-slots (rt-record-slots right)))
        (and (= (length left-slots) (length right-slots))
             (every #'cl-values-equal-p left-slots right-slots))))
+    ((and (rt-nat-p left) (rt-nat-p right))
+     (= (rt-nat-value left) (rt-nat-value right)))
+    ((and (rt-fin-p left) (rt-fin-p right))
+     (= (rt-fin-value left) (rt-fin-value right)))
     ((and (rt-constructor-p left) (rt-constructor-p right))
      (let ((left-slots (rt-constructor-slots left))
            (right-slots (rt-constructor-slots right)))

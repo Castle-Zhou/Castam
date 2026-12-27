@@ -404,10 +404,14 @@
             :details (list :kind :proof-block
                            :name (surface-proof-block-target-name item))))
           ((surface-mutual-p item)
-           (reject
-            "mutual blocks are not allowed in declaration files"
-            item
-            :details (list :kind :mutual)))
+           (multiple-value-bind (child-allowed child-diags)
+               (validate-declaration-items (surface-mutual-items item)
+                                           :allow-exports nil)
+             (declare (ignore child-allowed))
+             (if child-diags
+                 (dolist (diag child-diags)
+                   (push diag diagnostics))
+                 (push item allowed))))
           (t
            (reject
             "declaration file does not allow this top-level item"
