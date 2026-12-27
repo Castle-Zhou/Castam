@@ -4950,3 +4950,286 @@ badSeq: List(Int) = [1, \"a\"]"))
                (is (= ctor-idx (fourth tok))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-structured-doc-signature-help-hover-and-deprecated
+  (let* ((root (cli-temp-directory))
+         (main-path (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri main-path))
+         (server (castam::make-lsp-server :root-path root))
+         (source "/*!
+ * @file Doc test module
+ * @module main
+ */
+
+MyList <- (A: Type) => choice {
+  /** Empty list */
+  MyNil,
+  /**
+   * Non-empty node
+   * @param 0(car) First element
+   * @param 1(cdr) Remaining tail
+   */
+  MyCons(A, MyList(A))
+}
+
+/**
+ * Combines two integers
+ * @description
+ * Adds both operands together.
+ * @param 0(lhs) Left operand
+ * @param 1(rhs) Right operand
+ * @returns Sum of both operands
+ * @time-complexity O(1)
+ * @space-complexity O(1)
+ * @deprecated Use plus instead
+ */
+addPair: (Int, Int) -> Int
+addPair = (a, b) => a + b
+
+sample = addPair(1, 2)
+node = MyCons(1, MyNil)
+head = match (node) {
+  @MyCons(h, t) => h,
+  @MyNil => 0
+}
+"))
+    (unwind-protect
+         (multiple-value-bind (sig-line sig-col)
+             (lsp-test-source-position source "addPair(1, 2)" (length "addPair(1, "))
+           (multiple-value-bind (ctor-line ctor-col)
+               (lsp-test-source-position source "MyCons(1, MyNil)" (length "MyCons(1, "))
+             (multiple-value-bind (pat-line pat-col)
+                 (lsp-test-source-position source "@MyCons(h, t)" (length "@MyCons("))
+               (multiple-value-bind (hover-line hover-col)
+                   (lsp-test-source-position source "sample = addPair" (length "sample = "))
+                 (multiple-value-bind (code messages error-output)
+                     (lsp-test-run-server
+                      server
+                      (list
+                       (lsp-test-notification
+                        "textDocument/didOpen"
+                        (castam::lsp-json-object
+                         "textDocument"
+                         (castam::lsp-json-object
+                          "uri" uri
+                          "version" 1
+                          "text" source)))
+                       (lsp-test-request
+                        1 "textDocument/signatureHelp"
+                        (castam::lsp-json-object
+                         "textDocument" (castam::lsp-json-object "uri" uri)
+                         "position" (castam::lsp-json-object
+                                     "line" sig-line "character" sig-col)))
+                       (lsp-test-request
+                        2 "textDocument/signatureHelp"
+                        (castam::lsp-json-object
+                         "textDocument" (castam::lsp-json-object "uri" uri)
+                         "position" (castam::lsp-json-object
+                                     "line" ctor-line "character" ctor-col)))
+                       (lsp-test-request
+                        3 "textDocument/signatureHelp"
+                        (castam::lsp-json-object
+                         "textDocument" (castam::lsp-json-object "uri" uri)
+                         "position" (castam::lsp-json-object
+                                     "line" pat-line "character" pat-col)))
+                       (lsp-test-request
+                        4 "textDocument/hover"
+                        (castam::lsp-json-object
+                         "textDocument" (castam::lsp-json-object "uri" uri)
+                         "position" (castam::lsp-json-object
+                                     "line" hover-line "character" hover-col)))
+                       (lsp-test-request
+                        5 "textDocument/completion"
+                        (castam::lsp-json-object
+                         "textDocument" (castam::lsp-json-object "uri" uri)
+                         "position" (castam::lsp-json-object
+                                     "line" hover-line
+                                     "character" (+ hover-col 3))))
+                       (lsp-test-request 6 "shutdown")
+                       (lsp-test-notification "exit")))
+                   (declare (ignore code))
+                   (is (equal "" error-output))
+                   (flet ((by-id (id)
+                            (find id messages
+                                  :key (lambda (m)
+                                         (castam::json-object-get m "id"))
+                                  :test #'equal)))
+                     ;; 1. Function signatureHelp with 0(lhs), 1(rhs)
+                     (let* ((res (castam::json-object-get (by-id 1) "result"))
+                            (sig (first (castam::json-array-items
+                                         (castam::json-object-get res "signatures"))))
+                            (params (castam::json-array-items
+                                     (castam::json-object-get sig "parameters")))
+                            (p0 (first params))
+                            (p1 (second params)))
+                       (is (= 1 (castam::json-object-get res "activeParameter")))
+                       (is (search "lhs: Int" (castam::json-object-get p0 "label")))
+                       (is (equal "Left operand"
+                                  (castam::json-object-get
+                                   (castam::json-object-get p0 "documentation")
+                                   "value")))
+                       (is (search "rhs: Int" (castam::json-object-get p1 "label")))
+                       (is (equal "Right operand"
+                                  (castam::json-object-get
+                                   (castam::json-object-get p1 "documentation")
+                                   "value"))))
+                     ;; 2. Constructor call signatureHelp with 0(car), 1(cdr)
+                     (let* ((res (castam::json-object-get (by-id 2) "result"))
+                            (sig (first (castam::json-array-items
+                                         (castam::json-object-get res "signatures"))))
+                            (params (castam::json-array-items
+                                     (castam::json-object-get sig "parameters")))
+                            (p0 (first params))
+                            (p1 (second params)))
+                       (is (= 1 (castam::json-object-get res "activeParameter")))
+                       (is (search "car:" (castam::json-object-get p0 "label")))
+                       (is (equal "First element"
+                                  (castam::json-object-get
+                                   (castam::json-object-get p0 "documentation")
+                                   "value")))
+                       (is (search "cdr:" (castam::json-object-get p1 "label")))
+                       (is (equal "Remaining tail"
+                                  (castam::json-object-get
+                                   (castam::json-object-get p1 "documentation")
+                                   "value"))))
+                     ;; 3. Pattern-match constructor signatureHelp
+                     (let* ((res (castam::json-object-get (by-id 3) "result"))
+                            (sig (first (castam::json-array-items
+                                         (castam::json-object-get res "signatures"))))
+                            (params (castam::json-array-items
+                                     (castam::json-object-get sig "parameters"))))
+                       (is (= 0 (castam::json-object-get res "activeParameter")))
+                       (is (search "car:" (castam::json-object-get (first params) "label"))))
+                     ;; 4. Hover inherits separated signature doc and renders structured Markdown
+                     (let* ((res (castam::json-object-get (by-id 4) "result"))
+                            (val (castam::json-object-get
+                                  (castam::json-object-get res "contents")
+                                  "value")))
+                       (is (search "Combines two integers" val))
+                       (is (search "**Deprecated**: Use plus instead" val))
+                       (is (search "`lhs` — Left operand" val))
+                       (is (search "**Returns**: Sum of both operands" val))
+                       (is (search "**Time Complexity**: O(1)" val)))
+                     ;; 5. Completion marks @deprecated item with tag 1
+                     (let* ((res (castam::json-object-get (by-id 5) "result"))
+                            (item (find "addPair"
+                                        (castam::json-array-items res)
+                                        :key (lambda (x)
+                                               (castam::json-object-get x "label"))
+                                        :test #'equal))
+                            (tags (and item
+                                       (castam::json-object-get item "tags"))))
+                       (is (not (null item)))
+                       (is (equal '(1)
+                                  (and tags
+                                       (castam::json-array-items tags)))))))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-doc-comment-plain-text-skeleton-and-tag-completion
+  ;; 1. Typing /** above a function signature produces plain-text skeleton (no $1 tabstops)
+  (let* ((source "/** */
+mapPair: <A: Type>(List(A), A -> A) -> List(A)
+")
+         (items (lsp-test-completion-items source 0 3))
+         (first-item (first items))
+         (text-edit (and first-item
+                         (castam::json-object-get first-item "textEdit")))
+         (new-text (and text-edit
+                        (castam::json-object-get text-edit "newText"))))
+    (is (= 1 (length items)))
+    (is (equal "/** ... */" (castam::json-object-get first-item "label")))
+    (is (= 1 (castam::json-object-get first-item "insertTextFormat")))
+    (is (stringp new-text))
+    (is (null (search "$1" new-text)))
+    (is (search "@param A " new-text))
+    (is (search "@param 1 " new-text))
+    (is (search "@param 2 " new-text))
+    (is (search "@returns " new-text)))
+  ;; 2. Typing /** above a choice constructor produces @param 0 / @param 1 without @returns
+  (let* ((source "MyList <- (A: Type) => choice {
+  /**
+  MyCons(A, MyList(A))
+}
+")
+         (items (lsp-test-completion-items source 1 5))
+         (new-text (castam::json-object-get
+                    (castam::json-object-get (first items) "textEdit")
+                    "newText")))
+    (is (= 1 (castam::json-object-get (first items) "insertTextFormat")))
+    (is (search " * @param 0 " new-text))
+    (is (search " * @param 1 " new-text))
+    (is (null (search "   * @param 0 " new-text)))
+    (is (null (search "@returns" new-text))))
+  ;; 3. Typing @t inside a doc comment completes @time-complexity and @todo
+  (let* ((source "/**
+ * Summary
+ * @t
+ */
+x = 1
+")
+         (items (lsp-test-completion-items source 2 5))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label"))
+                         items)))
+    (is (member "@time-complexity" labels :test #'string=))
+    (is (member "@todo" labels :test #'string=))))
+
+(test lsp-hover-nullary-constructor-has-no-empty-arrow
+  (let* ((root (cli-temp-directory))
+         (main-path (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri main-path))
+         (server (castam::make-lsp-server :root-path root))
+         (source "Relevance = choice { Runtime, Erased }
+MyList <- (A: Type) => choice { MyNil, MyCons(A, MyList(A)) }
+"))
+    (unwind-protect
+         (multiple-value-bind (rt-line rt-col)
+             (lsp-test-source-position source "Runtime")
+           (multiple-value-bind (nil-line nil-col)
+               (lsp-test-source-position source "MyNil")
+             (multiple-value-bind (code messages error-output)
+                 (lsp-test-run-server
+                  server
+                  (list
+                   (lsp-test-notification
+                    "textDocument/didOpen"
+                    (castam::lsp-json-object
+                     "textDocument"
+                     (castam::lsp-json-object
+                      "uri" uri
+                      "version" 1
+                      "text" source)))
+                   (lsp-test-request
+                    1 "textDocument/hover"
+                    (castam::lsp-json-object
+                     "textDocument" (castam::lsp-json-object "uri" uri)
+                     "position" (castam::lsp-json-object
+                                 "line" rt-line "character" rt-col)))
+                   (lsp-test-request
+                    2 "textDocument/hover"
+                    (castam::lsp-json-object
+                     "textDocument" (castam::lsp-json-object "uri" uri)
+                     "position" (castam::lsp-json-object
+                                 "line" nil-line "character" nil-col)))
+                   (lsp-test-request 3 "shutdown")
+                   (lsp-test-notification "exit")))
+               (declare (ignore code))
+               (is (equal "" error-output))
+               (flet ((hover-val (id)
+                        (let ((msg (find id messages
+                                         :key (lambda (m)
+                                                (castam::json-object-get m "id"))
+                                         :test #'equal)))
+                          (castam::json-object-get
+                           (castam::json-object-get
+                            (castam::json-object-get msg "result")
+                            "contents")
+                           "value"))))
+                 (let ((rt-val (hover-val 1))
+                       (nil-val (hover-val 2)))
+                   (is (search "Runtime: Relevance" rt-val))
+                   (is (null (search "() ->" rt-val)))
+                   (is (search "MyNil: <A: Type> MyList(A)" nil-val))
+                   (is (null (search "() ->" nil-val))))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))

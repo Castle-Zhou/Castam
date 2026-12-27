@@ -51,8 +51,60 @@
       "patterns": [
         {
           "name": "comment.block.documentation.ctm",
-          "begin": "/\\*\\*(?!/)",
-          "end": "\\*/"
+          "begin": "/\\*(?:\\*(?!/)|!)",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "match": "(@param)\\s+([0-9]+)(\\()([A-Za-z_][A-Za-z0-9_]*)(\\))",
+              "captures": {
+                "1": {
+                  "name": "storage.type.class.jsdoc.ctm"
+                },
+                "2": {
+                  "name": "constant.numeric.ctm"
+                },
+                "3": {
+                  "name": "punctuation.definition.bracket.round.ctm"
+                },
+                "4": {
+                  "name": "variable.other.jsdoc.ctm"
+                },
+                "5": {
+                  "name": "punctuation.definition.bracket.round.ctm"
+                }
+              }
+            },
+            {
+              "match": "(@param)\\s+([0-9]+)(?=\\s|$)",
+              "captures": {
+                "1": {
+                  "name": "storage.type.class.jsdoc.ctm"
+                },
+                "2": {
+                  "name": "constant.numeric.ctm"
+                }
+              }
+            },
+            {
+              "match": "(@param)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+              "captures": {
+                "1": {
+                  "name": "storage.type.class.jsdoc.ctm"
+                },
+                "2": {
+                  "name": "variable.other.jsdoc.ctm"
+                }
+              }
+            },
+            {
+              "name": "storage.type.class.jsdoc.ctm",
+              "match": "@(?:description|param|returns|example|file|module|author|since|deprecated|see|note|warning|todo|requires|time-complexity|space-complexity)(?=\\s|$)"
+            },
+            {
+              "name": "markup.inline.raw.string.markdown.ctm",
+              "match": "`[^`\\r\\n]+`"
+            }
+          ]
         },
         {
           "name": "comment.block.ctm",

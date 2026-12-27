@@ -10523,7 +10523,9 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                   :occurrences
                   (reverse (elaboration-state-semantic-occurrences state))
                   :definitions
-                  (reverse (elaboration-state-semantic-definitions state))))
+                  (reverse (elaboration-state-semantic-definitions state))
+                  :module-documentation
+                  (surface-program-documentation program)))
                (snapshot (capture-elaboration-state state))
                (definitions
                  (nreverse (elaboration-state-definitions state))))
@@ -10933,7 +10935,9 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                  :occurrences
                  (reverse (elaboration-state-semantic-occurrences state))
                  :definitions
-                 (reverse (elaboration-state-semantic-definitions state)))))
+                 (reverse (elaboration-state-semantic-definitions state))
+                 :module-documentation
+                 (surface-program-documentation surface-program))))
           (values checked interface diagnostics semantic-info)))
     (castam-elaboration-error (condition)
       (values nil nil

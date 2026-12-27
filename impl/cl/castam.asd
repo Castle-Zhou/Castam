@@ -12,6 +12,7 @@
                  (:file "lexer")
                  (:file "ast")
                  (:file "parser")
+                 (:file "doc-comment")
                  (:module "core"
                   :serial t
                   :components ((:file "value")

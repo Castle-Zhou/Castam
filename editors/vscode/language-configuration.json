@@ -22,6 +22,20 @@
   ],
   "autoClosingPairs": [
     {
+      "open": "/**",
+      "close": " */",
+      "notIn": [
+        "string"
+      ]
+    },
+    {
+      "open": "/*!",
+      "close": " */",
+      "notIn": [
+        "string"
+      ]
+    },
+    {
       "open": "{",
       "close": "}"
     },
@@ -76,6 +90,27 @@
     "decreaseIndentPattern": "^\\s*\\}"
   },
   "onEnterRules": [
+    {
+      "beforeText": "^\\s*/\\*[\\*!](?!.*\\*/).*$",
+      "action": {
+        "indent": "none",
+        "appendText": " * "
+      }
+    },
+    {
+      "beforeText": "^(\\t|[ ])*[ ]\\*([ ]([^\\*]|\\*(?!/))*)?$",
+      "action": {
+        "indent": "none",
+        "appendText": "* "
+      }
+    },
+    {
+      "beforeText": "^(\\t|[ ])*[ ]\\*/\\s*$",
+      "action": {
+        "indent": "none",
+        "removeText": 1
+      }
+    },
     {
       "beforeText": "^\\s*\\}\\s*$",
       "action": {

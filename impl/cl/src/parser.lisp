@@ -1933,6 +1933,14 @@
   (or (< line1 line2)
       (and (= line1 line2) (<= column1 column2))))
 
+(defun count-leading-spaces (line)
+  (let ((len (length line))
+        (i 0))
+    (loop while (and (< i len)
+                     (member (char line i) '(#\Space #\Tab)))
+          do (incf i))
+    i))
+
 (defun normalize-doc-comment-content (content)
   (let ((lines nil)
         (start 0)
@@ -1954,21 +1962,47 @@
                   (setf start index))
                  (t (incf index)))))
     (push (subseq content start length) lines)
-    (let* ((normalized
+    (let* ((raw-lines (nreverse lines))
+           (tagged
+             (loop for line in raw-lines
+                   for line-index from 0
+                   collect
+                   (let ((trimmed (string-left-trim '(#\Space #\Tab) line)))
+                     (cond
+                       ((and (plusp (length trimmed))
+                             (char= (char trimmed 0) #\*))
+                        (let ((rest (subseq trimmed 1)))
+                          (cons :star
+                                (string-right-trim
+                                 '(#\Space #\Tab)
+                                 (if (and (plusp (length rest))
+                                          (char= (char rest 0) #\Space))
+                                     (subseq rest 1)
+                                     rest)))))
+                       ((zerop line-index)
+                        (cons :star
+                              (string-right-trim '(#\Space #\Tab) trimmed)))
+                       (t
+                        (cons :plain
+                              (string-right-trim '(#\Space #\Tab) line)))))))
+           (min-plain-indent
+             (let ((best nil))
+               (dolist (entry tagged)
+                 (when (and (eq (car entry) :plain)
+                            (plusp (length (cdr entry))))
+                   (let ((indent (count-leading-spaces (cdr entry))))
+                     (setf best (if best (min best indent) indent)))))
+               (or best 0)))
+           (normalized
              (mapcar
-              (lambda (line)
-                (let* ((trimmed (string-left-trim '(#\Space #\Tab) line))
-                       (without-star
-                         (if (and (plusp (length trimmed))
-                                  (char= (char trimmed 0) #\*))
-                             (let ((rest (subseq trimmed 1)))
-                               (if (and (plusp (length rest))
-                                        (char= (char rest 0) #\Space))
-                                   (subseq rest 1)
-                                   rest))
-                             trimmed)))
-                  (string-right-trim '(#\Space #\Tab) without-star)))
-              (nreverse lines)))
+              (lambda (entry)
+                (let ((text (cdr entry)))
+                  (if (and (eq (car entry) :plain)
+                           (plusp (length text))
+                           (> min-plain-indent 0))
+                      (subseq text (min min-plain-indent (length text)))
+                      text)))
+              tagged))
            (start-index 0)
            (end-index (length normalized)))
       (loop while (and (< start-index end-index)
@@ -2003,49 +2037,142 @@
     ((surface-export-impl-p item)
      (setf (surface-export-impl-documentation item) documentation))
     ((surface-proof-block-p item)
-     (setf (surface-proof-block-documentation item) documentation)))
+     (setf (surface-proof-block-documentation item) documentation))
+    ((surface-constructor-p item)
+     (setf (surface-constructor-documentation item) documentation)))
   item)
 
+(defun select-adjacent-doc-comments (candidates target-start-line)
+  (let ((matched nil)
+        (expected-line target-start-line))
+    (dolist (doc (reverse candidates))
+      (let ((end-line (getf doc :end-line)))
+        (if (and end-line (<= (- expected-line end-line) 1))
+            (progn
+              (push doc matched)
+              (setf expected-line (getf doc :start-line)))
+            (return))))
+    matched))
+
+(defun join-normalized-doc-comments (docs &optional (separator "~%"))
+  (let ((parts
+          (remove-if
+           (lambda (text) (zerop (length text)))
+           (mapcar
+            (lambda (doc)
+              (normalize-doc-comment-content (getf doc :content)))
+            docs))))
+    (when parts
+      (format nil (concatenate 'string "~{~A~^" separator "~}") parts))))
+
 (defun attach-program-documentation (program docs)
-  (let ((remaining docs)
-        (previous-end-line 1)
-        (previous-end-column 0))
-    (labels ((attach-items (items)
-               (dolist (item items)
-                 (if (surface-mutual-p item)
-                     (let ((span (surface-node-span item)))
-                       (attach-items (surface-mutual-items item))
-                       (when span
-                         (setf previous-end-line (span-end-line span)
-                               previous-end-column (span-end-column span))))
-                     (let ((span (surface-node-span item)))
-                       (when span
-                         (let ((item-line (span-start-line span))
-                               (item-column (span-start-column span))
-                               (matched nil))
-                           (loop while (and remaining
-                                            (doc-position<=
-                                             (getf (first remaining) :end-line)
-                                             (getf (first remaining) :end-column)
-                                             item-line item-column))
-                                 do (let ((doc (pop remaining)))
-                                      (when (doc-position<=
-                                             previous-end-line previous-end-column
-                                             (getf doc :start-line)
-                                             (getf doc :start-column))
-                                        (push doc matched))))
-                           (when matched
-                             (set-item-documentation
-                              item
-                              (format nil "~{~A~^~%~}"
-                                      (mapcar
-                                       (lambda (doc)
-                                         (normalize-doc-comment-content
-                                          (getf doc :content)))
-                                       (nreverse matched)))))
-                           (setf previous-end-line (span-end-line span)
-                                 previous-end-column (span-end-column span)))))))))
-      (attach-items (surface-program-items program)))
+  (let* ((module-docs
+           (remove-if-not
+            (lambda (doc) (eq (getf doc :kind) :module-doc-comment))
+            docs))
+         (decl-docs
+           (remove-if
+            (lambda (doc) (eq (getf doc :kind) :module-doc-comment))
+            docs))
+         (items (surface-program-items program))
+         (first-span (and items (surface-node-span (first items)))))
+    (when module-docs
+      (let ((leading-module-docs
+              (if first-span
+                  (remove-if-not
+                   (lambda (doc)
+                     (doc-position<=
+                      (getf doc :end-line) (getf doc :end-column)
+                      (span-start-line first-span)
+                      (span-start-column first-span)))
+                   module-docs)
+                  module-docs)))
+        (when leading-module-docs
+          (setf (surface-program-documentation program)
+                (join-normalized-doc-comments leading-module-docs "~%~%")))))
+    (when decl-docs
+      (labels ((docs-in-range (min-line min-col max-line max-col)
+                 (loop for doc in decl-docs
+                       when (and (doc-position<=
+                                  min-line min-col
+                                  (getf doc :start-line)
+                                  (getf doc :start-column))
+                                 (doc-position<=
+                                  (getf doc :end-line)
+                                  (getf doc :end-column)
+                                  max-line max-col))
+                         collect doc))
+               (attach-nested (node)
+                 (cond
+                   ((null node) nil)
+                   ((surface-binding-p node)
+                    (attach-nested (surface-binding-value node)))
+                   ((surface-export-p node)
+                    (attach-nested (surface-export-value node)))
+                   ((surface-instance-binding-p node)
+                    (attach-nested
+                     (surface-instance-binding-implementation node)))
+                   ((surface-impl-p node)
+                    (attach-nested (surface-impl-body node)))
+                   ((surface-interface-p node)
+                    (attach-nested (surface-interface-body node)))
+                   ((surface-newtype-p node)
+                    (attach-nested (surface-newtype-type node)))
+                   ((surface-lambda-p node)
+                    (attach-nested (surface-lambda-body node)))
+                   ((surface-choice-p node)
+                    (let ((span (surface-choice-span node)))
+                      (when span
+                        (attach-sequence
+                         (surface-choice-constructors node)
+                         (span-start-line span)
+                         (span-start-column span)))))
+                   ((surface-combination-type-p node)
+                    (let ((span (surface-combination-type-span node)))
+                      (when span
+                        (attach-sequence
+                         (surface-combination-type-keys node)
+                         (span-start-line span)
+                         (span-start-column span)))))
+                   ((surface-combination-p node)
+                    (let ((span (surface-combination-span node)))
+                      (when span
+                        (attach-sequence
+                         (surface-combination-keys node)
+                         (span-start-line span)
+                         (span-start-column span)))))))
+               (attach-sequence (nodes start-line start-col)
+                 (let ((prev-line start-line)
+                       (prev-col start-col))
+                   (dolist (node nodes)
+                     (let ((span (surface-node-span node)))
+                       (cond
+                         ((surface-mutual-p node)
+                          (when span
+                            (attach-sequence
+                             (surface-mutual-items node)
+                             (span-start-line span)
+                             (span-start-column span))
+                            (setf prev-line (span-end-line span)
+                                  prev-col (span-end-column span))))
+                         (span
+                          (let* ((node-line (span-start-line span))
+                                 (node-col (span-start-column span))
+                                 (candidates
+                                   (docs-in-range prev-line prev-col
+                                                  node-line node-col))
+                                 (matched
+                                   (select-adjacent-doc-comments
+                                    candidates node-line)))
+                            (when matched
+                              (let ((text
+                                      (join-normalized-doc-comments matched)))
+                                (when text
+                                  (set-item-documentation node text))))
+                            (attach-nested node)
+                            (setf prev-line (span-end-line span)
+                                  prev-col (span-end-column span))))))))))
+        (attach-sequence items 1 0)))
     program))
 
 (defun parse-program (parser)

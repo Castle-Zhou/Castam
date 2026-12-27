@@ -426,14 +426,30 @@
 
 (defun fmt-comment-doc (comment)
   (let* ((lines (fmt-split-string-lines (getf comment :lexeme)))
+         (kind (getf comment :kind))
+         (doc-p (member kind '(:doc-comment :module-doc-comment)))
          (indent-count (max 0 (1- (or (getf comment :start-column) 1)))))
     (if (null (rest lines))
         (ftext (first lines))
         (fconcat
-         (ftext (first lines))
+         (ftext (if doc-p
+                    (string-right-trim '(#\Space #\Tab) (first lines))
+                    (first lines)))
          (loop for line in (rest lines)
+               for stripped = (fmt-strip-comment-indent line indent-count)
+               for normalized =
+                 (if doc-p
+                     (let ((trimmed (string-left-trim '(#\Space #\Tab) stripped)))
+                       (if (and (plusp (length trimmed))
+                                (char= (char trimmed 0) #\*))
+                           (concatenate
+                            'string
+                            " "
+                            (string-right-trim '(#\Space #\Tab) trimmed))
+                           (string-right-trim '(#\Space #\Tab) stripped)))
+                     stripped)
                collect (fhardline)
-               collect (ftext (fmt-strip-comment-indent line indent-count)))))))
+               collect (ftext normalized))))))
 
 (defun fmt-leading-doc (node)
   (let ((comments (gethash node (fmt-state-leading *fmt-state*))))
@@ -443,8 +459,20 @@
                (end-line (getf last-comment :end-line))
                (node-start (fmt-node-start-pos node)))
           (fconcat
-           (loop for comment in comments
-                 collect (fconcat (fmt-comment-doc comment) (fhardline)))
+           (let ((prev nil))
+             (loop for comment in comments
+                   collect
+                   (prog1
+                       (fconcat
+                        (when (and prev
+                                   (getf prev :end-line)
+                                   (getf comment :start-line)
+                                   (> (getf comment :start-line)
+                                      (1+ (getf prev :end-line))))
+                          (fhardline))
+                        (fmt-comment-doc comment)
+                        (fhardline))
+                     (setf prev comment))))
            (when (and end-line node-start
                       (> (first node-start) (1+ end-line)))
              (fhardline)))))))

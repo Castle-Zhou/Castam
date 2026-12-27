@@ -943,3 +943,126 @@ mutual {
     (is (= 1 (length parse-errors)))
     (is (some #'castam::surface-mutual-p
               (castam::surface-program-items program)))))
+
+(test structured-doc-comments-and-attachment
+  ;; Module doc /*! ... */ attaches to surface-program, not first item
+  (let* ((program (program* "/*!
+ * @file Search utilities
+ * @module std:search
+ * @author Castam Team
+ */
+
+/** Detached doc should not attach across blank line */
+
+/**
+ * Finds first match
+ * @description
+ * Returns None when no element satisfies the predicate.
+ * @param 1(arr) Input array
+ * @param 2(target) Target value
+ * @returns First matching index
+ * @requires arr is sorted
+ * @time-complexity O(log n)
+ * @space-complexity O(1)
+ * @deprecated Use binarySearch instead
+ * @see std:array
+ * @note Pure function
+ * @warning Assumes ascending order
+ * @todo Add custom comparator
+ * @since 0.2.0
+ * @example
+ * find(arr, 3)
+ */
+find: <n: Nat>(Array(n, Int), Int) -> Maybe(Fin(n))
+"))
+         (items (castam::surface-program-items program))
+         (mod-doc (castam::surface-program-documentation program))
+         (fn-doc (castam::surface-signature-documentation (first items))))
+    (is (stringp mod-doc))
+    (is (search "@file Search utilities" mod-doc))
+    (is (stringp fn-doc))
+    (is (null (search "Detached doc" fn-doc)))
+    (let ((parsed (castam::parse-doc-comment fn-doc)))
+      (is (castam::parsed-doc-comment-has-tags-p parsed))
+      (is (equal "Finds first match" (castam::parsed-doc-comment-summary parsed)))
+      (is (equal "Returns None when no element satisfies the predicate."
+                 (castam::parsed-doc-comment-description parsed)))
+      (is (= 2 (length (castam::parsed-doc-comment-params parsed))))
+      (let ((p1 (first (castam::parsed-doc-comment-params parsed)))
+            (p2 (second (castam::parsed-doc-comment-params parsed))))
+        (is (= 1 (castam::doc-param-index p1)))
+        (is (equal "arr" (castam::doc-param-display-name p1)))
+        (is (equal "Input array" (castam::doc-param-text p1)))
+        (is (= 2 (castam::doc-param-index p2)))
+        (is (equal "target" (castam::doc-param-display-name p2)))
+        (is (equal "Target value" (castam::doc-param-text p2))))
+      (is (equal "First matching index"
+                 (castam::parsed-doc-comment-returns parsed)))
+      (is (equal '("arr is sorted")
+                 (castam::parsed-doc-comment-requires parsed)))
+      (is (equal "O(log n)"
+                 (castam::parsed-doc-comment-time-complexity parsed)))
+      (is (equal "O(1)"
+                 (castam::parsed-doc-comment-space-complexity parsed)))
+      (is (equal "Use binarySearch instead"
+                 (castam::parsed-doc-comment-deprecated parsed)))
+      (is (castam::doc-comment-deprecated-p fn-doc))
+      (is (equal '("std:array") (castam::parsed-doc-comment-sees parsed)))
+      (is (equal '("Pure function") (castam::parsed-doc-comment-notes parsed)))
+      (is (equal '("Assumes ascending order")
+                 (castam::parsed-doc-comment-warnings parsed)))
+      (is (equal '("Add custom comparator")
+                 (castam::parsed-doc-comment-todos parsed)))
+      (is (equal "0.2.0" (castam::parsed-doc-comment-since parsed)))
+      (is (equal '("find(arr, 3)")
+                 (castam::parsed-doc-comment-examples parsed))))
+    (let ((rendered (castam::render-doc-comment-markdown fn-doc)))
+      (is (search "**Deprecated**: Use binarySearch instead" rendered))
+      (is (search "**Parameters**" rendered))
+      (is (search "`arr` — Input array" rendered))
+      (is (search "**Returns**: First matching index" rendered))
+      (is (search "**Time Complexity**: O(log n)" rendered))
+      (is (search "**Space Complexity**: O(1)" rendered))
+      (is (search "```castam" rendered))))
+  ;; Choice constructors and record fields receive doc comments
+  (let* ((program (program* "
+MyList <- (A: Type) => choice {
+  /** Empty list */
+  MyNil,
+  /**
+   * Non-empty node
+   * @param 0(car) First element
+   * @param 1(cdr) Rest of list
+   */
+  MyCons(A, MyList(A))
+}
+
+Point = {
+  /** Horizontal coordinate */
+  x: Int,
+  /** Vertical coordinate */
+  y: Int
+}
+"))
+         (items (castam::surface-program-items program))
+         (list-choice (castam::surface-lambda-body
+                       (castam::surface-binding-value (first items))))
+         (ctors (castam::surface-choice-constructors list-choice))
+         (point-rec (castam::surface-binding-value (second items)))
+         (fields (castam::surface-combination-type-keys point-rec)))
+    (is (equal "Empty list"
+               (castam::surface-constructor-documentation (first ctors))))
+    (is (search "@param 0(car) First element"
+                (castam::surface-constructor-documentation (second ctors))))
+    (is (equal "Horizontal coordinate"
+               (castam::surface-signature-documentation (first fields))))
+    (is (equal "Vertical coordinate"
+               (castam::surface-signature-documentation (second fields)))))
+  ;; Indentation inside Markdown list/code blocks is preserved
+  (let* ((doc (castam::surface-binding-documentation
+               (first-item "/**
+ * Summary
+ *   - nested item
+ */
+x = 1"))))
+    (is (search "  - nested item" doc))))

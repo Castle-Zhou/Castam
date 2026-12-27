@@ -26,7 +26,8 @@
 (defstruct semantic-info
   module-name
   (occurrences nil)
-  (definitions nil))
+  (definitions nil)
+  (module-documentation nil))
 
 (defstruct semantic-occurrence
   name
@@ -327,7 +328,21 @@
                                  resolved-definition)
                                 (core-newtype-p body)))
                    body))))
-           (documentation (surface-item-documentation item)))
+           (signature-doc
+             (when (and name
+                        (or (surface-binding-p item)
+                            (surface-oracle-p item)))
+               (let ((sig-def
+                       (find-if
+                        (lambda (def)
+                          (and (eq (semantic-definition-kind def) :signature)
+                               (string= (semantic-definition-name def) name)
+                               (semantic-definition-documentation def)))
+                        (elaboration-state-semantic-definitions state))))
+                 (when sig-def
+                   (semantic-definition-documentation sig-def)))))
+           (documentation (or signature-doc
+                              (surface-item-documentation item))))
       (when name
         (record-semantic-definition
          state :name name :id id :kind kind :signature signature
@@ -335,7 +350,9 @@
          :span span :path path :documentation documentation))
       (when (surface-binding-p item)
         (record-surface-choice-definitions
-         state (surface-binding-value item) path resolved-definition)))))
+         state (surface-binding-value item) path resolved-definition)
+        (record-surface-record-field-definitions
+         state (surface-binding-value item) path name)))))
 
 (defun constructor-definition-signature (definition spec)
   (let* ((id (and definition (core-definition-id definition)))
@@ -391,11 +408,14 @@
                                                payload-count)
                                      :span span))
                       :span span))))
-          (make-core-pi-group
-           :binders (append outer-pi-binders payload-binders)
-           :result result-term
-           :total-p nil
-           :span span))))))
+          (let ((all-binders (append outer-pi-binders payload-binders)))
+            (if (null all-binders)
+                result-term
+                (make-core-pi-group
+                 :binders all-binders
+                 :result result-term
+                 :total-p nil
+                 :span span))))))))
 
 (defun record-surface-choice-definitions (state node path &optional definition)
   (cond
@@ -426,7 +446,8 @@
               :span (prefix-span (surface-span constructor)
                                  (length name))
               :path path
-              :documentation nil))))))
+              :documentation
+              (surface-constructor-documentation constructor)))))))
     ((surface-newtype-p node)
      (record-surface-choice-definitions
       state (surface-newtype-type node) path definition))
@@ -441,6 +462,30 @@
        (record-surface-choice-definitions state scrutinee path definition))
      (dolist (branch (surface-match-branches node))
        (record-surface-choice-definitions state branch path definition)))))
+
+(defun record-surface-record-field-definitions (state node path owner-name)
+  (cond
+    ((surface-combination-type-p node)
+     (dolist (entry (surface-combination-type-keys node))
+       (when (and (surface-signature-p entry)
+                  (surface-signature-documentation entry))
+         (let* ((field-name (surface-signature-name entry))
+                (field-id (if owner-name
+                              (format nil "~A.~A" owner-name field-name)
+                              field-name)))
+           (record-semantic-definition
+            state :name field-name :id field-id
+            :kind :field
+            :signature nil
+            :span (prefix-span (surface-span entry) (length field-name))
+            :path path
+            :documentation (surface-signature-documentation entry))))))
+    ((surface-newtype-p node)
+     (record-surface-record-field-definitions
+      state (surface-newtype-type node) path owner-name))
+    ((surface-lambda-p node)
+     (record-surface-record-field-definitions
+      state (surface-lambda-body node) path owner-name))))
 
 (define-condition castam-elaboration-error (error)
   ((diagnostic

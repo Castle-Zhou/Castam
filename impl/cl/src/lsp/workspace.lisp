@@ -15,7 +15,8 @@
 (defstruct lsp-workspace-index
   (by-name (make-hash-table :test #'equal))
   (by-id (make-hash-table :test #'equal))
-  (modules (make-hash-table :test #'equal)))
+  (modules (make-hash-table :test #'equal))
+  (module-docs (make-hash-table :test #'equal)))
 
 (defun lsp-workspace-register-entry (index entry &key (by-id-p t))
   (push entry (gethash (lsp-workspace-entry-name entry)
@@ -36,6 +37,12 @@
          (interface (workspace-module-info-interface info)))
     (unless (gethash module-name (lsp-workspace-index-modules index))
       (setf (gethash module-name (lsp-workspace-index-modules index)) info))
+    (when (and semantic-info
+               (semantic-info-module-documentation semantic-info)
+               (plusp (length (semantic-info-module-documentation
+                               semantic-info))))
+      (setf (gethash module-name (lsp-workspace-index-module-docs index))
+            (semantic-info-module-documentation semantic-info)))
     (let ((module-entries nil))
       (when semantic-info
         (dolist (definition (semantic-info-definitions semantic-info))

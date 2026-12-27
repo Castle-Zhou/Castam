@@ -100,17 +100,22 @@
     ch))
 
 (defun scan-block-comment (scanner)
-  "consume a block comment; return whether it is a doc comment and its content"
+  "consume a block comment; return its doc kind (:doc-comment, :module-doc-comment, or nil) and content"
   (let* ((start-line (scanner-line scanner))
          (start-column (scanner-column scanner))
-         (doc-p
-           (and (let ((ch (lexer-peek scanner 2)))
-                  (and ch (char= ch #\*)))
-                (let ((ch (lexer-peek scanner 3)))
-                  (not (and ch (char= ch #\/)))))))
+         (third (lexer-peek scanner 2))
+         (fourth (lexer-peek scanner 3))
+         (doc-kind
+           (cond
+             ((and third (char= third #\*)
+                   (not (and fourth (char= fourth #\/))))
+              :doc-comment)
+             ((and third (char= third #\!))
+              :module-doc-comment)
+             (t nil))))
     (lexer-consume scanner)
     (lexer-consume scanner)
-    (when doc-p
+    (when doc-kind
       (lexer-consume scanner))
     (let ((content-start (scanner-index scanner)))
       (loop
@@ -123,7 +128,7 @@
                 (lexer-consume scanner)
                 (lexer-consume scanner)
                 (return-from scan-block-comment
-                  (values doc-p
+                  (values doc-kind
                           (subseq (scanner-source scanner)
                                   content-start content-end)
                           start-line start-column
@@ -167,10 +172,10 @@
          (let ((start-index (scanner-index scanner))
                (start-line (scanner-line scanner))
                (start-column (scanner-column scanner)))
-           (multiple-value-bind (doc-p content comment-start-line
+           (multiple-value-bind (doc-kind content comment-start-line
                                   comment-start-column end-line end-column)
                (scan-block-comment scanner)
-             (push (list :kind (if doc-p :doc-comment :block-comment)
+             (push (list :kind (or doc-kind :block-comment)
                          :lexeme (subseq (scanner-source scanner)
                                          start-index (scanner-index scanner))
                          :start-line start-line
@@ -178,8 +183,9 @@
                          :end-line end-line
                          :end-column end-column)
                    (scanner-comments scanner))
-             (when doc-p
-               (push (list :content content
+             (when doc-kind
+               (push (list :kind doc-kind
+                           :content content
                            :start-line comment-start-line
                            :start-column comment-start-column
                            :end-line end-line

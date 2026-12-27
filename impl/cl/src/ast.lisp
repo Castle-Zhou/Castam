@@ -11,7 +11,8 @@
 ;; the ctm file
 (defstruct surface-program
   items
-  span)
+  span
+  documentation)
 
 ;; parser recovery placeholder
 (defstruct surface-error
@@ -86,7 +87,8 @@
   (payload-name-spans nil)
   (proof-types nil)
   unique-p
-  span)
+  span
+  documentation)
 
 ;; literal
 (defstruct surface-literal

@@ -1051,10 +1051,25 @@
          (eq (sem-type-source-kind source) :alias)
          (sem-type-source-expandable-p source))))
 
-(defun lsp-format-core-signature (signature module-name)
+(defun lsp-format-core-signature (signature module-name &key constructor-p)
   (handler-case
-      (let ((*repl-format-module-name* (or module-name "main")))
-        (repl-format-doc-string (repl-core-term-doc signature)))
+      (let* ((*repl-format-module-name* (or module-name "main"))
+             (text (repl-format-doc-string (repl-core-term-doc signature))))
+        (if (and constructor-p
+                 (core-pi-group-p signature)
+                 (notany (lambda (b)
+                           (and (eq (core-binder-visibility b) :explicit)
+                                (not (member (core-binder-role b)
+                                             '(:dictionary :proof)))))
+                         (core-pi-group-binders signature)))
+            (let ((marker (search "() -> " text)))
+              (if marker
+                  (concatenate 'string
+                               (subseq text 0 marker)
+                               " "
+                               (subseq text (+ marker 6)))
+                  text))
+            text))
     (error () nil)))
 
 (defun lsp-format-global-id (id module-name)
@@ -1527,6 +1542,68 @@
            "range" (lsp-range-object source span))
           (lsp-json-object "contents" contents)))))
 
+(defun lsp-lookup-module-doc (index module-path)
+  (when (and index (stringp module-path) (plusp (length module-path)))
+    (let ((docs-table (lsp-workspace-index-module-docs index)))
+      (or (gethash module-path docs-table)
+          (let ((trimmed (string-left-trim '(#\. #\/) module-path)))
+            (or (gethash trimmed docs-table)
+                (maphash
+                 (lambda (key value)
+                   (when (and (stringp key)
+                              (or (string= key module-path)
+                                  (and (>= (length key) (length trimmed))
+                                       (string= key trimmed
+                                                :start1 (- (length key)
+                                                           (length trimmed))))))
+                     (return-from lsp-lookup-module-doc value)))
+                 docs-table)))))))
+
+(defun lsp-hover-module-doc-at-position (analysis index source line character)
+  (let* ((surface (and analysis (analysis-result-surface analysis)))
+         (items (and surface (surface-program-items surface)))
+         (cursor-line (1+ line))
+         (cursor-col (lsp-position-to-char-column source line character))
+         (identifier (lsp-identifier-under-position source line character)))
+    (labels ((span-contains-p (span)
+               (and span
+                    (or (> cursor-line (span-start-line span))
+                        (and (= cursor-line (span-start-line span))
+                             (>= cursor-col (span-start-column span))))
+                    (or (< cursor-line (span-end-line span))
+                        (and (= cursor-line (span-end-line span))
+                             (<= cursor-col (span-end-column span)))))))
+      (dolist (item items)
+        (cond
+          ((and (surface-import-p item)
+                (span-contains-p (surface-import-span item)))
+           (let* ((path (surface-import-path item))
+                  (doc (lsp-lookup-module-doc index path)))
+             (when doc
+               (return-from lsp-hover-module-doc-at-position
+                 (values path doc (surface-import-span item))))))
+          ((and (surface-binding-p item)
+                (surface-import-p (surface-binding-value item)))
+           (let* ((import-node (surface-binding-value item))
+                  (path (surface-import-path import-node))
+                  (alias (surface-binding-name item)))
+             (when (or (span-contains-p (surface-import-span import-node))
+                       (and identifier (string= identifier alias)))
+               (let ((doc (lsp-lookup-module-doc index path)))
+                 (when doc
+                   (return-from lsp-hover-module-doc-at-position
+                     (values (if (and identifier (string= identifier alias))
+                                 alias
+                                 path)
+                             doc
+                             (when (span-contains-p
+                                    (surface-import-span import-node))
+                               (surface-import-span import-node)))))))))))
+      (when identifier
+        (let ((doc (lsp-lookup-module-doc index identifier)))
+          (when doc
+            (values identifier doc nil)))))))
+
 (defun lsp-hover-result (server params)
   (multiple-value-bind (uri line character)
       (lsp-params-document-and-position params)
@@ -1615,7 +1692,10 @@
                                          (lsp-workspace-entry-signature entry))
                                 (lsp-format-core-signature
                                  (lsp-workspace-entry-signature entry)
-                                 module-name))
+                                 module-name
+                                 :constructor-p
+                                 (eq (lsp-workspace-entry-kind entry)
+                                     :constructor)))
                               special-type)
                           expansion-lines
                           (cond
@@ -1672,7 +1752,10 @@
                                 (when (lsp-workspace-entry-signature entry)
                                   (lsp-format-core-signature
                                    (lsp-workspace-entry-signature entry)
-                                   module-name))
+                                   module-name
+                                   :constructor-p
+                                   (eq (lsp-workspace-entry-kind entry)
+                                       :constructor)))
                                 expansion-lines
                                 (cond
                                   (entry-newtype-expansion
@@ -1684,6 +1767,17 @@
                                 documentation
                                 (lsp-workspace-entry-documentation
                                  entry))))))))
+            (when (or (null name) (null documentation))
+              (multiple-value-bind (mod-name mod-doc mod-span)
+                  (lsp-hover-module-doc-at-position
+                   analysis index source line character)
+                (when mod-doc
+                  (unless name
+                    (setf name mod-name))
+                  (unless range-span
+                    (setf range-span mod-span))
+                  (unless documentation
+                    (setf documentation mod-doc)))))
             (if (null name)
                 :null
                 (let ((parts nil))
@@ -1701,7 +1795,9 @@
                     (push (format nil "`~A`" name) parts))
                   (when (and documentation
                              (plusp (length documentation)))
-                    (push documentation parts))
+                    (let ((rendered (render-doc-comment-markdown documentation)))
+                      (when (and rendered (plusp (length rendered)))
+                        (push rendered parts))))
                   (let ((contents
                           (lsp-json-object
                            "kind" "markdown"
@@ -2307,6 +2403,262 @@
               (when (or matches-import matches-impl)
                 (values (subseq prefix (1+ quote-start)) t)))))))))
 
+(defun lsp-doc-line-at (source line-index)
+  (let ((lines (doc-split-lines source)))
+    (when (and (>= line-index 0) (< line-index (length lines)))
+      (nth line-index lines))))
+
+(defun lsp-doc-blank-line (source line-index)
+  "Replace LINE-INDEX (0-based) in SOURCE with spaces so unclosed /** does not break parsing."
+  (let ((lines (doc-split-lines source)))
+    (when (and (>= line-index 0) (< line-index (length lines)))
+      (setf (nth line-index lines) ""))
+    (format nil "~{~A~^~%~}" lines)))
+
+(defun lsp-doc-extract-function-type-params (type-node)
+  "Return (values params returns-p) where params is a list of (name-or-nil . index)."
+  (let ((current type-node)
+        (params nil)
+        (index 0)
+        (found-fn-p nil))
+    (loop while (surface-total-p current)
+          do (setf current (surface-total-type current)))
+    (loop while (surface-function-type-p current)
+          do (setf found-fn-p t)
+             (dolist (p (surface-function-type-implicit-parameters current))
+               (let ((pname (cond
+                              ((surface-parameter-p p) (surface-parameter-name p))
+                              ((surface-variable-pattern-p p) (surface-variable-pattern-name p))
+                              ((surface-pattern-parameter-p p)
+                               (let ((pat (surface-pattern-parameter-pattern p)))
+                                 (when (surface-variable-pattern-p pat)
+                                   (surface-variable-pattern-name pat))))
+                              (t nil))))
+                 (push (cons pname index) params)
+                 (incf index)))
+             (dolist (p (surface-function-type-parameters current))
+               (let ((pname (cond
+                              ((surface-parameter-p p) (surface-parameter-name p))
+                              (t nil))))
+                 (push (cons pname index) params)
+                 (incf index)))
+             (setf current (surface-function-type-result current))
+             (loop while (surface-total-p current)
+                   do (setf current (surface-total-type current))))
+    (values (nreverse params) found-fn-p)))
+
+(defun lsp-doc-extract-lambda-params (lambda-node)
+  (let ((current lambda-node)
+        (params nil)
+        (index 0)
+        (found-fn-p nil))
+    (loop while (surface-lambda-p current)
+          do (setf found-fn-p t)
+             (dolist (p (surface-lambda-implicit-parameters current))
+               (let ((pname (when (surface-variable-pattern-p p)
+                              (surface-variable-pattern-name p))))
+                 (push (cons pname index) params)
+                 (incf index)))
+             (dolist (p (surface-lambda-parameters current))
+               (let ((pname (cond
+                              ((surface-variable-pattern-p p)
+                               (surface-variable-pattern-name p))
+                              ((surface-pattern-parameter-p p)
+                               (let ((pat (surface-pattern-parameter-pattern p)))
+                                 (when (surface-variable-pattern-p pat)
+                                   (surface-variable-pattern-name pat))))
+                              (t nil))))
+                 (push (cons pname index) params)
+                 (incf index)))
+             (setf current (surface-lambda-body current)))
+    (values (nreverse params) found-fn-p)))
+
+(defun lsp-doc-find-target-on-line (program target-line-1based)
+  (labels ((visit (node)
+             (when node
+               (let ((span (surface-node-span node)))
+                 (when (and span (= (span-start-line span) target-line-1based)
+                            (not (surface-mutual-p node)))
+                   (return-from lsp-doc-find-target-on-line node)))
+               (cond
+                 ((surface-mutual-p node)
+                  (dolist (item (surface-mutual-items node)) (visit item)))
+                 ((surface-binding-p node)
+                  (visit (surface-binding-value node)))
+                 ((surface-export-p node)
+                  (visit (surface-export-value node)))
+                 ((surface-interface-p node)
+                  (visit (surface-interface-body node)))
+                 ((surface-newtype-p node)
+                  (visit (surface-newtype-type node)))
+                 ((surface-lambda-p node)
+                  (visit (surface-lambda-body node)))
+                 ((surface-choice-p node)
+                  (dolist (ctor (surface-choice-constructors node))
+                    (visit ctor)))
+                 ((surface-combination-type-p node)
+                  (dolist (k (surface-combination-type-keys node))
+                    (visit k)))
+                 ((surface-combination-p node)
+                  (dolist (k (surface-combination-keys node))
+                    (visit k)))))))
+    (dolist (item (surface-program-items program))
+      (visit item))
+    nil))
+
+(defun lsp-doc-skeleton-for-target (target)
+  (let ((param-lines nil)
+        (has-returns-p nil))
+    (cond
+      ((surface-signature-p target)
+       (multiple-value-bind (params fn-p)
+           (lsp-doc-extract-function-type-params
+            (surface-signature-annotation target))
+         (setf has-returns-p fn-p)
+         (dolist (entry params)
+           (let ((name (car entry))
+                 (idx (cdr entry)))
+             (push (if (and name (plusp (length name)))
+                       (format nil " * @param ~A " name)
+                       (format nil " * @param ~D " idx))
+                   param-lines)))))
+      ((surface-binding-p target)
+       (multiple-value-bind (params fn-p)
+           (if (surface-binding-annotation target)
+               (lsp-doc-extract-function-type-params
+                (surface-binding-annotation target))
+               (lsp-doc-extract-lambda-params
+                (surface-binding-value target)))
+         (setf has-returns-p fn-p)
+         (dolist (entry params)
+           (let ((name (car entry))
+                 (idx (cdr entry)))
+             (push (if (and name (plusp (length name)))
+                       (format nil " * @param ~A " name)
+                       (format nil " * @param ~D " idx))
+                   param-lines)))))
+      ((surface-oracle-p target)
+       (multiple-value-bind (params fn-p)
+           (lsp-doc-extract-function-type-params
+            (surface-oracle-annotation target))
+         (setf has-returns-p fn-p)
+         (dolist (entry params)
+           (let ((name (car entry))
+                 (idx (cdr entry)))
+             (push (if (and name (plusp (length name)))
+                       (format nil " * @param ~A " name)
+                       (format nil " * @param ~D " idx))
+                   param-lines)))))
+      ((surface-constructor-p target)
+       (let ((payloads (surface-constructor-payload-types target))
+             (names (surface-constructor-payload-names target)))
+         (loop for i from 0 below (length payloads)
+               for pname = (and (< i (length names)) (nth i names))
+               do (push (if (and pname (plusp (length pname)))
+                            (format nil " * @param ~A " pname)
+                            (format nil " * @param ~D " i))
+                        param-lines)))))
+    (let ((body-lines (list "/**" " * ")))
+      (setf body-lines (append body-lines (nreverse param-lines)))
+      (when has-returns-p
+        (setf body-lines (append body-lines (list " * @returns "))))
+      (setf body-lines (append body-lines (list " */")))
+      (format nil "~{~A~^~%~}" body-lines))))
+
+(defun lsp-doc-inside-doc-comment-p (source line character)
+  (let* ((offset (lsp-position-to-char-index source line character))
+         (open-doc (search "/**" source :end2 offset :from-end t))
+         (open-mod (search "/*!" source :end2 offset :from-end t))
+         (open (cond
+                 ((and open-doc open-mod) (max open-doc open-mod))
+                 (open-doc open-doc)
+                 (open-mod open-mod)
+                 (t nil))))
+    (when open
+      (let ((close (search "*/" source :start2 (+ open 3) :end2 offset)))
+        (null close)))))
+
+(defun lsp-doc-comment-completion-result (source line character)
+  (let* ((line-text (or (lsp-doc-line-at source line) ""))
+         (col (min (length line-text)
+                   (max 0 (1- (lsp-position-to-char-column
+                               source line character)))))
+         (before (subseq line-text 0 col))
+         (after (subseq line-text col))
+         (trimmed-before (string-left-trim '(#\Space #\Tab) before))
+         (trimmed-after (string-trim '(#\Space #\Tab) after)))
+    (cond
+      ;; Case 1: typing /** (optionally auto-closed to /** */)
+      ((and (string= trimmed-before "/**")
+            (or (string= trimmed-after "")
+                (string= trimmed-after "*/")))
+       (let* ((indent-len (- (length before) (length trimmed-before)))
+              (cleaned (lsp-doc-blank-line source line))
+              (program (multiple-value-bind (prog docs lex-errs parse-errs)
+                           (parse-program-recovering-raw cleaned)
+                         (declare (ignore docs lex-errs parse-errs))
+                         prog))
+              (target (and program
+                           (lsp-doc-find-target-on-line program (+ line 2))))
+              (new-text (lsp-doc-skeleton-for-target target))
+              (replace-end (if (string= trimmed-after "*/")
+                               (length line-text)
+                               col))
+              (start-utf16 (utf16-string-width (subseq line-text 0 indent-len)))
+              (end-utf16 (utf16-string-width (subseq line-text 0 replace-end))))
+         (make-json-array
+          :items
+          (list
+           (lsp-json-object
+            "label" "/** ... */"
+            "kind" 1
+            "detail" "Castam doc comment"
+            "insertTextFormat" 1
+            "textEdit"
+            (lsp-json-object
+             "range"
+             (lsp-json-object
+              "start" (lsp-json-object "line" line "character" start-utf16)
+              "end" (lsp-json-object "line" line "character" end-utf16))
+             "newText" new-text))))))
+      ;; Case 2: typing @tag inside /** ... */ or /*! ... */
+      ((lsp-doc-inside-doc-comment-p source line character)
+       (let ((at-pos (position #\@ before :from-end t)))
+         (when at-pos
+           (let ((prefix (subseq before (1+ at-pos)))
+                 (before-at (string-trim '(#\Space #\Tab)
+                                         (subseq before 0 at-pos))))
+             (when (and (or (string= before-at "")
+                            (string= before-at "*")
+                            (string= before-at "/**")
+                            (string= before-at "/*!"))
+                        (every (lambda (ch)
+                                 (or (alphanumericp ch) (char= ch #\-)))
+                               prefix))
+               (let* ((start-utf16 (utf16-string-width (subseq line-text 0 at-pos)))
+                      (end-utf16 (utf16-string-width (subseq line-text 0 col)))
+                      (items
+                        (loop for tag in *doc-comment-known-tags*
+                              when (lsp-prefix-match-p prefix tag)
+                                collect
+                                (lsp-json-object
+                                 "label" (format nil "@~A" tag)
+                                 "kind" 14
+                                 "insertTextFormat" 1
+                                 "textEdit"
+                                 (lsp-json-object
+                                  "range"
+                                  (lsp-json-object
+                                   "start" (lsp-json-object
+                                            "line" line
+                                            "character" start-utf16)
+                                   "end" (lsp-json-object
+                                          "line" line
+                                          "character" end-utf16))
+                                  "newText" (format nil "@~A " tag))))))
+                 (make-json-array :items items)))))))
+      (t nil))))
+
 (defun lsp-completion-result (server params)
   (multiple-value-bind (uri line character)
       (lsp-params-document-and-position params)
@@ -2315,6 +2667,12 @@
       (if (null document)
           (make-json-array :items nil)
           (let ((source (lsp-document-text document)))
+            (let ((doc-completion
+                    (and (integerp line) (integerp character)
+                         (lsp-doc-comment-completion-result
+                          source line character))))
+              (when doc-completion
+                (return-from lsp-completion-result doc-completion)))
             (multiple-value-bind (module-prefix module-path-p)
                 (lsp-module-path-completion-context source line character)
               (when module-path-p
@@ -2386,12 +2744,28 @@
                                                     (cons "detail" detail)))))
                                    (when (and documentation
                                               (plusp (length documentation)))
-                                     (setf members
-                                           (append
-                                            members
-                                            (list
-                                             (cons "documentation"
-                                                   documentation)))))
+                                     (let ((rendered
+                                             (render-doc-comment-markdown
+                                              documentation)))
+                                       (when (and rendered
+                                                  (plusp (length rendered)))
+                                         (setf members
+                                               (append
+                                                members
+                                                (list
+                                                 (cons "documentation"
+                                                       (lsp-json-object
+                                                        "kind" "markdown"
+                                                        "value" rendered)))))))
+                                     (when (doc-comment-deprecated-p
+                                            documentation)
+                                       (setf members
+                                             (append
+                                              members
+                                              (list
+                                               (cons "tags"
+                                                     (make-json-array
+                                                      :items (list 1))))))))
                                    (push (cons name
                                                (make-json-object
                                                 :members members))
@@ -2764,7 +3138,9 @@
          (cursor-index
            (lsp-position-to-char-index source line character))
          (stack nil)
-         (previous-token nil))
+         (previous-token nil)
+         (prev-prev-token nil)
+         (prev-prev-prev-token nil))
     (multiple-value-bind (tokens docs errors)
         (tokenize-recovering source)
       (declare (ignore docs errors))
@@ -2787,7 +3163,18 @@
                               (when (and previous-token
                                          (eq (token-kind previous-token)
                                              :identifier))
-                                (token-lexeme previous-token))))
+                                (if (and prev-prev-token
+                                         (eq (token-kind prev-prev-token)
+                                             :punctuator)
+                                         (string= (token-lexeme prev-prev-token)
+                                                  ".")
+                                         prev-prev-prev-token
+                                         (eq (token-kind prev-prev-prev-token)
+                                             :identifier))
+                                    (format nil "~A.~A"
+                                            (token-lexeme prev-prev-prev-token)
+                                            (token-lexeme previous-token))
+                                    (token-lexeme previous-token)))))
                         (push (cons callee 0) stack)))
                      ((and (eq (token-kind token) :punctuator)
                            (string= lexeme ","))
@@ -2797,27 +3184,75 @@
                            (string= lexeme ")"))
                       (when stack
                         (pop stack))))
-                   (setf previous-token token)))))
+                   (setf prev-prev-prev-token prev-prev-token
+                         prev-prev-token previous-token
+                         previous-token token)))))
     (let ((frame (first stack)))
       (when frame
         (values (car frame) (cdr frame))))))
 
-(defun lsp-signature-help-parameters (signature module-name)
-  (when (core-pi-group-p signature)
-    (loop for binder in (core-pi-group-binders signature)
-          when (and (eq (core-binder-visibility binder) :explicit)
-                    (not (member (core-binder-role binder)
-                                 '(:dictionary :proof))))
-            collect
-            (let* ((name (core-binder-name binder))
-                   (type-text
-                     (lsp-format-core-signature
-                      (core-binder-type binder) module-name)))
-              (if (and name (plusp (length name)))
-                  (if type-text
-                      (format nil "~A: ~A" name type-text)
-                      name)
-                  (or type-text "?"))))))
+(defun lsp-binder-user-name (binder)
+  (let ((name (core-binder-name binder)))
+    (when (and (stringp name)
+               (plusp (length name))
+               (not (char= (char name 0) #\$)))
+      name)))
+
+(defun lsp-signature-help-parameters
+    (signature module-name &key documentation constructor-p)
+  "Return a list of (label . doc-text) pairs for the active explicit parameter group."
+  (let ((parsed-doc (and documentation (parse-doc-comment documentation)))
+        (current signature)
+        (param-index 0)
+        (explicit-entries nil))
+    (loop while (core-pi-group-p current)
+          do (dolist (binder (core-pi-group-binders current))
+               (unless (member (core-binder-role binder)
+                               '(:dictionary :proof))
+                 (if (eq (core-binder-visibility binder) :explicit)
+                     (progn
+                       (push (cons binder param-index) explicit-entries)
+                       (incf param-index))
+                     (unless constructor-p
+                       (incf param-index)))))
+             (if explicit-entries
+                 (return)
+                 (setf current (core-pi-group-result current))))
+    (loop for (binder . index) in (nreverse explicit-entries)
+          collect
+          (let* ((user-name (lsp-binder-user-name binder))
+                 (type-text
+                   (lsp-format-core-signature
+                    (core-binder-type binder) module-name)))
+            (multiple-value-bind (param-doc doc-display-name)
+                (doc-comment-resolve-param parsed-doc user-name index)
+              (let* ((display-name (or user-name doc-display-name))
+                     (label
+                       (if (and display-name (plusp (length display-name)))
+                           (if type-text
+                               (format nil "~A: ~A" display-name type-text)
+                               display-name)
+                           (or type-text "?"))))
+                (cons label param-doc)))))))
+
+(defun lsp-resolve-signature-entry (index callee)
+  (let* ((entries (lsp-resolve-workspace-entries index callee))
+         (match (find-if
+                 (lambda (candidate)
+                   (let ((signature
+                           (lsp-workspace-entry-signature candidate)))
+                     (and signature (core-pi-group-p signature))))
+                 entries)))
+    (or match
+        (let ((dot (position #\. callee :from-end t)))
+          (when dot
+            (let ((short-name (subseq callee (1+ dot))))
+              (find-if
+               (lambda (candidate)
+                 (let ((signature
+                         (lsp-workspace-entry-signature candidate)))
+                   (and signature (core-pi-group-p signature))))
+               (lsp-resolve-workspace-entries index short-name))))))))
 
 (defun lsp-signature-help-result (server params)
   (multiple-value-bind (uri line character)
@@ -2834,52 +3269,72 @@
               (if (null callee)
                   :null
                   (let* ((index (lsp-server-workspace server))
-                         (entries
-                           (lsp-resolve-workspace-entries index callee))
-                         (entry
-                           (find-if
-                            (lambda (candidate)
-                              (let ((signature
-                                      (lsp-workspace-entry-signature
-                                       candidate)))
-                                (and signature
-                                     (core-pi-group-p signature))))
-                            entries)))
+                         (entry (lsp-resolve-signature-entry index callee)))
                     (if (null entry)
                         :null
                         (let* ((signature
                                  (lsp-workspace-entry-signature entry))
                                (module-name
                                  (lsp-document-module-name document))
+                               (raw-doc
+                                 (lsp-workspace-entry-documentation entry))
+                               (constructor-p
+                                 (eq (lsp-workspace-entry-kind entry)
+                                     :constructor))
                                (parameters
                                  (lsp-signature-help-parameters
-                                  signature module-name))
+                                  signature module-name
+                                  :documentation raw-doc
+                                  :constructor-p constructor-p))
                                (label
                                  (or (lsp-format-core-signature
                                       signature module-name)
                                      callee))
+                               (summary-doc
+                                 (and raw-doc
+                                      (doc-comment-summary-text raw-doc)))
                                (active
                                  (if parameters
                                      (max 0
                                           (min active-parameter
                                                (1- (length parameters))))
-                                     0)))
+                                     0))
+                               (sig-members
+                                 (list
+                                  (cons "label"
+                                        (format nil "~A: ~A" callee label))
+                                  (cons "parameters"
+                                        (make-json-array
+                                         :items
+                                         (mapcar
+                                          (lambda (param-entry)
+                                            (let ((param-label (car param-entry))
+                                                  (param-doc (cdr param-entry)))
+                                              (if (and param-doc
+                                                       (plusp (length param-doc)))
+                                                  (lsp-json-object
+                                                   "label" param-label
+                                                   "documentation"
+                                                   (lsp-json-object
+                                                    "kind" "markdown"
+                                                    "value" param-doc))
+                                                  (lsp-json-object
+                                                   "label" param-label))))
+                                          parameters))))))
+                          (when (and summary-doc (plusp (length summary-doc)))
+                            (setf sig-members
+                                  (append
+                                   sig-members
+                                   (list
+                                    (cons "documentation"
+                                          (lsp-json-object
+                                           "kind" "markdown"
+                                           "value" summary-doc))))))
                           (lsp-json-object
                            "signatures"
                            (make-json-array
                             :items
-                            (list
-                             (lsp-json-object
-                              "label"
-                              (format nil "~A: ~A" callee label)
-                              "parameters"
-                              (make-json-array
-                               :items
-                               (mapcar
-                                (lambda (parameter)
-                                  (lsp-json-object
-                                   "label" parameter))
-                                parameters)))))
+                            (list (make-json-object :members sig-members)))
                            "activeSignature" 0
                            "activeParameter" active)))))))))))
 
@@ -5283,7 +5738,7 @@
      "full" :true)
     "completionProvider"
     (lsp-json-object "triggerCharacters"
-                     (make-json-array :items (list "."))))
+                     (make-json-array :items (list "." "*" "@"))))
    "serverInfo"
    (lsp-json-object "name" "castam" "version" "0.1.0")))
 

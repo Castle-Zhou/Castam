@@ -342,6 +342,52 @@ f = x =>
 "
                formatted))
     (is (format-source-ast-equal-p source))
+    (is (string= formatted (format-ok formatted))))
+  (let* ((doc-source "/*!
+ * @file Search utilities
+ * @module std:search
+ */
+
+/**
+ * Finds first match
+ * @param 0(x) Input value
+ * @returns Same value
+ */
+id: Int -> Int = x => x
+
+MyList <- (A: Type) => choice {
+  /** Empty list */
+  MyNil,
+  /**
+   * Non-empty node
+   * @param 0(car) First element
+   * @param 1(cdr) Rest
+   */
+  MyCons(A, MyList(A))
+}
+")
+         (formatted (format-ok doc-source)))
+    (is (equal doc-source formatted))
+    (is (string= formatted (format-ok formatted))))
+  ;; Misaligned doc-comment stars inside mutual block are normalized to 1-space alignment
+  (let* ((misaligned "mutual {
+  /**
+  *
+  *   - nested
+  */
+  A = choice { MkA }
+}
+")
+         (expected "mutual {
+  /**
+   *
+   *   - nested
+   */
+  A = choice { MkA }
+}
+")
+         (formatted (format-ok misaligned)))
+    (is (equal expected formatted))
     (is (string= formatted (format-ok formatted)))))
 
 (test format-rejects-syntax-errors
