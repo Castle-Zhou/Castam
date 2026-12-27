@@ -358,6 +358,7 @@ id: Int -> Int = x => x
 MyList <- (A: Type) => choice {
   /** Empty list */
   MyNil,
+
   /**
    * Non-empty node
    * @param 0(car) First element

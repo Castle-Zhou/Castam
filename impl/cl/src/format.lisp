@@ -664,12 +664,20 @@
         (position #\Newline
                   (render-fmt-doc doc *format-line-width*)))))
 
+(defun fmt-node-has-doc-comment-p (node)
+  (when node
+    (some (lambda (comment)
+            (member (getf comment :kind)
+                    '(:doc-comment :module-doc-comment)))
+          (gethash node (fmt-state-leading *fmt-state*)))))
+
 (defun fmt-delimited-items-doc (items render-core separator)
   (let* ((comment-p (some #'fmt-subtree-has-comment-p items))
          (line-separator (if comment-p (fhardline) (fline)))
          (result (fempty)))
     (loop for tail on items
           for item = (first tail)
+          for next = (second tail)
           for last-p = (null (rest tail))
           do (setf result
                    (fconcat
@@ -678,7 +686,10 @@
                      item
                      (funcall render-core item)
                      :suffix (unless last-p (ftext separator)))
-                    (unless last-p line-separator))))
+                    (unless last-p
+                      (if (and comment-p (fmt-node-has-doc-comment-p next))
+                          (fconcat (fhardline) (fhardline))
+                          line-separator)))))
     result))
 
 (defun fmt-delimited-doc (open close items
