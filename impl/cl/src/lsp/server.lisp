@@ -1746,12 +1746,45 @@
                                             (not (core-newtype-p
                                                   entry-expansion-core)))
                                    (lsp-format-core-signature
-                                    entry-expansion-core module-name))))
+                                    entry-expansion-core module-name)))
+                               (sig-core (lsp-workspace-entry-signature entry))
+                               (sig-type-expansion-lines
+                                 (when (and (null entry-newtype-expansion)
+                                            (null entry-expansion)
+                                            (core-global-p sig-core))
+                                   (let* ((sig-id (core-global-id sig-core))
+                                          (sig-entry
+                                            (first (lsp-workspace-entries-for-id
+                                                    index sig-id)))
+                                          (sig-exp
+                                            (and sig-entry
+                                                 (lsp-workspace-entry-expansion
+                                                  sig-entry))))
+                                     (cond
+                                       ((and sig-exp (core-newtype-p sig-exp))
+                                        (lsp-core-newtype-chain-lines
+                                         index
+                                         (lsp-workspace-entry-name sig-entry)
+                                         sig-exp
+                                         module-name
+                                         (list (lsp-workspace-entry-id
+                                                sig-entry))))
+                                       ((and sig-entry
+                                             (lsp-workspace-entry-type-level-p
+                                              sig-entry)
+                                             sig-exp)
+                                        (let ((expanded
+                                                (lsp-format-core-signature
+                                                 sig-exp module-name)))
+                                          (when expanded
+                                            (list (format nil "~A: ~A"
+                                                          identifier
+                                                          expanded))))))))))
                           (setf name identifier
                                 type-text
-                                (when (lsp-workspace-entry-signature entry)
+                                (when sig-core
                                   (lsp-format-core-signature
-                                   (lsp-workspace-entry-signature entry)
+                                   sig-core
                                    module-name
                                    :constructor-p
                                    (eq (lsp-workspace-entry-kind entry)
@@ -1763,7 +1796,9 @@
                                   (entry-expansion
                                    (list (format nil "~A = ~A"
                                                  identifier
-                                                 entry-expansion))))
+                                                 entry-expansion)))
+                                  (sig-type-expansion-lines
+                                   sig-type-expansion-lines))
                                 documentation
                                 (lsp-workspace-entry-documentation
                                  entry))))))))
@@ -2902,6 +2937,207 @@ return (values open-brace-index prefix used-field-names)."
             (when items
               (make-json-array :items (nreverse items)))))))))
 
+(defun lsp-surface-extract-choice-constructors
+    (node type-name all-bindings &optional visited)
+  (cond
+    ((null node) nil)
+    ((surface-choice-p node)
+     (loop for ctor in (surface-choice-constructors node)
+           collect
+           (let* ((cname (surface-constructor-name ctor))
+                  (payloads (surface-constructor-payload-types ctor))
+                  (detail (if payloads
+                              (format nil "(~{~A~^, ~}) -> ~A"
+                                      (mapcar #'lsp-surface-display payloads)
+                                      type-name)
+                              type-name))
+                  (doc (surface-constructor-documentation ctor)))
+             (list cname detail doc))))
+    ((surface-newtype-p node)
+     (lsp-surface-extract-choice-constructors
+      (surface-newtype-type node) type-name all-bindings visited))
+    ((surface-variable-p node)
+     (let ((target-name (surface-variable-name node)))
+       (unless (member target-name visited :test #'string=)
+         (let ((target (cdr (assoc target-name all-bindings :test #'string=))))
+           (when target
+             (lsp-surface-extract-choice-constructors
+              target type-name all-bindings (cons target-name visited)))))))
+    (t nil)))
+
+(defun lsp-choice-constructors-from-core-type (type type-name &optional index visited)
+  (cond
+    ((null type) nil)
+    ((core-choice-p type)
+     (loop for spec in (core-choice-constructors type)
+           collect
+           (list (core-constructor-spec-name spec)
+                 type-name
+                 nil)))
+    ((core-newtype-p type)
+     (lsp-choice-constructors-from-core-type
+      (core-newtype-underlying type) type-name index visited))
+    ((core-lam-group-p type)
+     (lsp-choice-constructors-from-core-type
+      (core-lam-group-body type) type-name index visited))
+    ((and index (core-global-p type))
+     (let ((id (core-global-id type)))
+       (unless (member id visited :test #'string=)
+         (loop for entry in (lsp-workspace-entries-for-id index id)
+               for expansion = (lsp-workspace-entry-expansion entry)
+               for ctors = (when expansion
+                             (lsp-choice-constructors-from-core-type
+                              expansion type-name index (cons id visited)))
+               when ctors return ctors))))
+    (t nil)))
+
+(defun lsp-surface-choice-constructors-for-name (source type-name &optional skip-line)
+  (when (and (stringp type-name) (plusp (length type-name)))
+    (let* ((cleaned (if (integerp skip-line)
+                        (lsp-doc-blank-line source skip-line)
+                        source))
+           (program (handler-case
+                        (multiple-value-bind (p docs le pe)
+                            (parse-program-recovering-raw cleaned)
+                          (declare (ignore docs le pe))
+                          p)
+                      (error () nil)))
+           (bindings (lsp-collect-surface-type-bindings program))
+           (target (cdr (assoc type-name bindings :test #'string=))))
+      (when target
+        (lsp-surface-extract-choice-constructors
+         target type-name bindings (list type-name))))))
+
+(defun lsp-expected-type-name-at-value-position (server document source line character)
+  "If cursor is right after '=' (binding or record field value), return expected type name."
+  (let* ((cursor (lsp-position-to-char-index source line character))
+         (prefix-start cursor))
+    (loop while (and (plusp prefix-start)
+                     (lsp-member-identifier-char-p (char source (1- prefix-start))))
+          do (decf prefix-start))
+    (let* ((before-prefix (string-right-trim '(#\Space #\Tab)
+                                             (subseq source 0 prefix-start)))
+           (blen (length before-prefix)))
+      (when (and (plusp blen)
+                 (char= (char before-prefix (1- blen)) #\=)
+                 (not (and (>= blen 2)
+                           (member (char before-prefix (- blen 2))
+                                   '(#\= #\! #\< #\>)))))
+        (let* ((lhs (string-right-trim '(#\Space #\Tab)
+                                       (subseq before-prefix 0 (1- blen))))
+               (line-start (1+ (or (position #\NewLine lhs :from-end t) -1)))
+               (same-line-lhs (subseq lhs line-start))
+               ;; Case 1: record field assignment `{ ..., relevance = Runt }`
+               (brace-pos (position #\{ same-line-lhs :from-end t))
+               (comma-pos (position #\, same-line-lhs :from-end t)))
+          (cond
+            ((or brace-pos comma-pos)
+             (let* ((sep (cond
+                           ((and brace-pos comma-pos) (max brace-pos comma-pos))
+                           (brace-pos brace-pos)
+                           (t comma-pos)))
+                    (field-name (string-trim '(#\Space #\Tab)
+                                             (subseq same-line-lhs (1+ sep))))
+                    (open-brace
+                      (let ((depth 0)
+                            (found nil))
+                        (loop for i from (1- prefix-start) downto 0
+                              for ch = (char source i)
+                              do (cond
+                                   ((char= ch #\}) (incf depth))
+                                   ((char= ch #\{)
+                                    (if (zerop depth)
+                                        (progn (setf found i) (return))
+                                        (decf depth)))))
+                        found)))
+               (when (and open-brace
+                          (plusp (length field-name))
+                          (every #'lsp-member-identifier-char-p field-name))
+                 (let* ((fields (lsp-record-expected-fields-before-brace
+                                 server document source open-brace line))
+                        (matched (find field-name fields
+                                       :key #'first :test #'string=)))
+                   (when matched
+                     (second matched))))))
+            ;; Case 2: annotated binding `x: Relevance = Runt`
+            (t
+             (let ((colon-pos (position #\: same-line-lhs :from-end t)))
+               (when colon-pos
+                 (let ((type-name (string-trim '(#\Space #\Tab)
+                                               (subseq same-line-lhs (1+ colon-pos)))))
+                   (when (and (plusp (length type-name))
+                              (every #'lsp-member-identifier-char-p type-name))
+                     type-name)))))))))))
+
+(defun lsp-expected-choice-constructors-at (server document source line character)
+  (let ((type-name (lsp-expected-type-name-at-value-position
+                    server document source line character)))
+    (when type-name
+      (let* ((surface-ctors
+               (lsp-surface-choice-constructors-for-name source type-name line))
+             (index (lsp-server-workspace server)))
+        (or surface-ctors
+            (let ((entry (first (lsp-resolve-workspace-entries index type-name))))
+              (when entry
+                (lsp-choice-constructors-from-core-type
+                 (lsp-workspace-entry-expansion entry) type-name index))))))))
+
+(defun lsp-in-scope-choice-constructors-as
+    (source cursor-line-0based)
+  "Collect (ctor-name owner-name detail doc) for non-unique choice constructors
+in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)."
+  (let* ((cursor-line (1+ cursor-line-0based))
+         (cleaned (lsp-doc-blank-line source cursor-line-0based))
+         (program (handler-case
+                      (multiple-value-bind (p docs le pe)
+                          (parse-program-recovering-raw cleaned)
+                        (declare (ignore docs le pe))
+                        p)
+                    (error () nil)))
+         (results nil))
+    (labels ((collect-from-choice (owner-name choice-node)
+               (dolist (ctor (surface-choice-constructors choice-node))
+                 (unless (surface-constructor-unique-p ctor)
+                   (let* ((cname (surface-constructor-name ctor))
+                          (payloads (surface-constructor-payload-types ctor))
+                          (detail (if payloads
+                                      (format nil "(~{~A~^, ~}) -> ~A"
+                                              (mapcar #'lsp-surface-display payloads)
+                                              owner-name)
+                                      owner-name))
+                          (doc (surface-constructor-documentation ctor)))
+                     (push (list cname owner-name detail doc) results)))))
+             (unwrap-choice (node)
+               (cond
+                 ((surface-choice-p node) node)
+                 ((surface-newtype-p node) (unwrap-choice (surface-newtype-type node)))
+                 (t nil)))
+             (span-contains-line-p (span)
+               (and span
+                    (<= (span-start-line span) cursor-line)
+                    (<= cursor-line (span-end-line span)))))
+      (when program
+        (dolist (item (surface-program-items program))
+          (cond
+            ((surface-mutual-p item)
+             (let ((span (surface-mutual-span item)))
+               (when (or (span-contains-line-p span)
+                         (and span (< (span-end-line span) cursor-line)))
+                 (dolist (member (surface-mutual-items item))
+                   (when (surface-binding-p member)
+                     (let ((choice (unwrap-choice (surface-binding-value member))))
+                       (when choice
+                         (collect-from-choice
+                          (surface-binding-name member) choice))))))))
+            ((surface-binding-p item)
+             (let ((span (surface-binding-span item)))
+               (when (and span (< (span-start-line span) cursor-line))
+                 (let ((choice (unwrap-choice (surface-binding-value item))))
+                   (when choice
+                     (collect-from-choice
+                      (surface-binding-name item) choice))))))))))
+    (nreverse results)))
+
 (defun lsp-completion-result (server params)
   (multiple-value-bind (uri line character)
       (lsp-params-document-and-position params)
@@ -2980,46 +3216,92 @@ return (values open-brace-index prefix used-field-names)."
                          (seen (make-hash-table :test #'equal))
                          (candidates nil))
                     (labels ((add-candidate
-                                 (name kind &key detail documentation)
-                               (when (and (not (gethash name seen))
-                                          (lsp-prefix-match-p prefix name))
-                                 (setf (gethash name seen) t)
-                                 (let ((members
-                                         (list (cons "label" name)
-                                               (cons "kind" kind))))
-                                   (when detail
-                                     (setf members
-                                           (append members
-                                                   (list
-                                                    (cons "detail" detail)))))
-                                   (when (and documentation
-                                              (plusp (length documentation)))
-                                     (let ((rendered
-                                             (render-doc-comment-markdown
-                                              documentation)))
-                                       (when (and rendered
-                                                  (plusp (length rendered)))
+                                 (name kind &key detail documentation sort-text
+                                                 filter-text insert-text)
+                               (let ((match-key (or filter-text name)))
+                                 (when (and (not (gethash name seen))
+                                            (lsp-prefix-match-p prefix match-key))
+                                   (setf (gethash name seen) t)
+                                   (let ((members
+                                           (list (cons "label" name)
+                                                 (cons "kind" kind))))
+                                     (when sort-text
+                                       (setf members
+                                             (append members
+                                                     (list
+                                                      (cons "sortText" sort-text)))))
+                                     (when filter-text
+                                       (setf members
+                                             (append members
+                                                     (list
+                                                      (cons "filterText" filter-text)))))
+                                     (when insert-text
+                                       (setf members
+                                             (append members
+                                                     (list
+                                                      (cons "insertText" insert-text)
+                                                      (cons "insertTextFormat" 1)))))
+                                     (when detail
+                                       (setf members
+                                             (append members
+                                                     (list
+                                                      (cons "detail" detail)))))
+                                     (when (and documentation
+                                                (plusp (length documentation)))
+                                       (let ((rendered
+                                               (render-doc-comment-markdown
+                                                documentation)))
+                                         (when (and rendered
+                                                    (plusp (length rendered)))
+                                           (setf members
+                                                 (append
+                                                  members
+                                                  (list
+                                                   (cons "documentation"
+                                                         (lsp-json-object
+                                                          "kind" "markdown"
+                                                          "value" rendered)))))))
+                                       (when (doc-comment-deprecated-p
+                                              documentation)
                                          (setf members
                                                (append
                                                 members
                                                 (list
-                                                 (cons "documentation"
-                                                       (lsp-json-object
-                                                        "kind" "markdown"
-                                                        "value" rendered)))))))
-                                     (when (doc-comment-deprecated-p
-                                            documentation)
-                                       (setf members
-                                             (append
-                                              members
-                                              (list
-                                               (cons "tags"
-                                                     (make-json-array
-                                                      :items (list 1))))))))
-                                   (push (cons name
-                                               (make-json-object
-                                                :members members))
-                                         candidates)))))
+                                                 (cons "tags"
+                                                       (make-json-array
+                                                        :items (list 1))))))))
+                                     (push (cons name
+                                                 (make-json-object
+                                                  :members members))
+                                           candidates))))))
+                      (let ((expected-ctors
+                              (and (integerp line) (integerp character)
+                                   (lsp-expected-choice-constructors-at
+                                    server document source line character))))
+                        (dolist (ctor-entry expected-ctors)
+                          (add-candidate
+                           (first ctor-entry)
+                           4
+                           :detail (second ctor-entry)
+                           :documentation (third ctor-entry)
+                           :sort-text (format nil "0-~A" (first ctor-entry))))
+                        (when (and (null expected-ctors)
+                                   (integerp line)
+                                   (plusp (length prefix)))
+                          (dolist (ctor-entry
+                                   (lsp-in-scope-choice-constructors-as
+                                    source line))
+                            (let* ((cname (first ctor-entry))
+                                   (owner (second ctor-entry))
+                                   (label (format nil "~A as ~A" cname owner)))
+                              (add-candidate
+                               label
+                               4
+                               :detail (third ctor-entry)
+                               :documentation (fourth ctor-entry)
+                               :filter-text cname
+                               :insert-text label
+                               :sort-text (format nil "1-~A-~A" cname owner))))))
                       (dolist (binding local-bindings)
                         (let ((type (lsp-local-binding-type binding)))
                           (add-candidate

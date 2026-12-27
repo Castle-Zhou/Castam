@@ -5347,3 +5347,138 @@ u: User = { user }
     (is (equal "username" (castam::json-object-get first-item "label")))
     (is (= 5 (castam::json-object-get first-item "kind")))
     (is (equal "String" (castam::json-object-get first-item "detail")))))
+
+(test lsp-expected-choice-constructor-completion
+  ;; 1. Annotated binding inside mutual block suggests Runtime (kind 4)
+  (let* ((source "mutual {
+  Relevance = choice { Runtime, Erased }
+  x: Relevance = Runt
+}
+")
+         (items (lsp-test-completion-items source 2 21))
+         (item (find "Runtime" items
+                     :key (lambda (x) (castam::json-object-get x "label"))
+                     :test #'equal)))
+    (is (not (null item)))
+    (is (= 4 (castam::json-object-get item "kind")))
+    (is (equal "Relevance" (castam::json-object-get item "detail"))))
+  ;; 2. Record field assignment whose field type is a choice suggests Runtime
+  (let* ((source "mutual {
+  Relevance = choice { Runtime, Erased }
+  Binder = { name: String, relevance: Relevance }
+  b: Binder = { name = \"a\", relevance = Runt }
+}
+")
+         (items (lsp-test-completion-items source 3 44))
+         (item (find "Runtime" items
+                     :key (lambda (x) (castam::json-object-get x "label"))
+                     :test #'equal)))
+    (is (not (null item)))
+    (is (= 4 (castam::json-object-get item "kind")))
+    (is (equal "Relevance" (castam::json-object-get item "detail"))))
+  ;; 3. Newtype-wrapped choice still gets constructor completion
+  (let* ((source "MyRel = newtype choice { Runtime, Erased }
+x: MyRel = Runt
+")
+         (items (lsp-test-completion-items source 1 15))
+         (item (find "Runtime" items
+                     :key (lambda (x) (castam::json-object-get x "label"))
+                     :test #'equal)))
+    (is (not (null item)))
+    (is (= 4 (castam::json-object-get item "kind")))
+    (is (equal "MyRel" (castam::json-object-get item "detail")))))
+
+(test lsp-untyped-constructor-as-completion
+  ;; 1. Inside mutual block without expected type, Erased suggests both as-qualified variants
+  (let* ((source "mutual {
+  Multiplicity = choice { Default, Affine, Linear, Erased }
+  Relevance = choice { Runtime, Erased }
+  x = Eras
+}
+")
+         (items (lsp-test-completion-items source 3 10))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (member "Erased as Multiplicity" labels :test #'string=))
+    (is (member "Erased as Relevance" labels :test #'string=)))
+  ;; 2. Outside mutual, only types defined BEFORE the current line are suggested
+  (let* ((source "Multiplicity = choice { Default, Erased }
+x = Eras
+Relevance = choice { Runtime, Erased }
+")
+         (items (lsp-test-completion-items source 1 8))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (member "Erased as Multiplicity" labels :test #'string=))
+    (is (not (member "Erased as Relevance" labels :test #'string=))))
+  ;; 3. When expected type IS present, plain Erased is suggested (not Erased as Relevance)
+  (let* ((source "Relevance = choice { Runtime, Erased }
+x: Relevance = Eras
+")
+         (items (lsp-test-completion-items source 1 19))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (member "Erased" labels :test #'string=))
+    (is (not (member "Erased as Relevance" labels :test #'string=)))))
+
+(test lsp-hover-value-binding-expands-alias-and-newtype-signature
+  (let* ((root (cli-temp-directory))
+         (main-path (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri main-path))
+         (server (castam::make-lsp-server :root-path root))
+         (source "At = choice { A }
+Bt = choice { A }
+Nt = newtype choice { A }
+x = A as At
+y = A as Bt
+z = A as Nt
+"))
+    (unwind-protect
+         (multiple-value-bind (y-l y-c)
+             (lsp-test-source-position source "y = A as Bt")
+           (multiple-value-bind (z-l z-c)
+               (lsp-test-source-position source "z = A as Nt")
+             (multiple-value-bind (code messages error-output)
+                 (lsp-test-run-server
+                  server
+                  (list
+                   (lsp-test-notification
+                    "textDocument/didOpen"
+                    (castam::lsp-json-object
+                     "textDocument"
+                     (castam::lsp-json-object
+                      "uri" uri
+                      "version" 1
+                      "text" source)))
+                   (lsp-test-request
+                    1 "textDocument/hover"
+                    (castam::lsp-json-object
+                     "textDocument" (castam::lsp-json-object "uri" uri)
+                     "position" (castam::lsp-json-object
+                                 "line" y-l "character" y-c)))
+                   (lsp-test-request
+                    2 "textDocument/hover"
+                    (castam::lsp-json-object
+                     "textDocument" (castam::lsp-json-object "uri" uri)
+                     "position" (castam::lsp-json-object
+                                 "line" z-l "character" z-c)))
+                   (lsp-test-request 3 "shutdown")
+                   (lsp-test-notification "exit")))
+               (declare (ignore code))
+               (is (equal "" error-output))
+               (flet ((hover-val (id)
+                        (let ((msg (find id messages
+                                         :key (lambda (m)
+                                                (castam::json-object-get m "id"))
+                                         :test #'equal)))
+                          (castam::json-object-get
+                           (castam::json-object-get
+                            (castam::json-object-get msg "result")
+                            "contents")
+                           "value"))))
+                 (let ((y-val (hover-val 1))
+                       (z-val (hover-val 2)))
+                   (is (search "y: Bt" y-val))
+                   (is (search "Expanded:" y-val))
+                   (is (search "y: choice { A }" y-val))
+                   (is (search "z: Nt" z-val))
+                   (is (null (search "Expanded:" z-val))))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
