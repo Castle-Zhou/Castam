@@ -81,6 +81,13 @@
       "action": {
         "indent": "outdent"
       }
+    },
+    {
+      "beforeText": "^$",
+      "afterText": "^$",
+      "action": {
+        "indent": "none"
+      }
     }
   ]
 }
