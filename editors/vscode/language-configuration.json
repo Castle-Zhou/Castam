@@ -114,7 +114,7 @@
     {
       "beforeText": "^\\s*\\}\\s*$",
       "action": {
-        "indent": "outdent"
+        "indent": "none"
       }
     },
     {
