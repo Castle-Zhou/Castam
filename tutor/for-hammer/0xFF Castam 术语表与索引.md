@@ -9,7 +9,7 @@
 | 变体                    | `choice { l(A), ... }`                               | 多选一                                                |
 | 构造子                  | `Some`、`None`、`Cons` 等                            | `choice` 的标签                                       |
 | `newtype`               | 给组合或 `choice` 名义身份。构造子前让构造子全局唯一 | 运行时无额外包装                                      |
-| `mutual`                | 互递归定义块，返回组合                               | `c = mutual { ... }`                                  |
+| `mutual`                | 顶层互递归定义块（也可作返回组合的表达式）           | `mutual { ... }`、`c = mutual { ... }`                |
 | `total`                 | 函数对所有输入都正常产生结果的保证                   | 普通函数类型不作此承诺                                |
 | `refinement`            | 类型 + 谓词，用依赖组合表达                          | `{ value: A, proof: P(value) }`                       |
 | 组合展开更新            | `{ ...base, k = v }`                                 | 不可变记录更新，仅允许首项单次 `...`                  |
@@ -173,6 +173,22 @@ erase Nat
 ```ctm
 Eq = interface (A: Type) => { eq: (A, A) -> Bool }
 impl Eq(Int) = { eq = eqInt }
+```
+
+### 互递归
+
+```ctm
+mutual {
+  Binder = { ty: CoreTerm }
+
+  CoreTerm <- choice { Leaf(Int), Pi(List(Binder), CoreTerm) }
+
+  even: total (Nat -> Bool)
+  even <- @Z => True <| @S(k) => odd(k)
+
+  odd: total (Nat -> Bool)
+  odd <- @Z => False <| @S(k) => even(k)
+}
 ```
 
 ### 证明与契约

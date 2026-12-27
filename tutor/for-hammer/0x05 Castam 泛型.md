@@ -60,11 +60,29 @@ x: List(Int) = Nil // Nil 的类型参数来自期望类型 List(Int)
 构造子本身不携带类型名字，编译器靠期望类型来定它是哪个类型。
 
 ```ctm
-Color = choice { Red, Green, Blue }
-palette = { MoreColor = choice { Red, Green, Blue, Cyan, Yellow, Purple, Black, White } }
+Color = choice {
+  Red,
+  Green,
+  Blue
+}
+
+palette = {
+  MoreColor = choice {
+    Red,
+    Green,
+    Blue,
+    Cyan,
+    Yellow,
+    Purple,
+    Black,
+    White
+  }
+}
 
 red: Color = Red
+
 moreRed: palette.MoreColor = Red
+
 unknown = Red // 无法推导出类型，编译器会报错，因为 Color 和 MoreColor 都可能由 Red 构造
 ```
 
@@ -137,25 +155,13 @@ mapList(numbers, `_ * 2`) // Cons(2, Cons(4, Nil))
 
 > 提示：`head` 不是递归函数，用 `=` 定义。`length` 是递归函数，用 `<-` 定义。当然，都可以统一用 `<-` 来定义，不过非递归函数用 `=` 更易读。
 
-泛型函数可以通过接口约束使用运算能力。`Num(A)` 只提供整数字面量解析，加法由 `Add(A)` 单独约束，因此需要对任意数值类型写 `x + 1` 时同时写出两者：
-
-```ctm
-inc: <A: Type | Add(A) & Num(A)>(A) -> A = <A>(x) => x + 1
-
-inc(41)          // 42: Int
-inc(2.5)         // 3.5: Float
-inc(41 as Int32) // 42: Int32
-```
-
-这里的 `1` 仍然写作普通整数字面量；编译器在期望类型带 `Num(A)` 约束时自动通过该约束解析它。
-
 隐式参数也能够模式匹配：
 
 ```ctm
-boolToNat: <A: Bool>() -> Nat
-boolToNat =
-  <@False>() => Z
-  <| <@True>() => S(Z)
+Bit = choice { Zero, One }
+
+bitToNat: <A: Bit>() -> Nat
+bitToNat = <@Zero>() => Z <| <@One>() => S(Z)
 ```
 
 上面的例子也说明了可以在模式匹配时把隐式参数列表放在每个分支里，而不一定要将所有模式分支包裹起来。
@@ -170,16 +176,16 @@ Box = (A: Type) => newtype { value: A }
 boxMake: <A: Type>(A) -> Box(A)
 boxMake = <A: Type>(x) => { value = x } as Box(A)
 
-boxMap: <A: Type, B: Type>(Box(A), (A) -> B) -> Box(B)
+boxMap: <A: Type, B: Type>(Box(A), A -> B) -> Box(B)
 boxMap = <A: Type, B: Type>(b, f) => { value = f(b.value) } as Box(B)
 ```
 
-需要限定访问时，使用普通组合值或模块导入绑定：
+需要限定访问时，把相关函数放进普通组合值：
 
 ```ctm
-B = import("box")
-B.make(1)                    // { value = 1 }
-B.map(B.make(1), `_ * 2`)    // { value = 2 }
+B = { make = boxMake, map = boxMap }
+B.make(1) // { value = 1 }
+B.map(B.make(1), `_ * 2`) // { value = 2 }
 ```
 
 这样全语言所有的 `a.b` 投影都只作用于普通组合值，不会与类型名混淆。

@@ -23,20 +23,23 @@ Maybe 和 Result 也各有自己的 map。
 
 ```ctm
 Functor = interface (F: Type -> Type) => {
-  map: <A: Type, B: Type>(F(A), (A) -> B) -> F(B)
+  map: <A: Type, B: Type>(F(A), A -> B) -> F(B)
 }
 ```
 
 `F` 是一个类型构造器。`List`、`Maybe` 本身就是 `Type -> Type`。实现它们：
 
 ```ctm
-mapMaybe: <A: Type, B: Type>(Maybe(A), (A) -> B) -> Maybe(B)
-mapMaybe =
-  (@None, f) => None
-  <| (@Some(x), f) => Some(f(x))
+mapMaybe: <A: Type, B: Type>(Maybe(A), A -> B) -> Maybe(B)
+mapMaybe = (@None, f) => None <| (@Some(x), f) => Some(f(x))
 
-impl Functor(List) = { map = mapList }
-impl Functor(Maybe) = { map = mapMaybe }
+impl Functor(List) = {
+  map = mapList
+}
+
+impl Functor(Maybe) = {
+  map = mapMaybe
+}
 ```
 
 现在 `map` 就可以按类型工作：
@@ -51,7 +54,8 @@ map(Some(1), `_ * 2`) // Some(2)
 Vect 不是 `Type -> Type`。它的类型是 `(Nat, Type) -> Type`，有两个参数。要把一个确定长度，泛型类型的 `Vect` 填进 `F`，就需要用到类型级 lambda：
 
 ```ctm
-mapVect: total <A: Type, B: Type, n: erase Nat>(Vect(n, A), (A) -> B) -> Vect(n, B)
+mapVect: total (<A: Type, B: Type, n: erase Nat>(Vect(n, A), A -> B) ->
+  Vect(n, B))
 mapVect <- <A: Type, B: Type, n: erase Nat>(
   (@Nil, f) => Nil
   <| (@Cons(car, cdr), f) => Cons(f(car), mapVect(cdr, f))
@@ -65,10 +69,8 @@ impl <n: Nat> Functor((A: Type) => Vect(n, A)) = {
 `Result` 也一样，只把成功值映射到成功值，失败值不变：
 
 ```ctm
-mapResult: <A: Type, B: Type, E: Type>(Result(A, E), (A) -> B) -> Result(B, E)
-mapResult =
-  (@Err(e), f) => Err(e)
-  <| (@Ok(x), f) => Ok(f(x))
+mapResult: <A: Type, B: Type, E: Type>(Result(A, E), A -> B) -> Result(B, E)
+mapResult = (@Err(e), f) => Err(e) <| (@Ok(x), f) => Ok(f(x))
 
 impl <E: Type> Functor((A: Type) => Result(A, E)) = {
   map = mapResult
@@ -94,34 +96,39 @@ Zip = interface (F: Type -> Type) => {
 `List` 的 `zipWith` 截到较短的那个：
 
 ```ctm
-zipWithList: <A: Type, B: Type, C: Type>(List(A), List(B), (A, B) -> C) -> List(C)
+zipWithList: <A: Type, B: Type, C: Type>(List(A), List(B), (A, B) -> C) ->
+  List(C)
 zipWithList <- <A: Type, B: Type, C: Type>(
   (@Nil, _, f) => Nil
   <| (_, @Nil, f) => Nil
-  <| (@Cons(a, as), @Cons(b, bs), f) =>
-    Cons(f(a, b), zipWithList(as, bs, f))
+  <| (@Cons(a, as), @Cons(b, bs), f) => Cons(f(a, b), zipWithList(as, bs, f))
 )
 ```
 
 `Vect` 的 `zipWith` 要求两个向量长度相同：
 
 ```ctm
-zipWithVect: total <A: Type, B: Type, C: Type, n: erase Nat>(
-  Vect(n, A), Vect(n, B), (A, B) -> C
-) -> Vect(n, C)
-
+zipWithVect: total (<A: Type, B: Type, C: Type, n: erase Nat>(
+  Vect(n, A),
+  Vect(n, B),
+  (A, B) -> C
+) -> Vect(n, C))
 zipWithVect <- <A: Type, B: Type, C: Type, n: erase Nat>(
   (@Nil, @Nil, f) => Nil
-  <| (@Cons(a, as), @Cons(b, bs), f) =>
-    Cons(f(a, b), zipWithVect(as, bs, f))
+  <| (@Cons(a, as), @Cons(b, bs), f) => Cons(f(a, b), zipWithVect(as, bs, f))
 )
 ```
 
 实现：
 
 ```ctm
-impl Zip(List) = { zipWith = zipWithList }
-impl <n: Nat> Zip((A: Type) => Vect(n, A)) = { zipWith = zipWithVect }
+impl Zip(List) = {
+  zipWith = zipWithList
+}
+
+impl <n: Nat> Zip((A: Type) => Vect(n, A)) = {
+  zipWith = zipWithVect
+}
 ```
 
 `zip` 用 `zipWith` 把两个值配成 `Pair`：
@@ -142,8 +149,8 @@ zip([1, 2], ["a", "b"]) // [{ first = 1, second = "a" }, { first = 2, second = "
 
 ```ctm
 Applicative = interface (F: Type -> Type | Functor(F)) => {
-  pure: <A: Type>(A) -> F(A)
-  ap: <A: Type, B: Type>(F((A) -> B), F(A)) -> F(B)
+  pure: <A: Type>(A) -> F(A),
+  ap: <A: Type, B: Type>(F(A -> B), F(A)) -> F(B)
 }
 ```
 
@@ -153,9 +160,8 @@ Applicative = interface (F: Type -> Type | Functor(F)) => {
 
 ```ctm
 impl Applicative(Maybe) = {
-  pure = Some
-  ap = (@Some(f), @Some(x)) => Some(f(x))
-    <| _ => None
+  pure = Some,
+  ap = (@Some(f), @Some(x)) => Some(f(x)) <| _ => None
 }
 ```
 
@@ -163,8 +169,9 @@ impl Applicative(Maybe) = {
 
 ```ctm
 impl <E: Type> Applicative((A: Type) => Result(A, E)) = {
-  pure = Ok
-  ap = (@Ok(f), @Ok(x)) => Ok(f(x))
+  pure = Ok,
+  ap =
+    (@Ok(f), @Ok(x)) => Ok(f(x))
     <| (@Err(e), _) => Err(e)
     <| (_, @Err(e)) => Err(e)
 }
@@ -174,7 +181,7 @@ impl <E: Type> Applicative((A: Type) => Result(A, E)) = {
 
 ```ctm
 impl <n: Nat> Applicative((A: Type) => Vect(n, A)) = {
-  pure = `replicate(n, _)`
+  pure = `replicate(n, _)`,
   ap = (fs, xs) => zipWithVect(fs, xs, (f, x) => f(x))
 }
 ```
@@ -183,8 +190,8 @@ impl <n: Nat> Applicative((A: Type) => Vect(n, A)) = {
 
 ```ctm
 impl Applicative(List) = {
-  pure = `Cons(_, Nil)`
-  ap = (fs, lst) => concat(mapList(fs, (f) => mapList(lst, f)))
+  pure = `Cons(_, Nil)`,
+  ap = (fs, lst) => concat(mapList(fs, f => mapList(lst, f)))
 }
 ```
 
@@ -204,28 +211,25 @@ ap(Some(`_ * 2`), None)    // None
 
 ```ctm
 Monad = interface (M: Type -> Type | Applicative(M)) => {
-  flatMap: <A: Type, B: Type>(M(A), (A) -> M(B)) -> M(B)
+  flatMap: <A: Type, B: Type>(M(A), A -> M(B)) -> M(B)
 }
 ```
 
 `Maybe` 和 `Result` 遇到 `None` / `Err` 就短路：
 
 ```ctm
-flatMapMaybe: <A: Type, B: Type>(Maybe(A), (A) -> Maybe(B)) -> Maybe(B)
-flatMapMaybe =
-  (@None, f) => None
-  <| (@Some(x), f) => f(x)
+flatMapMaybe: <A: Type, B: Type>(Maybe(A), A -> Maybe(B)) -> Maybe(B)
+flatMapMaybe = (@None, f) => None <| (@Some(x), f) => f(x)
 
-flatMapResult: <A: Type, B: Type, E: Type>(Result(A, E), (A) -> Result(B, E)) -> Result(B, E)
-flatMapResult =
-  (@Err(e), f) => Err(e)
-  <| (@Ok(x), f) => f(x)
+flatMapResult: <A: Type, B: Type, E: Type>(Result(A, E), A -> Result(B, E)) ->
+  Result(B, E)
+flatMapResult = (@Err(e), f) => Err(e) <| (@Ok(x), f) => f(x)
 ```
 
 `List` 的 `flatMap` 是 `concatMap`：
 
 ```ctm
-flatMapList: <A: Type, B: Type>(List(A), (A) -> List(B)) -> List(B)
+flatMapList: <A: Type, B: Type>(List(A), A -> List(B)) -> List(B)
 flatMapList <- <A: Type, B: Type>(
   (@Nil, f) => Nil
   <| (@Cons(car, cdr), f) => append(f(car), flatMapList(cdr, f))
@@ -235,9 +239,17 @@ flatMapList <- <A: Type, B: Type>(
 实现：
 
 ```ctm
-impl Monad(List) = { flatMap = flatMapList }
-impl Monad(Maybe) = { flatMap = flatMapMaybe }
-impl <E: Type> Monad((A: Type) => Result(A, E)) = { flatMap = flatMapResult }
+impl Monad(List) = {
+  flatMap = flatMapList
+}
+
+impl Monad(Maybe) = {
+  flatMap = flatMapMaybe
+}
+
+impl <E: Type> Monad((A: Type) => Result(A, E)) = {
+  flatMap = flatMapResult
+}
 ```
 
 Castam 标准库没有给 `Vect` 实现 `Monad`。按 `List` 直觉，每个元素展开成一个新的 `Vect` 后拼接，长度会变成 `n * m`。如果强行给固定长度的 `Vect` 写 `Monad`，只能取对角线，即把 `Vect(n, Vect(n, A))` 的对角线取出来。这不是标准库想默认提供的语义。下面是一个自己实现的对角 `Monad`：

@@ -23,7 +23,7 @@ describeHalf = n =>
 
 ```ctm
 Parity: Nat -> Type
-Parity = (n) => choice {
+Parity = n => choice {
   Even(half: Nat) proof { Equal(plus(half, half), n) },
   Odd(half: Nat) proof { Equal(S(plus(half, half)), n) }
 }
@@ -47,20 +47,14 @@ Equal(plus(h, h), n)
 parity: (n: Nat) -> Parity(n)
 parity <-
   @Z => Even(Z)
-  <| @S(Z) => Odd(Z)
-  <| @S(S(k)) =>
+  <| @S(@Z) => Odd(Z)
+  <| @S(@S(k)) =>
     match (parity(k)) {
       @Even(h) proof { p } =>
-        let _ = trans(
-          cong(S, plusS(h, h)),
-          cong(S, cong(S, p))
-        ) in
+        let _ = trans(cong(S, plusS(h, h)), cong(S, cong(S, p))) in
         Even(S(h)),
       @Odd(h) proof { p } =>
-        let _ = trans(
-          cong(S, cong(S, plusS(h, h))),
-          cong(S, cong(S, p))
-        ) in
+        let _ = trans(cong(S, cong(S, plusS(h, h))), cong(S, cong(S, p))) in
         Odd(S(h))
     }
 ```
@@ -92,13 +86,11 @@ halfOf = n =>
 对 `n = S(S(k))`，偶数分支和奇数分支的 `half` 都严格小于 `n`。标准库已经提供这两条引理（实际程序中直接使用，无需重复声明）：
 
 ```ctm
-halfLessEven: (k: Nat, h: Nat,
-  erase Equal(plus(h, h), S(S(k)))
-) -> erase Less(h, S(S(k)))
+halfLessEven: (k: Nat, h: Nat, erase Equal(plus(h, h), S(S(k)))) ->
+  erase Less(h, S(S(k)))
 
-halfLessOdd: (k: Nat, h: Nat,
-  erase Equal(S(plus(h, h)), S(S(k)))
-) -> erase Less(h, S(S(k)))
+halfLessOdd: (k: Nat, h: Nat, erase Equal(S(plus(h, h)), S(S(k)))) ->
+  erase Less(h, S(S(k)))
 ```
 
 匹配视图拿到 `h` 和 `p` 后，把它们传给 `halfLessEven` 或 `halfLessOdd`，视图提供的形状知识就变成了良基递归需要的递减证明。

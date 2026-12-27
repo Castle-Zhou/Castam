@@ -8,7 +8,11 @@
 
 ```ctm
 // color.ctm
-Color = choice { Red, Green, Blue }
+Color = choice {
+  Red,
+  Green,
+  Blue
+}
 ```
 
 `color.ctm` 就是模块 `color`，对于放在子目录里的文件，模块名是相对搜索根的路径。例如 `src/util/color.ctm` 就是模块 `"src/util/color"`。
@@ -19,29 +23,28 @@ Color = choice { Red, Green, Blue }
 
 ```ctm
 // color.ctm
-Color = choice { Red, Green, Blue }
+Color = choice {
+  Red,
+  Green,
+  Blue
+}
 
 impl Eq(Color) = {
-  eq = (@Red, @Red) => True
+  eq =
+    (@Red, @Red) => True
     <| (@Green, @Green) => True
     <| (@Blue, @Blue) => True
     <| _ => False
 }
 
 describe: Color -> String
-describe = (@Red) => "Red"
-  <| (@Green) => "Green"
-  <| (@Blue) => "Blue"
+describe = @Red => "Red" <| @Green => "Green" <| @Blue => "Blue"
 
 impl Show(Color) = {
   show = describe
 }
 
-export impl {
-  Eq(Color),
-  Show(Color)
-}
-
+export impl { Eq(Color), Show(Color) }
 export { Color, describe }
 ```
 
@@ -66,10 +69,7 @@ impl <A: Type | Eq(A)> Eq(Box(A)) = {
 }
 
 export { Box }
-
-export impl {
-  <A: Type | Eq(A)> Eq(Box(A))
-}
+export impl { <A: Type | Eq(A)> Eq(Box(A)) }
 ```
 
 > 提示：`export`、`export impl` 和 `import impl` 用于模块边界，不能放在组合中。构造子的可见性跟随所属的 `choice`，无论它在顶层还是组合中定义，引入这个 `choice` 时，构造子也会一起引入。
@@ -158,9 +158,8 @@ import impl "src/util/box"
 
 export impl "src/util/color"
 export impl "src/util/box"
-
 export {
-  @ = import("src/util/color")
+  @ = import("src/util/color"),
   @ = import("src/util/box")
 }
 ```
@@ -181,8 +180,7 @@ export {
 
 ```ctm
 totalPlus: total ((Nat, Nat) -> Nat)
-totalPlus <- (@Z, b) => b
-  <| (@S(a), b) => S(totalPlus(a, b))
+totalPlus <- (@Z, b) => b <| (@S(a), b) => S(totalPlus(a, b))
 ```
 
 局部辅助函数和明显的结构递归通常可以省略标注。公共 API 如果希望调用者稳定地依赖 total 保证，可以显式写出。只在运行时使用、允许不终止的函数则保持普通函数类型。
@@ -190,7 +188,7 @@ totalPlus <- (@Z, b) => b
 高阶函数如果需要 total 的参数，也要写在参数类型上：
 
 ```ctm
-applyTotal: <A: Type, B: Type>(total ((A) -> B), A) -> B
+applyTotal: <A: Type, B: Type>(total (A -> B), A) -> B
 applyTotal = <A, B>(f, x) => f(x)
 ```
 
@@ -234,18 +232,18 @@ import impl "std:map"
 ```ctm
 // shape.d.ctm
 Shape = choice { Circle(Int), Rect(Int, Int) }
-ShapeShow = interface (A: Type) => { show: (A) -> String }
-area: (Shape) -> Int
+
+ShapeShow = interface (A: Type) => { show: A -> String }
+
+area: Shape -> Int
 ```
 
 ```ctm
 // shape.ctm
-area = (@Circle(r)) => r * r
-  <| (@Rect(w, h)) => w * h
+area = @Circle(r) => r * r <| @Rect(w, h) => w * h
 
 impl ShapeShow(Shape) = {
-  show = (@Circle(r)) => "circle"
-    <| (@Rect(w, h)) => "rect"
+  show = @Circle(r) => "circle" <| @Rect(w, h) => "rect"
 }
 
 export { Shape, ShapeShow, area }
@@ -258,9 +256,9 @@ export impl { ShapeShow(Shape) }
 
 ### 允许与禁止的内容
 
-`.d.ctm` 允许包含文档注释和普通注释、`Name: Type = oracle` 神谕声明（或同文件前置 `Name: Type` 配对的 `Name = oracle`）、无体环境签名 `name: Type`、类型定义（`choice`、`newtype`、组合类型、类型别名、类型族和 `interface`）；独立声明模块还允许 `import`、`export` 与 `export impl`。配对覆盖层中可以写 `import` 引用其他模块导出的类型和接口，但不能写 `export` 或 `export impl`。
+`.d.ctm` 允许包含文档注释和普通注释、`Name: Type = oracle` 神谕声明（或同文件前置 `Name: Type` 配对的 `Name = oracle`）、无体环境签名 `name: Type`、类型定义（`choice`、`newtype`、组合类型、类型别名、类型族和 `interface`）以及仅包含类型定义的顶层 `mutual { ... }` 块；独立声明模块还允许 `import`、`export` 与 `export impl`。配对覆盖层中可以写 `import` 引用其他模块导出的类型和接口，但不能写 `export` 或 `export impl`。
 
-`.d.ctm` 不允许普通顶层值定义 `name = expression`（`name = oracle` 与前置签名配对除外）、递归值定义 `name <- expression`、`impl` 实例块、运行时函数体、lambda 值或模式匹配实现。类型级定义可以有类型体，例如 `Color = choice { Red, Green }` 和 `TypeFun <- (A: Type) => choice { Box(A) }`。非法声明统一报 `:invalid-declaration`，span 指向对应顶层项。
+`.d.ctm` 不允许普通顶层值定义 `name = expression`（`name = oracle` 与前置签名配对除外）、递归值定义 `name <- expression`、`impl` 实例块（包括 `mutual` 块内的运行时定义与 `impl`）、运行时函数体、lambda 值或模式匹配实现。类型级定义可以有类型体，例如 `Color = choice { Red, Green }` 和 `TypeFun <- (A: Type) => choice { Box(A) }`。非法声明统一报 `:invalid-declaration`，span 指向对应顶层项。
 
 ### 独立类型声明模块
 
@@ -300,9 +298,7 @@ LSP 打开 `.d.ctm` 时会结合配对 `.ctm` 分析，诊断按实际文件归�
 export {
   name = "coins",
   root = ".",
-  lib = [
-    { name = "json", path = "vendor/json" }
-  ],
+  lib = [{ name = "json", path = "vendor/json" }],
   main = "src/main.ctm",
   entry = "main"
 }
@@ -330,7 +326,7 @@ export {
 ```ctm
 // src/main.ctm
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
-main = (w0) =>
+main = w0 =>
   let @{ world, io, args } = os.start(w0) in
   do (io, world) {
     let! _ = os.print("Hello, Castam!", io) in
@@ -358,8 +354,11 @@ export {
 `os.start` 是唯一发放根 `IO` 的地方：
 
 ```ctm
-start: affine OSWorld(Ready)
-  -> { world: affine OSWorld(Running), io: affine IO, args: List(String) }
+start: affine OSWorld(Ready) -> {
+  world: affine OSWorld(Running),
+  io: affine IO,
+  args: List(String)
+}
 ```
 
 `os.print`、`os.readLine`、`os.randomInt` 是 prelude 组合值 `os` 的字段（`os.print` 类型为 `(String, affine IO) -> { result: Unit, io: affine IO }`）。`os.exit` 以退出码 0 结束，`os.exitWithCode(world, code, io)` 允许显式指定退出码（范围 `0–255`），`os.exitFailure(world, code, io)` 以非零失败码结束（`1–255`，收到 0 或超范围码报 `:invalid-argument` 运行时错误）。`os.exit` 消费 `affine IO` 与 `OSWorld` 令牌并终止进程，不能再执行需要 `IO` 的操作。
@@ -437,9 +436,7 @@ total 属性的变化需要特别注意：
 接口变化要分别考虑调用者和实现者。例如，给接口方法增加 total 要求：
 
 ```ctm
-Normalize = interface (A: Type) => {
-  normalize: total ((A) -> A)
-}
+Normalize = interface (A: Type) => { normalize: total (A -> A) }
 ```
 
 对调用者来说，可用的保证增强了。对实现者来说，原本只满足普通函数签名的实现可能不再合法。一个包如果允许下游提供实现，这种变化仍然会破坏下游代码，因此整个包应按破坏性变化处理。

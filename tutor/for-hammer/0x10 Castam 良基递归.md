@@ -6,9 +6,7 @@
 
 ```ctm
 half: Nat -> Nat
-half <- (@Z) => Z
-  <| (@S(Z)) => Z
-  <| (@S(S(k))) => S(half(k))
+half <- @Z => Z <| @S(@Z) => Z <| @S(@S(k)) => S(half(k))
 ```
 
 `half` 本身是结构递归，所以是 total。但当一个函数对 `half(n)` 递归时，递归参数不是 `n` 的构造子子项，不能再用原来的检查确认终止。
@@ -29,10 +27,7 @@ Rel = (A: Type) => total ((A, A) -> Type)
 
 ```ctm
 Less: (Nat, Nat) -> Type
-Less = (m, n) => {
-  k: Nat,
-  proof: erase Equal(S(plus(m, k)), n)
-}
+Less = (m, n) => { k: Nat, proof: erase Equal(S(plus(m, k)), n) }
 ```
 
 `Less(m, n)` 表示存在自然数 `k`，使 `S(plus(m, k)) = n`，也就是 `m < n`。`Less` 是命题，不是返回 `Bool` 的比较运算。`a < b` 不能直接作为终止证明。
@@ -93,13 +88,7 @@ Pred = (y, x) => Equal(S(y), x)
 wfPred: (n: Nat) -> Acc(Pred, n)
 wfPred <-
   @Z => AccIntro((y, p) => p |> (@Refl => impossible))
-  <| @S(k) =>
-    AccIntro((y, p) =>
-      rewrite(
-        sym(sInjective(p)),
-        wfPred(k)
-      )
-    )
+  <| @S(k) => AccIntro((y, p) => rewrite(sym(sInjective(p)), wfPred(k)))
 ```
 
 在 `Z` 分支，`p: Equal(S(y), Z)` 不可能成立，匹配 `@Refl` 直接用 `impossible` 消去。在 `S(k)` 分支，`p: Equal(S(y), S(k))`。`sInjective(p)` 给出 `Equal(y, k)`，取对称后改写 `wfPred(k)`，就得到需要的 `Acc(Pred, y)`。`Pred` 和 `wfPred` 都已由标准库提供，实际程序中直接使用即可。
@@ -111,11 +100,9 @@ wfPred <-
 有了良基关系，就可以写出通用的递归器：
 
 ```ctm
-wfRec: <I: Type, R: Rel(I), B: total ((I) -> Type)>(
+wfRec: <I: Type, R: Rel(I), B: total (I -> Type)>(
   erase WellFounded(R),
-  step: total (
-    (x: I, rec: (y: I, erase R(y, x)) -> B(y)) -> B(x)
-  )
+  step: total ((x: I, rec: (y: I, erase R(y, x)) -> B(y)) -> B(x))
 ) -> total ((x: I) -> B(x))
 ```
 
@@ -156,32 +143,32 @@ wfRec(wf, step)(x)
 直接构造 `Acc` 很通用，但很多函数只需要一个自然数度量：
 
 ```ctm
-measure: total ((A) -> Nat)
+measure: total (A -> Nat)
 ```
 
 每次递归时，只要证明新参数的度量小于当前参数的度量即可。这个关系可以写成：
 
 ```ctm
-MeasureLess: <A: Type>(total ((A) -> Nat), A, A) -> Type
+MeasureLess: <A: Type>(total (A -> Nat), A, A) -> Type
 MeasureLess = <A>(measure, y, x) => Less(measure(y), measure(x))
 ```
 
 沿 `measure` 把自然数的良基关系拉回到 `A`，就得到 `A` 上的良基关系：
 
 ```ctm
-wfMeasure: <A: Type>(measure: total ((A) -> Nat))
-  -> erase WellFounded((y, x) => MeasureLess(measure, y, x))
+wfMeasure: <A: Type>(measure: total (A -> Nat)) ->
+  erase WellFounded((y, x) => MeasureLess(measure, y, x))
 ```
 
 于是可以得到更便于使用的 `measureRec`：
 
 ```ctm
-measureRec: <A: Type, B: total ((A) -> Type)>(
-  measure: total ((A) -> Nat),
-  step: total (
-    (x: A, rec: (y: A, erase Less(measure(y), measure(x))) -> B(y))
-      -> B(x)
-  )
+measureRec: <A: Type, B: total (A -> Type)>(
+  measure: total (A -> Nat),
+  step: total ((
+    x: A,
+    rec: (y: A, erase Less(measure(y), measure(x))) -> B(y)
+  ) -> B(x))
 ) -> total ((x: A) -> B(x))
 ```
 
@@ -193,8 +180,7 @@ measureRec: <A: Type, B: total ((A) -> Type)>(
 
 ```ctm
 isOdd: Nat -> Bool
-isOdd <- (@Z) => False
-  <| (@S(k)) => not(isOdd(k))
+isOdd <- @Z => False <| @S(k) => not(isOdd(k))
 ```
 
 对大于等于 `2` 的自然数，折半结果严格变小。引理 `halfLess` 把这个事实写成命题：
@@ -212,12 +198,8 @@ natToBin = measureRec(
   (n, rec) =>
     match (n) {
       @Z => Nil,
-      @S(Z) => Cons(True, Nil),
-      (whole @ S(S(k))) =>
-        Cons(
-          isOdd(whole),
-          rec(half(whole), halfLess(k))
-        )
+      @S(@Z) => Cons(True, Nil),
+      (whole @ S(@S(k))) => Cons(isOdd(whole), rec(half(whole), halfLess(k)))
     }
 )
 ```
@@ -243,18 +225,14 @@ Castam 允许函数照常写成普通的 `<-` 递归，再在紧随其后的 `pr
 
 ```ctm
 toZero: total (Nat -> Nat)
-toZero <-
-  (@Z) => Z
-  <| (@S(k)) => toZero(k)
+toZero <- @Z => Z <| @S(k) => toZero(k)
 
 proof toZero = {
   acc = wfPred,
   ensures: Equal(result, Z) = lemma
 } where {
   lemma: (n: Nat) -> erase Equal(toZero(n), Z)
-  lemma <-
-    (@Z) => Refl
-    <| (@S(k)) => lemma(k)
+  lemma <- @Z => Refl <| @S(k) => lemma(k)
 }
 ```
 
@@ -265,14 +243,14 @@ proof toZero = {
 ```ctm
 natToBin: total (Nat -> List(Bool))
 natToBin <-
-  (@Z) => Nil
-  <| (@S(Z)) => Cons(True, Nil)
-  <| (whole @ S(S(k))) =>
+  @Z => Nil
+  <| @S(@Z) => Cons(True, Nil)
+  <| (whole @ S(@S(k))) =>
     let _ = halfLess(k) in
     Cons(isOdd(whole), natToBin(half(whole)))
 
 proof natToBin = {
-  decreases = (n) => n
+  decreases = n => n
 }
 ```
 
@@ -348,22 +326,16 @@ logFloorSucc(n)  = S(logFloor(n))
 LogCall = choice { LogFloor(Nat), LogFloorSucc(Nat) }
 
 double: Nat -> Nat
-double <- (@Z) => Z
-  <| (@S(k)) => S(S(double(k)))
+double <- @Z => Z <| @S(k) => S(S(double(k)))
 
 logMeasure: LogCall -> Nat
-logMeasure =
-  (@LogFloor(n)) => double(n)
-  <| (@LogFloorSucc(n)) => S(double(n))
+logMeasure = @LogFloor(n) => double(n) <| @LogFloorSucc(n) => S(double(n))
 ```
 
 `logMeasure(LogFloor(n)) = 2 * n`，`logMeasure(LogFloorSucc(n)) = 2 * n + 1`。两条递归边分别需要以下引理：
 
 ```ctm
-logHalfLess: (k: Nat) -> erase Less(
-  S(double(half(S(S(k))))),
-  double(S(S(k)))
-)
+logHalfLess: (k: Nat) -> erase Less(S(double(half(S(S(k))))), double(S(S(k))))
 
 logSuccLess: (n: Nat) -> erase Less(double(n), S(double(n)))
 ```
@@ -379,20 +351,18 @@ logFloorLoop = measureRec(
       @LogFloor(n) =>
         match (n) {
           @Z => Z,
-          @S(Z) => Z,
-          @S(S(k)) =>
-            rec(LogFloorSucc(half(n)), logHalfLess(k))
+          @S(@Z) => Z,
+          @S(@S(k)) => rec(LogFloorSucc(half(n)), logHalfLess(k))
         },
-      @LogFloorSucc(n) =>
-        S(rec(LogFloor(n), logSuccLess(n)))
+      @LogFloorSucc(n) => S(rec(LogFloor(n), logSuccLess(n)))
     }
 )
 
 logFloor: total (Nat -> Nat)
-logFloor = (n) => logFloorLoop(LogFloor(n))
+logFloor = n => logFloorLoop(LogFloor(n))
 
 logFloorSucc: total (Nat -> Nat)
-logFloorSucc = (n) => logFloorLoop(LogFloorSucc(n))
+logFloorSucc = n => logFloorLoop(LogFloorSucc(n))
 ```
 
 带终止证明的 `mutual` 块使用同样的编码。块内函数名对应这里的构造子，`rec` 的关系证明写在各个分支中。结构互递归仍由 size-change 自动处理，不需要显式写出这个变体。
@@ -412,8 +382,7 @@ factorial(S(k)) = S(k) * factorial(k)
 
 ```ctm
 factorial: Int -> Int
-factorial <- (n) =>
-  if n == 0 then 1 else n * factorial(n - 1)
+factorial <- n => if n == 0 then 1 else n * factorial(n - 1)
 ```
 
 这个定义对负数不会遇到 `0`，因此会对负数一直递归。它是合法的普通值层函数，但不能对整个 `Int` 取得 total 保证。
@@ -427,8 +396,8 @@ decPositive: (n: Int) -> Dec(Positive(n))
 
 intMeasure: total (Int -> Nat)
 
-intMeasureStep: (n: Int, erase Positive(n))
-  -> erase Less(intMeasure(n - 1), intMeasure(n))
+intMeasureStep: (n: Int, erase Positive(n)) ->
+  erase Less(intMeasure(n - 1), intMeasure(n))
 ```
 
 `intMeasure` 把非正数映射为 `Z`，把正数映射为对应的自然数。`intMeasureStep` 说明正数减一后度量严格变小。
@@ -442,8 +411,7 @@ factorialTotal = measureRec(
   (n, rec) =>
     match (decPositive(n)) {
       @No(_) => 1,
-      @Yes(p) =>
-        n * rec(n - 1, intMeasureStep(n, p))
+      @Yes(p) => n * rec(n - 1, intMeasureStep(n, p))
     }
 )
 ```

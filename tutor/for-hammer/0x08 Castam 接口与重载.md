@@ -7,9 +7,7 @@
 内建的 `Eq` 接口就用于表示可比较相等的类型：
 
 ```ctm
-Eq = interface (A: Type) => {
-  eq: (A, A) -> Bool
-}
+Eq = interface (A: Type) => { eq: (A, A) -> Bool }
 ```
 
 `Eq` 接受一个类型参数 `A`，返回一个接口组合类型。`Eq(Int)`、`Eq(String)` 都是接口组合类型，里面放着接口要求的方法。
@@ -17,10 +15,15 @@ Eq = interface (A: Type) => {
 要实现 `Eq` 接口，需要使用 `impl` 关键字提供方法集合的实现：
 
 ```ctm
-Color = choice { Red, Green, Blue }
+Color = choice {
+  Red,
+  Green,
+  Blue
+}
 
 impl Eq(Color) = {
-  eq = (@Red, @Red) => True
+  eq =
+    (@Red, @Red) => True
     <| (@Green, @Green) => True
     <| (@Blue, @Blue) => True
     <| _ => False
@@ -36,15 +39,10 @@ impl Eq(Color) = {
 在函数定义中，可以对类型参数进行约束，要求其实现特定的接口。例如：
 
 ```ctm
-Show = interface (A: Type) => {
-  show: (A) -> String
-}
+Show = interface (A: Type) => { show: A -> String }
 
 impl Show(Color) = {
-  show =
-    @Red => "Red"
-    <| @Green => "Green"
-    <| @Blue => "Blue"
+  show = @Red => "Red" <| @Green => "Green" <| @Blue => "Blue"
 }
 
 hello: <A: Type | Show(A)>(A) -> String = <A>(x) => "Hello, " + show(x)
@@ -70,9 +68,7 @@ showEq: <A: Type | Show(A) & Eq(A)>(A, A) -> String = <A>(x, y) =>
 还可以对实现接口的类型进行约束：
 
 ```ctm
-Ord = interface (A: Type | Eq(A)) => {
-  less: (A, A) -> Bool
-}
+Ord = interface (A: Type | Eq(A)) => { less: (A, A) -> Bool }
 ```
 
 则实现 `Ord` 接口的类型必须先实现 `Eq` 接口。在写约束时，如果已有 `Ord` 约束，则编译器会自动推导出 `Eq` 约束，无需再显式写出：
@@ -87,7 +83,9 @@ impl Ord(Color) = {
 }
 
 showOrd: <A: Type | Ord(A) & Show(A)>(A, A) -> String = <A>(x, y) =>
-  show(x) + (if less(x, y) then " < " else if eq(x, y) then " == " else " > ") + show(y)
+  show(x)
+    + (if less(x, y) then " < " else if eq(x, y) then " == " else " > ")
+    + show(y)
 ```
 
 ## 接口中的 total
@@ -95,12 +93,10 @@ showOrd: <A: Type | Ord(A) & Show(A)>(A, A) -> String = <A>(x, y) =>
 接口方法可以要求 total：
 
 ```ctm
-Normalize = interface (A: Type) => {
-  normalize: total ((A) -> A)
-}
+Normalize = interface (A: Type) => { normalize: total (A -> A) }
 
 impl Normalize(Int) = {
-  normalize = (x) => x
+  normalize = x => x
 }
 ```
 
@@ -127,9 +123,7 @@ impl Normalize(Int) = {
 实现 `Add` 接口可以重载 `+` 运算符：
 
 ```ctm
-Add = interface (A: Type) => {
-  add: (A, A) -> A
-}
+Add = interface (A: Type) => { add: (A, A) -> A }
 ```
 
 `a + b` 等价于 `add(a, b)`。`String` 的 `+` 也走 `Add(String)`：
@@ -143,9 +137,7 @@ impl Add(String) = { add = concatString }
 实现 `Mul` 接口可以重载 `*` 运算符：
 
 ```ctm
-Mul = interface (A: Type) => {
-  mul: (A, A) -> A
-}
+Mul = interface (A: Type) => { mul: (A, A) -> A }
 ```
 
 `a * b` 等价于 `mul(a, b)`。
@@ -153,9 +145,7 @@ Mul = interface (A: Type) => {
 实现 `Neg` 接口可以重载一元负号 `-` 运算符：
 
 ```ctm
-Neg = interface (A: Type) => {
-  neg: (A) -> A
-}
+Neg = interface (A: Type) => { neg: A -> A }
 ```
 
 `-a` 等价于 `neg(a)`。当 `Add` 和 `Neg` 接口都实现时，可以重载 `-` 运算符的二元形式，即 `a - b` 等价于 `add(a, neg(b))`。
@@ -163,9 +153,7 @@ Neg = interface (A: Type) => {
 实现 `Div` 接口可以重载 `/` 运算符：
 
 ```ctm
-Div = interface (A: Type) => {
-  div: (A, A) -> A
-}
+Div = interface (A: Type) => { div: (A, A) -> A }
 ```
 
 `a / b` 等价于 `div(a, b)`。
@@ -173,9 +161,7 @@ Div = interface (A: Type) => {
 实现 `Mod` 接口可以重载 `%` 运算符：
 
 ```ctm
-Mod = interface (A: Type) => {
-  mod: (A, A) -> A
-}
+Mod = interface (A: Type) => { mod: (A, A) -> A }
 ```
 
 `a % b` 等价于 `mod(a, b)`。余数与 `/` 的向零截断除法配套，满足 `(a / b) * b + (a % b) == a`，余数的符号跟随被除数，例如 `-7 % 3 == -1`。除数为 0 时报运行时错误。
@@ -224,7 +210,7 @@ quote = '\''
 backslash = '\\'
 ```
 
-字符字面量必须恰好包含一个字符。支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义。`Char` 不是 `newtype String`，不能用 `as` 在 `Char` 与 `String` 之间转换；需要转换时使用 `std:string` 的 `toChars` / `fromChars`（或 prelude 的 `stringToChars` / `stringFromChars`），例如 `stringFromChars(['a'])`。
+字符字面量必须恰好包含一个字符。支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义。`Char` 不是 `newtype String`，不能用 `as` 在 `Char` 与 `String` 之间转换，需要转换时使用 `stringToChars` / `stringFromChars`（或 `std:string` 的 `toChars` / `fromChars`），例如 `stringFromChars(Cons('a', Nil))`。
 
 ## 类型转换
 
@@ -258,9 +244,7 @@ y: Comb = { value = x } as Comb // 正确
 如果要转换任意两个类型，用 `Cast` 接口。`Cast(A, B)` 表示可以把 `A` 转成 `B`：
 
 ```ctm
-Cast = interface (A: Type, B: Type) => {
-  cast: A -> B
-}
+Cast = interface (A: Type, B: Type) => { cast: A -> B }
 ```
 
 标准库实现了总能成功的数值 `Cast`，例如：
@@ -281,9 +265,7 @@ z: Int = cast(i8)               // Int8 -> Int，精确扩展
 
 ```ctm
 impl <A: Type | Eq(A)> Eq(Maybe(A)) = {
-  eq = (@None, @None) => True
-    <| (@Some(x), @Some(y)) => eq(x, y)
-    <| _ => False
+  eq = (@None, @None) => True <| (@Some(x), @Some(y)) => eq(x, y) <| _ => False
 }
 ```
 
@@ -299,6 +281,33 @@ impl <A: Type | Eq(A)> Eq(Maybe(A)) = {
 
 同一组输入最多只能有一份实例。比如同时写 `Eq(Maybe(A))` 和 `Eq(Maybe(Int))`，后者更具体，但两者能重叠。编译器不会替你选，直接报错。
 
+### 互递归实现
+
+当两个或多个类型互相引用时，它们的接口实例可以一起放进顶层 `mutual { ... }` 块里，也可以和类型定义合写在同一个 `mutual` 块里：
+
+```ctm
+mutual {
+  Binder = { name: String, ty: CoreTerm, opt: Maybe(CoreTerm) }
+
+  CoreTerm <- choice { Leaf(Int), Pi(List(Binder), CoreTerm) }
+
+  impl Eq(Binder) = {
+    eq = (a, b) => eq(a.name, b.name) && eq(a.ty, b.ty) && eq(a.opt, b.opt)
+  }
+
+  impl Eq(CoreTerm) = {
+    eq = (x, y) =>
+      match (x, y) {
+        (@Leaf(a), @Leaf(b)) => eq(a, b),
+        (@Pi(bs1, r1), @Pi(bs2, r2)) => eq(bs1, bs2) && eq(r1, r2),
+        _ => False
+      }
+  }
+}
+```
+
+`mutual` 块内的 `impl` 依然写 `impl Head = { ... }`，同样遵守孤儿实例检查和重叠检查。编译器会按具体方法检查它们的终止性，如果方法里用到了 `Eq(List(Binder))` 或 `Eq(Maybe(CoreTerm))` 这类标准库容器实例，也会一并验证它们只在更小的子项上调用对应方法。表达式级 `mutual` 不允许包含 `impl`。
+
 ## 接口组合与一致性
 
 接口在运行时是一组方法的组合。`impl` 是这个组合的值。约束 `<A: Type | Eq(A)>` 会插入一个隐式的接口组合参数，方法调用从接口组合值里取。
@@ -307,8 +316,7 @@ impl <A: Type | Eq(A)> Eq(Maybe(A)) = {
 contains: <A: Type | Eq(A)>(List(A), A) -> Bool
 contains <- <A: Type | Eq(A)>(
   (@Nil, x) => False
-  <| (@Cons(car, cdr), x) =>
-    if eq(car, x) then True else contains(cdr, x)
+  <| (@Cons(car, cdr), x) => if eq(car, x) then True else contains(cdr, x)
 )
 ```
 

@@ -25,9 +25,7 @@ two: Nat = S(S(Z))
 ```ctm
 MaybeNat = choice { Some(Nat), None }
 
-pred: Nat -> MaybeNat =
-  (@Z) => None
-  <| (@S(n)) => Some(n)
+pred: Nat -> MaybeNat = @Z => None <| @S(n) => Some(n)
 
 pred(zero) // None
 pred(one)  // Some(Z)
@@ -52,8 +50,7 @@ IntList <- choice { Nil, Cons(Int, IntList) }
 
 ```ctm
 plus: (Nat, Nat) -> Nat
-plus <- (@Z, b) => b
-  <| (@S(a), b) => S(plus(a, b))
+plus <- (@Z, b) => b <| (@S(a), b) => S(plus(a, b))
 
 plus(Z, S(Z))       // S(Z)
 plus(S(Z), S(Z))    // S(S(Z))
@@ -62,15 +59,13 @@ plus(S(S(Z)), S(Z)) // S(S(S(Z)))
 
 ```ctm
 length: IntList -> Nat
-length <- (@Nil) => Z
-  <| (@Cons(_, cdr)) => S(length(cdr))
+length <- @Nil => Z <| @Cons(_, cdr) => S(length(cdr))
 
 length(Nil)                   // Z
 length(Cons(1, Cons(2, Nil))) // S(S(Z))
 
 sum: IntList -> Int
-sum <- (@Nil) => 0
-  <| (@Cons(car, cdr)) => car + sum(cdr)
+sum <- @Nil => 0 <| @Cons(car, cdr) => car + sum(cdr)
 
 sum(Nil)                   // 0
 sum(Cons(1, Cons(2, Nil))) // 3
@@ -90,13 +85,13 @@ sum(Cons(1, Cons(2, Nil))) // 3
 
 ```ctm
 loop: Nat -> Nat
-loop <- (n) => loop(n)
+loop <- n => loop(n)
 
 bad: (Nat, Nat) -> Nat
 bad <- (a, b) => bad(plus(a, b), b)
 
 callLoop: Nat -> Nat
-callLoop = (n) => loop(n)
+callLoop = n => loop(n)
 ```
 
 `loop` 和 `bad` 可以作为普通值层函数存在，但编译器不能确认它们 total。`loop` 的参数没有变小，调用时不会返回。`bad` 的递归参数 `plus(a, b)` 不是 `a` 或 `b` 的子项，也不能仅凭构造子子项检查确认终止。`callLoop` 没有递归，但调用了不终止的 `loop`，同样不能确认 total。
@@ -105,64 +100,75 @@ callLoop = (n) => loop(n)
 
 ```ctm
 totalLoop: total (Nat -> Nat)
-totalLoop <- (n) => totalLoop(n) // 错误：无法确认 totalLoop 会正常返回
+totalLoop <- n => totalLoop(n) // 错误：无法确认 totalLoop 会正常返回
 ```
 
 ## 互递归
 
-有些函数会互相调用，比如判断奇偶：
+多个类型或函数需要互相引用时，可以放进顶层 `mutual { ... }` 块里。块里的成员不讲究先后顺序，它们直接作为模块顶层定义存在，可以像普通定义一样使用。
+
+### 互递归函数
+
+例如判断奇偶：
 
 ```ctm
 mutual {
-  even: (Nat) -> Bool
-  even <- (@Z) => True
-    <| (@S(k)) => odd(k)
+  even: total (Nat -> Bool)
+  even <- @Z => True <| @S(k) => odd(k)
 
-  odd: (Nat) -> Bool
-  odd <- (@Z) => False
-    <| (@S(k)) => even(k)
+  odd: total (Nat -> Bool)
+  odd <- @Z => False <| @S(k) => even(k)
+}
+
+even(S(S(S(Z))))
+```
+
+`even` 和 `odd` 在同一个 `mutual` 块里，可以互相调用。递归函数需要写显式类型签名，签名放在定义前面或后面都可以。
+
+块内同样遵守 `=` 和 `<-` 的约定。只要一个函数或值落在递归环里，无论是调用自己，还是和别的函数互相调用，都必须用 `<-` 定义。误写成 `=` 时，编译器会报 `:invalid-recursion`。没有参与递归环的辅助函数或常量，照常写 `=` 就行。
+
+### 互递归类型
+
+顶层 `mutual` 块也可以用来定义互相引用的 `choice`、组合类型和 `newtype`：
+
+```ctm
+mutual {
+  TreePair = { left: Tree, right: Tree }
+
+  Tree <- choice { Leaf(Int), Branch(TreePair) }
 }
 ```
 
-`mutual { ... }` 是一个表达式，返回一个组合。`even` 和 `odd` 可以互相引用，组合的类型是：
+这里 `TreePair` 引用了 `Tree`，`Tree` 又引用了 `TreePair`。`T = choice { ... }` 依然是普通变体，`T <- choice { ... }` 和 `newtype choice { ... }` 才给类型名义身份。只有显式标了 `newtype` 的构造子才会注册全局唯一标识。
 
-```ctm
-{ even: (Nat) -> Bool, odd: (Nat) -> Bool }
-```
+每个类型递归环都必须至少经过一个 `<- choice` 或 `newtype choice`。如果环里只有 `=` `choice`、组合别名或非 `choice` 的 `newtype`，编译器会报 `:non-positive-recursive-type`。
 
-可以直接绑定到名字：
+`choice`、组合类型和 `newtype` 成员可以省略 `: Type` 标注。不参与类型环的别名，即使写在它引用的类型前面，编译器也会自动推导出它的类型。
 
-```ctm
-c = mutual {
-  even: ...
-  odd: ...
-}
-
-c.even(3)
-```
-
-也可以把键接进当前作用域：
-
-```ctm
-@ = mutual {
-  even: ...
-  odd: ...
-}
-
-even(3)
-```
-
-或者只接需要的键：
-
-```ctm
-@{ even, odd } = mutual { ... }
-```
+### 终止性检查
 
 编译器按调用图的强连通分量检查终止性。没有递归环的定义检查自己的计算依赖，有递归环的定义按整个环检查。一个分量无法确认 total 时，依赖它的其他定义也不能自动取得 total 保证。
 
-`mutual` 块的终止检查用 size-change，每个递归环至少有一个参数在构造子子项上递减。`even` / `odd` 都在 `k` 上递减，所以整个块能确认 total。无法由这个检查确认终止的互递归可以作为普通值层函数存在，但不会自动取得 total 保证。
+`mutual` 块的终止检查使用 size-change，每个递归环至少要有一个参数在构造子子项或记录字段投影上严格递减。上面的 `even` 和 `odd` 都在 `k` 上递减，所以整个分量都能确认 total。
 
-互递归的依赖只在块内可见。块外看到的是普通组合，`c.even` 和 `c.odd` 的类型就是各自的函数类型，不需要知道它们互相调用。
+无法由结构检查确认终止的互递归仍然可以作为普通值层函数存在，但不会自动取得 total 保证，也不能进入类型层计算或标上 `total` 签名。
+
+### 表达式级 `mutual`
+
+`mutual { ... }` 也可以作为表达式使用，返回一个包含各成员的组合：
+
+```ctm
+c = mutual {
+  even: Nat -> Bool,
+  even <- @Z => True <| @S(k) => odd(k),
+  odd: Nat -> Bool,
+  odd <- @Z => False <| @S(k) => even(k)
+}
+
+c.even(S(S(S(Z))))
+```
+
+也可以用 `@ = mutual { ... }` 或 `@{ even, odd } = mutual { ... }` 把键接进当前作用域。表达式级 `mutual` 里的类型成员同样可以省略 `: Type`，递归值成员同样要用 `<-`。模块里的互递归定义通常优先使用顶层 `mutual { ... }`。
 
 ## 递归类型的严格正性
 

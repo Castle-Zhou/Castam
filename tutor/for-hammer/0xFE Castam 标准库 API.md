@@ -55,24 +55,23 @@ TypeUniverse: (i: Nat) -> TypeUniverse(S(i))
 
 ```ctm
 Equal: <A: Type>(A, A) -> Type
-Refl: <A: Type, x: A>(erase Equal(x, x)) // 构造子
 
-cong: <A: Type, B: Type, x: A, y: A>(
-  f: (A) -> B, erase Equal(x, y)
-) -> Equal(f(x), f(y))
+Refl: <A: Type, x: A>(
+  erase Equal(x, x)
+) // 构造子
+
+cong: <A: Type, B: Type, x: A, y: A>(f: A -> B, erase Equal(x, y)) ->
+  Equal(f(x), f(y))
 
 sym: <A: Type, x: A, y: A>(erase Equal(x, y)) -> Equal(y, x)
 
-trans: <A: Type, x: A, y: A, z: A>(
-  erase Equal(x, y), erase Equal(y, z)
-) -> Equal(x, z)
+trans: <A: Type, x: A, y: A, z: A>(erase Equal(x, y), erase Equal(y, z)) ->
+  Equal(x, z)
 
-rewrite: <A: Type, x: A, y: A, P: A -> Type>(
-  erase Equal(x, y), P(x)
-) -> P(y)
+rewrite: <A: Type, x: A, y: A, P: A -> Type>(erase Equal(x, y), P(x)) -> P(y)
 
 Dec: (A: Type) -> Type
-Dec = (A: Type) => choice { Yes(A), No((A) -> Void) }
+Dec = (A: Type) => choice { Yes(A), No(A -> Void) }
 ```
 
 上面 `rewrite` 写的是二元函数类型签名。Surface 另有顺序块语法糖 `rewrite { p1, p2, finalExpr }`（逗号分隔、允许尾逗号、至少 2 项），详尽化时展开为右嵌套的二元 `rewrite`，见 `0x0E`。编译期判定指令 `decide(expr)`、`DecEq` 接口、以及顶层函数证明块 `proof fn = { ensures: ... }`（含可选 `where { ... }`）见 `0x0E` 对应专节；构造子固定擦除证明尾部 `Ctor(...) proof { ... }` 与模式绑定 `@Ctor(...) proof { ... }` 见 `0x11`。
@@ -252,49 +251,27 @@ maybeToResult: <A: Type, E: Type>(Maybe(A), E) -> Result(A, E)
 ## 接口
 
 ```ctm
-Eq = interface (A: Type) => {
-  eq: (A, A) -> Bool
-}
+Eq = interface (A: Type) => { eq: (A, A) -> Bool }
 
-Ord = interface (A: Type | Eq(A)) => {
-  less: (A, A) -> Bool
-}
+Ord = interface (A: Type | Eq(A)) => { less: (A, A) -> Bool }
 
-Show = interface (A: Type) => {
-  show: (A) -> String
-}
+Show = interface (A: Type) => { show: A -> String }
 
-Add = interface (A: Type) => {
-  add: (A, A) -> A
-}
+Add = interface (A: Type) => { add: (A, A) -> A }
 
-Num = interface (A: Type) => {
-  fromInt: (Int) -> A
-}
+Num = interface (A: Type) => { fromInt: Int -> A }
 
-Mul = interface (A: Type) => {
-  mul: (A, A) -> A
-}
+Mul = interface (A: Type) => { mul: (A, A) -> A }
 
-Neg = interface (A: Type) => {
-  neg: (A) -> A
-}
+Neg = interface (A: Type) => { neg: A -> A }
 
-Div = interface (A: Type) => {
-  div: (A, A) -> A
-}
+Div = interface (A: Type) => { div: (A, A) -> A }
 
-Mod = interface (A: Type) => {
-  mod: (A, A) -> A
-}
+Mod = interface (A: Type) => { mod: (A, A) -> A }
 
-Cast = interface (A: Type, B: Type) => {
-  cast: (A) -> B
-}
+Cast = interface (A: Type, B: Type) => { cast: A -> B }
 
-Hash = interface (A: Type | Eq(A)) => {
-  hash: (A) -> Int
-}
+Hash = interface (A: Type | Eq(A)) => { hash: A -> Int }
 ```
 
 `Hash` 为 `Int`、`Float`、`String`、`Bool`、`Char` 提供实现，用于 `HashMap` / `HashSet` 的分桶索引。
@@ -318,21 +295,13 @@ inc(41 as Int32) // 42: Int32
 ## Sized、Head、Tail 与 Append
 
 ```ctm
-Sized = interface (T: Type) => {
-  length: (T) -> Nat
-}
+Sized = interface (T: Type) => { length: T -> Nat }
 
-Head = interface (T: Type, A: Type) => {
-  head: (T) -> Maybe(A)
-}
+Head = interface (T: Type, A: Type) => { head: T -> Maybe(A) }
 
-Tail = interface (T: Type) => {
-  tail: (T) -> Maybe(T)
-}
+Tail = interface (T: Type) => { tail: T -> Maybe(T) }
 
-Append = interface (T: Type) => {
-  append: (T, T) -> T
-}
+Append = interface (T: Type) => { append: (T, T) -> T }
 ```
 
 实例：
@@ -372,9 +341,7 @@ appendList: <A: Type>(List(A), List(A)) -> List(A)
 ## Listable 与 foreach
 
 ```ctm
-Listable = interface (T: Type, A: Type) => {
-  toList: (T) -> List(A)
-}
+Listable = interface (T: Type, A: Type) => { toList: T -> List(A) }
 ```
 
 实例：
@@ -391,11 +358,15 @@ impl <n: Nat, A: Type> Listable(Array(n, A), A) = {
 可选标准库容器也都有 `Listable` 实例：`Set(A)`、`Map(K, V)`、`HashMap(K, V)`、`HashSet(A)`、`Heap(A)`、`Queue(A)`、`Deque(A)`、`Stack(A)`、`Sequence(A)` 和 `ListZipper(A)`。这些实例在各自模块里，通过 `import impl` 导出/引入后才能在泛型上下文中使用。具体函数：
 
 ```ctm
-toListVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> List(A)
+toListVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> List(A))
 
-foreachList: <A: Type>(List(A), (A, affine IO) -> affine IO, affine IO) -> affine IO
+foreachList: <A: Type>(List(A), (A, affine IO) -> affine IO, affine IO) ->
+  affine IO
+
 foreach: <T: Type, A: Type | Listable(T, A)>(
-  T, (A, affine IO) -> affine IO, affine IO
+  T,
+  (A, affine IO) -> affine IO,
+  affine IO
 ) -> affine IO
 ```
 
@@ -405,16 +376,16 @@ foreach: <T: Type, A: Type | Listable(T, A)>(
 
 ```ctm
 Functor = interface (F: Type -> Type) => {
-  map: <A: Type, B: Type>(F(A), (A) -> B) -> F(B)
+  map: <A: Type, B: Type>(F(A), A -> B) -> F(B)
 }
 
 Applicative = interface (F: Type -> Type | Functor(F)) => {
-  pure: <A: Type>(A) -> F(A)
-  ap: <A: Type, B: Type>(F((A) -> B), F(A)) -> F(B)
+  pure: <A: Type>(A) -> F(A),
+  ap: <A: Type, B: Type>(F(A -> B), F(A)) -> F(B)
 }
 
 Monad = interface (M: Type -> Type | Applicative(M)) => {
-  flatMap: <A: Type, B: Type>(M(A), (A) -> M(B)) -> M(B)
+  flatMap: <A: Type, B: Type>(M(A), A -> M(B)) -> M(B)
 }
 ```
 
@@ -457,20 +428,26 @@ zip = <F: Type, A: Type, B: Type>(fa, fb) =>
 实例：
 
 ```ctm
-impl Zip(List) = { zipWith = zipWithList }
-impl <n: Nat> Zip((A: Type) => Vect(n, A)) = { zipWith = zipWithVect }
+impl Zip(List) = {
+  zipWith = zipWithList
+}
+
+impl <n: Nat> Zip((A: Type) => Vect(n, A)) = {
+  zipWith = zipWithVect
+}
 ```
 
 具体函数：
 
 ```ctm
-zipWithList: <A: Type, B: Type, C: Type>(
-  List(A), List(B), (A, B) -> C
-) -> List(C)
+zipWithList: <A: Type, B: Type, C: Type>(List(A), List(B), (A, B) -> C) ->
+  List(C)
 
-zipWithVect: total <A: Type, B: Type, C: Type, n: erase Nat>(
-  Vect(n, A), Vect(n, B), (A, B) -> C
-) -> Vect(n, C)
+zipWithVect: total (<A: Type, B: Type, C: Type, n: erase Nat>(
+  Vect(n, A),
+  Vect(n, B),
+  (A, B) -> C
+) -> Vect(n, C))
 ```
 
 ## Vect
@@ -502,8 +479,7 @@ getSizedVect: <A: Type>(sv: SizedVect(A), i: Fin(sv.n)) -> A
 
 ```ctm
 Fin: Nat -> Type
-Fin <- (@Z) => Void
-  <| (@S(k)) => choice { FZ, FS(Fin(k)) }
+Fin <- @Z => Void <| @S(k) => choice { FZ, FS(Fin(k)) }
 
 integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
 ```
@@ -1177,12 +1153,13 @@ printlnErr: (String, affine IO) -> affine IO
 
 ```ctm
 echoOnce: affine IO -> { result: Unit, io: affine IO }
-echoOnce = (io) =>
+echoOnce = io =>
   do (io) {
-    let! @Line(text) = os.readLine(io) else! {
-      @Eof => os.print("eof", io),
-      @Failed(_) => os.print("read failed", io)
-    } in
+    let! @Line(text) = os.readLine(io)
+      else! {
+        @Eof => os.print("eof", io),
+        @Failed(_) => os.print("read failed", io)
+      } in
     os.print(text, io)
   }
 ```

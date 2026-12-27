@@ -79,11 +79,13 @@ orElse = (a, b) =>
 如果函数的参数直接就是被匹配的对象（不需要透传其他参数），或者只是写一个分支很少的短 lambda，也可以直接用 `<|` 把分支函数拼在一起：
 
 ```ctm
-or3: (Bool, Bool, Bool) -> Bool =
-  (@False, @False, @False) => False
-  <| _ => True
+Flag = choice { On, Off }
 
-map(xs, @None => 0 <| @Some(n) => n)
+anyOn: (Flag, Flag, Flag) -> Flag =
+  (@Off, @Off, @Off) => Off
+  <| _ => On
+
+@None => 0 <| @Some(n) => n
 ```
 
 > 提示：匹配中间表达式，或者函数还有不需要匹配、只想透传的其他参数时，优先用 `match (...) { ... }`，免得在每条分支里重复写透传参数。纯分支匹配的函数定义和分支很少的短 lambda 可以直接用 `<|`。
@@ -117,26 +119,26 @@ describe: Shape -> String =
 组合匹配允许在模式中匹配组合类型的值，并提取其键：
 
 ```ctm
-addComb: ({ x: Int, y: Int }) -> Int =
-  (@{ x, y }) => x + y
+addComb: { x: Int, y: Int } -> Int = @{ x, y } => x + y
 ```
 
 也可以用 `@` 来为整个组合值绑定一个名字：
 
 ```ctm
-addComb: ({ x: Int, y: Int }) -> Int =
-  (point @ { x, y }) => point.x + point.y
+addComb: { x: Int, y: Int } -> Int = (point @ { x, y }) => point.x + point.y
 ```
 
 组合字段也可以递归嵌套模式，并且沿用“模式在左、被匹配对象在右”的方向：
 
 ```ctm
-swap: ({ x: Int, y: Int }) -> { x: Int, y: Int } =
-  (@{ a = x, b = y }) => { x = b, y = a }
+swap: { x: Int, y: Int } -> { x: Int, y: Int } = @{ a = x, b = y } => {
+  x = b,
+  y = a
+}
 
-firstOf: ({ value: Maybe(Int), next: Int }) -> Int =
-  (@{ @Some(x) = value, next }) => x
-  <| (@{ @None = value, next }) => next
+firstOf: { value: MaybeInt, next: Int } -> Int =
+  @{ @Some(x) = value, next } => x
+  <| @{ @None = value, next } => next
 ```
 
 组合字段写 `pattern = key` 时，字段 `key` 的值按 `pattern` 匹配。省略 `= key` 时，`key` 简写为同名变量绑定（等价于 `key = key`）。`name @ key` 是重命名的简写，等价于 `name = key`，例如上面的 `swap` 也可以写成 `(@{ a @ x, b @ y })`。字段的 `pattern` 也可以是命名模式，例如 `whole @ Some(x) = value` 同时把整个字段值绑定到 `whole` 并解构出 `x`；`_ = ignored` 则忽略字段。
@@ -175,10 +177,9 @@ let @Some(n) = None else 0 in n // 0
 ```ctm
 Res = choice { newtype Err(String), newtype Ok(Int) }
 
-work: Res -> Res =
-  r =>
-    let @Ok(value) = r else! @Err(message) => Err(message) in
-    Ok(value + 1)
+work: Res -> Res = r =>
+  let @Ok(value) = r else! @Err(message) => Err(message) in
+  Ok(value + 1)
 ```
 
 - `else!` 的 `!` 必须紧贴 `else`，`let!` 的 `!` 也必须紧贴 `let`。
@@ -201,4 +202,4 @@ let @ = bob in inc(age) // 26
 let @{ x, y } = point in x + y
 ```
 
-`where` 不支持模式匹配，不能写 `where @Some(n) = a`，也不能写 `where @ = { ... }`。`where` 支持 `where rec` 和 `where Array` 这样的整体打开，或者直接写 `where { ... }` 绑定组合字段。
+`where` 不支持模式匹配，不能写 `where @Some(n) = a`，也不能写 `where @ = { ... }`。`where` 支持 `where rec` 这样的整体打开，或者直接写 `where { ... }` 绑定组合字段。

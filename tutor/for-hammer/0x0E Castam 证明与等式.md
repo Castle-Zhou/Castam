@@ -27,7 +27,9 @@ Equal: <A: Type>(A, A) -> Type
 等式的证明只有一个构造子：
 
 ```ctm
-Refl: <A: Type, x: A>(erase Equal(x, x))
+Refl: <A: Type, x: A>(
+  erase Equal(x, x)
+)
 ```
 
 `Refl` 不带参数，`A` 和 `x` 由期望类型推断。`Refl` 表示 `x` 与 `x` 相等的证明。`erase` 表示这个证明只在类型检查时存在，运行时不占空间。
@@ -43,15 +45,14 @@ oneEqOne = Refl
 
 ```ctm
 plusZLeft: (m: Nat) -> erase Equal(plus(Z, m), m)
-plusZLeft = (m) => Refl
+plusZLeft = m => Refl
 ```
 
 `plus` 已由核心 prelude 提供，回顾一下它的定义：
 
 ```ctm
 plus: (Nat, Nat) -> Nat
-plus <- (@Z, b) => b
-  <| (@S(a), b) => S(plus(a, b))
+plus <- (@Z, b) => b <| (@S(a), b) => S(plus(a, b))
 ```
 
 可以发现，从定义上看，`plus(Z, m)` 会被归约成 `m`。目标从 `Equal(plus(Z, m), m)` 变成 `Equal(m, m)`，`Refl` 正好能构造。这里的归约发生在类型检查时，不是运行时。
@@ -67,8 +68,7 @@ plusZRight: (n: Nat) -> erase Equal(plus(n, Z), n)
 `plusZRight` 已由标准库提供；下面先写 `Z` 分支展示推演过程：
 
 ```ctm
-plusZRight <- (@Z) => Refl
-  <| (@S(n)) => ?
+plusZRight <- @Z => Refl <| @S(n) => ?
 ```
 
 `plus(Z, Z)` 归约成 `Z`，目标是 `Equal(Z, Z)`，那直接就是 `Refl`。
@@ -94,9 +94,8 @@ Equal(plus(k, Z), k)
 目标正好是归纳假设的两边各套一个 `S`。这里需要一个东西，把 `Equal(a, b)` 变成 `Equal(S(a), S(b))`。这个东西叫 `cong`，它已由标准库提供，签名如下：
 
 ```ctm
-cong: <A: Type, B: Type, x: A, y: A>(
-  f: (A) -> B, erase Equal(x, y)
-) -> Equal(f(x), f(y))
+cong: <A: Type, B: Type, x: A, y: A>(f: A -> B, erase Equal(x, y)) ->
+  Equal(f(x), f(y))
 ```
 
 `cong` 是 congruence（同余）的缩写。
@@ -104,8 +103,7 @@ cong: <A: Type, B: Type, x: A, y: A>(
 所以 `S(k)` 分支写成（标准库中的 `plusZRight` 完整定义与这里一致，实际程序无需复制）：
 
 ```ctm
-plusZRight <- (@Z) => Refl
-  <| (@S(k)) => cong(S, plusZRight(k))
+plusZRight <- @Z => Refl <| @S(k) => cong(S, plusZRight(k))
 ```
 
 `cong(S, plusZRight(k))` 把 `plusZRight(k)` 的两边套上 `S`，得到 `Equal(S(plus(k, Z)), S(k))`，由刚刚我们的推演，这正好就是目标。
@@ -116,8 +114,7 @@ plusZRight <- (@Z) => Refl
 
 ```ctm
 plusS: (n: Nat, m: Nat) -> erase Equal(plus(n, S(m)), S(plus(n, m)))
-plusS <- (@Z, m) => Refl
-  <| (@S(k), m) => cong(S, plusS(k, m))
+plusS <- (@Z, m) => Refl <| (@S(k), m) => cong(S, plusS(k, m))
 ```
 
 当 `n = Z` 时，`plus(Z, S(m))` 展开成 `S(m)`，右边的 `S(plus(Z, m))` 也是 `S(m)`，两边一样，`Refl` 就行。
@@ -173,9 +170,7 @@ trans(plusZLeft(m), sym(plusZRight(m)))
 `rewrite` 是核心关键字，用一条等式改写目标。单步改写写 `rewrite(proof, expr)`。多步连续改写可以用顺序块 `rewrite { ... }`。
 
 ```ctm
-rewrite: <A: Type, x: A, y: A, P: A -> Type>(
-  erase Equal(x, y), P(x)
-) -> P(y)
+rewrite: <A: Type, x: A, y: A, P: A -> Type>(erase Equal(x, y), P(x)) -> P(y)
 ```
 
 `plusComm` 已由标准库提供；对 `plus` 的交换律可以用顺序块证明：
@@ -228,10 +223,7 @@ rewrite(plusComm(k, m),
 plusComm <-
   (@Z, m) => sym(plusZRight(m))
   <| (@S(k), m) =>
-    let @ = {
-      ih = plusComm(k, m),
-      step = plusS(m, k)
-    } in
+    let @ = { ih = plusComm(k, m), step = plusS(m, k) } in
     rewrite { ih, step, Refl }
 ```
 
@@ -241,7 +233,7 @@ plusComm <-
 
 ```ctm
 Dec: (A: Type) -> Type
-Dec = (A: Type) => choice { Yes(A), No((A) -> Void) }
+Dec = (A: Type) => choice { Yes(A), No(A -> Void) }
 ```
 
 `Dec(A)` 的值只有两种：
@@ -262,7 +254,7 @@ decEq11 = Yes(Refl)
 
 ```ctm
 no12: Equal(1, 2) -> Void
-no12 = (@Refl) => impossible
+no12 = @Refl => impossible
 ```
 
 `impossible` 表示这个分支不可能到达。编译器会检查 `@Refl` 确实匹配不了 `Equal(1, 2)`，此时相当于分支返回 `Void`。
@@ -313,9 +305,7 @@ decEqNat <-
 自然数、布尔等类型的相等可以用 `Dec(Equal(x, y))` 表达可判定性。为了让等式判定也能按接口组合和泛型调用，prelude 提供 `DecEq` 接口及 `decEq` 方法：
 
 ```ctm
-DecEq = interface (A: Type) => {
-  decEq: (x: A, y: A) -> Dec(Equal(x, y))
-}
+DecEq = interface (A: Type) => { decEq: (x: A, y: A) -> Dec(Equal(x, y)) }
 ```
 
 prelude 已提供 `DecEq(Nat)`、`DecEq(Bool)` 实例，以及 `DecEq(List(A))` 实例（当 `A` 满足 `DecEq(A)` 约束时可用，方法由 `decEqList` 提供）。`Nat` 实例的方法体就是 `decEqNat`。在顶层有具体类型实例时可直接调用 `decEq(...)`，在泛型函数中也可以用约束调用：
@@ -333,9 +323,6 @@ genDec = (x, y) => decEq(x, y)
 `decide(expr)` 是核心关键字形式的特殊指令，用 `Dec` 判定器在编译期直接交出当前命题的证明，省去手动从 `Yes`/`No` 分支里拆证明的过程：
 
 ```ctm
-lessExample: Less(2, 5)
-lessExample = decide(decLess(2, 5))
-
 eqExample: Equal<Nat>(2, 2)
 eqExample = decide(decEq(2, 2))
 
@@ -386,8 +373,8 @@ proofPathEq = n => Refl
 refinement 是“类型 + 谓词”。比如“等于 1 的整数”可以写成：
 
 ```ctm
-One: (Int) -> Type
-One = (x) => Equal(x, 1)
+One: Int -> Type
+One = x => Equal(x, 1)
 
 one: { value: Int, proof: erase One(value) }
 one = { value = 1, proof = Refl }
@@ -405,14 +392,12 @@ Castam 用顶层 `proof` 块把性质证明挂在函数后面，顺序和日常�
 
 ```ctm
 doubleNat: (n: Nat) -> Nat
-doubleNat <-
-  (@Z) => Z
-  <| (@S(k)) => S(S(doubleNat(k)))
+doubleNat <- @Z => Z <| @S(k) => S(S(doubleNat(k)))
 
 doubleNatIsPlus: (n: Nat) -> erase Equal(doubleNat(n), plus(n, n))
 doubleNatIsPlus <-
-  (@Z) => Refl
-  <| (@S(k)) => rewrite { doubleNatIsPlus(k), plusS(k, k), Refl }
+  @Z => Refl
+  <| @S(k) => rewrite { doubleNatIsPlus(k), plusS(k, k), Refl }
 
 proof doubleNat = {
   ensures: Equal(result, plus(n, n)) = doubleNatIsPlus
@@ -432,9 +417,7 @@ proof doubleNat = {
   ensures: Equal(result, plus(n, n)) = lemma
 } where {
   lemma: (n: Nat) -> erase Equal(doubleNat(n), plus(n, n))
-  lemma <-
-    (@Z) => Refl
-    <| (@S(k)) => rewrite { lemma(k), plusS(k, k), Refl }
+  lemma <- @Z => Refl <| @S(k) => rewrite { lemma(k), plusS(k, k), Refl }
 }
 ```
 
@@ -442,7 +425,7 @@ proof doubleNat = {
 
 ```ctm
 addZero: (n: Nat) -> Nat
-addZero = (n) => plus(Z, n)
+addZero = n => plus(Z, n)
 
 proof addZero = {
   ensures: Equal(result, n)
@@ -455,7 +438,7 @@ proof addZero = {
 
 ```ctm
 keepResult: (result: Nat) -> Nat
-keepResult = (result) => result
+keepResult = result => result
 
 proof keepResult = {
   ensures (out): Equal(out, result)
@@ -466,7 +449,7 @@ proof keepResult = {
 
 ```ctm
 doubleNat2: (n: Nat) -> Nat
-doubleNat2 = (n) => doubleNat(n)
+doubleNat2 = n => doubleNat(n)
 
 proof doubleNat2 = {
   ensures: Equal(result, plus(n, n))
@@ -482,6 +465,7 @@ proof doubleNat2 = {
 - 同一块里可以写多条 `ensures`，用逗号分隔；不能只写裸命题，必须带标签 `ensures:`。
 - `ensures` 不是全局关键字，只是 `proof` 块里的子句标签，出了 `proof` 块仍然可以当普通变量名。
 - `proof` 块不把前置条件伪装成普通函数类型。需要调用方提供前置证明的函数，直接把擦除证明参数写在函数签名里，例如 `(n: Nat, erase Equal(...)) -> ...`。
+- `proof` 块不能写在 `mutual { ... }` 内部。为互递归函数挂接证明时，把 `proof` 块放在 `mutual` 块之后。
 
 ## 证明擦除
 

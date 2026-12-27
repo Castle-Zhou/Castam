@@ -117,7 +117,7 @@ os.randomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO }
 
 ```ctm
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
-main = (w0) =>
+main = w0 =>
   let @{ w1 = world, io0 = io, args } = os.start(w0) in
   let @{ io1 = io } = os.print("Hello World", io0) in
   os.exit(w1, io1)
@@ -144,7 +144,7 @@ readHello = io =>
 
 ```ctm
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
-main = (w0) =>
+main = w0 =>
   let @{ world, io, args } = os.start(w0) in
   do (io, world) {
     let! _ = os.print("Hello World", io) in
@@ -202,12 +202,13 @@ printLine = (reader, io) =>
 
 ```ctm
 readOne: affine IO -> { result: Unit, io: affine IO }
-readOne = (io) =>
+readOne = io =>
   do (io) {
-    let! @Line(text) = os.readLine(io) else! {
-      @Eof => os.print("eof", io),
-      @Failed(err) => os.print("read failed", io)
-    } in
+    let! @Line(text) = os.readLine(io)
+      else! {
+        @Eof => os.print("eof", io),
+        @Failed(err) => os.print("read failed", io)
+      } in
     os.print(text, io)
   }
 ```
@@ -257,8 +258,10 @@ doorProg = d => d |> ringBell |> open |> close
 一个状态可能会转移到多种状态，比如 `tryOpen` 操作可能成功，也可能卡住：
 
 ```ctm
-tryOpen: affine DoorWorld(Closed) ->
-         choice { Opened(affine DoorWorld(Open)), Jammed(affine DoorWorld(Closed)) }
+tryOpen: affine DoorWorld(Closed) -> choice {
+  Opened(affine DoorWorld(Open)),
+  Jammed(affine DoorWorld(Closed))
+}
 
 tryOpenProg: affine DoorWorld(Closed) -> affine DoorWorld(Closed)
 tryOpenProg = d0 =>
@@ -275,7 +278,11 @@ tryOpenProg = d0 =>
 再来看看一个 ATM 机的例子：
 
 ```ctm
-ATMState = choice { Ready, CardInserted, Session }
+ATMState = choice {
+  Ready,
+  CardInserted,
+  Session
+}
 
 ATMWorl = World(ATMState)
 
@@ -287,14 +294,23 @@ PIN = newtype String
 ```ctm
 insertCard: affine ATMWorl(Ready) -> affine ATMWorl(CardInserted)
 
-getPIN: affine ATMWorl(CardInserted) ->
-        { pin: PIN, next: affine ATMWorl(CardInserted) }
+getPIN: affine ATMWorl(CardInserted) -> {
+  pin: PIN,
+  next: affine ATMWorl(CardInserted)
+}
 
-checkPIN: (affine ATMWorl(CardInserted), PIN) ->
-          choice { Correct(affine ATMWorl(Session)), Incorrect(affine ATMWorl(CardInserted)) }
+checkPIN: (
+  affine ATMWorl(CardInserted),
+  PIN
+) -> choice {
+  Correct(affine ATMWorl(Session)),
+  Incorrect(affine ATMWorl(CardInserted))
+}
 
-getAmount: affine ATMWorl(Session) ->
-           { amount: Nat, next: affine ATMWorl(Session) }
+getAmount: affine ATMWorl(Session) -> {
+  amount: Nat,
+  next: affine ATMWorl(Session)
+}
 
 dispense: (affine ATMWorl(Session), Nat) -> affine ATMWorl(Session)
 ```
@@ -303,9 +319,7 @@ dispense: (affine ATMWorl(Session), Nat) -> affine ATMWorl(Session)
 
 ```ctm
 HasCard: (s: ATMState) -> Type
-HasCard = @Ready => Void
-  <| @CardInserted => Unit
-  <| @Session => Unit
+HasCard = @Ready => Void <| @CardInserted => Unit <| @Session => Unit
 
 ejectCard: (s: ATMState, HasCard(s), affine ATMWorl(s)) -> affine ATMWorl(Ready)
 ```
@@ -335,7 +349,7 @@ atm = d0 =>
 
 ```ctm
 bad: affine DoorWorld(Closed) -> affine DoorWorld(Closed)
-bad = (d0) =>
+bad = d0 =>
   let @ = { d1 = ringBell(d0) } in
   d0 |> open // 错误，重复使用令牌。d0 已经被用在 ringBell 中。
 ```
@@ -447,10 +461,14 @@ sendCount = (a, m, io) =>
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w0 =>
   let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
-  let @{ io1 = io, a = actor, j = join } = spawn<C, C>(Count(0), (sum, msg, io) =>
-    let @Count(x) = sum in
-    let @Count(y) = msg in
-    { state = Count(x + y), io = io }, io0) in
+  let @{ io1 = io, a = actor, j = join } = spawn<C, C>(
+    Count(0),
+    (sum, msg, io) =>
+      let @Count(x) = sum in
+      let @Count(y) = msg in
+      { state = Count(x + y), io = io },
+    io0
+  ) in
   let io2 = sendCount(a, Count(1), io1) in
   let io3 = sendCount(a, Count(2), io2) in
   let io4 = sendCount(a, Count(3), io3) in
@@ -476,7 +494,7 @@ main = w0 =>
 集合形式神谕以“内建值 + 纯函数”的形式提供，操作只返回新值，不消费令牌，不改变已有值，遵守持久语义。`Int`、`Float`、`Char`、`String` 的运算、`Array` 的底层原语和纯随机 `Seed` 都属于这一类。这里要区分“能通过类型级 pure/total 门禁”和“能在类型层实际归约”两件事：
 
 - prelude 中的非效果 `oracle` 声明自动获得定义级 `pure-p = t` 和 `total-p = t`（普通用户模块里的纯 FFI oracle 默认 `pure-p = t` 但 `total-p = nil`）。凡 `pure-p` 与 `total-p` 都为 `t` 的全局定义都能通过类型级 pure/total 门禁。
-- 但 `oracle` 是黑盒原语声明，内核求值器 `eval-core` 不会展开它的 `:oracle` 定义体，它的运行时 handler 也不会在类型检查期执行；所以像 `stringLength("abc")` 这样的表达式在类型层仍是卡住的中性项，写 `Refl` 证明它等于 `3` 不会成功。
+- 但 `oracle` 是黑盒原语声明，内核求值器 `eval-core` 不会展开它的 `:oracle` 定义体，它的运行时 handler 也不会在类型检查期执行；所以在类型层，含未知值的神谕调用（如 `stringLength("abc")`）仍是卡住的中性项，不能直接证明它等于 `3`。
 - 真正的普通 `.ctm` 纯函数（`:function` kind）会由 total 检查器分析函数体，通过后可以在类型层对具体参数归约。prelude 已把一批纯包装下沉为普通 Castam 函数，例如 `eqBool`、`showBool`、`integerToFin`、`lengthArray`、`lengthString`、`min`、`max`，`std:array` 中的 `getAt` 与 `concat` 也是普通 Castam 函数；它们既能通过门禁也能在类型层归约；其余纯 oracle 仍保持黑盒原语。纯 `Seed` PRNG（SplitMix64，经 `std:seed` 或 prelude `seedFromInt`/`seedNext` 使用）与 `os.randomInt` 效果随机相互独立，后者的行为规则见 `0xFE` 的版本化神谕语义表说明。
 
 令牌形式神谕的操作消费并返回线性或仿射令牌，用来表达外部效果和顺序。它们在严格求值下立即执行，只允许出现在值层，不参与类型级归约。`World(M)(s)` 是独占状态令牌，负责资源和协议状态。`affine IO` 是环境能力令牌，`spawn` 是它唯一显式的分叉点。`OSWorld(Ready / Running / Done)` 是进程生命周期令牌，`os.start` 进入运行期，`os.exit`、`os.exitWithCode` 和 `os.exitFailure` 结束运行期。

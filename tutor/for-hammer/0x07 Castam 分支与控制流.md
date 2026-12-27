@@ -7,9 +7,7 @@
 可以用模式匹配来消去 `Bool`：
 
 ```ctm
-not: Bool -> Bool =
-  @False => True
-  <| @True => False
+not: Bool -> Bool = @False => True <| @True => False
 ```
 
 对 `Bool` 类型也有一套逻辑运算符。`&&` 表示逻辑与，`||` 表示逻辑或，`!` 表示逻辑非。`!`、`&&`、`||` 和 `if` 都是 `Bool` 上的语法糖，编译器把它们降为 `Bool` 的 `case`；`if` 只求值选中的分支，`&&` 和 `||` 保持短路。
@@ -19,8 +17,7 @@ not: Bool -> Bool =
 `if` 表达式是另一种消去 `Bool` 的方式：
 
 ```ctm
-not: Bool -> Bool =
-  b => if b then False else True
+not: Bool -> Bool = b => if b then False else True
 ```
 
 当 `if` 与 `then` 间的条件表达式为 `True` 时，整个 `if` 表达式的值为 `then` 分支的值。当表达式为 `False` 时，整个 `if` 表达式的值为 `else` 分支的值。
@@ -28,22 +25,14 @@ not: Bool -> Bool =
 `if` 表达式可以嵌套使用，从而实现多分支的条件判断：
 
 ```ctm
-or3: (Bool, Bool, Bool) -> Bool =
-  (a, b, c) =>
-    if a then
-      True
-    else if b then
-      True
-    else
-      c
+or3: (Bool, Bool, Bool) -> Bool = (a, b, c) =>
+  if a then True else if b then True else c
 ```
 
 有时用函数分支会更简洁：
 
 ```ctm
-or3: (Bool, Bool, Bool) -> Bool =
-  (@False, @False, @False) => False
-  <| _ => True
+or3: (Bool, Bool, Bool) -> Bool = (@False, @False, @False) => False <| _ => True
 ```
 
 `if` 表达式的条件表达式必须是 `Bool` 类型，两个分支必须都存在，且为相同类型，否则会导致类型错误：

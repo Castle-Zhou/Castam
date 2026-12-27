@@ -23,7 +23,8 @@ Vect(0, Int) // 空
 
 ```ctm
 Vect: (Nat, Type) -> Type
-Vect <- (@Z, A) => choice { Nil }
+Vect <-
+  (@Z, A) => choice { Nil }
   <| (@S(k), A) => choice { Cons(A, Vect(k, A)) }
 ```
 
@@ -46,8 +47,7 @@ vec2: Vect(2, Int) = Cons(4, Nil) // 类型错误，长度不匹配
 
 ```ctm
 Fin: Nat -> Type
-Fin <- (@Z) => Void
-  <| (@S(k)) => choice { FZ, FS(Fin(k)) }
+Fin <- @Z => Void <| @S(k) => choice { FZ, FS(Fin(k)) }
 ```
 
 `Fin(Z)` 就是 `Void`，没有构造子，也没有值。`Fin(S(k))` 有两个构造子：`FZ` 和 `FS(Fin(k))`，所以 `Fin(S(k))` 能够递归地表示小于 `S(k)` 的自然数：
@@ -104,12 +104,10 @@ index <- <A: Type>(
 还可以把向量合并的长度写进类型。`plus` 已由标准库提供，下面只写 `append` 的定义：
 
 ```ctm
-append: <A: Type>(n: Nat, m: Nat, Vect(n, A), Vect(m, A))
-  -> Vect(plus(n, m), A)
+append: <A: Type>(n: Nat, m: Nat, Vect(n, A), Vect(m, A)) -> Vect(plus(n, m), A)
 append <- <A: Type>(
   (@Z, m, @Nil, lst) => lst
-  <| (@S(k), m, @Cons(car, cdr), lst) =>
-    Cons(car, append(k, m, cdr, lst))
+  <| (@S(k), m, @Cons(car, cdr), lst) => Cons(car, append(k, m, cdr, lst))
 )
 ```
 
@@ -120,10 +118,10 @@ append <- <A: Type>(
 长度本身也可以单独取出来。`lengthVect` 已由标准库提供，下面展示它的定义：
 
 ```ctm
-lengthVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
+lengthVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> Nat)
 lengthVect <- <A: Type, n: erase Nat>(
-  (@Nil) => Z
-  <| (@Cons(_, cdr)) => S(lengthVect(cdr))
+  @Nil => Z
+  <| @Cons(_, cdr) => S(lengthVect(cdr))
 )
 ```
 
@@ -138,7 +136,7 @@ lengthVect <- <A: Type, n: erase Nat>(
 Vect: (Nat, Type) -> Type
 
 // lengthVect 的值参数：只用于类型，显式 erase
-lengthVect: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat
+lengthVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> Nat)
 
 // replicate 的值参数：运行时要用，不能 erase
 replicate: <A: Type>(n: Nat, x: A) -> Vect(n, A)
@@ -158,7 +156,8 @@ replicate: <A: Type>(n: Nat, x: A) -> Vect(n, A)
 PowerSource = choice { Petrol, Pedal }
 
 Vehicle: PowerSource -> Type
-Vehicle = @Pedal => choice { Bicycle }
+Vehicle =
+  @Pedal => choice { Bicycle }
   <| @Petrol => choice { Car(Nat), Bus(Nat) }
 ```
 
@@ -166,15 +165,15 @@ Vehicle = @Pedal => choice { Bicycle }
 
 ```ctm
 refuel: Vehicle(Petrol) -> Vehicle(Petrol)
-refuel = @Car(_) => Car(100)
-  <| @Bus(_) => Bus(200)
+refuel = @Car(_) => Car(100) <| @Bus(_) => Bus(200)
 ```
 
 `wheels` 则把索引细化到分支里：
 
 ```ctm
 wheels: (p: PowerSource, Vehicle(p)) -> Nat
-wheels = (@Pedal, @Bicycle) => 2
+wheels =
+  (@Pedal, @Bicycle) => 2
   <| (@Petrol, @Car(_)) => 4
   <| (@Petrol, @Bus(_)) => 4
 ```

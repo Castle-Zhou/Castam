@@ -14,12 +14,15 @@ import("std:test")
 numbers: List(Int) = [1, 2]
 
 tests: List(Test) = [
-  suite("list basics", [
-    test("length", () => expectEq(length(numbers), S(S(Z)))),
-    test("head", () => expectEq(head(numbers), Some(1))),
-    test("mapList", () => expectEq(mapList(numbers, x => x * 2), [2, 4])),
-    test("empty head", () => expectEq(headList<Int>([]), None))
-  ])
+  suite(
+    "list basics",
+    [
+      test("length", () => expectEq(length(numbers), S(S(Z)))),
+      test("head", () => expectEq(head(numbers), Some(1))),
+      test("mapList", () => expectEq(mapList(numbers, x => x * 2), [2, 4])),
+      test("empty head", () => expectEq(headList<Int>([]), None))
+    ]
+  )
 ]
 
 export { tests }
@@ -30,15 +33,18 @@ export { tests }
 如果一个用例要连续检查多项条件并汇总所有失败，可以用 `expectAll`；常用断言还包括 `expectTrue`、`expectFalse`、`expectSome`、`expectNone`、`expectOk`、`expectErr` 与 `fail`：
 
 ```ctm
-checkMaybe: Test =
-  test("maybe helpers", () =>
-    expectAll([
-      expectSome(headList([10, 20])),
-      expectNone(headList<Int>([])),
-      expectTrue(1 + 1 == 2),
-      expectFalse(False)
-    ])
-  )
+checkMaybe: Test = test(
+  "maybe helpers",
+  () =>
+    expectAll(
+      [
+        expectSome(headList([10, 20])),
+        expectNone(headList<Int>([])),
+        expectTrue(1 + 1 == 2),
+        expectFalse(False)
+      ]
+    )
+)
 ```
 
 保存为 `tests/basics.test.ctm` 后，运行：
@@ -65,9 +71,16 @@ cases: List(DoubleCase) = [
 ]
 
 tests: List(Test) = [
-  suite("double", [
-    testEach("cases", cases, c => double(c.input) |> `expectEq(_, c.expected)`)
-  ])
+  suite(
+    "double",
+    [
+      testEach(
+        "cases",
+        cases,
+        c => double(c.input) |> `expectEq(_, c.expected)`
+      )
+    ]
+  )
 ]
 
 export { tests }
@@ -89,17 +102,22 @@ skip("pending feature", () => fail("not implemented yet"))
 import("std:test")
 
 tests: List(Test) = [
-  suite("io", [
-    testIO("roundtrip temp file", io =>
-      do (io) {
-        let! @Ok(_) = os.writeFile("/tmp/castam-demo.txt", "ok", io) else! _ =>
-          { result = fail("write failed"), io = io } in
-        let! @Ok(text) = os.readFile("/tmp/castam-demo.txt", io) else! _ =>
-          { result = fail("read failed"), io = io } in
-        { result = expectEq(text, "ok"), io = io }
-      }
-    )
-  ])
+  suite(
+    "io",
+    [
+      testIO(
+        "roundtrip temp file",
+        io =>
+          do (io) {
+            let! @Ok(_) = os.writeFile("/tmp/castam-demo.txt", "ok", io)
+              else! _ => { result = fail("write failed"), io = io } in
+            let! @Ok(text) = os.readFile("/tmp/castam-demo.txt", io)
+              else! _ => { result = fail("read failed"), io = io } in
+            { result = expectEq(text, "ok"), io = io }
+          }
+      )
+    ]
+  )
 ]
 
 export { tests }
@@ -154,8 +172,8 @@ pureClose(pureInitial) // 错误：pureClose 要 affine PureWorld(Open)，但 pu
 
 ```ctm
 Door = interface (W: DoorState -> Type) => {
-  open: affine W(Closed) -> affine W(Open)
-  close: affine W(Open) -> affine W(Closed)
+  open: affine W(Closed) -> affine W(Open),
+  close: affine W(Open) -> affine W(Closed),
   ringBell: affine W(Closed) -> affine W(Closed)
 }
 ```
@@ -199,12 +217,17 @@ import("std:test")
 // ... DoorState、PureWorld、Door 与 doorProg 定义 ...
 
 tests: List(Test) = [
-  suite("door pure model", [
-    test("ring, open, then close", () =>
-      pureLog(doorProg<PureWorld>(pureInitial))
-        |> `expectEq(_, ["close", "open", "ringBell"])`
-    )
-  ])
+  suite(
+    "door pure model",
+    [
+      test(
+        "ring, open, then close",
+        () =>
+          pureLog(doorProg<PureWorld>(pureInitial))
+            |> `expectEq(_, ["close", "open", "ringBell"])`
+      )
+    ]
+  )
 ]
 
 export { tests }

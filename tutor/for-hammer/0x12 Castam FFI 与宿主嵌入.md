@@ -155,8 +155,12 @@ cSqrt = oracle {
 ```ctm
 // device.d.ctm
 Device: Type = oracle
-deviceOpen: (String, affine IO)
-  -> { device: linear Device, io: affine IO } = oracle
+
+deviceOpen: (String, affine IO) -> {
+  device: linear Device,
+  io: affine IO
+} = oracle
+
 deviceClose: (linear Device, affine IO) -> affine IO = oracle
 ```
 
@@ -221,8 +225,7 @@ deviceClose = oracle {
 
 ```ctm
 // device.ctm
-openDevice: (String, affine IO)
-  -> { device: linear Device, io: affine IO }
+openDevice: (String, affine IO) -> { device: linear Device, io: affine IO }
 openDevice = (path, io) => deviceOpen(path, io)
 
 closeDevice: (linear Device, affine IO) -> affine IO

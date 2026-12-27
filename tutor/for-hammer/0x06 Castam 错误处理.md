@@ -31,11 +31,10 @@ Maybe = (A: Type) => choice { Some(A), None }
 其中 `None` 表示没有值，`Some` 表示有值。
 
 ```ctm
-head: <A: Type>(List(A)) -> Maybe(A) =
-  <A: Type>(
-    (@Nil) => None
-    <| (@Cons(car, _)) => Some(car)
-  )
+head: <A: Type>(List(A)) -> Maybe(A) = <A: Type>(
+  @Nil => None
+  <| @Cons(car, _) => Some(car)
+)
 ```
 
 ## Result 类型
@@ -58,21 +57,21 @@ e: Result(Int, String) = Err("division by zero")
 `Result` 可以丢弃错误信息转换为 `Maybe`：
 
 ```ctm
-resultToMaybe: <A: Type, E: Type>(Result(A, E)) -> Maybe(A) =
-  <A: Type, E: Type>(
-    (@Err(_)) => None
-    <| (@Ok(x)) => Some(x)
-  )
+resultToMaybe: <A: Type, E: Type>(Result(A, E)) ->
+  Maybe(A) = <A: Type, E: Type>(
+  @Err(_) => None
+  <| @Ok(x) => Some(x)
+)
 ```
 
 `Maybe` 也可以附上错误信息转换为 `Result`：
 
 ```ctm
-maybeToResult: <A: Type, E: Type>(Maybe(A), E) -> Result(A, E) =
-  <A: Type, E: Type>(
-    (@None, err) => Err(err)
-    <| (@Some(x), _) => Ok(x)
-  )
+maybeToResult: <A: Type, E: Type>(Maybe(A), E) ->
+  Result(A, E) = <A: Type, E: Type>(
+  (@None, err) => Err(err)
+  <| (@Some(x), _) => Ok(x)
+)
 ```
 
 ## 失败形式的选择

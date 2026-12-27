@@ -41,17 +41,18 @@ lst: List(Int) = [1, 2, 3]
 ```ctm
 // std:array（导入：Arr = import("std:array")）
 fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
+
 toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
+
 at: <A: Type, n: erase Nat>(Array(n, A), Fin(n)) -> A
+
 modify: <A: Type, n: erase Nat>(Array(n, A), Fin(n), A) -> Array(n, A)
 
-slice: <A: Type, n: Nat>(
-  arr: Array(n, A), start: Fin(n), len: Nat
-) -> Maybe(Array(len, A))
+slice: <A: Type, n: Nat>(arr: Array(n, A), start: Fin(n), len: Nat) ->
+  Maybe(Array(len, A))
 
-concat: <A: Type, n: Nat, m: Nat>(
-  Array(n, A), Array(m, A)
-) -> Array(plus(n, m), A)
+concat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->
+  Array(plus(n, m), A)
 ```
 
 `std:array` 中的 `fromVect`、`toVect`、`at`、`modify`、`slice` 分别转发到 prelude 顶层神谕 `arrayFromVect`、`arrayToVect`、`arrayAt`、`arrayModify`、`arraySlice`，另提供纯函数 `getAt`、`concat` 和别名 `length`（指向 `lengthArray`）。因为 `std:array` 的 `getAt`、`concat` 与 prelude 的 `List` 同名函数重名，通常用限定导入 `Arr = import("std:array")`。`length` 这种跨类型的能力也可以走 `Sized` 接口。
