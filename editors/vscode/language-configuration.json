@@ -112,12 +112,6 @@
       }
     },
     {
-      "beforeText": "^\\s*\\}\\s*$",
-      "action": {
-        "indent": "none"
-      }
-    },
-    {
       "beforeText": "^$",
       "afterText": "^$",
       "action": {
