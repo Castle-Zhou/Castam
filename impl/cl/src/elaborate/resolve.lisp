@@ -195,6 +195,13 @@
       (when (span-contained-p (pattern-binding-span binding) outer)
         (record-pattern-binding state binding context)))))
 
+(defun constructor-payload-binder-name (spec index)
+  (let* ((names (core-constructor-spec-payload-names spec))
+         (raw (and (< index (length names)) (nth index names))))
+    (if (and (stringp raw) (plusp (length raw)))
+        raw
+        (format nil "$constructor-arg~D" index))))
+
 (defun constructor-callable-type
     (state context choice-type spec &optional payload-types)
   (let ((payload-types
@@ -212,7 +219,7 @@
                          (core-constructor-payload-multiplicity spec index)
                        collect (make-core-binder
                                 :name
-                                (format nil "$constructor-arg~D" index)
+                                (constructor-payload-binder-name spec index)
                                 :type
                                 (readback-value payload-type (+ depth index))
                                 :multiplicity
@@ -384,7 +391,7 @@
                        for payload-multiplicity =
                          (core-constructor-payload-multiplicity spec index)
                        collect (make-core-binder
-                                :name (format nil "$constructor-arg~D" index)
+                                :name (constructor-payload-binder-name spec index)
                                 :type (core-shift payload-type index 0)
                                 :multiplicity
                                 (if (eq payload-multiplicity :erased)

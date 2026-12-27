@@ -2937,6 +2937,21 @@ return (values open-brace-index prefix used-field-names)."
             (when items
               (make-json-array :items (nreverse items)))))))))
 
+(defun lsp-format-surface-constructor-detail (ctor owner-name)
+  (let* ((payloads (surface-constructor-payload-types ctor))
+         (names (surface-constructor-payload-names ctor)))
+    (if payloads
+        (format nil "(~{~A~^, ~}) -> ~A"
+                (loop for i from 0 below (length payloads)
+                      for payload = (nth i payloads)
+                      for pname = (and (< i (length names)) (nth i names))
+                      for type-text = (lsp-surface-display payload)
+                      collect (if (and (stringp pname) (plusp (length pname)))
+                                  (format nil "~A: ~A" pname type-text)
+                                  type-text))
+                owner-name)
+        owner-name)))
+
 (defun lsp-surface-extract-choice-constructors
     (node type-name all-bindings &optional visited)
   (cond
@@ -2944,15 +2959,9 @@ return (values open-brace-index prefix used-field-names)."
     ((surface-choice-p node)
      (loop for ctor in (surface-choice-constructors node)
            collect
-           (let* ((cname (surface-constructor-name ctor))
-                  (payloads (surface-constructor-payload-types ctor))
-                  (detail (if payloads
-                              (format nil "(~{~A~^, ~}) -> ~A"
-                                      (mapcar #'lsp-surface-display payloads)
-                                      type-name)
-                              type-name))
-                  (doc (surface-constructor-documentation ctor)))
-             (list cname detail doc))))
+           (list (surface-constructor-name ctor)
+                 (lsp-format-surface-constructor-detail ctor type-name)
+                 (surface-constructor-documentation ctor))))
     ((surface-newtype-p node)
      (lsp-surface-extract-choice-constructors
       (surface-newtype-type node) type-name all-bindings visited))
@@ -3099,12 +3108,8 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
                (dolist (ctor (surface-choice-constructors choice-node))
                  (unless (surface-constructor-unique-p ctor)
                    (let* ((cname (surface-constructor-name ctor))
-                          (payloads (surface-constructor-payload-types ctor))
-                          (detail (if payloads
-                                      (format nil "(~{~A~^, ~}) -> ~A"
-                                              (mapcar #'lsp-surface-display payloads)
-                                              owner-name)
-                                      owner-name))
+                          (detail (lsp-format-surface-constructor-detail
+                                   ctor owner-name))
                           (doc (surface-constructor-documentation ctor)))
                      (push (list cname owner-name detail doc) results)))))
              (unwrap-choice (node)

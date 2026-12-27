@@ -461,7 +461,7 @@
                    (loop for index from 0 below payload-count
                          for payload-type in payload-types
                          collect (make-core-binder
-                                  :name (format nil "$constructor-arg~D" index)
+                                  :name (constructor-payload-binder-name spec index)
                                   :type (readback-value payload-type
                                                         (+ depth index))
                                   :multiplicity :default

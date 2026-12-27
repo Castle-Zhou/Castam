@@ -5482,3 +5482,85 @@ z = A as Nt
                    (is (null (search "Expanded:" z-val))))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-constructor-named-payloads-in-hover-and-completion
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "Term <- choice {
+  Var(index: Nat),
+  PairTerm(left: Term, right: Int)
+}
+
+mk: Term = PairTerm(Var(0), 1)
+"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               ;; Hover on PairTerm usage (line 5, char 12)
+               (lsp-test-request
+                1 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 5 "character" 12)))
+               ;; Hover on Var usage (line 5, char 21)
+               (lsp-test-request
+                2 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 5 "character" 21)))
+               ;; Completion on constructor prefix
+               (lsp-test-request
+                3 "textDocument/completion"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 5 "character" 12)))
+               (lsp-test-request 4 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (flet ((response-result (id)
+                    (castam::json-object-get
+                     (find id messages
+                           :key (lambda (m)
+                                  (castam::json-object-get m "id"))
+                           :test #'equal)
+                     "result")))
+             (let ((pair-hover
+                     (castam::json-object-get
+                      (castam::json-object-get (response-result 1) "contents")
+                      "value"))
+                   (var-hover
+                     (castam::json-object-get
+                      (castam::json-object-get (response-result 2) "contents")
+                      "value"))
+                   (comp-items
+                     (castam::json-array-items (response-result 3))))
+               (is (search "left: Term" pair-hover))
+               (is (search "right: Int" pair-hover))
+               (is (search "index: Nat" var-hover))
+               (let ((pair-item
+                       (find "PairTerm" comp-items
+                             :key (lambda (item)
+                                    (castam::json-object-get item "label"))
+                             :test #'string=)))
+                 (is (not (null pair-item)))
+                 (let ((detail (castam::json-object-get pair-item "detail")))
+                   (is (search "left: Term" detail))
+                   (is (search "right: Int" detail)))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
