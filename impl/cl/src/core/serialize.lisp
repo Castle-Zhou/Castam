@@ -1,19 +1,30 @@
 (in-package #:castam)
 
+(defun double-float->uint64-bits (value)
+  (let ((double (coerce value 'double-float)))
+    #+sbcl (ldb (byte 64 0) (sb-kernel:double-float-bits double))
+    #-sbcl (error 'core-syntax-error :message "IEEE-754 float bit serialization requires SBCL")))
+
+(defun uint64-bits->double-float (bits)
+  (unless (and (integerp bits) (<= 0 bits) (< bits (ash 1 64)))
+    (error 'core-syntax-error :message "invalid canonical float bits"))
+  #+sbcl
+  (let ((hi (if (logbitp 63 bits)
+                (- (ash bits -32) (ash 1 32))
+                (ash bits -32)))
+        (lo (ldb (byte 32 0) bits)))
+    (sb-kernel:make-double-float hi lo))
+  #-sbcl (error 'core-syntax-error :message "IEEE-754 float bit deserialization requires SBCL"))
+
 (defun canonical-literal-value->sexpr (value)
   (if (floatp value)
-      (list :float-val
-            (if (typep value 'single-float) :single :double)
-            (numerator (rational value))
-            (denominator (rational value)))
+      (list :float-val (double-float->uint64-bits value))
       (list :scalar value)))
 
 (defun canonical-literal-value-from-sexpr (value-sexpr)
   (cond
-    ((and (consp value-sexpr) (= (length value-sexpr) 4) (eq (first value-sexpr) :float-val))
-     (destructuring-bind (tag kind num den) value-sexpr
-       (declare (ignore tag))
-       (coerce (/ num den) (if (eq kind :single) 'single-float 'double-float))))
+    ((and (consp value-sexpr) (= (length value-sexpr) 2) (eq (first value-sexpr) :float-val))
+     (uint64-bits->double-float (second value-sexpr)))
     ((and (consp value-sexpr) (= (length value-sexpr) 2) (eq (first value-sexpr) :scalar))
      (second value-sexpr))
     (t (error 'core-syntax-error :message "invalid canonical literal value"))))

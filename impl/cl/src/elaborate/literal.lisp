@@ -202,19 +202,25 @@
      state context value (force-semantic-value expected-type)
      depth span node)))
 
+(defun wrap-float32-literal-core (value span)
+  (make-core-app-group
+   :function (make-core-global :id "std:floatToFloat32" :span span)
+   :arguments (list (make-core-literal
+                     :kind :float
+                     :value (coerce value 'double-float)
+                     :span span))
+   :span span))
+
 (defun elaborate-float-literal-check (node)
-  (make-core-literal
-   :kind :float
-   :value (coerce (elaborate-parse-literal-value node) 'single-float)
-   :span (surface-span node)))
+  (wrap-float32-literal-core
+   (elaborate-parse-literal-value node)
+   (surface-span node)))
 
 (defun elaborate-negative-float-literal-check (node)
   (let ((operand (surface-prefix-operand node)))
-    (make-core-literal
-     :kind :float
-     :value (coerce (- (elaborate-parse-literal-value operand))
-                    'single-float)
-     :span (surface-span node))))
+    (wrap-float32-literal-core
+     (- (elaborate-parse-literal-value operand))
+     (surface-span node))))
 
 (defun elaborate-integer-literal-check (state context node expected-type)
   (let* ((value (parse-integer (surface-literal-lexeme node)))
