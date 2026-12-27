@@ -132,18 +132,21 @@
          (t nil))))
     (t nil)))
 
-(defun repl-doc-delimited (open close docs &key inner-space)
+(defun repl-doc-delimited (open close docs &key inner-space expand)
   (if (null docs)
       (fconcat (ftext open) (ftext close))
-      (let ((edge (if inner-space (fline) (fsoftline)))
-            (separator (fconcat (ftext ",") (fline))))
-        (fgroup
-         (fconcat
-          (ftext open)
-          (fnest 2
-                 (fconcat edge (fjoin separator docs)))
-          edge
-          (ftext close))))))
+      (let* ((edge (cond
+                     (expand (fhardline))
+                     (inner-space (fline))
+                     (t (fsoftline))))
+             (separator (fconcat (ftext ",") (if expand (fhardline) (fline))))
+             (doc (fconcat
+                   (ftext open)
+                   (fnest 2
+                          (fconcat edge (fjoin separator docs)))
+                   edge
+                   (ftext close))))
+        (if expand doc (fgroup doc)))))
 
 (defun repl-annotated-type-doc (term multiplicity)
   (fconcat (ftext (repl-multiplicity-prefix multiplicity))
@@ -214,17 +217,6 @@
         (fconcat (ftext name) (ftext ": ")
                  (repl-annotated-type-doc type multiplicity)))))
 
-(defun repl-delimited-list-doc (open close items)
-  (fgroup
-   (fconcat
-    (ftext open)
-    (fnest 2
-           (fconcat
-            (fsoftline)
-            (fjoin (fconcat (ftext ",") (fline)) items)))
-    (fsoftline)
-    (ftext close))))
-
 (defun repl-pi-group-doc (term &key force-explicit-parens)
   (let* ((all-binders (core-pi-group-binders term))
          (result-term (core-pi-group-result term))
@@ -272,7 +264,7 @@
                          (core-pi-group-p result-term)))
            (prefix
              (if implicit-docs
-                 (repl-delimited-list-doc "<" ">" implicit-docs)
+                 (repl-doc-delimited "<" ">" implicit-docs)
                  (fempty)))
            (result-doc
              (let ((*repl-binder-scope* scope))
@@ -298,13 +290,14 @@
                                      (ftext " ->")))
                            (t
                             (fconcat
-                             (repl-delimited-list-doc "(" ")" explicit-docs)
+                             (repl-doc-delimited "(" ")" explicit-docs)
                              (ftext " ->"))))))
-                   (fgroup
-                    (fconcat prefix explicit-text
-                             (fnest 2
-                                    (fconcat (fline)
-                                             result-doc))))))))
+                   (fconcat
+                    (fgroup (fconcat prefix explicit-text))
+                    (fgroup
+                     (fnest 2
+                            (fconcat (fline)
+                                     result-doc))))))))
       (if (eq outer-multiplicity :default)
           body
           (fconcat (ftext (repl-multiplicity-prefix outer-multiplicity))
@@ -343,18 +336,18 @@
           explicit-docs (nreverse explicit-docs))
     (let* ((prefix
              (if implicit-docs
-                 (repl-delimited-list-doc "<" ">" implicit-docs)
+                 (repl-doc-delimited "<" ">" implicit-docs)
                  (fempty)))
            (parameters
              (fconcat
-              (repl-delimited-list-doc "(" ")" explicit-docs)
+              (repl-doc-delimited "(" ")" explicit-docs)
               (ftext " =>")))
            (body
              (let ((*repl-binder-scope* scope))
                (repl-core-term-doc body-term))))
-      (fgroup
-       (fconcat
-        prefix parameters
+      (fconcat
+       (fgroup (fconcat prefix parameters))
+       (fgroup
         (fnest 2 (fconcat (fline) body)))))))
 
 (defun repl-record-value-doc (term)
@@ -445,7 +438,8 @@
                                 (ftext " proof ")
                                 (repl-doc-delimited "{" "}" proof-docs
                                                     :inner-space t)))))))
-          :inner-space t)))))
+          :inner-space t
+          :expand (>= (length constructors) 3))))))
 
 (defun repl-record-type-doc (term)
   (let ((fields (core-record-type-fields term))

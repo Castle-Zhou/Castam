@@ -5483,6 +5483,86 @@ z = A as Nt
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-rename-toplevel-record-only-replaces-name
+  (let* ((root (cli-temp-directory))
+         (main-path (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri main-path))
+         (server (castam::make-lsp-server :root-path root))
+         (source "mutual {
+  Field = {
+    name: String,
+    ty: Int
+  }
+
+  CoreTerm = choice {
+    RecordType(List(Field))
+  }
+}
+"))
+    (unwind-protect
+         (multiple-value-bind (def-l def-c)
+             (lsp-test-source-position source "Field = {")
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-notification
+                  "textDocument/didOpen"
+                  (castam::lsp-json-object
+                   "textDocument"
+                   (castam::lsp-json-object
+                    "uri" uri
+                    "version" 1
+                    "text" source)))
+                 (lsp-test-request
+                  1 "textDocument/prepareRename"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (castam::lsp-json-object
+                               "line" def-l "character" def-c)))
+                 (lsp-test-request
+                  2 "textDocument/rename"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (castam::lsp-json-object
+                               "line" def-l "character" def-c)
+                   "newName" "RecordField"))
+                 (lsp-test-request 3 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (flet ((by-id (id)
+                      (find id messages
+                            :key (lambda (m) (castam::json-object-get m "id"))
+                            :test #'equal)))
+               ;; prepareRename range must cover only "Field" (5 chars, single line)
+               (let* ((prep (castam::json-object-get (by-id 1) "result"))
+                      (range (castam::json-object-get prep "range"))
+                      (start (castam::json-object-get range "start"))
+                      (end (castam::json-object-get range "end")))
+                 (is (= def-l (castam::json-object-get start "line")))
+                 (is (= def-l (castam::json-object-get end "line")))
+                 (is (= 5 (- (castam::json-object-get end "character")
+                             (castam::json-object-get start "character")))))
+               ;; Every rename edit must be a single-line 5-char replacement of "Field"
+               (let* ((res (castam::json-object-get (by-id 2) "result"))
+                      (changes (castam::json-object-get res "changes"))
+                      (edits (castam::json-array-items
+                              (castam::json-object-get changes uri))))
+                 (is (= 2 (length edits)))
+                 (dolist (edit edits)
+                   (let* ((range (castam::json-object-get edit "range"))
+                          (start (castam::json-object-get range "start"))
+                          (end (castam::json-object-get range "end")))
+                     (is (= (castam::json-object-get start "line")
+                            (castam::json-object-get end "line")))
+                     (is (= 5 (- (castam::json-object-get end "character")
+                                 (castam::json-object-get start "character"))))
+                     (is (equal "RecordField"
+                                (castam::json-object-get edit "newText")))))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-constructor-named-payloads-in-hover-and-completion
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))

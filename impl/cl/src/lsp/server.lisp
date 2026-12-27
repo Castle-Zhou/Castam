@@ -3380,11 +3380,23 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
     (when (and path span)
       (list (source-path-key path) (lsp-span-key span)))))
 
+(defun lsp-entry-name-span (entry)
+  (let ((span (lsp-workspace-entry-span entry))
+        (name (lsp-workspace-entry-name entry)))
+    (if (and span (stringp name) (plusp (length name))
+             (or (null (span-end-line span))
+                 (> (span-end-line span) (span-start-line span))
+                 (> (- (span-end-column span) (span-start-column span))
+                    (length name))))
+        (prefix-span span (length name))
+        span)))
+
 (defun lsp-entry->occurrence (entry)
-  (let ((kind (lsp-workspace-entry-kind entry)))
+  (let ((kind (lsp-workspace-entry-kind entry))
+        (name-span (lsp-entry-name-span entry)))
     (make-semantic-occurrence
      :name (lsp-workspace-entry-name entry)
-     :span (lsp-workspace-entry-span entry)
+     :span name-span
      :path (lsp-workspace-entry-path entry)
      :target-kind
      (cond
@@ -3394,7 +3406,7 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
      :target-id (lsp-workspace-entry-id entry)
      :type nil
      :definition-path (lsp-workspace-entry-path entry)
-     :definition-span (lsp-workspace-entry-span entry))))
+     :definition-span name-span)))
 
 (defun lsp-target-at-position (server analysis source line character
                                &optional path)
@@ -3516,7 +3528,7 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
                 (add-record
                  (lsp-workspace-entry-path entry)
                  (lsp-entry-source-text server entry)
-                 (lsp-workspace-entry-span entry)))))))
+                 (lsp-entry-name-span entry)))))))
       (nreverse records))))
 
 (defun lsp-record-location-object (server record)
