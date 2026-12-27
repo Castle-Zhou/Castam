@@ -5233,3 +5233,117 @@ MyList <- (A: Type) => choice { MyNil, MyCons(A, MyList(A)) }
                    (is (null (search "() ->" nil-val))))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-record-literal-field-completion-and-hover
+  ;; 1. Field completion inside { xx } returns xxx with kind 5 (Field) and detail Int
+  (let* ((source "a: { xxx: Int, yyy: Int } = { xx }")
+         (items (lsp-test-completion-items source 0 32))
+         (first-item (first items)))
+    (is (= 1 (length items)))
+    (is (equal "xxx" (castam::json-object-get first-item "label")))
+    (is (= 5 (castam::json-object-get first-item "kind")))
+    (is (equal "Int" (castam::json-object-get first-item "detail"))))
+  ;; 2. After assigning xxx, completion for yy returns yyy with kind 5
+  (let* ((source "a: { xxx: Int, yyy: Int } = { xxx = 1, yy }")
+         (items (lsp-test-completion-items source 0 41))
+         (first-item (first items)))
+    (is (= 1 (length items)))
+    (is (equal "yyy" (castam::json-object-get first-item "label")))
+    (is (= 5 (castam::json-object-get first-item "kind")))
+    (is (equal "Int" (castam::json-object-get first-item "detail"))))
+  ;; 3. Hover on xxx and yyy works in both record type annotation and record literal value
+  (let* ((root (cli-temp-directory))
+         (main-path (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri main-path))
+         (server (castam::make-lsp-server :root-path root))
+         (source "a: { xxx: Int, yyy: Int } = { xxx = 1, yyy = 2 }
+"))
+    (unwind-protect
+         (multiple-value-bind (t-xxx-l t-xxx-c)
+             (lsp-test-source-position source "xxx: Int")
+           (multiple-value-bind (t-yyy-l t-yyy-c)
+               (lsp-test-source-position source "yyy: Int")
+             (multiple-value-bind (v-xxx-l v-xxx-c)
+                 (lsp-test-source-position source "xxx = 1")
+               (multiple-value-bind (v-yyy-l v-yyy-c)
+                   (lsp-test-source-position source "yyy = 2")
+                 (multiple-value-bind (code messages error-output)
+                     (lsp-test-run-server
+                      server
+                      (list
+                       (lsp-test-notification
+                        "textDocument/didOpen"
+                        (castam::lsp-json-object
+                         "textDocument"
+                         (castam::lsp-json-object
+                          "uri" uri
+                          "version" 1
+                          "text" source)))
+                       (lsp-test-request
+                        1 "textDocument/hover"
+                        (castam::lsp-json-object
+                         "textDocument" (castam::lsp-json-object "uri" uri)
+                         "position" (castam::lsp-json-object
+                                     "line" t-xxx-l "character" t-xxx-c)))
+                       (lsp-test-request
+                        2 "textDocument/hover"
+                        (castam::lsp-json-object
+                         "textDocument" (castam::lsp-json-object "uri" uri)
+                         "position" (castam::lsp-json-object
+                                     "line" t-yyy-l "character" t-yyy-c)))
+                       (lsp-test-request
+                        3 "textDocument/hover"
+                        (castam::lsp-json-object
+                         "textDocument" (castam::lsp-json-object "uri" uri)
+                         "position" (castam::lsp-json-object
+                                     "line" v-xxx-l "character" v-xxx-c)))
+                       (lsp-test-request
+                        4 "textDocument/hover"
+                        (castam::lsp-json-object
+                         "textDocument" (castam::lsp-json-object "uri" uri)
+                         "position" (castam::lsp-json-object
+                                     "line" v-yyy-l "character" v-yyy-c)))
+                       (lsp-test-request 5 "shutdown")
+                       (lsp-test-notification "exit")))
+                   (declare (ignore code))
+                   (is (equal "" error-output))
+                   (flet ((hover-val (id)
+                            (let ((msg (find id messages
+                                             :key (lambda (m)
+                                                    (castam::json-object-get m "id"))
+                                             :test #'equal)))
+                              (castam::json-object-get
+                               (castam::json-object-get
+                                (castam::json-object-get msg "result")
+                                "contents")
+                               "value"))))
+                     (is (search "xxx: Int" (hover-val 1)))
+                     (is (search "yyy: Int" (hover-val 2)))
+                     (is (search "xxx: Int" (hover-val 3)))
+                     (is (search "yyy: Int" (hover-val 4)))))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-named-and-newtype-record-literal-field-completion
+  ;; Named record type inside mutual block with parse error on the value line
+  (let* ((source "mutual {
+  RecordEntry = { name: String, value: Int }
+  rec: RecordEntry = { nam }
+}
+")
+         (items (lsp-test-completion-items source 2 26))
+         (first-item (first items)))
+    (is (= 1 (length items)))
+    (is (equal "name" (castam::json-object-get first-item "label")))
+    (is (= 5 (castam::json-object-get first-item "kind")))
+    (is (equal "String" (castam::json-object-get first-item "detail"))))
+  ;; Newtype-wrapped record type still gets field completion in LSP
+  (let* ((source "User = newtype { username: String, age: Int }
+u: User = { user }
+")
+         (items (lsp-test-completion-items source 1 16))
+         (first-item (first items)))
+    (is (= 1 (length items)))
+    (is (equal "username" (castam::json-object-get first-item "label")))
+    (is (= 5 (castam::json-object-get first-item "kind")))
+    (is (equal "String" (castam::json-object-get first-item "detail")))))

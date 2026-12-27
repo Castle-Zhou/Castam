@@ -1199,6 +1199,16 @@
         (multiple-value-bind (type-core type-semantic multiplicity erased)
             (elaborate-binder-annotation state cur annotation key)
           (let ((relevance (if erased :erased :runtime)))
+            (record-semantic-occurrence
+             state
+             :name name
+             :span (prefix-span (surface-signature-span key) (length name))
+             :target-kind :field
+             :target-id name
+             :type type-semantic
+             :multiplicity (stored-multiplicity multiplicity)
+             :definition-span (surface-signature-span key)
+             :context cur)
             (push (make-core-field
                    :name name
                    :type type-core
@@ -1794,7 +1804,8 @@
                                node
                                :expected expected-type)))
     (elaborate-record-value-check-sequential
-     state context node expected-type bindings expected-fields)))
+     state context node expected-type bindings expected-fields
+     :record-field-occurrences-p t)))
 
 (defun safe-evaluate-core-in-env (state core env global-env)
   (handler-case

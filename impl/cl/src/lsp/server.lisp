@@ -2659,6 +2659,249 @@
                  (make-json-array :items items)))))))
       (t nil))))
 
+(defun lsp-record-brace-context (source line character)
+  "If cursor is at a field-key position inside a record literal '{ ... }',
+return (values open-brace-index prefix used-field-names)."
+  (let* ((cursor (lsp-position-to-char-index source line character))
+         (depth 0)
+         (open-brace nil)
+         (in-string nil)
+         (escaped nil))
+    (loop for i from (1- cursor) downto 0
+          for ch = (char source i)
+          do (cond
+               (escaped (setf escaped nil))
+               ((and in-string (char= ch #\\)) (setf escaped t))
+               ((char= ch #\") (setf in-string (not in-string)))
+               (in-string nil)
+               ((char= ch #\}) (incf depth))
+               ((char= ch #\{)
+                (if (zerop depth)
+                    (progn (setf open-brace i) (return))
+                    (decf depth)))))
+    (when open-brace
+      ;; Examine text from open-brace+1 to cursor to see if we're in key position
+      (let* ((segment (subseq source (1+ open-brace) cursor))
+             (seg-len (length segment))
+             (entry-start 0)
+             (brace-depth 0)
+             (paren-depth 0)
+             (bracket-depth 0)
+             (used-names nil)
+             (in-str nil)
+             (esc nil))
+        (flet ((record-entry (text)
+                 (let* ((trimmed (string-left-trim '(#\Space #\Tab #\NewLine #\Return) text))
+                        (eq-pos (position #\= trimmed)))
+                   (when eq-pos
+                     (let ((name (string-trim '(#\Space #\Tab #\NewLine #\Return)
+                                              (subseq trimmed 0 eq-pos))))
+                       (when (and (plusp (length name))
+                                  (every #'lsp-member-identifier-char-p name))
+                         (push name used-names)))))))
+          (loop for i from 0 below seg-len
+                for ch = (char segment i)
+                do (cond
+                     (esc (setf esc nil))
+                     ((and in-str (char= ch #\\)) (setf esc t))
+                     ((char= ch #\") (setf in-str (not in-str)))
+                     (in-str nil)
+                     ((char= ch #\{) (incf brace-depth))
+                     ((char= ch #\}) (when (plusp brace-depth) (decf brace-depth)))
+                     ((char= ch #\() (incf paren-depth))
+                     ((char= ch #\)) (when (plusp paren-depth) (decf paren-depth)))
+                     ((char= ch #\[) (incf bracket-depth))
+                     ((char= ch #\]) (when (plusp bracket-depth) (decf bracket-depth)))
+                     ((and (char= ch #\,)
+                           (zerop brace-depth)
+                           (zerop paren-depth)
+                           (zerop bracket-depth))
+                      (record-entry (subseq segment entry-start i))
+                      (setf entry-start (1+ i))))))
+        (let* ((tail (subseq segment entry-start))
+               (trimmed-tail (string-left-trim '(#\Space #\Tab #\NewLine #\Return) tail)))
+          (when (and (zerop brace-depth)
+                     (zerop paren-depth)
+                     (zerop bracket-depth)
+                     (every #'lsp-member-identifier-char-p trimmed-tail))
+            (values open-brace trimmed-tail used-names)))))))
+
+(defun lsp-surface-extract-record-fields (node all-bindings &optional visited)
+  (cond
+    ((null node) nil)
+    ((surface-combination-type-p node)
+     (loop for key in (surface-combination-type-keys node)
+           when (surface-signature-p key)
+             collect
+             (let* ((fname (surface-signature-name key))
+                    (annot (surface-signature-annotation key))
+                    (detail (and annot (lsp-surface-display annot)))
+                    (doc (surface-signature-documentation key)))
+               (list fname detail doc))))
+    ((surface-newtype-p node)
+     (lsp-surface-extract-record-fields
+      (surface-newtype-type node) all-bindings visited))
+    ((surface-variable-p node)
+     (let ((target-name (surface-variable-name node)))
+       (unless (member target-name visited :test #'string=)
+         (let ((target (cdr (assoc target-name all-bindings :test #'string=))))
+           (when target
+             (lsp-surface-extract-record-fields
+              target all-bindings (cons target-name visited)))))))
+    (t nil)))
+
+(defun lsp-collect-surface-type-bindings (program)
+  (let ((bindings nil))
+    (labels ((visit (node)
+               (when node
+                 (cond
+                   ((surface-mutual-p node)
+                    (dolist (item (surface-mutual-items node))
+                      (visit item)))
+                   ((surface-binding-p node)
+                    (let ((name (surface-binding-name node)))
+                      (when (and name (plusp (length name)))
+                        (push (cons name (surface-binding-value node))
+                              bindings))))))))
+      (when program
+        (dolist (item (surface-program-items program))
+          (visit item))))
+    bindings))
+
+(defun lsp-surface-record-fields-for-name (source type-name &optional skip-line)
+  (when (and (stringp type-name) (plusp (length type-name)))
+    (let* ((cleaned (if (integerp skip-line)
+                        (lsp-doc-blank-line source skip-line)
+                        source))
+           (program (handler-case
+                        (multiple-value-bind (p docs le pe)
+                            (parse-program-recovering-raw cleaned)
+                          (declare (ignore docs le pe))
+                          p)
+                      (error () nil)))
+           (bindings (lsp-collect-surface-type-bindings program))
+           (target (cdr (assoc type-name bindings :test #'string=))))
+      (when target
+        (lsp-surface-extract-record-fields target bindings (list type-name))))))
+
+(defun lsp-record-expected-fields-before-brace (server document source open-brace &optional cursor-line)
+  "Extract expected record field descriptors (list of (name detail doc)) for a '{' at OPEN-BRACE."
+  (let* ((before (string-right-trim '(#\Space #\Tab #\NewLine #\Return)
+                                    (subseq source 0 open-brace)))
+         (blen (length before)))
+    (when (and (plusp blen)
+               (char= (char before (1- blen)) #\=))
+      (let* ((lhs-end (1- blen))
+             (lhs-before-eq
+               (string-right-trim '(#\Space #\Tab #\NewLine #\Return)
+                                  (subseq before 0 lhs-end)))
+             (colon-pos nil)
+             (brace-depth 0)
+             (paren-depth 0))
+        ;; Find the top-level ':' for the enclosing binding's annotation
+        (loop for i from (1- (length lhs-before-eq)) downto 0
+              for ch = (char lhs-before-eq i)
+              do (cond
+                   ((char= ch #\}) (incf brace-depth))
+                   ((char= ch #\{) (when (plusp brace-depth) (decf brace-depth)))
+                   ((char= ch #\)) (incf paren-depth))
+                   ((char= ch #\() (when (plusp paren-depth) (decf paren-depth)))
+                   ((and (char= ch #\NewLine)
+                         (zerop brace-depth)
+                         (zerop paren-depth))
+                    (return))
+                   ((and (char= ch #\:)
+                         (zerop brace-depth)
+                         (zerop paren-depth))
+                    (setf colon-pos i)
+                    (return))))
+        (let ((type-text
+                (when colon-pos
+                  (string-trim '(#\Space #\Tab #\NewLine #\Return)
+                               (subseq lhs-before-eq (1+ colon-pos))))))
+          (cond
+            ;; Inline record type annotation: a: { xxx: Int, yyy: Int } = { ... }
+            ((and type-text
+                  (>= (length type-text) 2)
+                  (char= (char type-text 0) #\{))
+             (let* ((probe (format nil "__t = ~A" type-text))
+                    (prog (handler-case
+                              (multiple-value-bind (p docs le pe)
+                                  (parse-program-recovering-raw probe)
+                                (declare (ignore docs le pe))
+                                p)
+                            (error () nil)))
+                    (item (and prog (first (surface-program-items prog))))
+                    (rec (and (surface-binding-p item)
+                              (surface-binding-value item))))
+               (lsp-surface-extract-record-fields rec nil nil)))
+            ;; Named record type or newtype: a: RecordEntry = { ... } or separated signature
+            (t
+             (let* ((index (lsp-server-workspace server))
+                    (module-name (lsp-document-module-name document))
+                    (lookup-name
+                      (or (and type-text (plusp (length type-text)) type-text)
+                          (let ((bname (string-trim
+                                        '(#\Space #\Tab #\NewLine #\Return)
+                                        lhs-before-eq)))
+                            (when (and (plusp (length bname))
+                                       (every #'lsp-member-identifier-char-p bname))
+                              bname))))
+                    (surface-fields
+                      (and lookup-name
+                           (lsp-surface-record-fields-for-name
+                            source lookup-name cursor-line)))
+                    (entries (and (null surface-fields)
+                                  lookup-name
+                                  (lsp-resolve-workspace-entries index lookup-name)))
+                    (entry (first entries))
+                    (fields
+                      (when entry
+                        (or (lsp-record-fields-from-core-type
+                             (lsp-workspace-entry-expansion entry) index)
+                            (lsp-record-fields-from-core-type
+                             (lsp-workspace-entry-signature entry) index)))))
+               (or surface-fields
+                   (when fields
+                     (loop for field in fields
+                           collect
+                           (list (core-field-name field)
+                                 (lsp-format-core-signature
+                                  (core-field-type field) module-name)
+                                 nil))))))))))))
+
+(defun lsp-record-field-completion-result (server document source line character)
+  (multiple-value-bind (open-brace prefix used-names)
+      (lsp-record-brace-context source line character)
+    (when open-brace
+      (let ((fields (lsp-record-expected-fields-before-brace
+                     server document source open-brace line)))
+        (when fields
+          (let ((items nil))
+            (dolist (field fields)
+              (let ((name (first field))
+                    (detail (second field))
+                    (doc (third field)))
+                (when (and (not (member name used-names :test #'string=))
+                           (lsp-prefix-match-p prefix name))
+                  (let ((members (list (cons "label" name)
+                                       (cons "kind" 5))))
+                    (when detail
+                      (setf members
+                            (append members (list (cons "detail" detail)))))
+                    (when (and doc (plusp (length doc)))
+                      (let ((rendered (render-doc-comment-markdown doc)))
+                        (when (and rendered (plusp (length rendered)))
+                          (setf members
+                                (append members
+                                        (list (cons "documentation"
+                                                    (lsp-json-object
+                                                     "kind" "markdown"
+                                                     "value" rendered))))))))
+                    (push (make-json-object :members members) items)))))
+            (when items
+              (make-json-array :items (nreverse items)))))))))
+
 (defun lsp-completion-result (server params)
   (multiple-value-bind (uri line character)
       (lsp-params-document-and-position params)
@@ -2673,6 +2916,13 @@
                           source line character))))
               (when doc-completion
                 (return-from lsp-completion-result doc-completion)))
+            (let ((record-field-completion
+                    (and (integerp line) (integerp character)
+                         (lsp-record-field-completion-result
+                          server document source line character))))
+              (when record-field-completion
+                (return-from lsp-completion-result
+                  record-field-completion)))
             (multiple-value-bind (module-prefix module-path-p)
                 (lsp-module-path-completion-context source line character)
               (when module-path-p
