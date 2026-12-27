@@ -214,6 +214,17 @@
         (fconcat (ftext name) (ftext ": ")
                  (repl-annotated-type-doc type multiplicity)))))
 
+(defun repl-delimited-list-doc (open close items)
+  (fgroup
+   (fconcat
+    (ftext open)
+    (fnest 2
+           (fconcat
+            (fsoftline)
+            (fjoin (fconcat (ftext ",") (fline)) items)))
+    (fsoftline)
+    (ftext close))))
+
 (defun repl-pi-group-doc (term &key force-explicit-parens)
   (let* ((all-binders (core-pi-group-binders term))
          (result-term (core-pi-group-result term))
@@ -261,10 +272,7 @@
                          (core-pi-group-p result-term)))
            (prefix
              (if implicit-docs
-                 (fconcat
-                  (ftext "<")
-                  (fjoin (ftext ", ") implicit-docs)
-                  (ftext ">"))
+                 (repl-delimited-list-doc "<" ">" implicit-docs)
                  (fempty)))
            (result-doc
              (let ((*repl-binder-scope* scope))
@@ -290,9 +298,8 @@
                                      (ftext " ->")))
                            (t
                             (fconcat
-                             (ftext "(")
-                             (fjoin (ftext ", ") explicit-docs)
-                             (ftext ") ->"))))))
+                             (repl-delimited-list-doc "(" ")" explicit-docs)
+                             (ftext " ->"))))))
                    (fgroup
                     (fconcat prefix explicit-text
                              (fnest 2
@@ -336,16 +343,12 @@
           explicit-docs (nreverse explicit-docs))
     (let* ((prefix
              (if implicit-docs
-                 (fconcat
-                  (ftext "<")
-                  (fjoin (ftext ", ") implicit-docs)
-                  (ftext ">"))
+                 (repl-delimited-list-doc "<" ">" implicit-docs)
                  (fempty)))
            (parameters
              (fconcat
-              (ftext "(")
-              (fjoin (ftext ", ") explicit-docs)
-              (ftext ") =>")))
+              (repl-delimited-list-doc "(" ")" explicit-docs)
+              (ftext " =>")))
            (body
              (let ((*repl-binder-scope* scope))
                (repl-core-term-doc body-term))))
