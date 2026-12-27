@@ -173,7 +173,7 @@
               "name": "punctuation.definition.pattern.ctm"
             },
             "2": {
-              "name": "entity.name.type.constructor.ctm"
+              "name": "variable.other.enummember.ctm"
             }
           }
         }

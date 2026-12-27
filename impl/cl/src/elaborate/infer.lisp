@@ -425,7 +425,8 @@
         (resolve-ready-constraints state)
         (nreverse proof-cores)))))
 
-(defun elaborate-unique-constructor-term (state context name arguments span node)
+(defun elaborate-unique-constructor-term
+    (state context name arguments span node &optional name-span)
   (let* ((entry (lookup-unique-constructor state name)))
     (unless entry
       (return-from elaborate-unique-constructor-term nil))
@@ -535,6 +536,13 @@
                (proof-cores
                  (elaborate-constructor-proof-arguments
                   state context owner-type spec runtime-cores span node)))
+          (record-semantic-occurrence
+           state :name name :span (or name-span span)
+           :target-kind :constructor
+           :target-id (unique-constructor-entry-unique-id entry)
+           :type (constructor-callable-type
+                  state context owner-type spec payload-types)
+           :context context)
           (values
            (make-core-constructor
             :owner owner
@@ -3652,7 +3660,8 @@
                    (lookup-unique-constructor state name))
           (multiple-value-bind (core type)
               (elaborate-unique-constructor-term
-               state context name arguments (surface-span node) node)
+               state context name arguments (surface-span node) node
+               (surface-span function-surface))
             (return-from elaborate-application-infer
               (values core type))))))
     (let ((occurrences-before

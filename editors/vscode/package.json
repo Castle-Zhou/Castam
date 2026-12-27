@@ -118,7 +118,7 @@
             "keyword.operator.ctm"
           ],
           "constructor": [
-            "meta.function-call.constructor.ctm"
+            "variable.other.enummember.ctm"
           ]
         }
       }

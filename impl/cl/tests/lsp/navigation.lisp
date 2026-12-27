@@ -4895,3 +4895,58 @@ badSeq: List(Int) = [1, \"a\"]"))
                  (is (member "CoreTerm" labels :test #'string=))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-semantic-tokens-inferred-unique-constructor-application
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "r = {
+  x = S(Z),
+  y = S(S(Z))
+}
+"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/semanticTokens/full"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)))
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((resp (find 1 messages
+                              :key (lambda (m) (castam::json-object-get m "id"))
+                              :test #'equal))
+                  (data (castam::json-array-items
+                         (castam::json-object-get
+                          (castam::json-object-get resp "result") "data")))
+                  (ctor-idx (castam::lsp-token-type-index "constructor"))
+                  (line 0)
+                  (col 0)
+                  (s-tokens nil))
+             (loop for (dl dc len tid mod) on data by (lambda (l) (nthcdr 5 l))
+                   do (incf line dl)
+                      (setf col (if (zerop dl) (+ col dc) dc))
+                      (let* ((ls (castam::source-line-start-index source (1+ line)))
+                             (txt (subseq source (+ ls col) (+ ls col len))))
+                        (when (or (string= txt "S") (string= txt "Z"))
+                          (push (list (1+ line) col txt tid) s-tokens))))
+             ;; All 3 S occurrences and both Z occurrences must have constructor token type
+             (is (= 5 (length s-tokens)))
+             (dolist (tok s-tokens)
+               (is (= ctor-idx (fourth tok))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
