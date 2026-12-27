@@ -6511,6 +6511,178 @@
             (declare (ignore lambda-type))
             (values lambda-core pi-semantic)))))))
 
+(defun mutual-recursive-node-keys (keys edges-fn)
+  "Given node KEYS and EDGES-FN returning neighbor keys, return a hash-table
+marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
+  (let ((index-map (make-hash-table :test #'equal))
+        (lowlink-map (make-hash-table :test #'equal))
+        (on-stack (make-hash-table :test #'equal))
+        (recursive (make-hash-table :test #'equal))
+        (stack nil)
+        (next-index 0))
+    (labels ((strongconnect (v)
+               (setf (gethash v index-map) next-index
+                     (gethash v lowlink-map) next-index
+                     (gethash v on-stack) t)
+               (incf next-index)
+               (push v stack)
+               (dolist (w (funcall edges-fn v))
+                 (cond
+                   ((null (gethash w index-map))
+                    (strongconnect w)
+                    (setf (gethash v lowlink-map)
+                          (min (gethash v lowlink-map)
+                               (gethash w lowlink-map))))
+                   ((gethash w on-stack)
+                    (setf (gethash v lowlink-map)
+                          (min (gethash v lowlink-map)
+                               (gethash w index-map))))))
+               (when (= (gethash v lowlink-map) (gethash v index-map))
+                 (let ((scc nil))
+                   (loop
+                     (let ((w (pop stack)))
+                       (remhash w on-stack)
+                       (push w scc)
+                       (when (equal w v) (return))))
+                   (cond
+                     ((> (length scc) 1)
+                      (dolist (k scc)
+                        (setf (gethash k recursive) t)))
+                     ((member v (funcall edges-fn v) :test #'equal)
+                      (setf (gethash v recursive) t)))))))
+      (dolist (k keys)
+        (unless (gethash k index-map)
+          (strongconnect k))))
+    recursive))
+
+(defun core-term-references-free-var-p (term target &optional (depth 0))
+  "Return T if core TERM references de Bruijn variable (+ TARGET DEPTH)."
+  (when term
+    (typecase term
+      (core-var (= (core-var-index term) (+ target depth)))
+      (core-global nil)
+      (core-literal nil)
+      (core-meta nil)
+      (core-universe
+       (core-term-references-free-var-p (core-universe-level term) target depth))
+      (core-pi-group
+       (let ((d depth))
+         (or (loop for b in (core-pi-group-binders term)
+                   thereis (prog1 (core-term-references-free-var-p
+                                   (core-binder-type b) target d)
+                             (incf d)))
+             (core-term-references-free-var-p
+              (core-pi-group-result term) target d))))
+      (core-lam-group
+       (let ((d depth))
+         (or (loop for b in (core-lam-group-binders term)
+                   thereis (prog1 (core-term-references-free-var-p
+                                   (core-binder-type b) target d)
+                             (incf d)))
+             (core-term-references-free-var-p
+              (core-lam-group-body term) target d))))
+      (core-app-group
+       (or (core-term-references-free-var-p
+            (core-app-group-function term) target depth)
+           (some (lambda (a)
+                   (core-term-references-free-var-p a target depth))
+                 (core-app-group-arguments term))))
+      (core-record-type
+       (let ((d depth))
+         (loop for f in (core-record-type-fields term)
+               thereis (prog1 (core-term-references-free-var-p
+                               (core-field-type f) target d)
+                         (incf d)))))
+      (core-record-value
+       (some (lambda (e)
+               (core-term-references-free-var-p
+                (core-record-entry-value e) target depth))
+             (core-record-value-entries term)))
+      (core-projection
+       (core-term-references-free-var-p
+        (core-projection-object term) target depth))
+      (core-let
+       (or (core-term-references-free-var-p
+            (core-let-value term) target depth)
+           (and (core-let-binder term)
+                (core-term-references-free-var-p
+                 (core-binder-type (core-let-binder term)) target depth))
+           (core-term-references-free-var-p
+            (core-let-body term) target (1+ depth))))
+      (core-choice
+       (some (lambda (spec)
+               (some (lambda (pt)
+                       (core-term-references-free-var-p pt target depth))
+                     (core-constructor-spec-payload-types spec)))
+             (core-choice-constructors term)))
+      (core-constructor
+       (or (core-term-references-free-var-p
+            (core-constructor-owner term) target depth)
+           (some (lambda (a)
+                   (core-term-references-free-var-p a target depth))
+                 (core-constructor-arguments term))))
+      (core-case
+       (or (core-term-references-free-var-p
+            (core-case-scrutinee term) target depth)
+           (core-term-references-free-var-p
+            (core-case-scrutinee-type term) target depth)
+           (core-term-references-free-var-p
+            (core-case-result-type term) target depth)
+           (core-term-references-free-var-p
+            (core-case-motive term) target depth)
+           (some (lambda (alt)
+                   (let ((d (+ depth
+                               (length (core-case-alternative-index-binders alt))
+                               (length (core-case-alternative-binders alt)))))
+                     (core-term-references-free-var-p
+                      (core-case-alternative-body alt) target d)))
+                 (core-case-alternatives term))))
+      (core-rec-group
+       (let* ((ents (core-rec-group-entries term))
+              (n (length ents)))
+         (or (some (lambda (e)
+                     (core-term-references-free-var-p
+                      (core-rec-entry-type e) target depth))
+                   ents)
+             (some (lambda (e)
+                     (core-term-references-free-var-p
+                      (core-rec-entry-body e) target (+ depth n)))
+                   ents))))
+      (core-newtype
+       (core-term-references-free-var-p
+        (core-newtype-underlying term) target depth))
+      (core-coerce
+       (core-term-references-free-var-p (core-coerce-term term) target depth))
+      (core-multiplicity
+       (core-term-references-free-var-p
+        (core-multiplicity-type term) target depth))
+      (core-refl
+       (or (core-term-references-free-var-p (core-refl-type term) target depth)
+           (core-term-references-free-var-p (core-refl-value term) target depth)))
+      (core-rewrite
+       (or (core-term-references-free-var-p (core-rewrite-motive term) target depth)
+           (core-term-references-free-var-p (core-rewrite-proof term) target depth)
+           (core-term-references-free-var-p (core-rewrite-value term) target depth)))
+      (core-acc
+       (or (some (lambda (ty) (core-term-references-free-var-p ty target depth))
+                 (core-acc-types term))
+           (core-term-references-free-var-p (core-acc-relation term) target depth)
+           (some (lambda (idx) (core-term-references-free-var-p idx target depth))
+                 (core-acc-indices term))))
+      (core-acc-intro
+       (or (some (lambda (ty) (core-term-references-free-var-p ty target depth))
+                 (core-acc-intro-types term))
+           (core-term-references-free-var-p (core-acc-intro-relation term) target depth)
+           (some (lambda (idx) (core-term-references-free-var-p idx target depth))
+                 (core-acc-intro-indices term))
+           (core-term-references-free-var-p (core-acc-intro-below term) target depth)))
+      (core-wf-rec
+       (or (core-term-references-free-var-p (core-wf-rec-evidence term) target depth)
+           (core-term-references-free-var-p (core-wf-rec-step term) target depth)
+           (some (lambda (idx) (core-term-references-free-var-p idx target depth))
+                 (core-wf-rec-indices term))))
+      (t nil))))
+
 (defun elaborate-mutual-infer (state context node)
   (let ((signature-items nil)
         (bindings nil)
@@ -6621,13 +6793,43 @@
                      :body body-core
                      :span (surface-binding-span binding))
                     core-entries)))
-          (let* ((group-core
-                   (make-core-rec-group
-                    :entries (nreverse core-entries)
-                    :span (surface-span node)))
-                 (group-type
-                   (infer-core-term global-env context group-core)))
-            (values group-core group-type)))))))
+          (let* ((ordered-core-entries (nreverse core-entries))
+                 (n (length ordered-core-entries))
+                 (value-indices
+                   (loop for entry in entries
+                         for idx from 0
+                         unless (core-type-level-result-p (second entry))
+                           collect idx))
+                 (recursive-indices
+                   (mutual-recursive-node-keys
+                    value-indices
+                    (lambda (u)
+                      (let ((body (core-rec-entry-body
+                                   (nth u ordered-core-entries))))
+                        (loop for v in value-indices
+                              when (core-term-references-free-var-p
+                                    body (- n 1 v))
+                                collect v))))))
+            (dolist (idx value-indices)
+              (when (gethash idx recursive-indices)
+                (let* ((entry (nth idx entries))
+                       (name (first entry))
+                       (binding (fourth entry)))
+                  (unless (surface-binding-recursive-p binding)
+                    (elaborate-fail
+                     :invalid-recursion
+                     (format nil
+                             "recursive definition ~S in mutual block must use '<-'"
+                             name)
+                     binding
+                     :details (list :name name))))))
+            (let* ((group-core
+                     (make-core-rec-group
+                      :entries ordered-core-entries
+                      :span (surface-span node)))
+                   (group-type
+                     (infer-core-term global-env context group-core)))
+              (values group-core group-type))))))))
 
 (defun section-synthetic-lambda (node)
   (let ((span (surface-span node)))
@@ -9295,6 +9497,35 @@
                                     (format nil "~A:$mutual~D"
                                             module-name
                                             (incf (elaboration-state-choice-counter state))))))
+                   ;; Every non-type binding participating in a value-level recursive SCC must use '<-'
+                   (let* ((value-defs
+                            (remove-if #'core-definition-type-level-p zonked-defs))
+                          (value-ids (mapcar #'core-definition-id value-defs))
+                          (value-map (make-hash-table :test #'equal)))
+                     (dolist (def value-defs)
+                       (setf (gethash (core-definition-id def) value-map) def))
+                     (let ((recursive-ids
+                             (mutual-recursive-node-keys
+                              value-ids
+                              (lambda (uid)
+                                (let ((body (core-definition-body
+                                             (gethash uid value-map))))
+                                  (loop for vid in value-ids
+                                        when (and body
+                                                  (core-term-contains-global-p
+                                                   body vid))
+                                          collect vid))))))
+                       (dolist (desc descriptors)
+                         (let ((id (getf desc :id)))
+                           (when (and (gethash id recursive-ids)
+                                      (not (getf desc :recursive-p)))
+                             (elaborate-fail
+                              :invalid-recursion
+                              (format nil
+                                      "recursive definition ~S in mutual block must use '<-'"
+                                      (getf desc :name))
+                              (getf desc :binding)
+                              :details (list :name (getf desc :name))))))))
                    (when group-id
                      (dolist (def zonked-defs)
                        (setf (core-definition-mutual-group-id def) group-id)))

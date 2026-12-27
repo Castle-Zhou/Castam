@@ -1957,3 +1957,96 @@ mutual {
                (castam::elaboration-state-names state) "x")))
     (is (null (castam::lookup-core-definition
                (castam::elaboration-state-global-env state) "main:x")))))
+
+(test elaborate-mutual-recursive-value-requires-arrow
+  ;; 1. Top-level mutual functions using '=' instead of '<-' rejected
+  (is (eq :invalid-recursion
+          (elab-code "
+mutual {
+  even: Nat -> Bool
+  even = n => match (n) {
+    @Z => True,
+    @S(k) => odd(k)
+  }
+
+  odd: Nat -> Bool
+  odd = n => match (n) {
+    @Z => False,
+    @S(k) => even(k)
+  }
+}
+")))
+  ;; 2. Asymmetric '=' and '<-' in mutual cycle still rejected
+  (let ((diag (elab-diagnostic "
+mutual {
+  even: Nat -> Bool
+  even = n => match (n) {
+    @Z => True,
+    @S(k) => odd(k)
+  }
+
+  odd: Nat -> Bool
+  odd <- n => match (n) {
+    @Z => False,
+    @S(k) => even(k)
+  }
+}
+")))
+    (is (eq :invalid-recursion (castam::diagnostic-code diag)))
+    (is (search "\"even\"" (castam::diagnostic-message diag))))
+  ;; 3. Self-recursive function using '=' inside mutual rejected
+  (is (eq :invalid-recursion
+          (elab-code "
+mutual {
+  f: Nat -> Nat
+  f = n => f(n)
+}
+")))
+  ;; 4. Function mutually recursive with impl inside mutual must use '<-'
+  (let ((diag (elab-diagnostic "
+mutual {
+  Tree <- choice { Tip(Int), Node(Tree) }
+
+  eqHelper: (Tree, Tree) -> Bool
+  eqHelper = (a, b) => eq(a, b)
+
+  impl Eq(Tree) = {
+    eq = (a, b) => match (a, b) {
+      (@Tip(x), @Tip(y)) => eq(x, y),
+      (@Node(x), @Node(y)) => eqHelper(x, y),
+      _ => False
+    }
+  }
+}
+")))
+    (is (eq :invalid-recursion (castam::diagnostic-code diag)))
+    (is (search "\"eqHelper\"" (castam::diagnostic-message diag))))
+  ;; 5. Non-recursive helper using '=' alongside recursive '<-' function is allowed
+  (is (castam:checked-program-p
+       (elab-ok "
+mutual {
+  baseVal: Int = 1
+
+  countDown: total (Nat -> Int)
+  countDown <- n => match (n) {
+    @Z => baseVal,
+    @S(k) => countDown(k)
+  }
+}
+")))
+  ;; 6. Expression-level mutual functions using '=' instead of '<-' rejected
+  (is (eq :invalid-recursion
+          (elab-code "
+c = mutual {
+  even: Nat -> Bool,
+  even = n => match (n) {
+    @Z => True,
+    @S(k) => odd(k)
+  },
+  odd: Nat -> Bool,
+  odd = n => match (n) {
+    @Z => False,
+    @S(k) => even(k)
+  }
+}
+"))))
