@@ -6570,3 +6570,259 @@ step: () -> LexState = () =>
     (is (= 1 (length items)))
     (is (equal "col" (castam::json-object-get first-item "label")))
     (is (= 5 (castam::json-object-get first-item "kind")))))
+
+(test lsp-empty-match-non-exhaustive-and-quickfix
+  ;; Exact editor scenario: empty multiline `match (lexer.chars) {\n\n}`
+  ;; must report :non-exhaustive-pattern (no parse error, no missing definition)
+  ;; and offer Quick Fix inserting all missing branches cleanly inside `{ ... }`.
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "LexState = { chars: List(Char) }
+
+skipWhiteSpaces: LexState -> LexState
+skipWhiteSpaces = lexer =>
+  match (lexer.chars) {
+
+  }
+
+export { LexState }
+"))
+    (unwind-protect
+         (progn
+           (cli-write-file root "main.ctm" source)
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-initialize-request root)
+                 (lsp-test-open-message uri source)
+                 (lsp-test-code-action-source-request
+                  1 uri source "match (lexer.chars)" "match (lexer.chars)" "quickfix")
+                 (lsp-test-request 2 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (let* ((analysis (gethash uri (castam::lsp-server-analyses server)))
+                    (diags (castam:analysis-result-diagnostics analysis)))
+               (is (= 1 (length diags)))
+               (is (eq :non-exhaustive-pattern
+                       (castam:diagnostic-code (first diags)))))
+             (let* ((actions (lsp-test-code-action-result messages 1))
+                    (action (lsp-test-action-by-title actions "missing branch")))
+               (is (not (null action)))
+               (when action
+                 (let ((updated (lsp-test-apply-action-edits source action uri)))
+                   (is (search "match (lexer.chars) {" updated))
+                   (is (search "@Nil => ?" updated))
+                   (is (search "@Cons(" updated))
+                   (multiple-value-bind (prog parse-diags)
+                       (castam::parse-source-recovering updated)
+                     (is (castam::surface-program-p prog))
+                     (is (null parse-diags))))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-incomplete-let-local-completion-and-match-at-completion
+  ;; 1. Exact screenshot 1: unfinished `let next = lexerAdvance(c, { ...lexer })`
+  ;;    (missing `in`) must still suggest local `lexer`, `c`, `rest` and NOT `next`.
+  (let* ((source "LexState = { chars: List(Char), line: Nat, col: Nat }
+lexerAdvance = (c: Char, lexer: LexState) => lexer
+skipWhiteSpaces: LexState -> LexState
+skipWhiteSpaces = lexer =>
+  match (lexer.chars) {
+    @Nil => lexer,
+    @Cons(c, rest) =>
+      let next = lexerAdvance(c, { ...lexer })
+  }
+")
+         (items (lsp-test-completion-items source 7 43))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (member "lexer" labels :test #'string=))
+    (is (not (member "next" labels :test #'string=))))
+  (let* ((source "LexState = { chars: List(Char), line: Nat, col: Nat }
+lexerAdvance = (c: Char, lexer: LexState) => lexer
+skipWhiteSpaces: LexState -> LexState
+skipWhiteSpaces = lexer =>
+  match (lexer.chars) {
+    @Nil => lexer,
+    @Cons(c, rest) =>
+      let next = lexerAdvance(c, { ...lexer, chars = res })
+  }
+")
+         (items (lsp-test-completion-items source 7 56))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (member "rest" labels :test #'string=))
+    (is (not (member "next" labels :test #'string=))))
+  ;; Sibling match branch binder must NOT leak into subsequent branch
+  (let* ((source "Sexpr = choice { Sym(String), Str(String) }
+f: Sexpr -> String
+f = x =>
+  match (x) {
+    @Sym(staleName) => staleName,
+    @Str(liveName) =>
+      let y = st
+  }
+")
+         (items (lsp-test-completion-items source 6 16))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (not (member "staleName" labels :test #'string=))))
+  ;; 2. Exact screenshot 2: `@` inside `match (lexer.chars) { @ }` must resolve
+  ;;    `lexer.chars : List(Char)` and suggest ONLY `Nil` and `Cons` (not unrelated `Sexpr`).
+  (let* ((source "Sexpr = choice { Sym(String), Str(String) }
+LexState = { chars: List(Char), line: Nat, col: Nat }
+skipWhiteSpaces: LexState -> LexState
+skipWhiteSpaces = lexer =>
+  match (lexer.chars) {
+    @
+  }
+")
+         (items (lsp-test-completion-items source 5 5))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (= 2 (length labels)))
+    (is (member "Nil" labels :test #'string=))
+    (is (member "Cons" labels :test #'string=))
+    (is (not (member "Sym" labels :test #'string=))))
+  ;; 3. `@` inside `match (m) { @ }` with annotated param `m: Maybe(Int)` suggests Some & None
+  (let* ((source "f = (m: Maybe(Int)) =>
+  match (m) {
+    @
+  }
+")
+         (items (lsp-test-completion-items source 2 5))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (= 2 (length labels)))
+    (is (member "Some" labels :test #'string=))
+    (is (member "None" labels :test #'string=))))
+
+(test lsp-pattern-at-completion-all-contexts
+  ;; 1. Top-level `<|` function (first branch & subsequent `<|` branch, including `let ... in` in prior branch)
+  (let* ((source "Token = choice { TokA, TokB }
+Sexpr = choice { Sym(String), Str(String), SList(List(Sexpr)) }
+showSexpr: Sexpr -> String
+showSexpr <-
+  @Sym(s) => let y = s in y
+  <| @
+")
+         (items (lsp-test-completion-items source 5 6))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (= 3 (length labels)))
+    (is (member "Sym" labels :test #'string=))
+    (is (member "Str" labels :test #'string=))
+    (is (member "SList" labels :test #'string=))
+    (is (not (member "TokA" labels :test #'string=))))
+  ;; 2. First branch right after `<-` and single-line inline signature `fn: T = @`
+  (let* ((source "Token = choice { TokA, TokB }
+Sexpr = choice { Sym(String), Str(String) }
+showSexpr: Sexpr -> String <- @
+")
+         (items (lsp-test-completion-items source 2 31))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (= 2 (length labels)))
+    (is (member "Sym" labels :test #'string=))
+    (is (member "Str" labels :test #'string=)))
+  ;; 3. Multi-param `<|` function tuple pattern resolves second parameter type
+  (let* ((source "Token = choice { TokA, TokB }
+Sexpr = choice { Sym(String), Str(String) }
+combine: (Sexpr, Maybe(Int)) -> String
+combine <-
+  (@Sym(s), @)
+")
+         (items (lsp-test-completion-items source 4 13))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (= 2 (length labels)))
+    (is (member "Some" labels :test #'string=))
+    (is (member "None" labels :test #'string=)))
+  ;; 4. `let! ... = expr else! { @ }` resolves scrutinee expression `expr`
+  (let* ((source "Token = choice { TokA, TokB }
+f = (m: Maybe(Int)) =>
+  let! @Some(x) = m else! {
+    @
+  } in x
+")
+         (items (lsp-test-completion-items source 3 5))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (= 2 (length labels)))
+    (is (member "Some" labels :test #'string=))
+    (is (member "None" labels :test #'string=)))
+  ;; 5. Pipeline `expr |> (@)` resolves piped expression `expr`
+  (let* ((source "Token = choice { TokA, TokB }
+f = (m: Maybe(Int)) =>
+  m |> (@)
+")
+         (items (lsp-test-completion-items source 2 9))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (= 2 (length labels)))
+    (is (member "Some" labels :test #'string=))
+    (is (member "None" labels :test #'string=)))
+  ;; 6. `<|` function inside `mutual { ... }` still resolves its signature
+  (let* ((source "Token = choice { TokA, TokB }
+Sexpr = choice { Sym(String), Str(String) }
+mutual {
+  showSexpr: Sexpr -> String
+  showSexpr <-
+    @
+}
+")
+         (items (lsp-test-completion-items source 5 5))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (= 2 (length labels)))
+    (is (member "Sym" labels :test #'string=))
+    (is (member "Str" labels :test #'string=))))
+
+(test lsp-recursive-binding-self-completion
+  ;; 1. Exact screenshot: recursive `<-` function with an elaboration error in its body
+  ;;    must still suggest itself (`skipWhiteSpaces`) with its signature.
+  (let* ((source "LexState = { chars: List(Char), line: Nat, col: Nat }
+lexerAdvance = (c: Char, lexer: LexState) => lexer
+skipLineComment: LexState -> LexState
+skipLineComment <- lexer => lexer
+skipWhiteSpaces: LexState -> LexState
+skipWhiteSpaces <- lexer =>
+  match (lexer.chars) {
+    @Nil => lexer,
+    @Cons(c, rest) =>
+      if c == ' ' then
+        skipWhiteSpaces(lexerAdvance(c, lexer))
+      else if c == ';' then
+        skilexerAdvance(c, lexer)
+      else
+        ?
+  }
+")
+         (items (lsp-test-completion-items source 12 11))
+         (item (find "skipWhiteSpaces" items
+                     :key (lambda (it) (castam::json-object-get it "label"))
+                     :test #'string=)))
+    (is (not (null item)))
+    (when item
+      (is (equal "LexState -> LexState"
+                 (castam::json-object-get item "detail")))))
+  ;; 2. Recursive `<-` function with a parse error (unfinished `let`) still suggests itself
+  (let* ((source "LexState = { chars: List(Char), line: Nat, col: Nat }
+skipWhiteSpaces: LexState -> LexState
+skipWhiteSpaces <- lexer =>
+  let x = ski
+")
+         (items (lsp-test-completion-items source 3 13))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (member "skipWhiteSpaces" labels :test #'string=)))
+  ;; 3. Non-recursive `=` function must NOT suggest itself inside its own body
+  (let* ((source "nonRecHelper: Int -> Int
+nonRecHelper = x => nonRec
+")
+         (items (lsp-test-completion-items source 1 26))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (not (member "nonRecHelper" labels :test #'string=))))
+  ;; 4. `mutual { ... }` bindings suggest siblings even when body has an error
+  (let* ((source "mutual {
+  evenHelper: Int -> Bool
+  evenHelper = n => oddH
+  oddHelper: Int -> Bool
+  oddHelper = n => evenHelper(n)
+}
+")
+         (items (lsp-test-completion-items source 2 24))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (member "oddHelper" labels :test #'string=))))
