@@ -8,6 +8,7 @@ import {
   TransportKind
 } from 'vscode-languageclient/node';
 import { extendMarkdownIt } from './markdown';
+import { computeEnterTargetIndent } from './indent';
 
 let client: LanguageClient | undefined;
 let clientStart: Promise<void> | undefined;
@@ -118,83 +119,6 @@ function hasCtmDocument(): boolean {
   return vscode.workspace.textDocuments.some((document) => document.languageId === 'ctm');
 }
 
-function computeUnclosedBraceDepth(text: string): number {
-  let depth = 0;
-  let inString = false;
-  let inChar = false;
-  let inLineComment = false;
-  let inBlockComment = false;
-  let escaped = false;
-
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    const next = i + 1 < text.length ? text[i + 1] : '';
-
-    if (inLineComment) {
-      if (ch === '\n' || ch === '\r') {
-        inLineComment = false;
-      }
-      continue;
-    }
-
-    if (inBlockComment) {
-      if (ch === '*' && next === '/') {
-        inBlockComment = false;
-        i += 1;
-      }
-      continue;
-    }
-
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (inChar) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === "'") {
-        inChar = false;
-      }
-      continue;
-    }
-
-    if (ch === '/' && next === '/') {
-      inLineComment = true;
-      i += 1;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      inBlockComment = true;
-      i += 1;
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      continue;
-    }
-    if (ch === "'") {
-      inChar = true;
-      continue;
-    }
-    if (ch === '{') {
-      depth += 1;
-    } else if (ch === '}') {
-      depth = Math.max(0, depth - 1);
-    }
-  }
-
-  return depth;
-}
-
 let isAdjustingEnterIndent = false;
 
 function registerBraceAwareEnterIndent(context: vscode.ExtensionContext): void {
@@ -225,7 +149,7 @@ function registerBraceAwareEnterIndent(context: vscode.ExtensionContext): void {
       }
 
       const prevLine = document.lineAt(prevLineIndex);
-      if (!/^\s*\}\s*$/.test(prevLine.text)) {
+      if (change.range.start.character < prevLine.text.trimEnd().length) {
         return;
       }
 
@@ -242,16 +166,19 @@ function registerBraceAwareEnterIndent(context: vscode.ExtensionContext): void {
       const textThroughPrevLine = document.getText(
         new vscode.Range(new vscode.Position(0, 0), prevLine.range.end)
       );
-      const depth = computeUnclosedBraceDepth(textThroughPrevLine);
       const tabSize =
         typeof editor.options.tabSize === 'number' ? editor.options.tabSize : 2;
       const insertSpaces =
         typeof editor.options.insertSpaces === 'boolean'
           ? editor.options.insertSpaces
           : true;
-      const targetIndent = insertSpaces ? ' '.repeat(depth * tabSize) : '\t'.repeat(depth);
+      const targetIndent = computeEnterTargetIndent(
+        textThroughPrevLine.split(/\r?\n/),
+        tabSize,
+        insertSpaces
+      );
 
-      if (newLine.text === targetIndent) {
+      if (targetIndent === undefined || newLine.text === targetIndent) {
         return;
       }
 
