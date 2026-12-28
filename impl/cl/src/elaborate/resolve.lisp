@@ -802,7 +802,8 @@
   semantic-definitions
   explicit-signature-ids
   ensures-contracts
-  proof-counter)
+  proof-counter
+  meta-cell-states)
 
 (defun capture-elaboration-state (state)
   (make-elaboration-state-snapshot
@@ -830,7 +831,14 @@
    :semantic-definitions (elaboration-state-semantic-definitions state)
    :explicit-signature-ids (elaboration-state-explicit-signature-ids state)
    :ensures-contracts (elaboration-state-ensures-contracts state)
-   :proof-counter (elaboration-state-proof-counter state)))
+   :proof-counter (elaboration-state-proof-counter state)
+   :meta-cell-states
+   (mapcar (lambda (cell)
+             (list cell
+                   (meta-cell-status cell)
+                   (meta-cell-solution-core cell)
+                   (meta-cell-solution-value cell)))
+           (elaboration-state-metavariables state))))
 
 (defun restore-elaboration-state (state snapshot)
   (setf (elaboration-state-module-name state)
@@ -883,6 +891,11 @@
         (elaboration-state-snapshot-ensures-contracts snapshot)
         (elaboration-state-proof-counter state)
         (elaboration-state-snapshot-proof-counter snapshot))
+  (dolist (entry (elaboration-state-snapshot-meta-cell-states snapshot))
+    (let ((cell (first entry)))
+      (setf (meta-cell-status cell) (second entry)
+            (meta-cell-solution-core cell) (third entry)
+            (meta-cell-solution-value cell) (fourth entry))))
   state)
 
 (define-condition poisoned-reference (error)

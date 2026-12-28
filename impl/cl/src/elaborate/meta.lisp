@@ -195,12 +195,14 @@
                                              (core-constructor-spec-proof-binders
                                               constructor)))
                                       (when proof-binders
-                                        (let ((penv
-                                                (semantic-env-extend
-                                                 (sem-choice-type-env value)
-                                                 (loop for i from 0 below runtime-count
-                                                       collect (make-sem-neutral-var
-                                                                (+ 800000 i))))))
+                                        (let* ((base (allocate-synthetic-levels
+                                                      (+ runtime-count (length proof-binders))))
+                                               (penv
+                                                 (semantic-env-extend
+                                                  (sem-choice-type-env value)
+                                                  (loop for i from 0 below runtime-count
+                                                        collect (make-sem-neutral-var
+                                                                 (+ base i))))))
                                           (loop for pb in proof-binders
                                                 for j from 0
                                                 thereis
@@ -214,7 +216,7 @@
                                                         (semantic-env-extend
                                                          penv
                                                          (list (make-sem-neutral-var
-                                                                (+ 800000 runtime-count j))))))))))))
+                                                                (+ base runtime-count j))))))))))))
                               (sem-choice-constructor-specs value)))))
                  ((sem-newtype-type-p value)
                   (or (visit (sem-newtype-type-underlying value))
@@ -270,18 +272,33 @@
     (return-from solve-meta-cell (values nil :occurs-check)))
   (when (semantic-contains-out-of-scope-level-p value (meta-cell-depth cell))
     (return-from solve-meta-cell (values nil :meta-scope-violation)))
+  (when (eq (meta-cell-reason cell) :ephemeral-placeholder)
+    (setf (meta-cell-status cell) :solved
+          (meta-cell-solution-core cell) (or value-core (readback-value value depth))
+          (meta-cell-solution-value cell) value)
+    (return-from solve-meta-cell (values t :equal)))
   (let* ((meta-depth (meta-cell-depth cell))
          (cell-context (meta-cell-context cell))
          (cell-global-env (meta-cell-global-env cell))
-         (value-core (or value-core (readback-value value meta-depth)))
-         (candidate-type
-           (handler-case
-               (infer-core-term cell-global-env cell-context value-core)
-             (core-type-error (condition)
-               (return-from solve-meta-cell
-                 (values nil (or (core-type-error-reason condition)
-                                 :meta-type-mismatch))))
-             (core-eval-error () (values nil :meta-type-mismatch)))))
+         (value-core (or value-core (readback-value value meta-depth))))
+    (when (core-visit-term
+           value-core
+           (lambda (node d)
+             (declare (ignore d))
+             (when (and (core-meta-p node)
+                        (eq (meta-cell-reason (core-meta-cell node))
+                            :ephemeral-placeholder))
+               (return-from solve-meta-cell (values nil :meta-scope-violation))))
+           :visit-role-data-p t)
+      (return-from solve-meta-cell (values nil :meta-scope-violation)))
+    (let ((candidate-type
+            (handler-case
+                (infer-core-term cell-global-env cell-context value-core)
+              (core-type-error (condition)
+                (return-from solve-meta-cell
+                  (values nil (or (core-type-error-reason condition)
+                                  :meta-type-mismatch))))
+              (core-eval-error () (values nil :meta-type-mismatch)))))
     (let ((previous-stack (elaboration-state-solving-meta-stack state)))
       (setf (elaboration-state-solving-meta-stack state)
             (cons (meta-cell-id cell) previous-stack))
@@ -298,7 +315,7 @@
     (setf (meta-cell-status cell) :solved
           (meta-cell-solution-value cell) value
           (meta-cell-solution-core cell) value-core)
-    (values t :solved)))
+    (values t :solved))))
 
 (defun try-solve-sourced-eta-meta-pattern
     (state cell arguments value context depth span)
@@ -672,9 +689,7 @@
                       (setf prior-values
                             (append prior-values
                                     (list (make-sem-neutral-var
-                                           (+ (incf (elaboration-state-meta-level-counter
-                                                     state))
-                                              10000000)))))))
+                                           (allocate-synthetic-levels 1)))))))
            (multiple-value-bind (left-result right-result)
                (values (instantiate-pi-result left prior-values)
                        (instantiate-pi-result right prior-values))
@@ -708,9 +723,7 @@
                       (setf prior-values
                             (append prior-values
                                     (list (make-sem-neutral-var
-                                           (+ (incf (elaboration-state-meta-level-counter
-                                                     state))
-                                              10000000)))))))
+                                           (allocate-synthetic-levels 1)))))))
            (values t :equal))))
       ((and (sem-choice-type-p left) (sem-choice-type-p right))
        (let ((left-id (sem-choice-type-nominal-id left))

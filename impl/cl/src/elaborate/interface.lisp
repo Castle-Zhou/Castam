@@ -2085,7 +2085,7 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
                     (setf prior
                           (append prior
                                   (list (make-sem-neutral-var
-                                         (+ 100000000 depth index)))))))
+                                         (allocate-synthetic-levels 1)))))))
          :match))
       ((or (sem-record-type-p pattern) (sem-record-type-p goal))
        (return-from match-instance-pattern :no-match))
@@ -2109,7 +2109,7 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
                     (setf prior
                           (append prior
                                   (list (make-sem-neutral-var
-                                         (+ 100000010 depth index))))))
+                                         (allocate-synthetic-levels 1))))))
            (match-instance-pattern
             state
             (instantiate-pi-result pattern prior)
@@ -2119,10 +2119,10 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
        (unless (= (length (sem-lam-group-binders pattern))
                   (length (sem-lam-group-binders goal)))
          (return-from match-instance-pattern :no-match))
-       (let ((fresh (loop for index from 0 below
-                            (length (sem-lam-group-binders pattern))
-                          collect (make-sem-neutral-var
-                                   (+ 100000020 depth index)))))
+       (let* ((count (length (sem-lam-group-binders pattern)))
+              (base (allocate-synthetic-levels count))
+              (fresh (loop for index from 0 below count
+                           collect (make-sem-neutral-var (+ base index)))))
          (match-instance-pattern
           state
           (apply-semantic-function pattern fresh)
@@ -2273,7 +2273,8 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
                                          left index prior-values))
                                  (rtype (instantiate-record-field-type
                                          right index prior-values)))
-                             (push (make-sem-neutral-var (+ 100000030 index))
+                             (push (make-sem-neutral-var
+                                    (allocate-synthetic-levels 1))
                                    prior-values)
                              (patterns-overlap-p
                               ltype rtype

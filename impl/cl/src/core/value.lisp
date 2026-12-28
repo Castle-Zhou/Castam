@@ -151,6 +151,14 @@
   global-env
   source)
 
+(defvar *synthetic-level-counter* 100000000)
+
+(defun allocate-synthetic-levels (count)
+  "Reserve COUNT disjoint fresh synthetic de Bruijn levels and return the base level."
+  (let ((base *synthetic-level-counter*))
+    (incf *synthetic-level-counter* (max 1 count))
+    base))
+
 (defun make-sem-neutral-var (level)
   (make-sem-neutral
    :head (make-sem-neutral-head :kind :var :value level)

@@ -117,9 +117,10 @@
           (t (semantic-value-kind-tag value))))))
 
 (defun mc-record-field-type (record-type field-index)
-  (let ((prior-values
-          (loop for index from 0 below field-index
-                collect (make-sem-neutral-var (+ 100000000 index)))))
+  (let* ((base (allocate-synthetic-levels field-index))
+         (prior-values
+           (loop for index from 0 below field-index
+                 collect (make-sem-neutral-var (+ base index)))))
     (instantiate-record-field-type record-type field-index prior-values)))
 
 (defun mc-field-restriction (field-type inherited visited depth)

@@ -1383,14 +1383,14 @@ Returns a hash-table mapping each definition-id to (cons total-p failure-details
                ((sem-universe-p value) (return t))
                ((sem-pi-group-p value)
                 (let* ((term (sem-pi-group-term value))
-                       (binders (core-pi-group-binders term)))
-                  ;; 中性变量索引必须高于任何用户 de Bruijn 深度，避免与上下文变量碰撞。
+                       (binders (core-pi-group-binders term))
+                       (base (allocate-synthetic-levels (length binders))))
                   (setf value
                         (instantiate-pi-result
                          value
                          (loop for index from 0 below (length binders)
                                collect (make-sem-neutral-var
-                                        (+ 10000000 index)))))))
+                                        (+ base index)))))))
                (t (return nil))))))
 
 (defun total-failure-message (id type-level details)

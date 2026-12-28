@@ -42,9 +42,15 @@
                                (:file "meta")
                                (:file "pattern")
                                (:file "prelude")
-                               (:file "infer")
+                               (:file "types")
+                               (:file "expr")
+                               (:file "control")
+                               (:file "proof")
+                               (:file "mutual")
+                               (:file "program")
                                (:file "interface")
                                (:file "literal")
+                               (:file "solver")
                                (:file "totality")))
                  (:module "runtime"
                   :serial t
