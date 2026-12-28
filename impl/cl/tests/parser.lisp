@@ -493,12 +493,25 @@
     (is (char= #\a (castam::surface-literal-value node)))
     (is (string= "'a'" (castam::surface-literal-lexeme node))))
   (dolist (pair (list (cons "'\\n'" #\NewLine)
+                      (cons "'\\r'" #\Return)
                       (cons "'\\t'" #\Tab)
+                      (cons "'\\0'" #\Null)
                       (cons "'\\''" #\')
                       (cons "'\\\\'" #\\)
                       (cons "'\"'" #\")))
     (is (char= (cdr pair)
-               (castam::surface-literal-value (expr (car pair))))))
+               (castam::surface-literal-value (expr (car pair)))))
+    (unless (string= (car pair) "'\"'")
+      (is (string= (car pair)
+                   (castam::format-character-literal (cdr pair))))))
+  (let ((str-node (expr "\"a\\r\\n\\t\\0b\"")))
+    (is (string= (concatenate 'string "a" (string #\Return) (string #\NewLine)
+                              (string #\Tab) (string #\Null) "b")
+                 (castam::surface-literal-value str-node)))
+    (is (string= "\"a\\r\\n\\t\\0b\""
+                 (castam::fmt-string-literal (castam::surface-literal-value str-node))))
+    (is (string= "\"a\\r\\n\\t\\0b\""
+                 (castam::oracle-format-string (castam::surface-literal-value str-node)))))
   (dolist (source (list "''"
                         "'ab'"
                         "'a"

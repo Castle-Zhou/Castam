@@ -314,7 +314,9 @@
                (#\" (write-string "\\\"" stream))
                (#\\ (write-string "\\\\" stream))
                (#\NewLine (write-string "\\n" stream))
+               (#\Return (write-string "\\r" stream))
                (#\Tab (write-string "\\t" stream))
+               (#\Null (write-string "\\0" stream))
                (otherwise (write-char character stream))))
     (write-char #\" stream)))
 

@@ -126,11 +126,11 @@
           "patterns": [
             {
               "name": "constant.character.escape.ctm",
-              "match": "\\\\[\\\\\"'nt]"
+              "match": "\\\\[\\\\\"'ntr0]"
             },
             {
               "name": "invalid.illegal.escape.ctm",
-              "match": "\\\\[^\\\\\"'nt]"
+              "match": "\\\\[^\\\\\"'ntr0]"
             }
           ]
         }
@@ -149,11 +149,11 @@
           "patterns": [
             {
               "name": "constant.character.escape.ctm",
-              "match": "\\\\[\\\\\"'nt]"
+              "match": "\\\\[\\\\\"'ntr0]"
             },
             {
               "name": "invalid.illegal.escape.ctm",
-              "match": "\\\\[^\\\\\"'nt]"
+              "match": "\\\\[^\\\\\"'ntr0]"
             }
           ]
         }
