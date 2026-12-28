@@ -322,3 +322,47 @@ headOrZero = <n: erase Nat>(v) =>
     (when cons-occ
       (is (= 5 (castam::span-start-line
                 (castam::semantic-occurrence-span cons-occ)))))))
+
+(test analysis-signed-typed-hole-does-not-poison-downstream
+  ;; Separate signature + hole body does not poison downstream definitions
+  (let* ((source "f: Int -> Int
+f = x => ?
+g: Int -> Int
+g = x => f(x) + 1")
+         (result (castam:analyze-source source :module-name "main"))
+         (diags (castam:analysis-result-diagnostics result)))
+    (is (= 1 (length diags)))
+    (is (eq :typed-hole (castam:diagnostic-code (first diags))))
+    (is (some (lambda (occ)
+                (and (string= "f" (castam::semantic-occurrence-name occ))
+                     (= 4 (castam::span-start-line
+                           (castam::semantic-occurrence-span occ)))))
+              (castam::semantic-info-occurrences
+               (castam:analysis-result-semantic-info result)))))
+  ;; Downstream real type error against signed hole-containing definition is still caught
+  (let* ((source "f: Int -> Int = x => ?
+g: Int -> Int = x => f(\"bad\")")
+         (result (castam:analyze-source source :module-name "main"))
+         (codes (mapcar #'castam:diagnostic-code
+                        (castam:analysis-result-diagnostics result))))
+    (is (member :typed-hole codes))
+    (is (member :type-mismatch codes)))
+  ;; Mutual block with signed hole-containing member does not poison downstream callers
+  (let* ((source "mutual {
+  f: Int -> Int
+  f = x => ?
+  g: Int -> Int
+  g = x => f(x) + 1
+}
+h: Int -> Int = x => f(\"wrong\")")
+         (result (castam:analyze-source source :module-name "main"))
+         (codes (mapcar #'castam:diagnostic-code
+                        (castam:analysis-result-diagnostics result))))
+    (is (member :typed-hole codes))
+    (is (member :type-mismatch codes)))
+  ;; CLI check-source still rejects programs with typed holes
+  (let ((checked (castam:check-source "f: Int -> Int = x => ?
+g: Int -> Int = x => f(x) + 1")))
+    (is (castam::diagnostic-p checked))
+    (when (castam::diagnostic-p checked)
+      (is (eq :typed-hole (castam:diagnostic-code checked))))))

@@ -522,7 +522,8 @@
                     :type (handler-case
                               (readback-value
                                (kernel-binding-type binding) depth)
-                            (error () nil)))))))
+                            (error () nil))
+                    :semantic-type (kernel-binding-type binding))))))
 
 (defun elaboration-error (code message
                           &key

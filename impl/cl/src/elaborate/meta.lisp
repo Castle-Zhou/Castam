@@ -1389,9 +1389,9 @@
         (if colon (subseq interface-id (1+ colon)) interface-id))
       (format nil "~A" interface-id)))
 
-(defun hole-type-constraints (hole constraints)
+(defun hole-type-constraints (hole constraints &optional expected-override)
   (let* ((context (elab-hole-context hole))
-         (expected (elab-hole-expected-type hole))
+         (expected (or expected-override (elab-hole-expected-type hole)))
          (depth (kernel-context-depth context))
          (target-core (when expected
                         (handler-case (readback-value expected depth)
@@ -1424,13 +1424,28 @@
                               :arguments argument-cores)
                         result))))))))))
 
+(defun elab-hole-resolved-expected-type (hole)
+  (let* ((cell (elab-hole-meta-cell hole))
+         (raw (or (elab-hole-expected-type hole)
+                  (meta-cell-type-semantic cell)))
+         (forced (when raw
+                   (handler-case (force-semantic-value raw)
+                     (error () raw)))))
+    (cond
+      ((null forced) nil)
+      ((and (sem-meta-p forced)
+            (eq (meta-cell-reason (sem-meta-cell forced)) :hole-type)
+            (not (meta-cell-solved-p (sem-meta-cell forced))))
+       nil)
+      (t forced))))
+
 (defun elab-hole-diagnostic (hole pending-constraints)
   (let* ((cell (elab-hole-meta-cell hole))
-         (expected (elab-hole-expected-type hole))
+         (expected (elab-hole-resolved-expected-type hole))
          (context (elab-hole-context hole))
          (name (elab-hole-name hole))
          (infer-p (null expected))
-         (constraints (hole-type-constraints hole pending-constraints)))
+         (constraints (hole-type-constraints hole pending-constraints expected)))
     (make-diagnostic
      :phase :elaborate
      :code :typed-hole

@@ -581,35 +581,199 @@ preserving multiline formatting and indentation."
                      (not (null existing)) missing))
               :diagnostic diagnostic))))))))
 
+(defun lsp-hole-fresh-name (base used-names)
+  (let ((candidate (if (and (stringp base)
+                            (plusp (length base))
+                            (not (char= (char base 0) #\$)))
+                       base
+                       "x")))
+    (if (not (member candidate used-names :test #'string=))
+        candidate
+        (loop for index from 1
+              for next = (format nil "~A~D" candidate index)
+              unless (member next used-names :test #'string=)
+                return next))))
+
+(defun lsp-hole-lambda-intro-text (pi-type used-names)
+  (let ((current pi-type))
+    (loop while (and (sem-pi-group-p current)
+                     (pi-group-implicit-p current))
+          do (let* ((binders (core-pi-group-binders (sem-pi-group-term current)))
+                    (base (allocate-synthetic-levels (length binders)))
+                    (fresh (loop for i from 0 below (length binders)
+                                 collect (make-sem-neutral-var (+ base i)))))
+               (setf current
+                     (force-semantic-value
+                      (instantiate-pi-result current fresh)))))
+    (when (sem-pi-group-p current)
+      (let* ((binders (core-pi-group-binders (sem-pi-group-term current)))
+             (seen (copy-list used-names))
+             (param-names
+               (loop for binder in binders
+                     collect (let ((name (lsp-hole-fresh-name
+                                          (core-binder-name binder) seen)))
+                               (push name seen)
+                               name))))
+        (cond
+          ((null param-names) "() => ?")
+          ((= 1 (length param-names))
+           (format nil "~A => ?" (first param-names)))
+          (t
+           (format nil "(~{~A~^, ~}) => ?" param-names)))))))
+
+(defun lsp-hole-case-split-text (var-name choice-type source span used-names)
+  (let* ((specs (sem-choice-constructor-specs choice-type))
+         (start-index (and source span (lsp-span-start-index source span)))
+         (indent (if start-index
+                     (lsp-line-leading-indent source start-index)
+                     ""))
+         (branch-indent (concatenate 'string indent "  ")))
+    (when specs
+      (with-output-to-string (out)
+        (format out "match (~A) {~%" var-name)
+        (loop for spec in specs
+              for idx from 0
+              for cname = (core-constructor-spec-name spec)
+              for payload-types = (core-constructor-spec-payload-types spec)
+              for payload-names = (core-constructor-spec-payload-names spec)
+              for count = (length payload-types)
+              do (write-string branch-indent out)
+                 (if (zerop count)
+                     (format out "@~A => ?" cname)
+                     (let ((seen (copy-list used-names))
+                           (args nil))
+                       (loop for j from 0 below count
+                             for hint = (nth j payload-names)
+                             do (let ((pname (lsp-hole-fresh-name
+                                              (or hint (format nil "x~D" j))
+                                              seen)))
+                                  (push pname seen)
+                                  (push pname args)))
+                       (format out "@~A(~{~A~^, ~}) => ?"
+                               cname (nreverse args))))
+                 (when (< idx (1- (length specs)))
+                   (write-char #\, out))
+                 (terpri out))
+        (format out "~A}" indent)))))
+
 (defun lsp-typed-hole-quickfix-specs
     (analysis source uri diagnostic)
   (declare (ignore analysis))
-  (let ((expected (diagnostic-expected diagnostic))
-        (span (diagnostic-span diagnostic)))
-    (when expected
-      (let ((expected
-              (unwrap-semantic-newtype
-               (force-semantic-value expected))))
+  (let* ((raw-expected (diagnostic-expected diagnostic))
+         (span (diagnostic-span diagnostic))
+         (context-entries (getf (diagnostic-details diagnostic) :context)))
+    (when (and raw-expected span)
+      (let* ((forced-expected (force-semantic-value raw-expected))
+             (expected
+               (unwrap-semantic-newtype
+                (unwrap-semantic-multiplicity forced-expected)))
+             (expected-erased-p
+               (handler-case (mc-erased-type-p forced-expected)
+                 (error () nil)))
+             (used-names
+               (loop for entry in context-entries
+                     for name = (getf entry :name)
+                     when (stringp name)
+                       collect name))
+             (actions nil))
+        ;; 1. Compatible local variables in context
+        (dolist (entry context-entries)
+          (let ((name (getf entry :name))
+                (mult (getf entry :multiplicity))
+                (dict-p (getf entry :dictionary-p))
+                (sem-type (getf entry :semantic-type)))
+            (when (and (stringp name)
+                       (plusp (length name))
+                       (not (char= (char name 0) #\$))
+                       (not dict-p)
+                       sem-type
+                       (or expected-erased-p (not (eq mult :erased))))
+              (let ((compat
+                      (handler-case
+                          (nth-value 0
+                                     (type-compatible
+                                      (force-semantic-value sem-type)
+                                      forced-expected))
+                        (error () :no))))
+                (when (eq compat :yes)
+                  (push (lsp-action-spec
+                         (format nil "Fill typed hole with ~A" name)
+                         "quickfix" uri
+                         (list (cons span name))
+                         :diagnostic diagnostic)
+                        actions))))))
+        ;; 2. Lambda introduction when expected type is a PiGroup
+        (when (sem-pi-group-p expected)
+          (let ((lambda-text (lsp-hole-lambda-intro-text expected used-names)))
+            (when lambda-text
+              (push (lsp-action-spec
+                     "Introduce lambda"
+                     "quickfix" uri
+                     (list (cons span lambda-text))
+                     :diagnostic diagnostic)
+                    actions))))
+        ;; 3. Record literal skeleton when expected type is a RecordType
+        (when (sem-record-type-p expected)
+          (let* ((fields (core-record-type-fields (sem-record-type-term expected)))
+                 (text (if (null fields)
+                           "{}"
+                           (format nil "{ ~{~A = ?~^, ~} }"
+                                   (mapcar #'core-field-name fields)))))
+            (push (lsp-action-spec
+                   "Fill typed hole with record literal"
+                   "quickfix" uri
+                   (list (cons span text))
+                   :diagnostic diagnostic)
+                  actions)))
+        ;; 4. Choice constructors (all constructors, single or multi)
         (when (sem-choice-type-p expected)
-          (let ((specs (sem-choice-constructor-specs expected)))
-            (when (= 1 (length specs))
-              (let* ((spec (first specs))
-                     (name (core-constructor-spec-name spec))
-                     (payload-count
-                       (length (core-constructor-spec-payload-types spec)))
-                     (text
-                       (if (zerop payload-count)
-                           name
-                           (format nil "~A(~{~A~^, ~})"
-                                   name
-                                   (make-list payload-count
-                                              :initial-element "?")))))
-                (list
-                 (lsp-action-spec
-                  (format nil "Fill typed hole with ~A" name)
-                  "quickfix" uri
-                  (list (cons span text))
-                  :diagnostic diagnostic))))))))))
+          (dolist (spec (sem-choice-constructor-specs expected))
+            (let* ((name (core-constructor-spec-name spec))
+                   (payload-count
+                     (length (core-constructor-spec-payload-types spec)))
+                   (text
+                     (if (zerop payload-count)
+                         name
+                         (format nil "~A(~{~A~^, ~})"
+                                 name
+                                 (make-list payload-count :initial-element "?")))))
+              (push (lsp-action-spec
+                     (format nil "Fill typed hole with ~A" name)
+                     "quickfix" uri
+                     (list (cons span text))
+                     :diagnostic diagnostic)
+                    actions))))
+        ;; 5. Case split on non-erased choice-typed local variables in context
+        (dolist (entry context-entries)
+          (let ((name (getf entry :name))
+                (mult (getf entry :multiplicity))
+                (dict-p (getf entry :dictionary-p))
+                (sem-type (getf entry :semantic-type)))
+            (when (and (stringp name)
+                       (plusp (length name))
+                       (not (char= (char name 0) #\$))
+                       (not dict-p)
+                       (not (eq mult :erased))
+                       sem-type)
+              (let ((unwrapped
+                      (handler-case
+                          (unwrap-semantic-newtype
+                           (unwrap-semantic-multiplicity
+                            (force-semantic-value sem-type)))
+                        (error () nil))))
+                (when (and (sem-choice-type-p unwrapped)
+                           (sem-choice-constructor-specs unwrapped))
+                  (let ((split-text
+                          (lsp-hole-case-split-text
+                           name unwrapped source span used-names)))
+                    (when split-text
+                      (push (lsp-action-spec
+                             (format nil "Case split on ~A" name)
+                             "quickfix" uri
+                             (list (cons span split-text))
+                             :diagnostic diagnostic)
+                            actions))))))))
+        (nreverse actions)))))
 
 (defun lsp-module-path-quickfix-specs
     (document analysis source uri diagnostic)

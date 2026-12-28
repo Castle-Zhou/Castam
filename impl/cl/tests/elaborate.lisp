@@ -471,6 +471,30 @@ impl LocalSized(Int) = {}")))
     (is (search "?todo"
                 (castam::diagnostic-message diagnostic)))))
 
+(test elaborate-typed-hole-infer-readback
+  ;; Infer-mode hole whose :hole-type meta is unified downstream reads back its solved type
+  (let* ((diagnostic (elab-diagnostic "x = let h = ? in h + 1"))
+         (target (getf (castam::diagnostic-details diagnostic) :target-type)))
+    (is (eq :typed-hole (castam::diagnostic-code diagnostic)))
+    (is (not (null target)))
+    (when target
+      (is (equal "Int"
+                 (castam::render-fmt-doc
+                  (castam::repl-core-term-doc target) 100000)))))
+  (let* ((diagnostic (elab-diagnostic "f: Nat -> Nat = n => n
+x = let h = ? in f(h)"))
+         (target (getf (castam::diagnostic-details diagnostic) :target-type)))
+    (is (eq :typed-hole (castam::diagnostic-code diagnostic)))
+    (is (not (null target)))
+    (when target
+      (is (equal "Nat"
+                 (castam::render-fmt-doc
+                  (castam::repl-core-term-doc target) 100000)))))
+  ;; Unconstrained infer-mode hole still reports unknown target type
+  (let ((diagnostic (elab-diagnostic "x = ?")))
+    (is (eq :typed-hole (castam::diagnostic-code diagnostic)))
+    (is (null (getf (castam::diagnostic-details diagnostic) :target-type)))))
+
 (test elaborate-record-value-field-references
   (let* ((program
            (elab-ok "v: { x: Int, y: Int } = { x = 1, y = x }"))

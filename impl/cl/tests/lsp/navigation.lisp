@@ -4499,6 +4499,92 @@ main = w => ?"))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(defun lsp-test-typed-hole-actions (source)
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (pos (lsp-test-position-of source "?"))
+         (line (castam::json-object-get pos "line"))
+         (ch (castam::json-object-get pos "character")))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri "version" 1 "text" source)))
+               (lsp-test-request
+                1 "textDocument/codeAction"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "range" (castam::lsp-json-object
+                          "start" (castam::lsp-json-object "line" line "character" ch)
+                          "end" (castam::lsp-json-object "line" line "character" (1+ ch)))
+                 "context" (castam::lsp-json-object
+                            "only" (castam::make-json-array :items (list "quickfix")))))
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((resp (lsp-test-response-by-id messages 1))
+                  (items (and resp
+                              (castam::json-array-items
+                               (castam::json-object-get resp "result")))))
+             (mapcar
+              (lambda (action)
+                (let* ((title (castam::json-object-get action "title"))
+                       (edit (castam::json-object-get action "edit"))
+                       (changes (and edit (castam::json-object-get edit "changes")))
+                       (edits (and changes
+                                   (castam::json-array-items
+                                    (castam::json-object-get changes uri))))
+                       (new-text (and edits
+                                      (castam::json-object-get (first edits) "newText"))))
+                  (cons title new-text)))
+              items)))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test lsp-typed-hole-type-driven-code-actions
+  ;; 1. Compatible local variable fill (skips incompatible String and erased params)
+  (let ((actions (lsp-test-typed-hole-actions
+                  "f: (n: Int, s: String, e: erase Int) -> Int = (n, s, e) => ?")))
+    (is (equal "n" (cdr (assoc "Fill typed hole with n" actions :test #'equal))))
+    (is (null (assoc "Fill typed hole with s" actions :test #'equal)))
+    (is (null (assoc "Fill typed hole with e" actions :test #'equal))))
+  ;; 2. Lambda introduction
+  (let ((actions (lsp-test-typed-hole-actions
+                  "f: (a: Int, b: Bool) -> Int = ?")))
+    (is (equal "(a, b) => ?"
+               (cdr (assoc "Introduce lambda" actions :test #'equal)))))
+  ;; 3. Record literal skeleton
+  (let ((actions (lsp-test-typed-hole-actions
+                  "R = { a: Int, b: String }
+r: R = ?")))
+    (is (equal "{ a = ?, b = ? }"
+               (cdr (assoc "Fill typed hole with record literal" actions :test #'equal)))))
+  ;; 4. Multi-constructor choice fill
+  (let ((actions (lsp-test-typed-hole-actions
+                  "Color = choice { Red, Rgb(Int, Int, Int) }
+c: Color = ?")))
+    (is (equal "Red" (cdr (assoc "Fill typed hole with Red" actions :test #'equal))))
+    (is (equal "Rgb(?, ?, ?)" (cdr (assoc "Fill typed hole with Rgb" actions :test #'equal)))))
+  ;; 5. Case split on choice variable in context
+  (let* ((actions (lsp-test-typed-hole-actions
+                   "f: Maybe(Int) -> Int = m => ?"))
+         (split (cdr (assoc "Case split on m" actions :test #'equal))))
+    (is (stringp split))
+    (when (stringp split)
+      (is (search "match (m)" split))
+      (is (search "@Some" split))
+      (is (search "@None" split))
+      ;; Generated match expression must parse cleanly
+      (is (castam::surface-match-p (castam::parse-expression-raw split))))))
+
 (test lsp-member-completion-os-in-incomplete-let
   (dolist (line '("  let { _ = args } = os."
                   "  let @{ _ = args } = os."))

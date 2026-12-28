@@ -645,6 +645,112 @@
            append (surface-top-level-defined-names child)))
     (t nil)))
 
+(defun register-signed-hole-binding-placeholder
+    (state binding-item signature-core multiplicity)
+  "Register a non-unfolding placeholder for a signed binding whose body contains only typed holes."
+  (let* ((name (surface-binding-name binding-item))
+         (module-name (elaboration-state-module-name state))
+         (id (format nil "~A:~A" module-name name))
+         (value (surface-binding-value binding-item))
+         (kind (cond
+                 ((or (surface-lambda-p value)
+                      (surface-branches-p value)
+                      (core-pi-group-p signature-core))
+                  :function)
+                 (t :alias)))
+         (placeholder
+           (make-core-definition
+            :id id
+            :kind kind
+            :signature signature-core
+            :body nil
+            :total-p nil
+            :pure-p t
+            :value-multiplicity (or multiplicity :default)
+            :span (surface-span binding-item))))
+    (unless (lookup-core-definition (elaboration-state-global-env state) id)
+      (setf (elaboration-state-global-env state)
+            (register-core-definition
+             (elaboration-state-global-env state) placeholder)))
+    (unless (lookup-surface-global (elaboration-state-names state) name)
+      (setf (elaboration-state-names state)
+            (cons (cons name id) (elaboration-state-names state))))
+    (record-top-level-semantic-definition state binding-item placeholder)
+    name))
+
+(defun elaborate-signed-hole-annotation (state id annotation)
+  (let ((snapshot (capture-elaboration-state state)))
+    (handler-case
+        (with-elaboration-state-slots state
+            ((elaboration-state-current-definition-id id))
+          (multiple-value-bind (core semantic mult erased)
+              (elaborate-surface-type-annotation
+               state (empty-kernel-context) annotation)
+            (declare (ignore semantic erased))
+            (let* ((adjusted (annotation-multiplicity-core core mult)))
+              (solve-pending-constraints state)
+              (values (zonk-core-term adjusted state 0) mult t))))
+      (error ()
+        (restore-elaboration-state state snapshot)
+        (values nil nil nil)))))
+
+(defun register-signed-hole-placeholders (state item saved-pending)
+  "Register signed top-level definitions whose bodies failed only with :typed-hole diagnostics,
+returning the list of unpoisoned definition names."
+  (let ((registered nil))
+    (cond
+      ((surface-binding-p item)
+       (let* ((name (surface-binding-name item))
+              (pending-entry (assoc name saved-pending :test #'string=))
+              (annotation (surface-binding-annotation item)))
+         (cond
+           (pending-entry
+            (push (register-signed-hole-binding-placeholder
+                   state item
+                   (getf (cdr pending-entry) :signature)
+                   (getf (cdr pending-entry) :multiplicity :default))
+                  registered))
+           (annotation
+            (let ((id (format nil "~A:~A"
+                              (elaboration-state-module-name state)
+                              name)))
+              (multiple-value-bind (sig-core mult ok)
+                  (elaborate-signed-hole-annotation state id annotation)
+                (when ok
+                  (push (register-signed-hole-binding-placeholder
+                         state item sig-core mult)
+                        registered))))))))
+      ((surface-mutual-p item)
+       (let ((sigs (make-hash-table :test #'equal)))
+         (dolist (child (surface-mutual-items item))
+           (when (surface-signature-p child)
+             (setf (gethash (surface-signature-name child) sigs)
+                   (surface-signature-annotation child))))
+         (dolist (child (surface-mutual-items item))
+           (when (surface-binding-p child)
+             (let* ((name (surface-binding-name child))
+                    (pending-entry (assoc name saved-pending :test #'string=))
+                    (annotation (or (surface-binding-annotation child)
+                                    (gethash name sigs))))
+               (cond
+                 (pending-entry
+                  (push (register-signed-hole-binding-placeholder
+                         state child
+                         (getf (cdr pending-entry) :signature)
+                         (getf (cdr pending-entry) :multiplicity :default))
+                        registered))
+                 (annotation
+                  (let ((id (format nil "~A:~A"
+                                    (elaboration-state-module-name state)
+                                    name)))
+                    (multiple-value-bind (sig-core mult ok)
+                        (elaborate-signed-hole-annotation state id annotation)
+                      (when ok
+                        (push (register-signed-hole-binding-placeholder
+                               state child sig-core mult)
+                              registered))))))))))))
+    registered))
+
 (defun recover-elaboration-item
     (state item pending diagnostics &key (item-elaborator #'elaborate-toplevel-item))
   (let* ((names (surface-top-level-defined-names item))
@@ -652,21 +758,31 @@
          (saved-pending pending)
          (binding-item-p (surface-binding-p item)))
     (labels ((recover (new-diagnostics)
-               (let ((partial-occurrences
-                       (elaboration-state-semantic-occurrences state))
-                     (partial-definitions
-                       (when (and new-diagnostics
-                                  (every (lambda (diag)
-                                           (eq (diagnostic-code diag) :typed-hole))
-                                         new-diagnostics))
-                         (elaboration-state-semantic-definitions state))))
+               (let* ((hole-only-p
+                        (and new-diagnostics
+                             (every (lambda (diag)
+                                      (eq (diagnostic-code diag) :typed-hole))
+                                    new-diagnostics)))
+                      (partial-occurrences
+                        (elaboration-state-semantic-occurrences state))
+                      (partial-definitions
+                        (when hole-only-p
+                          (elaboration-state-semantic-definitions state))))
                  (restore-elaboration-state state snapshot)
                  (setf (elaboration-state-semantic-occurrences state)
                        partial-occurrences)
                  (when partial-definitions
                    (setf (elaboration-state-semantic-definitions state)
-                         partial-definitions)))
-               (mark-names-poisoned state names)
+                         partial-definitions))
+                 (let ((unpoisoned
+                         (when hole-only-p
+                           (register-signed-hole-placeholders
+                            state item saved-pending))))
+                   (mark-names-poisoned
+                    state
+                    (remove-if (lambda (name)
+                                 (member name unpoisoned :test #'string=))
+                               names))))
                (values
                 (if binding-item-p
                     (remove-if
