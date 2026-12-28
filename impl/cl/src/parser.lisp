@@ -923,6 +923,56 @@
        :span (span-between start-token
                            (parser-peek parser -1))))))
 
+(defvar *parser-recovering-errors* nil
+  "When non-NIL during recovering parse, holds a cons cell whose CAR collects nested parser errors.")
+
+(defun parser-record-recovery-error (condition)
+  (when *parser-recovering-errors*
+    (push condition (car *parser-recovering-errors*))))
+
+(defun recover-brace-item (parser item-start error-line)
+  "Advance PARSER past a malformed entry inside a brace-delimited block without consuming the enclosing '}'."
+  (let* ((tokens (parser-tokens parser))
+         (depth (bracket-depth-between tokens item-start (parser-index parser))))
+    (when (and (= item-start (parser-index parser))
+               (not (parser-eof-p parser))
+               (not (parser-punctuator-p parser "}")))
+      (let ((delta (token-bracket-delta (parser-peek parser))))
+        (setf depth (max 0 (+ depth delta))))
+      (parser-consume parser))
+    (loop
+      (when (parser-eof-p parser)
+        (return))
+      (let ((tok (parser-peek parser)))
+        (when (<= depth 0)
+          (cond
+            ((parser-punctuator-p parser "}")
+             (return))
+            ((parser-punctuator-p parser ",")
+             (parser-consume parser)
+             (return))
+            ((and (> (parser-index parser) item-start)
+                  (> (token-line tok) error-line)
+                  (or (parser-keyword-p parser "impl")
+                      (token-starts-module-item-p tokens (parser-index parser))))
+             (return))))
+        (let ((next-depth (+ depth (token-bracket-delta tok))))
+          (when (< next-depth 0)
+            (return))
+          (setf depth next-depth)
+          (parser-consume parser))))))
+
+(defun parser-consume-closing-brace (parser)
+  "Consume '}' or record a recovery error at EOF when recovering."
+  (if (and *parser-recovering-errors* (parser-eof-p parser))
+      (let ((tok (parser-peek parser)))
+        (parser-record-recovery-error
+         (make-condition 'parser-error
+                         :message "expected \"}\", got end of file"
+                         :token tok))
+        tok)
+      (parser-expect-punctuator parser "}")))
+
 (defun parse-choice (parser)
   "parse a choice type define expression"
   (let ((start-token (parser-peek parser))
@@ -932,11 +982,25 @@
     (parser-consume parser)
     (parser-expect-punctuator parser "{")
     (loop
-     until (parser-punctuator-p parser "}")
-     do  (push (parse-constructor parser) constructors)
-     (when (parser-punctuator-p parser ",")
-       (parser-consume parser)))
-    (parser-expect-punctuator parser "}")
+      until (or (parser-punctuator-p parser "}")
+                (and *parser-recovering-errors* (parser-eof-p parser)))
+      do (if *parser-recovering-errors*
+             (let ((item-start (parser-index parser)))
+               (handler-case
+                   (progn
+                     (push (parse-constructor parser) constructors)
+                     (when (parser-punctuator-p parser ",")
+                       (parser-consume parser)))
+                 (parser-error (condition)
+                   (parser-record-recovery-error condition)
+                   (recover-brace-item
+                    parser item-start
+                    (token-line (parser-error-token condition))))))
+             (progn
+               (push (parse-constructor parser) constructors)
+               (when (parser-punctuator-p parser ",")
+                 (parser-consume parser)))))
+    (parser-consume-closing-brace parser)
     (make-surface-choice
      :constructors (nreverse constructors)
      :span (span-between start-token
@@ -958,48 +1022,103 @@
             (seen '()))
         (when (parser-punctuator-p parser ",")
           (parser-consume parser))
-        (loop until (parser-punctuator-p parser "}")
-              do (when (parser-punctuator-p parser "...")
-                   (signal-parser-error
-                    parser
-                    "record spread supports only one leading '...base' entry"))
-                 (let ((item (parse-item parser)))
-                   (unless (surface-binding-p item)
-                     (signal-parser-error
-                      parser
-                      "record spread update entries must be 'key = value' bindings"))
-                   (when (surface-binding-recursive-p item)
-                     (signal-parser-error
-                      parser
-                      "record spread update entries cannot use '<-'"))
-                   (when (surface-binding-annotation item)
-                     (signal-parser-error
-                      parser
-                      "record spread update entries cannot have type annotations"))
-                   (let ((name (surface-binding-name item)))
-                     (when (member name seen :test #'string=)
-                       (signal-parser-error
-                        parser
-                        (format nil "duplicate record update field ~S" name)))
-                     (push name seen)
-                     (push item updates)))
-                 (when (parser-punctuator-p parser ",")
-                   (parser-consume parser)))
-        (let ((end-token (parser-expect-punctuator parser "}")))
+        (loop until (or (parser-punctuator-p parser "}")
+                        (and *parser-recovering-errors* (parser-eof-p parser)))
+              do (if *parser-recovering-errors*
+                     (let ((item-start (parser-index parser)))
+                       (handler-case
+                           (progn
+                             (when (parser-punctuator-p parser "...")
+                               (signal-parser-error
+                                parser
+                                "record spread supports only one leading '...base' entry"))
+                             (let ((item (parse-item parser)))
+                               (unless (surface-binding-p item)
+                                 (signal-parser-error
+                                  parser
+                                  "record spread update entries must be 'key = value' bindings"))
+                               (when (surface-binding-recursive-p item)
+                                 (signal-parser-error
+                                  parser
+                                  "record spread update entries cannot use '<-'"))
+                               (when (surface-binding-annotation item)
+                                 (signal-parser-error
+                                  parser
+                                  "record spread update entries cannot have type annotations"))
+                               (let ((name (surface-binding-name item)))
+                                 (when (member name seen :test #'string=)
+                                   (signal-parser-error
+                                    parser
+                                    (format nil "duplicate record update field ~S" name)))
+                                 (push name seen)
+                                 (push item updates)))
+                             (when (parser-punctuator-p parser ",")
+                               (parser-consume parser)))
+                         (parser-error (condition)
+                           (parser-record-recovery-error condition)
+                           (recover-brace-item
+                            parser item-start
+                            (token-line (parser-error-token condition))))))
+                     (progn
+                       (when (parser-punctuator-p parser "...")
+                         (signal-parser-error
+                          parser
+                          "record spread supports only one leading '...base' entry"))
+                       (let ((item (parse-item parser)))
+                         (unless (surface-binding-p item)
+                           (signal-parser-error
+                            parser
+                            "record spread update entries must be 'key = value' bindings"))
+                         (when (surface-binding-recursive-p item)
+                           (signal-parser-error
+                            parser
+                            "record spread update entries cannot use '<-'"))
+                         (when (surface-binding-annotation item)
+                           (signal-parser-error
+                            parser
+                            "record spread update entries cannot have type annotations"))
+                         (let ((name (surface-binding-name item)))
+                           (when (member name seen :test #'string=)
+                             (signal-parser-error
+                              parser
+                              (format nil "duplicate record update field ~S" name)))
+                           (push name seen)
+                           (push item updates)))
+                       (when (parser-punctuator-p parser ",")
+                         (parser-consume parser)))))
+        (let ((end-token (parser-consume-closing-brace parser)))
           (return-from parse-combination
             (make-surface-record-update
              :base base
              :updates (nreverse updates)
              :span (span-between start-token end-token))))))
-    (loop until (parser-punctuator-p parser "}")
-          do (when (parser-punctuator-p parser "...")
-               (signal-parser-error
-                parser
-                "record spread '...base' must appear first in a record literal"))
-             (push (parse-item parser) items)
-          (when (parser-punctuator-p parser ",")
-            (parser-consume parser)))
-    (let ((end-token (parser-expect-punctuator parser "}"))
+    (loop until (or (parser-punctuator-p parser "}")
+                    (and *parser-recovering-errors* (parser-eof-p parser)))
+          do (if *parser-recovering-errors*
+                 (let ((item-start (parser-index parser)))
+                   (handler-case
+                       (progn
+                         (when (parser-punctuator-p parser "...")
+                           (signal-parser-error
+                            parser
+                            "record spread '...base' must appear first in a record literal"))
+                         (push (parse-item parser) items)
+                         (when (parser-punctuator-p parser ",")
+                           (parser-consume parser)))
+                     (parser-error (condition)
+                       (parser-record-recovery-error condition)
+                       (recover-brace-item
+                        parser item-start
+                        (token-line (parser-error-token condition))))))
+                 (progn
+                   (when (parser-punctuator-p parser "...")
+                     (signal-parser-error
+                      parser
+                      "record spread '...base' must appear first in a record literal"))
+                   (push (parse-item parser) items)
+                   (when (parser-punctuator-p parser ",")
+                     (parser-consume parser)))))
+    (let ((end-token (parser-consume-closing-brace parser))
           (items (nreverse items)))
       (if (and items
                (every #'surface-signature-p items))
@@ -1097,19 +1216,41 @@
   (let ((start-token (parser-expect-keyword parser "mutual"))
         (items '()))
     (parser-expect-punctuator parser "{")
-    (loop until (parser-punctuator-p parser "}")
-          do (cond
-               ((parser-keyword-p parser "proof")
-                (signal-parser-error
-                 parser
-                 "proof blocks are not allowed inside mutual blocks; place proof after the mutual block"))
-               ((parser-keyword-p parser "impl")
-                (push (parse-instance-binding parser) items))
-               (t
-                (push (parse-item parser) items)))
-             (when (parser-punctuator-p parser ",")
-               (parser-consume parser)))
-    (parser-expect-punctuator parser "}")
+    (loop until (or (parser-punctuator-p parser "}")
+                    (and *parser-recovering-errors* (parser-eof-p parser)))
+          do (if *parser-recovering-errors*
+                 (let ((item-start (parser-index parser)))
+                   (handler-case
+                       (progn
+                         (cond
+                           ((parser-keyword-p parser "proof")
+                            (signal-parser-error
+                             parser
+                             "proof blocks are not allowed inside mutual blocks; place proof after the mutual block"))
+                           ((parser-keyword-p parser "impl")
+                            (push (parse-instance-binding parser) items))
+                           (t
+                            (push (parse-item parser) items)))
+                         (when (parser-punctuator-p parser ",")
+                           (parser-consume parser)))
+                     (parser-error (condition)
+                       (parser-record-recovery-error condition)
+                       (recover-brace-item
+                        parser item-start
+                        (token-line (parser-error-token condition))))))
+                 (progn
+                   (cond
+                     ((parser-keyword-p parser "proof")
+                      (signal-parser-error
+                       parser
+                       "proof blocks are not allowed inside mutual blocks; place proof after the mutual block"))
+                     ((parser-keyword-p parser "impl")
+                      (push (parse-instance-binding parser) items))
+                     (t
+                      (push (parse-item parser) items)))
+                   (when (parser-punctuator-p parser ",")
+                     (parser-consume parser)))))
+    (parser-consume-closing-brace parser)
     (make-surface-mutual
      :items (nreverse items)
      :span (span-between start-token (parser-peek parser -1)))))
@@ -1151,6 +1292,7 @@
 
 (defun parse-let (parser &optional (min-binding-power 0))
   "parse a let expression"
+  (declare (ignore min-binding-power))
   (let* ((start-token (parser-expect-keyword parser "let"))
          (threaded-p
            (when (and (parser-punctuator-p parser "!")
@@ -2266,17 +2408,16 @@
 
 (defun parse-program-recovering (parser)
   (let ((items '())
-        (errors '()))
+        (*parser-recovering-errors* (list nil)))
     (loop until (parser-eof-p parser)
-          do (let* ((item-start (parser-index parser))
-                    (start-token (parser-peek parser)))
+          do (let ((item-start (parser-index parser)))
                (handler-case
                    (progn
                      (push (parse-module-item parser) items)
                      (when (parser-punctuator-p parser ",")
                        (parser-consume parser)))
                  (parser-error (condition)
-                   (push condition errors)
+                   (parser-record-recovery-error condition)
                    (let ((token (parser-error-token condition)))
                      (push (make-surface-error
                             :message (parser-error-message condition)
@@ -2294,7 +2435,7 @@
                    (recover-top-level-parser
                     parser item-start
                     (token-line (parser-error-token condition)))))))
-    (values (nreverse items) (nreverse errors))))
+    (values (nreverse items) (nreverse (car *parser-recovering-errors*)))))
 
 (defun parse-program-recovering-raw (source)
   "parse source while collecting lexer and parser error conditions"

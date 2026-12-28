@@ -942,7 +942,38 @@ mutual {
     (declare (ignore docs lex-errors))
     (is (= 1 (length parse-errors)))
     (is (some #'castam::surface-mutual-p
-              (castam::surface-program-items program)))))
+              (castam::surface-program-items program))))
+  ;; Sub-item error recovery inside mutual / combination / choice preserves valid siblings
+  (multiple-value-bind (program docs lex-errors parse-errors)
+      (castam::parse-program-recovering-raw "mutual {
+  A = choice { X, ), Y }
+  impl Show(A) = {
+    show =
+  }
+  B = Int
+}")
+    (declare (ignore docs lex-errors))
+    (is (>= (length parse-errors) 2))
+    (let* ((items (castam::surface-program-items program))
+           (mutual (find-if #'castam::surface-mutual-p items)))
+      (is (not (null mutual)))
+      (let* ((members (castam::surface-mutual-items mutual))
+             (a-def (find "A" members
+                          :key (lambda (m) (and (castam::surface-binding-p m)
+                                                (castam::surface-binding-name m)))
+                          :test #'equal))
+             (b-def (find "B" members
+                          :key (lambda (m) (and (castam::surface-binding-p m)
+                                                (castam::surface-binding-name m)))
+                          :test #'equal))
+             (impl-def (find-if #'castam::surface-instance-binding-p members)))
+        (is (not (null a-def)))
+        (is (equal '("X" "Y")
+                   (mapcar #'castam::surface-constructor-name
+                           (castam::surface-choice-constructors
+                            (castam::surface-binding-value a-def)))))
+        (is (not (null impl-def)))
+        (is (not (null b-def)))))))
 
 (test structured-doc-comments-and-attachment
   ;; Module doc /*! ... */ attaches to surface-program, not first item
