@@ -301,6 +301,29 @@ impl LocalSized(Int) = {}")))
   (is (eq :unknown-method
           (elab-code "LocalSized = interface (A: Type) => { size: (A) -> Int }
 impl LocalSized(Int) = { size = x => x, extra = x => x }")))
+  ;; Interface methods must be functions, not plain values
+  (is (eq :invalid-interface
+          (elab-code
+           "Sexpr = choice { Sym(String) }
+FromSexpr = interface (A: Type) => { fromSexpr: Sexpr }")))
+  (is (eq :invalid-interface
+          (elab-code
+           "BadVal = interface (A: Type) => { empty: A }")))
+  (is (eq :invalid-interface
+          (elab-code
+           "BadInt = interface (A: Type) => { count: Int }")))
+  (is (eq :invalid-interface
+          (elab-code
+           "BoxFn = (A: Type) => newtype (A -> A)
+BadNewtype = interface (A: Type) => { run: BoxFn(A) }")))
+  ;; Zero-arg function, total function, and function type alias remain valid
+  (is (null (castam::analysis-result-diagnostics
+             (castam:analyze-source
+              "Sexpr = choice { Sym(String) }
+ZeroArg = interface (A: Type) => { fromSexpr: () -> Sexpr }
+AliasFn = Sexpr -> String
+WithAlias = interface (A: Type) => { render: AliasFn }
+WithTotal = interface (A: Type) => { norm: total (A -> A) }"))))
   (is (eq :invalid-instance-head
           (elab-code
            "LocalMaybe = (A: Type) => choice { Some(A), None }

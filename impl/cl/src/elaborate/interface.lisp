@@ -395,7 +395,15 @@
                               signature))
             (multiple-value-bind (type-core type-semantic)
                 (elaborate-surface-type state cur annotation)
-              (declare (ignore type-semantic))
+              (let ((forced (unwrap-semantic-multiplicity
+                             (force-semantic-value type-semantic))))
+                (unless (sem-pi-group-p forced)
+                  (elaborate-fail
+                   :invalid-interface
+                   (format nil "interface method ~S must have a function type"
+                           method-name)
+                   signature
+                   :actual type-semantic)))
               (push (make-interface-method
                      :name method-name
                      :type-core type-core
