@@ -82,10 +82,12 @@ markDone <- (index, items) =>
   match (items) {
     @Nil => { changed = False, items = Nil },
     @Cons(item, rest) =>
-      if index == 0 then {
-        changed = True,
-        items = Cons({ done = True, title = item.title }, rest)
-      } else
+      if index == 0 then
+        {
+          changed = True,
+          items = Cons({ done = True, title = item.title }, rest)
+        }
+      else
         let updated = markDone(index - 1, rest) in
         { changed = updated.changed, items = Cons(item, updated.items) }
   }
@@ -95,7 +97,9 @@ removeAt <- (index, items) =>
   match (items) {
     @Nil => { changed = False, items = Nil },
     @Cons(item, rest) =>
-      if index == 0 then { changed = True, items = rest } else
+      if index == 0 then
+        { changed = True, items = rest }
+      else
         let updated = removeAt(index - 1, rest) in
         { changed = updated.changed, items = Cons(item, updated.items) }
   }
@@ -117,19 +121,23 @@ parseIndex = args =>
 
 runCommand: (String, List(String), TodoList) -> CommandResult
 runCommand = (command, args, items) =>
-  if command == "list" then {
-    success = True,
-    changed = False,
-    items = items,
-    output = renderTodo(items)
-  } else if command == "add" then
-    let title = titleOf(args) in
-    if title == "" then {
-      success = False,
+  if command == "list" then
+    {
+      success = True,
       changed = False,
       items = items,
-      output = "usage: add <title>"
-    } else
+      output = renderTodo(items)
+    }
+  else if command == "add" then
+    let title = titleOf(args) in
+    if title == "" then
+      {
+        success = False,
+        changed = False,
+        items = items,
+        output = "usage: add <title>"
+      }
+    else
       let next = addItem(title, items) in
       {
         success = True,
@@ -146,17 +154,20 @@ runCommand = (command, args, items) =>
         output = "usage: done <index>"
       } in
     let updated = markDone(index, items) in
-    if updated.changed then {
-      success = True,
-      changed = True,
-      items = updated.items,
-      output = "completed #" + show(index) + "\n" + renderTodo(updated.items)
-    } else {
-      success = False,
-      changed = False,
-      items = items,
-      output = "no todo #" + show(index)
-    }
+    if updated.changed then
+      {
+        success = True,
+        changed = True,
+        items = updated.items,
+        output = "completed #" + show(index) + "\n" + renderTodo(updated.items)
+      }
+    else
+      {
+        success = False,
+        changed = False,
+        items = items,
+        output = "no todo #" + show(index)
+      }
   else if command == "remove" then
     let @Some(index) = parseIndex(args)
       else {
@@ -166,25 +177,29 @@ runCommand = (command, args, items) =>
         output = "usage: remove <index>"
       } in
     let updated = removeAt(index, items) in
-    if updated.changed then {
-      success = True,
-      changed = True,
-      items = updated.items,
-      output = "removed #" + show(index) + "\n" + renderTodo(updated.items)
-    } else {
+    if updated.changed then
+      {
+        success = True,
+        changed = True,
+        items = updated.items,
+        output = "removed #" + show(index) + "\n" + renderTodo(updated.items)
+      }
+    else
+      {
+        success = False,
+        changed = False,
+        items = items,
+        output = "no todo #" + show(index)
+      }
+  else
+    {
       success = False,
       changed = False,
       items = items,
-      output = "no todo #" + show(index)
+      output = "unknown command: "
+        + command
+        + "\ncommands: list | add <title> | done <index> | remove <index>"
     }
-  else {
-    success = False,
-    changed = False,
-    items = items,
-    output = "unknown command: "
-      + command
-      + "\ncommands: list | add <title> | done <index> | remove <index>"
-  }
 
 failWith: (affine OSWorld(Running), affine IO, String) -> affine OSWorld(Done)
 failWith = (world, io, message) =>

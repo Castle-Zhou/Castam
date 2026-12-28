@@ -38,13 +38,16 @@ relaxEdge: (Entry, Pair(Int, Int), Map(Int, Int), Heap(Entry)) -> RelaxResult
 relaxEdge = (current, edge, dists, heap) =>
   let candidate = current.dist + edge.second in
   let previous = MapM.lookup<Int, Int>(dists, edge.first) in
-  if better(candidate, previous) then {
-    dists = MapM.insert<Int, Int>(dists, edge.first, candidate),
-    heap = HeapM.insert<Entry>(
-      heap,
-      { dist = candidate, vertex = edge.first } as Entry
-    )
-  } else { dists = dists, heap = heap }
+  if better(candidate, previous) then
+    {
+      dists = MapM.insert<Int, Int>(dists, edge.first, candidate),
+      heap = HeapM.insert<Entry>(
+        heap,
+        { dist = candidate, vertex = edge.first } as Entry
+      )
+    }
+  else
+    { dists = dists, heap = heap }
 
 relaxNeighbors: (Entry, List(Pair(Int, Int)), Map(Int, Int), Heap(Entry)) ->
   RelaxResult

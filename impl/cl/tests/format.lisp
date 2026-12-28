@@ -279,12 +279,25 @@ export impl \"src/util/color\""))))
              (format-ok "x = if b then 1 else 2")))
   (is (equal "f = if y == 0 then
   Nil
-else [repeat(x, \"/ \\\\_\"), repeat(x, \"\\\\_/ \"), hexagons(x, y - 1)]
+else
+  [repeat(x, \"/ \\\\_\"), repeat(x, \"\\\\_/ \"), hexagons(x, y - 1)]
 "
              (format-ok "f = if y == 0 then Nil else [repeat(x, \"/ \\\\_\"), repeat(x, \"\\\\_/ \"), hexagons(x, y - 1)]")))
+  ;; Prefer breaking if/then/else before breaking inside record/update branches
+  (let ((source "advance = (c: Char, lexer: LexState) => if c == '\\n' then { ...lexer, line = lexer.line + 1, col = 0 } else { ...lexer, col = lexer.col + 1 }"))
+    (is (equal "advance = (c: Char, lexer: LexState) =>
+  if c == '\\n' then
+    { ...lexer, line = lexer.line + 1, col = 0 }
+  else
+    { ...lexer, col = lexer.col + 1 }
+"
+               (format-ok source))))
   (let ((source "x = (c) => if c then { aaaaaaaaaa = 1, bbbbbbbbbb = 2, cccccccccc = 3, dddddddddd = 4 } else { eeeeeeeeee = 5, ffffffffff = 6, gggggggggg = 7 }"))
     (let ((formatted (format-ok source)))
-      (is (search "} else {" formatted))
+      (is (search "if c then
+    {" formatted))
+      (is (search "  else
+    { eeeeeeeeee = 5, ffffffffff = 6, gggggggggg = 7 }" formatted))
       (is (format-source-ast-equal-p source))
       (is (string= formatted (format-ok formatted))))))
 

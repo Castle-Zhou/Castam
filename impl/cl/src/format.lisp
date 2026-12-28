@@ -533,21 +533,18 @@
                (fmt-prefix-body-doc
                 prefix
                 (fmt-node then-node 0)
-                :style (fmt-body-style then-node)
+                :style :fit
                 :indent 2
-                :group nil))
-             (separator (if (fmt-hug-body-p then-node)
-                            (ftext " ")
-                            (fline))))
+                :group nil)))
         (push then-doc docs)
-        (push separator docs)
+        (push (fline) docs)
         (if (surface-if-p else-node)
             (setf current else-node)
             (progn
               (push (fmt-prefix-body-doc
                      (ftext "else")
                      (fmt-node else-node 6)
-                     :style (fmt-body-style else-node)
+                     :style :fit
                      :indent 2
                      :group nil)
                     docs)
