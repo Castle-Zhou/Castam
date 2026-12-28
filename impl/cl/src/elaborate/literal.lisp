@@ -252,14 +252,6 @@
   (or (lookup-surface-global (elaboration-state-names state) "List")
       "std:List"))
 
-(defun list-choice-type-p (state type)
-  (let* ((type (unwrap-semantic-newtype (force-semantic-value type)))
-         (list-id (list-global-id state)))
-    (when (sem-choice-type-p type)
-      (when (or (equal (sem-choice-type-source-global-id type) list-id)
-                (equal (sem-choice-type-nominal-id type) list-id))
-        type))))
-
 (defun build-list-constructor-core (owner elements span)
   (let ((tail (make-core-constructor
                :owner owner
@@ -275,17 +267,6 @@
              :unique-id nil
              :arguments (list element tail)
              :span span)))))
-
-(defun sequence-choice-type-p (type)
-  (let ((forced (force-semantic-value type)))
-    (and (sem-choice-type-p forced)
-         (let ((specs (sem-choice-constructor-specs forced)))
-           (or (find "Nil" specs
-                     :key #'core-constructor-spec-name
-                     :test #'string=)
-               (find "Cons" specs
-                     :key #'core-constructor-spec-name
-                     :test #'string=))))))
 
 (defun elaborate-sequence-check-into
     (state context elements expected-type depth span node)

@@ -69,19 +69,6 @@
       (t
        (list (namestring (truename probe)))))))
 
-(defun find-nearest-project-directory (path)
-  (let* ((absolute (uiop:ensure-absolute-pathname (uiop:ensure-pathname path)))
-         (current (uiop:ensure-directory-pathname
-                   (uiop:pathname-directory-pathname absolute))))
-    (loop
-      (when (probe-file (merge-pathnames "project.ctm" current))
-        (return current))
-      (let ((parent (uiop:pathname-parent-directory-pathname current)))
-        (when (or (null parent)
-                  (string= (namestring parent) (namestring current)))
-          (return nil))
-        (setf current parent)))))
-
 (defun resolve-test-file-context (file scan-root)
   (let* ((file-path (truename (pathname file)))
          (project-dir (find-nearest-project-directory file-path)))

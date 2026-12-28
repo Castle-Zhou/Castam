@@ -59,21 +59,7 @@
       (t :default))))
 
 (defun mc-erased-type-p (value)
-  (let ((value (handler-case (force-semantic-value value)
-                 (core-eval-error () nil))))
-    (cond
-      ((null value) nil)
-      ((sem-universe-p value) t)
-      ((sem-equal-type-p value) t)
-      ((sem-acc-type-p value) t)
-      ((sem-multiplicity-type-p value)
-       (or (eq (sem-multiplicity-type-multiplicity value) :erased)
-           (mc-erased-type-p (sem-multiplicity-type-type value))))
-      ((sem-newtype-type-p value)
-       (mc-erased-type-p (sem-newtype-type-underlying value)))
-      ((sem-choice-type-p value)
-       (null (sem-choice-constructor-specs value)))
-      (t nil))))
+  (kernel-erased-type-p value))
 
 (defun effective-constructor-payload-multiplicity (payload-type payload-mult)
   (if (and (not (eq payload-mult :erased))

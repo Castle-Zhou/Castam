@@ -1929,10 +1929,6 @@
            parser
            "expected an annotation, '=' or '<-' after the key name"))))))))
 
-(defun doc-position<= (line1 column1 line2 column2)
-  (or (< line1 line2)
-      (and (= line1 line2) (<= column1 column2))))
-
 (defun count-leading-spaces (line)
   (let ((len (length line))
         (i 0))
@@ -2075,13 +2071,13 @@
             (lambda (doc) (eq (getf doc :kind) :module-doc-comment))
             docs))
          (items (surface-program-items program))
-         (first-span (and items (surface-node-span (first items)))))
+         (first-span (and items (surface-span (first items)))))
     (when module-docs
       (let ((leading-module-docs
               (if first-span
                   (remove-if-not
                    (lambda (doc)
-                     (doc-position<=
+                     (pos<=
                       (getf doc :end-line) (getf doc :end-column)
                       (span-start-line first-span)
                       (span-start-column first-span)))
@@ -2093,11 +2089,11 @@
     (when decl-docs
       (labels ((docs-in-range (min-line min-col max-line max-col)
                  (loop for doc in decl-docs
-                       when (and (doc-position<=
+                       when (and (pos<=
                                   min-line min-col
                                   (getf doc :start-line)
                                   (getf doc :start-column))
-                                 (doc-position<=
+                                 (pos<=
                                   (getf doc :end-line)
                                   (getf doc :end-column)
                                   max-line max-col))
@@ -2145,7 +2141,7 @@
                  (let ((prev-line start-line)
                        (prev-col start-col))
                    (dolist (node nodes)
-                     (let ((span (surface-node-span node)))
+                     (let ((span (surface-span node)))
                        (cond
                          ((surface-mutual-p node)
                           (when span

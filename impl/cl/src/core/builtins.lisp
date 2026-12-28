@@ -120,17 +120,10 @@
    (list :id "std:ltChar" :op :lt-char)
    (list :id "std:showChar" :op :show-char)))
 
-(defun builtin-numeric-type-descriptors ()
-  *builtin-numeric-types*)
-
 (defun builtin-numeric-type-descriptor-by-id (id)
   (find id *builtin-numeric-types*
         :key (lambda (descriptor) (getf descriptor :id))
         :test #'string=))
-
-(defun builtin-numeric-type-descriptor-by-name (name)
-  (let ((id (cdr (assoc name (builtin-type-name-alist) :test #'string=))))
-    (and id (builtin-numeric-type-descriptor-by-id id))))
 
 (defun builtin-type-name-alist ()
   (append
@@ -275,11 +268,6 @@
    (loop for descriptor in *builtin-numeric-types*
          append (builtin-numeric-standard-operator-descriptors descriptor))
    (builtin-numeric-conversion-descriptors)))
-
-(defun builtin-operator-descriptors ()
-  (append
-   (builtin-core-operator-descriptors)
-   *builtin-extra-operator-descriptors*))
 
 (defun builtin-operator-name-alist ()
   (mapcar (lambda (descriptor)

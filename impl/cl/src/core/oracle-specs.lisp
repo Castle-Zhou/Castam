@@ -180,7 +180,3 @@
 
 (defun lookup-builtin-oracle-spec (id)
   (find id *builtin-oracle-specs* :key #'oracle-spec-id :test #'string=))
-
-(defun builtin-core-oracle-specs ()
-  (remove-if-not (lambda (spec) (eq (oracle-spec-kind spec) :numeric-operator))
-                 *builtin-oracle-specs*))

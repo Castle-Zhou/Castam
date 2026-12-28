@@ -26,9 +26,6 @@
       (push entry (gethash id (lsp-workspace-index-by-id index)))))
   entry)
 
-(defun lsp-workspace-definition-name (definition)
-  (semantic-definition-name definition))
-
 (defun lsp-workspace-add-module-info (index info)
   (let* ((module-name (workspace-module-info-name info))
          (path (workspace-module-info-path info))

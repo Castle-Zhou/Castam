@@ -1303,9 +1303,9 @@
                        (let* ((frame-env
                                (continuation-app-argument-env frame))
                               (evaluated
-                                (append (continuation-app-argument-evaluated
-                                         frame)
-                                        (list (runtime-task-value task)))))
+                                (cons (runtime-task-value task)
+                                      (continuation-app-argument-evaluated
+                                       frame))))
                          (if (continuation-app-argument-remaining frame)
                              (let ((remaining
                                      (continuation-app-argument-remaining
@@ -1324,13 +1324,13 @@
                              (runtime-apply-in-task
                               task
                               (continuation-app-argument-function frame)
-                              evaluated
+                              (nreverse evaluated)
                               (continuation-app-argument-span frame) exec))))
                       (continuation-record
                        (let ((frame-env (continuation-record-env frame))
                              (evaluated
-                               (append (continuation-record-evaluated frame)
-                                       (list (runtime-task-value task)))))
+                               (cons (runtime-task-value task)
+                                     (continuation-record-evaluated frame))))
                          (if (continuation-record-remaining frame)
                              (let ((remaining
                                      (continuation-record-remaining frame)))
@@ -1345,14 +1345,14 @@
                                (setf (runtime-task-env task) frame-env)
                                (runtime-task-produce
                                 task (make-rt-record
-                                      :slots evaluated))))))
+                                      :slots (nreverse evaluated)))))))
                       (continuation-constructor
                        (let ((frame-env
                                (continuation-constructor-env frame))
                              (evaluated
-                               (append
-                                (continuation-constructor-evaluated frame)
-                                (list (runtime-task-value task)))))
+                               (cons (runtime-task-value task)
+                                     (continuation-constructor-evaluated
+                                      frame))))
                          (if (continuation-constructor-remaining frame)
                              (let ((remaining
                                      (continuation-constructor-remaining
@@ -1379,7 +1379,7 @@
                                  (continuation-constructor-tag frame)
                                  (continuation-constructor-name frame)
                                  (continuation-constructor-unique-id frame)
-                                 evaluated))))))
+                                 (nreverse evaluated)))))))
                       (continuation-case
                        (let ((scrutinee (runtime-task-value task)))
                          (multiple-value-bind (alternative slots)
@@ -1536,3 +1536,6 @@
                     :current-span init-span)))
         (runtime-enqueue-ready scheduler task)
         (run-scheduler-until scheduler task))))
+
+(defun eval-erased-term (term program &optional env exec)
+  (runtime-eval-term term program env exec))

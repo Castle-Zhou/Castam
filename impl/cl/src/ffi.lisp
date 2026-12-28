@@ -421,16 +421,6 @@
             item)))))
     (values (nreverse allowed) (nreverse diagnostics))))
 
-(defun parse-declaration-overlay-source (source &key (allow-exports t))
-  (let* ((program (parse-program-raw source))
-         (items (surface-program-items program)))
-    (multiple-value-bind (allowed diagnostics)
-        (validate-declaration-items items :allow-exports allow-exports)
-      (when diagnostics
-        (error 'castam-elaboration-error
-               :diagnostic (first diagnostics)))
-      allowed)))
-
 (defun surface-expression-contains-name-p (surface names)
   (labels ((walk (node)
              (cond

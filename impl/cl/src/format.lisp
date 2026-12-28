@@ -8,7 +8,6 @@
 (defstruct fmt-line)
 (defstruct fmt-softline)
 (defstruct fmt-hardline)
-(defstruct fmt-break-parent)
 (defstruct fmt-hug-fence)
 (defstruct fmt-concat parts)
 (defstruct fmt-nest amount doc)
@@ -31,9 +30,6 @@
 
 (defun fhardline ()
   (make-fmt-hardline))
-
-(defun fbreak-parent ()
-  (make-fmt-break-parent))
 
 (defun fhug-fence ()
   (make-fmt-hug-fence))
@@ -85,7 +81,6 @@
     (labels ((walk (current)
                (typecase current
                  (fmt-hardline t)
-                 (fmt-break-parent t)
                  (fmt-concat
                   (let ((breaks-p nil))
                     (dolist (part (fmt-concat-parts current) breaks-p)
@@ -119,8 +114,6 @@
                  (fmt-softline
                   (decf remaining 0))
                  (fmt-hardline
-                  (return-from fmt-doc-flat-width nil))
-                 (fmt-break-parent
                   (return-from fmt-doc-flat-width nil))
                  (fmt-concat
                   (dolist (part (fmt-concat-parts current))
@@ -172,8 +165,6 @@
                (return t)))
             ((fmt-hardline-p current)
              (return t))
-            ((fmt-break-parent-p current)
-             nil)
             ((fmt-hug-fence-p current)
              (when rest-p
                (return t)))
@@ -235,8 +226,6 @@
                           (newline indent)))
                        ((fmt-hardline-p current)
                         (newline indent))
-                       ((fmt-break-parent-p current)
-                        nil)
                        ((fmt-hug-fence-p current)
                         nil)
                        ((fmt-concat-p current)
@@ -286,21 +275,13 @@
 
 (defvar *fmt-state* (make-fmt-state))
 
-(defun fmt-pos<= (line1 column1 line2 column2)
-  (or (< line1 line2)
-      (and (= line1 line2) (<= column1 column2))))
-
-(defun fmt-pos< (line1 column1 line2 column2)
-  (or (< line1 line2)
-      (and (= line1 line2) (< column1 column2))))
-
 (defun fmt-node-start-pos (node)
-  (let ((span (surface-node-span node)))
+  (let ((span (surface-span node)))
     (when span
       (list (span-start-line span) (span-start-column span)))))
 
 (defun fmt-node-end-pos (node)
-  (let ((span (surface-node-span node)))
+  (let ((span (surface-span node)))
     (when span
       (list (span-end-line span) (span-end-column span)))))
 
@@ -346,25 +327,25 @@
           (let ((node-start (fmt-node-start-pos node))
                 (node-end (fmt-node-end-pos node)))
             (when (and node-end
-                       (fmt-pos<= (first node-end) (second node-end)
-                                  start-line start-column))
+                       (pos<= (first node-end) (second node-end)
+                              start-line start-column))
               (when (or (null preceding-end)
-                        (fmt-pos<
+                        (pos<
                          (first preceding-end) (second preceding-end)
                          (first node-end) (second node-end)))
                 (setf preceding node
                       preceding-end node-end)))
             (when (and node-start
-                       (fmt-pos<= end-line end-column
-                                  (first node-start) (second node-start)))
+                       (pos<= end-line end-column
+                              (first node-start) (second node-start)))
               (let ((node-end-pos (or (fmt-node-end-pos node)
                                       node-start)))
                 (when (or (null following-start)
-                          (fmt-pos<
+                          (pos<
                            (first node-start) (second node-start)
                            (first following-start) (second following-start))
                           (and (equal node-start following-start)
-                               (fmt-pos<
+                               (pos<
                                 (first (fmt-node-end-pos following))
                                 (second (fmt-node-end-pos following))
                                 (first node-end-pos)
@@ -392,29 +373,6 @@
           (fmt-state-tail state) (nreverse tail)
           (fmt-state-comment-cache state) (make-hash-table :test #'eq))))
 
-(defun fmt-split-string-lines (string)
-  (let ((lines nil)
-        (start 0)
-        (index 0)
-        (length (length string)))
-    (loop while (< index length)
-          do (let ((character (char string index)))
-               (cond
-                 ((char= character #\NewLine)
-                  (push (subseq string start index) lines)
-                  (incf index)
-                  (setf start index))
-                 ((char= character #\Return)
-                  (push (subseq string start index) lines)
-                  (incf index)
-                  (when (and (< index length)
-                             (char= (char string index) #\NewLine))
-                    (incf index))
-                  (setf start index))
-                 (t (incf index)))))
-    (push (subseq string start length) lines)
-    (nreverse lines)))
-
 (defun fmt-strip-comment-indent (line count)
   (let ((index 0)
         (length (length line)))
@@ -425,7 +383,7 @@
     (subseq line index)))
 
 (defun fmt-comment-doc (comment)
-  (let* ((lines (fmt-split-string-lines (getf comment :lexeme)))
+  (let* ((lines (split-lines (getf comment :lexeme)))
          (kind (getf comment :kind))
          (doc-p (member kind '(:doc-comment :module-doc-comment)))
          (indent-count (max 0 (1- (or (getf comment :start-column) 1)))))

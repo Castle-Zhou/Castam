@@ -264,8 +264,6 @@
                           :constructor-unique-id
                           (core-case-alternative-constructor-unique-id alternative)
                           :binders normalized-binders
-                          :refinements
-                          (core-case-alternative-refinements alternative)
                           :impossible-p
                           (core-case-alternative-impossible-p alternative)
                           :body body-term
@@ -329,8 +327,6 @@
                               (core-case-alternative-constructor-unique-id alternative)
                               :binders normalized-binders
                               :index-binders normalized-index-binders
-                              :refinements
-                              (core-case-alternative-refinements alternative)
                               :impossible-p
                               (core-case-alternative-impossible-p alternative)
                               :body body-term

@@ -669,15 +669,6 @@
 (defun sem-choice-constructor-specs (choice)
   (core-choice-constructors (sem-choice-type-term choice)))
 
-(defun find-choice-constructor-spec (choice name &key unique-id)
-  (find-if (lambda (spec)
-             (and (string= (core-constructor-spec-name spec) name)
-                  (or (and (null unique-id)
-                           (null (core-constructor-spec-unique-id spec)))
-                      (equal unique-id
-                             (core-constructor-spec-unique-id spec)))))
-           (sem-choice-constructor-specs choice)))
-
 (defun find-choice-constructor-spec-by-key (choice name unique-id)
   (find-if (lambda (spec)
              (and (string= (core-constructor-spec-name spec) name)
@@ -692,9 +683,6 @@
                         (sem-choice-type-env choice)
                         (sem-choice-type-global-env choice))))
           (core-constructor-spec-payload-types spec)))
-
-(defun eval-choice-payload-type (choice spec index)
-  (nth index (eval-choice-payload-types choice spec)))
 
 (defun eval-choice-proof-types (choice spec runtime-values proof-values)
   (let ((proof-binders (core-constructor-spec-proof-binders spec)))

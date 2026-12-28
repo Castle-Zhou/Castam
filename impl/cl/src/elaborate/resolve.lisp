@@ -151,13 +151,6 @@
    :details (list :local-binding-p t)
    :context context))
 
-(defun span-equal-p (left right)
-  (and left right
-       (= (span-start-line left) (span-start-line right))
-       (= (span-start-column left) (span-start-column right))
-       (= (span-end-line left) (span-end-line right))
-       (= (span-end-column left) (span-end-column right))))
-
 (defun span-contained-p (inner outer)
   (and inner outer
        (or (< (span-start-line outer) (span-start-line inner))
@@ -592,12 +585,6 @@
    :source *diagnostic-source*
    :path *diagnostic-path*))
 
-(defun surface-span (node)
-  (when node
-    (handler-case
-        (slot-value node 'span)
-      (error () nil))))
-
 (defun surface-oracle-declarations (items &optional ambient-items)
   (let ((signatures (make-hash-table :test #'equal))
         (result nil))
@@ -924,20 +911,6 @@
         (remove-if (lambda (name) (member name names :test #'string=))
                    (elaboration-state-poisoned-names state)))
   state)
-
-(defun elaboration-condition->diagnostic (condition)
-  (cond
-    ((typep condition 'castam-elaboration-error)
-     (castam-elaboration-error-diagnostic condition))
-    ((typep condition 'core-type-error)
-     (core-type-error->diagnostic condition))
-    ((typep condition 'core-definition-error)
-     (core-definition-error->diagnostic condition))
-    ((typep condition 'core-eval-error)
-     (core-eval-error->diagnostic condition))
-    ((typep condition 'core-syntax-error)
-     (core-syntax-error->diagnostic condition))
-    (t nil)))
 
 (defun lookup-unique-constructor (state name)
   (find name (elaboration-state-unique-constructors state)

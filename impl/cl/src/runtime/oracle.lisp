@@ -7,7 +7,6 @@
   fn)
 
 (declaim (ftype (function (t t t t) t) cl-apply-prelude-oracle-body))
-(declaim (ftype (function (function) t) builtin-float-operation))
 
 (defun cl-boolean-constructor (value)
   (make-rt-constructor
@@ -378,30 +377,6 @@
    (oracle-require-kind (nth index arguments) #'rt-string-p
                         :invalid-argument term)))
 
-(defun oracle-bool-argument (arguments index term)
-  (let ((value (nth index arguments)))
-    (cond
-      ((rt-constructor-p value)
-       (cond
-         ((equal (rt-constructor-unique-id value)
-                 *true-constructor-unique-id*)
-          t)
-         ((equal (rt-constructor-unique-id value)
-                 *false-constructor-unique-id*)
-          nil)
-         (t
-          (signal-runtime-error
-           :invalid-argument
-           "oracle primitive received a non-Boolean constructor"
-           :term term
-           :value value))))
-      (t
-       (signal-runtime-error
-        :invalid-argument
-        "oracle primitive received an argument of the wrong type"
-        :term term
-        :value value)))))
-
 (defun oracle-rt-boolean (value)
   (oracle-boolean-constructor value))
 
@@ -678,15 +653,6 @@
                                       :term term :value current)))))
     (walk value nil)))
 
-(defun oracle-rt-fin (index depth term)
-  (if (or (<= depth 0) (< index 0) (>= index depth))
-      (signal-runtime-error :invalid-argument
-                            "Fin index is out of bounds"
-                            :term term :value index)
-      (make-rt-fin-value index)))
-
-
-
 (defun oracle-list-from-strings (strings)
   (let ((result
           (make-rt-constructor
@@ -719,17 +685,6 @@
 
 (defun oracle-next-osworld-handle (state &optional exit-code exec)
   (runtime-make-osworld-handle state :exit-code exit-code :exec exec))
-
-(defun oracle-os-argument (arguments index term)
-  (let ((value (nth index arguments)))
-    (cond
-      ((rt-io-witness-p value) value)
-      ((rt-integer-p value) (rt-integer-value value))
-      ((rt-string-p value) (rt-string-value value))
-      (t value))))
-
-(defun builtin-float-operation (operation)
-  (pr:call-with-float-traps-masked operation))
 
 (defun builtin-numeric-argument (arguments index descriptor term)
   (ecase (getf descriptor :kind)

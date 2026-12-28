@@ -2123,8 +2123,6 @@
                         (core-case-alternative-constructor-unique-id node)
                         :binders binders
                         :index-binders index-binders
-                        :refinements
-                        (core-case-alternative-refinements node)
                         :impossible-p
                         (core-case-alternative-impossible-p node)
                         :body body
@@ -2475,101 +2473,72 @@
                (expected-core (readback-value expected-type depth))
                (left-core (readback-value left depth))
                (right-core (readback-value right depth)))
-          (flet ((candidate-works-p (motive-core result-role result-value
-                                                  argument-value)
-                   (let* ((motive-value
-                            (eval-core motive-core
-                                       (kernel-env-for-context context)
-                                       global-env))
-                          (motive-result
-                            (apply-semantic-function
-                             motive-value (list result-value)))
-                          (argument-type
-                            (apply-semantic-function
-                             motive-value (list argument-value))))
-                     (multiple-value-bind (expected-ok expected-reason)
-                         (convert-type motive-result expected-type)
-                       (declare (ignore expected-reason))
-                       (when expected-ok
-                         (multiple-value-bind (arg-ok arg-reason)
-                             (convert-type argument-type
-                                           (if (eq result-role :forward)
-                                               argument-type
-                                               argument-type))
-                           (declare (ignore arg-ok arg-reason)))
-                         (values t motive-core argument-type))))))
-            (multiple-value-bind (motive replaced)
-                (abstract-rewrite-motive
-                 state context expected-core right-core domain depth span)
-              (declare (ignore replaced))
-              (when motive
-                (let* ((motive-value
-                         (eval-core motive
-                                    (kernel-env-for-context context)
-                                    global-env))
-                       (motive-y
-                         (apply-semantic-function motive-value (list right)))
-                       (motive-x
-                         (apply-semantic-function motive-value (list left))))
-                  (multiple-value-bind (ok reason)
-                      (convert-type motive-y expected-type)
-                    (declare (ignore reason))
-                    (when ok
-                      (let ((value-core
-                              (elaborate-check state context value-surface
-                                               motive-x)))
-                        (return-from elaborate-rewrite-check
-                          (make-core-rewrite
-                           :motive motive
-                           :proof proof-core
-                           :value value-core
-                           :span span))))))))
-            (multiple-value-bind (motive replaced)
-                (abstract-rewrite-motive
-                 state context expected-core left-core domain depth span)
-              (declare (ignore replaced))
-              (when motive
-                (let* ((motive-value
-                         (eval-core motive
-                                    (kernel-env-for-context context)
-                                    global-env))
-                       (motive-x
-                         (apply-semantic-function motive-value (list left)))
-                       (motive-y
-                         (apply-semantic-function motive-value (list right))))
-                  (multiple-value-bind (ok reason)
-                      (convert-type motive-x expected-type)
-                    (declare (ignore reason))
-                    (when ok
-                      (let* ((sym-proof
-                               (make-core-sym-proof
-                                proof-core forced-proof depth span))
-                             (value-core
-                               (elaborate-check state context value-surface
-                                                motive-y)))
-                        (return-from elaborate-rewrite-check
-                          (make-core-rewrite
-                           :motive motive
-                           :proof sym-proof
-                           :value value-core
-                           :span span))))))))
-            (let* ((motive
-                     (make-constant-motive-lambda
-                      expected-core domain depth span))
-                   (value-core
-                     (elaborate-check state context value-surface
-                                      expected-type)))
-              (return-from elaborate-rewrite-check
-                (make-core-rewrite
-                 :motive motive
-                 :proof proof-core
-                 :value value-core
-                 :span span)))
-            (elaborate-fail
-             :cannot-infer-rewrite-motive
-             "could not infer a rewrite motive from the expected type"
-             node
-             :expected expected-type)))))))
+          (multiple-value-bind (motive replaced)
+              (abstract-rewrite-motive
+               state context expected-core right-core domain depth span)
+            (declare (ignore replaced))
+            (when motive
+              (let* ((motive-value
+                       (eval-core motive
+                                  (kernel-env-for-context context)
+                                  global-env))
+                     (motive-y
+                       (apply-semantic-function motive-value (list right)))
+                     (motive-x
+                       (apply-semantic-function motive-value (list left))))
+                (multiple-value-bind (ok reason)
+                    (convert-type motive-y expected-type)
+                  (declare (ignore reason))
+                  (when ok
+                    (let ((value-core
+                            (elaborate-check state context value-surface
+                                             motive-x)))
+                      (return-from elaborate-rewrite-check
+                        (make-core-rewrite
+                         :motive motive
+                         :proof proof-core
+                         :value value-core
+                         :span span))))))))
+          (multiple-value-bind (motive replaced)
+              (abstract-rewrite-motive
+               state context expected-core left-core domain depth span)
+            (declare (ignore replaced))
+            (when motive
+              (let* ((motive-value
+                       (eval-core motive
+                                  (kernel-env-for-context context)
+                                  global-env))
+                     (motive-x
+                       (apply-semantic-function motive-value (list left)))
+                     (motive-y
+                       (apply-semantic-function motive-value (list right))))
+                (multiple-value-bind (ok reason)
+                    (convert-type motive-x expected-type)
+                  (declare (ignore reason))
+                  (when ok
+                    (let* ((sym-proof
+                             (make-core-sym-proof
+                              proof-core forced-proof depth span))
+                           (value-core
+                             (elaborate-check state context value-surface
+                                              motive-y)))
+                      (return-from elaborate-rewrite-check
+                        (make-core-rewrite
+                         :motive motive
+                         :proof sym-proof
+                         :value value-core
+                         :span span))))))))
+          (let* ((motive
+                   (make-constant-motive-lambda
+                    expected-core domain depth span))
+                 (value-core
+                   (elaborate-check state context value-surface
+                                    expected-type)))
+            (make-core-rewrite
+             :motive motive
+             :proof proof-core
+             :value value-core
+             :span span)))))))
 
 (defun elaborate-rewrite-infer (state context proof-surface value-surface span)
   (let* ((global-env (elaboration-state-global-env state))

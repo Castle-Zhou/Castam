@@ -1,11 +1,5 @@
 (in-package #:castam)
 
-(defstruct span
-  start-line
-  start-column
-  end-line
-  end-column)
-
 ;;; expressions and structures
 
 ;; the ctm file
@@ -376,11 +370,6 @@
   documentation)
 
 ;;; debugger
-
-(defun surface-node-span (node)
-  (when node
-    (handler-case (slot-value node 'span)
-      (error () nil))))
 
 (defun surface-ast->s-expression (node)
   "convert a surface ast node to s-expression list"

@@ -181,8 +181,6 @@
              (core-constructor-unique-id term)
              (terms (core-constructor-arguments term))))
       (core-case-alternative
-       (when (core-case-alternative-refinements term)
-         (error 'core-syntax-error :message "canonical serialization does not support non-nil alternative refinements"))
        (list :alternative
              (core-case-alternative-constructor-name term)
              (core-case-alternative-constructor-unique-id term)
@@ -318,7 +316,6 @@
           :constructor-unique-id ctor-id
           :binders (binders bs)
           :index-binders (binders ibs)
-          :refinements nil
           :impossible-p impossible-p
           :body (when body (canonical-sexpr->core-term body)))))
       (:case

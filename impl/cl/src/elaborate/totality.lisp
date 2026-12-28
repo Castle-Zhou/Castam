@@ -40,21 +40,6 @@
     ((eq candidate :leq) (eq current :unknown))
     (t nil)))
 
-(defun total-relations-merge (left right)
-  (let ((result nil))
-    (dolist (entry left)
-      (let ((existing (assoc (car entry) result)))
-        (if existing
-            (when (total-relation-better-p (cdr entry) (cdr existing))
-              (setf (cdr existing) (cdr entry)))
-            (push (cons (car entry) (cdr entry)) result))))
-    (dolist (entry right result)
-      (let ((existing (assoc (car entry) result)))
-        (if existing
-            (when (total-relation-better-p (cdr entry) (cdr existing))
-              (setf (cdr existing) (cdr entry)))
-            (push (cons (car entry) (cdr entry)) result))))))
-
 (defun total-flatten-application (term)
   (if (core-app-group-p term)
       (multiple-value-bind (head arguments)
@@ -83,11 +68,6 @@
          (when (and frame (total-frame-acc-below-p frame))
            (total-frame-relations frame)))))
     (t nil)))
-
-(defun total-constructor-spec-key (spec)
-  (format nil "~A~A"
-          (or (core-constructor-spec-name spec) "")
-          (or (core-constructor-spec-unique-id spec) "")))
 
 (defun total-projection-call-target (term)
   (let ((unwrapped (loop while (core-coerce-p term)
@@ -947,9 +927,6 @@ Returns (values dict-term field extra-args call-args t) or (values nil nil nil n
                   (eq relation :less))
                 row))
         matrix))
-
-(defun total-matrix-size (matrix)
-  (reduce #'+ (mapcar #'length matrix) :initial-value 0))
 
 (defun total-size-change-ok-p (edges scc-keys)
   (let ((matrices nil)

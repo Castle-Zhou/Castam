@@ -129,32 +129,10 @@
                      (subseq name (length root-name)))
                    (file-namestring pathname)))
          (normalized (substitute #\/ #\\ base)))
-    (cond
-      ((and (>= (length normalized) 8)
-            (string= ".ffi.ctm" normalized
-                     :start2 (- (length normalized) 8)))
-       (subseq normalized 0 (- (length normalized) 8)))
-      ((and (>= (length normalized) 6)
-            (string= ".d.ctm" normalized
-                     :start2 (- (length normalized) 6)))
-       (subseq normalized 0 (- (length normalized) 6)))
-      ((and (>= (length normalized) 4)
-            (string= ".ctm" normalized
-                     :start2 (- (length normalized) 4)))
-       (subseq normalized 0 (- (length normalized) 4)))
-      (t normalized))))
+    (values (strip-castam-module-extension normalized))))
 
 (defun lsp-nearest-project-directory (path)
-  (let ((current (uiop:ensure-directory-pathname
-                  (lsp-directory-pathname path))))
-    (loop
-      (when (probe-file (merge-pathnames "project.ctm" current))
-        (return current))
-      (let ((parent (uiop:pathname-parent-directory-pathname current)))
-        (when (or (null parent)
-                  (string= (namestring parent) (namestring current)))
-          (return nil))
-        (setf current parent)))))
+  (find-nearest-project-directory path))
 
 (defun lsp-document-root-for-path (server path)
   (or (lsp-nearest-project-directory path)

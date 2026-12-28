@@ -1257,37 +1257,6 @@
                  result)))))
     (nreverse result)))
 
-(defun coverage-choice-branch
-    (state matrix first-type rest-types rest-values next-level spec)
-  (let* ((runtime-types (eval-choice-payload-types first-type spec))
-         (runtime-count (length runtime-types))
-         (proof-count (core-constructor-spec-proof-arity spec))
-         (total-count (+ runtime-count proof-count))
-         (payloads
-           (loop for index from 0 below total-count
-                 collect (make-sem-neutral-var (+ next-level index))))
-         (proof-types
-           (when (plusp proof-count)
-             (eval-choice-proof-types
-              first-type spec
-              (subseq payloads 0 runtime-count)
-              (subseq payloads runtime-count))))
-         (payload-types (append runtime-types proof-types))
-         (payload-span (or (core-constructor-spec-span spec) nil))
-         (specialized
-           (coverage-specialize-constructor
-            matrix
-            (core-constructor-spec-name spec)
-            runtime-count
-            proof-count
-            payload-span)))
-    (patterns-covered-p
-     state
-     (append payload-types rest-types)
-     (append payloads rest-values)
-     specialized
-     (+ next-level total-count))))
-
 (defun coverage-choice-covered-p
     (state matrix first-type first-value rest-types rest-values next-level)
   (let* ((specs (sem-choice-constructor-specs first-type))

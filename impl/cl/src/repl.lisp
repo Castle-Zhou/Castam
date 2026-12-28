@@ -40,7 +40,6 @@
               (repl-session-cached-program session) program)
         program)))
 
-(defparameter *repl-format-module-name* "main")
 (defvar *repl-binder-scope* nil)
 (defvar *meta-display-table* nil)
 (defvar *meta-display-counter* 0)
@@ -1053,6 +1052,7 @@
              (ftext (oracle-format-value value))))))))
 
 (defun repl-definition-type-doc (checked-program id module-name)
+  (declare (ignore module-name))
   (let* ((definition
            (find id (checked-program-definitions checked-program)
                  :key #'core-definition-id
@@ -1067,8 +1067,7 @@
                   (eval-core signature nil global-env) 0)
                (error () signature)))))
     (if type-term
-        (let ((*repl-format-module-name* module-name))
-          (repl-core-term-doc type-term))
+        (repl-core-term-doc type-term)
         (ftext "?"))))
 
 (defun repl-definition-type-string (checked-program id module-name)

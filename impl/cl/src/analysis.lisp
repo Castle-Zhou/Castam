@@ -82,6 +82,15 @@
      (runtime-error->diagnostic condition))
     (t nil)))
 
+(defun call-capturing-diagnostic (thunk)
+  (handler-case
+      (funcall thunk)
+    (error (condition)
+      (let ((diagnostic (condition->diagnostic condition)))
+        (if diagnostic
+            diagnostic
+            (error condition))))))
+
 ;;;; Diagnostics ordering
 
 (defun diagnostic-sort-key (diagnostic)

@@ -92,10 +92,6 @@
 (defun core-constructor-spec-proof-arity (spec)
   (length (core-constructor-spec-proof-binders spec)))
 
-(defun core-constructor-spec-total-arity (spec)
-  (+ (core-constructor-spec-runtime-arity spec)
-     (core-constructor-spec-proof-arity spec)))
-
 (defstruct core-choice
   constructors
   nominal-id
@@ -113,7 +109,6 @@
   constructor-unique-id
   binders
   (index-binders nil)
-  (refinements nil)
   (impossible-p nil)
   body
   span)
@@ -233,16 +228,6 @@
     (:linear (eq required :linear))
     (:erased (eq required :erased))
     (otherwise nil)))
-
-(defun multiplicity-join (left right)
-  (cond
-    ((eq left :linear) :linear)
-    ((eq right :linear) :linear)
-    ((eq left :affine) :affine)
-    ((eq right :affine) :affine)
-    ((eq left :erased) :erased)
-    ((eq right :erased) :erased)
-    (t :default)))
 
 (define-condition core-syntax-error (error)
   ((message :initarg :message :reader core-syntax-error-message))
@@ -409,7 +394,6 @@
           :constructor-unique-id (core-case-alternative-constructor-unique-id term)
           :binders binders
           :index-binders index-binders
-          :refinements (core-case-alternative-refinements term)
           :impossible-p (core-case-alternative-impossible-p term)
           :body (core-walk (core-case-alternative-body term)
                            on-var inner-depth on-meta)

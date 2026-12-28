@@ -526,12 +526,6 @@
                               (list info)))
                 checked))))))))
 
-(defun interface-info-field-names (interface)
-  (append (mapcar #'interface-constraint-spec-field-name
-                  (interface-info-superconstraints interface))
-          (mapcar #'interface-method-name
-                  (interface-info-methods interface))))
-
 (defun find-interface-method (state name)
   (let ((matches nil))
     (dolist (interface (elaboration-state-interfaces state))
@@ -1570,12 +1564,6 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
   (substitute-semantic-pattern
    value var-level-map
    (canonical-pattern-bindings var-level-map 500000000)))
-
-(defun canonical-instance-subgoal (subgoal var-level-map)
-  (list (first subgoal)
-        (mapcar (lambda (value)
-                  (canonical-instance-pattern value var-level-map))
-                (second subgoal))))
 
 (defun canonical-semantic-equal-p (left right)
   (multiple-value-bind (ok reason)

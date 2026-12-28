@@ -9,6 +9,7 @@
   ((:module "src"
     :serial t
     :components ((:file "package")
+                 (:file "source-text")
                  (:file "lexer")
                  (:file "ast")
                  (:file "parser")
@@ -46,8 +47,7 @@
                                (:file "erase")
                                (:file "backend")
                                (:file "scheduler")
-                               (:file "oracle")
-                               (:file "eval")))
+                               (:file "oracle")))
                  (:file "analysis")
                  (:file "driver")
                  (:file "ffi")

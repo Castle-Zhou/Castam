@@ -52,19 +52,6 @@
      "end" (lsp-json-object "line" end-line
                              "character" end-character))))
 
-(defun lsp-collapse-whitespace (text)
-  (let ((output (make-string-output-stream))
-        (space-p nil))
-    (loop for character across text
-          do (if (member character '(#\Space #\Tab #\NewLine #\Return))
-                 (unless space-p
-                   (write-char #\Space output)
-                   (setf space-p t))
-                 (progn
-                   (write-char character output)
-                   (setf space-p nil))))
-    (string-trim " " (get-output-stream-string output))))
-
 (defun lsp-typed-hole-label (diagnostic)
   (let ((name (getf (diagnostic-details diagnostic) :hole-name)))
     (if (and (stringp name) (plusp (length name)))
@@ -77,14 +64,14 @@
 
 (defun lsp-typed-hole-expected-type-string
     (diagnostic module-name &key single-line expand)
+  (declare (ignore module-name))
   (let* ((details (diagnostic-details diagnostic))
          (binders (lsp-typed-hole-context-binders diagnostic))
          (target-core (and (not expand) (getf details :target-type)))
          (expected (diagnostic-expected diagnostic))
          (formatted
            (handler-case
-               (let* ((*repl-format-module-name* (or module-name "main"))
-                      (*format-line-width*
+               (let* ((*format-line-width*
                         (if single-line 1000000 *format-line-width*))
                       (*repl-binder-scope* binders)
                       (term
@@ -100,7 +87,7 @@
              (error () nil))))
     (when (and (stringp formatted) (plusp (length formatted)))
       (if single-line
-          (lsp-collapse-whitespace formatted)
+          (collapse-whitespace formatted)
           formatted))))
 
 (defun lsp-diagnostic-severity (diagnostic)
@@ -120,7 +107,7 @@
             (handler-case (diagnostic-value-string value)
               (error () nil))))
       (when (and (stringp rendered) (plusp (length rendered)))
-        (lsp-collapse-whitespace rendered)))))
+        (collapse-whitespace rendered)))))
 
 (defun lsp-diagnostic-display-message (diagnostic &optional module-name)
   (if (eq (diagnostic-code diagnostic) :typed-hole)
@@ -141,8 +128,7 @@
             base
             (call-with-diagnostic-display-context
              (lambda ()
-               (let* ((*repl-format-module-name* (or module-name "main"))
-                      (*format-line-width* 1000000)
+               (let* ((*format-line-width* 1000000)
                       (expected
                         (lsp-diagnostic-value-single-line
                          (diagnostic-expected diagnostic)))
@@ -365,10 +351,6 @@
               (string= target-key (source-path-key path)))))
      (analysis-result-diagnostics analysis))))
 
-(defun lsp-document-diagnostics (server document)
-  (lsp-analysis-diagnostics-for-document
-   (lsp-analyze-document server document) document))
-
 (defparameter *lsp-default-debounce-ms* 500)
 
 (defun lsp-send-document-diagnostics (server document diagnostics)
@@ -397,11 +379,6 @@
          "uri" (lsp-document-uri document)
          "version" version
          "diagnostics" (make-json-array :items diagnostic-objects)))))))
-
-(defun lsp-publish-document-diagnostics (server document)
-  (lsp-send-document-diagnostics
-   server document
-   (lsp-document-diagnostics server document)))
 
 (defun lsp-publish-empty-diagnostics (server uri)
   (lsp-send
@@ -898,32 +875,6 @@
         (min (length source) (+ line-start (1- column)))
         (length source))))
 
-(defun lsp-point-in-span-p (line column span)
-  (when span
-    (let ((start-line (span-start-line span))
-          (start-column (span-start-column span))
-          (end-line (span-end-line span))
-          (end-column (span-end-column span)))
-      (and (or (< start-line line)
-               (and (= start-line line)
-                    (<= start-column column)))
-           (or (< line end-line)
-               (and (= line end-line)
-                    (<= column end-column)))))))
-
-(defun lsp-point-in-occurrence-span-p (line column span)
-  (when span
-    (let ((start-line (span-start-line span))
-          (start-column (span-start-column span))
-          (end-line (span-end-line span))
-          (end-column (span-end-column span)))
-      (and (or (< start-line line)
-               (and (= start-line line)
-                    (<= start-column column)))
-           (or (< line end-line)
-               (and (= line end-line)
-                    (<= column end-column)))))))
-
 (defun lsp-span-distance (span)
   (when span
     (+ (* 1000000 (- (span-end-line span)
@@ -947,7 +898,7 @@
              (remove-if-not
               (lambda (occurrence)
                 (and (lsp-occurrence-path-matches-p occurrence path)
-                     (lsp-point-in-occurrence-span-p
+                     (span-contains-point-p
                       line1 column
                       (semantic-occurrence-span occurrence))))
               (semantic-info-occurrences semantic-info)))))
@@ -1054,9 +1005,9 @@
 (defun lsp-format-semantic-type
     (type module-name &key (multiplicity :default) (expand nil)
                          context-binders (single-line nil))
+  (declare (ignore module-name))
   (handler-case
-      (let* ((*repl-format-module-name* (or module-name "main"))
-             (*format-line-width* (if single-line 1000000 *format-line-width*))
+      (let* ((*format-line-width* (if single-line 1000000 *format-line-width*))
              (depth (length context-binders))
              (term (if expand
                        (readback-value-expanded type depth)
@@ -1089,9 +1040,9 @@
          (sem-type-source-expandable-p source))))
 
 (defun lsp-format-core-signature (signature module-name &key constructor-p)
+  (declare (ignore module-name))
   (handler-case
-      (let* ((*repl-format-module-name* (or module-name "main"))
-             (text (repl-format-doc-string (repl-core-term-doc signature))))
+      (let* ((text (repl-format-doc-string (repl-core-term-doc signature))))
         (if (and constructor-p
                  (core-pi-group-p signature)
                  (notany (lambda (b)
@@ -1110,10 +1061,10 @@
     (error () nil)))
 
 (defun lsp-format-global-id (id module-name)
+  (declare (ignore module-name))
   (handler-case
-      (let ((*repl-format-module-name* (or module-name "main")))
-        (repl-format-doc-string
-         (repl-core-term-doc (make-core-global :id id))))
+      (repl-format-doc-string
+       (repl-core-term-doc (make-core-global :id id)))
     (error () nil)))
 
 (defun lsp-semantic-newtype-chain-lines
@@ -1164,19 +1115,6 @@
                       index next-name next-expansion module-name
                       (cons id seen)))))))))))))
 
-(defun lsp-single-line-display (text)
-  (let ((output (make-string-output-stream))
-        (space-p nil))
-    (loop for character across text
-          do (if (member character '(#\Space #\Tab #\NewLine #\Return))
-                 (unless space-p
-                   (write-char #\Space output)
-                   (setf space-p t))
-                 (progn
-                   (write-char character output)
-                   (setf space-p nil))))
-    (string-trim " " (get-output-stream-string output))))
-
 (defvar *lsp-virtual-document-counter* 0)
 
 (defun lsp-builtin-declarations ()
@@ -1200,7 +1138,7 @@
                               signature "builtin")))
                       (formatted
                         (and formatted
-                             (lsp-single-line-display formatted)))
+                             (collapse-whitespace formatted)))
                       (display
                         (or formatted
                             (cond
@@ -1481,14 +1419,14 @@
     (find-if
      (lambda (diagnostic)
        (and (eq (diagnostic-code diagnostic) :typed-hole)
-            (lsp-point-in-occurrence-span-p
+            (span-contains-point-p
              line1 column (diagnostic-span diagnostic))))
      (lsp-analysis-diagnostics-for-document analysis document))))
 
 (defun lsp-typed-hole-context-lines (diagnostic module-name)
+  (declare (ignore module-name))
   (let* ((details (diagnostic-details diagnostic))
          (context (getf details :context))
-         (*repl-format-module-name* (or module-name "main"))
          (*repl-binder-scope* (lsp-typed-hole-context-binders diagnostic))
          (lines nil))
     (dolist (entry context (nreverse lines))
@@ -1509,9 +1447,9 @@
                   lines)))))))
 
 (defun lsp-typed-hole-constraint-lines (diagnostic module-name)
+  (declare (ignore module-name))
   (let* ((details (diagnostic-details diagnostic))
          (constraints (getf details :constraints))
-         (*repl-format-module-name* (or module-name "main"))
          (*repl-binder-scope* (lsp-typed-hole-context-binders diagnostic))
          (lines nil))
     (dolist (constraint constraints (nreverse lines))
@@ -2068,13 +2006,13 @@
     (children env line column type-table)
   (dolist (child children env)
     (when (and child
-               (lsp-point-in-span-p line column (surface-span child)))
+               (span-contains-point-p line column (surface-span child)))
       (return-from lsp-first-containing-child
         (lsp-local-env-in-node child env line column type-table)))))
 
 (defun lsp-local-env-in-node (node env line column type-table)
   (if (or (null node)
-          (not (lsp-point-in-span-p line column (surface-span node))))
+          (not (span-contains-point-p line column (surface-span node))))
       env
       (cond
         ((surface-program-p node)
@@ -2083,7 +2021,7 @@
         ((surface-binding-p node)
          (let ((value (surface-binding-value node)))
            (if (and value
-                    (lsp-point-in-span-p line column (surface-span value)))
+                    (span-contains-point-p line column (surface-span value)))
                (lsp-local-env-in-node
                 value env line column type-table)
                (lsp-first-containing-child
@@ -2103,18 +2041,18 @@
                (result (surface-lambda-result-annotation node)))
            (cond
              ((and body
-                   (lsp-point-in-span-p line column (surface-span body)))
+                   (span-contains-point-p line column (surface-span body)))
               (lsp-local-env-in-node
                body (append bindings env) line column type-table))
              ((and result
-                   (lsp-point-in-span-p line column (surface-span result)))
+                   (span-contains-point-p line column (surface-span result)))
               (lsp-local-env-in-node
                result (append bindings env) line column type-table))
              (t env))))
         ((surface-branches-p node)
          (dolist (branch (surface-branches-branches node) env)
            (when (and branch
-                      (lsp-point-in-span-p line column
+                      (span-contains-point-p line column
                                            (surface-span branch)))
              (return-from lsp-local-env-in-node
                (lsp-local-env-in-node
@@ -2155,18 +2093,18 @@
                (else-branch (surface-let-else-branch node)))
            (cond
              ((and value
-                   (lsp-point-in-span-p line column (surface-span value)))
+                   (span-contains-point-p line column (surface-span value)))
               (lsp-local-env-in-node
                value env line column type-table))
              ((and body
-                   (lsp-point-in-span-p line column (surface-span body)))
+                   (span-contains-point-p line column (surface-span body)))
               (let ((bindings
                       (lsp-pattern-local-bindings
                        (surface-let-pattern node) type-table)))
                 (lsp-local-env-in-node
                  body (append bindings env) line column type-table)))
              ((and else-branch
-                   (lsp-point-in-span-p
+                   (span-contains-point-p
                     line column (surface-span else-branch)))
               (lsp-local-env-in-node
                else-branch env line column type-table))
@@ -2175,7 +2113,7 @@
          (let ((body (surface-where-body node)))
            (cond
              ((and body
-                   (lsp-point-in-span-p line column (surface-span body)))
+                   (span-contains-point-p line column (surface-span body)))
               (if (eq (surface-where-kind node) :bindings)
                   (let ((cur env)
                         (target (surface-where-target node)))
@@ -2197,7 +2135,7 @@
                     (dolist (key (surface-combination-keys target) cur)
                       (when (and (surface-binding-p key)
                                  (surface-binding-value key)
-                                 (lsp-point-in-span-p
+                                 (span-contains-point-p
                                   line column
                                   (surface-span
                                    (surface-binding-value key))))
@@ -2525,13 +2463,13 @@
                 (values (subseq prefix (1+ quote-start)) t)))))))))
 
 (defun lsp-doc-line-at (source line-index)
-  (let ((lines (doc-split-lines source)))
+  (let ((lines (split-lines source)))
     (when (and (>= line-index 0) (< line-index (length lines)))
       (nth line-index lines))))
 
 (defun lsp-doc-blank-line (source line-index)
   "Replace LINE-INDEX (0-based) in SOURCE with spaces so unclosed /** does not break parsing."
-  (let ((lines (doc-split-lines source)))
+  (let ((lines (split-lines source)))
     (when (and (>= line-index 0) (< line-index (length lines)))
       (setf (nth line-index lines) ""))
     (format nil "~{~A~^~%~}" lines)))
@@ -2597,7 +2535,7 @@
 (defun lsp-doc-find-target-on-line (program target-line-1based)
   (labels ((visit (node)
              (when node
-               (let ((span (surface-node-span node)))
+               (let ((span (surface-span node)))
                  (when (and span (= (span-start-line span) target-line-1based)
                             (not (surface-mutual-p node)))
                    (return-from lsp-doc-find-target-on-line node)))
@@ -3807,17 +3745,11 @@ return constructor completion items for the expected or in-scope choice types."
             (handler-case (read-source-file path)
               (error () nil))))))
 
-(defun lsp-span-key (span)
-  (list (span-start-line span)
-        (span-start-column span)
-        (span-end-line span)
-        (span-end-column span)))
-
 (defun lsp-occurrence-definition-key (occurrence)
   (let ((path (semantic-occurrence-definition-path occurrence))
         (span (semantic-occurrence-definition-span occurrence)))
     (when (and path span)
-      (list (source-path-key path) (lsp-span-key span)))))
+      (list (source-path-key path) (span-key span)))))
 
 (defun lsp-entry-name-span (entry)
   (let ((span (lsp-workspace-entry-span entry))
@@ -3878,7 +3810,7 @@ return constructor completion items for the expected or in-scope choice types."
                               fallback-path))
                     (span (semantic-occurrence-span occurrence))
                     (key (list (and path (source-path-key path))
-                               (when span (lsp-span-key span))
+                               (when span (span-key span))
                                (semantic-occurrence-name occurrence)
                                (semantic-occurrence-target-id occurrence))))
                (when (and path (not (gethash key seen)))
@@ -3936,7 +3868,7 @@ return constructor completion items for the expected or in-scope choice types."
     (labels ((add-record (path source span)
                (when (and path span)
                  (let ((key (cons (source-path-key path)
-                                  (lsp-span-key span))))
+                                  (span-key span))))
                    (unless (gethash key seen)
                      (setf (gethash key seen) t)
                      (push (list :path path
@@ -4345,18 +4277,6 @@ return constructor completion items for the expected or in-scope choice types."
                             :test #'string=)))
     (or position 8)))
 
-(defun lsp-position<= (line1 character1 line2 character2)
-  (or (< line1 line2)
-      (and (= line1 line2)
-           (<= character1 character2))))
-
-(defun lsp-span-equal-p (left right)
-  (and left right
-       (= (span-start-line left) (span-start-line right))
-       (= (span-start-column left) (span-start-column right))
-       (= (span-end-line left) (span-end-line right))
-       (= (span-end-column left) (span-end-column right))))
-
 (defun lsp-inlay-declaration-occurrence-p (occurrence)
   (let ((details (semantic-occurrence-details occurrence))
         (span (semantic-occurrence-span occurrence))
@@ -4368,7 +4288,7 @@ return constructor completion items for the expected or in-scope choice types."
                       (getf details :local-binding-p)))
              (and (eq (semantic-occurrence-target-kind occurrence) :local)
                   (stringp (semantic-occurrence-target-id occurrence))
-                  (lsp-span-equal-p span definition-span))))))
+                  (span-equal-p span definition-span))))))
 
 (defun lsp-span-end-lsp-position (source span)
   (multiple-value-bind (start-line start-character end-line end-character)
@@ -4386,19 +4306,6 @@ return constructor completion items for the expected or in-scope choice types."
             do (incf index))
       (and (< index (length source))
            (char= (char source index) #\:)))))
-
-(defun lsp-inlay-single-line (text)
-  (let ((output (make-string-output-stream))
-        (space-p nil))
-    (loop for character across text
-          do (if (member character '(#\Space #\Tab #\NewLine #\Return))
-                 (unless space-p
-                   (write-char #\Space output)
-                   (setf space-p t))
-                 (progn
-                   (write-char character output)
-                   (setf space-p nil))))
-    (string-trim " " (get-output-stream-string output))))
 
 (defun lsp-request-range (params)
   (let* ((range (and (json-object-p params)
@@ -4420,7 +4327,7 @@ return constructor completion items for the expected or in-scope choice types."
                    (>= start-character 0)
                    (>= end-line 0)
                    (>= end-character 0)
-                   (lsp-position<= start-line start-character
+                   (pos<= start-line start-character
                                    end-line end-character))
           (values start-line start-character
                   end-line end-character t))))))
@@ -4458,9 +4365,9 @@ return constructor completion items for the expected or in-scope choice types."
                       (multiple-value-bind (hint-line hint-character)
                           (lsp-span-end-lsp-position source span)
                         (when (and
-                               (lsp-position<= start-line start-character
+                               (pos<= start-line start-character
                                                hint-line hint-character)
-                               (lsp-position<= hint-line hint-character
+                               (pos<= hint-line hint-character
                                                end-line end-character)
                                (not (lsp-binding-annotated-p source span)))
                           (let* ((type
@@ -4468,7 +4375,7 @@ return constructor completion items for the expected or in-scope choice types."
                                     occurrence module-name :single-line t))
                                  (type-text
                                    (and type
-                                        (lsp-inlay-single-line type))))
+                                        (collapse-whitespace type))))
                             (when (and type-text
                                        (plusp (length type-text)))
                               (let ((key (list hint-line hint-character
@@ -4497,9 +4404,9 @@ return constructor completion items for the expected or in-scope choice types."
                         (multiple-value-bind (hint-line hint-character)
                             (lsp-span-end-lsp-position source span)
                           (when (and
-                                 (lsp-position<= start-line start-character
+                                 (pos<= start-line start-character
                                                  hint-line hint-character)
-                                 (lsp-position<= hint-line hint-character
+                                 (pos<= hint-line hint-character
                                                  end-line end-character))
                             (let ((type-text
                                     (lsp-typed-hole-expected-type-string
@@ -4537,9 +4444,9 @@ return constructor completion items for the expected or in-scope choice types."
 (defun lsp-ranges-overlap-p
     (left-start-line left-start-character left-end-line left-end-character
      right-start-line right-start-character right-end-line right-end-character)
-  (and (lsp-position<= left-start-line left-start-character
+  (and (pos<= left-start-line left-start-character
                        right-end-line right-end-character)
-       (lsp-position<= right-start-line right-start-character
+       (pos<= right-start-line right-start-character
                        left-end-line left-end-character)))
 
 (defun lsp-span-overlaps-range-p
@@ -5185,9 +5092,6 @@ preserving multiline formatting and indentation."
         (walk (uiop:ensure-directory-pathname root) "")))
     names))
 
-(defun lsp-collect-project-module-names (root)
-  (sort (lsp-collect-directory-module-names root nil) #'string<))
-
 (defun lsp-collect-available-module-names (root)
   (let ((names nil))
     (dolist (name (lsp-collect-directory-module-names
@@ -5444,7 +5348,7 @@ preserving multiline formatting and indentation."
   (let ((semantic-info (analysis-result-semantic-info analysis)))
     (when (and semantic-info span)
       (find-if (lambda (occurrence)
-                 (lsp-span-equal-p
+                 (span-equal-p
                   (semantic-occurrence-span occurrence) span))
                (semantic-info-occurrences semantic-info)))))
 
@@ -5485,10 +5389,10 @@ preserving multiline formatting and indentation."
                    (string= (semantic-occurrence-name occurrence) name)
                    (integerp (semantic-occurrence-target-id occurrence))
                    (semantic-occurrence-definition-span occurrence)
-                   (lsp-span-equal-p
+                   (span-equal-p
                     (semantic-occurrence-definition-span occurrence)
                     definition-span)
-                   (not (lsp-span-equal-p
+                   (not (span-equal-p
                          (semantic-occurrence-span occurrence)
                          declaration-span)))
           (push occurrence result))))
@@ -5541,7 +5445,7 @@ preserving multiline formatting and indentation."
   (labels ((strict (node)
              (when node
                (cond
-                 ((lsp-span-equal-p (surface-span node) usage-span)
+                 ((span-equal-p (surface-span node) usage-span)
                   t)
                  ((not (span-contained-p usage-span (surface-span node)))
                   nil)
@@ -5600,7 +5504,7 @@ preserving multiline formatting and indentation."
                      (type-text
                        (lsp-format-occurrence-type occurrence module-name))
                      (type-text (and type-text
-                                     (lsp-inlay-single-line type-text))))
+                                     (collapse-whitespace type-text))))
                 (when (and type-text (plusp (length type-text)))
                   (push
                    (lsp-action-specs-for-insertion
@@ -5658,7 +5562,7 @@ preserving multiline formatting and indentation."
                  (find-if
                   (lambda (candidate)
                     (and (string= (semantic-definition-name candidate) name)
-                         (lsp-span-equal-p
+                         (span-equal-p
                           (semantic-definition-span candidate)
                           (surface-span item))
                          (member (semantic-definition-kind candidate)
@@ -5673,7 +5577,7 @@ preserving multiline formatting and indentation."
                        signature module-name)))
                (signature-text
                  (and signature-text
-                      (lsp-inlay-single-line signature-text))))
+                      (collapse-whitespace signature-text))))
           (when (and signature-text
                      (plusp (length signature-text)))
             (let* ((span (surface-span item))
@@ -5712,7 +5616,7 @@ preserving multiline formatting and indentation."
               (string= (semantic-occurrence-name occurrence)
                        (semantic-occurrence-name parameter-occurrence))
               (semantic-occurrence-definition-span occurrence)
-              (lsp-span-equal-p
+              (span-equal-p
                (semantic-occurrence-definition-span occurrence)
                (semantic-occurrence-definition-span
                 parameter-occurrence))
@@ -6538,11 +6442,6 @@ preserving multiline formatting and indentation."
                             spec source (lsp-document-module-name document)))
                          specs))))))))
 
-(defun lsp-occurrence-span-key (span)
-  (when span
-    (list (span-start-line span) (span-start-column span)
-          (span-end-line span) (span-end-column span))))
-
 (defun lsp-workspace-entry-type-level-p (entry)
   (let ((signature (lsp-workspace-entry-signature entry)))
     (or (core-universe-p signature)
@@ -6579,7 +6478,7 @@ preserving multiline formatting and indentation."
            (and (eq kind :local)
                 local-declaration-kinds
                 (eq (gethash
-                     (lsp-occurrence-span-key
+                     (span-key
                       (semantic-occurrence-definition-span occurrence))
                      local-declaration-kinds)
                     :parameter))))
@@ -6659,12 +6558,12 @@ preserving multiline formatting and indentation."
                               :local-binding))
                         (definition-span
                           (semantic-occurrence-definition-span occurrence)))
-                    (setf (gethash (lsp-occurrence-span-key span)
+                    (setf (gethash (span-key span)
                                    local-declaration-kinds)
                           declaration-kind)
                     (when definition-span
                       (setf (gethash
-                             (lsp-occurrence-span-key definition-span)
+                             (span-key definition-span)
                              local-declaration-kinds)
                             declaration-kind)))))))
           (multiple-value-bind (tokens docs errors)
