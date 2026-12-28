@@ -879,17 +879,26 @@ return (values open-brace-index prefix used-field-names)."
              (paren-depth 0)
              (bracket-depth 0)
              (used-names nil)
+             (spread-base nil)
              (in-str nil)
              (esc nil))
         (flet ((record-entry (text)
                  (let* ((trimmed (string-left-trim '(#\Space #\Tab #\NewLine #\Return) text))
                         (eq-pos (position #\= trimmed)))
-                   (when eq-pos
-                     (let ((name (string-trim '(#\Space #\Tab #\NewLine #\Return)
-                                              (subseq trimmed 0 eq-pos))))
-                       (when (and (plusp (length name))
-                                  (every #'lsp-member-identifier-char-p name))
-                         (push name used-names)))))))
+                   (cond
+                     ((and (null spread-base)
+                           (>= (length trimmed) 3)
+                           (string= "..." trimmed :end2 3))
+                      (let ((base (string-trim '(#\Space #\Tab #\NewLine #\Return)
+                                               (subseq trimmed 3))))
+                        (when (plusp (length base))
+                          (setf spread-base base))))
+                     (eq-pos
+                      (let ((name (string-trim '(#\Space #\Tab #\NewLine #\Return)
+                                               (subseq trimmed 0 eq-pos))))
+                        (when (and (plusp (length name))
+                                   (every #'lsp-member-identifier-char-p name))
+                          (push name used-names))))))))
           (loop for i from 0 below seg-len
                 for ch = (char segment i)
                 do (cond
@@ -915,7 +924,7 @@ return (values open-brace-index prefix used-field-names)."
                      (zerop paren-depth)
                      (zerop bracket-depth)
                      (every #'lsp-member-identifier-char-p trimmed-tail))
-            (values open-brace trimmed-tail used-names)))))))
+            (values open-brace trimmed-tail used-names spread-base)))))))
 
 (defun lsp-surface-extract-record-fields (node all-bindings &optional visited)
   (cond
@@ -1061,12 +1070,384 @@ return (values open-brace-index prefix used-field-names)."
                                   (core-field-type field) module-name)
                                  nil))))))))))))
 
+(defun lsp-strip-type-modifiers (type-text)
+  (let ((s (string-trim '(#\Space #\Tab #\NewLine #\Return) (or type-text ""))))
+    (loop
+      (let ((changed nil))
+        (dolist (prefix '("affine " "linear " "erase " "total "))
+          (when (and (>= (length s) (length prefix))
+                     (string= prefix s :end2 (length prefix)))
+            (setf s (string-left-trim '(#\Space #\Tab) (subseq s (length prefix)))
+                  changed t)))
+        (when (and (>= (length s) 2)
+                   (char= (char s 0) #\()
+                   (char= (char s (1- (length s))) #\)))
+          (let ((depth 0)
+                (wraps-all t))
+            (loop for i from 0 below (1- (length s))
+                  for ch = (char s i)
+                  do (cond ((char= ch #\() (incf depth))
+                           ((char= ch #\)) (decf depth)))
+                     (when (zerop depth)
+                       (setf wraps-all nil)
+                       (return)))
+            (when wraps-all
+              (setf s (string-trim '(#\Space #\Tab #\NewLine #\Return)
+                                   (subseq s 1 (1- (length s))))
+                    changed t))))
+        (unless changed (return s))))))
+
+(defun lsp-record-fields-for-type-text
+    (server document source type-text &optional cursor-line)
+  (let ((clean (lsp-strip-type-modifiers type-text)))
+    (when (plusp (length clean))
+      (cond
+        ((char= (char clean 0) #\{)
+         (let* ((probe (format nil "__t = ~A" clean))
+                (prog (handler-case
+                          (multiple-value-bind (p docs le pe)
+                              (parse-program-recovering-raw probe)
+                            (declare (ignore docs le pe))
+                            p)
+                        (error () nil)))
+                (item (and prog (first (surface-program-items prog))))
+                (rec (and (surface-binding-p item)
+                          (surface-binding-value item))))
+           (lsp-surface-extract-record-fields rec nil nil)))
+        (t
+         (let* ((index (lsp-server-workspace server))
+                (module-name (lsp-document-module-name document))
+                (surface-fields
+                  (lsp-surface-record-fields-for-name
+                   source clean cursor-line)))
+           (or surface-fields
+               (let* ((entries (lsp-resolve-workspace-entries index clean))
+                      (entry (first entries))
+                      (fields
+                        (when entry
+                          (or (lsp-record-fields-from-core-type
+                               (lsp-workspace-entry-expansion entry) index)
+                              (lsp-record-fields-from-core-type
+                               (lsp-workspace-entry-signature entry) index)))))
+                 (when fields
+                   (loop for field in fields
+                         collect (list (core-field-name field)
+                                       (lsp-format-core-signature
+                                        (core-field-type field) module-name)
+                                       nil)))))))))))
+
+(defun lsp-token-char-start (source token)
+  (let ((line-start (source-line-start-index source (token-line token))))
+    (when line-start
+      (min (length source) (+ line-start (max 0 (1- (token-column token))))))))
+
+(defun lsp-token-char-end (source token)
+  (let ((start (lsp-token-char-start source token)))
+    (when start
+      (min (length source) (+ start (length (token-lexeme token)))))))
+
+(defun lsp-surface-function-param-type-text (source fn-name param-index cursor-line)
+  (when (and (stringp fn-name) (plusp (length fn-name))
+             (integerp param-index) (>= param-index 0))
+    (let* ((cleaned (if (integerp cursor-line)
+                        (lsp-doc-blank-line source cursor-line)
+                        source))
+           (program (handler-case
+                        (multiple-value-bind (p docs le pe)
+                            (parse-program-recovering-raw cleaned)
+                          (declare (ignore docs le pe))
+                          p)
+                      (error () nil)))
+           (annotation nil))
+      (labels ((visit (item)
+                 (cond
+                   ((surface-mutual-p item)
+                    (dolist (child (surface-mutual-items item))
+                      (visit child)))
+                   ((and (surface-signature-p item)
+                         (string= (surface-signature-name item) fn-name))
+                    (setf annotation (surface-signature-annotation item)))
+                   ((and (surface-binding-p item)
+                         (string= (surface-binding-name item) fn-name)
+                         (surface-binding-annotation item))
+                    (setf annotation (surface-binding-annotation item))))))
+        (when program
+          (dolist (item (surface-program-items program))
+            (visit item))))
+      (loop while (or (surface-total-p annotation)
+                      (surface-multiplicity-p annotation))
+            do (setf annotation
+                     (if (surface-total-p annotation)
+                         (surface-total-type annotation)
+                         (surface-multiplicity-type annotation))))
+      (when (surface-function-type-p annotation)
+        (let* ((params (surface-function-type-parameters annotation))
+               (param (and (< param-index (length params))
+                           (nth param-index params))))
+          (when (and param (surface-parameter-annotation param))
+            (lsp-surface-display (surface-parameter-annotation param))))))))
+
+(defun lsp-surface-type-annotation-for-ident (source open-brace ident cursor-line)
+  (let ((prefix-src (subseq source 0 open-brace)))
+    (multiple-value-bind (raw-tokens docs errors)
+        (tokenize-recovering prefix-src)
+      (declare (ignore docs errors))
+      (let* ((tokens (coerce
+                      (loop for tok across raw-tokens
+                            unless (eq (token-kind tok) :eof)
+                              collect tok)
+                      'vector))
+             (n (length tokens)))
+        ;; Pass 1: Look backwards outside closed sibling `{ ... }` blocks for `ident : <Type>`
+        (let ((brace-depth 0))
+          (loop for i from (1- n) downto 0
+                for tok = (aref tokens i)
+                for kind = (token-kind tok)
+                for lex = (token-lexeme tok)
+                do (cond
+                     ((and (eq kind :punctuator) (string= lex "}"))
+                      (incf brace-depth))
+                     ((and (eq kind :punctuator) (string= lex "{"))
+                      (when (plusp brace-depth) (decf brace-depth)))
+                     ((and (zerop brace-depth)
+                           (eq kind :identifier)
+                           (string= lex ident)
+                           (< (1+ i) n)
+                           (eq (token-kind (aref tokens (1+ i))) :punctuator)
+                           (string= (token-lexeme (aref tokens (1+ i))) ":")
+                           (or (zerop i)
+                               (not (and (eq (token-kind (aref tokens (1- i)))
+                                             :punctuator)
+                                         (string= (token-lexeme (aref tokens (1- i)))
+                                                  ".")))))
+                      (let ((t-start-idx (+ i 2))
+                            (p-depth 0)
+                            (b-depth 0)
+                            (k-depth 0)
+                            (a-depth 0)
+                            (t-end-idx nil))
+                        (when (< t-start-idx n)
+                          (loop for j from t-start-idx below n
+                                for jtok = (aref tokens j)
+                                for jkind = (token-kind jtok)
+                                for jlex = (token-lexeme jtok)
+                                do (cond
+                                     ((and (zerop p-depth) (zerop b-depth)
+                                           (zerop k-depth) (zerop a-depth)
+                                           (or (and (eq jkind :punctuator)
+                                                    (member jlex '("," ")" "=" "=>" "}" ";")
+                                                            :test #'string=))
+                                               (and (eq jkind :identifier)
+                                                    (string= jlex "in"))))
+                                      (return))
+                                     ((and (eq jkind :punctuator) (string= jlex "("))
+                                      (incf p-depth) (setf t-end-idx j))
+                                     ((and (eq jkind :punctuator) (string= jlex ")"))
+                                      (decf p-depth) (setf t-end-idx j))
+                                     ((and (eq jkind :punctuator) (string= jlex "{"))
+                                      (incf b-depth) (setf t-end-idx j))
+                                     ((and (eq jkind :punctuator) (string= jlex "}"))
+                                      (decf b-depth) (setf t-end-idx j))
+                                     ((and (eq jkind :punctuator) (string= jlex "["))
+                                      (incf k-depth) (setf t-end-idx j))
+                                     ((and (eq jkind :punctuator) (string= jlex "]"))
+                                      (decf k-depth) (setf t-end-idx j))
+                                     ((and (eq jkind :punctuator) (string= jlex "<"))
+                                      (incf a-depth) (setf t-end-idx j))
+                                     ((and (eq jkind :punctuator) (string= jlex ">"))
+                                      (when (plusp a-depth) (decf a-depth))
+                                      (setf t-end-idx j))
+                                     (t (setf t-end-idx j))))
+                          (when t-end-idx
+                            (let ((c-start (lsp-token-char-start
+                                            prefix-src (aref tokens t-start-idx)))
+                                  (c-end (lsp-token-char-end
+                                          prefix-src (aref tokens t-end-idx))))
+                              (when (and c-start c-end (< c-start c-end))
+                                (return-from lsp-surface-type-annotation-for-ident
+                                  (string-trim '(#\Space #\Tab #\NewLine #\Return)
+                                               (subseq prefix-src c-start c-end))))))))))))
+        ;; Pass 2: Unannotated lambda parameter on `fnName = (p0, ident, ...) =>`
+        ;;         resolved via `fnName`'s separated/inline function signature
+        (let ((brace-depth 0))
+          (loop for i from (1- n) downto 0
+                for tok = (aref tokens i)
+                for kind = (token-kind tok)
+                for lex = (token-lexeme tok)
+                do (cond
+                     ((and (eq kind :punctuator) (string= lex "}"))
+                      (incf brace-depth))
+                     ((and (eq kind :punctuator) (string= lex "{"))
+                      (when (plusp brace-depth) (decf brace-depth)))
+                     ((and (zerop brace-depth)
+                           (eq kind :punctuator)
+                           (string= lex "=>")
+                           (plusp i))
+                      (let ((param-index nil)
+                            (before-params-idx nil))
+                        (cond
+                          ((and (eq (token-kind (aref tokens (1- i))) :identifier)
+                                (string= (token-lexeme (aref tokens (1- i))) ident))
+                           (setf param-index 0
+                                 before-params-idx (- i 2)))
+                          ((and (eq (token-kind (aref tokens (1- i))) :punctuator)
+                                (string= (token-lexeme (aref tokens (1- i))) ")"))
+                           (let ((p-depth 1)
+                                 (open-p nil))
+                             (loop for j from (- i 2) downto 0
+                                   for jtok = (aref tokens j)
+                                   do (cond
+                                        ((and (eq (token-kind jtok) :punctuator)
+                                              (string= (token-lexeme jtok) ")"))
+                                         (incf p-depth))
+                                        ((and (eq (token-kind jtok) :punctuator)
+                                              (string= (token-lexeme jtok) "("))
+                                         (decf p-depth)
+                                         (when (zerop p-depth)
+                                           (setf open-p j)
+                                           (return)))))
+                             (when open-p
+                               (let ((cur-param 0)
+                                     (inner-depth 0))
+                                 (loop for j from (1+ open-p) below (1- i)
+                                       for jtok = (aref tokens j)
+                                       for jkind = (token-kind jtok)
+                                       for jlex = (token-lexeme jtok)
+                                       do (cond
+                                            ((and (eq jkind :punctuator)
+                                                  (member jlex '("(" "{" "[") :test #'string=))
+                                             (incf inner-depth))
+                                            ((and (eq jkind :punctuator)
+                                                  (member jlex '(")" "}" "]") :test #'string=))
+                                             (when (plusp inner-depth) (decf inner-depth)))
+                                            ((and (zerop inner-depth)
+                                                  (eq jkind :punctuator)
+                                                  (string= jlex ","))
+                                             (incf cur-param))
+                                            ((and (zerop inner-depth)
+                                                  (eq jkind :identifier)
+                                                  (string= jlex ident)
+                                                  (or (= j (1+ open-p))
+                                                      (and (eq (token-kind (aref tokens (1- j)))
+                                                               :punctuator)
+                                                           (string= (token-lexeme (aref tokens (1- j)))
+                                                                    ","))))
+                                             (setf param-index cur-param
+                                                   before-params-idx (1- open-p))
+                                             (return)))))))))
+                        (when (and param-index before-params-idx (>= before-params-idx 1)
+                                   (eq (token-kind (aref tokens before-params-idx)) :punctuator)
+                                   (member (token-lexeme (aref tokens before-params-idx))
+                                           '("=" "<-") :test #'string=))
+                          ;; Walk past optional `: <Type>` before `=` to find binding name
+                          (let* ((lhs-idx (1- before-params-idx))
+                                 (fn-name
+                                   (when (and (>= lhs-idx 0)
+                                              (eq (token-kind (aref tokens lhs-idx)) :identifier))
+                                     (token-lexeme (aref tokens lhs-idx)))))
+                            (when fn-name
+                              (let ((ptype (lsp-surface-function-param-type-text
+                                            source fn-name param-index cursor-line)))
+                                (when ptype
+                                  (return-from lsp-surface-type-annotation-for-ident
+                                    ptype)))))))))))))))
+
+(defun lsp-split-dotted-name (text)
+  (let ((parts nil)
+        (start 0)
+        (len (length text)))
+    (loop for i from 0 to len
+          when (or (= i len) (char= (char text i) #\.))
+            do (let ((part (string-trim '(#\Space #\Tab) (subseq text start i))))
+                 (when (plusp (length part))
+                   (push part parts)))
+               (setf start (1+ i)))
+    (nreverse parts)))
+
+(defun lsp-find-closing-brace-or-line-end (source open-brace)
+  (let ((len (length source))
+        (depth 0)
+        (in-str nil)
+        (esc nil))
+    (loop for i from open-brace below len
+          for ch = (char source i)
+          do (cond
+               (esc (setf esc nil))
+               ((and in-str (char= ch #\\)) (setf esc t))
+               ((char= ch #\") (setf in-str (not in-str)))
+               (in-str nil)
+               ((char= ch #\{) (incf depth))
+               ((char= ch #\})
+                (decf depth)
+                (when (zerop depth)
+                  (return (1+ i)))))
+          finally (return (or (position #\NewLine source :start open-brace) len)))))
+
+(defun lsp-record-fields-for-spread-base
+    (server document source open-brace spread-base cursor-line)
+  (let* ((parts (lsp-split-dotted-name spread-base))
+         (root (first parts))
+         (rest-parts (rest parts))
+         (module-name (lsp-document-module-name document)))
+    (when root
+      ;; 1. Try surface annotation / function signature resolution (works even on incomplete `if`/`match`)
+      (let* ((root-type
+               (lsp-surface-type-annotation-for-ident
+                source open-brace root cursor-line))
+             (fields
+               (when root-type
+                 (lsp-record-fields-for-type-text
+                  server document source root-type cursor-line))))
+        (when fields
+          (let ((cur-fields fields))
+            (dolist (field-name rest-parts)
+              (let ((found (find field-name cur-fields
+                                 :key #'first :test #'string=)))
+                (setf cur-fields
+                      (when (and found (second found))
+                        (lsp-record-fields-for-type-text
+                         server document source (second found) cursor-line)))))
+            (when cur-fields
+              (return-from lsp-record-fields-for-spread-base cur-fields)))))
+      ;; 2. Semantic probe fallback: replace `{ ...spread-base, ... }` with `spread-base`
+      ;;    so unannotated `let` bindings and inferred locals elaborate cleanly
+      (let* ((close-end (lsp-find-closing-brace-or-line-end source open-brace))
+             (probe-source
+               (concatenate 'string
+                            (subseq source 0 open-brace)
+                            spread-base
+                            (subseq source close-end)))
+             (probe-analysis
+               (handler-case
+                   (lsp-analyze-source-for-document server document probe-source)
+                 (error () nil)))
+             (local-bindings
+               (when probe-analysis
+                 (multiple-value-bind (probe-line probe-character)
+                     (lsp-text-end-position (subseq probe-source 0 open-brace))
+                   (lsp-local-bindings-at
+                    probe-analysis probe-source probe-line probe-character))))
+             (core-fields
+               (when probe-analysis
+                 (lsp-record-fields-for-receiver
+                  server probe-analysis spread-base local-bindings))))
+        (when core-fields
+          (loop for field in core-fields
+                collect (list (core-field-name field)
+                              (lsp-format-core-signature
+                               (core-field-type field) module-name)
+                              nil)))))))
+
 (defun lsp-record-field-completion-result (server document source line character)
-  (multiple-value-bind (open-brace prefix used-names)
+  (multiple-value-bind (open-brace prefix used-names spread-base)
       (lsp-record-brace-context source line character)
     (when open-brace
-      (let ((fields (lsp-record-expected-fields-before-brace
-                     server document source open-brace line)))
+      (let ((fields
+              (or (lsp-record-expected-fields-before-brace
+                   server document source open-brace line)
+                  (when spread-base
+                    (lsp-record-fields-for-spread-base
+                     server document source open-brace spread-base line)))))
         (when fields
           (let ((items nil))
             (dolist (field fields)

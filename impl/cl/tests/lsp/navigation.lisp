@@ -6505,3 +6505,68 @@ f: List(String) -> String = xs => join(xs, \" \")
                  (is (search "join: (List(String), String) -> String" val))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-record-spread-update-field-completion
+  ;; 1. Exact screenshot scenario: half-typed `if ... then { ...lexer, line }`
+  ;;    with no `else`, no return type annotation, and annotated lambda param
+  (let* ((source "LexState = { source: String, index: Nat, line: Nat, col: Nat }
+advance = (c: Char, lexer: LexState) =>
+  if (c == '\\n') then
+    { ...lexer, line }
+")
+         (items (lsp-test-completion-items source 3 20))
+         (first-item (first items)))
+    (is (= 1 (length items)))
+    (is (equal "line" (castam::json-object-get first-item "label")))
+    (is (= 5 (castam::json-object-get first-item "kind")))
+    (is (equal "Nat" (castam::json-object-get first-item "detail"))))
+  ;; 2. Empty prefix after comma lists remaining fields and excludes already-assigned ones
+  (let* ((source "LexState = { line: Nat, col: Nat, index: Nat }
+advance = (lexer: LexState) =>
+  { ...lexer, line = 1,  }
+")
+         (items (lsp-test-completion-items source 2 24))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (= 2 (length labels)))
+    (is (member "col" labels :test #'string=))
+    (is (member "index" labels :test #'string=))
+    (is (not (member "line" labels :test #'string=))))
+  ;; 3. Unannotated lambda parameter resolved via separated function signature
+  ;;    and does NOT get confused by an earlier unrelated record containing `lexer`
+  (let* ((source "Other = { wrong: Int }
+Unrelated = { lexer: Other }
+LexState = { line: Nat, col: Nat }
+advance: (Char, LexState) -> LexState
+advance = (c, lexer) =>
+  if (c == '\\n') then
+    { ...lexer, co }
+")
+         (items (lsp-test-completion-items source 6 18))
+         (first-item (first items)))
+    (is (= 1 (length items)))
+    (is (equal "col" (castam::json-object-get first-item "label")))
+    (is (= 5 (castam::json-object-get first-item "kind")))
+    (is (equal "Nat" (castam::json-object-get first-item "detail"))))
+  ;; 4. Dotted spread base `{ ...ctx.lexer, li }`
+  (let* ((source "LexState = { line: Nat, col: Nat }
+Ctx = { lexer: LexState }
+step = (ctx: Ctx) =>
+  { ...ctx.lexer, li }
+")
+         (items (lsp-test-completion-items source 3 20))
+         (first-item (first items)))
+    (is (= 1 (length items)))
+    (is (equal "line" (castam::json-object-get first-item "label")))
+    (is (= 5 (castam::json-object-get first-item "kind"))))
+  ;; 5. Unannotated let binding inferred via semantic probe
+  (let* ((source "LexState = { line: Nat, col: Nat }
+init: LexState = { line = 1, col = 1 }
+step: () -> LexState = () =>
+  let s = init in
+  { ...s, co }
+")
+         (items (lsp-test-completion-items source 4 12))
+         (first-item (first items)))
+    (is (= 1 (length items)))
+    (is (equal "col" (castam::json-object-get first-item "label")))
+    (is (= 5 (castam::json-object-get first-item "kind")))))
