@@ -4411,13 +4411,13 @@ main = w => ?"))
                (is (equal "typed-hole"
                           (castam::json-object-get hole-diag "code")))
                (is (= 4 (castam::json-object-get hole-diag "severity")))
-               (is (equal "hole: OSWorld(Done)"
+               (is (equal "hole: affine OSWorld(Done)"
                           (castam::json-object-get hole-diag "message"))))
              (is (not (null hover-text)))
              (when hover-text
-               (is (search "?: OSWorld(Done)" hover-text))
+               (is (search "?: affine OSWorld(Done)" hover-text))
                (is (search "w: affine OSWorld(Ready)" hover-text)))
-             (is (member ": OSWorld(Done)" inlay-labels :test #'equal))))
+             (is (member ": affine OSWorld(Done)" inlay-labels :test #'equal))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore)))
   (let* ((root (cli-temp-directory))
@@ -4584,6 +4584,69 @@ c: Color = ?")))
       (is (search "@None" split))
       ;; Generated match expression must parse cleanly
       (is (castam::surface-match-p (castam::parse-expression-raw split))))))
+
+(defun lsp-test-typed-hole-hover (source)
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file)))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri "version" 1 "text" source)))
+               (lsp-test-request
+                1 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument" (castam::lsp-json-object "uri" uri)
+                 "position" (lsp-test-position-of source "?")))
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((resp (lsp-test-response-by-id messages 1))
+                  (res (and resp (castam::json-object-get resp "result"))))
+             (and (castam::json-object-p res)
+                  (castam::json-object-get
+                   (castam::json-object-get res "contents")
+                   "value"))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test lsp-typed-hole-multiplicity-hover-and-actions
+  ;; 1. Erase target shows erase Int and allows filling with erase variable
+  (let* ((src "f: (x: erase Int) -> erase Int = x => ?")
+         (hover (lsp-test-typed-hole-hover src))
+         (actions (lsp-test-typed-hole-actions src)))
+    (is (search "?: erase Int" hover))
+    (is (equal "x" (cdr (assoc "Fill typed hole with x" actions :test #'equal)))))
+  ;; 2. Linear variable in default target shows (must use) and is NOT offered as fill
+  (let* ((src "f: (x: linear Int) -> Int = x => ?")
+         (hover (lsp-test-typed-hole-hover src))
+         (actions (lsp-test-typed-hole-actions src)))
+    (is (search "x: linear Int (must use)" hover))
+    (is (null (assoc "Fill typed hole with x" actions :test #'equal))))
+  ;; 3. Linear variable in linear target shows ?: linear Int and IS offered as fill
+  (let* ((src "f: (x: linear Int) -> linear Int = x => ?")
+         (hover (lsp-test-typed-hole-hover src))
+         (actions (lsp-test-typed-hole-actions src)))
+    (is (search "?: linear Int" hover))
+    (is (search "x: linear Int (must use)" hover))
+    (is (equal "x" (cdr (assoc "Fill typed hole with x" actions :test #'equal)))))
+  ;; 4. Consumed affine variable shows (consumed) and is excluded from fill & case split
+  (let* ((src "f: (x: affine Int) -> affine Int = x => let y = x + 1 in ?")
+         (hover (lsp-test-typed-hole-hover src))
+         (actions (lsp-test-typed-hole-actions src)))
+    (is (search "x: affine Int (consumed)" hover))
+    (is (null (assoc "Fill typed hole with x" actions :test #'equal))))
+  (let* ((src "f: (m: affine Maybe(Int)) -> Int = m => let k = match (m) { @Some(n) => n, @None => 0 } in ?")
+         (actions (lsp-test-typed-hole-actions src)))
+    (is (null (assoc "Case split on m" actions :test #'equal)))))
 
 (test lsp-member-completion-os-in-incomplete-let
   (dolist (line '("  let { _ = args } = os."

@@ -36,17 +36,24 @@
       (let ((name (getf entry :name))
             (type-term (getf entry :type))
             (multiplicity (or (getf entry :multiplicity) :default))
+            (usage-status (getf entry :usage-status))
             (dictionary-p (getf entry :dictionary-p)))
         (when (and (not dictionary-p)
                    (stringp name)
-                   (plusp (length name)))
+                   (plusp (length name))
+                   (not (char= (char name 0) #\$)))
           (let ((type-text
                   (when type-term
                     (handler-case
                         (repl-format-doc-string
                          (repl-annotated-type-doc type-term multiplicity))
-                      (error () nil)))))
-            (push (format nil "~A: ~A" name (or type-text "?"))
+                      (error () nil))))
+                (status-suffix
+                  (case usage-status
+                    (:consumed " (consumed)")
+                    (:must-use " (must use)")
+                    (otherwise ""))))
+            (push (format nil "~A: ~A~A" name (or type-text "?") status-suffix)
                   lines)))))))
 
 (defun lsp-typed-hole-constraint-lines (diagnostic module-name)

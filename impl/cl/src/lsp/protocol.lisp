@@ -65,6 +65,7 @@
   (let* ((details (diagnostic-details diagnostic))
          (binders (lsp-typed-hole-context-binders diagnostic))
          (target-core (and (not expand) (getf details :target-type)))
+         (required-mult (or (getf details :required-multiplicity) :default))
          (expected (diagnostic-expected diagnostic))
          (formatted
            (handler-case
@@ -80,7 +81,10 @@
                                   (readback-value
                                    expected (length binders)))))))
                  (when term
-                   (repl-format-doc-string (repl-core-term-doc term))))
+                   (repl-format-doc-string
+                    (if expand
+                        (repl-core-term-doc term)
+                        (repl-annotated-type-doc term required-mult)))))
              (error () nil))))
     (when (and (stringp formatted) (plusp (length formatted)))
       (if single-line

@@ -1332,8 +1332,11 @@
                    (kernel-context-depth cur))
             (setf (elaboration-state-definition-coverage-complete-p state) nil)))
         (let* ((body-core
-                 (compile-branch-decision-tree
-                  state cur param-items result-type branches span))
+                 (let ((*expected-multiplicity*
+                         (core-pi-group-result-multiplicity
+                          (sem-pi-group-term expected-type))))
+                   (compile-branch-decision-tree
+                    state cur param-items result-type branches span)))
                (lambda-core
                  (make-core-lam-group
                   :binders binders
@@ -1725,9 +1728,17 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
     (state context node expected-type)
   (let* ((span (surface-span node))
          (core (fresh-elab-meta state expected-type context span :typed-hole))
-         (cell (core-meta-cell core)))
+         (cell (core-meta-cell core))
+         (required-mult
+           (mc-combine
+            (or *expected-multiplicity* :default)
+            (if expected-type
+                (handler-case (mc-required-result-multiplicity expected-type)
+                  (error () :default))
+                :default))))
     (push (make-elab-hole :meta-cell cell
                           :expected-type expected-type
+                          :required-multiplicity required-mult
                           :context context
                           :span span
                           :name (surface-hole-name node))
@@ -2058,7 +2069,8 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                        surface)))))
 
 (defun elaborate-infer (state context surface)
-  (let ((*semantic-occurrence-context* (ensure-kernel-context context)))
+  (let ((*semantic-occurrence-context* (ensure-kernel-context context))
+        (*expected-multiplicity* :default))
     (elaborate-infer-raw state context surface)))
 
 (defun elaborate-default-check (state context surface expected-type)

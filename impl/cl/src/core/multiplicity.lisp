@@ -313,9 +313,16 @@
 (defun mc-usage-find (map path)
   (find path map :key #'mc-usage-entry-path :test #'equal))
 
+(defvar *mc-hole-snapshots* nil
+  "When non-NIL, maps typed-hole meta-cell IDs to per-binding usage status lists.")
+(defvar *mc-prefix-usage* nil
+  "Accumulated resource usage prior to entering the current subterm during hole analysis.")
+
 (defun mc-usage-add (map path status mult span context)
   (let ((existing (mc-usage-find map path)))
     (when existing
+      (when *mc-hole-snapshots*
+        (return-from mc-usage-add map))
       (kernel-error
        :multiplicity-conflict
        (format nil
@@ -401,6 +408,8 @@
   (mc-join-all (mapcar #'mc-usage-entry-mult map)))
 
 (defun mc-check-roots (roots usage context)
+  (when *mc-hole-snapshots*
+    (return-from mc-check-roots nil))
   (dolist (root roots)
     (dolist (leaf (mc-root-leaves root))
       (let* ((path (car leaf))
@@ -423,6 +432,8 @@
                                      (mc-usage-entry-status entry))))))))))
 
 (defun mc-check-compatible (actual required term what context)
+  (when *mc-hole-snapshots*
+    (return-from mc-check-compatible t))
   (unless (multiplicity-compatible-p actual required)
     (kernel-error
      :multiplicity-mismatch
@@ -748,8 +759,13 @@
                       (argument-runtime-p
                         (and runtime-p (not (eq required :erased)))))
                  (multiple-value-bind (arg-actual arg-usage)
-                     (mc-analyze context argument
-                                 argument-runtime-p domain)
+                     (let ((*mc-prefix-usage*
+                             (if *mc-hole-snapshots*
+                                 (mc-usage-merge-sequential
+                                  *mc-prefix-usage* usage context)
+                                 *mc-prefix-usage*)))
+                       (mc-analyze context argument
+                                   argument-runtime-p domain))
                    (when runtime-p
                      (mc-check-compatible
                       arg-actual required argument
@@ -827,9 +843,14 @@
                                  (not (eq field-required :erased))
                                  (not (mc-erased-type-p field-type)))))
                      (multiple-value-bind (entry-actual entry-usage)
-                         (mc-analyze context
-                                     (core-record-entry-value entry)
-                                     entry-runtime-p field-type)
+                         (let ((*mc-prefix-usage*
+                                 (if *mc-hole-snapshots*
+                                     (mc-usage-merge-sequential
+                                      *mc-prefix-usage* usage context)
+                                     *mc-prefix-usage*)))
+                           (mc-analyze context
+                                       (core-record-entry-value entry)
+                                       entry-runtime-p field-type))
                        (when runtime-p
                          (mc-check-compatible
                           entry-actual field-required
@@ -901,8 +922,13 @@
                             (and runtime-p
                                  (not (eq effective :erased)))))
                      (multiple-value-bind (arg-actual arg-usage)
-                         (mc-analyze context argument
-                                     argument-runtime-p payload-type)
+                         (let ((*mc-prefix-usage*
+                                 (if *mc-hole-snapshots*
+                                     (mc-usage-merge-sequential
+                                      *mc-prefix-usage* usage context)
+                                     *mc-prefix-usage*)))
+                           (mc-analyze context argument
+                                       argument-runtime-p payload-type))
                        (when runtime-p
                          (mc-check-compatible
                           arg-actual effective argument
@@ -954,8 +980,13 @@
                 :span (core-binder-span binder)))
              (root (first (mc-context-roots inner))))
         (multiple-value-bind (body-actual body-usage)
-            (mc-analyze inner (core-let-body term)
-                        runtime-p expected-type)
+            (let ((*mc-prefix-usage*
+                    (if *mc-hole-snapshots*
+                        (mc-usage-merge-sequential
+                         *mc-prefix-usage* value-usage context)
+                        *mc-prefix-usage*)))
+              (mc-analyze inner (core-let-body term)
+                          runtime-p expected-type))
           (when runtime-p
             (mc-check-roots (list root) body-usage context))
           (let* ((remaining
@@ -1031,8 +1062,13 @@
                      (body-term (core-case-alternative-body alternative)))
                 (when body-term
                   (multiple-value-bind (body-actual body-usage)
-                      (mc-analyze branch-context body-term
-                                  runtime-p branch-expected)
+                      (let ((*mc-prefix-usage*
+                              (if *mc-hole-snapshots*
+                                  (mc-usage-merge-sequential
+                                   *mc-prefix-usage* scrutinee-usage context)
+                                  *mc-prefix-usage*)))
+                        (mc-analyze branch-context body-term
+                                    runtime-p branch-expected))
                     (let ((roots (reverse branch-roots)))
                       (when runtime-p
                         (mc-check-roots roots body-usage context))
@@ -1136,7 +1172,7 @@
             (effective (mc-root-multiplicity root))
             (actual (mc-var-actual-multiplicity root
                                                 (mc-root-type root))))
-       (when (and runtime-p (eq effective :erased))
+       (when (and runtime-p (eq effective :erased) (not *mc-hole-snapshots*))
          (kernel-error
           :erased-value-used-at-runtime
           "erased variable is used at runtime"
@@ -1145,7 +1181,8 @@
           :id (mc-context-definition-id context)))
        (when (and runtime-p
                   (not (eq effective :erased))
-                  (mc-erased-type-p (mc-root-type root)))
+                  (mc-erased-type-p (mc-root-type root))
+                  (not *mc-hole-snapshots*))
          (kernel-error
           :erased-value-used-at-runtime
           "proof or type value is used at runtime"
@@ -1193,7 +1230,13 @@
     (core-rec-group
      (mc-analyze-rec-group context term runtime-p expected-type))
     (core-meta
-     (values :default nil))
+     (when (and *mc-hole-snapshots*
+                (core-meta-cell term)
+                (eq (meta-cell-reason (core-meta-cell term)) :typed-hole))
+       (setf (gethash (meta-cell-id (core-meta-cell term)) *mc-hole-snapshots*)
+             (mc-hole-root-usage-statuses (mc-context-roots context)
+                                          *mc-prefix-usage*)))
+     (values (if runtime-p :default :erased) nil))
     (core-newtype
      (values :erased nil))
     (core-coerce
@@ -1246,3 +1289,53 @@
              actual required body
              "definition body" context))))
       definition)))
+
+(defun mc-hole-root-usage-statuses (roots prefix-usage)
+  "Compute (:consumed | :must-use | :available) for each root in ROOTS given PREFIX-USAGE."
+  (loop for root in roots
+        collect
+        (let ((leaves (mc-root-leaves root))
+              (consumed-p nil)
+              (linear-p nil))
+          (dolist (leaf leaves)
+            (let ((path (car leaf))
+                  (mult (cdr leaf)))
+              (when (eq mult :linear)
+                (setf linear-p t))
+              (when (and (member mult '(:affine :linear) :test #'eq)
+                         (mc-usage-find prefix-usage path))
+                (setf consumed-p t))))
+          (cond
+            (consumed-p :consumed)
+            (linear-p :must-use)
+            (t :available)))))
+
+(defun analyze-definition-hole-usage (global-env definition)
+  "Run a non-throwing multiplicity pass over DEFINITION to capture per-binding usage
+statuses (:consumed, :must-use, :available) at every :typed-hole meta."
+  (let ((*mc-hole-snapshots* (make-hash-table :test #'eql))
+        (*mc-prefix-usage* nil))
+    (when (and definition (core-definition-body definition))
+      (handler-case
+          (let* ((signature (core-definition-signature definition))
+                 (body (core-definition-body definition))
+                 (declared-type
+                   (when signature
+                     (handler-case (eval-core signature nil global-env)
+                       (core-eval-error () nil))))
+                 (value-mult (core-definition-value-multiplicity definition))
+                 (required (mc-combine
+                            value-mult
+                            (mc-required-result-multiplicity declared-type)))
+                 (runtime-p
+                   (and (not (eq value-mult :erased))
+                        (not (eq required :erased))
+                        (not (mc-erased-type-p declared-type))))
+                 (session (make-mc-session
+                           :global-env global-env
+                           :definition-id (core-definition-id definition)
+                           :root-counter 0))
+                 (context (new-mc-context session)))
+            (mc-analyze context body runtime-p declared-type))
+        (error () nil)))
+    *mc-hole-snapshots*))

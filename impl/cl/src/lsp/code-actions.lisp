@@ -661,33 +661,34 @@ preserving multiline formatting and indentation."
   (declare (ignore analysis))
   (let* ((raw-expected (diagnostic-expected diagnostic))
          (span (diagnostic-span diagnostic))
-         (context-entries (getf (diagnostic-details diagnostic) :context)))
+         (details (diagnostic-details diagnostic))
+         (context-entries (getf details :context))
+         (required-mult (or (getf details :required-multiplicity) :default)))
     (when (and raw-expected span)
       (let* ((forced-expected (force-semantic-value raw-expected))
              (expected
                (unwrap-semantic-newtype
                 (unwrap-semantic-multiplicity forced-expected)))
-             (expected-erased-p
-               (handler-case (mc-erased-type-p forced-expected)
-                 (error () nil)))
              (used-names
                (loop for entry in context-entries
                      for name = (getf entry :name)
                      when (stringp name)
                        collect name))
              (actions nil))
-        ;; 1. Compatible local variables in context
+        ;; 1. Compatible local variables in context (respecting multiplicity & consumption)
         (dolist (entry context-entries)
           (let ((name (getf entry :name))
-                (mult (getf entry :multiplicity))
+                (mult (or (getf entry :multiplicity) :default))
+                (usage-status (getf entry :usage-status))
                 (dict-p (getf entry :dictionary-p))
                 (sem-type (getf entry :semantic-type)))
             (when (and (stringp name)
                        (plusp (length name))
                        (not (char= (char name 0) #\$))
                        (not dict-p)
+                       (not (eq usage-status :consumed))
                        sem-type
-                       (or expected-erased-p (not (eq mult :erased))))
+                       (multiplicity-compatible-p mult required-mult))
               (let ((compat
                       (handler-case
                           (nth-value 0
@@ -743,10 +744,11 @@ preserving multiline formatting and indentation."
                      (list (cons span text))
                      :diagnostic diagnostic)
                     actions))))
-        ;; 5. Case split on non-erased choice-typed local variables in context
+        ;; 5. Case split on available non-erased choice-typed local variables in context
         (dolist (entry context-entries)
           (let ((name (getf entry :name))
                 (mult (getf entry :multiplicity))
+                (usage-status (getf entry :usage-status))
                 (dict-p (getf entry :dictionary-p))
                 (sem-type (getf entry :semantic-type)))
             (when (and (stringp name)
@@ -754,6 +756,7 @@ preserving multiline formatting and indentation."
                        (not (char= (char name 0) #\$))
                        (not dict-p)
                        (not (eq mult :erased))
+                       (not (eq usage-status :consumed))
                        sem-type)
               (let ((unwrapped
                       (handler-case

@@ -524,8 +524,12 @@
         (let* ((runtime-cores
                  (loop for argument in arguments
                        for payload-type in payload-types
-                       collect (elaborate-check
-                                state context argument payload-type)))
+                       for index from 0
+                       collect (let ((*expected-multiplicity*
+                                       (core-constructor-payload-multiplicity
+                                        spec index)))
+                                 (elaborate-check
+                                  state context argument payload-type))))
                (proof-cores
                  (elaborate-constructor-proof-arguments
                   state context owner-type spec runtime-cores span node)))
@@ -607,8 +611,12 @@
                  (runtime-cores
                    (loop for argument in arguments
                          for payload-type in payload-types
-                         collect (elaborate-check
-                                  state context argument payload-type)))
+                         for index from 0
+                         collect (let ((*expected-multiplicity*
+                                         (core-constructor-payload-multiplicity
+                                          spec index)))
+                                   (elaborate-check
+                                    state context argument payload-type))))
                  (proof-cores
                    (elaborate-constructor-proof-arguments
                     state context choice-type spec runtime-cores

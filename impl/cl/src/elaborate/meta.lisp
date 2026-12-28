@@ -1439,11 +1439,22 @@
        nil)
       (t forced))))
 
-(defun elab-hole-diagnostic (hole pending-constraints)
+(defun elab-hole-diagnostic (hole pending-constraints &optional hole-usage-table)
   (let* ((cell (elab-hole-meta-cell hole))
          (expected (elab-hole-resolved-expected-type hole))
          (context (elab-hole-context hole))
          (name (elab-hole-name hole))
+         (required-mult
+           (let ((site-mult (or (elab-hole-required-multiplicity hole) :default))
+                 (type-mult (if expected
+                                (handler-case
+                                    (mc-required-result-multiplicity expected)
+                                  (error () :default))
+                                :default)))
+             (mc-combine site-mult type-mult)))
+         (usage-statuses
+           (when hole-usage-table
+             (gethash (meta-cell-id cell) hole-usage-table)))
          (infer-p (null expected))
          (constraints (hole-type-constraints hole pending-constraints expected)))
     (make-diagnostic
@@ -1464,20 +1475,28 @@
      :expected expected
      :details (append (list :meta-id (meta-cell-id cell))
                       (when name (list :hole-name name))
-                      (typed-hole-context-details context expected)
+                      (typed-hole-context-details
+                       context expected
+                       :required-multiplicity required-mult
+                       :usage-statuses usage-statuses)
                       (when constraints
                         (list :constraints constraints)))
      :source *diagnostic-source*
      :path *diagnostic-path*)))
 
-(defun report-elaboration-holes (state)
+(defun report-elaboration-holes (state &optional definition global-env)
   (let ((holes (reverse (elaboration-state-holes state)))
         (constraints (elaboration-state-constraints state)))
     (when holes
-      (let ((diagnostics
-              (mapcar (lambda (hole)
-                        (elab-hole-diagnostic hole constraints))
-                      holes)))
+      (let* ((hole-usage-table
+               (when definition
+                 (analyze-definition-hole-usage
+                  (or global-env (elaboration-state-global-env state))
+                  definition)))
+             (diagnostics
+               (mapcar (lambda (hole)
+                         (elab-hole-diagnostic hole constraints hole-usage-table))
+                       holes)))
         (setf (elaboration-state-holes state) nil)
         (if (= 1 (length diagnostics))
             (error 'castam-elaboration-error
@@ -1490,9 +1509,9 @@
   (handler-case (solve-pending-constraints state)
     (castam-elaboration-error (condition)
       (if (elaboration-state-holes state)
-          (report-elaboration-holes state)
+          (report-elaboration-holes state definition global-env)
           (error condition))))
-  (report-elaboration-holes state)
+  (report-elaboration-holes state definition global-env)
   (let ((zonked (zonk-core-definition state definition)))
     (check-core-definition
      (or global-env (elaboration-state-global-env state))

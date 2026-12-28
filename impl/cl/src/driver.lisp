@@ -266,9 +266,13 @@
            (mapcar (lambda (entry) (getf entry :name)) context))
          (target-core (and (eq (diagnostic-code diagnostic) :typed-hole)
                            (getf details :target-type)))
+         (required-mult (or (and (eq (diagnostic-code diagnostic) :typed-hole)
+                                 (getf details :required-multiplicity))
+                            :default))
          (expected
            (if target-core
-               (render-fmt-doc (repl-core-term-doc target-core) 100000)
+               (render-fmt-doc
+                (repl-annotated-type-doc target-core required-mult) 100000)
                (diagnostic-value-string (diagnostic-expected diagnostic))))
          (actual (diagnostic-value-string (diagnostic-actual diagnostic)))
          (referenced-cells nil))
@@ -294,13 +298,23 @@
         (format stream "  context:~%")
         (dolist (entry context)
           (let ((name (getf entry :name))
-                (type-term (getf entry :type)))
-            (record-term type-term)
-            (format stream "    ~A: ~A~%"
-                    (or name "_")
-                    (if type-term
-                        (render-fmt-doc (repl-core-term-doc type-term) 100000)
-                        "?")))))
+                (type-term (getf entry :type))
+                (mult (or (getf entry :multiplicity) :default))
+                (status (getf entry :usage-status)))
+            (unless (and (stringp name)
+                         (plusp (length name))
+                         (char= (char name 0) #\$))
+              (record-term type-term)
+              (format stream "    ~A: ~A~A~%"
+                      (or name "_")
+                      (if type-term
+                          (render-fmt-doc
+                           (repl-annotated-type-doc type-term mult) 100000)
+                          "?")
+                      (case status
+                        (:consumed " (consumed)")
+                        (:must-use " (must use)")
+                        (otherwise "")))))))
       (let ((constraints (getf details :constraints)))
         (when constraints
           (format stream "  constraints:~%")

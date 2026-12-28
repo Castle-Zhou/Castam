@@ -199,9 +199,10 @@
                     (cons (cons name id) old-names))
               (with-elaboration-state-slots state ((elaboration-state-current-definition-id id))
                 (let* ((body-core
-                       (elaborate-check state
-                                        (empty-kernel-context)
-                                        value semantic-type)))
+                       (let ((*expected-multiplicity* signature-multiplicity))
+                         (elaborate-check state
+                                          (empty-kernel-context)
+                                          value semantic-type))))
                 (setf (elaboration-state-global-env state) old-env
                       (elaboration-state-names state) old-names)
                 (let ((definition
@@ -241,9 +242,10 @@
                                  (or declared-type
                                      (eval-core signature-core
                                                 nil global-env))))
-                           (elaborate-check
-                            state (empty-kernel-context)
-                            value semantic-type))
+                           (let ((*expected-multiplicity* signature-multiplicity))
+                             (elaborate-check
+                              state (empty-kernel-context)
+                              value semantic-type)))
                          (multiple-value-bind (core inferred-type)
                              (elaborate-infer
                               state (empty-kernel-context) value)

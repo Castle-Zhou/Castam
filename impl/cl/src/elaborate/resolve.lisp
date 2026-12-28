@@ -16,9 +16,13 @@
   source
   path)
 
+(defvar *expected-multiplicity* :default
+  "Expected multiplicity at the current bidirectional check position.")
+
 (defstruct elab-hole
   meta-cell
   expected-type
+  (required-multiplicity :default)
   context
   span
   name)
@@ -505,18 +509,27 @@
     :initarg :diagnostics
     :reader castam-multiple-diagnostics-error-diagnostics)))
 
-(defun typed-hole-context-details (context expected-type)
+(defun typed-hole-context-details (context expected-type
+                                   &key (required-multiplicity :default)
+                                        usage-statuses)
   (let ((depth (kernel-context-depth context)))
     (list
      :target-type
      (when expected-type
        (handler-case (readback-value expected-type depth)
          (error () nil)))
+     :required-multiplicity (or required-multiplicity :default)
      :context
      (loop for binding in (kernel-context-bindings context)
+           for index from 0
+           for status = (or (and usage-statuses (nth index usage-statuses))
+                            (if (eq (kernel-binding-multiplicity binding) :linear)
+                                :must-use
+                                :available))
            collect (list
                     :name (kernel-binding-name binding)
                     :multiplicity (kernel-binding-multiplicity binding)
+                    :usage-status status
                     :dictionary-p
                     (not (null (kernel-binding-dictionary-interface-id binding)))
                     :type (handler-case

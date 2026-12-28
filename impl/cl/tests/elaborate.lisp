@@ -495,6 +495,51 @@ x = let h = ? in f(h)"))
     (is (eq :typed-hole (castam::diagnostic-code diagnostic)))
     (is (null (getf (castam::diagnostic-details diagnostic) :target-type)))))
 
+(test elaborate-typed-hole-multiplicity-and-usage
+  ;; 1. Function result erase multiplicity propagates to hole
+  (let* ((diag (elab-diagnostic "f: (x: erase Int) -> erase Int = x => ?"))
+         (details (castam::diagnostic-details diag)))
+    (is (eq :typed-hole (castam::diagnostic-code diag)))
+    (is (eq :erased (getf details :required-multiplicity))))
+  ;; 2. Linear parameter unconsumed before hole is marked :must-use
+  (let* ((diag (elab-diagnostic "f: (x: linear Int) -> linear Int = x => ?"))
+         (details (castam::diagnostic-details diag))
+         (x-entry (find "x" (getf details :context)
+                        :key (lambda (e) (getf e :name)) :test #'equal)))
+    (is (eq :typed-hole (castam::diagnostic-code diag)))
+    (is (eq :linear (getf details :required-multiplicity)))
+    (is (eq :must-use (getf x-entry :usage-status))))
+  ;; 3. Affine parameter consumed in let RHS is marked :consumed at body hole
+  (let* ((diag (elab-diagnostic "f: (x: affine Int) -> affine Int = x => let y = x + 1 in ?"))
+         (details (castam::diagnostic-details diag))
+         (x-entry (find "x" (getf details :context)
+                        :key (lambda (e) (getf e :name)) :test #'equal)))
+    (is (eq :typed-hole (castam::diagnostic-code diag)))
+    (is (eq :affine (getf details :required-multiplicity)))
+    (is (eq :consumed (getf x-entry :usage-status))))
+  ;; 4. Affine parameter consumed in earlier record field is marked :consumed at later field hole
+  (let* ((diag (elab-diagnostic
+                "pair: (x: affine Int) -> { a: affine Int, b: affine Int }
+pair = x => { a = x, b = ? }"))
+         (details (castam::diagnostic-details diag))
+         (x-entry (find "x" (getf details :context)
+                        :key (lambda (e) (getf e :name)) :test #'equal)))
+    (is (eq :typed-hole (castam::diagnostic-code diag)))
+    (is (eq :affine (getf details :required-multiplicity)))
+    (is (eq :consumed (getf x-entry :usage-status))))
+  ;; 5. Constructor payload erase multiplicity propagates to hole
+  (let* ((diag (elab-diagnostic "C = choice { Mk(erase Int, Int) }
+c: C = Mk(?, 1)"))
+         (details (castam::diagnostic-details diag)))
+    (is (eq :typed-hole (castam::diagnostic-code diag)))
+    (is (eq :erased (getf details :required-multiplicity))))
+  ;; 6. Application argument linear multiplicity propagates to hole
+  (let* ((diag (elab-diagnostic "useLin: (linear Int) -> linear Int = x => x
+g: (x: linear Int) -> linear Int = x => useLin(?)"))
+         (details (castam::diagnostic-details diag)))
+    (is (eq :typed-hole (castam::diagnostic-code diag)))
+    (is (eq :linear (getf details :required-multiplicity)))))
+
 (test elaborate-record-value-field-references
   (let* ((program
            (elab-ok "v: { x: Int, y: Int } = { x = 1, y = x }"))

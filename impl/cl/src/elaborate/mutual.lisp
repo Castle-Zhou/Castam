@@ -472,7 +472,9 @@
                        (let* ((semantic-type
                                 (eval-core sig-core nil cur-env))
                               (body-core
-                                (elaborate-check state (empty-kernel-context) val semantic-type))
+                                (let ((*expected-multiplicity*
+                                        (or (getf desc :signature-multiplicity) :default)))
+                                  (elaborate-check state (empty-kernel-context) val semantic-type)))
                               (def (make-core-definition
                                     :id id
                                     :kind kind

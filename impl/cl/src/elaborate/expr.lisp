@@ -282,10 +282,11 @@
                                :multiplicity (core-field-multiplicity field)
                                :definition-span (core-field-span field)
                                :context cur))
-                            (elaborate-check
-                             state cur
-                             (surface-binding-value binding)
-                             domain))))
+                            (let ((*expected-multiplicity* field-mult))
+                              (elaborate-check
+                               state cur
+                               (surface-binding-value binding)
+                               domain)))))
                     (binder (make-core-binder
                              :name binder-name
                              :type type-term
@@ -2418,17 +2419,20 @@
                      (new-semantic-occurrences-since
                       state occurrences-before)
                      function-surface)))
-              (dolist (argument arguments)
-                (let* ((domain
-                         (instantiate-pi-domain function-type prior-values))
-                       (core-argument
-                         (elaborate-check state context argument domain)))
-                  (push core-argument core-arguments)
-                  (resolve-ready-constraints state)
-                  (setf prior-values
-                        (append prior-values
-                                (list (safe-elaborate-evaluate-core state
-                                       core-argument context global-env))))))
+              (loop for argument in arguments
+                    for binder in binders
+                    do (let* ((domain
+                                (instantiate-pi-domain function-type prior-values))
+                              (core-argument
+                                (let ((*expected-multiplicity*
+                                        (core-binder-multiplicity binder)))
+                                  (elaborate-check state context argument domain))))
+                         (push core-argument core-arguments)
+                         (resolve-ready-constraints state)
+                         (setf prior-values
+                               (append prior-values
+                                       (list (safe-elaborate-evaluate-core state
+                                              core-argument context global-env))))))
               (resolve-ready-constraints state)
               (update-method-occurrence
                state method-occurrence function-type dictionary-metas)
@@ -3478,8 +3482,11 @@
                                   :companion-call cand
                                   :span (surface-span node))
                                  *verification-evidence*))))))
-                 (elaborate-check
-                  state body-context (surface-lambda-body node) result-type)))
+                 (let ((*expected-multiplicity*
+                         (core-pi-group-result-multiplicity
+                          (sem-pi-group-term expected-type))))
+                   (elaborate-check
+                    state body-context (surface-lambda-body node) result-type))))
              (wrapped-body
                (wrap-lambda-leading-lets
                 raw-body leading-specs outer-depth param-count)))
