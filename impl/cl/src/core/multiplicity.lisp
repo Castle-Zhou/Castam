@@ -133,7 +133,7 @@
 (defun mc-record-field-type (record-type field-index)
   (let ((prior-values
           (loop for index from 0 below field-index
-                collect (make-sem-neutral-var index))))
+                collect (make-sem-neutral-var (+ 100000000 index)))))
     (instantiate-record-field-type record-type field-index prior-values)))
 
 (defun mc-field-restriction (field-type inherited visited depth)
@@ -746,7 +746,8 @@
                 (mc-analyze context argument runtime-p nil)
               (declare (ignore aa))
               (setf usage (mc-usage-merge-sequential usage au context))))
-          (values :default usage))))
+          (return-from mc-analyze-application
+            (values :default usage)))))
     (let* ((pi-term (sem-pi-group-term function-type))
            (binders (core-pi-group-binders pi-term))
            (prior-values nil)

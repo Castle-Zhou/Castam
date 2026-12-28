@@ -701,11 +701,9 @@
                      (apply-semantic-function motive-value
                                               (list constructor-value)))
                    (let ((result-term (core-case-result-type term)))
-                     (if result-term
-                         (kernel-evaluate-type global-env kernel-context
-                                               result-term)
-                         (infer-core-term global-env kernel-context
-                                          (core-case-result-type term)))))))
+                     (when result-term
+                       (kernel-evaluate-type global-env kernel-context
+                                             result-term))))))
         (values extended constructor-value branch-result-type)))))
 
 (defun erase-family-case-alternative

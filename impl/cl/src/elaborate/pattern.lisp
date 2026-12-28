@@ -2617,6 +2617,17 @@
                                 (arguments
                                   (pattern-constructor-all-arguments
                                    constructor-pattern spec span)))
+                           (record-semantic-occurrence
+                            state :name name
+                            :span (pattern-constructor-name-span
+                                   constructor-pattern)
+                            :target-kind :constructor
+                            :target-id (core-constructor-spec-unique-id spec)
+                            :type (constructor-callable-type
+                                   state refined-outer
+                                   (core-family-branch-plan-choice-type plan)
+                                   spec payload-types)
+                            :context refined-outer)
                            (push (make-branch-row
                                   :patterns (append arguments
                                                     (rest (branch-row-patterns row)))
@@ -2639,16 +2650,6 @@
                                 :branch row-branch)
                                specialized-rows)))))
                   (when specialized-rows
-                    (record-semantic-occurrence
-                     state :name name
-                     :span (prefix-span span (length name) 1)
-                     :target-kind :constructor
-                     :target-id (core-constructor-spec-unique-id spec)
-                     :type (constructor-callable-type
-                            state refined-outer
-                            (core-family-branch-plan-choice-type plan)
-                            spec payload-types)
-                     :context refined-outer)
                     (push
                      (make-core-case-alternative
                       :constructor-name name

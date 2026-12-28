@@ -2073,3 +2073,22 @@ export { Node, Tree }")
                    (modules-diagnostic-code
                     (castam:check-file (merge-pathnames "bad_impl.d.ctm" root))))))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test modules-ffi-float-value-and-stdlib-root-discovery
+  ;; Bug #7: parse-ffi-value handles float literals without crashing in parse-integer
+  (let* ((tokens (castam:tokenize "1.5"))
+         (parser (castam::make-parser :tokens tokens))
+         (value (castam::parse-ffi-value parser)))
+    (is (numberp value))
+    (is (< (abs (- value 1.5d0)) 1d-6)))
+  ;; Bug #9: stdlib root discovery resolves existing stdlib/ directory from nested dir
+  (let ((root (modules-temp-directory)))
+    (unwind-protect
+         (progn
+           (modules-write-file root "stdlib/prelude.ctm" "")
+           (let* ((nested (merge-pathnames "impl/cl/dist/" root))
+                  (found (castam::find-std-library-root-from-directory nested)))
+             (ensure-directories-exist nested)
+             (is (not (null found)))
+             (is (probe-file (merge-pathnames "prelude.ctm" found)))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))

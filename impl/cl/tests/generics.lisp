@@ -814,11 +814,11 @@ main: () -> Bool = () =>
   ;; 2. Mixing mutual types and mutual impl in one single mutual block
   (let ((mixed "
 mutual {
-  TreePair = { first: Tree, second: Int }
+  TreePair = { tree: Tree, weight: Int }
   Tree <- choice { Tip(Int), Node(TreePair) }
 
   impl Eq(TreePair) = {
-    eq = (a, b) => eq(a.first, b.first) && eq(a.second, b.second)
+    eq = (a, b) => eq(a.tree, b.tree) && eq(a.weight, b.weight)
   }
 
   impl Eq(Tree) = {
@@ -830,7 +830,7 @@ mutual {
   }
 }
 
-main: () -> Bool = () => eq(Node({ first = Tip(1), second = 2 }) as Tree, Node({ first = Tip(1), second = 2 }) as Tree)
+main: () -> Bool = () => eq(Node({ tree = Tip(1), weight = 2 }) as Tree, Node({ tree = Tip(1), weight = 2 }) as Tree)
 "))
     (is (castam::checked-program-p (castam:check-source mixed)))
     (is (equal "True" (castam::oracle-format-value (castam:run-source mixed)))))
@@ -847,3 +847,74 @@ mutual {
 ")))
     (is (typep overlap 'castam::diagnostic))
     (is (eq :overlapping-instance (castam::diagnostic-code overlap)))))
+
+(test higher-order-polymorphic-and-interface-method-implicit-instantiation
+  ;; 1. Passing interface method `show` to higher-order `map` inside a mutual block
+  (let* ((source "
+mutual {
+  BinderRole <- choice {
+    NoneRole,
+    Dictionary(String, List(CoreTerm))
+  }
+  CoreTerm <- choice { Leaf(Int) }
+
+  impl Show(BinderRole) = {
+    show = @NoneRole => \"bind\"
+      <| @Dictionary(id, args) =>
+        \"impl \" + id + show(map(args, show))
+  }
+
+  impl Show(CoreTerm) = {
+    show = @Leaf(n) => show(n)
+  }
+}
+
+main: () -> String = () => show(Dictionary(\"Eq\", [Leaf(1), Leaf(2)]) as BinderRole)
+")
+         (checked (castam:check-source source)))
+    (is (eq :ok (if (castam::checked-program-p checked)
+                    :ok
+                    (castam:diagnostic-code checked))))
+    (when (castam::checked-program-p checked)
+      (is (equal "\"impl Eq[\\\"1\\\", \\\"2\\\"]\""
+                 (generics-format source)))))
+  ;; 2. Assigning polymorphic function to monomorphic function type
+  (let* ((source "
+myId: <A: Type>(A) -> A = <A: Type>(x) => x
+intId: Int -> Int = myId
+polyId: <A: Type>(A) -> A = myId
+main: () -> Int = () => intId(40) + polyId<Int>(2)
+")
+         (checked (castam:check-source source)))
+    (is (eq :ok (if (castam::checked-program-p checked)
+                    :ok
+                    (castam:diagnostic-code checked))))
+    (when (castam::checked-program-p checked)
+      (is (equal "42" (generics-format source)))))
+  ;; 3. LSP occurrence on `show` inside `map(args, show)` records instantiated type
+  (let* ((source "
+f: List(Int) -> List(String) = xs => map(xs, show)
+")
+         (result (castam:analyze-source source :module-name "main"))
+         (occurrences (castam::semantic-info-occurrences
+                       (castam:analysis-result-semantic-info result)))
+         (show-occ (find "show" occurrences
+                         :key #'castam::semantic-occurrence-name
+                         :test #'string=)))
+    (is (null (castam:analysis-result-diagnostics result)))
+    (is (not (null show-occ)))
+    (when show-occ
+      (let ((rendered (castam::lsp-format-occurrence-type
+                       show-occ "main")))
+        (is (not (search "<A:" rendered)))
+        (is (search "Int" rendered))
+        (is (search "String" rendered))))))
+
+(test patterns-overlap-detects-overlapping-record-type-instances
+  (let* ((env (castam::standard-core-environment))
+         (int (castam::make-core-global :id "std:Int"))
+         (rec-term (castam::make-core-record-type
+                    :fields (list (castam::make-core-field :name "x" :type int))))
+         (left (castam::eval-core rec-term nil env))
+         (right (castam::eval-core rec-term nil env)))
+    (is-true (castam::patterns-overlap-p left right nil nil))))

@@ -1393,3 +1393,53 @@
           (castam::%convert-type c1 c2 ctx)
         (is (null ok))
         (is (eq :source-argument-mismatch reason))))))
+
+(test kernel-core-term-traversal-and-global-checks
+  (let* ((env (castam::standard-core-environment))
+         (int (kt-global "std:Int"))
+         (type0 (kt-universe (kt-global "std:Z"))))
+    ;; Bug #4a: core-term-contains-global-p checks core-case-motive
+    (let* ((motive (kt-lam (list (kt-binder "b" (kt-global "std:Bool")))
+                           (kt-global "m:impure")))
+           (case-term (castam::make-core-case
+                       :scrutinee (kt-global "std:True")
+                       :scrutinee-type (kt-global "std:Bool")
+                       :result-type type0
+                       :motive motive
+                       :alternatives nil)))
+      (is-true (castam::core-term-contains-global-p case-term "m:impure"))
+      ;; Bug #5: kernel-check-type-term-globals rejects impure global inside motive
+      (let* ((impure-def (castam::make-core-definition
+                          :id "m:impure" :kind :alias
+                          :signature type0 :body int
+                          :total-p t :pure-p nil))
+             (env2 (castam::register-core-definition env impure-def)))
+        (is (eq :impure-in-type
+                (kt-error-code
+                 (lambda ()
+                   (castam::kernel-check-type-term-globals case-term env2)))))))
+    ;; Bug #4b: core-parameter-positive-p handles core-multiplicity positively
+    (let ((affine-param (castam::make-core-multiplicity
+                         :kind :affine
+                         :type (kt-var 0))))
+      (is-true (castam::core-parameter-positive-p
+                affine-param 0 1 "m:Wrap" env nil)))
+    ;; Bug #4c: core-rec-group shifts all entry bodies by (length entries)
+    (let* ((rec-group
+             (castam::make-core-rec-group
+              :entries
+              (list (castam::make-core-rec-entry
+                     :name "a" :type int :body (kt-var 2))
+                    (castam::make-core-rec-entry
+                     :name "b" :type int :body (kt-literal :integer 0))))))
+      ;; At depth=1, param-index=0 lives at index 0 outside rec-group,
+      ;; so inside a 2-entry rec-group body it is at de Bruijn index 2.
+      (is-true (castam::core-term-contains-parameter-index-p rec-group 0 1))
+      (is-true (castam::core-term-target-var-occurs-p rec-group '(0) 0)))
+    ;; Bug #4d: core-let checks binder-type in occurrence checks
+    (let* ((let-term (castam::make-core-let
+                      :binder (kt-binder "x" (kt-var 0))
+                      :value (kt-literal :integer 1)
+                      :body (kt-literal :integer 2))))
+      (is-true (castam::core-term-contains-parameter-index-p let-term 0 1))
+      (is-true (castam::core-term-target-var-occurs-p let-term '(0) 0)))))

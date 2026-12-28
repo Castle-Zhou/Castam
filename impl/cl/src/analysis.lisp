@@ -189,9 +189,17 @@
            surface
            :module-name module-name
            :parse-diagnostics parse-diagnostics)
-        (let ((diagnostics
-                (normalize-diagnostics
-                 (append parse-diagnostics elaboration-diagnostics))))
+        (let* ((diagnostics
+                 (normalize-diagnostics
+                  (append parse-diagnostics elaboration-diagnostics)))
+               (holes-only-p
+                 (and diagnostics
+                      (every (lambda (diag)
+                               (eq (diagnostic-code diag) :typed-hole))
+                             diagnostics)))
+               (effective-interface
+                 (when (or (null diagnostics) holes-only-p)
+                   interface)))
           (let ((semantic-info
                   (or semantic-info
                       (make-semantic-info :module-name module-name))))
@@ -201,7 +209,7 @@
              :path path
              :surface surface
              :checked-program (unless diagnostics checked)
-             :interface (unless diagnostics interface)
+             :interface effective-interface
              :diagnostics diagnostics
              :semantic-info semantic-info
              :workspace-modules
@@ -210,7 +218,7 @@
                     :path path
                     :source source
                     :semantic-info semantic-info
-                    :interface (unless diagnostics interface))))))))))
+                    :interface effective-interface)))))))))
 
 (defun analyze-prelude-source (source &key path (module-name "std"))
   (unless (stringp source)

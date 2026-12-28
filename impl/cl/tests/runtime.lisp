@@ -1121,3 +1121,25 @@ main: () -> Int = () => count(S(S(Z)))
     (is (not (castam::cl-values-equal-p n0 f0)))
     (is (not (castam::cl-values-equal-p n0 i0)))
     (is (not (castam::cl-values-equal-p f0 i0)))))
+
+(test erase-case-refine-handles-nil-result-type
+  ;; Bug #8: erase-case-refine-branch-context does not pass nil to infer-core-term
+  (let* ((env (castam::standard-core-environment))
+         (kctx (castam::empty-kernel-context))
+         (bool-val (castam::eval-core (castam::make-core-global :id "std:Bool") nil env))
+         (choice (castam::kernel-resolve-choice-value env bool-val))
+         (spec (first (castam::sem-choice-constructor-specs choice)))
+         (ectx (castam::make-erase-context :kernel-context kctx :erased-flags nil))
+         (scrutinee (castam::make-core-global :id "std:True"))
+         (term (castam::make-core-case
+                :scrutinee scrutinee
+                :scrutinee-type (castam::make-core-global :id "std:Bool")
+                :result-type nil
+                :motive nil
+                :alternatives nil)))
+    (multiple-value-bind (extended ctor-val branch-type)
+        (castam::erase-case-refine-branch-context
+         ectx term scrutinee choice spec nil nil nil env)
+      (is (castam::erase-context-p extended))
+      (is (castam::sem-constructor-p ctor-val))
+      (is (null branch-type)))))

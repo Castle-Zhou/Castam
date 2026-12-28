@@ -5089,7 +5089,8 @@ preserving multiline formatting and indentation."
                    end-line end-character #'surface-combination-p)))
                (existing
                  (mapcar #'surface-binding-name
-                         (surface-combination-keys node)))
+                         (remove-if-not #'surface-binding-p
+                                        (surface-combination-keys node))))
                (expected-fields
                  (mapcar #'core-field-name
                          (core-record-type-fields

@@ -598,3 +598,41 @@ proj = io => os.printlnErr(\"hi\", io).io")))
   (is (eq :multiplicity-mismatch
           (multiplicity-code "bad: (linear Int) -> { result: Unit, io: affine Int }
 bad = x => { result = {}, io = x }"))))
+
+(test multiplicity-non-pi-application-fallback-and-record-level-isolation
+  ;; Bug #2: mc-analyze-application returns cleanly when function-term has non-Pi type
+  (let* ((env (castam::standard-core-environment))
+         (kctx (castam::empty-kernel-context))
+         (session (castam::make-mc-session :global-env env :definition-id "m:test"))
+         (mc-ctx (castam::make-mc-context :kernel kctx :roots nil :session session))
+         (bad-app (castam::make-core-app-group
+                   :function (castam::make-core-literal :kind :integer :value 1)
+                   :arguments (list (castam::make-core-literal :kind :integer :value 2)))))
+    (multiple-value-bind (mult usage)
+        (castam::mc-analyze-application mc-ctx bad-app t nil)
+      (is (eq :default mult))
+      (is (null usage))))
+  ;; Bug #3: mc-record-field-type does not collide synthetic field levels with outer level 0
+  (let* ((env (castam::standard-core-environment))
+         (nat (castam::make-core-global :id "std:Nat"))
+         (rec-term
+           (castam::make-core-record-type
+            :fields
+            (list (castam::make-core-field :name "n" :type nat)
+                  (castam::make-core-field
+                   :name "eq"
+                   :type (castam::make-equal-type-application
+                          nat
+                          (castam::make-core-var :index 0)
+                          (castam::make-core-var :index 1))))))
+         (outer-var (castam::make-sem-neutral-var 0))
+         (rec-val (castam::eval-core rec-term (list outer-var) env))
+         (eq-type (castam::mc-record-field-type rec-val 1)))
+    (is (castam::sem-equal-type-p eq-type))
+    (let ((left-level (castam::kernel-semantic-neutral-var-level
+                       (castam::sem-equal-type-left eq-type)))
+          (right-level (castam::kernel-semantic-neutral-var-level
+                        (castam::sem-equal-type-right eq-type))))
+      (is (integerp left-level))
+      (is (integerp right-level))
+      (is (/= left-level right-level)))))

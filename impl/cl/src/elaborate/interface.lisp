@@ -2283,14 +2283,22 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
        (let ((lf (core-record-type-fields (sem-record-type-term left)))
              (rf (core-record-type-fields (sem-record-type-term right))))
          (and (= (length lf) (length rf))
-              (every (lambda (lfield rfield)
-                       (and (equal (core-field-name lfield)
-                                   (core-field-name rfield))
-                            (patterns-overlap-p
-                             (core-field-type lfield)
-                             (core-field-type rfield)
-                             left-map right-map :depth (1- depth))))
-                     lf rf))))
+              (let ((prior-values nil))
+                (loop for lfield in lf
+                      for rfield in rf
+                      for index from 0
+                      always
+                      (and (equal (core-field-name lfield)
+                                  (core-field-name rfield))
+                           (let ((ltype (instantiate-record-field-type
+                                         left index prior-values))
+                                 (rtype (instantiate-record-field-type
+                                         right index prior-values)))
+                             (push (make-sem-neutral-var (+ 100000030 index))
+                                   prior-values)
+                             (patterns-overlap-p
+                              ltype rtype
+                              left-map right-map :depth (1- depth)))))))))
       ((or (sem-record-type-p left) (sem-record-type-p right)) nil)
       ((and (sem-neutral-p left) (sem-neutral-p right))
        (let ((lhead (sem-neutral-head left))

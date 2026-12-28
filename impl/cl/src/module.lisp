@@ -162,11 +162,30 @@
         (error 'castam-elaboration-error
                :diagnostic (parser-error->diagnostic condition))))))
 
+(defun find-std-library-root-from-directory (start-dir)
+  (when start-dir
+    (let ((dir (uiop:pathname-directory-pathname (pathname start-dir))))
+      (loop repeat 12
+            for candidate = (merge-pathnames "stdlib/" dir)
+            when (probe-file (merge-pathnames "prelude.ctm" candidate))
+              return candidate
+            do (let ((parent (uiop:pathname-parent-directory-pathname dir)))
+                 (when (or (null parent) (equal parent dir))
+                   (return nil))
+                 (setf dir parent))))))
+
 (defun builtin-std-library-root ()
-  (handler-case
-      (asdf:system-relative-pathname "castam" "../../stdlib/")
-    (error ()
-      (merge-pathnames "std/" (or *compile-file-pathname* #p"./")))))
+  (or (handler-case
+          (let ((candidate
+                  (asdf:system-relative-pathname "castam" "../../stdlib/")))
+            (when (probe-file (merge-pathnames "prelude.ctm" candidate))
+              candidate))
+        (error () nil))
+      (find-std-library-root-from-directory
+       (or (and (boundp 'sb-ext:*runtime-pathname*) sb-ext:*runtime-pathname*)
+           *load-truename*
+           (uiop:getcwd)))
+      (merge-pathnames "stdlib/" (uiop:getcwd))))
 
 (defun canonical-module-id (lib-id rel-path)
   (if lib-id

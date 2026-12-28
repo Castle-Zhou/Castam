@@ -285,3 +285,40 @@ b: Bool = 1")))
              (is (= 2 (analysis-count-message
                         "type-mismatch" error-output)))))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test analysis-preserves-interface-with-typed-hole-and-family-ctor-span
+  ;; Bug #10: analyze-source preserves module interface when only :typed-hole diagnostics exist
+  (let* ((source "ok: Int = 1
+wip: Int -> Int = x => ?
+export { ok }")
+         (result (castam:analyze-source source :module-name "main"))
+         (diags (castam:analysis-result-diagnostics result)))
+    (is (= 1 (length diags)))
+    (is (eq :typed-hole (castam:diagnostic-code (first diags))))
+    (is (null (castam:analysis-result-checked-program result)))
+    (is (not (null (castam:analysis-result-interface result)))))
+  ;; Bug #12: family constructor pattern occurrence uses constructor pattern span, not match span
+  (let* ((source "headOrZero: <n: erase Nat>(Vect(n, Int)) -> Int
+headOrZero = <n: erase Nat>(v) =>
+  match (v) {
+    @Nil => 0,
+    @Cons(x, _) => x
+  }")
+         (result (castam:analyze-source source :module-name "main"))
+         (occurrences (castam::semantic-info-occurrences
+                       (castam:analysis-result-semantic-info result)))
+         (nil-occ (find "Nil" occurrences
+                        :key #'castam::semantic-occurrence-name
+                        :test #'string=))
+         (cons-occ (find "Cons" occurrences
+                         :key #'castam::semantic-occurrence-name
+                         :test #'string=)))
+    (is (null (castam:analysis-result-diagnostics result)))
+    (is (not (null nil-occ)))
+    (is (not (null cons-occ)))
+    (when nil-occ
+      (is (= 4 (castam::span-start-line
+                (castam::semantic-occurrence-span nil-occ)))))
+    (when cons-occ
+      (is (= 5 (castam::span-start-line
+                (castam::semantic-occurrence-span cons-occ)))))))

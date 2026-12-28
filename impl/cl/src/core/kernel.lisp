@@ -298,29 +298,129 @@
     ((consp allowed) (not (null (member id allowed :test #'string=))))
     (t nil)))
 
+(defun core-term-visit-globals (term visitor)
+  (labels ((visit (node)
+             (when node
+               (etypecase node
+                 (core-var nil)
+                 (core-global (funcall visitor (core-global-id node)))
+                 (core-universe (visit (core-universe-level node)))
+                 (core-pi-group
+                  (dolist (binder (core-pi-group-binders node))
+                    (visit (core-binder-type binder)))
+                  (visit (core-pi-group-result node)))
+                 (core-lam-group
+                  (dolist (binder (core-lam-group-binders node))
+                    (visit (core-binder-type binder)))
+                  (visit (core-lam-group-body node)))
+                 (core-app-group
+                  (visit (core-app-group-function node))
+                  (dolist (arg (core-app-group-arguments node))
+                    (visit arg)))
+                 (core-record-type
+                  (dolist (field (core-record-type-fields node))
+                    (visit (core-field-type field))))
+                 (core-record-value
+                  (dolist (entry (core-record-value-entries node))
+                    (visit (core-record-entry-value entry))))
+                 (core-projection (visit (core-projection-object node)))
+                 (core-let
+                  (visit (core-binder-type (core-let-binder node)))
+                  (visit (core-let-value node))
+                  (visit (core-let-body node)))
+                 (core-literal nil)
+                 (core-constructor-spec
+                  (dolist (payload (core-constructor-spec-payload-types node))
+                    (visit payload))
+                  (dolist (pb (core-constructor-spec-proof-binders node))
+                    (visit (core-binder-type pb))))
+                 (core-choice
+                  (dolist (ctor (core-choice-constructors node))
+                    (visit ctor)))
+                 (core-constructor
+                  (visit (core-constructor-owner node))
+                  (dolist (arg (core-constructor-arguments node))
+                    (visit arg)))
+                 (core-case-alternative
+                  (dolist (binder (core-case-alternative-index-binders node))
+                    (visit (core-binder-type binder)))
+                  (dolist (binder (core-case-alternative-binders node))
+                    (visit (core-binder-type binder)))
+                  (visit (core-case-alternative-body node)))
+                 (core-case
+                  (visit (core-case-scrutinee node))
+                  (visit (core-case-scrutinee-type node))
+                  (visit (core-case-result-type node))
+                  (visit (core-case-motive node))
+                  (dolist (alt (core-case-alternatives node))
+                    (visit alt)))
+                 (core-rec-entry
+                  (visit (core-rec-entry-type node))
+                  (visit (core-rec-entry-body node)))
+                 (core-rec-group
+                  (dolist (entry (core-rec-group-entries node))
+                    (visit entry)))
+                 (core-meta nil)
+                 (core-newtype (visit (core-newtype-underlying node)))
+                 (core-coerce
+                  (visit (core-coerce-term node))
+                  (visit (core-coerce-type node)))
+                 (core-multiplicity
+                  (visit (core-multiplicity-type node)))
+                 (core-refl
+                  (visit (core-refl-type node))
+                  (visit (core-refl-value node)))
+                 (core-rewrite
+                  (visit (core-rewrite-motive node))
+                  (visit (core-rewrite-proof node))
+                  (visit (core-rewrite-value node)))
+                 (core-acc
+                  (dolist (ty (core-acc-types node))
+                    (visit ty))
+                  (visit (core-acc-relation node))
+                  (dolist (idx (core-acc-indices node))
+                    (visit idx)))
+                 (core-acc-intro
+                  (dolist (ty (core-acc-intro-types node))
+                    (visit ty))
+                  (visit (core-acc-intro-relation node))
+                  (dolist (idx (core-acc-intro-indices node))
+                    (visit idx))
+                  (visit (core-acc-intro-below node)))
+                 (core-wf-rec
+                  (visit (core-wf-rec-evidence node))
+                  (visit (core-wf-rec-step node))
+                  (dolist (idx (core-wf-rec-indices node))
+                    (visit idx)))))))
+    (visit term)))
+
 (defun kernel-check-type-term-globals (term global-env &optional allowed-id)
   (when global-env
-    (dolist (entry global-env)
-      (let* ((definition (cdr entry))
-             (id (core-definition-id definition)))
-        (when (and (not (kernel-context-definition-allowed-p allowed-id id))
-                   (or (not (core-definition-pure-p definition))
-                       (not (core-definition-total-p definition)))
-                   (core-term-contains-global-p term id))
-          (kernel-error
-           (if (not (core-definition-pure-p definition))
-               :impure-in-type
-               :non-total-in-type)
-           (if (not (core-definition-pure-p definition))
-               (format nil
-                       "definition ~S is not pure and cannot be used in a type-level computation"
-                       id)
-               (format nil
-                       "definition ~S lacks a termination proof and cannot be used in a type-level computation"
-                       id))
-           :span (core-term-span term)
-           :term term
-           :id id)))))
+    (let ((checked (make-hash-table :test #'equal)))
+      (core-term-visit-globals
+       term
+       (lambda (id)
+         (unless (gethash id checked)
+           (setf (gethash id checked) t)
+           (unless (kernel-context-definition-allowed-p allowed-id id)
+             (let ((definition (lookup-core-definition global-env id)))
+               (when (and definition
+                          (or (not (core-definition-pure-p definition))
+                              (not (core-definition-total-p definition))))
+                 (kernel-error
+                  (if (not (core-definition-pure-p definition))
+                      :impure-in-type
+                      :non-total-in-type)
+                  (if (not (core-definition-pure-p definition))
+                      (format nil
+                              "definition ~S is not pure and cannot be used in a type-level computation"
+                              id)
+                      (format nil
+                              "definition ~S lacks a termination proof and cannot be used in a type-level computation"
+                              id))
+                  :span (core-term-span term)
+                  :term term
+                  :id id)))))))))
   term)
 
 (defun kernel-require-universe (type term context)
@@ -1938,6 +2038,8 @@
       (core-projection-object term) targets depth))
     (core-let
      (or (core-term-target-var-occurs-p
+          (core-binder-type (core-let-binder term)) targets depth)
+         (core-term-target-var-occurs-p
           (core-let-value term) targets depth)
          (core-term-target-var-occurs-p
           (core-let-body term) targets (1+ depth))))
@@ -1988,17 +2090,14 @@
                          targets current))))
                (core-case-alternatives term))))
     (core-rec-group
-     (let ((current depth))
+     (let* ((entries (core-rec-group-entries term))
+            (inner-depth (+ depth (length entries))))
        (some (lambda (entry)
-               (let ((type-hit
-                       (core-term-target-var-occurs-p
-                        (core-rec-entry-type entry) targets depth))
-                     (body-hit
-                       (core-term-target-var-occurs-p
-                        (core-rec-entry-body entry) targets current)))
-                 (incf current)
-                 (or type-hit body-hit)))
-             (core-rec-group-entries term))))
+               (or (core-term-target-var-occurs-p
+                    (core-rec-entry-type entry) targets depth)
+                   (core-term-target-var-occurs-p
+                    (core-rec-entry-body entry) targets inner-depth)))
+             entries)))
     (core-newtype
      (core-term-target-var-occurs-p
       (core-newtype-underlying term) targets depth))
@@ -3608,6 +3707,8 @@
                 (or (contains (core-case-scrutinee node))
                     (contains (core-case-scrutinee-type node))
                     (contains (core-case-result-type node))
+                    (and (core-case-motive node)
+                         (contains (core-case-motive node)))
                     (some #'contains (core-case-alternatives node))))
                (core-rec-entry
                 (or (contains (core-rec-entry-type node))
@@ -3709,6 +3810,8 @@
       (core-projection-object term) param-index depth))
     (core-let
      (or (core-term-contains-parameter-index-p
+          (core-binder-type (core-let-binder term)) param-index depth)
+         (core-term-contains-parameter-index-p
           (core-let-value term) param-index depth)
          (core-term-contains-parameter-index-p
           (core-let-body term) param-index (1+ depth))))
@@ -3759,17 +3862,14 @@
                          param-index current))))
                (core-case-alternatives term))))
     (core-rec-group
-     (let ((current depth))
+     (let* ((entries (core-rec-group-entries term))
+            (inner-depth (+ depth (length entries))))
        (some (lambda (entry)
-               (let ((type-hit
-                       (core-term-contains-parameter-index-p
-                        (core-rec-entry-type entry) param-index depth))
-                     (body-hit
-                       (core-term-contains-parameter-index-p
-                        (core-rec-entry-body entry) param-index current)))
-                 (incf current)
-                 (or type-hit body-hit)))
-             (core-rec-group-entries term))))
+               (or (core-term-contains-parameter-index-p
+                    (core-rec-entry-type entry) param-index depth)
+                   (core-term-contains-parameter-index-p
+                    (core-rec-entry-body entry) param-index inner-depth)))
+             entries)))
     (core-newtype
      (core-term-contains-parameter-index-p
       (core-newtype-underlying term) param-index depth))
@@ -3924,6 +4024,10 @@
           (core-parameter-positive-p
            (core-coerce-type term) param-index depth
            target-id global-env seen)))
+    (core-multiplicity
+     (core-parameter-positive-p
+      (core-multiplicity-type term) param-index depth
+      target-id global-env seen))
     (t
      (not (core-term-contains-parameter-index-p
            term param-index depth)))))

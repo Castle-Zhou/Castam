@@ -917,3 +917,33 @@ main: () -> Int = () => 1")
                        specs))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-record-field-quickfix-tolerates-non-binding-entries
+  ;; Bug #11: lsp-record-field-quickfix-specs does not crash when record has non-binding entries
+  (let* ((source "R = { a: Int, b: Int }
+x: R = { a: Int, a = 1 }")
+         (program (castam:parse-program-raw source))
+         (env (castam::standard-core-environment))
+         (int (castam::make-core-global :id "std:Int"))
+         (expected (castam::eval-core
+                    (castam::make-core-record-type
+                     :fields (list (castam::make-core-field :name "a" :type int)
+                                   (castam::make-core-field :name "b" :type int)))
+                    nil env))
+         (rec-span (castam::make-span :start-line 2 :start-column 8
+                                      :end-line 2 :end-column 25))
+         (diag (castam::make-diagnostic
+                :phase :elaborate
+                :code :missing-record-field
+                :message "missing record field"
+                :span rec-span
+                :expected expected))
+         (analysis (castam::make-analysis-result
+                    :module-name "main"
+                    :source source
+                    :surface program
+                    :diagnostics (list diag)))
+         (specs (castam::lsp-record-field-quickfix-specs
+                 analysis source "file:///test.ctm" diag)))
+    (is (= 1 (length specs)))
+    (is (search "b" (getf (first specs) :title)))))

@@ -7226,13 +7226,38 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
     (elaborate-infer-raw state context surface)))
 
 (defun elaborate-default-check (state context surface expected-type)
-  (multiple-value-bind (core actual)
-      (elaborate-infer state context surface)
-    (ensure-elaborate-type-compatible
-     state actual expected-type context
-     (kernel-context-depth context)
-     (surface-span surface) surface)
-    core))
+  (let ((occurrences-before
+          (elaboration-state-semantic-occurrences state))
+        (instantiated-dict-metas nil)
+        (method-occ nil))
+    (multiple-value-bind (core actual)
+        (elaborate-infer state context surface)
+      (let ((forced-actual (force-semantic-value actual))
+            (forced-expected (force-semantic-value expected-type)))
+        (when (and (pi-group-implicit-p forced-actual)
+                   (not (pi-group-implicit-p forced-expected))
+                   (not (sem-meta-p forced-expected)))
+          (multiple-value-bind (inst-core inst-type dictionary-metas)
+              (instantiate-implicit-pi-groups
+               state context core forced-actual (surface-span surface))
+            (setf core inst-core
+                  actual inst-type
+                  instantiated-dict-metas dictionary-metas
+                  method-occ (find-method-occurrence
+                              (new-semantic-occurrences-since
+                               state occurrences-before)
+                              surface))
+            (when method-occ
+              (setf (semantic-occurrence-type method-occ) inst-type)))))
+      (ensure-elaborate-type-compatible
+       state actual expected-type context
+       (kernel-context-depth context)
+       (surface-span surface) surface)
+      (when method-occ
+        (resolve-ready-constraints state)
+        (update-method-occurrence
+         state method-occ actual instantiated-dict-metas))
+      core)))
 
 (defun elaborate-check-raw (state context surface expected-type)
   (when (surface-rewrite-block-p surface)
@@ -10863,7 +10888,21 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                               :ffi-manifest ffi-manifest)))
                       (values checked-program interface)))))
             (if (and recover-p diagnostics)
-                (values nil nil diagnostics state)
+                (if (every (lambda (diag)
+                             (eq (diagnostic-code diag) :typed-hole))
+                           diagnostics)
+                    (let ((snapshot (capture-elaboration-state state)))
+                      (multiple-value-bind (result ok new-diagnostics)
+                          (run-elaboration-step-recovering
+                           diagnostics
+                           (lambda () (funcall finalize)))
+                        (setf diagnostics new-diagnostics)
+                        (if ok
+                            (values nil (second result) diagnostics state)
+                            (progn
+                              (restore-elaboration-state state snapshot)
+                              (values nil nil diagnostics state)))))
+                    (values nil nil diagnostics state))
                 (let ((snapshot (capture-elaboration-state state)))
                   (multiple-value-bind (result ok new-diagnostics)
                       (run-elaboration-step-recovering
