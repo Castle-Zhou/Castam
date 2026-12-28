@@ -5563,6 +5563,35 @@ z = A as Nt
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-impl-missing-method-completion
+  ;; Prelude interface Show inside impl block suggests show (kind 2)
+  (let* ((source "Multiplicity = choice { Default, Affine }
+impl Show(Multiplicity) = {
+  s
+}
+")
+         (items (lsp-test-completion-items source 2 3))
+         (first-item (first items)))
+    (is (= 1 (length items)))
+    (is (equal "show" (castam::json-object-get first-item "label")))
+    (is (= 2 (castam::json-object-get first-item "kind")))
+    (is (equal "A -> String" (castam::json-object-get first-item "detail"))))
+  ;; Local interface suggests only unimplemented methods
+  (let* ((source "MyPair = interface (A: Type) => {
+  firstOf: A -> Int,
+  secondOf: A -> Int
+}
+impl MyPair(Int) = {
+  firstOf = x => x,
+  s
+}
+")
+         (items (lsp-test-completion-items source 6 3))
+         (first-item (first items)))
+    (is (= 1 (length items)))
+    (is (equal "secondOf" (castam::json-object-get first-item "label")))
+    (is (= 2 (castam::json-object-get first-item "kind")))))
+
 (test lsp-constructor-named-payloads-in-hover-and-completion
   (let* ((root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))

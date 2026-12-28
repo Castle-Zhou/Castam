@@ -680,6 +680,43 @@
      (format nil "~A~A"
              (surface-prefix-operator node)
              (lsp-surface-display (surface-prefix-operand node))))
+    ((surface-total-p node)
+     (format nil "total ~A" (lsp-surface-display (surface-total-type node))))
+    ((surface-multiplicity-p node)
+     (format nil "~A ~A"
+             (surface-multiplicity-kind node)
+             (lsp-surface-display (surface-multiplicity-type node))))
+    ((surface-parameter-p node)
+     (let ((name (surface-parameter-name node))
+           (annot (surface-parameter-annotation node)))
+       (if (and name (plusp (length name)) annot)
+           (format nil "~A: ~A" name (lsp-surface-display annot))
+           (if annot (lsp-surface-display annot) (or name "?")))))
+    ((surface-function-type-p node)
+     (let* ((params (surface-function-type-parameters node))
+            (param-strs (mapcar #'lsp-surface-display params))
+            (res (lsp-surface-display (surface-function-type-result node))))
+       (if (= (length param-strs) 1)
+           (let ((p (first params)))
+             (if (and (surface-parameter-p p)
+                      (surface-parameter-name p)
+                      (plusp (length (surface-parameter-name p))))
+                 (format nil "(~A) -> ~A" (first param-strs) res)
+                 (format nil "~A -> ~A" (first param-strs) res)))
+           (format nil "(~{~A~^, ~}) -> ~A" param-strs res))))
+    ((surface-combination-type-p node)
+     (let ((keys (surface-combination-type-keys node)))
+       (if (null keys)
+           "{}"
+           (format nil "{ ~{~A~^, ~} }"
+                   (mapcar (lambda (k)
+                             (if (surface-signature-p k)
+                                 (format nil "~A: ~A"
+                                         (surface-signature-name k)
+                                         (lsp-surface-display
+                                          (surface-signature-annotation k)))
+                                 (lsp-surface-display k)))
+                           keys)))))
     (t "?")))
 
 (defun lsp-constructor-symbols (choice source)
@@ -3143,6 +3180,135 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
                       (surface-binding-name item) choice))))))))))
     (nreverse results)))
 
+(defun lsp-impl-interface-name-before-brace (source open-brace)
+  "If '{' at OPEN-BRACE opens an `impl Name(...) = { ... }` body, return Name."
+  (let* ((before (string-right-trim '(#\Space #\Tab #\NewLine #\Return)
+                                    (subseq source 0 open-brace)))
+         (blen (length before)))
+    (when (and (plusp blen)
+               (char= (char before (1- blen)) #\=))
+      (let* ((lhs (string-right-trim '(#\Space #\Tab #\NewLine #\Return)
+                                     (subseq before 0 (1- blen))))
+             (line-start (1+ (or (position #\NewLine lhs :from-end t) -1)))
+             (header (string-left-trim '(#\Space #\Tab) (subseq lhs line-start))))
+        (when (and (>= (length header) 5)
+                   (string= "impl " header :end2 5))
+          (let* ((after-impl (string-left-trim '(#\Space #\Tab) (subseq header 5)))
+                 (name-start 0)
+                 (alen (length after-impl)))
+            ;; Skip optional implicit header `<...>`
+            (when (and (plusp alen) (char= (char after-impl 0) #\<))
+              (let ((close-angle (position #\> after-impl)))
+                (when close-angle
+                  (setf after-impl (string-left-trim '(#\Space #\Tab)
+                                                     (subseq after-impl (1+ close-angle))))
+                  (setf alen (length after-impl)))))
+            (loop while (and (< name-start alen)
+                             (lsp-member-identifier-char-p (char after-impl name-start)))
+                  do (incf name-start))
+            (when (plusp name-start)
+              (subseq after-impl 0 name-start))))))))
+
+(defun lsp-interface-methods-from-core-type (type &optional index visited)
+  (cond
+    ((null type) nil)
+    ((core-record-type-p type)
+     (core-record-type-fields type))
+    ((core-lam-group-p type)
+     (lsp-interface-methods-from-core-type
+      (core-lam-group-body type) index visited))
+    ((core-pi-group-p type)
+     (lsp-interface-methods-from-core-type
+      (core-pi-group-result type) index visited))
+    ((core-newtype-p type)
+     (lsp-interface-methods-from-core-type
+      (core-newtype-underlying type) index visited))
+    ((and index (core-global-p type))
+     (let ((id (core-global-id type)))
+       (unless (member id visited :test #'string=)
+         (loop for entry in (lsp-workspace-entries-for-id index id)
+               for expansion = (lsp-workspace-entry-expansion entry)
+               for fields = (when expansion
+                              (lsp-interface-methods-from-core-type
+                               expansion index (cons id visited)))
+               when fields return fields))))
+    (t nil)))
+
+(defun lsp-surface-interface-methods-for-name (source iface-name &optional skip-line)
+  (when (and (stringp iface-name) (plusp (length iface-name)))
+    (let* ((cleaned (if (integerp skip-line)
+                        (lsp-doc-blank-line source skip-line)
+                        source))
+           (program (handler-case
+                        (multiple-value-bind (p docs le pe)
+                            (parse-program-recovering-raw cleaned)
+                          (declare (ignore docs le pe))
+                          p)
+                      (error () nil)))
+           (bindings (lsp-collect-surface-type-bindings program))
+           (target (cdr (assoc iface-name bindings :test #'string=))))
+      (when (surface-interface-p target)
+        (lsp-surface-extract-record-fields
+         (surface-interface-body target) bindings (list iface-name))))))
+
+(defun lsp-impl-method-completion-result (server document source line character)
+  (multiple-value-bind (open-brace prefix used-names)
+      (lsp-record-brace-context source line character)
+    (when open-brace
+      (let ((iface-name (lsp-impl-interface-name-before-brace source open-brace)))
+        (when iface-name
+          (let* ((index (lsp-server-workspace server))
+                 (module-name (lsp-document-module-name document))
+                 (surface-methods
+                   (lsp-surface-interface-methods-for-name source iface-name line))
+                 (methods
+                   (or surface-methods
+                       (let* ((entries (lsp-resolve-workspace-entries index iface-name))
+                              (entry (first entries))
+                              (entry-source
+                                (and entry (lsp-entry-source-text server entry)))
+                              (entry-methods
+                                (and entry-source
+                                     (lsp-surface-interface-methods-for-name
+                                      entry-source iface-name)))
+                              (core-fields
+                                (when (and entry (null entry-methods))
+                                  (lsp-interface-methods-from-core-type
+                                   (lsp-workspace-entry-expansion entry) index))))
+                         (or entry-methods
+                             (when core-fields
+                               (loop for field in core-fields
+                                     collect (list (core-field-name field)
+                                                   (lsp-format-core-signature
+                                                    (core-field-type field) module-name)
+                                                   nil))))))))
+            (when methods
+              (let ((items nil))
+                (dolist (m methods)
+                  (let ((name (first m))
+                        (detail (second m))
+                        (doc (third m)))
+                    (when (and (not (member name used-names :test #'string=))
+                               (lsp-prefix-match-p prefix name))
+                      (let ((members (list (cons "label" name)
+                                           (cons "kind" 2)
+                                           (cons "sortText" (format nil "0-~A" name)))))
+                        (when detail
+                          (setf members
+                                (append members (list (cons "detail" detail)))))
+                        (when (and doc (plusp (length doc)))
+                          (let ((rendered (render-doc-comment-markdown doc)))
+                            (when (and rendered (plusp (length rendered)))
+                              (setf members
+                                    (append members
+                                            (list (cons "documentation"
+                                                        (lsp-json-object
+                                                         "kind" "markdown"
+                                                         "value" rendered))))))))
+                        (push (make-json-object :members members) items)))))
+                (when items
+                  (make-json-array :items (nreverse items)))))))))))
+
 (defun lsp-completion-result (server params)
   (multiple-value-bind (uri line character)
       (lsp-params-document-and-position params)
@@ -3157,6 +3323,13 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
                           source line character))))
               (when doc-completion
                 (return-from lsp-completion-result doc-completion)))
+            (let ((impl-method-completion
+                    (and (integerp line) (integerp character)
+                         (lsp-impl-method-completion-result
+                          server document source line character))))
+              (when impl-method-completion
+                (return-from lsp-completion-result
+                  impl-method-completion)))
             (let ((record-field-completion
                     (and (integerp line) (integerp character)
                          (lsp-record-field-completion-result
@@ -4490,6 +4663,63 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
         (collect (surface-program-items program)))
       (nreverse result))))
 
+(defun lsp-line-leading-indent (source index)
+  (let* ((line-start (1+ (or (position #\NewLine source :end index :from-end t) -1)))
+         (end line-start)
+         (len (length source)))
+    (loop while (and (< end len)
+                     (member (char source end) '(#\Space #\Tab)))
+          do (incf end))
+    (subseq source line-start end)))
+
+(defun lsp-brace-insert-entries-edit (source body-span brace-index existing-p names)
+  "Build a (span . text) edit inserting `name = ?` entries before BRACE-INDEX,
+preserving multiline formatting and indentation."
+  (let* ((multiline-p
+           (and body-span
+                (> (span-end-line body-span)
+                   (span-start-line body-span))))
+         (close-line-start
+           (1+ (or (position #\NewLine source :end brace-index :from-end t) -1)))
+         (before-close (subseq source close-line-start brace-index))
+         (close-indent
+           (if (every (lambda (ch) (member ch '(#\Space #\Tab))) before-close)
+               before-close
+               ""))
+         (member-indent (concatenate 'string close-indent "  "))
+         (open-brace-index (and body-span (lsp-span-start-index source body-span))))
+    (cond
+      ((and multiline-p (not existing-p) open-brace-index
+            (< open-brace-index brace-index))
+       (multiple-value-bind (sl sc)
+           (lsp-index->source-position source (1+ open-brace-index))
+         (multiple-value-bind (el ec)
+             (lsp-index->source-position source brace-index)
+           (cons (make-span :start-line sl :start-column sc
+                            :end-line el :end-column ec)
+                 (format nil "~%~{~A~A = ?~^,~%~}~%~A"
+                         (loop for n in names
+                               collect member-indent
+                               collect n)
+                         close-indent)))))
+      (multiline-p
+       (let* ((prefix (if (string= before-close close-indent)
+                          ""
+                          (format nil "~%")))
+              (text (format nil ",~A~{~A~A = ?~^,~%~}~%~A"
+                            prefix
+                            (loop for n in names
+                                  collect member-indent
+                                  collect n)
+                            close-indent)))
+         (cons (lsp-zero-span-at-index source brace-index) text)))
+      (t
+       (let* ((entry-text (format nil "~{~A = ?~^, ~}" names))
+              (text (if existing-p
+                        (format nil ", ~A " entry-text)
+                        (format nil " ~A " entry-text))))
+         (cons (lsp-zero-span-at-index source brace-index) text))))))
+
 (defun lsp-missing-definition-quickfix-specs
     (analysis source uri diagnostic)
   (let* ((name (getf (diagnostic-details diagnostic) :name))
@@ -4503,16 +4733,19 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
                      (string= (surface-signature-name item) name)))
               (lsp-flattened-program-items program)))))
     (when (and name signature)
-      (list
-       (lsp-action-spec
-        (format nil "Add definition for ~S" name)
-        "quickfix" uri
+      (let* ((sig-end (lsp-span-end-index source (surface-span signature)))
+             (sig-indent (lsp-line-leading-indent
+                          source
+                          (lsp-span-start-index source (surface-span signature)))))
         (list
-         (cons
-          (lsp-zero-span-at-index
-           source (lsp-span-end-index source (surface-span signature)))
-          (format nil "~%~A = ?" name)))
-        :diagnostic diagnostic)))))
+         (lsp-action-spec
+          (format nil "Add definition for ~S" name)
+          "quickfix" uri
+          (list
+           (cons
+            (lsp-zero-span-at-index source sig-end)
+            (format nil "~%~A~A = ?" sig-indent name)))
+          :diagnostic diagnostic))))))
 
 (defun lsp-non-exhaustive-quickfix-specs
     (analysis source uri diagnostic)
@@ -4562,21 +4795,15 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
                      (and (surface-combination-p body)
                           (surface-combination-keys body))))
               (when brace-index
-                (let* ((method-text
-                         (format nil "~{~A = ?~^, ~}" methods))
-                       (insert-text
-                         (if existing
-                             (format nil ", ~A " method-text)
-                             (format nil " ~A " method-text))))
-                  (list
-                   (lsp-action-spec
-                    (format nil "Add ~D missing method~:P"
-                            (length methods))
-                    "quickfix" uri
-                    (list (cons (lsp-zero-span-at-index
-                                 source brace-index)
-                                insert-text))
-                    :diagnostic diagnostic)))))))))))
+                (list
+                 (lsp-action-spec
+                  (format nil "Add ~D missing method~:P"
+                          (length methods))
+                  "quickfix" uri
+                  (list (lsp-brace-insert-entries-edit
+                         source (surface-span body) brace-index
+                         (not (null existing)) methods))
+                  :diagnostic diagnostic))))))))))
 
 (defun lsp-record-field-quickfix-specs
     (analysis source uri diagnostic)
@@ -4611,21 +4838,15 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
                       (lsp-closing-brace-index
                        source (surface-span node)))))
           (when (and brace-index missing)
-            (let* ((field-text
-                     (format nil "~{~A = ?~^, ~}" missing))
-                   (insert-text
-                     (if existing
-                         (format nil ", ~A " field-text)
-                         (format nil " ~A " field-text))))
-              (list
-               (lsp-action-spec
-                (format nil "Add missing field~P: ~{~A~^, ~}"
-                        (length missing) missing)
-                "quickfix" uri
-                (list (cons (lsp-zero-span-at-index
-                             source brace-index)
-                            insert-text))
-                :diagnostic diagnostic)))))))))
+            (list
+             (lsp-action-spec
+              (format nil "Add missing field~P: ~{~A~^, ~}"
+                      (length missing) missing)
+              "quickfix" uri
+              (list (lsp-brace-insert-entries-edit
+                     source (surface-span node) brace-index
+                     (not (null existing)) missing))
+              :diagnostic diagnostic))))))))
 
 (defun lsp-typed-hole-quickfix-specs
     (analysis source uri diagnostic)
