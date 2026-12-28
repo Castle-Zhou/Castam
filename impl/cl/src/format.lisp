@@ -906,23 +906,8 @@
                     (fmt-export-combination-doc value))
            (fconcat (ftext "export ") (fmt-node value 0)))))
     (surface-export-impl
-     (if (surface-export-impl-path node)
-         (fconcat (ftext "export impl ")
-                  (ftext (fmt-string-literal (surface-export-impl-path node))))
-         (fconcat
-          (ftext "export impl ")
-          (fmt-delimited-doc "{" "}" (surface-export-impl-items node)
-                             :padding :space))))
-    (surface-export-instance
-     (let* ((header (fmt-implicit-header
-                     (surface-export-instance-implicit-parameters node)
-                     (surface-export-instance-implicit-constraints node)))
-            (head (fmt-node (surface-export-instance-head node) 0))
-            (header-width (fmt-doc-flat-width header 100000)))
-       (fconcat header
-                (when (and header-width (plusp header-width))
-                  (ftext " "))
-                head)))
+     (fconcat (ftext "export impl ")
+              (ftext (fmt-string-literal (surface-export-impl-path node)))))
     (surface-instance-binding
      (let* ((implementation (surface-instance-binding-implementation node))
             (header (fmt-implicit-header

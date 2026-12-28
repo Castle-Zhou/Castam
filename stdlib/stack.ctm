@@ -72,11 +72,3 @@ export {
   toList,
   fromList
 }
-
-export impl {
-  <A: Type> Sized(Stack(A)),
-  <A: Type> Head(Stack(A), A),
-  <A: Type> Tail(Stack(A)),
-  <A: Type> Append(Stack(A)),
-  <A: Type> Listable(Stack(A), A)
-}

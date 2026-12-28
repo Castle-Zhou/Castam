@@ -2050,10 +2050,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
       ((surface-export-impl-p surface)
        (elaborate-fail :unsupported-module
                        "export impl is not supported" surface))
-      ((surface-export-instance-p surface)
-       (elaborate-fail :unsupported-module
-                       "exported instances are not supported"
-                       surface))
       ((surface-total-p surface)
        (elaborate-surface-total state context surface))
       ((surface-multiplicity-p surface)

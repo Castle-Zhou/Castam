@@ -246,18 +246,18 @@ x: Int = 2"))))
   root = \".\"
 }
 
-export impl { Sized(String) }
+export impl \"src/util/color\"
 "
              (format-ok "export {
   name = \"hello\",
   root = \".\"
 }
-export impl { Sized(String) }")))
+export impl \"src/util/color\"")))
   (is (equal "export { main }
-export impl { Sized(String) }
+export impl \"src/util/color\"
 "
              (format-ok "export { main }
-export impl { Sized(String) }"))))
+export impl \"src/util/color\""))))
 
 (test format-lambda-hugs-delimited-bodies
   (is (equal "main: () -> List(Result(Int, String)) = () => [

@@ -336,19 +336,11 @@
   span
   documentation)
 
-;; export impl declaration
+;; export impl re-export declaration (`export impl "path"`)
 (defstruct surface-export-impl
   path
-  items
   span
   documentation)
-
-;; exported interface instance
-(defstruct surface-export-instance
-  implicit-parameters
-  implicit-constraints
-  head
-  span)
 
 ;; top-level proof clause inside proof fnName = { ... }
 (defstruct surface-proof-clause
@@ -647,18 +639,7 @@
      `(:export
        ,(surface-ast->s-expression (surface-export-value node))))
     (surface-export-impl
-     `(:export-impl
-       ,(surface-export-impl-path node)
-       ,(mapcar #'surface-ast->s-expression
-                (surface-export-impl-items node))))
-    (surface-export-instance
-     `(:export-instance
-       ,(mapcar #'surface-ast->s-expression
-                (surface-export-instance-implicit-parameters node))
-       ,(mapcar #'surface-ast->s-expression
-                (surface-export-instance-implicit-constraints node))
-       ,(surface-ast->s-expression
-         (surface-export-instance-head node))))
+     `(:export-impl ,(surface-export-impl-path node)))
     (surface-proof-clause
      `(:proof-clause
        ,(surface-proof-clause-kind node)

@@ -86,12 +86,3 @@ export {
   toList,
   fromList
 }
-
-export impl {
-  <A: Type> Sized(Sequence(A)),
-  <A: Type> Head(Sequence(A), A),
-  <A: Type> Tail(Sequence(A)),
-  <A: Type> Append(Sequence(A)),
-  <A: Type> Listable(Sequence(A), A),
-  Zip(Sequence)
-}

@@ -480,19 +480,11 @@
        (castam::surface-pattern-binding-pattern
         (first (castam::surface-combination-keys
                 (castam::surface-export-value (first-item "export { @ = import(\"color\") }")))))))
-  (let ((export (first-item "export impl { Eq(Color), Show(Color) }")))
-    (is (= 2 (length (castam::surface-export-impl-items export))))
-    (is (every (lambda (instance)
-                 (castam::surface-application-p
-                  (castam::surface-export-instance-head instance)))
-               (castam::surface-export-impl-items export))))
-  (let ((instance (first (castam::surface-export-impl-items
-                          (first-item "export impl { <A: Type | Eq(A)> Eq(Box(A)) }")))))
-    (is (= 1 (length (castam::surface-export-instance-implicit-parameters instance))))
-    (is (= 1 (length (castam::surface-export-instance-implicit-constraints instance)))))
   (is (string= "src/util/color"
                (castam::surface-export-impl-path
-                (first-item "export impl \"src/util/color\"")))))
+                (first-item "export impl \"src/util/color\""))))
+  (signals castam::parser-error
+    (first-item "export impl { Eq(Color) }")))
 
 (test character-literals
   (let ((node (expr "'a'")))
@@ -621,7 +613,7 @@ PIN = newtype String
 color = import(\"src/util/color\")
 import impl \"src/util/color\"
 export { Bool, not, PIN }
-export impl { Eq(Bool) }")
+export impl \"src/util/color\"")
          (program (program* source))
          (items (castam::surface-program-items program)))
     (is (= 14 (length items)))

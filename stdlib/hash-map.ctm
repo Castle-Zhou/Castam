@@ -197,8 +197,3 @@ export {
   fromList,
   filterEntries
 }
-
-export impl {
-  <K: Type, V: Type> Sized(HashMap(K, V)),
-  <K: Type, V: Type> Listable(HashMap(K, V), Pair(K, V))
-}

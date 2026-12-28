@@ -358,8 +358,7 @@ impl ShapeShow(Shape) = {
   show = (@Circle(r)) => \"/\"
     <| (@Rect(w, h)) => \"[]\"
 }
-export { Shape, ShapeShow, area, label }
-export impl { ShapeShow(Shape) }")
+export { Shape, ShapeShow, area, label }")
     (modules-write-file root "app.ctm"
                         "import(\"shape\")
 import impl \"shape\"
@@ -1092,8 +1091,7 @@ impl Eq(Color) = {
     <| (@Blue, @Blue) => True
     <| _ => False
 }
-export { Color }
-export impl { Eq(Color) }"
+export { Color }"
             "withimpl"
             "import(\"color\")
 import impl \"color\"
@@ -1135,12 +1133,10 @@ main: () -> Bool = () => eq(r, r)"))
 export { Color }"
             "a"
             "import(\"color\")
-impl Eq(Color) = { eq = (_, _) => True }
-export impl { Eq(Color) }"
+impl Eq(Color) = { eq = (_, _) => True }"
             "b"
             "import(\"color\")
-impl Eq(Color) = { eq = (_, _) => False }
-export impl { Eq(Color) }"
+impl Eq(Color) = { eq = (_, _) => False }"
             "main"
             "import(\"color\")
 import impl \"a\"
@@ -1198,16 +1194,6 @@ x: Int = 1")))
     (is (eq :export-not-last
             (modules-diagnostic-code
              (castam:check-project root :module "bad"))))
-    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
-  (let* ((root
-           (modules-make-project
-            "bad"
-            "Color = choice { Red }
-export { Color }
-export impl { Eq(Color) }")))
-    (is (eq :missing-exported-instance
-            (modules-diagnostic-code
-             (castam:check-project root :module "bad"))))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
 (test modules-generic-impl-export
@@ -1218,8 +1204,7 @@ export impl { Eq(Color) }")))
 impl <A: Type | Eq(A)> Eq(Box(A)) = {
   eq = (@Boxed(x), @Boxed(y)) => eq(x, y)
 }
-export { Box }
-export impl { <A: Type | Eq(A)> Eq(Box(A)) }"
+export { Box }"
             "main"
             "import(\"box\")
 import impl \"box\"
@@ -1813,8 +1798,7 @@ impl Eq(Tag) = {
   eq = (@MkTag, @MkTag) => True
 }
 val: Int = 10
-export { Tag, val }
-export impl { Eq(Tag) }")
+export { Tag, val }")
            (modules-write-file root "src/b.ctm"
                                "import(\"src/a\")
 import impl \"src/a\"
@@ -1901,8 +1885,7 @@ y: Int = 2")
                                "Tag = choice { BarTag }
 impl Eq(Tag) = { eq = (@BarTag, @BarTag) => True }
 num: Int = 10
-export { Tag, num }
-export impl { Eq(Tag) }")
+export { Tag, num }")
            (modules-write-file root "vendor/bar/inner.ctm"
                                "bonus: Int = 1
 export { bonus }")
@@ -1924,8 +1907,7 @@ export impl \"util:helper\"")
                                "Tag = choice { BazTag }
 impl Eq(Tag) = { eq = (@BazTag, @BazTag) => True }
 num: Int = 20
-export { Tag, num }
-export impl { Eq(Tag) }")
+export { Tag, num }")
            (modules-write-file root "vendor/baz/api.ctm"
                                "import(\"util:helper\")
 import impl \"util:helper\"

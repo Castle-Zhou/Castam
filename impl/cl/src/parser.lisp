@@ -1794,45 +1794,17 @@
      :value value
      :span (span-between start-token (parser-peek parser -1)))))
 
-(defun parse-export-instance (parser)
-  "parse one exported interface instance"
-  (let ((start-token (parser-peek parser)))
-    (multiple-value-bind (parameters constraints)
-                         (if (parser-punctuator-p parser "<")
-                           (parse-implicit-list parser)
-                           (values nil nil))
-                         (let ((head (parse-expression parser)))
-                           (make-surface-export-instance
-                            :implicit-parameters parameters
-                            :implicit-constraints constraints
-                            :head head
-                            :span (span-between start-token (parser-peek parser -1)))))))
-
 (defun parse-export-impl (parser)
-  "parse an export impl declaration"
+  "parse an export impl re-export declaration"
   (let ((start-token (parser-expect-keyword parser "export")))
     (parser-expect-keyword parser "impl")
-    (cond
-     ((eq (token-kind (parser-peek parser)) :string)
-      (let ((path-token (parser-consume parser)))
-        (make-surface-export-impl
-         :path (token-value path-token)
-         :items nil
-         :span (span-between start-token path-token))))
-     ((parser-punctuator-p parser "{")
-      (let ((items '()))
-        (parser-expect-punctuator parser "{")
-        (loop until (parser-punctuator-p parser "}")
-              do (push (parse-export-instance parser) items)
-              (when (parser-punctuator-p parser ",")
-                (parser-consume parser)))
-        (let ((end-token (parser-expect-punctuator parser "}")))
-          (make-surface-export-impl
-           :path nil
-           :items (nreverse items)
-           :span (span-between start-token end-token)))))
-     (t
-      (signal-parser-error parser "expected a module path or instance list")))))
+    (let ((path-token (parser-peek parser)))
+      (unless (eq (token-kind path-token) :string)
+        (signal-parser-error parser "expected a module path string"))
+      (parser-consume parser)
+      (make-surface-export-impl
+       :path (token-value path-token)
+       :span (span-between start-token path-token)))))
 
 (defun parse-proof-clause (parser)
   "parse a clause inside a top-level proof block"

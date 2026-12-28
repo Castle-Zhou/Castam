@@ -19,7 +19,7 @@ Color = choice {
 
 ## 导出
 
-模块里的顶层定义默认是私有的，只有用 `export` 或 `export impl` 显式导出，才能在模块外访问：
+模块里的顶层值与类型定义默认是私有的，需要用 `export` 显式导出才能在模块外访问。模块内定义的 `impl` 默认随模块导出，不需要再在文件末尾重复列举：
 
 ```ctm
 // color.ctm
@@ -44,21 +44,16 @@ impl Show(Color) = {
   show = describe
 }
 
-export impl { Eq(Color), Show(Color) }
 export { Color, describe }
 ```
 
-`export` 用于导出类型、值等顶层定义，使其在模块外可见。`export impl` 用于导出类型对接口的实现，使其在模块外可见。二者必须放在模块的最后，即它们的后面不能再有其他顶层定义。它们之间的顺序不限。
+`export` 用于导出类型、值等顶层定义，使其在模块外可见。`export impl "path"` 用于重导出其他模块的实现。二者必须放在模块的最后，即它们的后面不能再有其他顶层定义。它们之间的顺序不限。
 
 导出函数时，它的 `total` 属性随函数类型一起导出，不需要单独的导出项。这与 `affine` 等多重性的属性类似。调用方可以直接使用这个终止保证。
 
 `export` 后可以跟任意表达式，特别地，在 `export` 后跟组合时，可以不写键只写值。还可以在 `export` 后跟函数等。
 
-当 `export` 导出类型时，不需要导出它的构造子。因为 `choice` 是结构类型，构造子一直都在，只是因为构造子的期望类型被导出了，所以导入者可以使用构造子来构造该类型。但类型的实现不会自动导出，需要使用 `export impl` 显式导出。
-
-`export impl` 后可以跟集合表达式，类似于 `choice` 后跟的集合，表示导出多个类型对接口的实现。当有多个 `export impl` 时，会导出集合的并集。
-
-泛型实现的导出需要在 `export impl` 中把类型及约束写全：
+当 `export` 导出类型时，不需要导出它的构造子。因为 `choice` 是结构类型，构造子一直都在，只是因为构造子的期望类型被导出了，所以导入者可以使用构造子来构造该类型。本模块中定义的 `impl`（包括泛型 `impl`）也会自动随模块导出，调用方通过 `import impl` 引入即可：
 
 ```ctm
 // src/util/box.ctm
@@ -69,7 +64,6 @@ impl <A: Type | Eq(A)> Eq(Box(A)) = {
 }
 
 export { Box }
-export impl { <A: Type | Eq(A)> Eq(Box(A)) }
 ```
 
 > 提示：`export`、`export impl` 和 `import impl` 用于模块边界，不能放在组合中。构造子的可见性跟随所属的 `choice`，无论它在顶层还是组合中定义，引入这个 `choice` 时，构造子也会一起引入。
@@ -166,7 +160,7 @@ export {
 
 注意 `export impl` 跟字符串时表示导出整个模块的实现，此时该模块的实现必须先被导入。
 
-实例不会自动穿过模块。假设 `palette` 导入了 `color` 的值和实例，`main` 只导入了 `palette`。`main` 不会自动拿到 `Eq(Color)`。`palette` 要写 `export impl "color"`，或者显式列出 `Eq(Color)`，`main` 才能用。
+实例不会自动穿过模块。假设 `palette` 导入了 `color` 的值和实例，`main` 只导入了 `palette`。`main` 不会自动拿到 `Eq(Color)`。`palette` 要写 `export impl "color"`，`main` 才能用。
 
 两个模块给同一个类型各写一份 `Eq(Color)` 并导出时不会报错。但如果某个模块同时 `import impl` 它们就会产生冲突，编译器会报错。
 
@@ -247,7 +241,6 @@ impl ShapeShow(Shape) = {
 }
 
 export { Shape, ShapeShow, area }
-export impl { ShapeShow(Shape) }
 ```
 
 声明文件里的无体环境签名 `area: (Shape) -> Int` 是 `.ctm` 对应实现必须满足的签名。实现时只写 `area = ...` 或递归定义 `area <- ...`，不要再重复类型标注。缺少实现会报 `:missing-definition`，重复标注会报 `:duplicate-definition`，诊断位置和路径指向 `.d.ctm` 中对应的声明。
@@ -494,22 +487,22 @@ List <- (A: Type) => choice {
 
 Castam 的类型系统已经静态表达了参数类型、返回值类型、可见性、资源线性度与 `total`，文档注释不再引入 `@type`、`@public`、`@throws` 这类冗余标签。正文支持 Markdown，标签区域支持以下结构化标签。
 
-| 标签           | 用途                                                                          |
-| -------------- | ----------------------------------------------------------------------------- |
-| `@description` | 展开多句或跨段详细说明，多行时标签独占一行                                    |
-| `@param`       | 说明参数，格式为 `@param name 说明`、`@param 0 说明` 或 `@param 0(name) 说明` |
-| `@returns`     | 说明返回值含义                                                                |
-| `@example`     | 给出使用示例，LSP 中按 `ctm` 代码块渲染                                       |
-| `@file`        | 模块头中简述文件职责                                                          |
-| `@module`      | 模块头中标明模块路径                                                          |
-| `@author`      | 模块头中标明作者                                                              |
-| `@since`       | 标明引入的版本号                                                              |
-| `@deprecated`  | 标明已废弃并说明替代方案，LSP 会对补全项和调用处给出废弃提示                  |
-| `@see`         | 指向相关符号或模块                                                            |
-| `@note`        | 补充背景说明                                                                  |
-| `@warning`     | 提醒易错点或运行时风险，例如非 `total` 函数可能发散                           |
-| `@todo`        | 记录待完善事项                                                                |
-| `@requires`    | 说明未编码进类型的调用前置条件，例如输入列表需已升序排列                      |
+| 标签                | 用途                                                                          |
+| ------------------- | ----------------------------------------------------------------------------- |
+| `@description`      | 展开多句或跨段详细说明，多行时标签独占一行                                    |
+| `@param`            | 说明参数，格式为 `@param name 说明`、`@param 0 说明` 或 `@param 0(name) 说明` |
+| `@returns`          | 说明返回值含义                                                                |
+| `@example`          | 给出使用示例，LSP 中按 `ctm` 代码块渲染                                       |
+| `@file`             | 模块头中简述文件职责                                                          |
+| `@module`           | 模块头中标明模块路径                                                          |
+| `@author`           | 模块头中标明作者                                                              |
+| `@since`            | 标明引入的版本号                                                              |
+| `@deprecated`       | 标明已废弃并说明替代方案，LSP 会对补全项和调用处给出废弃提示                  |
+| `@see`              | 指向相关符号或模块                                                            |
+| `@note`             | 补充背景说明                                                                  |
+| `@warning`          | 提醒易错点或运行时风险，例如非 `total` 函数可能发散                           |
+| `@todo`             | 记录待完善事项                                                                |
+| `@requires`         | 说明未编码进类型的调用前置条件，例如输入列表需已升序排列                      |
 | `@time-complexity`  | 标明时间复杂度                                                                |
 | `@space-complexity` | 标明空间复杂度                                                                |
 

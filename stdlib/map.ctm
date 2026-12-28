@@ -302,8 +302,3 @@ export {
   filterEntries,
   foldEntries
 }
-
-export impl {
-  <K: Type, V: Type> Sized(Map(K, V)),
-  <K: Type, V: Type> Listable(Map(K, V), Pair(K, V))
-}
