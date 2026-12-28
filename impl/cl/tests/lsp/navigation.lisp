@@ -5575,7 +5575,7 @@ impl Show(Multiplicity) = {
     (is (= 1 (length items)))
     (is (equal "show" (castam::json-object-get first-item "label")))
     (is (= 2 (castam::json-object-get first-item "kind")))
-    (is (equal "A -> String" (castam::json-object-get first-item "detail"))))
+    (is (equal "Multiplicity -> String" (castam::json-object-get first-item "detail"))))
   ;; Local interface suggests only unimplemented methods
   (let* ((source "MyPair = interface (A: Type) => {
   firstOf: A -> Int,
@@ -5591,6 +5591,77 @@ impl MyPair(Int) = {
     (is (= 1 (length items)))
     (is (equal "secondOf" (castam::json-object-get first-item "label")))
     (is (= 2 (castam::json-object-get first-item "kind")))))
+
+(test lsp-impl-method-hover-instantiates-incomplete-method
+  (let* ((root (cli-temp-directory))
+         (main-path (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri main-path))
+         (server (castam::make-lsp-server :root-path root))
+         (source "mutual {
+  Multiplicity = choice { Default, Affine }
+  impl Show(Multiplicity) = {
+    show =
+  }
+}
+"))
+    (unwind-protect
+         (multiple-value-bind (l c)
+             (lsp-test-source-position source "show =")
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-notification
+                  "textDocument/didOpen"
+                  (castam::lsp-json-object
+                   "textDocument"
+                   (castam::lsp-json-object
+                    "uri" uri
+                    "version" 1
+                    "text" source)))
+                 (lsp-test-request
+                  1 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (castam::lsp-json-object
+                               "line" l "character" c)))
+                 (lsp-test-request 2 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (let* ((msg (find 1 messages
+                               :key (lambda (m) (castam::json-object-get m "id"))
+                               :test #'equal))
+                    (val (castam::json-object-get
+                          (castam::json-object-get
+                           (castam::json-object-get msg "result")
+                           "contents")
+                          "value")))
+               (is (search "show: Multiplicity -> String" val)))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-pattern-at-constructor-completion-in-impl
+  (let* ((source "mutual {
+  Multiplicity = choice { Default, Affine, Linear, Erased }
+  Other = choice { Foo, Bar }
+  impl Show(Multiplicity) = {
+    show =
+      @Default => \"default\"
+      <| @Affine => \"affine\"
+      <| @Linear => \"linear\"
+      <| @
+  }
+}
+")
+         (items (lsp-test-completion-items source 8 10))
+         (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
+    (is (= 4 (length labels)))
+    (is (member "Default" labels :test #'string=))
+    (is (member "Affine" labels :test #'string=))
+    (is (member "Linear" labels :test #'string=))
+    (is (member "Erased" labels :test #'string=))
+    (is (not (member "Foo" labels :test #'string=)))))
 
 (test lsp-constructor-named-payloads-in-hover-and-completion
   (let* ((root (cli-temp-directory))

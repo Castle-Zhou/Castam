@@ -1667,6 +1667,7 @@
                    (index (lsp-server-workspace server))
                    (name nil)
                    (type-text nil)
+                   (header-text nil)
                    (expansion-lines nil)
                    (documentation nil)
                    (range-span nil))
@@ -1850,20 +1851,68 @@
                     (setf range-span mod-span))
                   (unless documentation
                     (setf documentation mod-doc)))))
+            (when (and (null occurrence)
+                       (let ((identifier
+                               (lsp-identifier-under-position
+                                source line character)))
+                         identifier))
+              (multiple-value-bind (m-name m-type m-doc)
+                  (lsp-impl-method-hover-info server source line character)
+                (when m-name
+                  (setf name m-name
+                        type-text m-type
+                        expansion-lines nil
+                        documentation (or m-doc documentation)))))
+            (when name
+              (let ((iface-entry
+                      (first (lsp-resolve-workspace-entries index name))))
+                (when (and iface-entry
+                           (eq (lsp-workspace-entry-kind iface-entry) :interface))
+                  (multiple-value-bind (param-names methods)
+                      (lsp-resolve-interface-def server source name)
+                    (when methods
+                      (let* ((sig-params
+                               (when type-text
+                                 (let ((arrow (search " -> " type-text)))
+                                   (when arrow
+                                     (string-trim '(#\Space #\Tab)
+                                                  (subseq type-text 0 arrow))))))
+                             (params-text
+                               (if (and sig-params
+                                        (>= (length sig-params) 2)
+                                        (char= (char sig-params 0) #\()
+                                        (char= (char sig-params (1- (length sig-params))) #\)))
+                                   (subseq sig-params 1 (1- (length sig-params)))
+                                   (format nil "~{~A~^, ~}"
+                                           (remove nil param-names))))
+                             (methods-text
+                               (format nil "~{~A~^, ~}"
+                                       (mapcar (lambda (m)
+                                                 (format nil "~A: ~A"
+                                                         (first m)
+                                                         (or (second m) "?")))
+                                               methods))))
+                        (setf header-text
+                              (format nil "~A = interface (~A) => { ~A }"
+                                      name params-text methods-text)
+                              expansion-lines nil)))))))
             (if (null name)
                 :null
                 (let ((parts nil))
-                  (when type-text
-                    (push
-                     (format nil "```castam~%~A: ~A~%```"
-                             name type-text)
-                     parts))
+                  (cond
+                    (header-text
+                     (push (format nil "```castam~%~A~%```" header-text) parts))
+                    (type-text
+                     (push
+                      (format nil "```castam~%~A: ~A~%```"
+                              name type-text)
+                      parts)))
                   (when expansion-lines
                     (push
                      (format nil "Expanded:~%```castam~%~{~A~%~}```"
                              expansion-lines)
                      parts))
-                  (unless type-text
+                  (unless (or header-text type-text)
                     (push (format nil "`~A`" name) parts))
                   (when (and documentation
                              (plusp (length documentation)))
@@ -3180,8 +3229,37 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
                       (surface-binding-name item) choice))))))))))
     (nreverse results)))
 
-(defun lsp-impl-interface-name-before-brace (source open-brace)
-  "If '{' at OPEN-BRACE opens an `impl Name(...) = { ... }` body, return Name."
+(defun lsp-split-top-level-args (text)
+  (let ((parts nil)
+        (start 0)
+        (paren 0)
+        (brace 0)
+        (bracket 0)
+        (len (length text)))
+    (loop for i from 0 below len
+          for ch = (char text i)
+          do (cond
+               ((char= ch #\() (incf paren))
+               ((char= ch #\)) (when (plusp paren) (decf paren)))
+               ((char= ch #\{) (incf brace))
+               ((char= ch #\}) (when (plusp brace) (decf brace)))
+               ((char= ch #\[) (incf bracket))
+               ((char= ch #\]) (when (plusp bracket) (decf bracket)))
+               ((and (char= ch #\,)
+                     (zerop paren) (zerop brace) (zerop bracket))
+                (push (string-trim '(#\Space #\Tab #\NewLine #\Return)
+                                   (subseq text start i))
+                      parts)
+                (setf start (1+ i)))))
+    (let ((tail (string-trim '(#\Space #\Tab #\NewLine #\Return)
+                             (subseq text start len))))
+      (when (plusp (length tail))
+        (push tail parts)))
+    (nreverse parts)))
+
+(defun lsp-impl-header-before-brace (source open-brace)
+  "If '{' at OPEN-BRACE opens an `impl Name(args...) = { ... }` body,
+return (values iface-name type-arg-strings)."
   (let* ((before (string-right-trim '(#\Space #\Tab #\NewLine #\Return)
                                     (subseq source 0 open-brace)))
          (blen (length before)))
@@ -3194,7 +3272,7 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
         (when (and (>= (length header) 5)
                    (string= "impl " header :end2 5))
           (let* ((after-impl (string-left-trim '(#\Space #\Tab) (subseq header 5)))
-                 (name-start 0)
+                 (name-end 0)
                  (alen (length after-impl)))
             ;; Skip optional implicit header `<...>`
             (when (and (plusp alen) (char= (char after-impl 0) #\<))
@@ -3203,38 +3281,54 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
                   (setf after-impl (string-left-trim '(#\Space #\Tab)
                                                      (subseq after-impl (1+ close-angle))))
                   (setf alen (length after-impl)))))
-            (loop while (and (< name-start alen)
-                             (lsp-member-identifier-char-p (char after-impl name-start)))
-                  do (incf name-start))
-            (when (plusp name-start)
-              (subseq after-impl 0 name-start))))))))
+            (loop while (and (< name-end alen)
+                             (lsp-member-identifier-char-p (char after-impl name-end)))
+                  do (incf name-end))
+            (when (plusp name-end)
+              (let* ((iface-name (subseq after-impl 0 name-end))
+                     (rest (string-left-trim '(#\Space #\Tab)
+                                             (subseq after-impl name-end)))
+                     (args (when (and (plusp (length rest))
+                                      (char= (char rest 0) #\())
+                             (let ((depth 0)
+                                   (close nil))
+                               (loop for i from 0 below (length rest)
+                                     for ch = (char rest i)
+                                     do (cond
+                                          ((char= ch #\() (incf depth))
+                                          ((char= ch #\))
+                                           (decf depth)
+                                           (when (zerop depth)
+                                             (setf close i)
+                                             (return)))))
+                               (when close
+                                 (lsp-split-top-level-args
+                                  (subseq rest 1 close)))))))
+                (values iface-name args)))))))))
 
-(defun lsp-interface-methods-from-core-type (type &optional index visited)
-  (cond
-    ((null type) nil)
-    ((core-record-type-p type)
-     (core-record-type-fields type))
-    ((core-lam-group-p type)
-     (lsp-interface-methods-from-core-type
-      (core-lam-group-body type) index visited))
-    ((core-pi-group-p type)
-     (lsp-interface-methods-from-core-type
-      (core-pi-group-result type) index visited))
-    ((core-newtype-p type)
-     (lsp-interface-methods-from-core-type
-      (core-newtype-underlying type) index visited))
-    ((and index (core-global-p type))
-     (let ((id (core-global-id type)))
-       (unless (member id visited :test #'string=)
-         (loop for entry in (lsp-workspace-entries-for-id index id)
-               for expansion = (lsp-workspace-entry-expansion entry)
-               for fields = (when expansion
-                              (lsp-interface-methods-from-core-type
-                               expansion index (cons id visited)))
-               when fields return fields))))
-    (t nil)))
+(defun lsp-substitute-type-params (text param-map)
+  "Replace whole-word identifier occurrences in TEXT using PARAM-MAP alist."
+  (if (or (null text) (null param-map))
+      text
+      (with-output-to-string (out)
+        (let ((i 0)
+              (len (length text)))
+          (loop while (< i len)
+                for ch = (char text i)
+                do (if (lsp-member-identifier-char-p ch)
+                       (let ((start i))
+                         (loop while (and (< i len)
+                                          (lsp-member-identifier-char-p (char text i)))
+                               do (incf i))
+                         (let* ((word (subseq text start i))
+                                (replacement (cdr (assoc word param-map :test #'string=))))
+                           (write-string (or replacement word) out)))
+                       (progn
+                         (write-char ch out)
+                         (incf i))))))))
 
-(defun lsp-surface-interface-methods-for-name (source iface-name &optional skip-line)
+(defun lsp-surface-interface-def-for-name (source iface-name &optional skip-line)
+  "Return (values param-names methods) for interface IFACE-NAME in SOURCE."
   (when (and (stringp iface-name) (plusp (length iface-name)))
     (let* ((cleaned (if (integerp skip-line)
                         (lsp-doc-blank-line source skip-line)
@@ -3248,45 +3342,84 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
            (bindings (lsp-collect-surface-type-bindings program))
            (target (cdr (assoc iface-name bindings :test #'string=))))
       (when (surface-interface-p target)
-        (lsp-surface-extract-record-fields
-         (surface-interface-body target) bindings (list iface-name))))))
+        (let ((param-names
+                (loop for p in (surface-interface-parameters target)
+                      collect (cond
+                                ((surface-parameter-p p) (surface-parameter-name p))
+                                ((surface-variable-pattern-p p) (surface-variable-pattern-name p))
+                                (t nil))))
+              (methods
+                (lsp-surface-extract-record-fields
+                 (surface-interface-body target) bindings (list iface-name))))
+          (values param-names methods))))))
+
+(defun lsp-resolve-interface-def (server source iface-name &optional skip-line)
+  "Resolve (values param-names methods) for IFACE-NAME from SOURCE or workspace."
+  (multiple-value-bind (param-names methods)
+      (lsp-surface-interface-def-for-name source iface-name skip-line)
+    (if methods
+        (values param-names methods)
+        (let* ((index (lsp-server-workspace server))
+               (entry (first (lsp-resolve-workspace-entries index iface-name)))
+               (entry-source (and entry (lsp-entry-source-text server entry))))
+          (when entry-source
+            (lsp-surface-interface-def-for-name entry-source iface-name))))))
+
+(defun lsp-impl-method-hover-info (server source line character)
+  "If cursor is on a method name inside `impl I(Args) = { ... }`,
+return (values method-name instantiated-type doc)."
+  (let* ((identifier (lsp-identifier-under-position source line character))
+         (cursor (lsp-position-to-char-index source line character))
+         (depth 0)
+         (open-brace nil))
+    (when identifier
+      (loop for i from (1- cursor) downto 0
+            for ch = (char source i)
+            do (cond
+                 ((char= ch #\}) (incf depth))
+                 ((char= ch #\{)
+                  (if (zerop depth)
+                      (progn (setf open-brace i) (return))
+                      (decf depth)))))
+      (when open-brace
+        (multiple-value-bind (iface-name type-args)
+            (lsp-impl-header-before-brace source open-brace)
+          (when iface-name
+            (multiple-value-bind (param-names methods)
+                (lsp-resolve-interface-def server source iface-name line)
+              (let ((matched (find identifier methods :key #'first :test #'string=)))
+                (when matched
+                  (let* ((param-map
+                           (loop for pname in param-names
+                                 for arg in type-args
+                                 when (and pname (plusp (length pname))
+                                           arg (plusp (length arg)))
+                                   collect (cons pname arg)))
+                         (inst-type
+                           (lsp-substitute-type-params (second matched) param-map)))
+                    (values identifier inst-type (third matched))))))))))))
 
 (defun lsp-impl-method-completion-result (server document source line character)
+  (declare (ignore document))
   (multiple-value-bind (open-brace prefix used-names)
       (lsp-record-brace-context source line character)
     (when open-brace
-      (let ((iface-name (lsp-impl-interface-name-before-brace source open-brace)))
+      (multiple-value-bind (iface-name type-args)
+          (lsp-impl-header-before-brace source open-brace)
         (when iface-name
-          (let* ((index (lsp-server-workspace server))
-                 (module-name (lsp-document-module-name document))
-                 (surface-methods
-                   (lsp-surface-interface-methods-for-name source iface-name line))
-                 (methods
-                   (or surface-methods
-                       (let* ((entries (lsp-resolve-workspace-entries index iface-name))
-                              (entry (first entries))
-                              (entry-source
-                                (and entry (lsp-entry-source-text server entry)))
-                              (entry-methods
-                                (and entry-source
-                                     (lsp-surface-interface-methods-for-name
-                                      entry-source iface-name)))
-                              (core-fields
-                                (when (and entry (null entry-methods))
-                                  (lsp-interface-methods-from-core-type
-                                   (lsp-workspace-entry-expansion entry) index))))
-                         (or entry-methods
-                             (when core-fields
-                               (loop for field in core-fields
-                                     collect (list (core-field-name field)
-                                                   (lsp-format-core-signature
-                                                    (core-field-type field) module-name)
-                                                   nil))))))))
+          (multiple-value-bind (param-names methods)
+              (lsp-resolve-interface-def server source iface-name line)
             (when methods
-              (let ((items nil))
+              (let ((param-map
+                      (loop for pname in param-names
+                            for arg in type-args
+                            when (and pname (plusp (length pname))
+                                      arg (plusp (length arg)))
+                              collect (cons pname arg)))
+                    (items nil))
                 (dolist (m methods)
                   (let ((name (first m))
-                        (detail (second m))
+                        (detail (lsp-substitute-type-params (second m) param-map))
                         (doc (third m)))
                     (when (and (not (member name used-names :test #'string=))
                                (lsp-prefix-match-p prefix name))
@@ -3309,6 +3442,133 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
                 (when items
                   (make-json-array :items (nreverse items)))))))))))
 
+(defun lsp-first-param-type-name (type-text)
+  "Extract the base type name of the first parameter from a function type string
+such as 'Multiplicity -> String' or '(Multiplicity, Int) -> String'."
+  (when (and (stringp type-text) (plusp (length type-text)))
+    (let* ((trimmed (string-left-trim '(#\Space #\Tab) type-text))
+           (first-part
+             (if (char= (char trimmed 0) #\()
+                 (let ((comma (position #\, trimmed))
+                       (close (position #\) trimmed)))
+                   (subseq trimmed 1 (cond
+                                       ((and comma close) (min comma close))
+                                       (comma comma)
+                                       (close close)
+                                       (t (length trimmed)))))
+                 (let ((arrow (search "->" trimmed)))
+                   (if arrow (subseq trimmed 0 arrow) trimmed))))
+           (colon (position #\: first-part))
+           (type-only (string-trim '(#\Space #\Tab)
+                                   (if colon (subseq first-part (1+ colon)) first-part)))
+           (end 0)
+           (len (length type-only)))
+      (loop while (and (< end len)
+                       (lsp-member-identifier-char-p (char type-only end)))
+            do (incf end))
+      (when (plusp end)
+        (subseq type-only 0 end)))))
+
+(defun lsp-pattern-at-completion-result (server document source line character)
+  "If cursor is right after '@' (e.g. 'show = @Def', '<| @', 'match (x) { @'),
+return constructor completion items for the expected or in-scope choice types."
+  (declare (ignore document))
+  (let* ((cursor (lsp-position-to-char-index source line character))
+         (prefix-start cursor))
+    (loop while (and (plusp prefix-start)
+                     (lsp-member-identifier-char-p (char source (1- prefix-start))))
+          do (decf prefix-start))
+    (when (and (plusp prefix-start)
+               (char= (char source (1- prefix-start)) #\@)
+               (not (lsp-doc-inside-doc-comment-p source line character)))
+      (let* ((prefix (subseq source prefix-start cursor))
+             (expected-type-name nil))
+        ;; Try resolving enclosing `impl I(T) = { method = ... }` first param type
+        (let ((depth 0)
+              (open-brace nil))
+          (loop for i from (1- prefix-start) downto 0
+                for ch = (char source i)
+                do (cond
+                     ((char= ch #\}) (incf depth))
+                     ((char= ch #\{)
+                      (if (zerop depth)
+                          (progn (setf open-brace i) (return))
+                          (decf depth)))))
+          (when open-brace
+            (multiple-value-bind (iface-name type-args)
+                (lsp-impl-header-before-brace source open-brace)
+              (when iface-name
+                ;; Find the method name being defined (`method = ...`), ignoring `=>`, `==`, etc.
+                (let* ((seg (subseq source (1+ open-brace) (1- prefix-start)))
+                       (seg-len (length seg))
+                       (eq-pos
+                         (loop for i from (1- seg-len) downto 0
+                               when (and (char= (char seg i) #\=)
+                                         (not (and (< (1+ i) seg-len)
+                                                   (member (char seg (1+ i)) '(#\> #\=))))
+                                         (not (and (plusp i)
+                                                   (member (char seg (1- i)) '(#\= #\! #\< #\>)))))
+                                 return i)))
+                  (when eq-pos
+                    (let* ((before-eq (string-right-trim '(#\Space #\Tab #\NewLine #\Return)
+                                                         (subseq seg 0 eq-pos)))
+                           (name-end (length before-eq))
+                           (name-start name-end))
+                      (loop while (and (plusp name-start)
+                                       (lsp-member-identifier-char-p
+                                        (char before-eq (1- name-start))))
+                            do (decf name-start))
+                      (let ((method-name (subseq before-eq name-start name-end)))
+                        (multiple-value-bind (param-names methods)
+                            (lsp-resolve-interface-def server source iface-name line)
+                          (let ((matched (find method-name methods
+                                               :key #'first :test #'string=)))
+                            (when matched
+                              (let* ((param-map
+                                       (loop for pname in param-names
+                                             for arg in type-args
+                                             when (and pname (plusp (length pname))
+                                                       arg (plusp (length arg)))
+                                               collect (cons pname arg)))
+                                     (inst-type
+                                       (lsp-substitute-type-params
+                                        (second matched) param-map)))
+                                (setf expected-type-name
+                                      (lsp-first-param-type-name inst-type))))))))))))))
+        (let* ((ctors
+                 (if expected-type-name
+                     (lsp-surface-choice-constructors-for-name
+                      source expected-type-name line)
+                     (loop for entry in (lsp-in-scope-choice-constructors-as
+                                         source line)
+                           collect (list (first entry) (third entry) (fourth entry)))))
+               (items nil)
+               (seen (make-hash-table :test #'equal)))
+          (dolist (ctor ctors)
+            (let ((cname (first ctor))
+                  (detail (second ctor))
+                  (doc (third ctor)))
+              (when (and (not (gethash cname seen))
+                         (lsp-prefix-match-p prefix cname))
+                (setf (gethash cname seen) t)
+                (let ((members (list (cons "label" cname)
+                                     (cons "kind" 4)
+                                     (cons "sortText" (format nil "0-~A" cname)))))
+                  (when detail
+                    (setf members (append members (list (cons "detail" detail)))))
+                  (when (and doc (plusp (length doc)))
+                    (let ((rendered (render-doc-comment-markdown doc)))
+                      (when (and rendered (plusp (length rendered)))
+                        (setf members
+                              (append members
+                                      (list (cons "documentation"
+                                                  (lsp-json-object
+                                                   "kind" "markdown"
+                                                   "value" rendered))))))))
+                  (push (make-json-object :members members) items)))))
+          (when items
+            (make-json-array :items (nreverse items))))))))
+
 (defun lsp-completion-result (server params)
   (multiple-value-bind (uri line character)
       (lsp-params-document-and-position params)
@@ -3323,6 +3583,12 @@ in scope at CURSOR-LINE-0BASED (respecting mutual vs sequential top-level order)
                           source line character))))
               (when doc-completion
                 (return-from lsp-completion-result doc-completion)))
+            (let ((pattern-completion
+                    (and (integerp line) (integerp character)
+                         (lsp-pattern-at-completion-result
+                          server document source line character))))
+              (when pattern-completion
+                (return-from lsp-completion-result pattern-completion)))
             (let ((impl-method-completion
                     (and (integerp line) (integerp character)
                          (lsp-impl-method-completion-result
