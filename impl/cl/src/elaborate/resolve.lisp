@@ -1019,8 +1019,6 @@
           (add-candidate (car entry) 1))
         (dolist (entry *builtin-type-names*)
           (add-candidate (car entry) 2))
-        (dolist (entry *builtin-oracle-names*)
-          (add-candidate (car entry) 2))
         (dolist (interface (elaboration-state-interfaces state))
           (dolist (method (funcall 'interface-info-methods interface))
             (add-candidate (funcall 'interface-method-name method) 1)))

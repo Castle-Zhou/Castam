@@ -49,16 +49,16 @@ w: Int64 = 9007199254740993")))
               "main: () -> String = () => show((127 as Int8) * (2 as Int8))")))
   (is (equal "\"-128\""
              (numeric-format
-              "main: () -> String = () => show(negInt8(-128 as Int8))")))
+              "main: () -> String = () => show(-(-128 as Int8))")))
   (is (equal "\"-3\""
              (numeric-format
-              "main: () -> String = () => show(divInt8(-7 as Int8, 2 as Int8))")))
+              "main: () -> String = () => show((-7 as Int8) / (2 as Int8))")))
   (is (equal "\"66\""
              (numeric-format
-              "main: () -> String = () => show(divUInt8(200 as UInt8, 3 as UInt8))")))
+              "main: () -> String = () => show((200 as UInt8) / (3 as UInt8))")))
   (let ((result
           (numeric-run
-           "main: () -> Int8 = () => divInt8(1 as Int8, 0 as Int8)")))
+           "main: () -> Int8 = () => (1 as Int8) / (0 as Int8)")))
     (is (castam::diagnostic-p result))
     (is (eq :division-by-zero (castam::diagnostic-code result)))))
 
@@ -67,8 +67,7 @@ w: Int64 = 9007199254740993")))
                   ("-7 % 3" . "-1")
                   ("7 % -3" . "1")
                   ("-7 % -3" . "-1")
-                  ("0 % 5" . "0")
-                  ("modInt(-7, 3)" . "-1")))
+                  ("0 % 5" . "0")))
     (is (equal (cdr pair)
                (numeric-format
                 (format nil "main: () -> Int = () => ~A" (car pair))))))
@@ -92,28 +91,28 @@ main: () -> Int = () => modulo(10, 3)")))
 (test numeric-conversions-and-cast
   (is (equal "-1"
              (numeric-format
-              "main: () -> Int = () => int8ToInt(-1 as Int8)")))
+              "main: () -> Int = () => cast(-1 as Int8)")))
   (is (equal "255"
              (numeric-format
-              "main: () -> Int = () => uint8ToInt(255 as UInt8)")))
+              "main: () -> Int = () => cast(255 as UInt8)")))
   (is (equal "44"
              (numeric-format
-              "main: () -> Int = () => int8ToInt(cast(300))")))
+              "main: () -> Int = () => cast(cast(300) as Int8)")))
   (is (equal "4294967295"
              (numeric-format
-              "main: () -> Int = () => uint32ToInt(cast(-1))")))
+              "main: () -> Int = () => cast(cast(-1) as UInt32)")))
   (is (equal "-1"
              (numeric-format
-              "main: () -> Int = () => int16ToInt(intToInt16(int8ToInt(-1 as Int8)))")))
+              "main: () -> Int = () => cast(cast(cast(-1 as Int8) as Int) as Int16)")))
   (is (equal "255"
              (numeric-format
-              "main: () -> Int = () => uint16ToInt(intToUInt16(uint8ToInt(255 as UInt8)))")))
+              "main: () -> Int = () => cast(cast(cast(255 as UInt8) as Int) as UInt16)")))
   (is (equal "255"
              (numeric-format
-              "main: () -> Int = () => uint8ToInt(intToUInt8(-1))")))
+              "main: () -> Int = () => cast(cast(-1) as UInt8)")))
   (is (equal "-1"
              (numeric-format
-              "main: () -> Int = () => int8ToInt(intToInt8(255))")))
+              "main: () -> Int = () => cast(cast(255) as Int8)")))
   (is (equal "42"
              (numeric-format
               "main: () -> Int = () => cast(42 as Int8)")))
@@ -140,10 +139,10 @@ main: () -> Int = () => modulo(10, 3)")))
               "main: () -> String = () => show((1.5 as Float32) + (2.5 as Float32))")))
   (is (equal "1.5"
              (numeric-format
-              "main: () -> Float = () => float32ToFloat(1.5 as Float32)")))
+              "main: () -> Float = () => cast(1.5 as Float32)")))
   (is (equal "1.5"
              (numeric-format
-              "main: () -> Float32 = () => floatToFloat32(1.5)")))
+              "main: () -> Float32 = () => cast(1.5)")))
   (is (equal "True"
              (numeric-format
               "main: () -> Bool = () => (1.5 as Float32) == (1.5 as Float32)"))))
@@ -321,11 +320,15 @@ main: () -> Int32 = () => useU(42 as Int32)")))
 (test float-parse-rounding-and-subnormal-contract
   ;; Runtime floatParse handler path returns the subnormal for 5e-324.
   (is (equal "True"
-             (stdlib-format-source
-              "main: () -> Bool = () => let @Some(v) = floatParse(\"5e-324\") else False in ltFloat(0.0, v)")))
+             (stdlib-format-module
+              "std:float"
+              "main: () -> Bool = () => let @Some(v) = parse(\"5e-324\") else False in 0.0 < v"
+              :import-impl nil)))
   (is (equal "True"
-             (stdlib-format-source
-              "main: () -> Bool = () => let @Some(v) = floatParse(\"0.1\") else False in eqFloat(v, 0.1)")))
+             (stdlib-format-module
+              "std:float"
+              "main: () -> Bool = () => let @Some(v) = parse(\"0.1\") else False in v == 0.1"
+              :import-impl nil)))
   (multiple-value-bind (ok v) (castam::oracle-parse-float-string "0.1")
     (is (eq t ok))
     (when ok (is (= v 0.1d0))))
@@ -353,10 +356,15 @@ main: () -> Int32 = () => useU(42 as Int32)")))
       (is (eq t ok)))))
 
 (test float-non-finite-rounding-runtime-error
-  (dolist (expr '("floatFloor(1.0 / 0.0)"
-                  "floatCeil(0.0 / 0.0)"
-                  "floatRound(0.0 / 0.0)"))
-    (let ((result (castam:run-source (format nil "main: () -> Int = () => ~A" expr))))
+  (dolist (expr '("F.floor(1.0 / 0.0)"
+                  "F.ceil(0.0 / 0.0)"
+                  "F.round(0.0 / 0.0)"))
+    (let* ((root (modules-make-project
+                  "main"
+                  (format nil "F = import(\"std:float\")~%main: () -> Int = () => ~A" expr)))
+           (result (unwind-protect
+                        (castam:run-project root :module "main")
+                     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
       (is (castam::diagnostic-p result))
       (when (castam::diagnostic-p result)
         (is (eq :invalid-argument (castam::diagnostic-code result)))))))

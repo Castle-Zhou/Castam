@@ -975,7 +975,7 @@ main = (w) =>
   ;; 6. wfRec (proof acc = wfPred) displays original function name without $wf-rec
   (let* ((diag (castam:run-source
                 "boom: (Nat) -> Int
-boom = (_) => floatFloor(0.0 / 0.0)
+boom = (_) => 1 / 0
 
 countdown: total (Nat -> Int)
 countdown <-
@@ -990,7 +990,7 @@ main: () -> Int
 main = () => countdown(3)"
                 :module-name "wf"))
          (report (render-diagnostic-to-string diag)))
-    (is (eq :invalid-argument (castam:diagnostic-code diag)))
+    (is (eq :division-by-zero (castam:diagnostic-code diag)))
     (is (search "at wf:boom" report))
     (is (search "at wf:countdown" report))
     (is (null (search "$wf-rec" report))))
@@ -1077,7 +1077,7 @@ main = () => compute(10)
   let @None = integerToFin(-1, S(p)) else -5 in
   let peeled = match (p0) { @Z => 0, @S(@S(k)) => natToInt(k), @S(_) => -6 } in
   let fPeeled = match (f) { @FZ => -7, @FS(r) => finToInt(p, r) } in
-  if eqNat(diff, n) && eqNat(zeroDiff, Z) && eqNat(h, n) && lessNat(n, m) && odd then
+  if diff == n && zeroDiff == Z && h == n && n < m && odd then
     natToInt(prod) + peeled + fPeeled
   else
     -99

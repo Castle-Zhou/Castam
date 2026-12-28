@@ -1,7 +1,12 @@
+Prim = import("std:primitive")
+
+Seed: Type
+Seed = Prim.Seed
+
 fromInt: Int -> Seed
-fromInt = seedFromInt
+fromInt = Prim.seedFromInt
 
 next: Seed -> { result: Int, seed: Seed }
-next = seedNext
+next = Prim.seedNext
 
-export { fromInt, next }
+export { Seed, fromInt, next }

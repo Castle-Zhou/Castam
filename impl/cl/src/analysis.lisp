@@ -260,21 +260,34 @@
            :surface surface
            :diagnostics (normalize-diagnostics parse-diagnostics)
            :semantic-info (make-semantic-info :module-name module-name))
-          (if (string= source *prelude-source*)
-              (let* ((snapshot (prelude-snapshot-for-source source))
-                     (semantic-info
-                       (prelude-snapshot-semantic-info snapshot)))
-                (make-analysis-result
-                 :module-name "std"
-                 :source source
-                 :path path
-                 :surface surface
-                 :diagnostics nil
-                 :semantic-info semantic-info))
-              (handler-case
-                  (multiple-value-bind (state pending diagnostics)
-                      (elaborate-prelude-program
-                       surface :module-name module-name :recover-p t)
+          (cond
+            ((string= source *prelude-source*)
+             (let* ((snapshot (prelude-snapshot-for-source source))
+                    (semantic-info
+                      (prelude-snapshot-semantic-info snapshot)))
+               (make-analysis-result
+                :module-name "std"
+                :source source
+                :path path
+                :surface surface
+                :diagnostics nil
+                :semantic-info semantic-info)))
+            ((string= source *primitive-source*)
+             (let* ((snapshot (primitive-snapshot-for-source source))
+                    (semantic-info
+                      (primitive-snapshot-semantic-info snapshot)))
+               (make-analysis-result
+                :module-name "std:primitive"
+                :source source
+                :path path
+                :surface surface
+                :diagnostics nil
+                :semantic-info semantic-info)))
+            (t
+             (handler-case
+                 (multiple-value-bind (state pending diagnostics)
+                     (elaborate-prelude-program
+                      surface :module-name module-name :recover-p t)
                     (declare (ignore pending))
                     (let* ((semantic-info
                              (make-semantic-info
@@ -305,7 +318,7 @@
                    :diagnostics
                    (list (castam-elaboration-error-diagnostic condition))
                    :semantic-info
-                   (make-semantic-info :module-name module-name)))))))))
+                   (make-semantic-info :module-name module-name))))))))))
 
 ;;;; Source store with in-memory overlay
 

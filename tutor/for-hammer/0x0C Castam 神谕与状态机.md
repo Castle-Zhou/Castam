@@ -18,7 +18,7 @@ World: (M: Type) -> (s: M) -> Type
 
 > 提示：神谕类型指由运行时提供实现或编译器内置的类型，程序无法自己定义其构造子。
 
-神谕类型有稳定身份，但和其他类型一样不能挂类型命名空间；底层操作作为 prelude 顶层神谕函数声明（如 `arraySlice`、`stringLength`），用户常用的分组 API 位于 `std:array`、`std:string` 等标准库模块中。
+神谕类型有稳定身份，但和其他类型一样不能挂类型命名空间。标准库的底层神谕统一集中在内部模块 `std:primitive` 中，用户常用的分组 API 位于 `std:array`、`std:string`、`std:float` 等标准库模块中。
 
 下面每个例子都会给状态机起一个别名，例如 `DoorWorld = World(DoorState)`。`World` 本身是原语，只声明一次。
 
@@ -493,9 +493,9 @@ main = w0 =>
 
 集合形式神谕以“内建值 + 纯函数”的形式提供，操作只返回新值，不消费令牌，不改变已有值，遵守持久语义。`Int`、`Float`、`Char`、`String` 的运算、`Array` 的底层原语和纯随机 `Seed` 都属于这一类。这里要区分“能通过类型级 pure/total 门禁”和“能在类型层实际归约”两件事：
 
-- prelude 中的非效果 `oracle` 声明自动获得定义级 `pure-p = t` 和 `total-p = t`（普通用户模块里的纯 FFI oracle 默认 `pure-p = t` 但 `total-p = nil`）。凡 `pure-p` 与 `total-p` 都为 `t` 的全局定义都能通过类型级 pure/total 门禁。
-- 但 `oracle` 是黑盒原语声明，内核求值器 `eval-core` 不会展开它的 `:oracle` 定义体，它的运行时 handler 也不会在类型检查期执行；所以在类型层，含未知值的神谕调用（如 `stringLength("abc")`）仍是卡住的中性项，不能直接证明它等于 `3`。
-- 真正的普通 `.ctm` 纯函数（`:function` kind）会由 total 检查器分析函数体，通过后可以在类型层对具体参数归约。prelude 已把一批纯包装下沉为普通 Castam 函数，例如 `eqBool`、`showBool`、`integerToFin`、`lengthArray`、`lengthString`、`min`、`max`，`std:array` 中的 `getAt` 与 `concat` 也是普通 Castam 函数；它们既能通过门禁也能在类型层归约；其余纯 oracle 仍保持黑盒原语。纯 `Seed` PRNG（SplitMix64，经 `std:seed` 或 prelude `seedFromInt`/`seedNext` 使用）与 `os.randomInt` 效果随机相互独立，后者的行为规则见 `0xFE` 的版本化神谕语义表说明。
+- `std:primitive` 中的非效果 `oracle` 声明自动获得定义级 `pure-p = t` 和 `total-p = t`（普通用户模块里的纯 FFI oracle 默认 `pure-p = t` 但 `total-p = nil`）。凡 `pure-p` 与 `total-p` 都为 `t` 的全局定义都能通过类型级 pure/total 门禁。
+- 但 `oracle` 是黑盒原语声明，内核求值器 `eval-core` 不会展开它的 `:oracle` 定义体，它的运行时 handler 也不会在类型检查期执行。所以在类型层，含未知值的神谕调用（如 `Str.length("abc")`）仍是卡住的中性项，不能直接证明它等于 `3`。
+- 真正的普通 `.ctm` 纯函数（`:function` kind）会由 total 检查器分析函数体，通过后可以在类型层对具体参数归约。标准库已把一批纯包装写成普通 Castam 函数，例如 `integerToFin`、`lengthArray`、`min`、`max`，`std:array` 中的 `getAt` 与 `concat` 也是普通 Castam 函数，它们既能通过门禁也能在类型层归约，其余纯 oracle 仍保持黑盒原语。纯 `Seed` PRNG（SplitMix64，经 `std:seed` 使用）与 `os.randomInt` 效果随机相互独立，后者的行为规则见 `0xFE` 的版本化神谕语义表说明。
 
 令牌形式神谕的操作消费并返回线性或仿射令牌，用来表达外部效果和顺序。它们在严格求值下立即执行，只允许出现在值层，不参与类型级归约。`World(M)(s)` 是独占状态令牌，负责资源和协议状态。`affine IO` 是环境能力令牌，`spawn` 是它唯一显式的分叉点。`OSWorld(Ready / Running / Done)` 是进程生命周期令牌，`os.start` 进入运行期，`os.exit`、`os.exitWithCode` 和 `os.exitFailure` 结束运行期。
 

@@ -95,6 +95,7 @@
     "eqChar" "ltChar" "showChar"
     "intParse"
     "floatParse" "floatFloor" "floatCeil" "floatRound"
+    "floatToBits" "bitsToFloat"
     "seedFromInt" "seedNext"
     "arrayFromVect" "arrayToVect" "arrayAt" "arrayModify" "arraySlice"
     "stringLength" "stringCharAt" "stringToChars" "stringFromChars"
@@ -116,6 +117,7 @@
      :string)
     ((member qualified-name
              '("floatParse" "floatFloor" "floatCeil" "floatRound"
+               "floatToBits" "bitsToFloat"
                "formatFloatFixed")
              :test #'string=)
      :float)

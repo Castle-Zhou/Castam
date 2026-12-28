@@ -211,17 +211,17 @@ import impl "std:map"
 
 `import impl` 把模块的实现加进当前模块的实例表。和普通模块一样，实现不会自动跟着 `import` 走。实现挂在独特类型上时，要先引入模块，再 `import impl`。
 
-`std:` 前缀只留给内置标准库（`"std:prelude"` 保留报错）。任何项目 `lib` 或全局 `~/.castam/lib/std` 都不能覆盖或遮蔽 `std:`；旧的 `"std/..."` 不再视为标准库路径。
+`std:` 前缀只留给内置标准库（`"std:prelude"` 保留报错，`"std:primitive"` 仅限标准库内部模块使用，外部导入会报 `:internal-module`）。任何项目 `lib` 或全局 `~/.castam/lib/std` 都不能覆盖或遮蔽 `std:`，旧的 `"std/..."` 不再视为标准库路径。
 
 ## 声明文件
 
-`.d.ctm` 是 Castam 的声明文件，承担类似 TypeScript `.d.ts` 的职责，只描述类型、接口和签名，不包含运行时实现。它有两种用法：与同名 `.ctm` 配对的声明覆盖层，以及只有声明文件的独立类型声明模块。编辑器还会把核心与内建神谕汇总成只读虚拟文档 `builtins.d.ctm` 用于跳转和 hover。
+`.d.ctm` 是 Castam 的声明文件，承担类似 TypeScript `.d.ts` 的职责，只描述类型、接口和签名，不包含运行时实现。它有两种用法：与同名 `.ctm` 配对的声明覆盖层，以及只有声明文件的独立类型声明模块。编辑器还会把内建核心类型汇总成只读虚拟文档 `builtins.d.ctm` 用于跳转和 hover。
 
 `oracle` 只是写在 `=` 右侧的实现来源标记（`Name: Type = oracle` 或分离签名 `Name = oracle`），可以写在普通 `.ctm` 模块，也可以写在 `.d.ctm` 声明文件。`oracle` 声明的名字必须是普通标识符，不能带点。
 
 ### 配对声明覆盖层
 
-同名的 `shape.d.ctm` 与 `shape.ctm` 属于同一个模块 `shape`。声明文件中的类型定义、接口、神谕声明和环境签名对 `shape.ctm` 可见，默认不导出，模块导出仍由 `shape.ctm` 的 `export` 与 `export impl` 决定：
+同名的 `shape.d.ctm` 与 `shape.ctm` 属于同一个模块 `shape`。声明文件中的类型定义、接口、神谕声明和环境签名对 `shape.ctm` 可见，默认不导出，模块导出仍由 `shape.ctm` 的 `export` 决定（模块内的 `impl` 随模块默认导出）：
 
 ```ctm
 // shape.d.ctm
@@ -249,7 +249,7 @@ export { Shape, ShapeShow, area }
 
 ### 允许与禁止的内容
 
-`.d.ctm` 允许包含文档注释和普通注释、`Name: Type = oracle` 神谕声明（或同文件前置 `Name: Type` 配对的 `Name = oracle`）、无体环境签名 `name: Type`、类型定义（`choice`、`newtype`、组合类型、类型别名、类型族和 `interface`）以及仅包含类型定义的顶层 `mutual { ... }` 块；独立声明模块还允许 `import`、`export` 与 `export impl`。配对覆盖层中可以写 `import` 引用其他模块导出的类型和接口，但不能写 `export` 或 `export impl`。
+`.d.ctm` 允许包含文档注释和普通注释、`Name: Type = oracle` 神谕声明（或同文件前置 `Name: Type` 配对的 `Name = oracle`）、无体环境签名 `name: Type`、类型定义（`choice`、`newtype`、组合类型、类型别名、类型族和 `interface`）以及仅包含类型定义的顶层 `mutual { ... }` 块，独立声明模块还允许 `import` 与 `export`。配对覆盖层中可以写 `import` 引用其他模块导出的类型和接口，但不能写 `export`。
 
 `.d.ctm` 不允许普通顶层值定义 `name = expression`（`name = oracle` 与前置签名配对除外）、递归值定义 `name <- expression`、`impl` 实例块（包括 `mutual` 块内的运行时定义与 `impl`）、运行时函数体、lambda 值或模式匹配实现。类型级定义可以有类型体，例如 `Color = choice { Red, Green }` 和 `TypeFun <- (A: Type) => choice { Box(A) }`。非法声明统一报 `:invalid-declaration`，span 指向对应顶层项。
 

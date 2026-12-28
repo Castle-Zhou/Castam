@@ -20,7 +20,7 @@ lst: List(Int) = [1, 2, 3]
 
 可以发现，`[ ... ]` 语法在 Castam 中既可以用来创建数组，也可以用来创建向量和列表，具体类型由上下文决定。`Array(3, Int)` 和 `Vect(3, Int)` 的字面量必须正好三个元素。长度不对会报错。
 
-`Array` 字面量会先构造 `Vect`，再走 `arrayFromVect`。
+`Array` 字面量会先构造 `Vect`，再经由底层数组原语转为 `Array`。
 
 如果上下文不够，可以用 `as` 消歧：
 
@@ -36,7 +36,7 @@ lst: List(Int) = [1, 2, 3]
 
 ## 神谕 API
 
-对数组的底层操作由 prelude 中的顶层神谕函数提供，常用用户 API 封装在标准库模块 `std:array` 中：
+对数组的底层神谕集中在标准库内部模块 `std:primitive` 中，公开的用户 API 封装在 `std:array` 模块里：
 
 ```ctm
 // std:array（导入：Arr = import("std:array")）
@@ -55,7 +55,7 @@ concat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->
   Array(plus(n, m), A)
 ```
 
-`std:array` 中的 `fromVect`、`toVect`、`at`、`modify`、`slice` 分别转发到 prelude 顶层神谕 `arrayFromVect`、`arrayToVect`、`arrayAt`、`arrayModify`、`arraySlice`，另提供纯函数 `getAt`、`concat` 和别名 `length`（指向 `lengthArray`）。因为 `std:array` 的 `getAt`、`concat` 与 prelude 的 `List` 同名函数重名，通常用限定导入 `Arr = import("std:array")`。`length` 这种跨类型的能力也可以走 `Sized` 接口。
+`std:array` 中的 `fromVect`、`toVect`、`at`、`modify`、`slice` 分别包装底层数组原语，另提供纯函数 `getAt`、`concat` 和别名 `length`（指向 prelude 的 `lengthArray`）。因为 `std:array` 的 `getAt`、`concat` 与 prelude 的 `List` 同名函数重名，通常用限定导入 `Arr = import("std:array")`。`length` 这种跨类型的能力也可以走 `Sized` 接口。
 
 `Arr.slice` 的 `start` 用 `Fin(n)` 保证起点在界内，`len` 可能越界，所以返回 `Maybe`。`Arr.concat` 的长度是 `plus(n, m)`。
 
@@ -113,13 +113,13 @@ integerToFin(6, 5) // None
 integerToFin(-1, 5) // None
 ```
 
-把 `Int` 下标转换成 `Fin(n)`，再用 `arrayAt` 读取数组，就得到了 `std:array` 中的 `getAt`（纯 `.ctm` 函数，`integerToFin` 也是纯 `.ctm` 递归函数）：
+把 `Int` 下标转换成 `Fin(n)`，再用 `Arr.at` 读取数组，就得到了 `std:array` 中的 `getAt`（纯 `.ctm` 函数，`integerToFin` 也是纯 `.ctm` 递归函数）：
 
 ```ctm
 arrayGetAt: <A: Type, n: Nat>(arr: Array(n, A), i: Int) -> Maybe(A)
 arrayGetAt = <A: Type, n: Nat>(arr, i) =>
   match (integerToFin(i, n)) {
-    @Some(fi) => Some(arrayAt(arr, fi)),
+    @Some(fi) => Some(Arr.at(arr, fi)),
     @None => None
   }
 

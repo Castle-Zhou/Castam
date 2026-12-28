@@ -846,11 +846,11 @@ main: (Point) -> Int = p =>
            (multiple-value-bind (program diagnostics)
                (castam::parse-source-recovering source)
              (is (null diagnostics))
-             (is (find "addInt"
+             (is (find "Int"
                        (castam::surface-program-items program)
                        :key (lambda (item)
-                              (when (castam::surface-oracle-p item)
-                                (castam::surface-oracle-name item)))
+                              (when (castam::surface-signature-p item)
+                                (castam::surface-signature-name item)))
                        :test #'string=)))
            (dolist (name '("Int" "Type"))
              (let ((entry
@@ -908,7 +908,7 @@ main: (Point) -> Int = p =>
                       (equal "textDocument/publishDiagnostics"
                              (castam::json-object-get message "method")))
                     messages)))
-             (dolist (entry '((1 "prelude.ctm") (2 "builtins.d.ctm")))
+             (dolist (entry '((1 "primitive.ctm") (2 "builtins.d.ctm")))
                (let* ((id (first entry))
                       (expected-file (second entry))
                       (response
@@ -1851,7 +1851,7 @@ export { double }"))
                        (funcall by-id 5) "result"))
                     (locations (castam::json-array-items prelude-result)))
                (is (plusp (length locations)))
-               (is (search "prelude.ctm"
+               (is (search "primitive.ctm"
                            (castam::json-object-get
                             (first locations) "uri"))))))
       (uiop:delete-directory-tree root :validate t
@@ -2573,7 +2573,7 @@ f: LocalMaybe -> Int = x => x |> (
                 1 "textDocument/hover"
                 (castam::lsp-json-object
                  "textDocument" (castam::lsp-json-object "uri" uri)
-                 "position" (lsp-test-position-of source "Vect(k, A)")))
+                 "position" (lsp-test-position-of source "Vect(n, A)")))
                (lsp-test-request 999 "shutdown")
                (lsp-test-notification "exit")))
            (declare (ignore code))
@@ -2628,7 +2628,7 @@ f: LocalMaybe -> Int = x => x |> (
                   1 "textDocument/hover"
                   (castam::lsp-json-object
                    "textDocument" (castam::lsp-json-object "uri" uri)
-                   "position" (lsp-test-position-of source "addInt:")))
+                   "position" (lsp-test-position-of source "Int:")))
                  (lsp-test-request 999 "shutdown")
                  (lsp-test-notification "exit")))
              (declare (ignore code))
@@ -2658,7 +2658,7 @@ f: LocalMaybe -> Int = x => x |> (
                             :test #'equal))
                     (hover (castam::json-object-get response "result")))
                (is (not (null hover)))
-               (is (search "addInt"
+               (is (search "Int"
                            (castam::json-object-get
                             (castam::json-object-get hover "contents")
                             "value")))))
@@ -3719,7 +3719,7 @@ lessTest: (Int, Int) -> Bool = (a, b) => a < b"))
                       (impl-line
                         (position-if
                          (lambda (line)
-                           (search "less = (x, y) => ltInt(x, y)" line))
+                           (search "less = (x, y) => Prim.ltInt(x, y)" line))
                          prelude-lines))
                       (impl-character
                         (search "less" (nth impl-line prelude-lines))))
@@ -4324,8 +4324,8 @@ update: Box -> Box = base => { ...base, width = seed }
          (server (castam::make-lsp-server :root-path root))
          (file (merge-pathnames "main.ctm" root))
          (uri (castam::lsp-file-uri file))
-         (source "floor: Float -> Int
-floor = floatFloor
+         (source "toNat: Int -> Nat
+toNat = intMeasure
 
 useReader: affine Reader -> affine Reader
 useReader = r => r
@@ -4354,7 +4354,7 @@ useReader = r => r
                   1 "textDocument/definition"
                   (castam::lsp-json-object
                    "textDocument" (castam::lsp-json-object "uri" uri)
-                   "position" (lsp-test-position-of source "floatFloor")))
+                   "position" (lsp-test-position-of source "intMeasure")))
                  (lsp-test-request
                   2 "textDocument/definition"
                   (castam::lsp-json-object
@@ -4377,7 +4377,7 @@ useReader = r => r
                       (location (first locations)))
                  (is (= 1 (length locations)))
                  (is (and location
-                          (search "prelude.ctm"
+                          (search "primitive.ctm"
                                   (castam::json-object-get location "uri"))))))
              (let* ((response (lsp-test-response-by-id messages 3))
                     (data (castam::json-array-items

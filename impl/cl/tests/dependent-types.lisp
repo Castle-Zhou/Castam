@@ -507,6 +507,7 @@ bad = (n) => loop(n)"))
             (kind (castam::core-definition-kind definition))
             (body (castam::core-definition-body definition)))
         (when (and (castam::core-definition-total-p definition)
+                   (not (string= id "std:primitive:$export"))
                    (member kind '(:function :recursive-function :alias)))
           (incf checked)
           (let ((ids

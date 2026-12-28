@@ -1154,10 +1154,14 @@ main: () -> Int = () => f(None as LocalMaybe)")))
   do (io) {
     if False then os.print(\"a\", io) else os.print(\"b\", io)
   }")
-  (elab-ok "main: Seed -> { result: Int, seed: Seed } = seed =>
-  do (seed) {
-    let! x = seedNext(seed) in
-    seedNext(seed)
+  (elab-ok "State = newtype Int
+stepState: State -> { result: Int, state: State } = s =>
+  let n = s as Int in
+  { result = n, state = (n + 1) as State }
+main: State -> { result: Int, state: State } = state =>
+  do (state) {
+    let! x = stepState(state) in
+    stepState(state)
   }")
   (elab-ok "f: (String, affine IO) -> affine IO = oracle
 main: affine IO -> affine IO = io =>

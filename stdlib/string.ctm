@@ -1,51 +1,53 @@
+Prim = import("std:primitive")
+
 length: String -> Nat
-length = stringLength
+length = Prim.stringLength
 
 charAt: (String, Nat) -> Maybe(Char)
-charAt = stringCharAt
+charAt = Prim.stringCharAt
 
 toChars: String -> List(Char)
-toChars = stringToChars
+toChars = Prim.stringToChars
 
 fromChars: List(Char) -> String
-fromChars = stringFromChars
+fromChars = Prim.stringFromChars
 
 substring: (String, Nat, Nat) -> String
-substring = stringSubstring
+substring = Prim.stringSubstring
 
 lines: String -> List(String)
-lines = stringLines
+lines = Prim.stringLines
 
 words: String -> List(String)
-words = stringWords
+words = Prim.stringWords
 
 split: (String, String) -> List(String)
-split = stringSplit
+split = Prim.stringSplit
 
 join: (List(String), String) -> String
-join = stringJoin
+join = Prim.stringJoin
 
 trim: String -> String
-trim = stringTrim
+trim = Prim.stringTrim
 
 startsWith: (String, String) -> Bool
-startsWith = stringStartsWith
+startsWith = Prim.stringStartsWith
 
 endsWith: (String, String) -> Bool
-endsWith = stringEndsWith
+endsWith = Prim.stringEndsWith
 
 toUpper: String -> String
-toUpper = stringToUpper
+toUpper = Prim.stringToUpper
 
 toLower: String -> String
-toLower = stringToLower
+toLower = Prim.stringToLower
 
 stringStartsWithChars: (List(Char), List(Char)) -> Bool
 stringStartsWithChars <-
   (@Nil, _) => True
   <| (@Cons(_, _), @Nil) => False
   <| (@Cons(a, as), @Cons(b, bs)) =>
-    if eqChar(a, b) then stringStartsWithChars(as, bs) else False
+    if a == b then stringStartsWithChars(as, bs) else False
 
 stringIndexOfChars: (List(Char), List(Char), Nat) -> Maybe(Nat)
 stringIndexOfChars <- (needle, haystack, index) =>
@@ -77,45 +79,55 @@ stringLastIndexOfFrom <- (needle, haystack, index, found) =>
 
 stringIndexOf: (String, String) -> Maybe(Nat)
 stringIndexOf = (haystack, needle) =>
-  stringIndexOfChars(stringToChars(needle), stringToChars(haystack), Z)
+  stringIndexOfChars(
+    Prim.stringToChars(needle),
+    Prim.stringToChars(haystack),
+    Z
+  )
 
 lastIndexOf: (String, String) -> Maybe(Nat)
 lastIndexOf = (haystack, needle) =>
-  stringLastIndexOfFrom(stringToChars(needle), stringToChars(haystack), Z, None)
+  stringLastIndexOfFrom(
+    Prim.stringToChars(needle),
+    Prim.stringToChars(haystack),
+    Z,
+    None
+  )
 
 replace: (String, String, String) -> String
 replace = (haystack, needle, replacement) =>
-  stringJoin(stringSplit(haystack, needle), replacement)
+  Prim.stringJoin(Prim.stringSplit(haystack, needle), replacement)
 
 repeat: (String, Nat) -> String
-repeat = (text, count) => stringJoin(replicateList<String>(count, text), "")
+repeat = (text, count) =>
+  Prim.stringJoin(replicateList<String>(count, text), "")
 
 padStart: (String, Nat, String) -> String
 padStart = (text, width, pad) =>
-  let textLen = stringLength(text) in
-  if !lessNat(textLen, width) then
+  let textLen = Prim.stringLength(text) in
+  if !(textLen < width) then
     text
-  else if !lessNat(Z, stringLength(pad)) then
+  else if !(Z < Prim.stringLength(pad)) then
     text
   else
     let needed = natSub(width, textLen) in
     let chunk = repeat(pad, needed) in
-    stringSubstring(chunk, Z, needed) + text
+    Prim.stringSubstring(chunk, Z, needed) + text
 
 padEnd: (String, Nat, String) -> String
 padEnd = (text, width, pad) =>
-  let textLen = stringLength(text) in
-  if !lessNat(textLen, width) then
+  let textLen = Prim.stringLength(text) in
+  if !(textLen < width) then
     text
-  else if !lessNat(Z, stringLength(pad)) then
+  else if !(Z < Prim.stringLength(pad)) then
     text
   else
     let needed = natSub(width, textLen) in
     let chunk = repeat(pad, needed) in
-    text + stringSubstring(chunk, Z, needed)
+    text + Prim.stringSubstring(chunk, Z, needed)
 
 stringConcat: List(String) -> String
-stringConcat = xs => stringJoin(xs, "")
+stringConcat = xs => Prim.stringJoin(xs, "")
 
 export {
   length,
@@ -132,7 +144,7 @@ export {
   endsWith,
   toUpper,
   toLower,
-  contains = stringContains,
+  contains = Prim.stringContains,
   indexOf = stringIndexOf,
   lastIndexOf,
   replace,

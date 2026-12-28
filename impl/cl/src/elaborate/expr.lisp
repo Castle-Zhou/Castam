@@ -79,23 +79,13 @@
             :context context)
            (values core type)))
         (t
-         (let ((oracle-id
-                 (cdr (assoc name *builtin-oracle-names* :test #'string=))))
-           (if oracle-id
-               (let* ((core (make-core-global :id oracle-id :span span))
-                      (type (infer-core-term global-env context core)))
+         (multiple-value-bind (method-core method-type found)
+             (elaborate-method-reference state context name)
+           (if found
+               (progn
                  (record-semantic-occurrence
                   state :name name :span span
-                  :target-kind :oracle :target-id oracle-id :type type
-                  :context context)
-                 (values core type))
-               (multiple-value-bind (method-core method-type found)
-                   (elaborate-method-reference state context name)
-                 (if found
-                     (progn
-                       (record-semantic-occurrence
-                        state :name name :span span
-                        :target-kind :method :target-id name
+                  :target-kind :method :target-id name
                         :type method-type
                         :context context)
                        (values method-core method-type))
@@ -112,7 +102,7 @@
                                 (format nil "unknown name ~S" name))
                             node
                             :details (list :name name
-                                           :suggestions suggestions)))))))))))))
+                                           :suggestions suggestions)))))))))))
 
 (defun elaborate-literal-infer (state context node)
   (let* ((core (make-core-literal
@@ -2483,8 +2473,7 @@
         (let ((target
                 (or (lookup-surface-global
                      (elaboration-state-names state) key)
-                    (cdr (assoc key *builtin-type-names* :test #'string=))
-                    (cdr (assoc key *builtin-oracle-names* :test #'string=)))))
+                    (cdr (assoc key *builtin-type-names* :test #'string=)))))
           (when target
             (let* ((core (make-core-global :id target
                                            :span (surface-span node)))

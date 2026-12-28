@@ -865,21 +865,30 @@ main: () -> Maybe(Int) = () => I.parse(\"+8\")"))))
 (test modules-pure-prng-oracle
   (is (equal "13679457532755275413"
              (modules-format-project
-              "Sd = import(\"std:seed\")
+              "Sd @ { Seed } = import(\"std:seed\")
 first: { result: Int, seed: Seed } = Sd.next(Sd.fromInt(42))
 main: () -> Int = () => first.result")))
   (is (equal "0"
              (modules-format-project
-              "Sd = import(\"std:seed\")
+              "Sd @ { Seed } = import(\"std:seed\")
 first: { result: Int, seed: Seed } = Sd.next(Sd.fromInt(42))
 second: { result: Int, seed: Seed } = Sd.next(Sd.fromInt(42))
 main: () -> Int = () => first.result - second.result")))
   (is (equal "2949826092126892291"
              (modules-format-project
-              "Sd = import(\"std:seed\")
+              "Sd @ { Seed } = import(\"std:seed\")
 first: { result: Int, seed: Seed } = Sd.next(Sd.fromInt(42))
 second: { result: Int, seed: Seed } = Sd.next(first.seed)
-main: () -> Int = () => second.result"))))
+main: () -> Int = () => second.result")))
+  ;; User modules cannot import internal std:primitive.
+  (let* ((root (modules-make-project
+                "main"
+                "P = import(\"std:primitive\")
+main: () -> Int = () => P.addInt(1, 2)"))
+         (result (unwind-protect
+                      (castam:check-project root :module "main")
+                   (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+    (is (eq :internal-module (modules-diagnostic-code result)))))
 
 (test modules-os-readline-and-random
   (let* ((input (make-string-input-stream (format nil "line~%")))
@@ -1218,8 +1227,9 @@ main: () -> Bool = () => eq(b, b)"))
 (test modules-project-manifest-evaluation-and-search-roots
   (let* ((root (modules-temp-directory)))
     (modules-write-file root "meta.ctm"
-                       "flag: String = \"demo\"
-count: Int = let @Some(n) = intParse(\"7\") else 0 in n
+                       "IntMod = import(\"std:int\")
+flag: String = \"demo\"
+count: Int = let @Some(n) = IntMod.parse(\"7\") else 0 in n
 export { flag, count }")
     (modules-write-file root "project.ctm"
                        "@{ flag, count } = import(\"meta\")
@@ -1227,7 +1237,7 @@ export {
   name = flag,
   root = \"proj\",
   lib = [{ name = \"lib\", path = \"lib\" }],
-  main = if eqInt(count, 7) then \"src/main.ctm\" else \"missing.ctm\",
+  main = if count == 7 then \"src/main.ctm\" else \"missing.ctm\",
   entry = \"main\"
 }")
     (modules-write-file root "proj/src/main.ctm"

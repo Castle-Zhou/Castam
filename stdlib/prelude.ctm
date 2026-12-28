@@ -1,170 +1,4 @@
-List <- (A: Type) => choice { Nil, Cons(A, List(A)) }
-
-Void = choice {}
-
-Maybe = (A: Type) => choice { Some(A), None }
-
-Result = (A: Type, E: Type) => choice { Err(E), Ok(A) }
-
-IOError = choice {
-  NotFound(String),
-  PermissionDenied(String),
-  InvalidPath(String),
-  IoFailure(String)
-}
-
-ReadLine = choice {
-  Line(String),
-  Eof,
-  Failed(IOError)
-}
-
-Reader: Type = oracle
-
-Writer: Type = oracle
-
-readerReadLine: (affine Reader, affine IO) -> {
-  result: ReadLine,
-  reader: affine Reader,
-  io: affine IO
-} = oracle
-
-readerReadAll: (affine Reader, affine IO) -> {
-  result: Result(String, IOError),
-  reader: affine Reader,
-  io: affine IO
-} = oracle
-
-readerReadAllLines: (affine Reader, affine IO) -> {
-  result: Result(List(String), IOError),
-  reader: affine Reader,
-  io: affine IO
-} = oracle
-
-readerClose: (affine Reader, affine IO) -> {
-  result: Result(Unit, IOError),
-  io: affine IO
-} = oracle
-
-writerWriteString: (affine Writer, String, affine IO) -> {
-  result: Result(Unit, IOError),
-  writer: affine Writer,
-  io: affine IO
-} = oracle
-
-writerWriteLine: (affine Writer, String, affine IO) -> {
-  result: Result(Unit, IOError),
-  writer: affine Writer,
-  io: affine IO
-} = oracle
-
-writerFlush: (affine Writer, affine IO) -> {
-  result: Result(Unit, IOError),
-  writer: affine Writer,
-  io: affine IO
-} = oracle
-
-writerClose: (affine Writer, affine IO) -> {
-  result: Result(Unit, IOError),
-  io: affine IO
-} = oracle
-
-OpenReaderResult = choice {
-  OpenedReader(affine Reader),
-  OpenReaderFailed(IOError)
-}
-
-OpenWriterResult = choice {
-  OpenedWriter(affine Writer),
-  OpenWriterFailed(IOError)
-}
-
-OSState = choice {
-  newtype Ready,
-  newtype Running,
-  newtype Done
-}
-
-OSWorld = World(OSState)
-
-osPrint: (String, affine IO) -> { result: Unit, io: affine IO } = oracle
-
-osReadLine: affine IO -> { result: ReadLine, io: affine IO } = oracle
-
-osRandomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO } = oracle
-
-osStart: affine OSWorld(Ready) -> {
-  world: affine OSWorld(Running),
-  io: affine IO,
-  args: List(String)
-} = oracle
-
-osExit: (affine OSWorld(Running), affine IO) -> affine OSWorld(Done) = oracle
-
-osExitWithCode: (affine OSWorld(Running), Int, affine IO) ->
-  affine OSWorld(Done) = oracle
-
-osExitFailure: (affine OSWorld(Running), Int, affine IO) ->
-  affine OSWorld(Done) = oracle
-
-osStdin: affine IO -> { reader: affine Reader, io: affine IO } = oracle
-
-osStdout: affine IO -> { writer: affine Writer, io: affine IO } = oracle
-
-osStderr: affine IO -> { writer: affine Writer, io: affine IO } = oracle
-
-osOpenRead: (String, affine IO) -> {
-  result: OpenReaderResult,
-  io: affine IO
-} = oracle
-
-osOpenWrite: (String, affine IO) -> {
-  result: OpenWriterResult,
-  io: affine IO
-} = oracle
-
-osOpenAppend: (String, affine IO) -> {
-  result: OpenWriterResult,
-  io: affine IO
-} = oracle
-
-osReadFile: (String, affine IO) -> {
-  result: Result(String, IOError),
-  io: affine IO
-} = oracle
-
-osWriteFile: (String, String, affine IO) -> {
-  result: Result(Unit, IOError),
-  io: affine IO
-} = oracle
-
-osAppendFile: (String, String, affine IO) -> {
-  result: Result(Unit, IOError),
-  io: affine IO
-} = oracle
-
-osExists: (String, affine IO) -> {
-  result: Result(Bool, IOError),
-  io: affine IO
-} = oracle
-
-osListDir: (String, affine IO) -> {
-  result: Result(List(String), IOError),
-  io: affine IO
-} = oracle
-
-osGetEnv: (String, affine IO) -> {
-  result: Maybe(String),
-  io: affine IO
-} = oracle
-
-osCurrentTimeMillis: affine IO -> { result: Int, io: affine IO } = oracle
-
-osPrintErr: (String, affine IO) -> { result: Unit, io: affine IO } = oracle
-
-osPrintLine: (String, affine IO) -> { result: Unit, io: affine IO } = oracle
-
-osPrintLineErr: (String, affine IO) -> { result: Unit, io: affine IO } = oracle
+Prim = import("std:primitive")
 
 OS = {
   print: (String, affine IO) -> { result: Unit, io: affine IO },
@@ -259,145 +93,48 @@ OS = {
 }
 
 os: OS = {
-  print = osPrint,
-  readLine = osReadLine,
-  randomInt = osRandomInt,
-  start = osStart,
-  exit = osExit,
-  exitWithCode = osExitWithCode,
-  exitFailure = osExitFailure,
-  stdin = osStdin,
-  stdout = osStdout,
-  stderr = osStderr,
-  openRead = osOpenRead,
-  openWrite = osOpenWrite,
-  openAppend = osOpenAppend,
-  readFile = osReadFile,
-  writeFile = osWriteFile,
-  appendFile = osAppendFile,
-  exists = osExists,
-  listDir = osListDir,
-  getEnv = osGetEnv,
-  currentTimeMillis = osCurrentTimeMillis,
-  printErr = osPrintErr,
-  println = osPrintLine,
-  printlnErr = osPrintLineErr,
+  print = Prim.osPrint,
+  readLine = Prim.osReadLine,
+  randomInt = Prim.osRandomInt,
+  start = Prim.osStart,
+  exit = Prim.osExit,
+  exitWithCode = Prim.osExitWithCode,
+  exitFailure = Prim.osExitFailure,
+  stdin = Prim.osStdin,
+  stdout = Prim.osStdout,
+  stderr = Prim.osStderr,
+  openRead = Prim.osOpenRead,
+  openWrite = Prim.osOpenWrite,
+  openAppend = Prim.osOpenAppend,
+  readFile = Prim.osReadFile,
+  writeFile = Prim.osWriteFile,
+  appendFile = Prim.osAppendFile,
+  exists = Prim.osExists,
+  listDir = Prim.osListDir,
+  getEnv = Prim.osGetEnv,
+  currentTimeMillis = Prim.osCurrentTimeMillis,
+  printErr = Prim.osPrintErr,
+  println = Prim.osPrintLine,
+  printlnErr = Prim.osPrintLineErr,
   reader = {
-    readLine = readerReadLine,
-    readAll = readerReadAll,
-    readAllLines = readerReadAllLines,
-    close = readerClose
+    readLine = Prim.readerReadLine,
+    readAll = Prim.readerReadAll,
+    readAllLines = Prim.readerReadAllLines,
+    close = Prim.readerClose
   },
   writer = {
-    writeString = writerWriteString,
-    writeLine = writerWriteLine,
-    flush = writerFlush,
-    close = writerClose
+    writeString = Prim.writerWriteString,
+    writeLine = Prim.writerWriteLine,
+    flush = Prim.writerFlush,
+    close = Prim.writerClose
   }
 }
-
-Vect: (Nat, Type) -> Type
-Vect <-
-  (@Z, A) => choice { Nil }
-  <| (@S(k), A) => choice { Cons(A, Vect(k, A)) }
-
-Fin: Nat -> Type
-Fin <- @Z => Void <| @S(k) => newtype choice { newtype FZ, newtype FS(Fin(k)) }
-
-Array: (Nat, Type) -> Type = oracle
-
-arrayFromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A) = oracle
-
-arrayToVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A) = oracle
-
-arrayAt: <A: Type, n: erase Nat>(Array(n, A), Fin(n)) -> A = oracle
-
-arrayModify: <A: Type, n: erase Nat>(Array(n, A), Fin(n), A) ->
-  Array(n, A) = oracle
-
-arraySlice: <A: Type, n: Nat>(arr: Array(n, A), start: Fin(n), len: Nat) ->
-  Maybe(Array(len, A)) = oracle
-
-intParse: String -> Maybe(Int) = oracle
-
-floatParse: String -> Maybe(Float) = oracle
-
-floatFloor: Float -> Int = oracle
-
-floatCeil: Float -> Int = oracle
-
-floatRound: Float -> Int = oracle
-
-Seed: Type = oracle
-
-seedFromInt: Int -> Seed = oracle
-
-seedNext: Seed -> { result: Int, seed: Seed } = oracle
-
-Actor: (M: Type) -> Type = oracle
-
-Join: (S: Type) -> Type = oracle
-
-Sender: (A: Type) -> Type = oracle
-
-Receiver: (A: Type) -> Type = oracle
-
-spawn: <S: Type, M: Type>(
-  linear S,
-  linear ((linear S, linear M, affine IO) ->
-    linear { state: linear S, io: affine IO }),
-  affine IO
-) -> { io: affine IO, actor: Actor(M), join: linear Join(S) } = oracle
-
-actorSend: <M: Type>(Actor(M), linear M, affine IO) -> {
-  result: choice { Sent, Closed(linear M) },
-  io: affine IO
-} = oracle
-
-actorStop: <M: Type>(Actor(M), affine IO) -> affine IO = oracle
-
-actorJoin: <S: Type>(linear Join(S), affine IO) -> {
-  state: linear S,
-  io: affine IO
-} = oracle
-
-channel: <A: Type | Unrestricted(A)>(Nat, affine IO) -> {
-  tx: affine Sender(A),
-  rx: affine Receiver(A),
-  io: affine IO
-} = oracle
-
-channelSend: <A: Type | Unrestricted(A)>(affine Sender(A), A, affine IO) -> {
-  result: choice { Sent, Closed },
-  tx: affine Sender(A),
-  io: affine IO
-} = oracle
-
-channelRecv: <A: Type | Unrestricted(A)>(affine Receiver(A), affine IO) -> {
-  result: choice { Msg(A), Closed },
-  rx: affine Receiver(A),
-  io: affine IO
-} = oracle
 
 eqBool: (Bool, Bool) -> Bool
 eqBool = (a, b) => if a then b else if b then False else True
 
 showBool: Bool -> String
 showBool = b => if b then "True" else "False"
-
-eqString: (String, String) -> Bool = oracle
-
-ltString: (String, String) -> Bool = oracle
-
-concatString: (String, String) -> String = oracle
-
-formatFloatFixed: (Float, Nat) -> String = oracle
-
-eqChar: (Char, Char) -> Bool = oracle
-
-ltChar: (Char, Char) -> Bool = oracle
-
-showChar: Char -> String = oracle
 
 cong: <A: Type, B: Type, x: A, y: A>(f: A -> B, p: erase Equal(x, y)) ->
   Equal(f(x), f(y))
@@ -429,15 +166,15 @@ Div = interface (A: Type) => { div: (A, A) -> A }
 Mod = interface (A: Type) => { mod: (A, A) -> A }
 
 impl Eq(Int) = {
-  eq = (x, y) => eqInt(x, y)
+  eq = (x, y) => Prim.eqInt(x, y)
 }
 
 impl Eq(Float) = {
-  eq = (x, y) => eqFloat(x, y)
+  eq = (x, y) => Prim.eqFloat(x, y)
 }
 
 impl Eq(String) = {
-  eq = (x, y) => eqString(x, y)
+  eq = (x, y) => Prim.eqString(x, y)
 }
 
 impl Eq(Bool) = {
@@ -445,163 +182,163 @@ impl Eq(Bool) = {
 }
 
 impl Ord(Int) = {
-  less = (x, y) => ltInt(x, y)
+  less = (x, y) => Prim.ltInt(x, y)
 }
 
 impl Ord(Float) = {
-  less = (x, y) => ltFloat(x, y)
+  less = (x, y) => Prim.ltFloat(x, y)
 }
 
 impl Ord(String) = {
-  less = (x, y) => ltString(x, y)
+  less = (x, y) => Prim.ltString(x, y)
 }
 
 impl Add(Int) = {
-  add = (x, y) => addInt(x, y)
+  add = (x, y) => Prim.addInt(x, y)
 }
 
 impl Add(Float) = {
-  add = (x, y) => addFloat(x, y)
+  add = (x, y) => Prim.addFloat(x, y)
 }
 
 impl Add(String) = {
-  add = (x, y) => concatString(x, y)
+  add = (x, y) => Prim.concatString(x, y)
 }
 
 impl Mul(Int) = {
-  mul = (x, y) => mulInt(x, y)
+  mul = (x, y) => Prim.mulInt(x, y)
 }
 
 impl Mul(Float) = {
-  mul = (x, y) => mulFloat(x, y)
+  mul = (x, y) => Prim.mulFloat(x, y)
 }
 
 impl Neg(Int) = {
-  neg = x => negInt(x)
+  neg = x => Prim.negInt(x)
 }
 
 impl Neg(Float) = {
-  neg = x => negFloat(x)
+  neg = x => Prim.negFloat(x)
 }
 
 impl Div(Int) = {
-  div = (x, y) => divInt(x, y)
+  div = (x, y) => Prim.divInt(x, y)
 }
 
 impl Div(Float) = {
-  div = (x, y) => divFloat(x, y)
+  div = (x, y) => Prim.divFloat(x, y)
 }
 
 impl Mod(Int) = {
-  mod = (x, y) => modInt(x, y)
+  mod = (x, y) => Prim.modInt(x, y)
 }
 
 impl Eq(Int8) = {
-  eq = (x, y) => eqInt8(x, y)
+  eq = (x, y) => Prim.eqInt8(x, y)
 }
 
 impl Eq(Int16) = {
-  eq = (x, y) => eqInt16(x, y)
+  eq = (x, y) => Prim.eqInt16(x, y)
 }
 
 impl Eq(Int32) = {
-  eq = (x, y) => eqInt32(x, y)
+  eq = (x, y) => Prim.eqInt32(x, y)
 }
 
 impl Eq(Int64) = {
-  eq = (x, y) => eqInt64(x, y)
+  eq = (x, y) => Prim.eqInt64(x, y)
 }
 
 impl Eq(UInt8) = {
-  eq = (x, y) => eqUInt8(x, y)
+  eq = (x, y) => Prim.eqUInt8(x, y)
 }
 
 impl Eq(UInt16) = {
-  eq = (x, y) => eqUInt16(x, y)
+  eq = (x, y) => Prim.eqUInt16(x, y)
 }
 
 impl Eq(UInt32) = {
-  eq = (x, y) => eqUInt32(x, y)
+  eq = (x, y) => Prim.eqUInt32(x, y)
 }
 
 impl Eq(UInt64) = {
-  eq = (x, y) => eqUInt64(x, y)
+  eq = (x, y) => Prim.eqUInt64(x, y)
 }
 
 impl Eq(Float32) = {
-  eq = (x, y) => eqFloat32(x, y)
+  eq = (x, y) => Prim.eqFloat32(x, y)
 }
 
 impl Ord(Int8) = {
-  less = (x, y) => ltInt8(x, y)
+  less = (x, y) => Prim.ltInt8(x, y)
 }
 
 impl Ord(Int16) = {
-  less = (x, y) => ltInt16(x, y)
+  less = (x, y) => Prim.ltInt16(x, y)
 }
 
 impl Ord(Int32) = {
-  less = (x, y) => ltInt32(x, y)
+  less = (x, y) => Prim.ltInt32(x, y)
 }
 
 impl Ord(Int64) = {
-  less = (x, y) => ltInt64(x, y)
+  less = (x, y) => Prim.ltInt64(x, y)
 }
 
 impl Ord(UInt8) = {
-  less = (x, y) => ltUInt8(x, y)
+  less = (x, y) => Prim.ltUInt8(x, y)
 }
 
 impl Ord(UInt16) = {
-  less = (x, y) => ltUInt16(x, y)
+  less = (x, y) => Prim.ltUInt16(x, y)
 }
 
 impl Ord(UInt32) = {
-  less = (x, y) => ltUInt32(x, y)
+  less = (x, y) => Prim.ltUInt32(x, y)
 }
 
 impl Ord(UInt64) = {
-  less = (x, y) => ltUInt64(x, y)
+  less = (x, y) => Prim.ltUInt64(x, y)
 }
 
 impl Ord(Float32) = {
-  less = (x, y) => ltFloat32(x, y)
+  less = (x, y) => Prim.ltFloat32(x, y)
 }
 
 impl Add(Int8) = {
-  add = (x, y) => addInt8(x, y)
+  add = (x, y) => Prim.addInt8(x, y)
 }
 
 impl Add(Int16) = {
-  add = (x, y) => addInt16(x, y)
+  add = (x, y) => Prim.addInt16(x, y)
 }
 
 impl Add(Int32) = {
-  add = (x, y) => addInt32(x, y)
+  add = (x, y) => Prim.addInt32(x, y)
 }
 
 impl Add(Int64) = {
-  add = (x, y) => addInt64(x, y)
+  add = (x, y) => Prim.addInt64(x, y)
 }
 
 impl Add(UInt8) = {
-  add = (x, y) => addUInt8(x, y)
+  add = (x, y) => Prim.addUInt8(x, y)
 }
 
 impl Add(UInt16) = {
-  add = (x, y) => addUInt16(x, y)
+  add = (x, y) => Prim.addUInt16(x, y)
 }
 
 impl Add(UInt32) = {
-  add = (x, y) => addUInt32(x, y)
+  add = (x, y) => Prim.addUInt32(x, y)
 }
 
 impl Add(UInt64) = {
-  add = (x, y) => addUInt64(x, y)
+  add = (x, y) => Prim.addUInt64(x, y)
 }
 
 impl Add(Float32) = {
-  add = (x, y) => addFloat32(x, y)
+  add = (x, y) => Prim.addFloat32(x, y)
 }
 
 impl Num(Int) = {
@@ -609,228 +346,184 @@ impl Num(Int) = {
 }
 
 impl Num(Float) = {
-  fromInt = x => floatFromInt(x)
+  fromInt = x => Prim.floatFromInt(x)
 }
 
 impl Num(Float32) = {
-  fromInt = x => float32FromInt(x)
+  fromInt = x => Prim.float32FromInt(x)
 }
 
 impl Num(Int8) = {
-  fromInt = x => intToInt8(x)
+  fromInt = x => Prim.intToInt8(x)
 }
 
 impl Num(Int16) = {
-  fromInt = x => intToInt16(x)
+  fromInt = x => Prim.intToInt16(x)
 }
 
 impl Num(Int32) = {
-  fromInt = x => intToInt32(x)
+  fromInt = x => Prim.intToInt32(x)
 }
 
 impl Num(Int64) = {
-  fromInt = x => intToInt64(x)
+  fromInt = x => Prim.intToInt64(x)
 }
 
 impl Num(UInt8) = {
-  fromInt = x => intToUInt8(x)
+  fromInt = x => Prim.intToUInt8(x)
 }
 
 impl Num(UInt16) = {
-  fromInt = x => intToUInt16(x)
+  fromInt = x => Prim.intToUInt16(x)
 }
 
 impl Num(UInt32) = {
-  fromInt = x => intToUInt32(x)
+  fromInt = x => Prim.intToUInt32(x)
 }
 
 impl Num(UInt64) = {
-  fromInt = x => intToUInt64(x)
+  fromInt = x => Prim.intToUInt64(x)
 }
 
 impl Mul(Int8) = {
-  mul = (x, y) => mulInt8(x, y)
+  mul = (x, y) => Prim.mulInt8(x, y)
 }
 
 impl Mul(Int16) = {
-  mul = (x, y) => mulInt16(x, y)
+  mul = (x, y) => Prim.mulInt16(x, y)
 }
 
 impl Mul(Int32) = {
-  mul = (x, y) => mulInt32(x, y)
+  mul = (x, y) => Prim.mulInt32(x, y)
 }
 
 impl Mul(Int64) = {
-  mul = (x, y) => mulInt64(x, y)
+  mul = (x, y) => Prim.mulInt64(x, y)
 }
 
 impl Mul(UInt8) = {
-  mul = (x, y) => mulUInt8(x, y)
+  mul = (x, y) => Prim.mulUInt8(x, y)
 }
 
 impl Mul(UInt16) = {
-  mul = (x, y) => mulUInt16(x, y)
+  mul = (x, y) => Prim.mulUInt16(x, y)
 }
 
 impl Mul(UInt32) = {
-  mul = (x, y) => mulUInt32(x, y)
+  mul = (x, y) => Prim.mulUInt32(x, y)
 }
 
 impl Mul(UInt64) = {
-  mul = (x, y) => mulUInt64(x, y)
+  mul = (x, y) => Prim.mulUInt64(x, y)
 }
 
 impl Mul(Float32) = {
-  mul = (x, y) => mulFloat32(x, y)
+  mul = (x, y) => Prim.mulFloat32(x, y)
 }
 
 impl Neg(Int8) = {
-  neg = x => negInt8(x)
+  neg = x => Prim.negInt8(x)
 }
 
 impl Neg(Int16) = {
-  neg = x => negInt16(x)
+  neg = x => Prim.negInt16(x)
 }
 
 impl Neg(Int32) = {
-  neg = x => negInt32(x)
+  neg = x => Prim.negInt32(x)
 }
 
 impl Neg(Int64) = {
-  neg = x => negInt64(x)
+  neg = x => Prim.negInt64(x)
 }
 
 impl Neg(UInt8) = {
-  neg = x => negUInt8(x)
+  neg = x => Prim.negUInt8(x)
 }
 
 impl Neg(UInt16) = {
-  neg = x => negUInt16(x)
+  neg = x => Prim.negUInt16(x)
 }
 
 impl Neg(UInt32) = {
-  neg = x => negUInt32(x)
+  neg = x => Prim.negUInt32(x)
 }
 
 impl Neg(UInt64) = {
-  neg = x => negUInt64(x)
+  neg = x => Prim.negUInt64(x)
 }
 
 impl Neg(Float32) = {
-  neg = x => negFloat32(x)
+  neg = x => Prim.negFloat32(x)
 }
 
 impl Div(Int8) = {
-  div = (x, y) => divInt8(x, y)
+  div = (x, y) => Prim.divInt8(x, y)
 }
 
 impl Div(Int16) = {
-  div = (x, y) => divInt16(x, y)
+  div = (x, y) => Prim.divInt16(x, y)
 }
 
 impl Div(Int32) = {
-  div = (x, y) => divInt32(x, y)
+  div = (x, y) => Prim.divInt32(x, y)
 }
 
 impl Div(Int64) = {
-  div = (x, y) => divInt64(x, y)
+  div = (x, y) => Prim.divInt64(x, y)
 }
 
 impl Div(UInt8) = {
-  div = (x, y) => divUInt8(x, y)
+  div = (x, y) => Prim.divUInt8(x, y)
 }
 
 impl Div(UInt16) = {
-  div = (x, y) => divUInt16(x, y)
+  div = (x, y) => Prim.divUInt16(x, y)
 }
 
 impl Div(UInt32) = {
-  div = (x, y) => divUInt32(x, y)
+  div = (x, y) => Prim.divUInt32(x, y)
 }
 
 impl Div(UInt64) = {
-  div = (x, y) => divUInt64(x, y)
+  div = (x, y) => Prim.divUInt64(x, y)
 }
 
 impl Div(Float32) = {
-  div = (x, y) => divFloat32(x, y)
+  div = (x, y) => Prim.divFloat32(x, y)
 }
 
 impl Mod(Int8) = {
-  mod = (x, y) => modInt8(x, y)
+  mod = (x, y) => Prim.modInt8(x, y)
 }
 
 impl Mod(Int16) = {
-  mod = (x, y) => modInt16(x, y)
+  mod = (x, y) => Prim.modInt16(x, y)
 }
 
 impl Mod(Int32) = {
-  mod = (x, y) => modInt32(x, y)
+  mod = (x, y) => Prim.modInt32(x, y)
 }
 
 impl Mod(Int64) = {
-  mod = (x, y) => modInt64(x, y)
+  mod = (x, y) => Prim.modInt64(x, y)
 }
 
 impl Mod(UInt8) = {
-  mod = (x, y) => modUInt8(x, y)
+  mod = (x, y) => Prim.modUInt8(x, y)
 }
 
 impl Mod(UInt16) = {
-  mod = (x, y) => modUInt16(x, y)
+  mod = (x, y) => Prim.modUInt16(x, y)
 }
 
 impl Mod(UInt32) = {
-  mod = (x, y) => modUInt32(x, y)
+  mod = (x, y) => Prim.modUInt32(x, y)
 }
 
 impl Mod(UInt64) = {
-  mod = (x, y) => modUInt64(x, y)
+  mod = (x, y) => Prim.modUInt64(x, y)
 }
-
-stringLength: String -> Nat = oracle
-
-stringCharAt: (String, Nat) -> Maybe(Char) = oracle
-
-stringToChars: String -> List(Char) = oracle
-
-stringFromChars: List(Char) -> String = oracle
-
-stringSubstring: (String, Nat, Nat) -> String = oracle
-
-stringLines: String -> List(String) = oracle
-
-stringWords: String -> List(String) = oracle
-
-stringSplit: (String, String) -> List(String) = oracle
-
-stringJoin: (List(String), String) -> String = oracle
-
-stringTrim: String -> String = oracle
-
-stringStartsWith: (String, String) -> Bool = oracle
-
-stringEndsWith: (String, String) -> Bool = oracle
-
-stringToUpper: String -> String = oracle
-
-stringToLower: String -> String = oracle
-
-stringContains: (String, String) -> Bool = oracle
-
-charIsDigit: Char -> Bool = oracle
-
-charIsAlpha: Char -> Bool = oracle
-
-charIsSpace: Char -> Bool = oracle
-
-charToUpper: Char -> Char = oracle
-
-charToLower: Char -> Char = oracle
-
-charToInt: Char -> Int = oracle
-
-charFromInt: Int -> Maybe(Char) = oracle
 
 lengthVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> Nat)
 lengthVect <- <A: Type, n: erase Nat>(
@@ -839,7 +532,7 @@ lengthVect <- <A: Type, n: erase Nat>(
 )
 
 lengthArray: <A: Type, n: erase Nat>(Array(n, A)) -> Nat
-lengthArray = <A: Type, n: erase Nat>(arr) => lengthVect(arrayToVect(arr))
+lengthArray = <A: Type, n: erase Nat>(arr) => lengthVect(Prim.arrayToVect(arr))
 
 headVect: total (<A: Type, n: erase Nat>(Vect(n, A)) -> Maybe(A))
 headVect <- <A: Type, n: erase Nat>(
@@ -857,12 +550,12 @@ integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
 integerToFin <-
   (i, @Z) => None
   <| (i, @S(k)) =>
-    if ltInt(i, 0) then
+    if Prim.ltInt(i, 0) then
       None
-    else if eqInt(i, 0) then
+    else if Prim.eqInt(i, 0) then
       Some(FZ)
     else
-      let r = integerToFin(addInt(i, negInt(1)), k) in
+      let r = integerToFin(Prim.addInt(i, Prim.negInt(1)), k) in
       match (r) {
         @Some(f) => Some(FS(f)),
         @None => None
@@ -891,9 +584,6 @@ zipWithVect <- <A: Type, B: Type, C: Type, n: erase Nat>(
     Cons(f(x, y), zipWithVect(rest, rest2, f))
 )
 
-plus: (Nat, Nat) -> Nat
-plus <- (@Z, b) => b <| (@S(a), b) => S(plus(a, b))
-
 mulNat: (Nat, Nat) -> Nat
 mulNat <- (@Z, _) => Z <| (@S(a), b) => plus(b, mulNat(a, b))
 
@@ -919,8 +609,6 @@ replicate <- <A: Type>(
   (@Z, x) => Nil
   <| (@S(k), x) => Cons(x, replicate<A>(k, x))
 )
-
-Pair = (A: Type, B: Type) => { first: A, second: B }
 
 eqNat: (Nat, Nat) -> Bool
 eqNat <- (@Z, @Z) => True <| (@S(a), @S(b)) => eqNat(a, b) <| (_, _) => False
@@ -989,15 +677,15 @@ lessResult <- <A: Type, E: Type | Ord(A) & Ord(E)>(
 
 eqIOError: (IOError, IOError) -> Bool
 eqIOError <-
-  (@NotFound(a), @NotFound(b)) => eqString(a, b)
-  <| (@PermissionDenied(a), @PermissionDenied(b)) => eqString(a, b)
-  <| (@InvalidPath(a), @InvalidPath(b)) => eqString(a, b)
-  <| (@IoFailure(a), @IoFailure(b)) => eqString(a, b)
+  (@NotFound(a), @NotFound(b)) => Prim.eqString(a, b)
+  <| (@PermissionDenied(a), @PermissionDenied(b)) => Prim.eqString(a, b)
+  <| (@InvalidPath(a), @InvalidPath(b)) => Prim.eqString(a, b)
+  <| (@IoFailure(a), @IoFailure(b)) => Prim.eqString(a, b)
   <| (_, _) => False
 
 eqReadLine: (ReadLine, ReadLine) -> Bool
 eqReadLine <-
-  (@Line(a), @Line(b)) => eqString(a, b)
+  (@Line(a), @Line(b)) => Prim.eqString(a, b)
   <| (@Eof, @Eof) => True
   <| (@Failed(a), @Failed(b)) => eqIOError(a, b)
   <| (_, _) => False
@@ -1064,8 +752,8 @@ impl <n: Nat, A: Type | Eq(A)> Eq(Vect(n, A)) = {
 impl <n: Nat, A: Type | Eq(A)> Eq(Array(n, A)) = {
   eq = (left, right) =>
     eqList<A>(
-      toListVect<A>(arrayToVect(left)),
-      toListVect<A>(arrayToVect(right))
+      toListVect<A>(Prim.arrayToVect(left)),
+      toListVect<A>(Prim.arrayToVect(right))
     )
 }
 
@@ -1076,8 +764,6 @@ impl Eq(IOError) = {
 impl Eq(ReadLine) = {
   eq = (left, right) => eqReadLine(left, right)
 }
-
-Dec = (A: Type) => choice { Yes(A), No(A -> Void) }
 
 valueOr: <A: Type>(Maybe(A), A) -> A
 valueOr = <A: Type>(m, default) =>
@@ -1488,41 +1174,45 @@ natToInt <- @Z => 0 <| @S(k) => 1 + natToInt(k)
 
 escapeStringChar: Char -> String
 escapeStringChar = c =>
-  if eqChar(c, '"') then
-    showChar('\\') + showChar('"')
-  else if eqChar(c, '\\') then
-    showChar('\\') + showChar('\\')
-  else if eqChar(c, '\n') then
-    showChar('\\') + "n"
-  else if eqChar(c, '\t') then
-    showChar('\\') + "t"
+  if Prim.eqChar(c, '"') then
+    Prim.showChar('\\') + Prim.showChar('"')
+  else if Prim.eqChar(c, '\\') then
+    Prim.showChar('\\') + Prim.showChar('\\')
+  else if Prim.eqChar(c, '\n') then
+    Prim.showChar('\\') + "n"
+  else if Prim.eqChar(c, '\t') then
+    Prim.showChar('\\') + "t"
   else
-    showChar(c)
+    Prim.showChar(c)
 
 showStringLiteral: String -> String
 showStringLiteral = s =>
-  showChar('"')
-    + stringJoin(
-      mapList<Char, String>(stringToChars(s), (c: Char) => escapeStringChar(c)),
+  Prim.showChar('"')
+    + Prim.stringJoin(
+      mapList<Char, String>(
+        Prim.stringToChars(s),
+        (c: Char) => escapeStringChar(c)
+      ),
       ""
     )
-    + showChar('"')
+    + Prim.showChar('"')
 
 escapeCharChar: Char -> String
 escapeCharChar = c =>
-  if eqChar(c, '\'') then
-    showChar('\\') + showChar('\'')
-  else if eqChar(c, '\\') then
-    showChar('\\') + showChar('\\')
-  else if eqChar(c, '\n') then
-    showChar('\\') + "n"
-  else if eqChar(c, '\t') then
-    showChar('\\') + "t"
+  if Prim.eqChar(c, '\'') then
+    Prim.showChar('\\') + Prim.showChar('\'')
+  else if Prim.eqChar(c, '\\') then
+    Prim.showChar('\\') + Prim.showChar('\\')
+  else if Prim.eqChar(c, '\n') then
+    Prim.showChar('\\') + "n"
+  else if Prim.eqChar(c, '\t') then
+    Prim.showChar('\\') + "t"
   else
-    showChar(c)
+    Prim.showChar(c)
 
 showCharLiteral: Char -> String
-showCharLiteral = c => showChar('\'') + escapeCharChar(c) + showChar('\'')
+showCharLiteral = c =>
+  Prim.showChar('\'') + escapeCharChar(c) + Prim.showChar('\'')
 
 showListItems: <A: Type | Show(A)>(List(A)) -> String
 showListItems <- <A: Type | Show(A)>(
@@ -1563,11 +1253,11 @@ Zip = interface (F: (A: Type) -> Type) => {
 }
 
 impl Show(Int) = {
-  show = x => showInt(x)
+  show = x => Prim.showInt(x)
 }
 
 impl Show(Float) = {
-  show = x => showFloat(x)
+  show = x => Prim.showFloat(x)
 }
 
 impl Show(String) = {
@@ -1583,7 +1273,7 @@ impl Show(Unit) = {
 }
 
 impl Show(Nat) = {
-  show = n => showInt(natToInt(n))
+  show = n => Prim.showInt(natToInt(n))
 }
 
 finToInt: (n: Nat, Fin(n)) -> Int
@@ -1593,7 +1283,7 @@ finToInt <-
   <| (@S(k), @FS(r)) => 1 + finToInt(k, r)
 
 impl <n: Nat> Show(Fin(n)) = {
-  show = f => showInt(finToInt(n, f))
+  show = f => Prim.showInt(finToInt(n, f))
 }
 
 impl <A: Type | Show(A)> Show(List(A)) = {
@@ -1645,10 +1335,11 @@ impl <n: Nat, A: Type | Show(A)> Show(Vect(n, A)) = {
 }
 
 impl <n: Nat, A: Type | Show(A)> Show(Array(n, A)) = {
-  show = arr => "[" + showListItems<A>(toListVect<A>(arrayToVect(arr))) + "]"
+  show = arr =>
+    "[" + showListItems<A>(toListVect<A>(Prim.arrayToVect(arr))) + "]"
 }
 
-hashCharTable: List(Char) = stringToChars(
+hashCharTable: List(Char) = Prim.stringToChars(
   "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 )
 
@@ -1656,7 +1347,7 @@ hashCharIndex: (Char, List(Char), Int) -> Int
 hashCharIndex <-
   (c, @Nil, i) => 0
   <| (c, @Cons(y, ys), i) =>
-    if eqChar(c, y) then i + 1 else hashCharIndex(c, ys, i + 1)
+    if Prim.eqChar(c, y) then i + 1 else hashCharIndex(c, ys, i + 1)
 
 hashChar: Char -> Int
 hashChar = c => hashCharIndex(c, hashCharTable, 0)
@@ -1664,7 +1355,7 @@ hashChar = c => hashCharIndex(c, hashCharTable, 0)
 hashString: String -> Int
 hashString = x =>
   foldl<Char, Int>(
-    stringToChars(x),
+    Prim.stringToChars(x),
     0,
     (acc: Int, c: Char) => (acc * 31 + hashChar(c)) % 1000000007
   )
@@ -1674,7 +1365,7 @@ impl Hash(Int) = {
 }
 
 impl Hash(Float) = {
-  hash = x => hashString(formatFloatFixed(x, 6))
+  hash = x => hashString(Prim.formatFloatFixed(x, 6))
 }
 
 impl Hash(String) = {
@@ -1694,39 +1385,39 @@ impl Hash(Unit) = {
 }
 
 impl Hash(Int8) = {
-  hash = x => int8ToInt(x)
+  hash = x => Prim.int8ToInt(x)
 }
 
 impl Hash(Int16) = {
-  hash = x => int16ToInt(x)
+  hash = x => Prim.int16ToInt(x)
 }
 
 impl Hash(Int32) = {
-  hash = x => int32ToInt(x)
+  hash = x => Prim.int32ToInt(x)
 }
 
 impl Hash(Int64) = {
-  hash = x => int64ToInt(x)
+  hash = x => Prim.int64ToInt(x)
 }
 
 impl Hash(UInt8) = {
-  hash = x => uint8ToInt(x)
+  hash = x => Prim.uint8ToInt(x)
 }
 
 impl Hash(UInt16) = {
-  hash = x => uint16ToInt(x)
+  hash = x => Prim.uint16ToInt(x)
 }
 
 impl Hash(UInt32) = {
-  hash = x => uint32ToInt(x)
+  hash = x => Prim.uint32ToInt(x)
 }
 
 impl Hash(UInt64) = {
-  hash = x => uint64ToInt(x)
+  hash = x => Prim.uint64ToInt(x)
 }
 
 impl Hash(Float32) = {
-  hash = x => hash(float32ToFloat(x))
+  hash = x => hash(Prim.float32ToFloat(x))
 }
 
 hashListAcc: <A: Type | Hash(A)>(List(A), Int) -> Int
@@ -1761,11 +1452,11 @@ impl <A: Type, B: Type | Hash(A) & Hash(B)> Hash(Pair(A, B)) = {
 }
 
 impl Eq(Char) = {
-  eq = (x, y) => eqChar(x, y)
+  eq = (x, y) => Prim.eqChar(x, y)
 }
 
 impl Ord(Char) = {
-  less = (x, y) => ltChar(x, y)
+  less = (x, y) => Prim.ltChar(x, y)
 }
 
 impl Hash(Char) = {
@@ -1777,122 +1468,122 @@ impl Show(Char) = {
 }
 
 impl Show(Int8) = {
-  show = x => showInt8(x)
+  show = x => Prim.showInt8(x)
 }
 
 impl Show(Int16) = {
-  show = x => showInt16(x)
+  show = x => Prim.showInt16(x)
 }
 
 impl Show(Int32) = {
-  show = x => showInt32(x)
+  show = x => Prim.showInt32(x)
 }
 
 impl Show(Int64) = {
-  show = x => showInt64(x)
+  show = x => Prim.showInt64(x)
 }
 
 impl Show(UInt8) = {
-  show = x => showUInt8(x)
+  show = x => Prim.showUInt8(x)
 }
 
 impl Show(UInt16) = {
-  show = x => showUInt16(x)
+  show = x => Prim.showUInt16(x)
 }
 
 impl Show(UInt32) = {
-  show = x => showUInt32(x)
+  show = x => Prim.showUInt32(x)
 }
 
 impl Show(UInt64) = {
-  show = x => showUInt64(x)
+  show = x => Prim.showUInt64(x)
 }
 
 impl Show(Float32) = {
-  show = x => showFloat32(x)
+  show = x => Prim.showFloat32(x)
 }
 
 impl Cast(Int, Float) = {
-  cast = x => floatFromInt(x)
+  cast = x => Prim.floatFromInt(x)
 }
 
 impl Cast(Int, Float32) = {
-  cast = x => float32FromInt(x)
+  cast = x => Prim.float32FromInt(x)
 }
 
 impl Cast(Float32, Float) = {
-  cast = x => float32ToFloat(x)
+  cast = x => Prim.float32ToFloat(x)
 }
 
 impl Cast(Float, Float32) = {
-  cast = x => floatToFloat32(x)
+  cast = x => Prim.floatToFloat32(x)
 }
 
 impl Cast(Int, Int8) = {
-  cast = x => intToInt8(x)
+  cast = x => Prim.intToInt8(x)
 }
 
 impl Cast(Int, Int16) = {
-  cast = x => intToInt16(x)
+  cast = x => Prim.intToInt16(x)
 }
 
 impl Cast(Int, Int32) = {
-  cast = x => intToInt32(x)
+  cast = x => Prim.intToInt32(x)
 }
 
 impl Cast(Int, Int64) = {
-  cast = x => intToInt64(x)
+  cast = x => Prim.intToInt64(x)
 }
 
 impl Cast(Int, UInt8) = {
-  cast = x => intToUInt8(x)
+  cast = x => Prim.intToUInt8(x)
 }
 
 impl Cast(Int, UInt16) = {
-  cast = x => intToUInt16(x)
+  cast = x => Prim.intToUInt16(x)
 }
 
 impl Cast(Int, UInt32) = {
-  cast = x => intToUInt32(x)
+  cast = x => Prim.intToUInt32(x)
 }
 
 impl Cast(Int, UInt64) = {
-  cast = x => intToUInt64(x)
+  cast = x => Prim.intToUInt64(x)
 }
 
 impl Cast(Int8, Int) = {
-  cast = x => int8ToInt(x)
+  cast = x => Prim.int8ToInt(x)
 }
 
 impl Cast(Int16, Int) = {
-  cast = x => int16ToInt(x)
+  cast = x => Prim.int16ToInt(x)
 }
 
 impl Cast(Int32, Int) = {
-  cast = x => int32ToInt(x)
+  cast = x => Prim.int32ToInt(x)
 }
 
 impl Cast(Int64, Int) = {
-  cast = x => int64ToInt(x)
+  cast = x => Prim.int64ToInt(x)
 }
 
 impl Cast(UInt8, Int) = {
-  cast = x => uint8ToInt(x)
+  cast = x => Prim.uint8ToInt(x)
 }
 
 impl Cast(UInt16, Int) = {
-  cast = x => uint16ToInt(x)
+  cast = x => Prim.uint16ToInt(x)
 }
 
 impl Cast(UInt32, Int) = {
-  cast = x => uint32ToInt(x)
+  cast = x => Prim.uint32ToInt(x)
 }
 
 impl Cast(UInt64, Int) = {
-  cast = x => uint64ToInt(x)
+  cast = x => Prim.uint64ToInt(x)
 }
 
-lengthString: String -> Nat = s => stringLength(s)
+lengthString: String -> Nat = s => Prim.stringLength(s)
 
 impl <A: Type> Sized(List(A)) = {
   length = xs => lengthList<A>(xs)
@@ -1983,7 +1674,7 @@ impl <A: Type> Listable(List(A), A) = {
 }
 
 impl Listable(String, Char) = {
-  toList = xs => stringToChars(xs)
+  toList = xs => Prim.stringToChars(xs)
 }
 
 impl <n: Nat, A: Type> Listable(Vect(n, A), A) = {
@@ -1991,7 +1682,7 @@ impl <n: Nat, A: Type> Listable(Vect(n, A), A) = {
 }
 
 impl <n: Nat, A: Type> Listable(Array(n, A), A) = {
-  toList = arr => toListVect<A>(arrayToVect(arr))
+  toList = arr => toListVect<A>(Prim.arrayToVect(arr))
 }
 
 foreachList: <A: Type>(List(A), (A, affine IO) -> affine IO, affine IO) ->
@@ -2028,20 +1719,17 @@ impl <A: Type> Append(List(A)) = {
 SizedArray = (A: Type) => { n: Nat, arr: Array(n, A) }
 
 getSizedArray: <A: Type>(sa: SizedArray(A), i: Fin(sa.n)) -> A
-getSizedArray = <A: Type>(sa, i) => arrayAt(sa.arr, i)
+getSizedArray = <A: Type>(sa, i) => Prim.arrayAt(sa.arr, i)
 
 SizedVect = (A: Type) => { n: Nat, vec: Vect(n, A) }
 
 getSizedVect: <A: Type>(sv: SizedVect(A), i: Fin(sv.n)) -> A
-getSizedVect = <A: Type>(sv, i) => arrayAt(arrayFromVect(sv.vec), i)
+getSizedVect = <A: Type>(sv, i) => Prim.arrayAt(Prim.arrayFromVect(sv.vec), i)
 
 Rel = (A: Type) => (A, A) -> Type
 
 WellFounded: <A: Type>(R: (A, A) -> Type) -> Type
 WellFounded = <A: Type>(R) => total ((x: A) -> Acc(R, x))
-
-Less: (Nat, Nat) -> Type
-Less = (m, n) => { k: Nat, proof: erase Equal(S(plus(m, k)), n) }
 
 plusZRight: (n: Nat) -> Equal(plus(n, Z), n)
 plusZRight <- @Z => Refl <| @S(k) => cong(S, plusZRight(k))
@@ -2355,15 +2043,6 @@ wfRecUnfold: <A: Type, R: (A, A) -> Type, B: A -> Type>(
 wfRecUnfold = <A: Type, R: (A, A) -> Type, B: A -> Type>(wf, step, x) =>
   wfRecAccUnfold<A, R, B>(wf, step, x, wf(x))
 
-Positive: Int -> Type = oracle
-
-decPositive: (n: Int) -> Dec(Positive(n)) = oracle
-
-intMeasure: total (Int -> Nat) = oracle
-
-intMeasureStep: (n: Int, erase Positive(n)) ->
-  erase Less(intMeasure(addInt(n, negInt(1))), intMeasure(n)) = oracle
-
 rangeUp: (Int, Nat) -> List(Int)
 rangeUp <-
   (current, @Z) => Nil
@@ -2381,4 +2060,185 @@ max = <A: Type | Ord(A)>(a, b) => if a < b then b else a
 
 impl Num(Nat) = {
   fromInt = n => intMeasure(n)
+}
+
+export {
+  List,
+  Void,
+  Maybe,
+  Result,
+  Pair,
+  Dec,
+  IOError,
+  ReadLine,
+  Reader,
+  Writer,
+  OpenReaderResult,
+  OpenWriterResult,
+  OSState,
+  OSWorld,
+  Vect,
+  Fin,
+  Array,
+  Actor,
+  Join,
+  Sender,
+  Receiver,
+  spawn,
+  actorSend,
+  actorStop,
+  actorJoin,
+  channel,
+  channelSend,
+  channelRecv,
+  plus,
+  Less,
+  Positive,
+  decPositive,
+  intMeasure,
+  intMeasureStep,
+  OS,
+  os,
+  cong,
+  sym,
+  trans,
+  Eq,
+  Ord,
+  Add,
+  Num,
+  Mul,
+  Neg,
+  Div,
+  Mod,
+  lengthVect,
+  lengthArray,
+  headVect,
+  toListVect,
+  integerToFin,
+  tailVect,
+  mapVect,
+  zipWithVect,
+  mulNat,
+  appendVect,
+  replicate,
+  natSub,
+  valueOr,
+  mapMaybe,
+  bindMaybe,
+  isSome,
+  isNone,
+  resultOr,
+  mapResult,
+  mapErrResult,
+  bindResult,
+  resultToMaybe,
+  maybeToResult,
+  mapList,
+  tailList,
+  headList,
+  lengthList,
+  filter,
+  appendList,
+  concat,
+  reverse,
+  foldl,
+  foldr,
+  take,
+  drop,
+  containsBy,
+  contains,
+  all,
+  any,
+  getAt,
+  find,
+  findIndex,
+  indexOf,
+  lastList,
+  initList,
+  partition,
+  span,
+  zip,
+  unzip,
+  filterMap,
+  replicateList,
+  iterate,
+  updateAt,
+  groupBy,
+  half,
+  insertSortedBy,
+  insertSorted,
+  sortBy,
+  sortOn,
+  sort,
+  flatMapList,
+  flatMapMaybe,
+  flatMapResult,
+  zipWithList,
+  Show,
+  natToInt,
+  Cast,
+  Hash,
+  Sized,
+  Listable,
+  Head,
+  Tail,
+  Append,
+  Functor,
+  Applicative,
+  Monad,
+  Zip,
+  finToInt,
+  foreach,
+  SizedArray,
+  getSizedArray,
+  SizedVect,
+  getSizedVect,
+  Rel,
+  WellFounded,
+  plusZRight,
+  plusS,
+  plusSuccRight,
+  sInjective,
+  noZS,
+  noSZ,
+  plusZLeft,
+  plusComm,
+  pred,
+  isOdd,
+  halfPlusHalfUp,
+  halfLess,
+  halfLessEven,
+  halfLessOdd,
+  decLess,
+  decEqNat,
+  decEqBool,
+  DecEq,
+  listConsCong,
+  listEqHead,
+  listEqTail,
+  noNilCons,
+  noConsNil,
+  decEqList,
+  accPlus,
+  wfNatLess,
+  Pred,
+  wfPred,
+  accPullback,
+  MeasureLess,
+  wfMeasure,
+  accPullback2,
+  MeasureLess2,
+  wfMeasure2,
+  LexNat,
+  lexLeft,
+  lexRight,
+  wfLexZero,
+  wfLexStep,
+  wfLexNat,
+  measureRec,
+  wfRecAccUnfold,
+  wfRecUnfold,
+  range,
+  min,
+  max
 }

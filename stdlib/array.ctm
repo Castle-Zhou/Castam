@@ -1,28 +1,30 @@
+Prim = import("std:primitive")
+
 fromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A)
-fromVect = arrayFromVect
+fromVect = Prim.arrayFromVect
 
 toVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A)
-toVect = arrayToVect
+toVect = Prim.arrayToVect
 
 at: <A: Type, n: erase Nat>(Array(n, A), Fin(n)) -> A
-at = arrayAt
+at = Prim.arrayAt
 
 arrayGetAt: <A: Type, n: Nat>(arr: Array(n, A), i: Int) -> Maybe(A)
 arrayGetAt = <A: Type, n: Nat>(arr, i) =>
   let @Some(fi) = integerToFin(i, n) else None in
-  Some(arrayAt(arr, fi))
+  Some(Prim.arrayAt(arr, fi))
 
 modify: <A: Type, n: erase Nat>(Array(n, A), Fin(n), A) -> Array(n, A)
-modify = arrayModify
+modify = Prim.arrayModify
 
 slice: <A: Type, n: Nat>(arr: Array(n, A), start: Fin(n), len: Nat) ->
   Maybe(Array(len, A))
-slice = arraySlice
+slice = Prim.arraySlice
 
 arrayConcat: <A: Type, n: Nat, m: Nat>(Array(n, A), Array(m, A)) ->
   Array(plus(n, m), A)
 arrayConcat = <A: Type, n: Nat, m: Nat>(xs, ys) =>
-  arrayFromVect(appendVect(arrayToVect(xs), arrayToVect(ys)))
+  Prim.arrayFromVect(appendVect(Prim.arrayToVect(xs), Prim.arrayToVect(ys)))
 
 export {
   fromVect,

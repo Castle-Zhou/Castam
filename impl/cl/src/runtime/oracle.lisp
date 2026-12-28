@@ -797,6 +797,8 @@
     ("std:floatFloor" (:float) :int)
     ("std:floatCeil" (:float) :int)
     ("std:floatRound" (:float) :int)
+    ("std:floatToBits" (:float) :int)
+    ("std:bitsToFloat" (:int) :float)
     ("std:seedFromInt" (:int) :seed)
     ("std:seedNext" (:seed) :seed-next)
     ("std:arrayAt" ((1 . :fin) (0 . :array-elements)) :raw)

@@ -356,9 +356,10 @@
       (declare (ignore v))
       (is (eq (getf err :code) :arity-mismatch))))
   (is (equal "-128"
-             (stdlib-format-source "main: () -> Int8 = () => addInt8(127, 1)")))
+             (stdlib-format-source "main: () -> Int8 = () => (127 as Int8) + (1 as Int8)")))
   (is (equal "\"-0.00\""
-             (stdlib-format-source "main: () -> String = () => formatFloatFixed(-0.0, 2)"))))
+             (stdlib-format-project "Fmt = import(\"std:format\")
+main: () -> String = () => Fmt.formatFixed(-0.0, 2)"))))
 
 (test primitive-runtime-source-purity
   (let ((text (with-open-file (in (primitive-runtime-source-pathname)
@@ -403,5 +404,5 @@
                 (multiple-value-bind (v err)
                     (pr:primitive-runtime-call "std:intParse" '("42") sem)
                   (unless (and (null err) (equal v '(:some 42))) (sb-ext:exit :code 7)))
-                (unless (= 146 (hash-table-count pr:*primitive-runtime-ops*))
+                (unless (= 148 (hash-table-count pr:*primitive-runtime-ops*))
                   (sb-ext:exit :code 8)))))))))

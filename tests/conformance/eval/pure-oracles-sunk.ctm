@@ -1,8 +1,8 @@
 Arr = import("std:array")
 
-p1: Equal<Bool>(eqBool(True, True), True) = Refl
+p1: Equal<Bool>(True == True, True) = Refl
 
-p2: Equal<String>(showBool(True), "True") = Refl
+p2: Equal<String>(show(True), "True") = Refl
 
 xs: Array(1, Int) = Arr.fromVect([10])
 

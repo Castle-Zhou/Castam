@@ -941,6 +941,13 @@ returning the list of unpoisoned definition names."
      :names-p (surface-import-p item)
      :instances-p (surface-import-impl-p item))))
 
+(defstruct primitive-snapshot
+  source
+  state
+  definitions
+  module-interface
+  semantic-info)
+
 (defstruct prelude-snapshot
   source
   state
@@ -948,23 +955,48 @@ returning the list of unpoisoned definition names."
   semantic-info
   erased-definitions)
 
+(defvar *primitive-snapshot-cache* nil)
 (defvar *prelude-snapshot-cache* nil)
 (defvar *prelude-parse-count* 0)
 
+(defparameter *primitive-prelude-type-names*
+  '("List" "Void" "Maybe" "Result" "Pair" "Dec"
+    "IOError" "ReadLine" "Reader" "Writer"
+    "OpenReaderResult" "OpenWriterResult"
+    "OSState" "OSWorld"
+    "Vect" "Fin" "Array"
+    "Actor" "Join" "Sender" "Receiver"
+    "spawn" "actorSend" "actorStop" "actorJoin"
+    "channel" "channelSend" "channelRecv"
+    "plus" "Less" "Positive"
+    "decPositive" "intMeasure" "intMeasureStep"))
+
 (defun elaborate-prelude-program
-    (program &key (module-name "std") (recover-p nil))
+    (program &key (module-name "std") (recover-p nil) (allow-oracles-p t)
+                  initial-state)
   (let* ((base-environment (standard-core-environment))
          (state
-           (make-elaboration-state
-            :module-name module-name
-            :global-env base-environment))
+           (or initial-state
+               (make-elaboration-state
+                :module-name module-name
+                :global-env base-environment)))
          (pending nil)
-         (diagnostics nil))
+         (diagnostics nil)
+         (export-node nil))
     (let ((remaining (surface-program-items program)))
       (loop while remaining
             do (let ((item (pop remaining)))
                  (cond
+                   ((surface-export-p item)
+                    (setf export-node item))
+                   ((surface-import-p item)
+                    (elaborate-import-item state item))
                    ((surface-oracle-p item)
+                    (unless allow-oracles-p
+                      (elaborate-fail
+                       :invalid-declaration
+                       "oracle declarations are only allowed in std:primitive"
+                       item))
                     (if recover-p
                         (multiple-value-bind (result ok new-diagnostics)
                             (run-elaboration-step-recovering
@@ -1038,18 +1070,62 @@ returning the list of unpoisoned definition names."
           (elaborate-fail :missing-definition
                           "prelude has an unfinished signature"
                           nil)))
+    (when export-node
+      (let ((exported-names
+              (surface-export-name-id-alist
+               state (surface-export-value export-node))))
+        (setf (elaboration-state-names state) exported-names)))
     (values state pending diagnostics)))
 
-(defun build-prelude-snapshot (source)
-  (let* ((program (parse-program-raw source)))
+(defun build-primitive-module-interface (state)
+  "Build the internal std:primitive module interface exporting all primitive
+definitions and builtin numeric operators."
+  (let* ((seen (make-hash-table :test #'equal))
+         (keys nil))
+    (dolist (entry (elaboration-state-names state))
+      (let ((name (car entry)))
+        (unless (gethash name seen)
+          (setf (gethash name seen) t)
+          (push (make-surface-binding
+                 :name name
+                 :value (make-surface-variable :name name :span nil)
+                 :span nil)
+                keys))))
+    (let ((export-node
+            (make-surface-export
+             :value (make-surface-combination :keys (nreverse keys) :span nil)
+             :span nil)))
+      (multiple-value-bind (export-core export-type export-names)
+          (elaborate-export-node state "std:primitive" export-node)
+        (make-module-interface
+         :name "std:primitive"
+         :path "std:primitive"
+         :export-core export-core
+         :export-type export-type
+         :exports export-names
+         :interfaces nil
+         :instances nil
+         :unique-constructors nil)))))
+
+(defun build-primitive-snapshot (source)
+  (let* ((program (parse-program-raw source))
+         (initial-state
+           (make-elaboration-state
+            :module-name "std"
+            :global-env (standard-core-environment)
+            :names (copy-list *builtin-oracle-names*))))
     (let ((*diagnostic-source* source)
-          (*diagnostic-path* (namestring (prelude-source-pathname))))
+          (*diagnostic-path* (namestring (primitive-source-pathname))))
       (multiple-value-bind (state pending diagnostics)
-          (elaborate-prelude-program program :module-name "std")
+          (elaborate-prelude-program program
+                                     :module-name "std"
+                                     :allow-oracles-p t
+                                     :initial-state initial-state)
         (declare (ignore pending diagnostics))
-        (let* ((semantic-info
+        (let* ((module-interface (build-primitive-module-interface state))
+               (semantic-info
                  (make-semantic-info
-                  :module-name "std"
+                  :module-name "std:primitive"
                   :occurrences
                   (reverse (elaboration-state-semantic-occurrences state))
                   :definitions
@@ -1062,6 +1138,71 @@ returning the list of unpoisoned definition names."
           (setf (elaboration-state-snapshot-semantic-occurrences snapshot)
                 nil
                 (elaboration-state-snapshot-semantic-definitions snapshot)
+                nil)
+          (make-primitive-snapshot
+           :source source
+           :state snapshot
+           :definitions definitions
+           :module-interface module-interface
+           :semantic-info semantic-info))))))
+
+(defun primitive-snapshot-for-source (source)
+  (let ((entry (assoc source *primitive-snapshot-cache* :test #'string=)))
+    (if entry
+        (cdr entry)
+        (let ((snapshot (build-primitive-snapshot source)))
+          (push (cons source snapshot) *primitive-snapshot-cache*)
+          snapshot))))
+
+(defun build-prelude-snapshot (source)
+  (let* ((prim (primitive-snapshot-for-source *primitive-source*))
+         (program (parse-program-raw source))
+         (initial-state
+           (make-elaboration-state
+            :module-name "std"
+            :global-env (standard-core-environment))))
+    (restore-elaboration-state initial-state (primitive-snapshot-state prim))
+    (setf (elaboration-state-definitions initial-state) nil
+          (elaboration-state-module-imports initial-state)
+          (list (cons "std:primitive" (primitive-snapshot-module-interface prim)))
+          (elaboration-state-module-spec-map initial-state)
+          (list (cons "std:primitive" "std:primitive"))
+          (elaboration-state-names initial-state)
+          (loop for name in *primitive-prelude-type-names*
+                for id = (lookup-surface-global
+                          (elaboration-state-names initial-state) name)
+                when id collect (cons name id)))
+    (let ((*diagnostic-source* source)
+          (*diagnostic-path* (namestring (prelude-source-pathname))))
+      (multiple-value-bind (state pending diagnostics)
+          (elaborate-prelude-program program
+                                     :module-name "std"
+                                     :allow-oracles-p nil
+                                     :initial-state initial-state)
+        (declare (ignore pending diagnostics))
+        (let* ((semantic-info
+                 (make-semantic-info
+                  :module-name "std"
+                  :occurrences
+                  (reverse (elaboration-state-semantic-occurrences state))
+                  :definitions
+                  (append
+                   (semantic-info-definitions
+                    (primitive-snapshot-semantic-info prim))
+                   (reverse (elaboration-state-semantic-definitions state)))
+                  :module-documentation
+                  (surface-program-documentation program)))
+               (snapshot (capture-elaboration-state state))
+               (definitions
+                 (append (primitive-snapshot-definitions prim)
+                         (nreverse (elaboration-state-definitions state)))))
+          (setf (elaboration-state-snapshot-semantic-occurrences snapshot)
+                nil
+                (elaboration-state-snapshot-semantic-definitions snapshot)
+                nil
+                (elaboration-state-snapshot-module-imports snapshot)
+                nil
+                (elaboration-state-snapshot-module-spec-map snapshot)
                 nil)
           (make-prelude-snapshot
            :source source
@@ -1102,10 +1243,18 @@ returning the list of unpoisoned definition names."
     (dolist (entry failed-module-imports)
       (mark-names-poisoned state (cdr entry)))
     (let ((prelude-definitions (prelude-snapshot-definitions prelude))
+          (effective-imports
+            (if (and (equal (module-package-name module-name) "std")
+                     (not (assoc "std:primitive" module-imports :test #'string=)))
+                (cons (cons "std:primitive"
+                            (primitive-snapshot-module-interface
+                             (primitive-snapshot-for-source *primitive-source*)))
+                      module-imports)
+                module-imports))
           (diagnostics nil))
       (setf (elaboration-state-definitions state) nil
             (elaboration-state-module-name state) module-name
-            (elaboration-state-module-imports state) module-imports
+            (elaboration-state-module-imports state) effective-imports
             (elaboration-state-module-spec-map state) module-spec-map)
       (dolist (definition prior-definitions)
         (unless (lookup-core-definition

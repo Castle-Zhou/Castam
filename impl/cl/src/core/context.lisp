@@ -298,33 +298,52 @@
      (when (core-global-p node)
        (funcall visitor (core-global-id node))))))
 
+(defun kernel-resolve-projected-global-id (node global-env)
+  (when (core-projection-p node)
+    (let ((val (ignore-errors (eval-core node nil global-env))))
+      (when (and val
+                 (sem-neutral-p val)
+                 (null (sem-neutral-spine val))
+                 (eq (sem-neutral-head-kind (sem-neutral-head val)) :global))
+        (sem-neutral-head-value (sem-neutral-head val))))))
+
 (defun kernel-check-type-term-globals (term global-env &optional allowed-id)
   (when global-env
     (let ((checked (make-hash-table :test #'equal)))
-      (core-term-visit-globals
-       term
-       (lambda (id)
-         (unless (gethash id checked)
-           (setf (gethash id checked) t)
-           (unless (kernel-context-definition-allowed-p allowed-id id)
-             (let ((definition (lookup-core-definition global-env id)))
-               (when (and definition
-                          (or (not (core-definition-pure-p definition))
-                              (not (core-definition-total-p definition))))
-                 (kernel-error
-                  (if (not (core-definition-pure-p definition))
-                      :impure-in-type
-                      :non-total-in-type)
-                  (if (not (core-definition-pure-p definition))
-                      (format nil
-                              "definition ~S is not pure and cannot be used in a type-level computation"
-                              id)
-                      (format nil
-                              "definition ~S lacks a termination proof and cannot be used in a type-level computation"
-                              id))
-                  :span (core-term-span term)
-                  :term term
-                  :id id)))))))))
+      (flet ((check-id (id)
+               (unless (gethash id checked)
+                 (setf (gethash id checked) t)
+                 (unless (kernel-context-definition-allowed-p allowed-id id)
+                   (let ((definition (lookup-core-definition global-env id)))
+                     (when (and definition
+                                (or (not (core-definition-pure-p definition))
+                                    (not (core-definition-total-p definition))))
+                       (kernel-error
+                        (if (not (core-definition-pure-p definition))
+                            :impure-in-type
+                            :non-total-in-type)
+                        (if (not (core-definition-pure-p definition))
+                            (format nil
+                                    "definition ~S is not pure and cannot be used in a type-level computation"
+                                    id)
+                            (format nil
+                                    "definition ~S lacks a termination proof and cannot be used in a type-level computation"
+                                    id))
+                        :span (core-term-span term)
+                        :term term
+                        :id id)))))))
+        (core-visit-term
+         term
+         (lambda (node depth)
+           (declare (ignore depth))
+           (cond
+             ((core-global-p node)
+              (check-id (core-global-id node)))
+             ((core-projection-p node)
+              (let ((resolved (kernel-resolve-projected-global-id
+                               node global-env)))
+                (when resolved
+                  (check-id resolved))))))))))
   term)
 
 (defun kernel-require-universe (type term context)

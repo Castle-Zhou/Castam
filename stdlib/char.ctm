@@ -1,22 +1,24 @@
+Prim = import("std:primitive")
+
 isDigit: Char -> Bool
-isDigit = charIsDigit
+isDigit = Prim.charIsDigit
 
 isAlpha: Char -> Bool
-isAlpha = charIsAlpha
+isAlpha = Prim.charIsAlpha
 
 isSpace: Char -> Bool
-isSpace = charIsSpace
+isSpace = Prim.charIsSpace
 
 toUpper: Char -> Char
-toUpper = charToUpper
+toUpper = Prim.charToUpper
 
 toLower: Char -> Char
-toLower = charToLower
+toLower = Prim.charToLower
 
 toInt: Char -> Int
-toInt = charToInt
+toInt = Prim.charToInt
 
 fromInt: Int -> Maybe(Char)
-fromInt = charFromInt
+fromInt = Prim.charFromInt
 
 export { isDigit, isAlpha, isSpace, toUpper, toLower, toInt, fromInt }

@@ -257,6 +257,21 @@
                    (:round (round value)))))
               nil)))
 
+(defun float-to-bits (value)
+  (let ((double (coerce value 'double-float)))
+    (ldb (byte 64 0) (sb-kernel:double-float-bits double))))
+
+(defun bits-to-float (bits)
+  (if (and (integerp bits) (<= 0 bits) (< bits (ash 1 64)))
+      (let ((hi (if (logbitp 63 bits)
+                    (- (ash bits -32) (ash 1 32))
+                    (ash bits -32)))
+            (lo (ldb (byte 32 0) bits)))
+        (values (sb-kernel:make-double-float hi lo) nil))
+      (values nil
+              (list :code :out-of-range
+                    :message "bitsToFloat requires an integer in [0, 2^64 - 1]"))))
+
 (defun numeric-op (op kind args params)
   (ecase op
     (:eq
@@ -904,6 +919,14 @@
                         (let ((k kind))
                           (lambda (args params)
                             (float-round (first args) k params))))))
+    (pr-register-op table "std:floatToBits" 1 :float
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (float-to-bits (first args)) nil)))
+    (pr-register-op table "std:bitsToFloat" 1 :float
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (bits-to-float (first args))))
     (pr-register-op table "std:seedFromInt" 1 :seed-prng
                     (lambda (args params)
                       (values (seed-from-int (first args) params) nil)))

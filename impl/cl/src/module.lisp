@@ -326,6 +326,12 @@
                         "standard prelude is not an importable module"
                         :span (surface-span node)
                         :details (list :path spec :library "std")))
+         (when (and (string= rel-path "primitive")
+                    (not (equal (library-context-canonical-lib-id ctx) "std")))
+           (module-fail :internal-module
+                        "std:primitive is internal to the standard library"
+                        :span (surface-span node)
+                        :details (list :path spec :library "std")))
          (let* ((std-root (builtin-std-library-root))
                 (ctm (module-file-path std-root rel-path ".ctm")))
            (when (source-exists-p ctm)
@@ -558,6 +564,9 @@
                                   cycle)
                           :details (list :cycle cycle))))
           ((eq status :done)
+           order)
+          ((string= canonical-id "std:primitive")
+           (setf (gethash canonical-id table) :done)
            order)
           (t
            (let* ((source (and path (read-source-file path)))
@@ -847,6 +856,9 @@
         (final-checked nil)
         (final-interface nil)
         (final-semantic-info nil))
+    (setf (gethash "std:primitive" interfaces)
+          (primitive-snapshot-module-interface
+           (primitive-snapshot-for-source *primitive-source*)))
     (dolist (source order)
       (let* ((name (module-source-name source))
              (source-path (module-source-analysis-path source))

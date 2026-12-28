@@ -1,0 +1,331 @@
+List <- (A: Type) => choice { Nil, Cons(A, List(A)) }
+
+Void = choice {}
+
+Maybe = (A: Type) => choice { Some(A), None }
+
+Result = (A: Type, E: Type) => choice { Err(E), Ok(A) }
+
+Pair = (A: Type, B: Type) => { first: A, second: B }
+
+Dec = (A: Type) => choice { Yes(A), No(A -> Void) }
+
+IOError = choice {
+  NotFound(String),
+  PermissionDenied(String),
+  InvalidPath(String),
+  IoFailure(String)
+}
+
+ReadLine = choice {
+  Line(String),
+  Eof,
+  Failed(IOError)
+}
+
+Reader: Type = oracle
+
+Writer: Type = oracle
+
+readerReadLine: (affine Reader, affine IO) -> {
+  result: ReadLine,
+  reader: affine Reader,
+  io: affine IO
+} = oracle
+
+readerReadAll: (affine Reader, affine IO) -> {
+  result: Result(String, IOError),
+  reader: affine Reader,
+  io: affine IO
+} = oracle
+
+readerReadAllLines: (affine Reader, affine IO) -> {
+  result: Result(List(String), IOError),
+  reader: affine Reader,
+  io: affine IO
+} = oracle
+
+readerClose: (affine Reader, affine IO) -> {
+  result: Result(Unit, IOError),
+  io: affine IO
+} = oracle
+
+writerWriteString: (affine Writer, String, affine IO) -> {
+  result: Result(Unit, IOError),
+  writer: affine Writer,
+  io: affine IO
+} = oracle
+
+writerWriteLine: (affine Writer, String, affine IO) -> {
+  result: Result(Unit, IOError),
+  writer: affine Writer,
+  io: affine IO
+} = oracle
+
+writerFlush: (affine Writer, affine IO) -> {
+  result: Result(Unit, IOError),
+  writer: affine Writer,
+  io: affine IO
+} = oracle
+
+writerClose: (affine Writer, affine IO) -> {
+  result: Result(Unit, IOError),
+  io: affine IO
+} = oracle
+
+OpenReaderResult = choice {
+  OpenedReader(affine Reader),
+  OpenReaderFailed(IOError)
+}
+
+OpenWriterResult = choice {
+  OpenedWriter(affine Writer),
+  OpenWriterFailed(IOError)
+}
+
+OSState = choice {
+  newtype Ready,
+  newtype Running,
+  newtype Done
+}
+
+OSWorld = World(OSState)
+
+osPrint: (String, affine IO) -> { result: Unit, io: affine IO } = oracle
+
+osReadLine: affine IO -> { result: ReadLine, io: affine IO } = oracle
+
+osRandomInt: (Int, Int, affine IO) -> { result: Int, io: affine IO } = oracle
+
+osStart: affine OSWorld(Ready) -> {
+  world: affine OSWorld(Running),
+  io: affine IO,
+  args: List(String)
+} = oracle
+
+osExit: (affine OSWorld(Running), affine IO) -> affine OSWorld(Done) = oracle
+
+osExitWithCode: (affine OSWorld(Running), Int, affine IO) ->
+  affine OSWorld(Done) = oracle
+
+osExitFailure: (affine OSWorld(Running), Int, affine IO) ->
+  affine OSWorld(Done) = oracle
+
+osStdin: affine IO -> { reader: affine Reader, io: affine IO } = oracle
+
+osStdout: affine IO -> { writer: affine Writer, io: affine IO } = oracle
+
+osStderr: affine IO -> { writer: affine Writer, io: affine IO } = oracle
+
+osOpenRead: (String, affine IO) -> {
+  result: OpenReaderResult,
+  io: affine IO
+} = oracle
+
+osOpenWrite: (String, affine IO) -> {
+  result: OpenWriterResult,
+  io: affine IO
+} = oracle
+
+osOpenAppend: (String, affine IO) -> {
+  result: OpenWriterResult,
+  io: affine IO
+} = oracle
+
+osReadFile: (String, affine IO) -> {
+  result: Result(String, IOError),
+  io: affine IO
+} = oracle
+
+osWriteFile: (String, String, affine IO) -> {
+  result: Result(Unit, IOError),
+  io: affine IO
+} = oracle
+
+osAppendFile: (String, String, affine IO) -> {
+  result: Result(Unit, IOError),
+  io: affine IO
+} = oracle
+
+osExists: (String, affine IO) -> {
+  result: Result(Bool, IOError),
+  io: affine IO
+} = oracle
+
+osListDir: (String, affine IO) -> {
+  result: Result(List(String), IOError),
+  io: affine IO
+} = oracle
+
+osGetEnv: (String, affine IO) -> {
+  result: Maybe(String),
+  io: affine IO
+} = oracle
+
+osCurrentTimeMillis: affine IO -> { result: Int, io: affine IO } = oracle
+
+osPrintErr: (String, affine IO) -> { result: Unit, io: affine IO } = oracle
+
+osPrintLine: (String, affine IO) -> { result: Unit, io: affine IO } = oracle
+
+osPrintLineErr: (String, affine IO) -> { result: Unit, io: affine IO } = oracle
+
+Vect: (Nat, Type) -> Type
+Vect <-
+  (@Z, A) => choice { Nil }
+  <| (@S(k), A) => choice { Cons(A, Vect(k, A)) }
+
+Fin: Nat -> Type
+Fin <- @Z => Void <| @S(k) => newtype choice { newtype FZ, newtype FS(Fin(k)) }
+
+Array: (Nat, Type) -> Type = oracle
+
+arrayFromVect: <A: Type, n: erase Nat>(Vect(n, A)) -> Array(n, A) = oracle
+
+arrayToVect: <A: Type, n: erase Nat>(Array(n, A)) -> Vect(n, A) = oracle
+
+arrayAt: <A: Type, n: erase Nat>(Array(n, A), Fin(n)) -> A = oracle
+
+arrayModify: <A: Type, n: erase Nat>(Array(n, A), Fin(n), A) ->
+  Array(n, A) = oracle
+
+arraySlice: <A: Type, n: Nat>(arr: Array(n, A), start: Fin(n), len: Nat) ->
+  Maybe(Array(len, A)) = oracle
+
+intParse: String -> Maybe(Int) = oracle
+
+floatParse: String -> Maybe(Float) = oracle
+
+floatFloor: Float -> Int = oracle
+
+floatCeil: Float -> Int = oracle
+
+floatRound: Float -> Int = oracle
+
+floatToBits: Float -> Int = oracle
+
+bitsToFloat: Int -> Float = oracle
+
+Seed: Type = oracle
+
+seedFromInt: Int -> Seed = oracle
+
+seedNext: Seed -> { result: Int, seed: Seed } = oracle
+
+Actor: (M: Type) -> Type = oracle
+
+Join: (S: Type) -> Type = oracle
+
+Sender: (A: Type) -> Type = oracle
+
+Receiver: (A: Type) -> Type = oracle
+
+spawn: <S: Type, M: Type>(
+  linear S,
+  linear ((linear S, linear M, affine IO) ->
+    linear { state: linear S, io: affine IO }),
+  affine IO
+) -> { io: affine IO, actor: Actor(M), join: linear Join(S) } = oracle
+
+actorSend: <M: Type>(Actor(M), linear M, affine IO) -> {
+  result: choice { Sent, Closed(linear M) },
+  io: affine IO
+} = oracle
+
+actorStop: <M: Type>(Actor(M), affine IO) -> affine IO = oracle
+
+actorJoin: <S: Type>(linear Join(S), affine IO) -> {
+  state: linear S,
+  io: affine IO
+} = oracle
+
+channel: <A: Type | Unrestricted(A)>(Nat, affine IO) -> {
+  tx: affine Sender(A),
+  rx: affine Receiver(A),
+  io: affine IO
+} = oracle
+
+channelSend: <A: Type | Unrestricted(A)>(affine Sender(A), A, affine IO) -> {
+  result: choice { Sent, Closed },
+  tx: affine Sender(A),
+  io: affine IO
+} = oracle
+
+channelRecv: <A: Type | Unrestricted(A)>(affine Receiver(A), affine IO) -> {
+  result: choice { Msg(A), Closed },
+  rx: affine Receiver(A),
+  io: affine IO
+} = oracle
+
+eqString: (String, String) -> Bool = oracle
+
+ltString: (String, String) -> Bool = oracle
+
+concatString: (String, String) -> String = oracle
+
+formatFloatFixed: (Float, Nat) -> String = oracle
+
+eqChar: (Char, Char) -> Bool = oracle
+
+ltChar: (Char, Char) -> Bool = oracle
+
+showChar: Char -> String = oracle
+
+stringLength: String -> Nat = oracle
+
+stringCharAt: (String, Nat) -> Maybe(Char) = oracle
+
+stringToChars: String -> List(Char) = oracle
+
+stringFromChars: List(Char) -> String = oracle
+
+stringSubstring: (String, Nat, Nat) -> String = oracle
+
+stringLines: String -> List(String) = oracle
+
+stringWords: String -> List(String) = oracle
+
+stringSplit: (String, String) -> List(String) = oracle
+
+stringJoin: (List(String), String) -> String = oracle
+
+stringTrim: String -> String = oracle
+
+stringStartsWith: (String, String) -> Bool = oracle
+
+stringEndsWith: (String, String) -> Bool = oracle
+
+stringToUpper: String -> String = oracle
+
+stringToLower: String -> String = oracle
+
+stringContains: (String, String) -> Bool = oracle
+
+charIsDigit: Char -> Bool = oracle
+
+charIsAlpha: Char -> Bool = oracle
+
+charIsSpace: Char -> Bool = oracle
+
+charToUpper: Char -> Char = oracle
+
+charToLower: Char -> Char = oracle
+
+charToInt: Char -> Int = oracle
+
+charFromInt: Int -> Maybe(Char) = oracle
+
+plus: total ((Nat, Nat) -> Nat)
+plus <- (@Z, m) => m <| (@S(k), m) => S(plus(k, m))
+
+Less: (Nat, Nat) -> Type
+Less = (y, x) => { k: Nat, proof: erase Equal(plus(S(y), k), x) }
+
+Positive: Int -> Type = oracle
+
+decPositive: (n: Int) -> Dec(Positive(n)) = oracle
+
+intMeasure: total (Int -> Nat) = oracle
+
+intMeasureStep: (n: Int, erase Positive(n)) ->
+  erase Less(intMeasure(addInt(n, negInt(1))), intMeasure(n)) = oracle

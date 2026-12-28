@@ -140,8 +140,8 @@ main: () -> Bool = () => contains(\"a\", \"b\")"))))
   (is (eq :duplicate-definition
           (castam::diagnostic-code
            (stdlib-check-project
-            "arrayFromVect: Int = 1
-main: () -> Int = () => arrayFromVect"))))
+            "mapList: Int = 1
+main: () -> Int = () => mapList"))))
   (clrhash castam::*module-analysis-cache*)
   (is (equal "3"
              (stdlib-format-project
@@ -395,7 +395,7 @@ main: () -> String = () =>
   (is (equal "3"
              (stdlib-format-project
               "Set = import(\"std:set\")
-main: () -> Nat = () => lengthString(\"abc\")")))
+main: () -> Nat = () => length(\"abc\")")))
   (is (equal "3"
              (let ((root (stdlib-temp-directory)))
                (unwind-protect
@@ -1175,11 +1175,15 @@ asList = <T: Type, A: Type | Listable(T, A)>(x) => Listable.toList<T, A>(x)
                "v: Vect(3, Int) = [1, 2, 3]
 main: () -> List(Int) = () => asList(v)"))))
   (is (equal "[4, 5]"
-             (stdlib-format-source
-              (stdlib-listable-source
-               "v: Vect(2, Int) = [4, 5]
-a: Array(2, Int) = arrayFromVect(v)
-main: () -> List(Int) = () => asList(a)"))))
+             (stdlib-format-project
+              (concatenate
+               'string
+               "Arr = import(\"std:array\")
+"
+               (stdlib-listable-source
+                "v: Vect(2, Int) = [4, 5]
+a: Array(2, Int) = Arr.fromVect(v)
+main: () -> List(Int) = () => asList(a)")))))
   (is (equal "[1, 2, 3]"
              (stdlib-format-project
               (concatenate
@@ -1315,8 +1319,9 @@ main: () -> List(Pair(Int, String)) = () => asList(m)"))))
               "xs: List(List(Int)) = [[2], [1, 2], [1]]
 main: () -> List(List(Int)) = () => sort(xs)")))
   (is (equal "[True, True, True, True, True, True, True, True, False, True, True]"
-             (stdlib-format-source
-              "s: Maybe(Int) = Some(1)
+             (stdlib-format-project
+              "Arr = import(\"std:array\")
+s: Maybe(Int) = Some(1)
 n1: Maybe(Int) = None
 n2: Maybe(Int) = None
 ok1: Result(Int, String) = Ok(3)
@@ -1327,7 +1332,7 @@ p1: Pair(Int, String) = { first = 1, second = \"a\" }
 p2: Pair(Int, String) = { first = 1, second = \"a\" }
 v1: Vect(2, Int) = [1, 2]
 v2: Vect(2, Int) = [1, 2]
-arr: Array(2, Int) = arrayFromVect(v1)
+arr: Array(2, Int) = Arr.fromVect(v1)
 e1: IOError = NotFound(\"x\")
 e2: IOError = NotFound(\"y\")
 l1: ReadLine = Eof
@@ -1625,7 +1630,7 @@ main: () -> Nat = () => n"))))
   (is (null (castam::validate-oracle-inventory)))
   (let* ((env (castam::prelude-oracle-environment))
          (base-ids (mapcar #'car (castam::standard-core-environment))))
-    (is (= 91 (count-if (lambda (entry)
+    (is (= 93 (count-if (lambda (entry)
                           (and (eq (castam::core-definition-kind (cdr entry))
                                    :oracle)
                                (not (member (car entry) base-ids
@@ -1651,9 +1656,9 @@ main: () -> Nat = () => n"))))
       (is (not (castam::core-definition-total-p def))))))
 
 (test sunk-pure-oracles-behavior-and-type-reduction
-  (is (equal "True" (stdlib-format-source "main: () -> Bool = () => eqBool(True, True)")))
-  (is (equal "False" (stdlib-format-source "main: () -> Bool = () => eqBool(True, False)")))
-  (is (equal "\"True\"" (stdlib-format-source "main: () -> String = () => showBool(True)")))
+  (is (equal "True" (stdlib-format-source "main: () -> Bool = () => True == True")))
+  (is (equal "False" (stdlib-format-source "main: () -> Bool = () => True == False")))
+  (is (equal "\"True\"" (stdlib-format-source "main: () -> String = () => show(True)")))
   (is (equal "True"
              (stdlib-format-source
               "main: () -> Bool = () => let @Some(_) = integerToFin(0, 3) else False in True")))
@@ -1683,11 +1688,11 @@ main: () -> Bool = () => let @Some(_) = Arr.getAt(xs, 9) else True in False")))
   ;; Pure .ctm functions now reduce at the type level, unlike black-box oracles.
   (is (not (castam::diagnostic-p
             (castam:check-source
-             "p: Equal<Bool>(eqBool(True, True), True) = Refl
+             "p: Equal<Bool>(True == True, True) = Refl
 main: Int = 0"))))
   (is (not (castam::diagnostic-p
             (castam:check-source
-             "p: Equal<String>(showBool(True), \"True\") = Refl
+             "p: Equal<String>(show(True), \"True\") = Refl
 main: Int = 0")))))
 
 (test lsp-builtin-virtual-type-signature-fixed

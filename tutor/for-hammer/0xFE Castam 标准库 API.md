@@ -4,7 +4,7 @@
 
 普通函数签名也可能导出编译器推断出的 total 属性。本附录在需要强调公开契约时显式写出 `total`，不把它当成每个非递归函数都必须重复的标注。
 
-编译器内建的类型名（含 `Type`，在文档中显示为 `TypeUniverse(0)`）和 106 个核心数值运算/转换内建算子的签名汇总在编辑器的只读虚拟声明文档 `builtins.d.ctm` 中。prelude 的 `oracle` 声明（如 `stringLength`、`intParse`、`eqString`）和 prelude 普通定义则收录在 prelude 模块（`std`）的工作区索引里，跳转会进入只读的 `prelude.ctm`。这些虚拟文档都不是可导入模块，也不会发布诊断。
+编译器内建的核心类型名（含 `Type`，在文档中显示为 `TypeUniverse(0)`）汇总在编辑器的只读虚拟声明文档 `builtins.d.ctm` 中。标准库的底层 `oracle` 声明集中收拢在内部模块 `std:primitive`（`primitive.ctm`，仅限标准库内部模块使用，外部代码不可导入）。`prelude.ctm` 不含 `oracle` 声明，只通过显式 `export` 暴露精简后的核心类型、接口、实例与常用函数，跳转时会进入只读的 `prelude.ctm` 或 `primitive.ctm`。这些只读标准库与虚拟文档都不会发布诊断。
 
 ## 失败约定
 
@@ -41,13 +41,13 @@ TypeUniverse: (i: Nat) -> TypeUniverse(S(i))
 
 `A: TypeUniverse(i)` 且 `i ≤ j` 时，也有 `A: TypeUniverse(j)`。低层类型可以直接用于更高层。
 
-`Int` 是任意精度整数，没有溢出。`Add`、`Mul`、`Neg` 在 `Int` 上是 total。`std:int` 的 `parse`（底层 `intParse`）解析失败返回 `None`，除零报 `:division-by-zero` 运行时错误。
+`Int` 是任意精度整数，没有溢出。`Add`、`Mul`、`Neg` 在 `Int` 上是 total。`std:int` 的 `parse` 解析失败返回 `None`，除零报 `:division-by-zero` 运行时错误。
 
 固定宽度整数 `Int8`、`Int16`、`Int32`、`Int64`、`UInt8`、`UInt16`、`UInt32`、`UInt64` 采用二进制补码表示；`Add`、`Mul`、`Neg` 溢出时按位宽回绕，`Div` 除零报运行时错误、有符号除法向零截断，`Mod` 与 `Div` 配套且余数符号跟随被除数，除数为 0 时同样报运行时错误。显式数值转换为 total：目标 `UIntN` 取低 N 位（补 0），目标 `IntN` 取低 N 位后按补码解释（符号扩展或截断）。字面量在编译期做范围检查。
 
 `Float` 采用 IEEE-754 binary64；`Float64` 是 `Float` 的别名。`Float32` 采用 IEEE-754 binary32。浮点除零按 IEEE-754 返回带符号无穷或 NaN，不报运行时错误。`NaN` 的比较与相等、`+0.0` 与 `-0.0` 的行为按 IEEE-754 规则定义。prelude 已经提供 `Ord(Float)` 和 `Ord(Float32)` 实例，其 `less` 直接用底层 `<`：由于 `NaN` 下 `<` 双向为假且 `==` 为假，这不是数学意义上的全序，调用方遇到 `NaN` 时需自行处理。
 
-`Char` 表示 Unicode 标量值，是内建原语类型，不是 `newtype String`。字符字面量用单引号，例如 `'a'`，支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义；`String` 表示不可变字符串。两者之间通过 `std:string` 的 `toChars` / `fromChars`（或 prelude 的 `stringToChars` / `stringFromChars`）转换，不能用 `as`。长度、下标、切片、空白和格式化等规则由编译器中的版本化神谕语义表（`*oracle-semantics-versions*`，当前版本标识 `:string-code-point-v1`、`:ieee-binary64-v1`、`:splitmix64-v1`、`:effect-random-v1`）固定并驱动运行时行为，具体契约写在下面对应段落中。
+`Char` 表示 Unicode 标量值，是内建原语类型，不是 `newtype String`。字符字面量用单引号，例如 `'a'`，支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义。`String` 表示不可变字符串。两者之间通过 `std:string` 的 `toChars` / `fromChars` 转换，不能用 `as`。长度、下标、切片、空白和格式化等规则由编译器中的版本化神谕语义表（`*oracle-semantics-versions*`，当前版本标识 `:string-code-point-v1`、`:ieee-binary64-v1`、`:splitmix64-v1`、`:effect-random-v1`）固定并驱动运行时行为，具体契约写在下面对应段落中。
 
 字符串与位置的横向单位要分清三套约定：`std:string` 的 `length` 和 `charAt`/`substring` 使用 **Unicode 码点**（0 起始下标）；编译器内部源码 `span` 使用 **1 起始行号与 1 起始码点列号**；LSP 线协议的 `position.character` 使用 **0 起始 UTF-16 code unit**（LSP 层在两者之间做显式双向换算，遇到 emoji 等增补平面字符时码点宽为 1、UTF-16 宽为 2）。
 
@@ -347,12 +347,10 @@ Listable = interface (T: Type, A: Type) => { toList: T -> List(A) }
 实例：
 
 ```ctm
-impl <A: Type> Listable(List(A), A) = { toList = xs => xs }
-impl Listable(String, Char) = { toList = s => stringToChars(s) }
-impl <n: Nat, A: Type> Listable(Vect(n, A), A) = { toList = xs => toListVect(xs) }
-impl <n: Nat, A: Type> Listable(Array(n, A), A) = {
-  toList = arr => toListVect(arrayToVect(arr))
-}
+impl <A: Type> Listable(List(A), A)
+impl Listable(String, Char)
+impl <n: Nat, A: Type> Listable(Vect(n, A), A)
+impl <n: Nat, A: Type> Listable(Array(n, A), A)
 ```
 
 可选标准库容器也都有 `Listable` 实例：`Set(A)`、`Map(K, V)`、`HashMap(K, V)`、`HashSet(A)`、`Heap(A)`、`Queue(A)`、`Deque(A)`、`Stack(A)`、`Sequence(A)` 和 `ListZipper(A)`。这些实例在各自模块里，通过 `import impl` 导出/引入后才能在泛型上下文中使用。具体函数：
@@ -486,7 +484,7 @@ integerToFin: (i: Int, n: Nat) -> Maybe(Fin(n))
 
 ## 数组
 
-模块 `std:array`（底层顶层神谕函数在 prelude 中为 `arrayFromVect`、`arrayToVect`、`arrayAt`、`arrayModify`、`arraySlice`，另提供 `lengthArray`）：
+模块 `std:array`（prelude 提供类型 `Array` 与纯函数 `lengthArray`，数组操作统一由 `std:array` 导出）：
 
 ```ctm
 Array: (Nat, Type) -> Type
@@ -784,7 +782,7 @@ toTree: <A: Type>(TreeZipper(A)) -> Tree(A)
 
 ## 字符与字符串
 
-核心类型 `Char`、`String` 与底层顶层神谕函数（如 `stringLength`、`stringCharAt`、`charIsDigit` 等）留在 prelude；用户分组 API 分别位于 `std:string` 与 `std:char`（不重复导出类型名）。
+核心类型 `Char`、`String` 由 prelude 提供，字符串与字符的公开操作分别位于 `std:string` 与 `std:char`（不重复导出类型名）。
 
 ### `std:string`
 
@@ -829,7 +827,7 @@ toInt: Char -> Int
 fromInt: Int -> Maybe(Char)
 ```
 
-字符字面量写作 `'a'`，转义写法如 `'\n'`、`'\''`、`'\\'`。`fromInt`（底层 `charFromInt`）拒绝负数和 surrogate 码点。
+字符字面量写作 `'a'`，转义写法如 `'\n'`、`'\''`、`'\\'`。`fromInt` 拒绝负数和 surrogate 码点。
 
 ## Nat
 
@@ -859,7 +857,7 @@ min: <A: Type | Ord(A)>(A, A) -> A
 max: <A: Type | Ord(A)>(A, A) -> A
 ```
 
-prelude 另提供 `Positive`、`decPositive`、`intMeasure`、`intMeasureStep` 以及底层神谕 `intParse`、`floatParse`、`floatFloor`、`floatCeil`、`floatRound`。`intMeasure` 把非正数映射为 `Z`，把正数映射为对应的自然数。
+prelude 另提供 `Positive`、`decPositive`、`intMeasure`、`intMeasureStep`。`intMeasure` 把非正数映射为 `Z`，把正数映射为对应的自然数。
 
 模块 `std:int`：
 
@@ -877,12 +875,14 @@ parse: String -> Maybe(Float)
 floor: Float -> Int
 ceil: Float -> Int
 round: Float -> Int
+toBits: Float -> Int
+fromBits: Int -> Float
 abs: Float -> Float
 ```
 
-`std:float` 的 `parse`（底层 `floatParse`）接受严格十进制浮点语法：可选 `+` 或 `-` 符号、十进制数字序列（至少 1 位数字，因此 `.5` 和 `1.` 合法，单独的 `.` 不合法）、可选 `.` 与小数数字、可选 `e`/`E` 加可选正负号的整数指数；不接受首尾空白、`NaN`/`Infinity` 字样、`#x10` 等 Lisp reader 语法、`1d3` 或多余尾部字符，失败返回 `None`。数值转换先把整数和小数位精确累加为任意精度整数，构造精确有理数后一次性按 IEEE round-to-nearest-even 舍入为 binary64（例如 `"0.1"` 精确等于字面量 `0.1`，长十进制位不会在乘指数前提前丢精度）。结果超出 binary64 最大有限值（如 `1e309`）时返回 `None`；过小正数下溢按最近舍入到 subnormal（如 `"5e-324"` 返回最小的正 subnormal）或带符号零。
+`std:float` 的 `parse` 接受严格十进制浮点语法：可选 `+` 或 `-` 符号、十进制数字序列（至少 1 位数字，因此 `.5` 和 `1.` 合法，单独的 `.` 不合法）、可选 `.` 与小数数字、可选 `e`/`E` 加可选正负号的整数指数；不接受首尾空白、`NaN`/`Infinity` 字样、`#x10` 等 Lisp reader 语法、`1d3` 或多余尾部字符，失败返回 `None`。数值转换先把整数和小数位精确累加为任意精度整数，构造精确有理数后一次性按 IEEE round-to-nearest-even 舍入为 binary64（例如 `"0.1"` 精确等于字面量 `0.1`，长十进制位不会在乘指数前提前丢精度）。结果超出 binary64 最大有限值（如 `1e309`）时返回 `None`；过小正数下溢按最近舍入到 subnormal（如 `"5e-324"` 返回最小的正 subnormal）或带符号零。`toBits` 与 `fromBits` 按 IEEE-754 binary64 位模式与 64 位无符号整数互转。
 
-`std:float` 的 `floor` 向 `-∞` 取整、`ceil` 向 `+∞` 取整、`round` 使用 round-half-to-even（如 `0.5` 舍入为 `0`、`2.5` 舍入为 `2`），三者都返回任意精度 `Int`；输入为 `NaN` 或 `±Infinity` 时报 `:invalid-argument` 运行时错误（不会抛出宿主 Lisp 异常）。浮点的规范 `Show` 文本：有限值用可往返（round-trip）的定点十进制（不带指数记法，整数浮点带 `.0`），特殊值固定输出 `NaN`、`Infinity`、`-Infinity`，负零输出 `-0.0`。`formatFloatFixed`（`std:format` 的 `formatFixed`）先取该二进制浮点的精确有理数值，乘 `10^digits` 后按 round-half-even 舍入（所以 `2.675` 保留 2 位是 `"2.67"`），负零保留负号（如 `digits=2` 时输出 `"-0.00"`）。
+`std:float` 的 `floor` 向 `-∞` 取整、`ceil` 向 `+∞` 取整、`round` 使用 round-half-to-even（如 `0.5` 舍入为 `0`、`2.5` 舍入为 `2`），三者都返回任意精度 `Int`，输入为 `NaN` 或 `±Infinity` 时报 `:invalid-argument` 运行时错误（不会抛出宿主 Lisp 异常）。浮点的规范 `Show` 文本中，有限值用可往返（round-trip）的定点十进制（不带指数记法，整数浮点带 `.0`），特殊值固定输出 `NaN`、`Infinity`、`-Infinity`，负零输出 `-0.0`。`std:format` 的 `formatFixed` 先取该二进制浮点的精确有理数值，乘 `10^digits` 后按 round-half-even 舍入（所以 `2.675` 保留 2 位是 `"2.67"`），负零保留负号（如 `digits=2` 时输出 `"-0.00"`）。
 
 ## 固定宽度数值类型
 
@@ -899,35 +899,9 @@ Float32
 Float64 = Float
 ```
 
-固定宽度整数、`Float32` 均为满足 `Unrestricted` 的内建数值类型，`Eq`、`Ord`、`Add`、`Mul`、`Neg`、`Div`、`Show` 均有对应实例；`Mod` 只在 `Int` 和固定宽度整数上提供实例，浮点类型暂不实现取模。
+固定宽度整数、`Float32` 均为满足 `Unrestricted` 的内建数值类型，`Eq`、`Ord`、`Add`、`Mul`、`Neg`、`Div`、`Show` 均有对应实例。`Mod` 只在 `Int` 和固定宽度整数上提供实例，浮点类型暂不实现取模。
 
-转换函数：
-
-```ctm
-int8ToInt: (Int8) -> Int
-int16ToInt: (Int16) -> Int
-int32ToInt: (Int32) -> Int
-int64ToInt: (Int64) -> Int
-uint8ToInt: (UInt8) -> Int
-uint16ToInt: (UInt16) -> Int
-uint32ToInt: (UInt32) -> Int
-uint64ToInt: (UInt64) -> Int
-
-intToInt8: (Int) -> Int8
-intToInt16: (Int) -> Int16
-intToInt32: (Int) -> Int32
-intToInt64: (Int) -> Int64
-intToUInt8: (Int) -> UInt8
-intToUInt16: (Int) -> UInt16
-intToUInt32: (Int) -> UInt32
-intToUInt64: (Int) -> UInt64
-
-float32FromInt: (Int) -> Float32
-float32ToFloat: (Float32) -> Float
-floatToFloat32: (Float) -> Float32
-```
-
-固定宽度到 `Int` 是精确扩展；`Int` 到固定宽度按目标位宽取模（补 0 / 符号扩展 / 截断），全部为 total，不做范围失败返回。字面量 `x: Int8 = 300` 报编译期范围错误；显式转换 `int8ToInt(cast(300))` 按截断得到 `44`。
+数值类型之间的转换统一通过 `Cast` 接口的 `cast` 完成（`Int` 与各固定宽度整数互转、`Int` 到 `Float` / `Float32`、`Float` 与 `Float32` 互转均已内置 `Cast` 实例）。固定宽度到 `Int` 是精确扩展，`Int` 到固定宽度按目标位宽取模（补 0 / 符号扩展 / 截断），全部为 total，不做范围失败返回。字面量 `x: Int8 = 300` 报编译期范围错误，显式转换 `cast(cast(300) as Int8) as Int` 按截断得到 `44`。
 
 ## std:format
 
@@ -996,9 +970,9 @@ Fmt.formatText("hi", { ...Fmt.defaultText, width = 5, align = Center, fill = '-'
 - `showIntBase` 在 base 不在 2..36 时返回 `None`；负数输出带 `-` 号。`formatFixed` 补齐指定小数位，采用 round-half-even；`digits = 0` 时不输出小数点，`-0.0` 保留负号，`NaN` 输出 `NaN`，无穷输出 `Infinity`/`-Infinity`。
 - **进制前缀**（`prefix = True`）：`Binary` -> `"0b"`、`Octal` -> `"0o"`、`Decimal` -> `""`、`Hex` -> `"0x"`、`HexUpper` -> `"0X"`；负号始终在前缀之前（如 `"-0xff"`）。
 - **符号显示**（`Sign`）：`MinusOnly` 仅负数（含 `-0.0`、`-Infinity`）输出 `"-"`；`Always` 非负数（含 `0`）输出 `"+"`；`Space` 非负数（含 `0`）输出 `" "`。`NaN` 在任何 `Sign` 下都不添加 `+` 或空格符号。
-- **对齐与宽度**：按 Unicode 码点长度 `stringLength` 计算；内容长度 ≥ `width` 时原样返回不截断。`Left` 右侧补齐、`Right` 左侧补齐、`Center` 两侧均分（奇数余量**左少右多**，如总需补 3 格 -> 左 1 右 2）。
-- **零填充**：仅当有限整数或有限浮点且 `fill == '0'`、`align == Right` 时，将 `'0'` 插入符号与前缀之后、数字之前（如 `"-00042"`、`"0x00ff"`、`"0X0000FF"`、`"+003.14"`、`"-000.00"`）；其他填充字符或对齐方式一律在外侧填充。
-- **浮点特例**：`precision = None` 使用 `showFloat`，`Some(d)` 使用 `formatFloatFixed`（round-half-even）。`-0.0` 保留负号。`NaN`、`Infinity`、`-Infinity` 不触发数字前零填充，且 `fill == '0'` 时退化为空格 `' '` 对齐。
+- **对齐与宽度**：按 Unicode 码点长度（`Str.length`）计算，内容长度 ≥ `width` 时原样返回不截断。`Left` 右侧补齐、`Right` 左侧补齐、`Center` 两侧均分（奇数余量**左少右多**，如总需补 3 格 -> 左 1 右 2）。
+- **零填充**：仅当有限整数或有限浮点且 `fill == '0'`、`align == Right` 时，将 `'0'` 插入符号与前缀之后、数字之前（如 `"-00042"`、`"0x00ff"`、`"0X0000FF"`、`"+003.14"`、`"-000.00"`），其他填充字符或对齐方式一律在外侧填充。
+- **浮点特例**：`precision = None` 使用 `show`（`Show(Float)`），`Some(d)` 使用 `formatFixed`（round-half-even）。`-0.0` 保留负号。`NaN`、`Infinity`、`-Infinity` 不触发数字前零填充，且 `fill == '0'` 时退化为空格 `' '` 对齐。
 
 ## std:test
 
@@ -1061,7 +1035,7 @@ ReadLine = choice {
 }
 ```
 
-`Reader` 和 `Writer` 是核心 prelude 中的仿射流句柄类型。它们通过 `os` 的标准流和文件打开函数获得，流操作挂在 `os.reader` 与 `os.writer` 两个嵌套子组合上（底层 prelude 顶层神谕为 `readerReadLine`、`readerReadAll`、`readerReadAllLines`、`readerClose`、`writerWriteString`、`writerWriteLine`、`writerFlush`、`writerClose`）：
+`Reader` 和 `Writer` 是核心 prelude 中的仿射流句柄类型。它们通过 `os` 的标准流和文件打开函数获得，流操作挂在 `os.reader` 与 `os.writer` 两个嵌套子组合上：
 
 ```ctm
 os.reader.readLine: (affine Reader, affine IO)
@@ -1143,7 +1117,7 @@ printlnErr: (String, affine IO) -> affine IO
 
 `os.start` 是唯一发放根 `affine IO` 的地方，同时返回 `Running` 的 `OSWorld` 令牌和启动参数列表。`print`、`readLine`、`randomInt` 等都是组合值 `os` 的字段，接收 `affine IO` 令牌（结果放在返回组合的 `result`/`io` 字段里），并不挂在 `IO` 类型上。`os.randomInt(lo, hi, io)` 返回**闭区间 `[lo, hi]`**（含两端）内的随机 `Int`（`lo > hi` 时报 `:invalid-argument` 运行时错误）；它是非确定性效果操作，**不使用 `Seed` 算法**，也不承诺跨运行可复现。
 
-纯随机序列用 `std:seed`（底层 prelude 顶层神谕为 `seedFromInt`、`seedNext`）：`fromInt: Int -> Seed` 取 `Int` 的低 64 位（模 `2^64`）作为初始状态，`next: Seed -> { result: Int, seed: Seed }` 按版本化 SplitMix64 算法（版本 `:splitmix64-v1`，64 位无符号回绕）推进一步，`result` 返回 `[0, 2^64 - 1]` 范围内的无符号 64 位整数，`seed` 是推进后的下一个种子。`Seed` 是纯函数，给定相同种子结果完全确定，并且种子变化显式通过返回值传递。`os.exit(world, io)` 以退出码 0 退出，`exitWithCode(world, code, io)` 允许退出码 `0–255`，`exitFailure(world, code, io)` 要求退出码 `1–255`（收到 0 或范围外退出码报 `:invalid-argument` 运行时错误）；这三个退出函数同时消费 `affine IO` 与 `OSWorld` 令牌。
+纯随机序列由 `std:seed` 模块提供（导出类型 `Seed` 及函数 `fromInt`、`next`）：`fromInt: Int -> Seed` 取 `Int` 的低 64 位（模 `2^64`）作为初始状态，`next: Seed -> { result: Int, seed: Seed }` 按版本化 SplitMix64 算法（版本 `:splitmix64-v1`，64 位无符号回绕）推进一步，`result` 返回 `[0, 2^64 - 1]` 范围内的无符号 64 位整数，`seed` 是推进后的下一个种子。`Seed` 是纯函数，给定相同种子结果完全确定，并且种子变化显式通过返回值传递。`os.exit(world, io)` 以退出码 0 退出，`exitWithCode(world, code, io)` 允许退出码 `0–255`，`exitFailure(world, code, io)` 要求退出码 `1–255`（收到 0 或范围外退出码报 `:invalid-argument` 运行时错误），这三个退出函数同时消费 `affine IO` 与 `OSWorld` 令牌。
 
 `os.stdin`、`os.stdout`、`os.stderr` 返回标准流的仿射视图。`openRead` 以只读方式打开文件，`openWrite` 创建或截断文件后写入，`openAppend` 创建文件或追加到末尾。`readFile`、`writeFile`、`appendFile` 按 UTF-8 读写整个文件。`exists` 检查路径是否存在，`listDir` 返回目录项名称列表，不包含 `.` 和 `..`，按 Unicode 标量顺序排序。`getEnv` 在变量不存在时返回 `None`。`currentTimeMillis` 返回 Unix 纪元以来的毫秒数。`printErr` 向标准错误输出，不追加换行。
 

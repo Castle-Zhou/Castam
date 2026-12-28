@@ -46,11 +46,12 @@ main: () -> String = () => pick(True)")
   (let ((result (castam:check-source
                  "main: () -> String = () => 'a'")))
     (is (eq :type-mismatch (castam::diagnostic-code result))))
+  (is (equal "\"a'b\""
+             (stdlib-format-project
+              "Str = import(\"std:string\")
+main: () -> String = () => Str.fromChars(Str.toChars(\"a'b\"))")))
   (let ((value (castam:run-source
-                "main: () -> String = () => stringFromChars(stringToChars(\"a'b\"))")))
-    (is (equal "a'b" (castam::rt-string-value value))))
-  (let ((value (castam:run-source
-                "main: () -> Bool = () => eqChar('a', 'a') && ltChar('a', 'b')")))
+                "main: () -> Bool = () => 'a' == 'a' && 'a' < 'b'")))
     (is (eq t (end-to-end-boolean-value value)))))
 
 (test end-to-end-entry-and-module-name

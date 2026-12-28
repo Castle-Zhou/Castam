@@ -1,1 +1,1 @@
-p: Equal(divInt(4, 2), divInt(4, 2)) = Refl
+p: Equal(4 / 2, 4 / 2) = Refl

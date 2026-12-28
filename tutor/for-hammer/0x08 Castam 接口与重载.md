@@ -210,7 +210,7 @@ quote = '\''
 backslash = '\\'
 ```
 
-字符字面量必须恰好包含一个字符。支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义。`Char` 不是 `newtype String`，不能用 `as` 在 `Char` 与 `String` 之间转换，需要转换时使用 `stringToChars` / `stringFromChars`（或 `std:string` 的 `toChars` / `fromChars`），例如 `stringFromChars(Cons('a', Nil))`。
+字符字面量必须恰好包含一个字符。支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义。`Char` 不是 `newtype String`，不能用 `as` 在 `Char` 与 `String` 之间转换，需要转换时使用 `std:string` 的 `toChars` / `fromChars`，例如 `Str.fromChars(Cons('a', Nil))`。
 
 ## 类型转换
 

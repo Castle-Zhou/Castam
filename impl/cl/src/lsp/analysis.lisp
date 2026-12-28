@@ -955,8 +955,7 @@
            (prelude-snapshot-state
             (prelude-snapshot-for-source *prelude-source*))))
         (seen (make-hash-table :test #'equal))
-        (types nil)
-        (oracles nil))
+        (types nil))
     (flet ((add-declaration (name id kind)
              (unless (gethash name seen)
                (setf (gethash name seen) t)
@@ -992,17 +991,9 @@
                   (add-declaration (car entry) (cdr entry)
                                    :builtin-type)))
             (when declaration (push declaration types)))))
-      (dolist (entry *builtin-oracle-names*)
-        (let ((declaration
-                (add-declaration (car entry) (cdr entry) :oracle)))
-          (when declaration (push declaration oracles))))
-      (append
-       (sort types #'string<
-             :key (lambda (declaration)
-                    (getf declaration :name)))
-       (sort oracles #'string<
-             :key (lambda (declaration)
-                    (getf declaration :name)))))))
+      (sort types #'string<
+            :key (lambda (declaration)
+                   (getf declaration :name))))))
 
 (defun lsp-virtual-document-pathname ()
   (let ((directory
