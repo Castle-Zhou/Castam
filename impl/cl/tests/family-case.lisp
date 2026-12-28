@@ -181,7 +181,7 @@
               (format nil "MyV: (Nat, Type) -> Type~%MyV <- (@Z, A) => choice { VNil } <| (@S(k), A) => choice { VCons(A, MyV(k, A)) }~%f: total <A: Type, B: Type, n: erase Nat>(A -> B, MyV(n, A)) -> MyV(n, B)~%f <- <A: Type, B: Type, n: erase Nat>(~% (g, @VNil) => VNil~% <| (g, @VCons(x, rest)) => VCons(g(x), f(g, rest)))~%rep: <A: Type>(n: Nat, x: A) -> MyV(n, A)~%rep <- (@Z, x) => VNil <| (@S(k), x) => VCons(x, rep(k, x))~%cnt: total <n: erase Nat>(MyV(n, Int)) -> Nat~%cnt <- <n: erase Nat>(~% (@VNil) => Z~% <| (@VCons(x, rest)) => S(cnt(rest)))~%main: () -> Nat = () => cnt(f((x) => addInt(x, 1), rep(2, 3)))~%")))))
 
 (test indexed-family-negative-and-boundary-cases
-  (is (eq :not-total
+  (is (eq :non-exhaustive-pattern
           (fc-check-code
            (format nil "f: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%f <- <A: Type, n: erase Nat>(~% (@Nil) => Z)~%main: () -> Int = () => 0~%"))))
   (is (eq :non-exhaustive-pattern

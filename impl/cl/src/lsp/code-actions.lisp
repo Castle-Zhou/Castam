@@ -479,28 +479,193 @@ preserving multiline formatting and indentation."
             (format nil "~%~A~A = ?" sig-indent name)))
           :diagnostic diagnostic))))))
 
+(defun lsp-missing-branches-title (patterns)
+  (if (= 1 (length patterns))
+      "Add missing branch"
+      (format nil "Add ~D missing branches" (length patterns))))
+
+(defun lsp-brace-insert-branches-edit (source body-span brace-index existing-p patterns)
+  "Build a (span . text) edit inserting `pattern => ?` branches before BRACE-INDEX,
+preserving multiline formatting, trailing commas, and indentation."
+  (let* ((multiline-p
+           (and body-span
+                (> (span-end-line body-span)
+                   (span-start-line body-span))))
+         (close-line-start
+           (1+ (or (position #\NewLine source :end brace-index :from-end t) -1)))
+         (before-close (subseq source close-line-start brace-index))
+         (close-indent
+           (if (every (lambda (ch) (member ch '(#\Space #\Tab))) before-close)
+               before-close
+               ""))
+         (branch-indent (concatenate 'string close-indent "  "))
+         (open-brace-index (and body-span (lsp-span-start-index source body-span))))
+    (cond
+      ((and multiline-p (not existing-p) open-brace-index
+            (< open-brace-index brace-index))
+       (multiple-value-bind (sl sc)
+           (lsp-index->source-position source (1+ open-brace-index))
+         (multiple-value-bind (el ec)
+             (lsp-index->source-position source brace-index)
+           (cons (make-span :start-line sl :start-column sc
+                            :end-line el :end-column ec)
+                 (format nil "~%~{~A~A => ?~^,~%~}~%~A"
+                         (loop for pat in patterns
+                               collect branch-indent
+                               collect pat)
+                         close-indent)))))
+      (existing-p
+       (let* ((last-non-ws
+                (loop for idx from (1- brace-index) downto 0
+                      unless (member (char source idx)
+                                     '(#\Space #\Tab #\NewLine #\Return))
+                        return idx))
+              (insert-index (if last-non-ws (1+ last-non-ws) brace-index))
+              (has-comma-p (and last-non-ws (char= (char source last-non-ws) #\,)))
+              (comma (if has-comma-p "" ",")))
+         (if multiline-p
+             (cons (lsp-zero-span-at-index source insert-index)
+                   (format nil "~A~%~{~A~A => ?~^,~%~}"
+                           comma
+                           (loop for pat in patterns
+                                 collect branch-indent
+                                 collect pat)))
+             (cons (lsp-zero-span-at-index source insert-index)
+                   (format nil "~A ~{~A => ?~^, ~}" comma patterns)))))
+      (t
+       (cons (lsp-zero-span-at-index source brace-index)
+             (format nil " ~{~A => ?~^, ~} " patterns))))))
+
+(defun lsp-branch-list-insert-branches-edit (source target-span patterns)
+  "Build a (span . text) edit appending `<| pattern => ?` branches after TARGET-SPAN."
+  (let* ((end-index (lsp-span-end-index source target-span))
+         (multiline-p (> (span-end-line target-span)
+                         (span-start-line target-span))))
+    (when end-index
+      (if multiline-p
+          (let* ((last-line-start
+                   (1+ (or (position #\NewLine source :end end-index :from-end t) -1)))
+                 (indent (lsp-line-leading-indent source last-line-start)))
+            (cons (lsp-zero-span-at-index source end-index)
+                  (format nil "~%~{~A<| ~A => ?~^~%~}"
+                          (loop for pat in patterns
+                                collect indent
+                                collect pat))))
+          (cons (lsp-zero-span-at-index source end-index)
+                (format nil "~{ <| ~A => ?~}" patterns))))))
+
+(defun lsp-let-else-branches-text (source let-span patterns)
+  (if (= 1 (length patterns))
+      (format nil " else! ~A => ?" (first patterns))
+      (let* ((start-index (and let-span (lsp-span-start-index source let-span)))
+             (indent (if start-index
+                         (lsp-line-leading-indent source start-index)
+                         ""))
+             (branch-indent (concatenate 'string indent "  ")))
+        (format nil " else! {~%~{~A~A => ?~^,~%~}~%~A}"
+                (loop for pat in patterns
+                      collect branch-indent
+                      collect pat)
+                indent))))
+
+(defun lsp-find-exact-or-smallest-node (nodes span)
+  (or (find-if (lambda (node)
+                 (let ((node-span (surface-span node)))
+                   (and node-span (span-equal-p node-span span))))
+               nodes)
+      (first (sort (copy-list nodes)
+                   (lambda (a b)
+                     (let ((sa (surface-span a))
+                           (sb (surface-span b)))
+                       (and sa sb (span-contained-p sa sb))))))))
+
 (defun lsp-non-exhaustive-quickfix-specs
     (analysis source uri diagnostic)
   (let* ((program (analysis-result-surface analysis))
-         (span (diagnostic-span diagnostic)))
+         (span (diagnostic-span diagnostic))
+         (missing-patterns (getf (diagnostic-details diagnostic) :missing-patterns)))
     (when (and program span)
       (multiple-value-bind
             (start-line start-character end-line end-character)
           (span->lsp-range source span)
-        (let ((let-node
-                (find-if
-                 #'surface-let-p
+        (let* ((candidates
                  (lsp-collect-surface-nodes
                   program source start-line start-character
-                  end-line end-character #'surface-let-p))))
-          (when let-node
-            (let ((value (surface-let-value let-node)))
-              (when value
-                (list
-                 (lsp-action-specs-for-insertion
-                  "Add else branch" "quickfix" uri source
-                  (surface-span value) " else ?"
-                  :diagnostic diagnostic))))))))))
+                  end-line end-character
+                  (lambda (node)
+                    (or (surface-match-p node)
+                        (surface-branches-p node)
+                        (surface-lambda-p node)
+                        (surface-let-p node)))))
+               (target (lsp-find-exact-or-smallest-node candidates span)))
+          (cond
+            ((and (surface-match-p target) missing-patterns)
+             (let* ((match-span (surface-span target))
+                    (brace-index (lsp-closing-brace-index source match-span)))
+               (when brace-index
+                 (list
+                  (lsp-action-spec
+                   (lsp-missing-branches-title missing-patterns)
+                   "quickfix" uri
+                   (list (lsp-brace-insert-branches-edit
+                          source match-span brace-index
+                          (not (null (surface-match-branches target)))
+                          missing-patterns))
+                   :diagnostic diagnostic)))))
+            ((and (surface-branches-p target) missing-patterns)
+             (let ((branches-span (surface-span target)))
+               (if (surface-branches-block-p target)
+                   (let ((brace-index (lsp-closing-brace-index source branches-span)))
+                     (when brace-index
+                       (list
+                        (lsp-action-spec
+                         (lsp-missing-branches-title missing-patterns)
+                         "quickfix" uri
+                         (list (lsp-brace-insert-branches-edit
+                                source branches-span brace-index
+                                (not (null (surface-branches-branches target)))
+                                missing-patterns))
+                         :diagnostic diagnostic))))
+                   (let ((edit (lsp-branch-list-insert-branches-edit
+                                source branches-span missing-patterns)))
+                     (when edit
+                       (list
+                        (lsp-action-spec
+                         (lsp-missing-branches-title missing-patterns)
+                         "quickfix" uri
+                         (list edit)
+                         :diagnostic diagnostic)))))))
+            ((and (surface-lambda-p target) missing-patterns)
+             (let ((edit (lsp-branch-list-insert-branches-edit
+                          source (surface-span target) missing-patterns)))
+               (when edit
+                 (list
+                  (lsp-action-spec
+                   (lsp-missing-branches-title missing-patterns)
+                   "quickfix" uri
+                   (list edit)
+                   :diagnostic diagnostic)))))
+            ((surface-let-p target)
+             (let ((value (surface-let-value target)))
+               (when value
+                 (let ((actions
+                         (list
+                          (lsp-action-specs-for-insertion
+                           "Add else branch" "quickfix" uri source
+                           (surface-span value) " else ?"
+                           :diagnostic diagnostic))))
+                   (when missing-patterns
+                     (setf actions
+                           (append
+                            actions
+                            (list
+                             (lsp-action-specs-for-insertion
+                              "Add else! branches" "quickfix" uri source
+                              (surface-span value)
+                              (lsp-let-else-branches-text
+                               source (surface-span target) missing-patterns)
+                              :diagnostic diagnostic)))))
+                   actions))))))))))
 
 (defun lsp-missing-method-quickfix-specs
     (analysis source uri diagnostic)
@@ -2092,6 +2257,75 @@ preserving multiline formatting and indentation."
                (terpri out))
       (format out "~A}" base-indent))))
 
+(defun lsp-format-else-block (source branches base-indent)
+  (let ((branch-indent (concatenate 'string base-indent "  "))
+        (count (length branches)))
+    (with-output-to-string (out)
+      (format out "{~%")
+      (loop for branch in branches
+            for idx from 0
+            for branch-span = (surface-span branch)
+            for orig-indent = (lsp-line-leading-indent
+                               source (lsp-span-start-index source branch-span))
+            for raw = (lsp-span-source-text-safe source branch-span)
+            for text = (lsp-reindent-multiline-text raw branch-indent orig-indent)
+            do (write-string branch-indent out)
+               (write-string text out)
+               (when (< idx (1- count))
+                 (write-char #\, out))
+               (terpri out))
+      (format out "~A}" base-indent))))
+
+(defun lsp-else-handler-branches-spec
+    (nodes parents source uri start-line start-character end-line end-character)
+  (let ((handler-node
+          (lsp-smallest-matching-node
+           nodes source start-line start-character end-line end-character
+           (lambda (node)
+             (let ((parent (gethash node parents)))
+               (and (surface-let-p parent)
+                    (surface-let-else-handler-p parent)
+                    (eq (surface-let-else-branch parent) node)
+                    (or (surface-branches-p node)
+                        (and (surface-lambda-p node)
+                             (null (surface-lambda-implicit-parameters node))
+                             (null (surface-lambda-implicit-constraints node))
+                             (= 1 (length (surface-lambda-parameters node)))))))))))
+    (when handler-node
+      (let* ((parent (gethash handler-node parents))
+             (handler-span (surface-span handler-node))
+             (let-span (surface-span parent))
+             (base-indent
+               (lsp-line-leading-indent
+                source (lsp-span-start-index source let-span))))
+        (cond
+          ((and (surface-branches-p handler-node)
+                (surface-branches-block-p handler-node)
+                (surface-branches-branches handler-node))
+           (let* ((branches (surface-branches-branches handler-node))
+                  (branch-indent (concatenate 'string base-indent "  "))
+                  (new-text
+                    (if (= 1 (length branches))
+                        (lsp-branch-text-for-chain source (first branches) base-indent)
+                        (lsp-format-branches-chain
+                         source branches branch-indent :inline-first-p t))))
+             (lsp-action-spec
+              "Convert else! block to pattern branches (<|)"
+              "refactor.rewrite" uri
+              (list (cons handler-span new-text)))))
+          (t
+           (let ((branches
+                   (if (surface-branches-p handler-node)
+                       (surface-branches-branches handler-node)
+                       (list handler-node))))
+             (when branches
+               (lsp-action-spec
+                "Convert else! branches to block ({ ... })"
+                "refactor.rewrite" uri
+                (list (cons handler-span
+                            (lsp-format-else-block
+                             source branches base-indent))))))))))))
+
 (defun lsp-branches-to-match-spec
     (analysis nodes parents source uri start-line start-character
      end-line end-character)
@@ -2104,7 +2338,10 @@ preserving multiline formatting and indentation."
     (when (and branches-node (surface-branches-branches branches-node))
       (let* ((branches (surface-branches-branches branches-node))
              (parent (gethash branches-node parents)))
-        (cond
+        (unless (and (surface-let-p parent)
+                     (surface-let-else-handler-p parent)
+                     (eq (surface-let-else-branch parent) branches-node))
+          (cond
           ((and (surface-infix-p parent)
                 (string= (surface-infix-operator parent) "|>")
                 (eq (surface-infix-right parent) branches-node))
@@ -2167,7 +2404,7 @@ preserving multiline formatting and indentation."
                  (lsp-action-spec
                   "Convert pattern branches to match"
                   "refactor.rewrite" uri
-                  (list (cons branches-span full-text))))))))))))
+                  (list (cons branches-span full-text)))))))))))))
 
 (defun lsp-match-branches-refactor-specs
     (analysis source uri start-line start-character end-line end-character)
@@ -2183,6 +2420,9 @@ preserving multiline formatting and indentation."
            start-line start-character end-line end-character)
           (lsp-branches-to-match-spec
            analysis nodes parents source uri
+           start-line start-character end-line end-character)
+          (lsp-else-handler-branches-spec
+           nodes parents source uri
            start-line start-character end-line end-character)))))))
 
 (defun lsp-newtype-helper-refactor-specs

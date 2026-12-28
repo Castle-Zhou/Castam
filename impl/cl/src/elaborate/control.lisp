@@ -49,8 +49,15 @@
            :non-exhaustive-pattern
            "else! branches do not cover all values not matched by the let pattern"
            handler-surface
-           :span span
-           :details (list :pattern pattern)))))))
+           :span (or (surface-span handler-surface) span)
+           :details (list :pattern pattern
+                          :missing-patterns
+                          (missing-branch-pattern-strings
+                           state
+                           (list subject-type)
+                           (list subject-value)
+                           matrix
+                           (1+ (kernel-context-depth context))))))))))
 
 (defun handler-surface-branches (surface)
   (cond
@@ -83,7 +90,8 @@
           (let ((core
                   (elaborate-branch-match-check
                    state context subject-core subject-type
-                   branches span expected-type)))
+                   branches span expected-type
+                   :check-exhaustiveness nil)))
             (ensure-else-handler-coverage
              state context pattern handler-surface subject-type span)
             (values core expected-type)))
@@ -140,7 +148,8 @@
       (let ((core
               (elaborate-branch-match-check
                state context subject-core subject-type
-               all-branches span expected-type)))
+               all-branches span expected-type
+               :check-exhaustiveness nil)))
         (ensure-else-handler-coverage
          state context pattern else-surface subject-type span)
         (values core expected-type)))))
@@ -166,7 +175,10 @@
          :non-exhaustive-pattern
          "refutable pattern binding requires an else branch"
          node
-         :details (list :pattern pattern)))
+         :details (list :pattern pattern
+                        :missing-patterns
+                        (missing-pattern-strings-for-pattern
+                         state context pattern rhs-type))))
       (let* ((rhs-mult
                (core-expression-known-multiplicity
                 state context rhs-core))
@@ -264,7 +276,10 @@
          :non-exhaustive-pattern
          "refutable pattern binding requires an else branch"
          node
-         :details (list :pattern pattern)))
+         :details (list :pattern pattern
+                        :missing-patterns
+                        (missing-pattern-strings-for-pattern
+                         state context pattern rhs-type))))
       (let* ((rhs-mult
                (core-expression-known-multiplicity
                 state context rhs-core))
@@ -779,7 +794,10 @@
            :non-exhaustive-pattern
            "refutable pattern binding requires an else branch"
            node
-           :details (list :pattern pattern)))
+           :details (list :pattern pattern
+                          :missing-patterns
+                          (missing-pattern-strings-for-pattern
+                           state result-context pattern result-type))))
         (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens))
           (when (and else-surface else-handler-p
                      (handler-surface-branches else-surface))
@@ -951,7 +969,10 @@
            :non-exhaustive-pattern
            "refutable pattern binding requires an else branch"
            node
-           :details (list :pattern pattern)))
+           :details (list :pattern pattern
+                          :missing-patterns
+                          (missing-pattern-strings-for-pattern
+                           state result-context pattern result-type))))
         (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens))
           (when (and else-surface else-handler-p
                      (handler-surface-branches else-surface))
@@ -1325,13 +1346,9 @@
                                    (nth index prior-values)
                                    (core-binder-multiplicity
                                     expected-binder)))))
-        (let ((coverage-matrix
-                (branch-pattern-matrix-rows branches param-count)))
-          (unless (branch-patterns-covered-p
-                   state param-domains prior-values coverage-matrix
-                   (kernel-context-depth cur))
-            (setf (elaboration-state-definition-coverage-complete-p state) nil)))
-        (let* ((body-core
+        (let* ((coverage-matrix
+                 (branch-pattern-matrix-rows branches param-count))
+               (body-core
                  (let ((*expected-multiplicity*
                          (core-pi-group-result-multiplicity
                           (sem-pi-group-term expected-type))))
@@ -1342,6 +1359,20 @@
                   :binders binders
                   :body body-core
                   :span span)))
+          (unless (branch-patterns-covered-p
+                   state param-domains prior-values coverage-matrix
+                   (kernel-context-depth cur))
+            (setf (elaboration-state-definition-coverage-complete-p state) nil)
+            (elaborate-fail
+             :non-exhaustive-pattern
+             "pattern match is not exhaustive"
+             nil
+             :span span
+             :details (list :missing-patterns
+                            (missing-branch-pattern-strings
+                             state param-domains prior-values
+                             coverage-matrix
+                             (kernel-context-depth cur)))))
           (values lambda-core expected-type))))))
 
 (defun elaborate-branch-list-infer (state context branches span)

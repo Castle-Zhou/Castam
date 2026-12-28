@@ -1058,8 +1058,9 @@ main: () -> Int = () => let @Some(n) = (Some(1) as LocalMaybe) in n")))
   (is (eq :non-exhaustive-pattern
           (elab-code "LocalMaybe = choice { Some(Int), None }
 @Some(x) = (Some(1) as LocalMaybe)")))
-  (elab-ok "LocalMaybe = choice { Some(Int), None }
-f: LocalMaybe -> Int = (@Some(x)) => x"))
+  (is (eq :non-exhaustive-pattern
+          (elab-code "LocalMaybe = choice { Some(Int), None }
+f: LocalMaybe -> Int = (@Some(x)) => x"))))
 
 (test elaborate-prelude-source-file
   (let ((path (castam::prelude-source-pathname)))
@@ -1430,7 +1431,7 @@ bad = (a, b) =>
   match (a, b) {
     @Some(x) => x
   }")))
-  (is (eq :not-total
+  (is (eq :non-exhaustive-pattern
           (elab-code "bad: total (Maybe(Int) -> Int)
 bad = m =>
   match (m) {

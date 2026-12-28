@@ -135,22 +135,16 @@ main: () -> Int = () =>
 head: <A: Type>(n: erase Nat, Vect(S(n), A)) -> A
 head = <A: Type>(_, @Cons(x, _)) => x
 main: () -> Int = () => head(0, [7])")))
-  (is (eq :not-total
+  (is (eq :non-exhaustive-pattern
           (dependent-code "
 f: total (Nat -> Nat)
 f <- (@Z) => Z
 ")))
-  (is (eq :ok
+  (is (eq :non-exhaustive-pattern
           (dependent-code "
 f: Nat -> Nat
 f <- (@Z) => Z
-")))
-  (let* ((program (dependent-ok "
-f: Nat -> Nat
-f <- (@Z) => Z
-"))
-         (definition (dependent-definition program "main:f")))
-    (is (not (castam::core-definition-total-p definition)))))
+"))))
 
 (test dependent-equality-rewrite-and-no-confusion
   (let ((program (dependent-ok "")))
@@ -275,7 +269,7 @@ addT: total (Nat, Nat) -> Nat
 addT <- (@Z, b) => b
       <| (@S(a), b) => S(addT(a, b))
 ")))
-  (is (eq :not-total
+  (is (eq :non-exhaustive-pattern
           (dependent-code "
 badT: total (Nat -> Nat)
 badT <- (@Z) => Z

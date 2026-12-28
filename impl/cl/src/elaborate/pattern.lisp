@@ -1528,6 +1528,284 @@
   (patterns-covered-p state parameter-types parameter-values
                       pattern-rows next-level))
 
+(defun format-constructor-pattern-witness (spec runtime-patterns)
+  (let ((name (core-constructor-spec-name spec)))
+    (if (null runtime-patterns)
+        (format nil "@~A" name)
+        (format nil "@~A(~{~A~^, ~})" name runtime-patterns))))
+
+(defun format-record-pattern-witness (fields field-patterns)
+  (if (every (lambda (pat) (string= pat "_")) field-patterns)
+      "_"
+      (let ((entries
+              (loop for field in fields
+                    for pat in field-patterns
+                    unless (string= pat "_")
+                      collect (format nil "~A = ~A"
+                                      pat (core-field-name field)))))
+        (format nil "@{ ~{~A~^, ~} }" entries))))
+
+(defun missing-pattern-matrix
+    (state types values matrix next-level &optional (limit 32))
+  (when (<= limit 0)
+    (return-from missing-pattern-matrix nil))
+  (when (some #'semantic-empty-type-p types)
+    (return-from missing-pattern-matrix nil))
+  (when (null types)
+    (return-from missing-pattern-matrix (if (null matrix) (list nil) nil)))
+  (when (some #'coverage-irrefutable-row-p matrix)
+    (return-from missing-pattern-matrix nil))
+  (when (null matrix)
+    (return-from missing-pattern-matrix
+      (list (make-list (length types) :initial-element "_"))))
+  (let* ((first-type (unwrap-semantic-newtype
+                      (force-semantic-value (first types))))
+         (first-value (first values))
+         (rest-types (rest types))
+         (rest-values (rest values)))
+    (cond
+      ((coverage-all-first-irrefutable-p matrix)
+       (mapcar (lambda (row) (cons "_" row))
+               (missing-pattern-matrix
+                state rest-types rest-values
+                (coverage-strip-first-pattern matrix)
+                next-level limit)))
+      ((sem-equal-type-p first-type)
+       (multiple-value-bind (status substitutions)
+           (kernel-reversible-unify
+            (sem-equal-type-type first-type)
+            (sem-equal-type-left first-type)
+            (sem-equal-type-right first-type))
+         (cond
+           ((eq status :impossible) nil)
+           ((eq status :unresolved)
+            (list (make-list (length types) :initial-element "_")))
+           (t
+            (let ((specialized nil))
+              (dolist (row matrix)
+                (let ((pattern (unwrap-pattern-named (first row))))
+                  (when (or (pattern-irrefutable-p pattern)
+                            (and (surface-constructor-pattern-p pattern)
+                                 (string= (surface-constructor-pattern-name pattern)
+                                          *refl-constructor-name*)
+                                 (null (surface-constructor-pattern-arguments
+                                        pattern))))
+                    (push (rest row) specialized))))
+              (let ((sub
+                      (missing-pattern-matrix
+                       state
+                       (mapcar (lambda (ty)
+                                 (apply-semantic-refinements ty substitutions))
+                               rest-types)
+                       (mapcar (lambda (val)
+                                 (apply-semantic-refinements val substitutions))
+                               rest-values)
+                       (nreverse specialized)
+                       next-level limit)))
+                (mapcar (lambda (r) (cons "@Refl" r)) sub)))))))
+      ((sem-choice-type-p first-type)
+       (let* ((specs (sem-choice-constructor-specs first-type))
+              (target-level (semantic-neutral-var-level first-value))
+              (witnesses nil))
+         (dolist (spec specs (nreverse witnesses))
+           (when (>= (length witnesses) limit)
+             (return (nreverse witnesses)))
+           (let* ((runtime-types (eval-choice-payload-types first-type spec))
+                  (runtime-count (length runtime-types))
+                  (proof-count (core-constructor-spec-proof-arity spec))
+                  (total-count (+ runtime-count proof-count))
+                  (payloads
+                    (loop for index from 0 below total-count
+                          collect (make-sem-neutral-var
+                                   (+ next-level index))))
+                  (proof-types
+                    (when (plusp proof-count)
+                      (eval-choice-proof-types
+                       first-type spec
+                       (subseq payloads 0 runtime-count)
+                       (subseq payloads runtime-count))))
+                  (payload-types (append runtime-types proof-types))
+                  (constructor-value
+                    (make-sem-constructor
+                     :owner first-type
+                     :owner-term nil
+                     :name (core-constructor-spec-name spec)
+                     :unique-id (core-constructor-spec-unique-id spec)
+                     :arguments payloads
+                     :term nil
+                     :span (core-constructor-spec-span spec)))
+                  (refinements
+                    (when (and (integerp target-level)
+                               (>= target-level 0))
+                      (list (cons target-level constructor-value))))
+                  (refined-rest-types
+                    (mapcar (lambda (ty)
+                              (apply-match-refinements ty refinements))
+                            rest-types))
+                  (refined-rest-values
+                    (mapcar (lambda (val)
+                              (apply-match-refinements val refinements))
+                            rest-values))
+                  (specialized
+                    (coverage-specialize-constructor
+                     matrix
+                     (core-constructor-spec-name spec)
+                     runtime-count
+                     proof-count
+                     (core-constructor-spec-span spec)))
+                  (sub
+                    (missing-pattern-matrix
+                     state
+                     (append (mapcar (lambda (ty)
+                                       (apply-match-refinements ty refinements))
+                                     payload-types)
+                             refined-rest-types)
+                     (append payloads refined-rest-values)
+                     specialized
+                     (+ next-level total-count)
+                     (- limit (length witnesses)))))
+             (dolist (row sub)
+               (let ((runtime-pats (subseq row 0 runtime-count))
+                     (rest-pats (nthcdr total-count row)))
+                 (push (cons (format-constructor-pattern-witness
+                              spec runtime-pats)
+                             rest-pats)
+                       witnesses)))))))
+      ((sem-record-type-p first-type)
+       (let* ((fields (core-record-type-fields
+                       (sem-record-type-term first-type)))
+              (field-count (length fields))
+              (prior-values
+                (record-field-projection-values
+                 first-value fields field-count))
+              (field-types
+                (loop for field in fields
+                      for index from 0
+                      collect (instantiate-record-field-type
+                               first-type index
+                               (subseq prior-values 0 index))))
+              (specialized (coverage-specialize-record matrix fields nil))
+              (sub (missing-pattern-matrix
+                    state
+                    (append field-types rest-types)
+                    (append prior-values rest-values)
+                    specialized
+                    next-level limit)))
+         (mapcar (lambda (row)
+                   (cons (format-record-pattern-witness
+                          fields (subseq row 0 field-count))
+                         (nthcdr field-count row)))
+                 sub)))
+      ((sem-acc-type-p first-type)
+       (let* ((global-env (elaboration-state-global-env state))
+              (domains (sem-acc-type-types first-type))
+              (relation (sem-acc-type-relation first-type))
+              (indices (sem-acc-type-indices first-type))
+              (below-core (make-acc-below-type
+                           state nil domains relation indices next-level nil))
+              (below-type (eval-core below-core
+                                     (kernel-env-for-depth next-level)
+                                     global-env))
+              (below-value (make-sem-neutral-var next-level))
+              (specialized (coverage-specialize-acc matrix))
+              (sub (missing-pattern-matrix
+                    state
+                    (append (list below-type) rest-types)
+                    (append (list below-value) rest-values)
+                    specialized
+                    (1+ next-level) limit)))
+         (mapcar (lambda (row)
+                   (cons (format nil "@AccIntro(~A)" (first row))
+                         (rest row)))
+                 sub)))
+      (t
+       (let* ((global-env (elaboration-state-global-env state))
+              (info (family-case-schemas global-env first-type)))
+         (if (null info)
+             (list (make-list (length types) :initial-element "_"))
+             (let ((candidates (family-case-all-candidates info))
+                   (spine-args (core-family-info-spine-args info))
+                   (witnesses nil))
+               (dolist (candidate candidates (nreverse witnesses))
+                 (when (>= (length witnesses) limit)
+                   (return (nreverse witnesses)))
+                 (let* ((spec (cdr candidate))
+                        (name (core-constructor-spec-name spec))
+                        (uid (core-constructor-spec-unique-id spec))
+                        (plan (family-case-branch-plan info name uid next-level)))
+                   (multiple-value-bind (status context-substitutions all-substs index-values)
+                       (family-case-unify-branch plan spine-args next-level)
+                     (declare (ignore index-values))
+                     (unless (eq status :impossible)
+                       (let* ((runtime-types
+                                (family-case-plan-payload-types plan all-substs))
+                              (bc (length (core-family-branch-plan-index-binder-types plan)))
+                              (runtime-count (length runtime-types))
+                              (proof-count (core-constructor-spec-proof-arity spec))
+                              (total-count (+ runtime-count proof-count))
+                              (payloads
+                                (loop for j from 0 below total-count
+                                      collect (make-sem-neutral-var (+ next-level bc j))))
+                              (proof-types
+                                (when (plusp proof-count)
+                                  (let ((branch-choice
+                                          (family-apply-substs
+                                           (core-family-branch-plan-choice-type plan)
+                                           all-substs)))
+                                    (eval-choice-proof-types
+                                     branch-choice spec
+                                     (subseq payloads 0 runtime-count)
+                                     (subseq payloads runtime-count)))))
+                              (payload-types (append runtime-types proof-types))
+                              (refined-rest-types
+                                (mapcar (lambda (ty)
+                                          (apply-match-refinements ty context-substitutions))
+                                        rest-types))
+                              (refined-rest-values
+                                (mapcar (lambda (val)
+                                          (apply-match-refinements val context-substitutions))
+                                        rest-values))
+                              (specialized
+                                (coverage-specialize-constructor
+                                 matrix name runtime-count proof-count
+                                 (or (core-constructor-spec-span spec) nil)))
+                              (sub
+                                (missing-pattern-matrix
+                                 state
+                                 (append payload-types refined-rest-types)
+                                 (append payloads refined-rest-values)
+                                 specialized
+                                 (+ next-level bc total-count)
+                                 (- limit (length witnesses)))))
+                         (dolist (row sub)
+                           (let ((runtime-pats (subseq row 0 runtime-count))
+                                 (rest-pats (nthcdr total-count row)))
+                             (push (cons (format-constructor-pattern-witness
+                                          spec runtime-pats)
+                                         rest-pats)
+                                   witnesses)))))))))))))))
+
+(defun format-missing-pattern-row (row)
+  (if (= 1 (length row))
+      (first row)
+      (format nil "(~{~A~^, ~})" row)))
+
+(defun missing-branch-pattern-strings
+    (state types values matrix next-level &optional (limit 32))
+  (handler-case
+      (mapcar #'format-missing-pattern-row
+              (missing-pattern-matrix state types values matrix next-level limit))
+    (error () nil)))
+
+(defun missing-pattern-strings-for-pattern (state context pattern subject-type)
+  (let ((subject-value (make-sem-neutral-var (kernel-context-depth context))))
+    (missing-branch-pattern-strings
+     state
+     (list subject-type)
+     (list subject-value)
+     (list (list pattern))
+     (1+ (kernel-context-depth context)))))
+
 (defun pattern-exhaustive-p (state context pattern subject-type)
   (let ((global-env (elaboration-state-global-env state)))
     (when (and (pattern-contains-constructor-p pattern)

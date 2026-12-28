@@ -1994,14 +1994,21 @@ point: { x: Int, y: Int } = { x = 1 }"))
                          (second (first edits)) "line")))))
            (let* ((actions (lsp-test-code-action-result messages 3))
                   (action (lsp-test-action-by-title
-                           actions "Add else branch")))
-             (is (= 1 (length actions)))
+                           actions "Add else branch"))
+                  (branches-action (lsp-test-action-by-title
+                                    actions "Add else! branches")))
+             (is (= 2 (length actions)))
              (is (not (null action)))
+             (is (not (null branches-action)))
              (is (equal "quickfix"
                         (castam::json-object-get action "kind")))
              (let ((edits (lsp-test-code-action-edits action uri)))
                (is (= 1 (length edits)))
-               (is (equal " else ?" (first (first edits))))))
+               (is (equal " else ?" (first (first edits)))))
+             (let ((edits (lsp-test-code-action-edits branches-action uri)))
+               (is (= 1 (length edits)))
+               (is (search "else!" (first (first edits))))
+               (is (search "=> ?" (first (first edits))))))
            (let* ((actions (lsp-test-code-action-result messages 4))
                   (action (lsp-test-action-by-title
                            actions "Fill typed hole")))
@@ -2022,6 +2029,145 @@ point: { x: Int, y: Int } = { x = 1 }"))
              (let ((edits (lsp-test-code-action-edits action uri)))
                (is (= 1 (length edits)))
                (is (search "y = ?" (first (first edits)))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-code-actions-non-exhaustive-branches
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "Role = choice { NoneRole, Dict(String), Proof }
+f: Role -> String =
+  @NoneRole => \"none\"
+  <| @Dict(id) => id
+
+g: Role -> Int = r =>
+  match (r) {
+    @NoneRole => 0
+  }
+
+h: Role -> Int = r =>
+  let @NoneRole = r else! {
+    @Dict(_) => 1
+  } in 0
+
+k: Role -> Int = r =>
+  let @NoneRole = r in 0"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-initialize-request root)
+               (lsp-test-open-message uri source)
+               (lsp-test-code-action-request 2 uri 2 2 3 20 "quickfix")
+               (lsp-test-code-action-request 3 uri 6 2 8 3 "quickfix")
+               (lsp-test-code-action-request 4 uri 11 26 13 3 "quickfix")
+               (lsp-test-code-action-request 5 uri 16 2 16 24 "quickfix")
+               (lsp-test-request 999 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           ;; <| branch list missing Proof
+           (let* ((actions (lsp-test-code-action-result messages 2))
+                  (action (lsp-test-action-by-title actions "Add missing branch")))
+             (is (not (null action)))
+             (is (equal "quickfix" (castam::json-object-get action "kind")))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 1 (length edits)))
+               (is (search "<| @Proof => ?" (first (first edits))))))
+           ;; match missing Dict and Proof
+           (let* ((actions (lsp-test-code-action-result messages 3))
+                  (action (lsp-test-action-by-title actions "Add 2 missing branches")))
+             (is (not (null action)))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 1 (length edits)))
+               (is (search "@Dict(_) => ?" (first (first edits))))
+               (is (search "@Proof => ?" (first (first edits))))))
+           ;; let ... else! { ... } missing Proof
+           (let* ((actions (lsp-test-code-action-result messages 4))
+                  (action (lsp-test-action-by-title actions "Add missing branch")))
+             (is (not (null action)))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 1 (length edits)))
+               (is (search "@Proof => ?" (first (first edits))))))
+           ;; let without else missing Dict and Proof
+           (let* ((actions (lsp-test-code-action-result messages 5))
+                  (else-action (lsp-test-action-by-title actions "Add else branch"))
+                  (branches-action (lsp-test-action-by-title actions "Add else! branches")))
+             (is (not (null else-action)))
+             (is (not (null branches-action)))
+             (let ((edits (lsp-test-code-action-edits branches-action uri)))
+               (is (= 1 (length edits)))
+               (is (search "else! {" (first (first edits))))
+               (is (search "@Dict(_) => ?" (first (first edits))))
+               (is (search "@Proof => ?" (first (first edits)))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-code-actions-else-handler-block-branches-roundtrip
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "Role = choice { NoneRole, Dict(String), Proof }
+f: Role -> Int = r =>
+  let @NoneRole = r else! {
+    @Dict(_) => 1,
+    @Proof => 2
+  } in 0
+
+g: Role -> Int = r =>
+  let @NoneRole = r else! @Dict(_) => 1 <| @Proof => 2 in 0
+
+h: Maybe(Int) -> Int = m =>
+  let @Some(x) = m else! @None => 0 in x"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-initialize-request root)
+               (lsp-test-open-message uri source)
+               (lsp-test-code-action-request 2 uri 2 26 5 3 "refactor.rewrite")
+               (lsp-test-code-action-request 3 uri 8 26 8 54 "refactor.rewrite")
+               (lsp-test-code-action-request 4 uri 11 25 11 35 "refactor.rewrite")
+               (lsp-test-request 999 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           ;; else! { ... } -> <|
+           (let* ((actions (lsp-test-code-action-result messages 2))
+                  (action (lsp-test-action-by-title
+                           actions "Convert else! block to pattern branches")))
+             (is (not (null action)))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 1 (length edits)))
+               (is (search "@Dict(_) => 1" (first (first edits))))
+               (is (search "<| @Proof => 2" (first (first edits))))))
+           ;; else! <| -> { ... } (and no generic match action)
+           (let* ((actions (lsp-test-code-action-result messages 3))
+                  (action (lsp-test-action-by-title
+                           actions "Convert else! branches to block"))
+                  (generic (lsp-test-action-by-title
+                            actions "Convert pattern branches to match")))
+             (is (not (null action)))
+             (is (null generic))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 1 (length edits)))
+               (is (search "{" (first (first edits))))
+               (is (search "@Dict(_) => 1," (first (first edits))))
+               (is (search "@Proof => 2" (first (first edits))))))
+           ;; single-branch else! @None => 0 -> { ... }
+           (let* ((actions (lsp-test-code-action-result messages 4))
+                  (action (lsp-test-action-by-title
+                           actions "Convert else! branches to block")))
+             (is (not (null action)))
+             (let ((edits (lsp-test-code-action-edits action uri)))
+               (is (= 1 (length edits)))
+               (is (search "{" (first (first edits))))
+               (is (search "@None => 0" (first (first edits)))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 

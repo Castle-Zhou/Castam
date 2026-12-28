@@ -283,7 +283,7 @@ main: () -> Int = () =>
   (let* ((source "LocalMaybe = choice { Some(Int), None }
 f: LocalMaybe -> Int = (@Some(x)) => x
 main: () -> Int = () => f(None)"))
-    (is (eq :pattern-match-failure
+    (is (eq :non-exhaustive-pattern
             (end-to-end-error-code (castam:run-source source)))))
   (let ((missing-let (castam:run-source
                       "LocalMaybe = choice { Some(Int), None }

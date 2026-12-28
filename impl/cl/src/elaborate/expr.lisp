@@ -1837,7 +1837,8 @@
               branches))))
 
 (defun elaborate-branch-match-check
-    (state context subject-core subject-type branches span expected-type)
+    (state context subject-core subject-type branches span expected-type
+     &key (check-exhaustiveness t))
   (let* ((global-env (elaboration-state-global-env state))
          (depth (kernel-context-depth context)))
     (dolist (branch branches)
@@ -1852,16 +1853,28 @@
                  (kernel-evaluate-type global-env context subject-core)
                (core-eval-error ()
                  (make-sem-neutral-var depth)))))
-      (unless (branch-patterns-covered-p
-               state (list subject-type) (list subject-value)
-               rows depth)
-        (setf (elaboration-state-definition-coverage-complete-p state) nil))
-      (compile-branch-decision-tree
-       state context
-       (list (list nil subject-core subject-type subject-value
-                   (core-expression-known-multiplicity
-                    state context subject-core)))
-       expected-type branches span))))
+      (let ((core
+              (compile-branch-decision-tree
+               state context
+               (list (list nil subject-core subject-type subject-value
+                           (core-expression-known-multiplicity
+                            state context subject-core)))
+               expected-type branches span)))
+        (unless (branch-patterns-covered-p
+                 state (list subject-type) (list subject-value)
+                 rows depth)
+          (setf (elaboration-state-definition-coverage-complete-p state) nil)
+          (when check-exhaustiveness
+            (elaborate-fail
+             :non-exhaustive-pattern
+             "pattern match is not exhaustive"
+             nil
+             :span span
+             :details (list :missing-patterns
+                            (missing-branch-pattern-strings
+                             state (list subject-type) (list subject-value)
+                             rows depth)))))
+        core))))
 
 (defun elaborate-match-check (state context node expected-type &key threaded-body-p)
   (let* ((global-env (elaboration-state-global-env state))
@@ -1944,9 +1957,6 @@
              (rows (branch-pattern-matrix-rows branches param-count))
              (subject-types (mapcar #'third param-items))
              (subject-values (mapcar #'fourth param-items)))
-        (unless (branch-patterns-covered-p
-                 state subject-types subject-values rows final-depth)
-          (setf (elaboration-state-definition-coverage-complete-p state) nil))
         (let* ((*branch-compile-threaded-branches*
                  (if threaded-body-p
                      (append branches *branch-compile-threaded-branches*)
@@ -1955,6 +1965,18 @@
                  (compile-branch-decision-tree
                   state match-context param-items
                   expected-type branches span)))
+          (unless (branch-patterns-covered-p
+                   state subject-types subject-values rows final-depth)
+            (setf (elaboration-state-definition-coverage-complete-p state) nil)
+            (elaborate-fail
+             :non-exhaustive-pattern
+             "pattern match is not exhaustive"
+             node
+             :span span
+             :details (list :missing-patterns
+                            (missing-branch-pattern-strings
+                             state subject-types subject-values
+                             rows final-depth))))
           (dolist (wrapper let-wrappers core)
             (destructuring-bind (rhs-core rhs-type rhs-mult slot-offset wspan)
                 wrapper
