@@ -882,6 +882,7 @@ preserving multiline formatting and indentation."
       (surface-branches-p node)
       (surface-combination-p node)
       (surface-record-update-p node)
+      (surface-impl-p node)
       (surface-hole-p node)
       (surface-section-p node)
       (surface-impossible-p node)))
@@ -942,6 +943,8 @@ preserving multiline formatting and indentation."
            (loop for binding in (surface-record-update-updates node)
                  when (surface-binding-p binding)
                    collect (surface-binding-value binding))))
+    ((surface-impl-p node)
+     (remove nil (list (surface-impl-body node))))
     (t nil)))
 
 (defun lsp-walk-program-expression-roots (program function)
@@ -957,7 +960,7 @@ preserving multiline formatting and indentation."
                ((surface-impl-p item)
                 (funcall function (surface-impl-body item)))
                ((surface-instance-binding-p item)
-                (funcall function (surface-instance-binding-implementation item)))
+                (walk-item (surface-instance-binding-implementation item)))
                (t nil))))
     (when program
       (dolist (item (surface-program-items program))
@@ -1693,6 +1696,495 @@ preserving multiline formatting and indentation."
                     specs))))))
           (nreverse specs))))))
 
+(defun lsp-pattern-bound-names (pattern)
+  (cond
+    ((null pattern) nil)
+    ((surface-pattern-parameter-p pattern)
+     (lsp-pattern-bound-names (surface-pattern-parameter-pattern pattern)))
+    ((surface-variable-pattern-p pattern)
+     (list (surface-variable-pattern-name pattern)))
+    ((surface-constructor-pattern-p pattern)
+     (append
+      (loop for arg in (surface-constructor-pattern-arguments pattern)
+            append (lsp-pattern-bound-names arg))
+      (loop for arg in (surface-constructor-pattern-proof-arguments pattern)
+            append (lsp-pattern-bound-names arg))))
+    ((surface-named-pattern-p pattern)
+     (cons (surface-named-pattern-name pattern)
+           (lsp-pattern-bound-names (surface-named-pattern-pattern pattern))))
+    ((surface-record-pattern-p pattern)
+     (loop for entry in (surface-record-pattern-entries pattern)
+           append (lsp-pattern-bound-names
+                   (surface-record-pattern-entry-pattern entry))))
+    ((surface-open-pattern-p pattern)
+     (when (surface-open-pattern-name pattern)
+       (list (surface-open-pattern-name pattern))))
+    (t nil)))
+
+(defun lsp-remove-bound-names (names bound)
+  (if (null bound)
+      names
+      (remove-if (lambda (name) (member name bound :test #'string=))
+                 names)))
+
+(defun lsp-surface-names-free-in-node-p (names node)
+  (when (and names node)
+    (cond
+      ((surface-variable-p node)
+       (not (null (member (surface-variable-name node) names :test #'string=))))
+      ((surface-lambda-p node)
+       (let* ((bound
+                (append
+                 (loop for p in (surface-lambda-implicit-parameters node)
+                       append (lsp-pattern-bound-names p))
+                 (loop for p in (surface-lambda-parameters node)
+                       append (lsp-pattern-bound-names p))))
+              (remaining (lsp-remove-bound-names names bound)))
+         (lsp-surface-names-free-in-node-p
+          remaining (surface-lambda-body node))))
+      ((surface-let-p node)
+       (or (lsp-surface-names-free-in-node-p names (surface-let-value node))
+           (lsp-surface-names-free-in-node-p
+            names (surface-let-else-branch node))
+           (let ((remaining
+                   (lsp-remove-bound-names
+                    names (lsp-pattern-bound-names (surface-let-pattern node)))))
+             (lsp-surface-names-free-in-node-p
+              remaining (surface-let-body node)))))
+      ((surface-where-p node)
+       (if (eq (surface-where-kind node) :bindings)
+           (let* ((target (surface-where-target node))
+                  (keys (when (surface-combination-p target)
+                          (surface-combination-keys target)))
+                  (bound
+                    (loop for key in keys
+                          when (surface-binding-p key)
+                            collect (surface-binding-name key)
+                          when (surface-pattern-binding-p key)
+                            append (lsp-pattern-bound-names
+                                    (surface-pattern-binding-pattern key))))
+                  (remaining (lsp-remove-bound-names names bound)))
+             (or (some (lambda (key)
+                         (cond
+                           ((surface-binding-p key)
+                            (lsp-surface-names-free-in-node-p
+                             names (surface-binding-value key)))
+                           ((surface-pattern-binding-p key)
+                            (lsp-surface-names-free-in-node-p
+                             names (surface-pattern-binding-value key)))
+                           (t nil)))
+                       keys)
+                 (lsp-surface-names-free-in-node-p
+                  remaining (surface-where-body node))))
+           (or (lsp-surface-names-free-in-node-p
+                names (surface-where-target node))
+               (lsp-surface-names-free-in-node-p
+                names (surface-where-body node)))))
+      ((surface-do-p node)
+       (let* ((bound (mapcar #'surface-do-token-name (surface-do-tokens node)))
+              (remaining (lsp-remove-bound-names names bound)))
+         (lsp-surface-names-free-in-node-p remaining (surface-do-body node))))
+      (t
+       (some (lambda (child)
+               (lsp-surface-names-free-in-node-p names child))
+             (lsp-expression-child-nodes node))))))
+
+(defun lsp-reindent-multiline-text (text target-indent orig-indent)
+  (let ((lines (split-lines text))
+        (strip-limit (length orig-indent)))
+    (if (null (rest lines))
+        text
+        (with-output-to-string (out)
+          (write-string (first lines) out)
+          (dolist (line (rest lines))
+            (terpri out)
+            (let ((trimmed (string-trim '(#\Space #\Tab) line)))
+              (when (plusp (length trimmed))
+                (let ((idx 0)
+                      (len (length line)))
+                  (loop while (and (< idx len)
+                                   (< idx strip-limit)
+                                   (member (char line idx) '(#\Space #\Tab)))
+                        do (incf idx))
+                  (write-string target-indent out)
+                  (write-string (subseq line idx) out)))))))))
+
+(defun lsp-string-parenthesized-p (text)
+  (let ((trimmed (string-trim '(#\Space #\Tab #\NewLine #\Return) text)))
+    (and (>= (length trimmed) 2)
+         (char= (char trimmed 0) #\()
+         (char= (char trimmed (1- (length trimmed))) #\)))))
+
+(defun lsp-branch-text-for-chain (source branch target-indent)
+  (let* ((branch-span (surface-span branch))
+         (branch-start (lsp-span-start-index source branch-span))
+         (branch-end (lsp-span-end-index source branch-span))
+         (orig-indent (lsp-line-leading-indent source branch-start))
+         (body (surface-lambda-body branch))
+         (body-span (and body (surface-span body)))
+         (raw
+           (if (and body-span
+                    (or (surface-where-p body)
+                        (surface-branches-p body)))
+               (let* ((body-start (lsp-span-start-index source body-span))
+                      (body-end (lsp-span-end-index source body-span))
+                      (body-text (subseq source body-start body-end)))
+                 (if (lsp-string-parenthesized-p body-text)
+                     (subseq source branch-start branch-end)
+                     (concatenate 'string
+                                  (subseq source branch-start body-start)
+                                  "("
+                                  body-text
+                                  ")"
+                                  (subseq source body-end branch-end))))
+               (subseq source branch-start branch-end))))
+    (lsp-reindent-multiline-text raw target-indent orig-indent)))
+
+(defun lsp-format-branches-chain (source branches indent &key inline-first-p)
+  (with-output-to-string (out)
+    (loop for branch in branches
+          for idx from 0
+          for text = (lsp-branch-text-for-chain source branch indent)
+          do (cond
+               ((zerop idx)
+                (unless inline-first-p
+                  (write-string indent out))
+                (write-string text out))
+               (t
+                (terpri out)
+                (write-string indent out)
+                (write-string "<| " out)
+                (write-string text out))))))
+
+(defun lsp-source-wrapped-in-parens-p (source span)
+  (let* ((len (length source))
+         (left (1- (lsp-span-start-index source span)))
+         (right (lsp-span-end-index source span)))
+    (loop while (and (>= left 0)
+                     (member (char source left)
+                             '(#\Space #\Tab #\NewLine #\Return)))
+          do (decf left))
+    (loop while (and (< right len)
+                     (member (char source right)
+                             '(#\Space #\Tab #\NewLine #\Return)))
+          do (incf right))
+    (and (>= left 0)
+         (< right len)
+         (char= (char source left) #\()
+         (char= (char source right) #\)))))
+
+(defun lsp-binding-rhs-eq-index (source span)
+  (let* ((start (lsp-span-start-index source span))
+         (line-start
+           (1+ (or (position #\NewLine source :end start :from-end t) -1)))
+         (prefix (subseq source line-start start))
+         (trimmed (string-right-trim '(#\Space #\Tab) prefix))
+         (tlen (length trimmed)))
+    (when (plusp tlen)
+      (let ((last-ch (char trimmed (1- tlen)))
+            (prev-ch (when (>= tlen 2) (char trimmed (- tlen 2)))))
+        (cond
+          ((and (char= last-ch #\=)
+                (not (and prev-ch
+                          (member prev-ch '(#\= #\! #\< #\>)))))
+           (+ line-start tlen))
+          ((and (char= last-ch #\-)
+                prev-ch
+                (char= prev-ch #\<))
+           (+ line-start tlen))
+          (t nil))))))
+
+(defun lsp-span-starts-own-line-p (source span)
+  (let* ((start (lsp-span-start-index source span))
+         (line-start
+           (1+ (or (position #\NewLine source :end start :from-end t) -1))))
+    (every (lambda (ch) (member ch '(#\Space #\Tab)))
+           (subseq source line-start start))))
+
+(defun lsp-branches-needs-parens-p (node parent)
+  (cond
+    ((null parent) nil)
+    ((surface-combination-p parent) nil)
+    ((surface-sequence-p parent) nil)
+    ((surface-record-update-p parent)
+     (eq node (surface-record-update-base parent)))
+    ((surface-application-p parent)
+     (eq node (surface-application-function parent)))
+    ((surface-let-p parent)
+     (not (eq node (surface-let-value parent))))
+    ((surface-if-p parent)
+     (eq node (surface-if-else-branch parent)))
+    (t t)))
+
+(defun lsp-scrutinee-needs-pipe-parens-p (node)
+  (or (surface-branches-p node)
+      (surface-where-p node)
+      (surface-lambda-p node)
+      (surface-if-p node)
+      (surface-let-p node)))
+
+(defun lsp-lambda-match-eta-reducible-p (lambda-node match-node)
+  (and (surface-lambda-p lambda-node)
+       (eq (surface-lambda-body lambda-node) match-node)
+       (null (surface-lambda-implicit-parameters lambda-node))
+       (null (surface-lambda-implicit-constraints lambda-node))
+       (null (surface-lambda-result-annotation lambda-node))
+       (not (surface-lambda-grouped-body-p lambda-node))
+       (let ((params (surface-lambda-parameters lambda-node))
+             (scrutinees (surface-match-scrutinees match-node)))
+         (and (plusp (length params))
+              (= (length params) (length scrutinees))
+              (every (lambda (param)
+                       (and (null (surface-pattern-parameter-annotation param))
+                            (surface-variable-pattern-p
+                             (surface-pattern-parameter-pattern param))))
+                     params)
+              (let ((param-names
+                      (mapcar (lambda (param)
+                                (surface-variable-pattern-name
+                                 (surface-pattern-parameter-pattern param)))
+                              params)))
+                (and (= (length param-names)
+                        (length (remove-duplicates param-names :test #'string=)))
+                     (every (lambda (name scrutinee)
+                              (and (surface-variable-p scrutinee)
+                                   (string= name (surface-variable-name scrutinee))))
+                            param-names scrutinees)
+                     (not (some (lambda (branch)
+                                  (lsp-surface-names-free-in-node-p
+                                   param-names branch))
+                                (surface-match-branches match-node)))))))))
+
+(defun lsp-smallest-matching-node (nodes source start-line start-character
+                                   end-line end-character predicate)
+  (let ((best nil)
+        (best-size nil))
+    (dolist (node nodes best)
+      (when (and (funcall predicate node)
+                 (lsp-span-overlaps-range-p
+                  source (surface-span node)
+                  start-line start-character end-line end-character))
+        (let ((size (lsp-span-char-length source (surface-span node))))
+          (when (and size (or (null best) (< size best-size)))
+            (setf best node
+                  best-size size)))))))
+
+(defun lsp-match-to-branches-spec
+    (nodes parents source uri start-line start-character end-line end-character)
+  (let* ((match-node
+           (or (lsp-smallest-matching-node
+                nodes source start-line start-character end-line end-character
+                #'surface-match-p)
+               (let ((lam (lsp-smallest-matching-node
+                           nodes source start-line start-character
+                           end-line end-character
+                           (lambda (node)
+                             (and (surface-lambda-p node)
+                                  (surface-match-p (surface-lambda-body node)))))))
+                 (when lam (surface-lambda-body lam))))))
+    (when (and match-node (surface-match-branches match-node))
+      (let ((parent (gethash match-node parents)))
+        (cond
+          ((lsp-lambda-match-eta-reducible-p parent match-node)
+           (let* ((grandparent (gethash parent parents))
+                  (branches (surface-match-branches match-node))
+                  (parent-span (surface-span parent))
+                  (parent-start (lsp-span-start-index source parent-span))
+                  (parent-end (lsp-span-end-index source parent-span))
+                  (base-indent (lsp-line-leading-indent source parent-start))
+                  (multi-p (> (length branches) 1))
+                  (needs-parens
+                    (and multi-p
+                         (lsp-branches-needs-parens-p parent grandparent)
+                         (not (lsp-source-wrapped-in-parens-p source parent-span))))
+                  (eq-index
+                    (and multi-p
+                         (not needs-parens)
+                         (lsp-binding-rhs-eq-index source parent-span))))
+             (multiple-value-bind (edit-span new-text)
+                 (cond
+                   (needs-parens
+                    (let ((branch-indent (concatenate 'string base-indent "  ")))
+                      (values parent-span
+                              (format nil "(~%~A~%~A)"
+                                      (lsp-format-branches-chain
+                                       source branches branch-indent
+                                       :inline-first-p nil)
+                                      base-indent))))
+                   (eq-index
+                    (let ((branch-indent (concatenate 'string base-indent "  ")))
+                      (multiple-value-bind (sl sc)
+                          (lsp-index->source-position source eq-index)
+                        (multiple-value-bind (el ec)
+                            (lsp-index->source-position source parent-end)
+                          (values
+                           (make-span :start-line sl :start-column sc
+                                      :end-line el :end-column ec)
+                           (format nil "~%~A"
+                                   (lsp-format-branches-chain
+                                    source branches branch-indent
+                                    :inline-first-p nil)))))))
+                   (multi-p
+                    (let ((branch-indent
+                            (if (lsp-span-starts-own-line-p source parent-span)
+                                base-indent
+                                (concatenate 'string base-indent "  "))))
+                      (values parent-span
+                              (lsp-format-branches-chain
+                               source branches branch-indent
+                               :inline-first-p t))))
+                   (t
+                    (values parent-span
+                            (lsp-branch-text-for-chain
+                             source (first branches) base-indent))))
+               (lsp-action-spec
+                "Convert match to pattern branches (<|)"
+                "refactor.rewrite" uri
+                (list (cons edit-span new-text))))))
+          ((= 1 (length (surface-match-scrutinees match-node)))
+           (let* ((scrutinee (first (surface-match-scrutinees match-node)))
+                  (scrutinee-text
+                    (lsp-span-source-text-safe source (surface-span scrutinee))))
+             (when scrutinee-text
+               (let* ((lhs-text
+                        (if (lsp-scrutinee-needs-pipe-parens-p scrutinee)
+                            (format nil "(~A)" scrutinee-text)
+                            scrutinee-text))
+                      (match-span (surface-span match-node))
+                      (base-indent
+                        (lsp-line-leading-indent
+                         source (lsp-span-start-index source match-span)))
+                      (branch-indent (concatenate 'string base-indent "  "))
+                      (branches-text
+                        (lsp-format-branches-chain
+                         source (surface-match-branches match-node) branch-indent
+                         :inline-first-p nil))
+                      (pipe-text
+                        (format nil "~A |> (~%~A~%~A)"
+                                lhs-text branches-text base-indent))
+                      (final-text
+                        (if (and (lsp-pipe-needs-parens-p parent)
+                                 (not (lsp-source-wrapped-in-parens-p
+                                       source match-span)))
+                            (format nil "(~A)" pipe-text)
+                            pipe-text)))
+                 (lsp-action-spec
+                  "Convert match to pipeline branches (|> <|)"
+                  "refactor.rewrite" uri
+                  (list (cons match-span final-text))))))))))))
+
+(defun lsp-format-match-block (source scrutinees-text branches base-indent)
+  (let ((branch-indent (concatenate 'string base-indent "  "))
+        (count (length branches)))
+    (with-output-to-string (out)
+      (format out "match (~A) {~%" scrutinees-text)
+      (loop for branch in branches
+            for idx from 0
+            for branch-span = (surface-span branch)
+            for orig-indent = (lsp-line-leading-indent
+                               source (lsp-span-start-index source branch-span))
+            for raw = (lsp-span-source-text-safe source branch-span)
+            for text = (lsp-reindent-multiline-text raw branch-indent orig-indent)
+            do (write-string branch-indent out)
+               (write-string text out)
+               (when (< idx (1- count))
+                 (write-char #\, out))
+               (terpri out))
+      (format out "~A}" base-indent))))
+
+(defun lsp-branches-to-match-spec
+    (analysis nodes parents source uri start-line start-character
+     end-line end-character)
+  (let ((branches-node
+          (lsp-smallest-matching-node
+           nodes source start-line start-character end-line end-character
+           (lambda (node)
+             (and (surface-branches-p node)
+                  (not (surface-branches-block-p node)))))))
+    (when (and branches-node (surface-branches-branches branches-node))
+      (let* ((branches (surface-branches-branches branches-node))
+             (parent (gethash branches-node parents)))
+        (cond
+          ((and (surface-infix-p parent)
+                (string= (surface-infix-operator parent) "|>")
+                (eq (surface-infix-right parent) branches-node))
+           (let* ((scrutinee (surface-infix-left parent))
+                  (scrutinee-text
+                    (lsp-span-source-text-safe source (surface-span scrutinee)))
+                  (parent-span (surface-span parent)))
+             (when (and scrutinee-text parent-span)
+               (let ((base-indent
+                       (lsp-line-leading-indent
+                        source (lsp-span-start-index source parent-span))))
+                 (lsp-action-spec
+                  "Convert pattern branches to match"
+                  "refactor.rewrite" uri
+                  (list (cons parent-span
+                              (lsp-format-match-block
+                               source scrutinee-text branches base-indent))))))))
+          ((every (lambda (branch)
+                    (and (surface-lambda-p branch)
+                         (null (surface-lambda-implicit-parameters branch))
+                         (null (surface-lambda-implicit-constraints branch))
+                         (null (surface-lambda-result-annotation branch))
+                         (not (surface-lambda-grouped-body-p branch))))
+                  branches)
+           (let ((arity (reduce #'max branches
+                                :key (lambda (b)
+                                       (length (surface-lambda-parameters b)))
+                                :initial-value 0)))
+             (when (and (plusp arity)
+                        (every (lambda (b)
+                                 (let ((ps (surface-lambda-parameters b)))
+                                   (or (= arity (length ps))
+                                       (and (= 1 (length ps))
+                                            (surface-wildcard-pattern-p
+                                             (surface-pattern-parameter-pattern
+                                              (first ps)))))))
+                               branches))
+               (let* ((param-names
+                        (if (= 1 arity)
+                            (list (lsp-unique-local-name analysis "x"))
+                            (loop for i from 0 below arity
+                                  collect (lsp-unique-local-name
+                                           analysis
+                                           (format nil "x~D" i)))))
+                      (branches-span (surface-span branches-node))
+                      (base-indent
+                        (lsp-line-leading-indent
+                         source (lsp-span-start-index source branches-span)))
+                      (params-header
+                        (if (= 1 arity)
+                            (first param-names)
+                            (format nil "(~{~A~^, ~})" param-names)))
+                      (scrutinees-text
+                        (format nil "~{~A~^, ~}" param-names))
+                      (match-text
+                        (lsp-format-match-block
+                         source scrutinees-text branches base-indent))
+                      (full-text
+                        (format nil "~A => ~A" params-header match-text)))
+                 (lsp-action-spec
+                  "Convert pattern branches to match"
+                  "refactor.rewrite" uri
+                  (list (cons branches-span full-text))))))))))))
+
+(defun lsp-match-branches-refactor-specs
+    (analysis source uri start-line start-character end-line end-character)
+  (let ((program (analysis-result-surface analysis)))
+    (when program
+      (multiple-value-bind (nodes parents)
+          (lsp-expression-index program)
+        (remove-if
+         #'null
+         (list
+          (lsp-match-to-branches-spec
+           nodes parents source uri
+           start-line start-character end-line end-character)
+          (lsp-branches-to-match-spec
+           analysis nodes parents source uri
+           start-line start-character end-line end-character)))))))
+
 (defun lsp-newtype-helper-refactor-specs
     (analysis source uri start-line start-character end-line end-character)
   (let* ((program (analysis-result-surface analysis))
@@ -2091,6 +2583,10 @@ preserving multiline formatting and indentation."
                           start-line start-character
                           end-line end-character)
                          (lsp-pipeline-refactor-specs
+                          analysis source uri
+                          start-line start-character
+                          end-line end-character)
+                         (lsp-match-branches-refactor-specs
                           analysis source uri
                           start-line start-character
                           end-line end-character)

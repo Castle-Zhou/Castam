@@ -5892,3 +5892,228 @@ mk: Term = PairTerm(Var(0), 1)
                    (is (search "right: Int" detail)))))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(defun lsp-test-apply-action-edits (source action uri)
+  (let* ((edits (lsp-test-code-action-edits action uri))
+         (indexed
+           (mapcar
+            (lambda (edit)
+              (let* ((new-text (first edit))
+                     (start (second edit))
+                     (end (third edit))
+                     (s-idx (castam::lsp-position-to-char-index
+                             source
+                             (castam::json-object-get start "line")
+                             (castam::json-object-get start "character")))
+                     (e-idx (castam::lsp-position-to-char-index
+                             source
+                             (castam::json-object-get end "line")
+                             (castam::json-object-get end "character"))))
+                (list s-idx e-idx new-text)))
+            edits))
+         (sorted (sort (copy-list indexed) #'> :key #'first))
+         (result source))
+    (dolist (item sorted result)
+      (setf result
+            (concatenate 'string
+                         (subseq result 0 (first item))
+                         (third item)
+                         (subseq result (second item)))))))
+
+(defun lsp-test-refactor-action-apply (source needle title-needle &optional (offset 0))
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file)))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-open-message uri source)
+               (lsp-test-code-action-source-request
+                1 uri source needle needle "refactor" offset offset)
+               (lsp-test-request 2 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((actions (lsp-test-code-action-result messages 1))
+                  (action (lsp-test-action-by-title actions title-needle)))
+             (values action
+                     (when action
+                       (lsp-test-apply-action-edits source action uri))
+                     actions)))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-match-to-branches-refactor
+  ;; 1. Inside mutual + impl Show(...) with typed holes (exact editor scenario)
+  (let ((source "mutual {
+  CoreTerm = choice {
+    Var(index: Nat),
+    Global(id: String)
+  }
+
+  impl Show(CoreTerm) = {
+    show = x => match (x) {
+      @Var(index) => ?,
+      @Global(id) => ?
+    }
+  }
+}
+"))
+    (multiple-value-bind (action updated)
+        (lsp-test-refactor-action-apply
+         source "(x)" "Convert match to pattern branches" 1)
+      (is (not (null action)))
+      (when action
+        (is (equal "refactor.rewrite" (castam::json-object-get action "kind")))
+        (is (search "show =
+      @Var(index) => ?
+      <| @Global(id) => ?" updated))
+        (is (null (search "match (x)" updated)))
+        ;; Resulting source parses cleanly with zero parse errors
+        (multiple-value-bind (prog diags)
+            (castam::parse-source-recovering updated)
+          (is (castam::surface-program-p prog))
+          (is (null diags))))))
+  ;; 2. Cursor on outer lambda parameter x => also triggers and typechecks cleanly
+  (let ((source "Color = choice { Red, Blue }
+name: Color -> String = x => match (x) {
+  @Red => \"red\",
+  @Blue => \"blue\"
+}
+"))
+    (multiple-value-bind (action updated)
+        (lsp-test-refactor-action-apply
+         source "x => match" "Convert match to pattern branches" 0)
+      (is (not (null action)))
+      (when updated
+        (is (search "name: Color -> String =
+  @Red => \"red\"
+  <| @Blue => \"blue\"" updated))
+        (let ((analysis (castam::analyze-source updated)))
+          (is (null (castam::analysis-result-diagnostics analysis)))))))
+  ;; 3. Multi-argument (a, b) => match (a, b) { ... }
+  (let ((source "and2: (Bool, Bool) -> Bool = (a, b) => match (a, b) {
+  (@True, @True) => True,
+  _ => False
+}
+"))
+    (multiple-value-bind (action updated)
+        (lsp-test-refactor-action-apply
+         source "match (a, b)" "Convert match to pattern branches" 0)
+      (is (not (null action)))
+      (when updated
+        (is (search "(@True, @True) => True" updated))
+        (is (search "<| _ => False" updated))
+        (let ((analysis (castam::analyze-source updated)))
+          (is (null (castam::analysis-result-diagnostics analysis)))))))
+  ;; 4. Branch body with `where` (precedence < 10) gets parenthesized safely
+  (let ((source "Color = choice { Red, Blue }
+code: Color -> Int = c => match (c) {
+  @Red => k where { k = 1 },
+  @Blue => 2
+}
+"))
+    (multiple-value-bind (action updated)
+        (lsp-test-refactor-action-apply
+         source "match (c)" "Convert match to pattern branches" 0)
+      (is (not (null action)))
+      (when updated
+        (let ((analysis (castam::analyze-source updated)))
+          (is (null (castam::analysis-result-diagnostics analysis)))))))
+  ;; 5. Free variable safety: x used in a branch body must NOT drop `x =>`
+  (let ((source "keep: Maybe(Int) -> Int = x => 1
+f: Maybe(Int) -> Int = x => match (x) {
+  @Some(v) => keep(x) + v,
+  @None => 0
+}
+"))
+    (multiple-value-bind (action updated)
+        (lsp-test-refactor-action-apply
+         source "match (x)" "Convert match to" 0)
+      (is (not (null action)))
+      (when updated
+        (is (search "x => x |> (" updated))
+        (let ((analysis (castam::analyze-source updated)))
+          (is (null (castam::analysis-result-diagnostics analysis)))))))
+  ;; 6. Standalone match (expr) converts to `expr |> (... <| ...)`
+  (let ((source "Color = choice { Red, Blue }
+pick: () -> Color = () => Red
+val: Int = match (pick()) {
+  @Red => 1,
+  @Blue => 2
+}
+"))
+    (multiple-value-bind (action updated)
+        (lsp-test-refactor-action-apply
+         source "match (pick())" "Convert match to" 0)
+      (is (not (null action)))
+      (when updated
+        (is (search "pick() |> (" updated))
+        (is (search "<| @Blue => 2" updated))
+        (let ((analysis (castam::analyze-source updated)))
+          (is (null (castam::analysis-result-diagnostics analysis)))))))
+  ;; 7. Inside `let ... in x => match (x) { ... }`, wraps `<|` in parens
+  (let ((source "Color = choice { Red, Blue }
+fn: Color -> Int = let k = 1 in x => match (x) {
+  @Red => k,
+  @Blue => 2
+}
+"))
+    (multiple-value-bind (action updated)
+        (lsp-test-refactor-action-apply
+         source "match (x)" "Convert match to pattern branches" 0)
+      (is (not (null action)))
+      (when updated
+        (let ((analysis (castam::analyze-source updated)))
+          (is (null (castam::analysis-result-diagnostics analysis))))))))
+
+(test lsp-branches-to-match-refactor
+  ;; 1. Standalone <| branches inside impl -> `x => match (x) { ... }`
+  (let ((source "Color = choice { Red, Blue }
+impl Show(Color) = {
+  show =
+    @Red => \"red\"
+    <| @Blue => \"blue\"
+}
+"))
+    (multiple-value-bind (action updated)
+        (lsp-test-refactor-action-apply
+         source "@Red" "Convert pattern branches to match" 0)
+      (is (not (null action)))
+      (when updated
+        (is (search "match (" updated))
+        (is (null (search "<|" updated)))
+        (let ((analysis (castam::analyze-source updated)))
+          (is (null (castam::analysis-result-diagnostics analysis)))))))
+  ;; 2. Pipeline `c |> (b1 <| b2)` -> `match (c) { b1, b2 }`
+  (let ((source "Color = choice { Red, Blue }
+code: Color -> Int = c => c |> (
+  @Red => 1
+  <| @Blue => 2
+)
+"))
+    (multiple-value-bind (action updated)
+        (lsp-test-refactor-action-apply
+         source "@Red" "Convert pattern branches to match" 0)
+      (is (not (null action)))
+      (when updated
+        (is (search "match (c) {" updated))
+        (is (null (search "|>" updated)))
+        (is (null (search "<|" updated)))
+        (let ((analysis (castam::analyze-source updated)))
+          (is (null (castam::analysis-result-diagnostics analysis)))))))
+  ;; 3. Must NOT trigger on `let x = ... else! { ... }` block branches
+  (let ((source "f: Maybe(Int) -> Int = m =>
+  let @Some(n) = m else! {
+    @None => 0
+  } in
+  n
+"))
+    (multiple-value-bind (action updated)
+        (lsp-test-refactor-action-apply
+         source "@None" "Convert pattern branches to match" 0)
+      (declare (ignore updated))
+      (is (null action)))))
