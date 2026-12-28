@@ -187,6 +187,41 @@
            (uiop:getcwd)))
       (merge-pathnames "stdlib/" (uiop:getcwd))))
 
+(defun std-library-relative-path (path)
+  (when path
+    (handler-case
+        (let* ((std-root (uiop:ensure-directory-pathname
+                          (uiop:ensure-absolute-pathname
+                           (builtin-std-library-root))))
+               (std-str (uiop:native-namestring
+                         (or (ignore-errors (truename std-root)) std-root)))
+               (abs-path (uiop:ensure-absolute-pathname
+                          (uiop:ensure-pathname path)))
+               (path-str (uiop:native-namestring
+                          (or (ignore-errors (truename abs-path)) abs-path))))
+          (when (and (> (length path-str) (length std-str))
+                     (string= std-str path-str :end2 (length std-str)))
+            (substitute #\/ #\\ (subseq path-str (length std-str)))))
+      (error () nil))))
+
+(defun std-library-source-path-p (path)
+  (not (null (std-library-relative-path path))))
+
+(defun std-library-module-name-for-path (path)
+  (let ((rel (std-library-relative-path path)))
+    (when rel
+      (let* ((len (length rel))
+             (base (cond
+                     ((and (>= len 6) (string= ".d.ctm" rel :start2 (- len 6)))
+                      (subseq rel 0 (- len 6)))
+                     ((and (>= len 4) (string= ".ctm" rel :start2 (- len 4)))
+                      (subseq rel 0 (- len 4)))
+                     (t rel))))
+        (cond
+          ((string= base "prelude") "std")
+          ((string= base "primitive") "std:primitive")
+          (t (canonical-module-id "std" base)))))))
+
 (defun canonical-module-id (lib-id rel-path)
   (if lib-id
       (format nil "~A:~A" lib-id rel-path)
@@ -1766,13 +1801,16 @@
                                (if search-roots
                                    (ensure-library-context search-roots)
                                    (let ((ctx (project-config-library-context config)))
-                                     (unless (project-config-manifest-p config)
-                                       (let ((directory (source-path-directory-root path)))
-                                         (when directory
-                                           (setf (library-context-root-dir ctx) directory
-                                                 (library-context-root-project-dir ctx)
-                                                 directory))))
-                                     ctx)))
+                                     (if (std-library-source-path-p path)
+                                         (std-library-context ctx)
+                                         (progn
+                                           (unless (project-config-manifest-p config)
+                                             (let ((directory (source-path-directory-root path)))
+                                               (when directory
+                                                 (setf (library-context-root-dir ctx) directory
+                                                       (library-context-root-project-dir ctx)
+                                                       directory))))
+                                           ctx)))))
                              (table (make-hash-table :test #'equal))
                              (order nil)
                              (canonical-dependencies nil)

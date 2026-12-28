@@ -54,20 +54,40 @@
                            (when location (push location locations)))))
                      (unless locations
                        (dolist (entry
-                                (lsp-resolve-workspace-entries index name))
+                                (lsp-resolve-scoped-workspace-entries
+                                 index analysis document name))
                          (let ((location
                                  (lsp-entry-location-object server entry)))
                            (when location (push location locations)))))))
                   (setf locations (nreverse locations)))
-                (let ((name (lsp-identifier-under-position
-                             source line character)))
-                  (when name
-                    (dolist (entry
-                             (lsp-resolve-workspace-entries
-                              index name))
-                      (let ((location
-                              (lsp-entry-location-object server entry)))
-                        (when location (push location locations)))))
+                (let* ((local-def
+                         (lsp-document-definition-at
+                          analysis source line character
+                          (lsp-document-path document)))
+                       (name (or (and local-def
+                                      (semantic-definition-name local-def))
+                                 (lsp-identifier-under-position
+                                  source line character)))
+                       (entries
+                         (when name
+                           (lsp-resolve-scoped-workspace-entries
+                            index analysis document name))))
+                  (cond
+                    (entries
+                     (dolist (entry entries)
+                       (let ((location
+                               (lsp-entry-location-object server entry)))
+                         (when location (push location locations)))))
+                    (local-def
+                     (let ((location
+                             (lsp-location-object
+                              server
+                              (or (and (semantic-definition-path local-def)
+                                       (pathname (semantic-definition-path local-def)))
+                                  (lsp-document-path document))
+                              source
+                              (semantic-definition-span local-def))))
+                       (when location (push location locations)))))
                   (setf locations (nreverse locations))))
             (if locations
                 (make-json-array :items locations)
@@ -123,13 +143,36 @@
      :definition-path (lsp-workspace-entry-path entry)
      :definition-span name-span)))
 
+(defun lsp-definition->occurrence (definition fallback-path)
+  (let ((kind (semantic-definition-kind definition))
+        (name-span (lsp-definition-name-span definition))
+        (path (or (semantic-definition-path definition) fallback-path)))
+    (make-semantic-occurrence
+     :name (semantic-definition-name definition)
+     :span name-span
+     :path path
+     :target-kind
+     (cond
+       ((eq kind :constructor) :constructor)
+       ((eq kind :field) :field)
+       (t :global))
+     :target-id (semantic-definition-id definition)
+     :type nil
+     :definition-path path
+     :definition-span name-span)))
+
 (defun lsp-target-at-position (server analysis source line character
                                &optional path)
   (or (lsp-document-occurrence-at analysis source line character path)
+      (let ((local-def (lsp-document-definition-at
+                        analysis source line character path)))
+        (when local-def
+          (lsp-definition->occurrence local-def path)))
       (let* ((name (lsp-identifier-under-position source line character))
              (index (lsp-server-workspace server))
              (entries (and name
-                           (lsp-resolve-workspace-entries index name))))
+                           (lsp-resolve-scoped-workspace-entries
+                            index analysis path name))))
         (when entries
           (lsp-entry->occurrence (first entries))))))
 

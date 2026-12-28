@@ -152,6 +152,10 @@
   (and path
        (lsp-source-path-equal-p path (prelude-source-pathname))))
 
+(defun lsp-primitive-source-path-p (path)
+  (and path
+       (lsp-source-path-equal-p path (primitive-source-pathname))))
+
 (defun lsp-virtual-document-directory-name-p (name)
   (and (stringp name)
        (let ((prefix "castam-lsp-"))
@@ -188,7 +192,11 @@
          (module-name
            (cond
              ((lsp-prelude-source-path-p path) "std")
+             ((lsp-primitive-source-path-p path) "std:primitive")
              ((lsp-virtual-source-path-p server path) "builtin")
+             ((std-library-source-path-p path)
+              (or (std-library-module-name-for-path path)
+                  (lsp-module-name-for-path path project-root)))
              (t (lsp-module-name-for-path path project-root)))))
     (make-lsp-document
      :uri uri

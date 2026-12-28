@@ -234,8 +234,8 @@
                               (or (and (stringp target-id)
                                        (lsp-workspace-entries-for-id
                                         index target-id))
-                                  (lsp-resolve-workspace-entries
-                                   index occurrence-name))))
+                                  (lsp-resolve-scoped-workspace-entries
+                                   index analysis document occurrence-name))))
                        (entry (first entries))
                        (module-name (lsp-document-module-name document))
                        (display-type
@@ -300,94 +300,121 @@
                           (or (when entry
                                 (lsp-workspace-entry-documentation entry))
                               special-doc))))
-                (let ((identifier
-                        (lsp-identifier-under-position
-                         source line character)))
+                (let* ((local-def
+                         (lsp-document-definition-at
+                          analysis source line character
+                          (lsp-document-path document)))
+                       (identifier
+                         (or (and local-def
+                                  (semantic-definition-name local-def))
+                             (lsp-identifier-under-position
+                              source line character))))
                   (when identifier
-                    (let* ((entries
-                             (lsp-resolve-workspace-entries
-                              index identifier))
+                    (let* ((module-name
+                             (lsp-document-module-name document))
+                           (entries
+                             (or (and local-def
+                                      (stringp (semantic-definition-id local-def))
+                                      (lsp-workspace-entries-for-id
+                                       index (semantic-definition-id local-def)))
+                                 (lsp-resolve-scoped-workspace-entries
+                                  index analysis document identifier)))
                            (entry (first entries)))
-                      (when entry
-                        (let* ((module-name
-                                 (lsp-document-module-name document))
-                               (entry-expansion-core
-                                 (lsp-workspace-entry-expansion entry))
-                               (entry-newtype-expansion
-                                 (when (and entry-expansion-core
-                                            (core-newtype-p
-                                             entry-expansion-core))
-                                   (lsp-core-newtype-chain-lines
-                                    index
-                                    (lsp-workspace-entry-name entry)
-                                    entry-expansion-core
-                                    module-name
-                                    (list (lsp-workspace-entry-id
-                                           entry)))))
-                               (entry-expansion
-                                 (when (and entry
-                                            (lsp-workspace-entry-type-level-p
-                                             entry)
-                                            entry-expansion-core
-                                            (not (core-newtype-p
-                                                  entry-expansion-core)))
-                                   (lsp-format-core-signature
-                                    entry-expansion-core module-name)))
-                               (sig-core (lsp-workspace-entry-signature entry))
-                               (sig-type-expansion-lines
-                                 (when (and (null entry-newtype-expansion)
-                                            (null entry-expansion)
-                                            (core-global-p sig-core))
-                                   (let* ((sig-id (core-global-id sig-core))
-                                          (sig-entry
-                                            (first (lsp-workspace-entries-for-id
-                                                    index sig-id)))
-                                          (sig-exp
-                                            (and sig-entry
-                                                 (lsp-workspace-entry-expansion
-                                                  sig-entry))))
-                                     (cond
-                                       ((and sig-exp (core-newtype-p sig-exp))
-                                        (lsp-core-newtype-chain-lines
-                                         index
-                                         (lsp-workspace-entry-name sig-entry)
-                                         sig-exp
-                                         module-name
-                                         (list (lsp-workspace-entry-id
-                                                sig-entry))))
-                                       ((and sig-entry
+                      (cond
+                        (entry
+                         (let* ((entry-expansion-core
+                                  (lsp-workspace-entry-expansion entry))
+                                (entry-newtype-expansion
+                                  (when (and entry-expansion-core
+                                             (core-newtype-p
+                                              entry-expansion-core))
+                                    (lsp-core-newtype-chain-lines
+                                     index
+                                     (lsp-workspace-entry-name entry)
+                                     entry-expansion-core
+                                     module-name
+                                     (list (lsp-workspace-entry-id
+                                            entry)))))
+                                (entry-expansion
+                                  (when (and entry
                                              (lsp-workspace-entry-type-level-p
-                                              sig-entry)
-                                             sig-exp)
-                                        (let ((expanded
-                                                (lsp-format-core-signature
-                                                 sig-exp module-name)))
-                                          (when expanded
-                                            (list (format nil "~A: ~A"
-                                                          identifier
-                                                          expanded))))))))))
-                          (setf name identifier
-                                type-text
-                                (when sig-core
-                                  (lsp-format-core-signature
-                                   sig-core
-                                   module-name
-                                   :constructor-p
-                                   (eq (lsp-workspace-entry-kind entry)
-                                       :constructor)))
-                                expansion-lines
-                                (cond
-                                  (entry-newtype-expansion
-                                   entry-newtype-expansion)
-                                  (entry-expansion
-                                   (list (format nil "~A = ~A"
-                                                 identifier
-                                                 entry-expansion)))
-                                  (sig-type-expansion-lines
-                                   sig-type-expansion-lines))
-                                documentation
-                                (lsp-workspace-entry-documentation
-                                 entry))))))))
+                                              entry)
+                                             entry-expansion-core
+                                             (not (core-newtype-p
+                                                   entry-expansion-core)))
+                                    (lsp-format-core-signature
+                                     entry-expansion-core module-name)))
+                                (sig-core (lsp-workspace-entry-signature entry))
+                                (sig-type-expansion-lines
+                                  (when (and (null entry-newtype-expansion)
+                                             (null entry-expansion)
+                                             (core-global-p sig-core))
+                                    (let* ((sig-id (core-global-id sig-core))
+                                           (sig-entry
+                                             (first (lsp-workspace-entries-for-id
+                                                     index sig-id)))
+                                           (sig-exp
+                                             (and sig-entry
+                                                  (lsp-workspace-entry-expansion
+                                                   sig-entry))))
+                                      (cond
+                                        ((and sig-exp (core-newtype-p sig-exp))
+                                         (lsp-core-newtype-chain-lines
+                                          index
+                                          (lsp-workspace-entry-name sig-entry)
+                                          sig-exp
+                                          module-name
+                                          (list (lsp-workspace-entry-id
+                                                 sig-entry))))
+                                        ((and sig-entry
+                                              (lsp-workspace-entry-type-level-p
+                                               sig-entry)
+                                              sig-exp)
+                                         (let ((expanded
+                                                 (lsp-format-core-signature
+                                                  sig-exp module-name)))
+                                           (when expanded
+                                             (list (format nil "~A: ~A"
+                                                           identifier
+                                                           expanded))))))))))
+                           (setf name identifier
+                                 range-span (when local-def
+                                              (lsp-definition-name-span local-def))
+                                 type-text
+                                 (when sig-core
+                                   (lsp-format-core-signature
+                                    sig-core
+                                    module-name
+                                    :constructor-p
+                                    (eq (lsp-workspace-entry-kind entry)
+                                        :constructor)))
+                                 expansion-lines
+                                 (cond
+                                   (entry-newtype-expansion
+                                    entry-newtype-expansion)
+                                   (entry-expansion
+                                    (list (format nil "~A = ~A"
+                                                  identifier
+                                                  entry-expansion)))
+                                   (sig-type-expansion-lines
+                                    sig-type-expansion-lines))
+                                 documentation
+                                 (lsp-workspace-entry-documentation
+                                  entry))))
+                        (local-def
+                         (let ((sig-core (semantic-definition-signature local-def)))
+                           (setf name identifier
+                                 range-span (lsp-definition-name-span local-def)
+                                 type-text
+                                 (when sig-core
+                                   (lsp-format-core-signature
+                                    sig-core module-name
+                                    :constructor-p
+                                    (eq (semantic-definition-kind local-def)
+                                        :constructor)))
+                                 documentation
+                                 (semantic-definition-documentation
+                                  local-def)))))))))
             (when (or (null name) (null documentation))
               (multiple-value-bind (mod-name mod-doc mod-span)
                   (lsp-hover-module-doc-at-position
@@ -413,7 +440,8 @@
                         documentation (or m-doc documentation)))))
             (when name
               (let ((iface-entry
-                      (first (lsp-resolve-workspace-entries index name))))
+                      (first (lsp-resolve-scoped-workspace-entries
+                              index analysis document name))))
                 (when (and iface-entry
                            (eq (lsp-workspace-entry-kind iface-entry) :interface))
                   (multiple-value-bind (param-names methods)

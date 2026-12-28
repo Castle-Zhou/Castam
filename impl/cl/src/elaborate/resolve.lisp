@@ -267,6 +267,35 @@
     ((surface-oracle-p item) (surface-oracle-name item))
     (t nil)))
 
+(defun collect-surface-pattern-binder-spans (pattern)
+  (cond
+    ((null pattern) nil)
+    ((surface-variable-pattern-p pattern)
+     (list (cons (surface-variable-pattern-name pattern)
+                 (surface-variable-pattern-span pattern))))
+    ((surface-constructor-pattern-p pattern)
+     (append
+      (loop for arg in (surface-constructor-pattern-arguments pattern)
+            append (collect-surface-pattern-binder-spans arg))
+      (loop for arg in (surface-constructor-pattern-proof-arguments pattern)
+            append (collect-surface-pattern-binder-spans arg))))
+    ((surface-named-pattern-p pattern)
+     (cons (cons (surface-named-pattern-name pattern)
+                 (prefix-span (surface-named-pattern-span pattern)
+                              (length (surface-named-pattern-name pattern))))
+           (collect-surface-pattern-binder-spans
+            (surface-named-pattern-pattern pattern))))
+    ((surface-record-pattern-p pattern)
+     (loop for entry in (surface-record-pattern-entries pattern)
+           append (collect-surface-pattern-binder-spans
+                   (surface-record-pattern-entry-pattern entry))))
+    ((surface-open-pattern-p pattern)
+     (when (surface-open-pattern-name pattern)
+       (list (cons (surface-open-pattern-name pattern)
+                   (prefix-span (surface-open-pattern-span pattern)
+                                (length (surface-open-pattern-name pattern)))))))
+    (t nil)))
+
 (defun record-top-level-semantic-definition
     (state item definition)
   (when (and state (surface-mutual-p item))
@@ -279,6 +308,29 @@
                              (lookup-core-definition
                               (elaboration-state-global-env state) id))))
         (record-top-level-semantic-definition state child child-def)))
+    (return-from record-top-level-semantic-definition nil))
+  (when (and state (surface-pattern-binding-p item))
+    (let ((path *diagnostic-path*)
+          (doc (surface-item-documentation item)))
+      (dolist (pair (collect-surface-pattern-binder-spans
+                     (surface-pattern-binding-pattern item)))
+        (let* ((name (car pair))
+               (name-span (cdr pair))
+               (id (lookup-surface-global (elaboration-state-names state) name))
+               (bound-def (and id
+                               (lookup-core-definition
+                                (elaboration-state-global-env state) id))))
+          (when bound-def
+            (record-semantic-definition
+             state
+             :name name
+             :id (core-definition-id bound-def)
+             :kind (core-definition-kind bound-def)
+             :signature (core-definition-signature bound-def)
+             :span (or name-span (surface-span item))
+             :name-span name-span
+             :path path
+             :documentation doc)))))
     (return-from record-top-level-semantic-definition nil))
   (when state
     (let* ((name (surface-item-primary-name item))

@@ -6263,3 +6263,245 @@ code: Color -> Int = c => c |> (
          source "@None" "Convert pattern branches to match" 0)
       (declare (ignore updated))
       (is (null action)))))
+
+(defun lsp-test-decode-semantic-tokens (data)
+  (let ((tokens nil)
+        (line 0)
+        (char 0))
+    (loop for tail on data by (lambda (x) (nthcdr 5 x))
+          while (>= (length tail) 5)
+          do (let ((dl (first tail))
+                   (dc (second tail))
+                   (len (third tail))
+                   (type-idx (fourth tail)))
+               (incf line dl)
+               (setf char (if (zerop dl) (+ char dc) dc))
+               (push (list line char len type-idx) tokens)))
+    (nreverse tokens)))
+
+(test lsp-stdlib-document-analysis-and-scoped-hover-isolation
+  ;; 1. Opening stdlib/format.ctm alongside an unrelated file defining Str(String)
+  ;;    must analyze cleanly with zero diagnostics, never leak Sexpr into Str hover
+  ;;    or semantic tokens, and highlight stdlib functions as "function".
+  (let* ((repo-root (uiop:ensure-directory-pathname
+                     (asdf:system-relative-pathname "castam" "../../")))
+         (format-path (merge-pathnames "stdlib/format.ctm" repo-root))
+         (format-uri (castam::lsp-file-uri format-path))
+         (format-source (castam::read-source-file format-path))
+         (tmp-dir (cli-temp-directory))
+         (sexpr-path (merge-pathnames "sexpr.ctm" tmp-dir))
+         (sexpr-uri (castam::lsp-file-uri sexpr-path))
+         (sexpr-source "Sexpr = choice { Str(String), Sym(String) }
+export { Sexpr }
+")
+         (server (castam::make-lsp-server :root-path repo-root)))
+    (unwind-protect
+         (progn
+           (cli-write-file tmp-dir "sexpr.ctm" sexpr-source)
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-initialize-request repo-root)
+                 (lsp-test-open-message sexpr-uri sexpr-source)
+                 (lsp-test-open-message format-uri format-source)
+                 (lsp-test-request
+                  1 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" format-uri)
+                   "position" (castam::lsp-json-object "line" 1 "character" 0)))
+                 (lsp-test-request
+                  2 "textDocument/semanticTokens/full"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" format-uri)))
+                 (lsp-test-request
+                  3 "textDocument/definition"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" format-uri)
+                   "position" (castam::lsp-json-object "line" 1 "character" 0)))
+                 (lsp-test-request 4 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             ;; Zero diagnostics on stdlib/format.ctm (no :internal-module error)
+             (let ((analysis (gethash format-uri
+                                      (castam::lsp-server-analyses server))))
+               (is (not (null analysis)))
+               (is (null (castam::analysis-result-diagnostics analysis))))
+             ;; Hover on `Str = import("std:string")` must NOT leak `Sexpr`
+             (let* ((resp (lsp-test-response-by-id messages 1))
+                    (res (and resp (castam::json-object-get resp "result")))
+                    (val (and (castam::json-object-p res)
+                              (castam::json-object-get
+                               (castam::json-object-get res "contents")
+                               "value"))))
+               (is (stringp val))
+               (when (stringp val)
+                 (is (null (search "Sexpr" val)))
+                 (is (search "charAt" val))))
+             ;; Semantic tokens: `Str` must NOT be constructor; `digitChar` MUST be function
+             (let* ((resp (lsp-test-response-by-id messages 2))
+                    (res (and resp (castam::json-object-get resp "result")))
+                    (data (and (castam::json-object-p res)
+                               (castam::json-array-items
+                                (castam::json-object-get res "data"))))
+                    (decoded (lsp-test-decode-semantic-tokens data))
+                    (ctor-idx (castam::lsp-token-type-index "constructor"))
+                    (fn-idx (castam::lsp-token-type-index "function"))
+                    (str-def-tok (find-if (lambda (tok)
+                                            (and (= (first tok) 1)
+                                                 (= (second tok) 0)))
+                                          decoded))
+                    (digit-sig-tok (find-if (lambda (tok)
+                                              (and (= (first tok) 3)
+                                                   (= (second tok) 0)))
+                                            decoded))
+                    (digit-def-tok (find-if (lambda (tok)
+                                              (and (= (first tok) 4)
+                                                   (= (second tok) 0)))
+                                            decoded)))
+               (is (not (null str-def-tok)))
+               (when str-def-tok
+                 (is (/= ctor-idx (fourth str-def-tok))))
+               (is (not (null digit-sig-tok)))
+               (when digit-sig-tok
+                 (is (= fn-idx (fourth digit-sig-tok))))
+               (is (not (null digit-def-tok)))
+               (when digit-def-tok
+                 (is (= fn-idx (fourth digit-def-tok)))))
+             ;; Definition on `Str` in stdlib/format.ctm must NOT jump to sexpr.ctm
+             (let* ((resp (lsp-test-response-by-id messages 3))
+                    (res (and resp (castam::json-object-get resp "result"))))
+               (when (castam::json-array-p res)
+                 (dolist (loc (castam::json-array-items res))
+                   (is (null (search "sexpr.ctm"
+                                     (castam::json-object-get loc "uri")))))))))
+      (uiop:delete-directory-tree tmp-dir :validate t
+                                  :if-does-not-exist :ignore)))
+  ;; 2. Unimported file's symbols must never leak into another user document's hover/tokens
+  ;;    (even when z.ctm sorts alphabetically after b.ctm in the workspace index)
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (z-path (merge-pathnames "z.ctm" root))
+         (b-path (merge-pathnames "b.ctm" root))
+         (z-uri (castam::lsp-file-uri z-path))
+         (b-uri (castam::lsp-file-uri b-path))
+         (z-source "Sexpr = choice { Str(String) }
+export { Sexpr }
+")
+         (b-source "Str = import(\"std:string\")
+len: String -> Nat = s => Str.length(s)
+"))
+    (unwind-protect
+         (progn
+           (cli-write-file root "z.ctm" z-source)
+           (cli-write-file root "b.ctm" b-source)
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-initialize-request root)
+                 (lsp-test-open-message b-uri b-source)
+                 (lsp-test-open-message z-uri z-source)
+                 (lsp-test-request
+                  1 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" b-uri)
+                   "position" (castam::lsp-json-object "line" 0 "character" 0)))
+                 (lsp-test-request
+                  2 "textDocument/semanticTokens/full"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" b-uri)))
+                 (lsp-test-request 3 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (let* ((resp (lsp-test-response-by-id messages 1))
+                    (res (and resp (castam::json-object-get resp "result")))
+                    (val (and (castam::json-object-p res)
+                              (castam::json-object-get
+                               (castam::json-object-get res "contents")
+                               "value"))))
+               (is (stringp val))
+               (when (stringp val)
+                 (is (null (search "Sexpr" val)))
+                 (is (search "length" val))))
+             (let* ((resp (lsp-test-response-by-id messages 2))
+                    (res (and resp (castam::json-object-get resp "result")))
+                    (data (and (castam::json-object-p res)
+                               (castam::json-array-items
+                                (castam::json-object-get res "data"))))
+                    (decoded (lsp-test-decode-semantic-tokens data))
+                    (ctor-idx (castam::lsp-token-type-index "constructor"))
+                    (str-tok (find-if (lambda (tok)
+                                        (and (= (first tok) 0)
+                                             (= (second tok) 0)))
+                                      decoded)))
+               (is (not (null str-tok)))
+               (when str-tok
+                 (is (/= ctor-idx (fourth str-tok)))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore)))
+  ;; 3. Top-level destructured import `@{ join } = import("std:string")` must highlight
+  ;;    both the binding site and call site of `join` as "function" and support hover.
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "@{ join } = import(\"std:string\")
+f: List(String) -> String = xs => join(xs, \" \")
+"))
+    (unwind-protect
+         (progn
+           (cli-write-file root "main.ctm" source)
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-initialize-request root)
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/semanticTokens/full"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)))
+                 (lsp-test-request
+                  2 "textDocument/hover"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)
+                   "position" (castam::lsp-json-object "line" 0 "character" 3)))
+                 (lsp-test-request 3 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (let* ((resp (lsp-test-response-by-id messages 1))
+                    (res (and resp (castam::json-object-get resp "result")))
+                    (data (and (castam::json-object-p res)
+                               (castam::json-array-items
+                                (castam::json-object-get res "data"))))
+                    (decoded (lsp-test-decode-semantic-tokens data))
+                    (fn-idx (castam::lsp-token-type-index "function"))
+                    (def-tok (find-if (lambda (tok)
+                                        (and (= (first tok) 0)
+                                             (= (second tok) 3)))
+                                      decoded))
+                    (use-tok (find-if (lambda (tok)
+                                        (and (= (first tok) 1)
+                                             (= (second tok) 34)))
+                                      decoded)))
+               (is (not (null def-tok)))
+               (when def-tok
+                 (is (= fn-idx (fourth def-tok))))
+               (is (not (null use-tok)))
+               (when use-tok
+                 (is (= fn-idx (fourth use-tok)))))
+             (let* ((resp (lsp-test-response-by-id messages 2))
+                    (res (and resp (castam::json-object-get resp "result")))
+                    (val (and (castam::json-object-p res)
+                              (castam::json-object-get
+                               (castam::json-object-get res "contents")
+                               "value"))))
+               (is (stringp val))
+               (when (stringp val)
+                 (is (search "join: (List(String), String) -> String" val))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))

@@ -148,6 +148,12 @@
        (let ((*diagnostic-source* source)
              (*diagnostic-path* path-string))
          (analyze-prelude-source source :path path-string)))
+      ((lsp-primitive-source-path-p path)
+       (let ((*diagnostic-source* source)
+             (*diagnostic-path* path-string))
+         (analyze-prelude-source source
+                                 :path path-string
+                                 :module-name "std:primitive")))
       ((lsp-virtual-source-path-p server path)
        (lsp-analyze-virtual-document server source path-string))
       ((lsp-declaration-document-path-p path)
@@ -833,6 +839,113 @@
       (let ((dot (position #\. name :from-end t)))
         (when dot
           (lsp-workspace-entries index (subseq name (1+ dot)))))))
+
+(defun lsp-definition-name-span (definition)
+  (or (semantic-definition-name-span definition)
+      (let ((span (semantic-definition-span definition))
+            (name (semantic-definition-name definition)))
+        (if (and span (stringp name) (plusp (length name))
+                 (or (null (span-end-line span))
+                     (> (span-end-line span) (span-start-line span))
+                     (> (- (span-end-column span) (span-start-column span))
+                        (length name))))
+            (prefix-span span (length name))
+            span))))
+
+(defun lsp-document-definition-at (analysis source line character
+                                   &optional path)
+  (let* ((column (lsp-position-to-char-column source line character))
+         (line1 (1+ line))
+         (semantic-info (and analysis
+                             (analysis-result-semantic-info analysis)))
+         (definitions (and semantic-info
+                           (semantic-info-definitions semantic-info)))
+         (matches nil))
+    (dolist (def definitions)
+      (let ((def-path (semantic-definition-path def))
+            (name-span (lsp-definition-name-span def)))
+        (when (and name-span
+                   (or (null path)
+                       (null def-path)
+                       (lsp-source-path-equal-p def-path path))
+                   (span-contains-point-p line1 column name-span))
+          (push def matches))))
+    (when matches
+      (let ((best (or (find-if (lambda (d)
+                                 (not (eq (semantic-definition-kind d) :signature)))
+                               matches)
+                      (first matches))))
+        (if (and (eq (semantic-definition-kind best) :signature)
+                 (stringp (semantic-definition-name best)))
+            (or (find-if (lambda (d)
+                           (and (not (eq (semantic-definition-kind d) :signature))
+                                (string= (semantic-definition-name d)
+                                         (semantic-definition-name best))))
+                         definitions)
+                best)
+            best)))))
+
+(defun lsp-document-visible-module-names (analysis &optional document)
+  (let ((names (list "std" "builtin")))
+    (flet ((add (name)
+             (when (and (stringp name) (plusp (length name)))
+               (pushnew name names :test #'string=))))
+      (when (lsp-document-p document)
+        (add (lsp-document-module-name document)))
+      (when analysis
+        (add (analysis-result-module-name analysis))
+        (dolist (info (analysis-result-workspace-modules analysis))
+          (add (workspace-module-info-name info)))
+        (let ((surface (analysis-result-surface analysis)))
+          (when (and surface (surface-program-p surface))
+            (dolist (item (surface-program-items surface))
+              (cond
+                ((surface-import-p item)
+                 (add (surface-import-path item)))
+                ((surface-import-impl-p item)
+                 (add (surface-import-impl-path item)))
+                ((and (surface-binding-p item)
+                      (surface-import-p (surface-binding-value item)))
+                 (add (surface-import-path (surface-binding-value item))))
+                ((and (surface-pattern-binding-p item)
+                      (surface-import-p (surface-pattern-binding-value item)))
+                 (add (surface-import-path
+                       (surface-pattern-binding-value item))))))))))
+    names))
+
+(defun lsp-resolve-scoped-workspace-entries (index analysis document name)
+  (when (and index name)
+    (let* ((raw (lsp-resolve-workspace-entries index name))
+           (doc-path (cond
+                       ((lsp-document-p document) (lsp-document-path document))
+                       ((or (pathnamep document) (stringp document)) document)
+                       (analysis (analysis-result-path analysis))
+                       (t nil)))
+           (doc-module (cond
+                         ((lsp-document-p document)
+                          (lsp-document-module-name document))
+                         (analysis (analysis-result-module-name analysis))
+                         (t nil)))
+           (visible (lsp-document-visible-module-names analysis document))
+           (own nil)
+           (imported nil)
+           (prelude nil))
+      (dolist (entry raw)
+        (let ((entry-path (lsp-workspace-entry-path entry))
+              (entry-module (lsp-workspace-entry-module-name entry)))
+          (cond
+            ((or (and doc-path entry-path
+                      (lsp-source-path-equal-p doc-path entry-path))
+                 (and doc-module entry-module
+                      (string= doc-module entry-module)))
+             (push entry own))
+            ((and entry-module
+                  (member entry-module '("std" "builtin") :test #'string=))
+             (push entry prelude))
+            ((and entry-module
+                  (member entry-module visible :test #'string=))
+             (push entry imported)))))
+      (append (nreverse own) (nreverse imported) (nreverse prelude)))))
 
 (defun lsp-format-semantic-type
     (type module-name &key (multiplicity :default) (expand nil)
