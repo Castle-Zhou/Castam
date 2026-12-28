@@ -541,7 +541,7 @@ main: () -> Nat = () => add(2, 3)")
               :id "m:closure-capture" :kind :function
               :signature signature :body body)))))
   (let* ((int (kt-global "std:Int"))
-         (x-binder (kt-binder "x" int :relevance :erased))
+         (x-binder (kt-binder "x" int :multiplicity :erased))
          (signature
            (castam::make-core-pi-group
             :binders (list x-binder)

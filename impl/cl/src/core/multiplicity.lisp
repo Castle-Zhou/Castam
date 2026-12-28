@@ -54,7 +54,7 @@
       ((sem-multiplicity-type-p value)
        (sem-multiplicity-type-multiplicity value))
       ((sem-pi-group-p value)
-       (core-pi-group-outer-multiplicity
+       (core-pi-group-multiplicity
         (sem-pi-group-term value)))
       (t :default))))
 
@@ -138,7 +138,7 @@
                (handler-case
                    (mc-record-field-type value index)
                  (core-eval-error () nil)))
-             (field-mult (core-effective-field-multiplicity field))
+             (field-mult (core-field-multiplicity field))
              (universe-p
                (and field-type
                     (handler-case
@@ -219,7 +219,7 @@
            (let ((combined
                    (mc-combine
                     inherited
-                    (core-pi-group-outer-multiplicity
+                    (core-pi-group-multiplicity
                      (sem-pi-group-term value)))))
              (if (or (eq combined :default) (eq combined :erased))
                  nil
@@ -270,20 +270,15 @@
 (defun mc-context-depth (context)
   (kernel-context-depth (mc-context-kernel context)))
 
-(defun mc-context-extend (context name type multiplicity relevance
+(defun mc-context-extend (context name type multiplicity
                           &key definition span)
-  (let* ((effective
-           (if (eq relevance :erased) :erased multiplicity))
-         (root-id (incf (mc-session-root-counter
+  (let* ((root-id (incf (mc-session-root-counter
                          (mc-context-session context))))
-         (stored-multiplicity
-           (if (eq effective :erased) :default effective))
          (kernel
            (kernel-context-extend
             (mc-context-kernel context)
             name type
-            :multiplicity stored-multiplicity
-            :relevance relevance
+            :multiplicity multiplicity
             :definition definition
             :span span))
          (root
@@ -291,8 +286,8 @@
             :id root-id
             :name name
             :type type
-            :multiplicity effective
-            :leaves (mc-binding-leaves effective type root-id)
+            :multiplicity multiplicity
+            :leaves (mc-binding-leaves multiplicity type root-id)
             :span span)))
     (make-mc-context
      :kernel kernel
@@ -547,7 +542,7 @@
               (unless field
                 (setf ok nil)
                 (return))
-              (let ((field-mult (core-effective-field-multiplicity field)))
+              (let ((field-mult (core-field-multiplicity field)))
                 (when (or (eq field-mult :erased)
                           (and field-type
                                (handler-case
@@ -614,7 +609,7 @@
             (unless field
               (return-from mc-analyze-projection
                 (values :default object-usage)))
-            (let ((field-mult (core-effective-field-multiplicity field)))
+            (let ((field-mult (core-field-multiplicity field)))
               (when (and runtime-p (eq field-mult :erased))
                 (kernel-error
                  :erased-value-used-at-runtime
@@ -664,18 +659,13 @@
                         (handler-case
                             (instantiate-pi-domain expected prior-values)
                           (core-eval-error () nil)))
-                      (mult (core-effective-binder-multiplicity binder))
-                      (relevance (if (eq mult :erased)
-                                     :erased
-                                     (core-binder-relevance binder)))
-                      (effective (if (eq relevance :erased) :erased mult)))
+                      (mult (core-binder-multiplicity binder)))
                  (setf cur
                        (mc-context-extend
                         cur
                         (core-binder-name binder)
                         domain
-                        (if (eq effective :erased) :default effective)
-                        relevance
+                        mult
                         :span (or (core-binder-span binder)
                                   (core-lam-group-span term))))
                  (push (first (mc-context-roots cur)) roots)
@@ -691,7 +681,7 @@
              (result-mult
                (if pi-term
                    (let* ((declared
-                            (core-effective-pi-result-multiplicity
+                            (core-pi-group-result-multiplicity
                              pi-term))
                           (outer (mc-required-result-multiplicity
                                   result-type)))
@@ -747,7 +737,7 @@
             for argument in arguments
             do (let* ((domain
                         (instantiate-pi-domain function-type prior-values))
-                      (binder-mult (core-effective-binder-multiplicity binder))
+                      (binder-mult (core-binder-multiplicity binder))
                       (required
                         (if (eq binder-mult :erased)
                             :erased
@@ -774,7 +764,7 @@
       (setf result-type
             (instantiate-pi-result function-type prior-values))
       (let* ((effective-result
-               (core-effective-pi-result-multiplicity pi-term))
+               (core-pi-group-result-multiplicity pi-term))
              (result-mult
                (if (not (eq effective-result :default))
                    effective-result
@@ -819,7 +809,7 @@
                 for entry in entries
                 for index from 0
                 do (let* ((field-mult
-                            (core-effective-field-multiplicity field))
+                            (core-field-multiplicity field))
                           (field-type
                             (handler-case
                                 (mc-record-field-type record-type index)
@@ -930,7 +920,7 @@
     (context term runtime-p expected-type)
   (let* ((binder (core-let-binder term))
          (binder-type (mc-eval-binder-type context binder))
-         (binder-mult (core-effective-binder-multiplicity binder))
+         (binder-mult (core-binder-multiplicity binder))
          (required
            (if (eq binder-mult :erased)
                :erased
@@ -959,10 +949,7 @@
                 context
                 (core-binder-name binder)
                 binder-type
-                (if (eq binder-mult :erased) :default binder-mult)
-                (if (eq binder-mult :erased)
-                    :erased
-                    (core-binder-relevance binder))
+                binder-mult
                 :span (core-binder-span binder)))
              (root (first (mc-context-roots inner))))
         (multiple-value-bind (body-actual body-usage)
@@ -997,8 +984,7 @@
 
 (defun mc-analyze-case
     (context term runtime-p expected-type)
-  (let* ((scrutinee-term (core-case-scrutinee term))
-         (scrutinee-type (mc-type-for-term context scrutinee-term)))
+  (let* ((scrutinee-term (core-case-scrutinee term)))
     (multiple-value-bind (scrutinee-actual scrutinee-usage)
         (mc-analyze context scrutinee-term runtime-p nil)
       (declare (ignore scrutinee-actual))
@@ -1015,26 +1001,18 @@
                         (mc-context-extend
                          branch-context
                          (core-binder-name ibinder)
-                         ib-type :default :erased
+                         ib-type :erased
                          :span (core-binder-span ibinder)))))
               (dolist (binder binders)
                 (let* ((binder-type
                           (mc-eval-binder-type branch-context binder))
-                       (mult
-                         (core-effective-binder-multiplicity binder))
-                       (relevance
-                         (if (eq mult :erased)
-                             :erased
-                             (core-binder-relevance binder))))
+                       (mult (core-binder-multiplicity binder)))
                   (setf branch-context
                         (mc-context-extend
                          branch-context
                          (core-binder-name binder)
                          binder-type
-                         (if (eq relevance :erased)
-                             :default
-                             (if (eq mult :erased) :default mult))
-                         relevance
+                         mult
                          :span (or (core-binder-span binder)
                                    (core-case-alternative-span alternative))))
                   (push (first (mc-context-roots branch-context))
@@ -1087,7 +1065,7 @@
         (setf cur
               (mc-context-extend
                cur (core-rec-entry-name entry)
-               type-value :default :runtime
+               type-value :default
                :span (core-rec-entry-span entry)))
         (push (first (mc-context-roots cur)) roots)))
     (let ((usage nil)
@@ -1141,7 +1119,7 @@
             for binder = (and step-binders (nth idx step-binders))
             for idx-runtime-p = (and runtime-p
                                      (not (and binder
-                                               (eq (core-effective-binder-multiplicity binder)
+                                               (eq (core-binder-multiplicity binder)
                                                    :erased))))
             do (multiple-value-bind (index-actual index-usage)
                    (mc-analyze context index-term idx-runtime-p nil)

@@ -17,7 +17,6 @@
   type
   (multiplicity :default)
   (visibility :explicit)
-  (relevance :runtime)
   (role nil)
   role-data
   span)
@@ -26,14 +25,12 @@
   name
   type
   (multiplicity :default)
-  (relevance :runtime)
   span)
 
 (defstruct core-pi-group
   binders
   result
   total-p
-  (result-relevance :runtime)
   (result-multiplicity :default)
   (multiplicity :default)
   span)
@@ -199,24 +196,6 @@
   type
   span)
 
-(defun core-effective-binder-multiplicity (binder)
-  (if (eq (core-binder-relevance binder) :erased)
-      :erased
-      (core-binder-multiplicity binder)))
-
-(defun core-effective-field-multiplicity (field)
-  (if (eq (core-field-relevance field) :erased)
-      :erased
-      (core-field-multiplicity field)))
-
-(defun core-effective-pi-result-multiplicity (pi-term)
-  (if (eq (core-pi-group-result-relevance pi-term) :erased)
-      :erased
-      (core-pi-group-result-multiplicity pi-term)))
-
-(defun core-pi-group-outer-multiplicity (pi-term)
-  (core-pi-group-multiplicity pi-term))
-
 (defun core-constructor-payload-multiplicity (spec index)
   (let ((multiplicities (core-constructor-spec-payload-multiplicities spec)))
     (or (nth index multiplicities) :default)))
@@ -286,7 +265,6 @@
         :binders binders
         :result (core-walk (core-pi-group-result term) on-var inner-depth on-meta)
         :total-p (core-pi-group-total-p term)
-        :result-relevance (core-pi-group-result-relevance term)
         :result-multiplicity (core-pi-group-result-multiplicity term)
         :multiplicity (core-pi-group-multiplicity term)
         :span (core-pi-group-span term))))

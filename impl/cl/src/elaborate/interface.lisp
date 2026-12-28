@@ -160,9 +160,8 @@
                         :name (format nil "$pUnrestricted~D" counter)
                         :type (make-core-record-type :fields nil
                                                      :span (surface-span constraint-surface))
-                        :multiplicity :default
+                        :multiplicity :erased
                         :visibility :implicit
-                        :relevance :erased
                         :role :proof
                         :role-data (list :interface-id
                                          *unrestricted-interface-id*
@@ -175,9 +174,8 @@
                         (core-binder-name binder)
                         (evaluate-context-value state cur
                                                 (core-binder-type binder))
-                        :multiplicity :default
+                        :multiplicity :erased
                         :visibility :implicit
-                        :relevance :erased
                         :dictionary-interface-id
                         *unrestricted-interface-id*
                         :dictionary-arguments (list arg-semantic)
@@ -222,7 +220,6 @@
                            :type constraint-core
                            :multiplicity :default
                            :visibility :implicit
-                           :relevance :runtime
                            :role :dictionary
                            :role-data (list
                                        :interface-id
@@ -237,7 +234,6 @@
                           constraint-type
                           :multiplicity :default
                           :visibility :implicit
-                          :relevance :runtime
                           :dictionary-interface-id
                           (interface-info-id interface)
                           :dictionary-arguments arg-values
@@ -300,14 +296,13 @@
                           parameter))
         (multiple-value-bind (type-core type-semantic multiplicity erased)
             (elaborate-binder-annotation state cur annotation parameter)
-          (let* ((relevance (if erased :erased :runtime))
+          (let* ((eff-mult (if erased :erased multiplicity))
                  (binder
                    (make-core-binder
                     :name pname
                     :type type-core
-                    :multiplicity (stored-multiplicity multiplicity)
+                    :multiplicity eff-mult
                     :visibility :explicit
-                    :relevance relevance
                     :span (surface-parameter-span parameter))))
             (record-parameter-occurrence
              state pname
@@ -315,15 +310,14 @@
                           (length pname))
              type-semantic
              (surface-parameter-span parameter)
-             :multiplicity (stored-multiplicity multiplicity)
+             :multiplicity eff-mult
              :context cur)
             (push binder param-binders)
             (setf cur
                   (kernel-context-extend
                    cur pname type-semantic
-                   :multiplicity (stored-multiplicity multiplicity)
+                   :multiplicity eff-mult
                    :visibility :explicit
-                   :relevance relevance
                    :span (surface-parameter-span parameter)))))))
     (let ((param-binders (nreverse param-binders))
           (superconstraints nil)
@@ -379,7 +373,6 @@
                          :name field-name
                          :type constraint-core
                          :multiplicity :default
-                         :relevance :runtime
                          :span (surface-span constraint-surface))
                         super-fields)))))))
       (setf superconstraints (nreverse superconstraints)
@@ -413,7 +406,6 @@
                      :name method-name
                      :type type-core
                      :multiplicity :default
-                     :relevance :runtime
                      :span (surface-span signature))
                     method-fields))))
         (setf methods (nreverse methods)
@@ -578,7 +570,6 @@
             :type dict-type-core
             :multiplicity :default
             :visibility :implicit
-            :relevance :runtime
             :role :dictionary
             :role-data (list :interface-id (interface-info-id interface)
                              :arg-cores arg-var-cores)
@@ -2526,7 +2517,7 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
                (loop for field in fields
                      for index from 0
                      do (let* ((field-mult
-                                 (core-effective-field-multiplicity field))
+                                 (core-field-multiplicity field))
                                (field-type
                                  (handler-case
                                      (let ((prior
@@ -2541,8 +2532,7 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
                                           (sem-universe-p
                                            (force-semantic-value field-type))
                                         (core-eval-error () nil)))))
-                          (unless (or (eq (core-field-relevance field) :erased)
-                                      (eq field-mult :erased)
+                          (unless (or (eq field-mult :erased)
                                       universe-p)
                             (when (not (eq field-mult :default))
                               (return-from unrestricted-concrete-p nil))
@@ -2616,7 +2606,7 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
              t)
          (remhash key visited)))
       ((sem-pi-group-p value)
-       (eq (core-pi-group-outer-multiplicity
+       (eq (core-pi-group-multiplicity
             (sem-pi-group-term value))
            :default))
       ((or (sem-equal-type-p value)

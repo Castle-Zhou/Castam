@@ -1034,8 +1034,7 @@ bad: (n: Nat, p: Parity(n)) -> Nat = (n, p) =>
                   :name "$proof0"
                   :type (castam::make-core-global :id "std:Nat")
                   :multiplicity :default
-                  :visibility :implicit
-                  :relevance :runtime))
+                  :visibility :implicit))
          (bad-spec (castam::make-core-constructor-spec
                     :name "Bad"
                     :payload-types (list (castam::make-core-global :id "std:Nat"))

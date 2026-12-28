@@ -137,7 +137,7 @@
                   field-type field-value
                   (append path (list key))
                   seen
-                  (core-effective-field-multiplicity (nth index fields)))
+                  (core-field-multiplicity (nth index fields)))
                (setf bindings (append bindings entry-bindings)
                      seen new-seen
                      refutable (or refutable entry-refutable))))))
@@ -171,7 +171,7 @@
                   (push (make-pattern-binding-entry
                          key field-type (append path (list key))
                          field-span
-                         (core-effective-field-multiplicity field))
+                         (core-field-multiplicity field))
                         bindings)))
        (values (nreverse bindings) seen nil)))
     ((surface-constructor-pattern-p pattern)
@@ -229,15 +229,10 @@
            (surface-record-pattern-entries pattern)))
     (t nil)))
 
-(defun match-binding-relevance (binding)
+(defun effective-pattern-binding-multiplicity (binding)
   (if (or (mc-erased-type-p (pattern-binding-type binding))
           (eq (pattern-binding-multiplicity binding) :erased))
       :erased
-      :runtime))
-
-(defun stored-pattern-multiplicity (binding)
-  (if (eq (pattern-binding-multiplicity binding) :erased)
-      :default
       (pattern-binding-multiplicity binding)))
 
 (defun ensure-unique-match-binding (name bindings pattern)
@@ -254,9 +249,8 @@
   (make-core-binder
    :name (pattern-binding-name binding)
    :type (readback-value (pattern-binding-type binding) depth)
-   :multiplicity (stored-pattern-multiplicity binding)
+   :multiplicity (effective-pattern-binding-multiplicity binding)
    :visibility :explicit
-   :relevance (match-binding-relevance binding)
    :span (pattern-binding-span binding)))
 
 (defun extend-match-context (state context bindings)
@@ -274,8 +268,7 @@
                current
                (pattern-binding-name binding)
                (pattern-binding-type binding)
-               :multiplicity (stored-pattern-multiplicity binding)
-               :relevance (match-binding-relevance binding)
+               :multiplicity (effective-pattern-binding-multiplicity binding)
                :definition definition
                :span (pattern-binding-span binding)))
         (incf index)))))
@@ -374,11 +367,10 @@
           (make-core-binder
            :name "$case-scrutinee"
            :type (readback-value subject-type depth)
-           :multiplicity :default
+           :multiplicity (if (mc-erased-type-p subject-type)
+                             :erased
+                             :default)
            :visibility :explicit
-           :relevance (if (mc-erased-type-p subject-type)
-                          :erased
-                          :runtime)
            :span span)))
     (make-core-lam-group
      :binders (list binder)
@@ -486,16 +478,15 @@
           do (let ((b (make-core-binder
                        :name (format nil "$pattern-index~D" j)
                        :type (readback-value ty (+ depth j))
-                       :multiplicity :default
+                       :multiplicity :erased
                        :visibility :explicit
-                       :relevance :erased
                        :span span)))
                (setf index-binders (append index-binders (list b)))
                (setf idx-context
                      (kernel-context-extend
                       idx-context (core-binder-name b) ty
-                      :multiplicity :default :visibility :explicit
-                      :relevance :erased :span span))))
+                      :multiplicity :erased :visibility :explicit
+                      :span span))))
     (let ((binders nil)
           (branch-context idx-context))
       (loop for payload-type in payload-types
@@ -508,13 +499,10 @@
                       (b (make-core-binder
                           :name (format nil "$pattern-payload~D" index)
                           :type (readback-value payload-type (+ depth (length index-binders) index))
-                          :multiplicity (stored-multiplicity payload-mult)
+                          :multiplicity (if (mc-erased-type-p payload-type)
+                                            :erased
+                                            payload-mult)
                           :visibility :explicit
-                          :relevance
-                          (if (or (mc-erased-type-p payload-type)
-                                  (eq payload-mult :erased))
-                              :erased
-                              :runtime)
                           :span span)))
                  (setf binders (append binders (list b)))
                  (setf branch-context
@@ -522,7 +510,6 @@
                         branch-context (core-binder-name b) payload-type
                         :multiplicity (core-binder-multiplicity b)
                         :visibility (core-binder-visibility b)
-                        :relevance (core-binder-relevance b)
                         :span span))))
       (let* ((spec (core-family-branch-plan-spec plan))
              (runtime-count (length payload-types))
@@ -550,18 +537,16 @@
                                 :name (format nil "$pattern-proof~D" j)
                                 :type (readback-value
                                        pty (+ depth bc runtime-count j))
-                                :multiplicity :default
+                                :multiplicity :erased
                                 :visibility :explicit
-                                :relevance :erased
                                 :span span)))
                        (push pty proof-types)
                        (setf binders (append binders (list b)))
                        (setf branch-context
                              (kernel-context-extend
                               branch-context (core-binder-name b) pty
-                              :multiplicity :default
+                              :multiplicity :erased
                               :visibility :explicit
-                              :relevance :erased
                               :span span))
                        (setf proof-env
                              (semantic-env-extend
@@ -800,13 +785,10 @@
                                 :name (format nil "$pattern-payload~D" index)
                                 :type (readback-value payload-type (+ depth index))
                                 :multiplicity
-                                (stored-multiplicity payload-mult)
-                                :visibility :explicit
-                                :relevance
-                                (if (or (mc-erased-type-p payload-type)
-                                        (eq payload-mult :erased))
+                                (if (mc-erased-type-p payload-type)
                                     :erased
-                                    :runtime))))
+                                    payload-mult)
+                                :visibility :explicit)))
                (alt-context context)
                (proof-types nil)
                (proof-core-binders nil))
@@ -819,7 +801,6 @@
                           payload-type
                           :multiplicity (core-binder-multiplicity binder)
                           :visibility (core-binder-visibility binder)
-                          :relevance (core-binder-relevance binder)
                           :span (core-binder-span binder))))
           (when proof-binders
             (let* ((runtime-neutrals
@@ -838,17 +819,15 @@
                                   :name (format nil "$pattern-proof~D" j)
                                   :type (readback-value
                                          pty (+ depth runtime-count j))
-                                  :multiplicity :default
-                                  :visibility :explicit
-                                  :relevance :erased)))
+                                  :multiplicity :erased
+                                  :visibility :explicit)))
                          (push pty proof-types)
                          (push b proof-core-binders)
                          (setf alt-context
                                (kernel-context-extend
                                 alt-context (core-binder-name b) pty
-                                :multiplicity :default
-                                :visibility :explicit
-                                :relevance :erased))
+                                :multiplicity :erased
+                                :visibility :explicit))
                          (setf proof-env
                                (semantic-env-extend
                                 proof-env
@@ -950,13 +929,12 @@
                                                        index)
                                                :type
                                                (readback-value payload-type (+ depth index))
-                                               :multiplicity :default
-                                               :visibility :explicit
-                                               :relevance
+                                               :multiplicity
                                                (if (mc-erased-type-p
                                                     payload-type)
                                                    :erased
-                                                   :runtime))))
+                                                   :default)
+                                               :visibility :explicit)))
                                       (shift
                                         (- (+ depth (length other-types))
                                            fail-depth)))
@@ -1077,7 +1055,7 @@
            (multiple-value-bind (field-type field-value)
                (pattern-record-field-info record-type subject-value key)
              (let ((field-multiplicity
-                     (core-effective-field-multiplicity (nth index fields))))
+                     (core-field-multiplicity (nth index fields))))
                (record-semantic-occurrence
                 state :name key
                 :span (prefix-span (surface-span entry) (length key))
@@ -1141,7 +1119,7 @@
                                   :span (or (core-field-span field)
                                             (surface-open-pattern-span pattern)))
                            :multiplicity
-                           (core-effective-field-multiplicity field)
+                           (core-field-multiplicity field)
                            :span (or (core-field-span field)
                                      (surface-open-pattern-span pattern)))
                           bindings))))
@@ -1944,13 +1922,10 @@
                        collect (make-core-binder
                                 :name (format nil "$branch-payload~D" index)
                                 :type (readback-value payload-type (+ depth index))
-                                :multiplicity (stored-multiplicity payload-mult)
+                                :multiplicity (if (mc-erased-type-p payload-type)
+                                                  :erased
+                                                  payload-mult)
                                 :visibility :explicit
-                                :relevance
-                                (if (or (mc-erased-type-p payload-type)
-                                        (eq payload-mult :erased))
-                                    :erased
-                                    :runtime)
                                 :span span)))
                (extended-context context)
                (proof-types nil)
@@ -1964,7 +1939,6 @@
                           payload-type
                           :multiplicity (core-binder-multiplicity binder)
                           :visibility (core-binder-visibility binder)
-                          :relevance (core-binder-relevance binder)
                           :span (core-binder-span binder))))
           (when proof-binders
             (let* ((runtime-neutrals (subseq payload-values 0 runtime-count))
@@ -1981,18 +1955,16 @@
                                   :name (format nil "$branch-proof~D" j)
                                   :type (readback-value
                                          pty (+ depth runtime-count j))
-                                  :multiplicity :default
+                                  :multiplicity :erased
                                   :visibility :explicit
-                                  :relevance :erased
                                   :span span)))
                          (push pty proof-types)
                          (push b proof-core-binders)
                          (setf extended-context
                                (kernel-context-extend
                                 extended-context (core-binder-name b) pty
-                                :multiplicity :default
+                                :multiplicity :erased
                                 :visibility :explicit
-                                :relevance :erased
                                 :span span))
                          (setf proof-env
                                (semantic-env-extend
@@ -2160,7 +2132,6 @@
             :type (readback-value below-type depth)
             :multiplicity :default
             :visibility :explicit
-            :relevance :runtime
             :span span))
          (below-value (make-sem-neutral-var depth))
          (extended-context
@@ -2168,7 +2139,6 @@
             context (core-binder-name binder) below-type
             :multiplicity :default
             :visibility :explicit
-            :relevance :runtime
             :span span))
          (constructor-value
            (make-sem-acc-intro
@@ -2317,7 +2287,7 @@
                             :type field-type
                             :value field-value
                             :multiplicity
-                            (core-effective-field-multiplicity field)))))
+                            (core-field-multiplicity field)))))
          (specialized-rows nil))
     (dolist (row rows)
       (let* ((pattern (first (branch-row-patterns row)))
@@ -2389,7 +2359,7 @@
                                       :span (or (core-field-span field)
                                                 span))
                                :multiplicity
-                               (core-effective-field-multiplicity field)
+                               (core-field-multiplicity field)
                                :span (or (core-field-span field)
                                          span)))
                         pattern))))
@@ -2443,16 +2413,15 @@
                     do (let ((b (make-core-binder
                                  :name (format nil "$index-binder~D" j)
                                  :type (readback-value ty (+ depth j))
-                                 :multiplicity :default
+                                 :multiplicity :erased
                                  :visibility :explicit
-                                 :relevance :erased
                                  :span span)))
                          (setf index-binders (append index-binders (list b)))
                          (setf idx-context
                                (kernel-context-extend
                                 idx-context (core-binder-name b) ty
-                                :multiplicity :default :visibility :explicit
-                                :relevance :erased :span span))))
+                                :multiplicity :erased :visibility :explicit
+                                :span span))))
               (let* ((binders nil)
                      (branch-context idx-context)
                      (runtime-count (length payload-types))
@@ -2468,13 +2437,10 @@
                                 (b (make-core-binder
                                     :name (format nil "$branch-payload~D" index)
                                     :type (readback-value payload-type (+ depth bc index))
-                                    :multiplicity (stored-multiplicity payload-mult)
+                                    :multiplicity (if (mc-erased-type-p payload-type)
+                                                      :erased
+                                                      payload-mult)
                                     :visibility :explicit
-                                    :relevance
-                                    (if (or (mc-erased-type-p payload-type)
-                                            (eq payload-mult :erased))
-                                        :erased
-                                        :runtime)
                                     :span span)))
                            (setf binders (append binders (list b)))
                            (setf branch-context
@@ -2482,7 +2448,6 @@
                                   branch-context (core-binder-name b) payload-type
                                   :multiplicity (core-binder-multiplicity b)
                                   :visibility (core-binder-visibility b)
-                                  :relevance (core-binder-relevance b)
                                   :span span))))
                 (when proof-binders
                   (let* ((branch-choice
@@ -2506,18 +2471,16 @@
                                         :name (format nil "$branch-proof~D" j)
                                         :type (readback-value
                                                pty (+ depth bc runtime-count j))
-                                        :multiplicity :default
+                                        :multiplicity :erased
                                         :visibility :explicit
-                                        :relevance :erased
                                         :span span)))
                                (push pty proof-types)
                                (setf binders (append binders (list b)))
                                (setf branch-context
                                      (kernel-context-extend
                                       branch-context (core-binder-name b) pty
-                                      :multiplicity :default
+                                      :multiplicity :erased
                                       :visibility :explicit
-                                      :relevance :erased
                                       :span span))
                                (setf proof-env
                                      (semantic-env-extend
@@ -2540,7 +2503,7 @@
                                         :multiplicity
                                         (if (>= index runtime-count)
                                             :erased
-                                            (core-effective-binder-multiplicity b)))))
+                                            (core-binder-multiplicity b)))))
                        (new-rest-columns
                          (mapcar
                           (lambda (rest-column)

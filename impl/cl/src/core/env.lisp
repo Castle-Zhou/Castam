@@ -7,7 +7,6 @@
   body
   total-p
   pure-p
-  result-erased-p
   (coverage-complete-p t)
   (value-multiplicity :default)
   (unrestricted-p nil)

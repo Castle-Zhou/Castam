@@ -372,9 +372,9 @@
                 (eval-core (osworld-reference-type "Ready") nil global-env))
               (done-reference
                 (eval-core (osworld-reference-type "Done") nil global-env)))
-         (when (and (eq (core-effective-binder-multiplicity binder)
+         (when (and (eq (core-binder-multiplicity binder)
                         :affine)
-                    (eq (core-effective-pi-result-multiplicity pi-term)
+                    (eq (core-pi-group-result-multiplicity pi-term)
                         :affine)
                     (multiple-value-bind (ok reason)
                         (convert-type domain ready-reference)

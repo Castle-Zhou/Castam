@@ -31,13 +31,11 @@
 (defun kt-binder (name type &key
                              (multiplicity :default)
                              (visibility :explicit)
-                             (relevance :runtime)
                              span)
   (castam::make-core-binder
    :name name :type type
    :multiplicity multiplicity
    :visibility visibility
-   :relevance relevance
    :span span))
 
 (defun kt-pi (binders result &key total-p span)
@@ -54,12 +52,10 @@
 
 (defun kt-field (name type &key
                             (multiplicity :default)
-                            (relevance :runtime)
                             span)
   (castam::make-core-field
    :name name :type type
    :multiplicity multiplicity
-   :relevance relevance
    :span span))
 
 (defun kt-record-value (entries &key span)
@@ -339,7 +335,7 @@
              (lambda ()
                (castam::check-core-term
                 env ctx
-                (kt-lam (list (kt-binder "x" int :relevance :erased))
+                (kt-lam (list (kt-binder "x" int :multiplicity :erased))
                         (kt-var 0))
                 pi-value)))))
     (is (eq :arity-mismatch
@@ -358,14 +354,14 @@
          (type-term (kt-universe (kt-global "std:Z")))
          (pi-term
            (kt-pi
-            (list (kt-binder "A" type-term :relevance :erased)
+            (list (kt-binder "A" type-term :multiplicity :erased)
                   (kt-binder "x" (kt-var 0)))
             (kt-var 1)))
          (pi-type (kt-type-value env ctx pi-term)))
     (is (castam::sem-pi-group-p pi-type))
     (let* ((lam-term
              (kt-lam
-              (list (kt-binder "A" type-term :relevance :erased)
+              (list (kt-binder "A" type-term :multiplicity :erased)
                     (kt-binder "x" (kt-var 0)))
               (kt-var 0)))
            (app-term
@@ -384,7 +380,7 @@
                 env ctx
                 (kt-app
                  (kt-lam
-                  (list (kt-binder "A" type-term :relevance :erased)
+                  (list (kt-binder "A" type-term :multiplicity :erased)
                         (kt-binder "x" (kt-var 0)))
                   (kt-var 0))
                  (list (kt-global "std:Int")
@@ -396,7 +392,7 @@
                 env ctx
                 (kt-app
                  (kt-lam
-                  (list (kt-binder "A" type-term :relevance :erased)
+                  (list (kt-binder "A" type-term :multiplicity :erased)
                         (kt-binder "x" (kt-var 0)))
                   (kt-var 0))
                  (list (kt-literal :integer 42)
@@ -493,7 +489,7 @@
     (let* ((dependent-record
              (kt-record-type
               (list (kt-field "A" (kt-universe (kt-global "std:Z"))
-                              :relevance :erased)
+                              :multiplicity :erased)
                     (kt-field "x" (kt-var 0)))))
            (dependent-type (kt-type-value env ctx dependent-record)))
       (is (castam::sem-record-type-p dependent-type))
@@ -606,7 +602,7 @@
          (type-term (kt-universe (kt-global "std:Z")))
          (let-term
            (kt-let
-            (kt-binder "A" type-term :relevance :erased)
+            (kt-binder "A" type-term :multiplicity :erased)
             (kt-global "std:Int")
             (kt-lam (list (kt-binder "x" (kt-var 0)))
                     (kt-var 0))))
@@ -991,7 +987,7 @@
          (ctx0 (kt-ctx))
          (ctx (castam::kernel-context-extend
                ctx0 "b" (kt-type-value env ctx0 (kt-global "std:Bool"))))
-         (k-binder (kt-binder "k" (kt-global "std:Nat") :relevance :erased))
+         (k-binder (kt-binder "k" (kt-global "std:Nat") :multiplicity :erased))
          (term (castam::make-core-case
                 :scrutinee (kt-var 0)
                 :scrutinee-type (kt-global "std:Bool")
@@ -1034,7 +1030,7 @@
                           (kt-binder "p"
                                      (castam::make-equal-type-application
                                       nat (kt-var 0) (kt-var 1))
-                                     :relevance :erased))
+                                     :multiplicity :erased))
                     bool-t))
            (bad-step (kt-lam (list (kt-binder "x" nat)
                                    (kt-binder "rec" bad-rec-pi))
@@ -1056,7 +1052,7 @@
                  ctx "ev" (kt-type-value env ctx acc-int)))
            (non-erased-rec-pi
              (kt-pi (list (kt-binder "y" nat)
-                          (kt-binder "p" int :relevance :runtime))
+                          (kt-binder "p" int :multiplicity :default))
                     int))
            (bad-step (kt-lam (list (kt-binder "x" nat)
                                    (kt-binder "rec" non-erased-rec-pi))
@@ -1081,7 +1077,7 @@
                           (kt-binder "p"
                                      (castam::make-equal-type-application
                                       nat (kt-var 1) (kt-var 3))
-                                     :relevance :erased))
+                                     :multiplicity :erased))
                     int))
            (good-step2 (kt-lam (list (kt-binder "x1" nat)
                                      (kt-binder "x2" nat)

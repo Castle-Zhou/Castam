@@ -49,14 +49,12 @@
 (defun cv-binder (name type &key
                               (multiplicity :default)
                               (visibility :explicit)
-                              (relevance :runtime)
                               span)
   (castam::make-core-binder
    :name name
    :type type
    :multiplicity multiplicity
    :visibility visibility
-   :relevance relevance
    :span span))
 
 (defun cv-lam (binders body &key span)
@@ -963,9 +961,8 @@
            (cv-lam
             (list (cv-binder "x"
                              redex-type
-                             :multiplicity :linear
+                             :multiplicity :erased
                              :visibility :implicit
-                             :relevance :erased
                              :span binder-span))
             (cv-var 0)))
          (pi-term
@@ -974,7 +971,6 @@
                              redex-type
                              :multiplicity :affine
                              :visibility :implicit
-                             :relevance :erased
                              :span binder-span))
             result-redex
             :total-p t
@@ -989,9 +985,8 @@
     (is (equal '(:global "std:a")
                (castam::core-term->s-expression
                 (castam::core-binder-type lambda-binder))))
-    (is (eq :linear (castam::core-binder-multiplicity lambda-binder)))
+    (is (eq :erased (castam::core-binder-multiplicity lambda-binder)))
     (is (eq :implicit (castam::core-binder-visibility lambda-binder)))
-    (is (eq :erased (castam::core-binder-relevance lambda-binder)))
     (is (eq binder-span (castam::core-binder-span lambda-binder)))
     (is (equal '(:var 0)
                (castam::core-term->s-expression
@@ -1002,7 +997,6 @@
                 (castam::core-binder-type pi-binder))))
     (is (eq :affine (castam::core-binder-multiplicity pi-binder)))
     (is (eq :implicit (castam::core-binder-visibility pi-binder)))
-    (is (eq :erased (castam::core-binder-relevance pi-binder)))
     (is (eq binder-span (castam::core-binder-span pi-binder)))
     (is (equal '(:global "std:b")
                (castam::core-term->s-expression
@@ -1057,7 +1051,6 @@
                             (cv-global-term "std:Nat")
                             :multiplicity :linear
                             :visibility :implicit
-                            :relevance :runtime
                             :span binder-span))
          (type-term (cv-pi (list binder)
                            (cv-global-term "std:Nat")
@@ -1195,7 +1188,7 @@
          (normalized (castam::normalize-at type-term term nil)))
     (is (equal
          '(:lam-group
-           ((:binder "x" (:global "std:Nat") :default :explicit :runtime))
+           ((:binder "x" (:global "std:Nat") :default :explicit))
            (:app-group (:global "user:f") ((:var 0))))
          (castam::core-term->s-expression normalized))))
   (let* ((record-type-term
@@ -1348,7 +1341,7 @@
          (erased-type (castam::eval-core
                        (cv-pi
                         (list (cv-binder "x" (cv-global-term "std:Nat")
-                                         :relevance :erased))
+                                         :multiplicity :erased))
                         (cv-global-term "std:Nat"))
                        nil nil)))
     (dolist (pair (list (list one-type two-type)

@@ -187,11 +187,10 @@
             kernel-context
             (core-binder-name binder)
             domain
-            :multiplicity (core-binder-multiplicity binder)
+            :multiplicity (if erased-p
+                              :erased
+                              (core-binder-multiplicity binder))
             :visibility (core-binder-visibility binder)
-            :relevance (if erased-p
-                           :erased
-                           (core-binder-relevance binder))
             :definition definition
             :span (core-binder-span binder))))
     (make-erase-context
@@ -203,15 +202,13 @@
      :top-level-p (erase-context-top-level-p context))))
 
 (defun core-binder-erased-p (binder &optional domain)
-  (or (eq (core-binder-relevance binder) :erased)
-      (eq (core-effective-binder-multiplicity binder) :erased)
+  (or (eq (core-binder-multiplicity binder) :erased)
       (and (core-binder-type binder)
            (core-universe-p (core-binder-type binder)))
       (and domain (type-level-signature-p domain))))
 
 (defun core-field-erased-p (field &optional domain)
-  (or (eq (core-field-relevance field) :erased)
-      (eq (core-effective-field-multiplicity field) :erased)
+  (or (eq (core-field-multiplicity field) :erased)
       (and (core-field-type field)
            (core-universe-p (core-field-type field)))
       (and domain (type-level-signature-p domain))))
@@ -253,7 +250,7 @@
              (null (sem-choice-constructor-specs type))))))
 
 (defun erase-release-needed-p (binder body target-index)
-  (and (member (core-effective-binder-multiplicity binder)
+  (and (member (core-binder-multiplicity binder)
                '(:linear :affine) :test #'eq)
        (not (core-term-target-var-occurs-p
              body (list target-index) 0))))
@@ -896,7 +893,7 @@
                 :name (core-rec-entry-name entry)
                 :type (readback-value type-value
                                       (erase-context-depth cur-context))
-                :relevance (if erased-p :erased :runtime)
+                :multiplicity (if erased-p :erased :default)
                 :span (core-rec-entry-span entry))))
         (setf cur-context
               (erase-kernel-extend cur-context binder type-value erased-p))
@@ -1116,12 +1113,13 @@
     (t nil)))
 
 (defun erased-result-signature-p (declared-type)
-  (and (sem-pi-group-p declared-type)
-       (or (eq (core-pi-group-result-relevance
-                (sem-pi-group-term declared-type))
-               :erased)
-           (core-signature-proof-result-p
-            (sem-pi-group-term declared-type)))))
+  (or (semantic-erased-result-p declared-type 0)
+      (and (sem-pi-group-p declared-type)
+           (or (eq (core-pi-group-result-multiplicity
+                    (sem-pi-group-term declared-type))
+                   :erased)
+               (core-signature-proof-result-p
+                (sem-pi-group-term declared-type))))))
 
 (defun cached-prelude-snapshot ()
   (let ((entry (assoc *prelude-source* *prelude-snapshot-cache* :test #'string=)))
@@ -1132,7 +1130,7 @@
          (declared-type (eval-core signature nil global-env)))
     (unless (or (eq (core-definition-kind definition) :oracle)
                 (type-level-signature-p declared-type)
-                (core-definition-result-erased-p definition)
+                (eq (core-definition-value-multiplicity definition) :erased)
                 (erased-result-signature-p declared-type))
       (let* ((def-id (core-definition-id definition))
              (display-owner (erase-display-owner-id definition))

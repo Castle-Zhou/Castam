@@ -601,7 +601,7 @@
             (binders (core-pi-group-binders pi-term)))
        (when (null binders)
          (values (instantiate-pi-result declared-type nil)
-                 (core-effective-pi-result-multiplicity pi-term)))))
+                 (core-pi-group-result-multiplicity pi-term)))))
     (t
      (values declared-type :default))))
 
@@ -626,7 +626,7 @@
        (let* ((pi-term (sem-pi-group-term type))
               (binders (core-pi-group-binders pi-term)))
          (and (= 1 (length binders))
-              (eq (core-effective-binder-multiplicity (first binders))
+              (eq (core-binder-multiplicity (first binders))
                   :affine)
               (multiple-value-bind (ok reason)
                   (convert-type
@@ -736,7 +736,7 @@
                              session value
                              (instantiate-pi-result
                               type (list (make-sem-neutral-var 0)))
-                             (core-effective-pi-result-multiplicity
+                             (core-pi-group-result-multiplicity
                               (sem-pi-group-term type)))))))
               (erasure-error (condition)
                 (repl-print-diagnostic

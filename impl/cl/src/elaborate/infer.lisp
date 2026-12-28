@@ -110,12 +110,11 @@
                               proof-context
                               (or pname (format nil "$payload~D" index))
                               psem
-                              :multiplicity (if (eq mult :erased) :default mult)
+                              :multiplicity (if (or (eq mult :erased)
+                                                    (sem-universe-p psem))
+                                                :erased
+                                                mult)
                               :visibility :explicit
-                              :relevance (if (or (eq mult :erased)
-                                                 (sem-universe-p psem))
-                                             :erased
-                                             :runtime)
                               :span (or pspan
                                         (surface-constructor-span
                                          surface-constructor)))))
@@ -130,9 +129,8 @@
                                    (make-core-binder
                                     :name (format nil "$proof~D" j)
                                     :type pcore
-                                    :multiplicity :default
+                                    :multiplicity :erased
                                     :visibility :implicit
-                                    :relevance :erased
                                     :span (surface-span proof-surface))))
                              (push binder proof-binders)
                              (setf proof-context
@@ -140,9 +138,8 @@
                                     proof-context
                                     (core-binder-name binder)
                                     psem
-                                    :multiplicity :default
+                                    :multiplicity :erased
                                     :visibility :implicit
-                                    :relevance :erased
                                     :span (core-binder-span binder))))))
                 (setf proof-binders (nreverse proof-binders)))))
           (let ((spec (make-core-constructor-spec
@@ -256,27 +253,25 @@
              (multiple-value-bind (type-core type-semantic multiplicity erased)
                  (elaborate-binder-annotation
                   state cur annotation parameter)
-               (let ((relevance (if erased :erased :runtime)))
+               (let ((effective-mult (if erased :erased multiplicity)))
                  (record-parameter-occurrence
                   state name
                   (surface-variable-pattern-span pattern)
                   type-semantic
                   (surface-pattern-parameter-span parameter)
-                  :multiplicity multiplicity
+                  :multiplicity effective-mult
                   :context cur)
                  (push (make-core-binder
                         :name name
                         :type type-core
-                        :multiplicity (stored-multiplicity multiplicity)
+                        :multiplicity effective-mult
                         :visibility :explicit
-                        :relevance relevance
                         :span (surface-pattern-parameter-span parameter))
                        binders)
                  (setf cur
                        (kernel-context-extend
                         cur name type-semantic
-                        :multiplicity (stored-multiplicity multiplicity)
-                        :relevance relevance
+                        :multiplicity effective-mult
                         :span (surface-pattern-parameter-span parameter))))))))
        (let ((result
                (elaborate-recursive-choice-signature
@@ -464,11 +459,10 @@
                                   :name (constructor-payload-binder-name spec index)
                                   :type (readback-value payload-type
                                                         (+ depth index))
-                                  :multiplicity :default
+                                  :multiplicity (if (sem-universe-p payload-type)
+                                                    :erased
+                                                    :default)
                                   :visibility :explicit
-                                  :relevance (if (sem-universe-p payload-type)
-                                                 :erased
-                                                 :runtime)
                                   :span span)))
                  (body-context context))
             (loop for binder in binders
@@ -478,9 +472,8 @@
                             body-context
                             (core-binder-name binder)
                             payload-type
-                            :multiplicity :default
+                            :multiplicity (core-binder-multiplicity binder)
                             :visibility :explicit
-                            :relevance (core-binder-relevance binder)
                             :span span)))
             (let* ((runtime-vars
                      (loop for index from 0 below payload-count
@@ -657,24 +650,18 @@
    (pattern-binding-core binding)
    (list (make-core-global :id global-id :span span))))
 
-(defun pattern-binding-relevance (binding)
+(defun pattern-binding-effective-multiplicity (binding)
   (if (or (mc-erased-type-p (pattern-binding-type binding))
           (eq (pattern-binding-multiplicity binding) :erased))
       :erased
-      :runtime))
-
-(defun pattern-binding-stored-multiplicity (binding)
-  (if (eq (pattern-binding-multiplicity binding) :erased)
-      :default
       (pattern-binding-multiplicity binding)))
 
 (defun pattern-binding-binder (binding depth)
   (make-core-binder
    :name (pattern-binding-name binding)
    :type (readback-value (pattern-binding-type binding) depth)
-   :multiplicity (pattern-binding-stored-multiplicity binding)
+   :multiplicity (pattern-binding-effective-multiplicity binding)
    :visibility :explicit
-   :relevance (pattern-binding-relevance binding)
    :span (pattern-binding-span binding)))
 
 (defun extend-context-with-pattern-plan (context plan &key state global-env
@@ -696,8 +683,7 @@
                       current
                       (pattern-binding-name binding)
                       (pattern-binding-type binding)
-                      :multiplicity (pattern-binding-stored-multiplicity binding)
-                      :relevance (pattern-binding-relevance binding)
+                      :multiplicity (pattern-binding-effective-multiplicity binding)
                       :definition definition
                       :span (pattern-binding-span binding)))))
     current))
@@ -710,11 +696,11 @@
            context
            *pattern-subject-temp-name*
            subject-type
-           :relevance (if (or (eq subject-multiplicity :erased)
-                              (sem-universe-p subject-type)
-                              (mc-erased-type-p subject-type))
-                          :erased
-                          :runtime)
+           :multiplicity (if (or (eq subject-multiplicity :erased)
+                                 (sem-universe-p subject-type)
+                                 (mc-erased-type-p subject-type))
+                             :erased
+                             (or subject-multiplicity :default))
            :definition subject-definition
            :span span)))
     (extend-context-with-pattern-plan
@@ -769,7 +755,7 @@
       ((sem-pi-group-p value)
        (let ((combined
                (mc-combine inherited
-                           (core-pi-group-outer-multiplicity
+                           (core-pi-group-multiplicity
                             (sem-pi-group-term value)))))
          combined))
       ((sem-record-type-p value)
@@ -785,7 +771,7 @@
                            (kernel-context-bindings context))))
          (cond
            ((null binding) :default)
-           ((eq (kernel-binding-relevance binding) :erased) :erased)
+           ((eq (kernel-binding-multiplicity binding) :erased) :erased)
            (t (semantic-known-multiplicity
                (kernel-binding-type binding)
                (kernel-binding-multiplicity binding))))))
@@ -820,7 +806,7 @@
            (declare (ignore record))
            (if field
                (semantic-known-multiplicity
-                field-type (core-effective-field-multiplicity field))
+                field-type (core-field-multiplicity field))
                :default))))
       ((core-let-p core)
        (let* ((binder (core-let-binder core))
@@ -838,21 +824,14 @@
              (let* ((effective-mult
                       (if (eq value-mult :erased)
                           :erased
-                          (core-effective-binder-multiplicity binder)))
+                          (core-binder-multiplicity binder)))
                     (inner-context
                       (kernel-context-extend
                        context
                        (core-binder-name binder)
                        binder-type
-                       :multiplicity
-                       (if (eq effective-mult :erased)
-                           :default
-                           effective-mult)
+                       :multiplicity effective-mult
                        :visibility (core-binder-visibility binder)
-                       :relevance
-                       (if (eq effective-mult :erased)
-                           :erased
-                           (core-binder-relevance binder))
                        :span (core-binder-span binder))))
                (core-expression-known-multiplicity
                 state inner-context (core-let-body core))))))
@@ -866,7 +845,7 @@
          (if (and function-type (sem-pi-group-p function-type))
              (let* ((pi-term (sem-pi-group-term function-type))
                     (declared
-                      (core-effective-pi-result-multiplicity pi-term)))
+                      (core-pi-group-result-multiplicity pi-term)))
                (if (not (eq declared :default))
                    declared
                    (let* ((arguments
@@ -908,9 +887,8 @@
            (make-core-binder
             :name *pattern-subject-temp-name*
             :type (readback-value rhs-type base-depth)
-            :multiplicity (if erased :default multiplicity)
+            :multiplicity (if erased :erased multiplicity)
             :visibility :explicit
-            :relevance (if erased :erased :runtime)
             :span span)))
     (make-core-let
      :binder binder
@@ -987,9 +965,6 @@
     (t (elaborate-fail :invalid-multiplicity
                        (format nil "unknown multiplicity ~S" kind)
                        node))))
-
-(defun stored-multiplicity (multiplicity)
-  (if (eq multiplicity :erased) :default multiplicity))
 
 (defun annotation-multiplicity-core (core multiplicity)
   (if (and (not (eq multiplicity :default))
@@ -1069,29 +1044,27 @@
                             parameter))
           (multiple-value-bind (type-core type-semantic multiplicity erased)
               (elaborate-binder-annotation state cur annotation parameter)
-            (let ((relevance (if erased :erased :runtime)))
+            (let ((effective-mult (if erased :erased multiplicity)))
               (push (make-core-binder
                      :name name
                      :type type-core
-                     :multiplicity (stored-multiplicity multiplicity)
+                     :multiplicity effective-mult
                      :visibility :implicit
-                     :relevance relevance
                      :role nil
                      :span (surface-pattern-parameter-span parameter))
                     binders)
               (setf cur
                     (kernel-context-extend
                      cur name type-semantic
-                     :multiplicity (stored-multiplicity multiplicity)
+                     :multiplicity effective-mult
                      :visibility :implicit
-                     :relevance relevance
                      :span (surface-pattern-parameter-span parameter)))
               (record-parameter-occurrence
                state name
                (surface-variable-pattern-span pattern)
                type-semantic
                (surface-pattern-parameter-span parameter)
-               :multiplicity (stored-multiplicity multiplicity)
+               :multiplicity effective-mult
                :context cur))))))
     (multiple-value-bind (constraint-binders constraint-context)
         (elaborate-implicit-constraint-binders
@@ -1117,7 +1090,7 @@
         (when name (push name seen))
         (multiple-value-bind (type-core type-semantic multiplicity erased)
             (elaborate-binder-annotation state cur annotation parameter)
-          (let ((relevance (if erased :erased :runtime)))
+          (let ((effective-mult (if erased :erased multiplicity)))
             (when name
               (record-parameter-occurrence
                state name
@@ -1125,35 +1098,30 @@
                             (length name))
                type-semantic
                (surface-parameter-span parameter)
-               :multiplicity multiplicity
+               :multiplicity effective-mult
                :context cur))
             (push (make-core-binder
                    :name name
                    :type type-core
-                   :multiplicity (stored-multiplicity multiplicity)
+                   :multiplicity effective-mult
                    :visibility :explicit
-                   :relevance relevance
                    :span (surface-parameter-span parameter))
                   binders)
             (setf cur
                   (kernel-context-extend
                    cur name type-semantic
-                   :multiplicity (stored-multiplicity multiplicity)
-                   :relevance relevance
+                   :multiplicity effective-mult
                    :span (surface-parameter-span parameter)))))))
     (multiple-value-bind (result-core result-semantic result-multiplicity
                           result-erased)
         (elaborate-surface-type-annotation
          state cur (surface-function-type-result node))
-      (declare (ignore result-semantic))
+      (declare (ignore result-semantic result-erased))
       (make-core-pi-group
        :binders (nreverse binders)
        :result (annotation-multiplicity-core result-core result-multiplicity)
        :total-p nil
-       :result-relevance (if result-erased :erased :runtime)
-       :result-multiplicity (if result-erased
-                                :default
-                                result-multiplicity)
+       :result-multiplicity result-multiplicity
        :span (surface-function-type-span node)))))
 
 (defun elaborate-function-type-core (state context node)
@@ -1198,7 +1166,7 @@
                           key))
         (multiple-value-bind (type-core type-semantic multiplicity erased)
             (elaborate-binder-annotation state cur annotation key)
-          (let ((relevance (if erased :erased :runtime)))
+          (let ((effective-mult (if erased :erased multiplicity)))
             (record-semantic-occurrence
              state
              :name name
@@ -1206,21 +1174,19 @@
              :target-kind :field
              :target-id name
              :type type-semantic
-             :multiplicity (stored-multiplicity multiplicity)
+             :multiplicity effective-mult
              :definition-span (surface-signature-span key)
              :context cur)
             (push (make-core-field
                    :name name
                    :type type-core
-                   :multiplicity (stored-multiplicity multiplicity)
-                   :relevance relevance
+                   :multiplicity effective-mult
                    :span (surface-signature-span key))
                   fields)
             (setf cur
                   (kernel-context-extend
                    cur name type-semantic
-                   :multiplicity (stored-multiplicity multiplicity)
-                   :relevance relevance
+                   :multiplicity effective-mult
                    :span (surface-signature-span key)))))))
     (make-core-record-type
      :fields (nreverse fields)
@@ -1273,13 +1239,6 @@
                context
                copy)))))
 
-(defun core-type-result-erased-p (type-core)
-  (cond
-    ((core-pi-group-p type-core)
-     (or (eq (core-pi-group-result-relevance type-core) :erased)
-         (core-type-result-erased-p (core-pi-group-result type-core))))
-    (t nil)))
-
 (defun semantic-erased-result-p (value depth)
   (let ((value (force-semantic-value value)))
     (cond
@@ -1287,7 +1246,7 @@
        (let* ((term (sem-pi-group-term value))
               (binders (core-pi-group-binders term)))
          (cond
-           ((eq (core-pi-group-result-relevance term) :erased) t)
+           ((eq (core-pi-group-result-multiplicity term) :erased) t)
            ((> depth 64) nil)
            (t
             (let ((fresh
@@ -1299,18 +1258,6 @@
       ((or (sem-equal-type-p value) (sem-acc-type-p value)) t)
       ((semantic-empty-type-p value) t)
       (t nil))))
-
-(defun definition-result-erased-p
-    (signature-core signature-erased-p declared-type global-env)
-  (or signature-erased-p
-      (core-type-result-erased-p signature-core)
-      (let ((signature-type
-              (or declared-type
-                  (handler-case
-                      (eval-core signature-core nil global-env)
-                    (core-eval-error () nil)))))
-        (and signature-type
-             (semantic-erased-result-p signature-type 0)))))
 
 (defun elaborate-variable-infer (state context node)
   (let* ((name (surface-variable-name node))
@@ -1493,23 +1440,20 @@
                (type-term (readback-value
                            value-type (kernel-context-depth cur)))
                (value-multiplicity
-                 (core-expression-known-multiplicity state cur core-value))
-               (relevance (if (mc-erased-type-p value-type)
-                              :erased
-                              :runtime))
+                 (if (mc-erased-type-p value-type)
+                     :erased
+                     (core-expression-known-multiplicity state cur core-value)))
                (binder (make-core-binder
                         :name name
                         :type type-term
-                        :multiplicity (stored-multiplicity value-multiplicity)
+                        :multiplicity value-multiplicity
                         :visibility :explicit
-                        :relevance relevance
                         :span (surface-span binding))))
           (push (list binding binder core-value) specs)
           (setf cur
                 (kernel-context-extend
                  cur name value-type
-                 :multiplicity (stored-multiplicity value-multiplicity)
-                 :relevance relevance
+                 :multiplicity value-multiplicity
                  :span (surface-span binding))))))
     (let* ((specs (nreverse specs))
            (count (length specs))
@@ -1537,8 +1481,6 @@
                             :type (core-binder-type binder)
                             :multiplicity
                             (core-binder-multiplicity binder)
-                            :relevance
-                            (core-binder-relevance binder)
                             :span (surface-span binding))))
            (record-type-term
              (make-core-record-type
@@ -1564,11 +1506,11 @@
                        expected-type index prior-values))
                     (current-depth (kernel-context-depth cur))
                     (type-term (readback-value domain current-depth))
-                    (relevance
-                      (if (or (eq (core-field-relevance field) :erased)
+                    (field-mult
+                      (if (or (eq (core-field-multiplicity field) :erased)
                               (sem-universe-p domain))
                           :erased
-                          :runtime))
+                          (core-field-multiplicity field)))
                     (prebuilt (when prebuilt-values
                                 (nth index prebuilt-values)))
                     (entry-span (if binding
@@ -1596,8 +1538,7 @@
                                :target-kind :field
                                :target-id name
                                :type domain
-                               :multiplicity
-                               (core-effective-field-multiplicity field)
+                               :multiplicity (core-field-multiplicity field)
                                :definition-span (core-field-span field)
                                :context cur))
                             (elaborate-check
@@ -1607,9 +1548,8 @@
                     (binder (make-core-binder
                              :name binder-name
                              :type type-term
-                             :multiplicity (core-field-multiplicity field)
+                             :multiplicity field-mult
                              :visibility :explicit
-                             :relevance relevance
                              :span entry-span))
                     (prior-value
                       (safe-evaluate-core-in-env state
@@ -1624,8 +1564,7 @@
                      cur
                      (kernel-context-extend
                       cur binder-name domain
-                      :multiplicity (core-field-multiplicity field)
-                      :relevance relevance
+                      :multiplicity field-mult
                       :span entry-span))))
     (let* ((specs (nreverse specs))
            (count (length specs))
@@ -1707,22 +1646,20 @@
            (base-type-term
              (readback-value forced-base-type (kernel-context-depth context)))
            (base-mult
-             (core-expression-known-multiplicity state context base-core))
-           (base-relevance
-             (if (mc-erased-type-p forced-base-type) :erased :runtime))
+             (if (mc-erased-type-p forced-base-type)
+                 :erased
+                 (core-expression-known-multiplicity state context base-core)))
            (base-binder
              (make-core-binder
               :name base-name
               :type base-type-term
-              :multiplicity (stored-multiplicity base-mult)
+              :multiplicity base-mult
               :visibility :explicit
-              :relevance base-relevance
               :span base-span))
            (base-context
              (kernel-context-extend
               context base-name forced-base-type
-              :multiplicity (stored-multiplicity base-mult)
-              :relevance base-relevance
+              :multiplicity base-mult
               :span base-span))
            (field-bindings nil)
            (prebuilt-values nil)
@@ -1984,8 +1921,6 @@
                       :binders binders
                       :result result
                       :total-p (core-pi-group-total-p node)
-                      :result-relevance
-                      (core-pi-group-result-relevance node)
                       :result-multiplicity
                       (core-pi-group-result-multiplicity node)
                       :multiplicity (core-pi-group-multiplicity node)
@@ -2375,7 +2310,6 @@
                :type (readback-value domain depth)
                :multiplicity :default
                :visibility :explicit
-               :relevance :runtime
                :span span)))
         (values
          (make-core-lam-group
@@ -2392,7 +2326,6 @@
            :type (readback-value domain depth)
            :multiplicity :default
            :visibility :explicit
-           :relevance :runtime
            :span span)))
     (make-core-lam-group
      :binders (list binder)
@@ -2672,7 +2605,6 @@
                           :type (readback-value domain (+ depth i))
                           :multiplicity :default
                           :visibility :explicit
-                          :relevance :runtime
                           :span span)))
          (y-values
            (loop for i from 0 below arity
@@ -2688,9 +2620,8 @@
            (make-core-binder
             :name "$acc-proof"
             :type (readback-value relation-result (+ depth arity))
-            :multiplicity :default
+            :multiplicity :erased
             :visibility :explicit
-            :relevance :erased
             :span span))
          (result-type
            (make-sem-acc-type
@@ -2834,11 +2765,10 @@
                                                   "$wf-y"
                                                   (format nil "$wf-y~D" i))
                                         :type (readback-value domain (+ depth arity i))
-                                        :multiplicity :default
+                                        :multiplicity (if (sem-universe-p domain)
+                                                          :erased
+                                                          :default)
                                         :visibility :explicit
-                                        :relevance (if (sem-universe-p domain)
-                                                       :erased
-                                                       :runtime)
                                         :span span)))
                        (rec-type-term
                          (make-core-pi-group
@@ -2849,9 +2779,8 @@
                             (make-core-binder
                              :name "$wf-proof"
                              :type (readback-value relation-yx (+ depth (* 2 arity)))
-                             :multiplicity :default
+                             :multiplicity :erased
                              :visibility :explicit
-                             :relevance :erased
                              :span span)))
                           :result
                           (readback-value
@@ -2867,11 +2796,10 @@
                                                   "$wf-x"
                                                   (format nil "$wf-x~D" i))
                                         :type (readback-value expected-domain (+ depth i))
-                                        :multiplicity :default
+                                        :multiplicity (if (sem-universe-p expected-domain)
+                                                          :erased
+                                                          :default)
                                         :visibility :explicit
-                                        :relevance (if (sem-universe-p expected-domain)
-                                                       :erased
-                                                       :runtime)
                                         :span span)))
                        (step-type-term
                          (make-core-pi-group
@@ -2884,7 +2812,6 @@
                              :type rec-type-term
                              :multiplicity :default
                              :visibility :explicit
-                             :relevance :runtime
                              :span span)))
                           :result
                           (readback-value
@@ -2906,11 +2833,10 @@
                                                   "$wf-index"
                                                   (format nil "$wf-index~D" i))
                                         :type (readback-value expected-domain (+ depth i))
-                                        :multiplicity :default
+                                        :multiplicity (if (sem-universe-p expected-domain)
+                                                          :erased
+                                                          :default)
                                         :visibility :explicit
-                                        :relevance (if (sem-universe-p expected-domain)
-                                                       :erased
-                                                       :runtime)
                                         :span span)))
                        (index-vars
                          (loop for i from 0 below arity
@@ -2981,11 +2907,10 @@
                                                 "$wf-index"
                                                 (format nil "$wf-index~D" i))
                                       :type (readback-value domain (+ depth i))
-                                      :multiplicity :default
+                                      :multiplicity (if (sem-universe-p domain)
+                                                        :erased
+                                                        :default)
                                       :visibility :explicit
-                                      :relevance (if (sem-universe-p domain)
-                                                     :erased
-                                                     :runtime)
                                       :span span)))
                      (index-vars
                        (loop for i from 0 below arity
@@ -3227,16 +3152,16 @@
             (if (core-var-p rhs-core)
                 (push (list :var rhs-core rhs-type rhs-mult) raw-items)
                 (let* ((slot-offset bound-count)
-                       (erased (or (eq rhs-mult :erased)
-                                   (sem-universe-p rhs-type)))
-                       (stored-mult (if erased :default rhs-mult)))
+                       (effective-mult (if (or (eq rhs-mult :erased)
+                                               (sem-universe-p rhs-type))
+                                           :erased
+                                           rhs-mult)))
                   (setf match-context
                         (kernel-context-extend
                          match-context
                          *pattern-subject-temp-name*
                          rhs-type
-                         :multiplicity stored-mult
-                         :relevance (if erased :erased :runtime)
+                         :multiplicity effective-mult
                          :span (surface-span scrutinee)))
                   (push (list rhs-core rhs-type rhs-mult slot-offset
                               (surface-span scrutinee))
@@ -3857,7 +3782,7 @@
                :span key-span
                :target-kind :field :target-id key
                :type field-type
-               :multiplicity (core-effective-field-multiplicity field)
+               :multiplicity (core-field-multiplicity field)
                :definition-span (core-field-span field)
                :context context))
             (values
@@ -4271,8 +4196,7 @@
                current
                (pattern-binding-name binding)
                (pattern-binding-type binding)
-               :multiplicity (pattern-binding-stored-multiplicity binding)
-               :relevance (pattern-binding-relevance binding)
+               :multiplicity (pattern-binding-effective-multiplicity binding)
                :span (pattern-binding-span binding)))))))
 
 (defun wrap-lambda-leading-lets (inner leading-specs outer-depth param-count)
@@ -4376,8 +4300,6 @@
                     (core-binder-multiplicity expected-binder)
                     :visibility
                     (core-binder-visibility expected-binder)
-                    :relevance
-                    (core-binder-relevance expected-binder)
                     :role role
                     :role-data role-data
                     :span (or (core-binder-span expected-binder)
@@ -4404,7 +4326,6 @@
                    cur binder-name domain
                    :multiplicity (core-binder-multiplicity expected-binder)
                    :visibility (core-binder-visibility expected-binder)
-                   :relevance (core-binder-relevance expected-binder)
                    :dictionary-interface-id interface-id
                    :dictionary-arguments dictionary-arguments
                    :span (core-binder-span binder)))
@@ -4525,16 +4446,16 @@
                        node)))
                  (let* ((pattern
                           (surface-pattern-parameter-pattern parameter))
+                        (effective-mult (if erased :erased multiplicity))
                         (plan
                           (elaborate-pattern
                            state cur pattern type-semantic
-                           (if erased :erased multiplicity)))
+                           effective-mult))
                         (complex-p (lambda-pattern-complex-p pattern))
                         (binder-name
-                          (lambda-parameter-binder-name pattern index))
-                        (relevance (if erased :erased :runtime)))
+                          (lambda-parameter-binder-name pattern index)))
                    (record-lambda-parameter-occurrences
-                    state cur parameter pattern plan type-semantic multiplicity)
+                    state cur parameter pattern plan type-semantic effective-mult)
                    (setf seen
                          (check-new-pattern-binding-names
                           (ensure-lambda-pattern-irrefutable
@@ -4549,16 +4470,14 @@
                    (push (make-core-binder
                           :name binder-name
                           :type type-core
-                          :multiplicity (stored-multiplicity multiplicity)
+                          :multiplicity effective-mult
                           :visibility :explicit
-                          :relevance relevance
                           :span (surface-pattern-parameter-span parameter))
                          binders)
                    (setf cur
                          (kernel-context-extend
                           cur binder-name type-semantic
-                          :multiplicity (stored-multiplicity multiplicity)
-                          :relevance relevance
+                          :multiplicity effective-mult
                           :span (surface-pattern-parameter-span parameter)))))))
     (setf binders (nreverse binders))
     (let* ((global-env (elaboration-state-global-env state))
@@ -4572,6 +4491,7 @@
                                     result-multiplicity result-erased)
                   (elaborate-surface-type-annotation
                    state cur result-annotation)
+                (declare (ignore result-erased))
                 (let* ((raw-body
                          (elaborate-check
                           state body-context body-surface result-semantic))
@@ -4581,9 +4501,7 @@
                   (values wrapped-body
                           (annotation-multiplicity-core
                            result-type-core result-multiplicity)
-                          (if result-erased
-                              :default
-                              result-multiplicity))))
+                          result-multiplicity)))
               (let* ((raw-body
                        (elaborate-infer
                         state body-context body-surface))
@@ -4747,37 +4665,36 @@
                       :code :binder-type-mismatch)
                      (unless (or (eq multiplicity :default)
                                  (equal multiplicity
-                                        (core-effective-binder-multiplicity
+                                        (core-binder-multiplicity
                                          expected-binder)))
                        (elaborate-fail
                         :binder-mismatch
                         "lambda parameter multiplicity does not match PiGroup binder"
                         parameter
                         :expected
-                        (core-effective-binder-multiplicity expected-binder)
+                        (core-binder-multiplicity expected-binder)
                         :actual multiplicity))
                      (setf annotation-core type-core
                            annotation-erased erased)))
                  (let* ((pattern
                           (surface-pattern-parameter-pattern parameter))
+                        (effective-mult
+                          (if (or annotation-erased
+                                  (sem-universe-p domain)
+                                  (eq (core-binder-multiplicity expected-binder)
+                                      :erased))
+                              :erased
+                              (core-binder-multiplicity expected-binder)))
                         (plan
                           (elaborate-pattern
                            state cur pattern domain
-                           (core-effective-binder-multiplicity
-                            expected-binder)))
+                           effective-mult))
                         (complex-p (lambda-pattern-complex-p pattern))
                         (binder-name
-                          (lambda-parameter-binder-name pattern index))
-                        (relevance
-                          (if (or annotation-erased
-                                  (sem-universe-p domain)
-                                  (eq (core-binder-relevance expected-binder)
-                                      :erased))
-                              :erased
-                              :runtime)))
+                          (lambda-parameter-binder-name pattern index)))
                    (record-lambda-parameter-occurrences
                     state cur parameter pattern plan domain
-                    (core-effective-binder-multiplicity expected-binder))
+                    effective-mult)
                    (setf seen
                          (check-new-pattern-binding-names
                           (ensure-lambda-pattern-irrefutable
@@ -4792,21 +4709,17 @@
                    (push (make-core-binder
                           :name binder-name
                           :type annotation-core
-                          :multiplicity
-                          (core-binder-multiplicity expected-binder)
+                          :multiplicity effective-mult
                           :visibility
                           (core-binder-visibility expected-binder)
-                          :relevance relevance
                           :span (surface-pattern-parameter-span parameter))
                          binders)
                    (setf cur
                          (kernel-context-extend
                           cur binder-name domain
-                          :multiplicity
-                          (core-binder-multiplicity expected-binder)
+                          :multiplicity effective-mult
                           :visibility
                           (core-binder-visibility expected-binder)
-                          :relevance relevance
                           :span (surface-pattern-parameter-span parameter)))
                    (setf prior-values
                          (append prior-values
@@ -5119,12 +5032,10 @@
                 context
                 *pattern-subject-temp-name*
                 rhs-type
-                :multiplicity (if (eq rhs-mult :erased)
-                                  :default rhs-mult)
-                :relevance (if (or (eq rhs-mult :erased)
-                                   (sem-universe-p rhs-type))
-                               :erased
-                               :runtime)
+                :multiplicity (if (or (eq rhs-mult :erased)
+                                      (sem-universe-p rhs-type))
+                                  :erased
+                                  rhs-mult)
                 :span span))
              (subject-core (make-core-var :index 0 :span span))
              (subject-value (make-sem-neutral-var base-depth)))
@@ -5219,12 +5130,10 @@
                 context
                 *pattern-subject-temp-name*
                 rhs-type
-                :multiplicity (if (eq rhs-mult :erased)
-                                  :default rhs-mult)
-                :relevance (if (or (eq rhs-mult :erased)
-                                   (sem-universe-p rhs-type))
-                               :erased
-                               :runtime)
+                :multiplicity (if (or (eq rhs-mult :erased)
+                                      (sem-universe-p rhs-type))
+                                  :erased
+                                  rhs-mult)
                 :span span))
              (subject-core (make-core-var :index 0 :span span))
              (subject-value (make-sem-neutral-var base-depth)))
@@ -5462,15 +5371,14 @@
         (let* ((name (surface-binding-name binding))
                (type-term (readback-value
                            value-type (kernel-context-depth cur)))
-               (relevance (if (mc-erased-type-p value-type)
-                              :erased
-                              :runtime))
+               (binding-mult (if (mc-erased-type-p value-type)
+                                 :erased
+                                 :default))
                (binder (make-core-binder
                         :name name
                         :type type-term
-                        :multiplicity :default
+                        :multiplicity binding-mult
                         :visibility :explicit
-                        :relevance relevance
                         :span (surface-span binding))))
           (push (list binding binder core-value) specs)
           (record-local-binding-occurrence
@@ -5483,7 +5391,7 @@
           (setf cur
                 (kernel-context-extend
                  cur name value-type
-                 :relevance relevance
+                 :multiplicity binding-mult
                  :span (surface-span binding))))))
     (values (funcall prepare cur) (nreverse specs))))
 
@@ -5750,27 +5658,25 @@
              (result-mult
                (core-expression-known-multiplicity
                 state body-context result-projection))
-             (result-erased
-               (or (eq result-mult :erased)
-                   (sem-universe-p result-type)))
-             (stored-result-mult
-               (if result-erased :default result-mult))
+             (effective-result-mult
+               (if (or (eq result-mult :erased)
+                       (sem-universe-p result-type))
+                   :erased
+                   result-mult))
              (body-depth (kernel-context-depth body-context))
              (result-binder
                (make-core-binder
                 :name *pattern-subject-temp-name*
                 :type (readback-value result-type body-depth)
-                :multiplicity stored-result-mult
+                :multiplicity effective-result-mult
                 :visibility :explicit
-                :relevance (if result-erased :erased :runtime)
                 :span span))
              (result-context
                (kernel-context-extend
                 body-context
                 *pattern-subject-temp-name*
                 result-type
-                :multiplicity stored-result-mult
-                :relevance (if result-erased :erased :runtime)
+                :multiplicity effective-result-mult
                 :span span))
              (result-var (make-core-var :index 0 :span span))
              (result-neutral (make-sem-neutral-var body-depth))
@@ -5928,27 +5834,25 @@
              (result-mult
                (core-expression-known-multiplicity
                 state body-context result-projection))
-             (result-erased
-               (or (eq result-mult :erased)
-                   (sem-universe-p result-type)))
-             (stored-result-mult
-               (if result-erased :default result-mult))
+             (effective-result-mult
+               (if (or (eq result-mult :erased)
+                       (sem-universe-p result-type))
+                   :erased
+                   result-mult))
              (body-depth (kernel-context-depth body-context))
              (result-binder
                (make-core-binder
                 :name *pattern-subject-temp-name*
                 :type (readback-value result-type body-depth)
-                :multiplicity stored-result-mult
+                :multiplicity effective-result-mult
                 :visibility :explicit
-                :relevance (if result-erased :erased :runtime)
                 :span span))
              (result-context
                (kernel-context-extend
                 body-context
                 *pattern-subject-temp-name*
                 result-type
-                :multiplicity stored-result-mult
-                :relevance (if result-erased :erased :runtime)
+                :multiplicity effective-result-mult
                 :span span))
              (result-var (make-core-var :index 0 :span span))
              (result-neutral (make-sem-neutral-var body-depth)))
@@ -6292,32 +6196,28 @@
                       (domain (instantiate-pi-domain
                                expected-type prior-values))
                       (domain-core (readback-value domain current-depth))
-                      (relevance
+                      (effective-mult
                         (if (or (sem-universe-p domain)
-                                (eq (core-binder-relevance expected-binder)
+                                (eq (core-binder-multiplicity expected-binder)
                                     :erased))
                             :erased
-                            :runtime))
+                            (core-binder-multiplicity expected-binder)))
                       (binder-name (format nil "$branch-arg~D" index)))
                  (push domain param-domains)
                  (push (make-core-binder
                         :name binder-name
                         :type domain-core
-                        :multiplicity
-                        (core-binder-multiplicity expected-binder)
+                        :multiplicity effective-mult
                         :visibility
                         (core-binder-visibility expected-binder)
-                        :relevance relevance
                         :span (core-binder-span expected-binder))
                        binders)
                  (setf cur
                        (kernel-context-extend
                         cur binder-name domain
-                        :multiplicity
-                        (core-binder-multiplicity expected-binder)
+                        :multiplicity effective-mult
                         :visibility
                         (core-binder-visibility expected-binder)
-                        :relevance relevance
                         :span (core-binder-span expected-binder)))
                  (setf prior-values
                        (append prior-values
@@ -6335,7 +6235,7 @@
                                     :span span)
                                    (nth index param-domains)
                                    (nth index prior-values)
-                                   (core-effective-binder-multiplicity
+                                   (core-binder-multiplicity
                                     expected-binder)))))
         (let ((coverage-matrix
                 (branch-pattern-matrix-rows branches param-count)))
@@ -6444,40 +6344,36 @@
             (multiple-value-bind (type-core type-semantic multiplicity erased)
                 (elaborate-binder-annotation
                  state cur annotation parameter)
-              (let ((relevance (if erased :erased :runtime)))
+              (let ((effective-mult (if erased :erased multiplicity)))
                 (record-parameter-occurrence
                  state name
                  (surface-variable-pattern-span pattern)
                  type-semantic
                  (surface-pattern-parameter-span parameter)
-                 :multiplicity multiplicity
+                 :multiplicity effective-mult
                  :context cur)
                 (push (make-core-binder
                        :name name
                        :type type-core
-                       :multiplicity (stored-multiplicity multiplicity)
+                       :multiplicity effective-mult
                        :visibility :explicit
-                       :relevance relevance
                        :span (surface-pattern-parameter-span parameter))
                       binders)
                 (setf cur
                       (kernel-context-extend
                        cur name type-semantic
-                       :multiplicity (stored-multiplicity multiplicity)
-                       :relevance relevance
+                       :multiplicity effective-mult
                        :span (surface-pattern-parameter-span parameter))))))))
       (multiple-value-bind (result-core result-semantic result-multiplicity
                             result-erased)
           (elaborate-surface-type-annotation state cur result-annotation)
-        (declare (ignore result-semantic))
+        (declare (ignore result-semantic result-erased))
         (let* ((pi-term
                  (make-core-pi-group
                   :binders (nreverse binders)
                   :result (annotation-multiplicity-core
                            result-core result-multiplicity)
-                  :result-multiplicity (if result-erased
-                                           :default
-                                           result-multiplicity)
+                  :result-multiplicity result-multiplicity
                   :total-p nil
                   :span span))
                (pi-semantic
@@ -6752,9 +6648,9 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
             (setf group-context
                   (kernel-context-extend
                    group-context name type-semantic
-                   :relevance (if (mc-erased-type-p type-semantic)
-                                  :erased
-                                  :runtime)
+                   :multiplicity (if (mc-erased-type-p type-semantic)
+                                     :erased
+                                     :default)
                    :span (surface-binding-span binding)))))
         (let ((core-entries nil))
           (dolist (entry entries)
@@ -7656,7 +7552,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                    ctx bname domain
                    :multiplicity (core-binder-multiplicity binder)
                    :visibility (core-binder-visibility binder)
-                   :relevance (core-binder-relevance binder)
                    :dictionary-interface-id interface-id
                    :dictionary-arguments dict-args
                    :span (or (core-binder-span binder) span)))
@@ -7672,7 +7567,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
           level-groups))
 
 (defun build-ensures-pi-signature
-    (pi-groups result-core &key (total-p nil) (result-relevance :runtime) span)
+    (pi-groups result-core &key (total-p nil) (result-multiplicity :default) span)
   (if (null pi-groups)
       result-core
       (let ((count (length pi-groups)))
@@ -7687,8 +7582,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                        (core-pi-group-binders group))
                       :result inner
                       :total-p (and total-p (zerop index))
-                      :result-relevance (if last-p result-relevance :runtime)
-                      :result-multiplicity :default
+                      :result-multiplicity (if last-p result-multiplicity :default)
                       :multiplicity :default
                       :span (or span (core-pi-group-span group))))))
           (build pi-groups 0)))))
@@ -7747,7 +7641,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
               param-ctx result-name result-type-sem
               :multiplicity :default
               :visibility :explicit
-              :relevance :runtime
               :definition fn-call-sem
               :span result-span))
            (prop-surface (surface-proof-clause-proposition clause))
@@ -7815,13 +7708,13 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                           (condition)
                           (setf inline-error condition)))
                       (when (and (null solved) pi-groups)
-                        (flet ((try-whole-lemma (result-rel)
+                        (flet ((try-whole-lemma (result-mult)
                                  (restore-elaboration-state state snapshot)
                                  (let* ((expected-core
                                           (build-ensures-pi-signature
                                            pi-groups q-subst-core
                                            :total-p nil
-                                           :result-relevance result-rel
+                                           :result-multiplicity result-mult
                                            :span clause-span))
                                         (expected-sem
                                           (eval-core expected-core nil
@@ -7841,7 +7734,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                      (build-core-app-spine
                                       shifted var-groups clause-span)))))
                           (handler-case
-                              (setf solved (try-whole-lemma :runtime))
+                              (setf solved (try-whole-lemma :default))
                             ((or castam-elaboration-error
                                  castam-multiple-diagnostics-error
                                  core-type-error
@@ -7873,7 +7766,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                    (build-ensures-pi-signature
                     pi-groups q-subst-core
                     :total-p t
-                    :result-relevance :erased
+                    :result-multiplicity :erased
                     :span clause-span))
                  (companion-body
                    (wrap-ensures-lam-body pi-groups body-at-n clause-span))
@@ -7886,7 +7779,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                     :body companion-body
                     :total-p t
                     :pure-p t
-                    :result-erased-p t
+                    :value-multiplicity (if pi-groups :default :erased)
                     :coverage-complete-p t
                     :span clause-span))
                  (checked
@@ -8241,7 +8134,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                   (core-pi-group-binders explicit-group))
                  :result (make-core-global :id "std:Nat" :span clause-span)
                  :total-p t
-                 :result-relevance :runtime
                  :result-multiplicity :default
                  :multiplicity :default
                  :span clause-span))
@@ -8266,7 +8158,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
              (let* ((full-measure-core
                       (build-ensures-pi-signature
                        implicit-groups measure-pi-core
-                       :total-p t :result-relevance :runtime :span clause-span))
+                       :total-p t :result-multiplicity :default :span clause-span))
                     (full-measure-sem (eval-core full-measure-core nil global-env)))
                (handler-case
                    (let ((poly-m (elaborate-check state (empty-kernel-context)
@@ -8392,7 +8284,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
     (let* ((pending-entry (assoc name pending :test #'string=))
            (has-signature nil)
            (signature-core nil)
-           (signature-erased-p nil)
            (signature-multiplicity :default)
            (declared-type nil))
       (cond
@@ -8404,7 +8295,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
             binding-item))
          (setf has-signature t
                signature-core (getf (cdr pending-entry) :signature)
-               signature-erased-p (getf (cdr pending-entry) :erased)
                signature-multiplicity
                (getf (cdr pending-entry) :multiplicity :default)
                pending (remove name pending :key #'car :test #'string=)))
@@ -8413,6 +8303,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
            (multiple-value-bind (core semantic multiplicity erased-p)
                (elaborate-surface-type-annotation
                 state (empty-kernel-context) annotation)
+             (declare (ignore erased-p))
              (let* ((adjusted (annotation-multiplicity-core core multiplicity))
                     (semantic
                       (if (eq adjusted core)
@@ -8421,7 +8312,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                      (elaboration-state-global-env state)))))
                (setf has-signature t
                      signature-core adjusted
-                     signature-erased-p erased-p
                      signature-multiplicity multiplicity
                      declared-type semantic))))))
       (unless has-signature
@@ -8545,11 +8435,10 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                                                  (format nil "$wf-y~D" i))
                                                        :type (readback-value
                                                               dom (+ depth arity i))
-                                                       :multiplicity :default
+                                                       :multiplicity (if (sem-universe-p dom)
+                                                                         :erased
+                                                                         :default)
                                                        :visibility :explicit
-                                                       :relevance (if (sem-universe-p dom)
-                                                                      :erased
-                                                                      :runtime)
                                                        :span binding-span)))
                                       (rec-type-term
                                         (make-core-pi-group
@@ -8561,9 +8450,8 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                             :name "$wf-proof"
                                             :type (readback-value
                                                    relation-yx (+ depth (* 2 arity)))
-                                            :multiplicity :default
+                                            :multiplicity :erased
                                             :visibility :explicit
-                                            :relevance :erased
                                             :span binding-span)))
                                          :result
                                          (readback-value
@@ -8582,11 +8470,10 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                                                      "$wf-x"
                                                                      (format nil "$wf-x~D" i)))
                                                        :type (readback-value dom (+ depth i))
-                                                       :multiplicity :default
+                                                       :multiplicity (if (sem-universe-p dom)
+                                                                         :erased
+                                                                         :default)
                                                        :visibility :explicit
-                                                       :relevance (if (sem-universe-p dom)
-                                                                      :erased
-                                                                      :runtime)
                                                        :span (or (core-binder-span orig-b)
                                                                  binding-span))))
                                       (step-type-term
@@ -8600,7 +8487,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                             :type rec-type-term
                                             :multiplicity :default
                                             :visibility :explicit
-                                            :relevance :runtime
                                             :span binding-span)))
                                          :result
                                          (readback-value
@@ -8654,11 +8540,10 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                                                        "$wf-index"
                                                                        (format nil "$wf-index~D" i)))
                                                          :type (readback-value dom (+ depth i))
-                                                         :multiplicity :default
+                                                         :multiplicity (if (sem-universe-p dom)
+                                                                           :erased
+                                                                           :default)
                                                          :visibility :explicit
-                                                         :relevance (if (sem-universe-p dom)
-                                                                        :erased
-                                                                        :runtime)
                                                          :span (or (core-binder-span orig-b)
                                                                    binding-span))))
                                         (index-vars
@@ -8691,10 +8576,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                            :body full-body
                                            :total-p t
                                            :pure-p t
-                                           :result-erased-p
-                                           (definition-result-erased-p
-                                            signature-core signature-erased-p
-                                            declared-type final-env)
                                            :coverage-complete-p
                                            (elaboration-state-definition-coverage-complete-p state)
                                            :value-multiplicity signature-multiplicity
@@ -9106,7 +8987,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                   :type-forming-p type-forming-p
                                   :kind kind
                                   :signature-core nil
-                                  :signature-erased-p nil
                                   :signature-multiplicity :default
                                   :declared-type nil
                                   :definition nil
@@ -9133,9 +9013,8 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                               (setf mutual-env-entries
                                     (append mutual-env-entries (list def)))))
                         (sync-state-env))
-                      (register-placeholder (desc sig-core &key (erased nil) (mult :default) declared-type)
+                      (register-placeholder (desc sig-core &key (mult :default) declared-type)
                         (setf (getf desc :signature-core) sig-core
-                              (getf desc :signature-erased-p) erased
                               (getf desc :signature-multiplicity) mult
                               (getf desc :declared-type) declared-type
                               (getf desc :registered-p) t)
@@ -9228,6 +9107,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                        (multiple-value-bind (core semantic mult erased)
                                            (elaborate-surface-type-annotation
                                             state (empty-kernel-context) ann)
+                                         (declare (ignore erased))
                                          (let* ((adjusted (annotation-multiplicity-core core mult))
                                                 (sem (if (eq adjusted core)
                                                          semantic
@@ -9235,8 +9115,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                                                     (elaboration-state-global-env state)))))
                                            (register-placeholder
                                             desc adjusted
-                                            :erased erased
-                                            :mult (stored-multiplicity mult)
+                                            :mult mult
                                             :declared-type sem))))
                                      (setf progress t)))
                                   ((member name type-referenced-names :test #'string=)
@@ -9246,8 +9125,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                           (elaboration-state-definition-coverage-complete-p t))
                                        (multiple-value-bind (body-core inferred-type)
                                            (elaborate-infer state (empty-kernel-context) val)
-                                         (let* ((cur-env (elaboration-state-global-env state))
-                                                (sig-core (readback-value inferred-type 0))
+                                         (let* ((sig-core (readback-value inferred-type 0))
                                                 (def (make-core-definition
                                                       :id id
                                                       :kind (getf desc :kind)
@@ -9255,9 +9133,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                                       :body body-core
                                                       :total-p t
                                                       :pure-p t
-                                                      :result-erased-p
-                                                      (definition-result-erased-p
-                                                       sig-core nil inferred-type cur-env)
                                                       :coverage-complete-p
                                                       (elaboration-state-definition-coverage-complete-p state)
                                                       :span (surface-span (getf desc :binding)))))
@@ -9279,6 +9154,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                           (multiple-value-bind (core semantic mult erased)
                               (elaborate-surface-type-annotation
                                state (empty-kernel-context) (getf desc :annotation))
+                            (declare (ignore erased))
                             (let* ((adjusted (annotation-multiplicity-core core mult))
                                    (sem (if (eq adjusted core)
                                             semantic
@@ -9286,8 +9162,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                                        (elaboration-state-global-env state)))))
                               (register-placeholder
                                desc adjusted
-                               :erased erased
-                               :mult (stored-multiplicity mult)
+                               :mult mult
                                :declared-type sem)))))
                        ((getf desc :type-forming-p)
                         (let ((sig (elaborate-mutual-type-signature
@@ -9392,8 +9267,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                      (elaboration-state-definition-coverage-complete-p t))
                                   (multiple-value-bind (body-core inferred-type)
                                       (elaborate-infer state (empty-kernel-context) val)
-                                    (let* ((cur-env (elaboration-state-global-env state))
-                                           (sig-core (readback-value inferred-type 0))
+                                    (let* ((sig-core (readback-value inferred-type 0))
                                            (def (make-core-definition
                                                  :id id
                                                  :kind (getf desc :kind)
@@ -9401,9 +9275,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                                  :body body-core
                                                  :total-p t
                                                  :pure-p t
-                                                 :result-erased-p
-                                                 (definition-result-erased-p
-                                                  sig-core nil inferred-type cur-env)
                                                  :coverage-complete-p
                                                  (elaboration-state-definition-coverage-complete-p state)
                                                  :span (surface-span (getf desc :binding)))))
@@ -9444,10 +9315,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                                     :body body-core
                                     :total-p (not (eq kind :recursive-function))
                                     :pure-p t
-                                    :result-erased-p
-                                    (definition-result-erased-p
-                                     sig-core (getf desc :signature-erased-p)
-                                     semantic-type cur-env)
                                     :coverage-complete-p
                                     (elaboration-state-definition-coverage-complete-p state)
                                     :value-multiplicity (getf desc :signature-multiplicity)
@@ -9610,8 +9477,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
            (declare (ignore semantic))
            (values (cons (cons name
                                (list :signature adjusted
-                                     :erased erased-p
-                                     :multiplicity (stored-multiplicity multiplicity)
+                                     :multiplicity multiplicity
                                      :span (surface-signature-span item)
                                      :source *diagnostic-source*
                                      :path *diagnostic-path*))
@@ -9648,7 +9514,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
        (let* ((pending-entry (assoc name pending :test #'string=))
               (has-signature nil)
               (signature-core nil)
-              (signature-erased-p nil)
               (signature-multiplicity :default)
               (declared-type nil))
          (cond
@@ -9660,7 +9525,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                item))
             (setf has-signature t
                   signature-core (getf (cdr pending-entry) :signature)
-                  signature-erased-p (getf (cdr pending-entry) :erased)
                   signature-multiplicity
                   (getf (cdr pending-entry) :multiplicity :default)
                   pending (remove name pending
@@ -9670,6 +9534,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
               (multiple-value-bind (core semantic multiplicity erased-p)
                   (elaborate-surface-type-annotation
                    state (empty-kernel-context) annotation)
+                (declare (ignore erased-p))
                 (let* ((adjusted
                          (annotation-multiplicity-core core multiplicity))
                        (semantic
@@ -9680,7 +9545,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                               (elaboration-state-global-env state)))))
                   (setf has-signature t
                         signature-core adjusted
-                        signature-erased-p erased-p
                         signature-multiplicity multiplicity
                         declared-type semantic))))))
          (cond
@@ -9794,10 +9658,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                          :signature signature-core
                          :body body-core
                          :total-p nil :pure-p t
-                         :result-erased-p
-                         (definition-result-erased-p
-                          signature-core signature-erased-p
-                          declared-type old-env)
                          :coverage-complete-p
                          (elaboration-state-definition-coverage-complete-p state)
                          :value-multiplicity signature-multiplicity
@@ -9853,10 +9713,6 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                       :body body-core
                       :total-p t
                       :pure-p t
-                      :result-erased-p
-                      (definition-result-erased-p
-                       signature-core signature-erased-p
-                       declared-type global-env)
                       :coverage-complete-p
                       (elaboration-state-definition-coverage-complete-p state)
                       :value-multiplicity signature-multiplicity
@@ -10133,8 +9989,7 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
                     :unrestricted-p (if oracle-spec
                                         (oracle-spec-unrestricted-p oracle-spec)
                                         unrestricted)
-                    :result-erased-p nil
-                    :value-multiplicity (stored-multiplicity multiplicity)
+                    :value-multiplicity multiplicity
                     :span (surface-oracle-span declaration)))
                  (checked
                    (finalize-core-definition

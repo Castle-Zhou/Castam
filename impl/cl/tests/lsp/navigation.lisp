@@ -3067,8 +3067,7 @@ main: affine OSWorld(Ready) -> Tally -> PIN -> PIN2 -> Int =
                    :name "x"
                    :type (castam::make-core-global :id "std:Int")
                    :multiplicity :default
-                   :visibility :explicit
-                   :relevance :runtime))
+                   :visibility :explicit))
             :body (castam::make-core-var :index 0)))
          (root (cli-temp-directory))
          (server (castam::make-lsp-server :root-path root))

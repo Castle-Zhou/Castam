@@ -12,9 +12,7 @@
        (equal (castam::core-binder-multiplicity left)
               (castam::core-binder-multiplicity right))
        (equal (castam::core-binder-visibility left)
-              (castam::core-binder-visibility right))
-       (equal (castam::core-binder-relevance left)
-              (castam::core-binder-relevance right))))
+              (castam::core-binder-visibility right))))
 
 (defun alpha-field-equal-p (left right)
   (and (equal (castam::core-field-name left)
@@ -326,18 +324,16 @@
          (span-b (cv-span 2))
          (lambda-a
            (cv-lam (list (cv-binder "x" (cv-global-term "std:Nat")
-                                    :multiplicity :linear
+                                    :multiplicity :erased
                                     :visibility :implicit
-                                    :relevance :erased
                                     :span span-a))
                    (cv-app-term (cv-global-term "std:f")
                                 (list (cv-var 0)))
                    :span span-a))
          (lambda-b
            (cv-lam (list (cv-binder "renamed" (cv-global-term "std:Nat")
-                                    :multiplicity :linear
+                                    :multiplicity :erased
                                     :visibility :implicit
-                                    :relevance :erased
                                     :span span-b))
                    (cv-app-term (cv-global-term "std:f")
                                 (list (cv-var 0)))

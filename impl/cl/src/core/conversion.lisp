@@ -5,8 +5,6 @@
               (core-binder-multiplicity right))
        (equal (core-binder-visibility left)
               (core-binder-visibility right))
-       (equal (core-binder-relevance left)
-              (core-binder-relevance right))
        (equal (core-binder-role left)
               (core-binder-role right))))
 
@@ -466,15 +464,15 @@
        (return-from %convert-type
          (values nil :total-mismatch)))
      (unless (equal
-              (core-effective-pi-result-multiplicity
+              (core-pi-group-result-multiplicity
                (sem-pi-group-term left))
-              (core-effective-pi-result-multiplicity
+              (core-pi-group-result-multiplicity
                (sem-pi-group-term right)))
        (return-from %convert-type
          (values nil :multiplicity-mismatch)))
      (unless (equal
-              (core-pi-group-outer-multiplicity (sem-pi-group-term left))
-              (core-pi-group-outer-multiplicity (sem-pi-group-term right)))
+              (core-pi-group-multiplicity (sem-pi-group-term left))
+              (core-pi-group-multiplicity (sem-pi-group-term right)))
        (return-from %convert-type
          (values nil :multiplicity-mismatch)))
      (unless (%binder-lists-compatible-p
@@ -674,12 +672,10 @@
                do (unless (and
                            (equal (core-field-name left-field)
                                   (core-field-name right-field))
-                           (equal (core-effective-field-multiplicity
+                           (equal (core-field-multiplicity
                                    left-field)
-                                  (core-effective-field-multiplicity
-                                   right-field))
-                           (equal (core-field-relevance left-field)
-                                  (core-field-relevance right-field)))
+                                  (core-field-multiplicity
+                                   right-field)))
                     (return-from %convert-type
                       (values nil :field-mismatch)))
                   (let ((left-type

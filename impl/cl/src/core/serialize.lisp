@@ -35,7 +35,6 @@
         (core-term->canonical-sexpr (core-binder-type binder) :allow-meta allow-meta)
         (core-binder-multiplicity binder)
         (core-binder-visibility binder)
-        (core-binder-relevance binder)
         (core-binder-role binder)
         (let ((role-data (core-binder-role-data binder)))
           (when role-data
@@ -46,7 +45,7 @@
                           (getf role-data :arg-cores)))))))
 
 (defun canonical-binder-from-sexpr (sexpr)
-  (destructuring-bind (tag name type mult visibility relevance role role-data-sexpr) sexpr
+  (destructuring-bind (tag name type mult visibility role role-data-sexpr) sexpr
     (unless (eq tag :binder)
       (error 'core-syntax-error :message "invalid canonical binder"))
     (make-core-binder
@@ -54,7 +53,6 @@
      :type (canonical-sexpr->core-term type)
      :multiplicity mult
      :visibility visibility
-     :relevance relevance
      :role role
      :role-data
      (when role-data-sexpr
@@ -68,18 +66,16 @@
   (list :field
         (core-field-name field)
         (core-term->canonical-sexpr (core-field-type field) :allow-meta allow-meta)
-        (core-field-multiplicity field)
-        (core-field-relevance field)))
+        (core-field-multiplicity field)))
 
 (defun canonical-field-from-sexpr (sexpr)
-  (destructuring-bind (tag name type mult relevance) sexpr
+  (destructuring-bind (tag name type mult) sexpr
     (unless (eq tag :field)
       (error 'core-syntax-error :message "invalid canonical field"))
     (make-core-field
      :name name
      :type (canonical-sexpr->core-term type)
-     :multiplicity mult
-     :relevance relevance)))
+     :multiplicity mult)))
 
 (defun canonical-spec->sexpr (spec &key (strip-names t) allow-meta)
   (let ((proof-binders (core-constructor-spec-proof-binders spec)))
@@ -133,7 +129,6 @@
              (binders (core-pi-group-binders term))
              (rec (core-pi-group-result term))
              (core-pi-group-total-p term)
-             (core-pi-group-result-relevance term)
              (core-pi-group-result-multiplicity term)
              (core-pi-group-multiplicity term)))
       (core-lam-group
@@ -258,13 +253,12 @@
       (:universe
        (make-core-universe :level (canonical-sexpr->core-term (second sexpr))))
       (:pi-group
-       (destructuring-bind (tag bs result total-p result-rel result-mult mult) sexpr
+       (destructuring-bind (tag bs result total-p result-mult mult) sexpr
          (declare (ignore tag))
          (make-core-pi-group
           :binders (binders bs)
           :result (canonical-sexpr->core-term result)
           :total-p total-p
-          :result-relevance result-rel
           :result-multiplicity result-mult
           :multiplicity mult)))
       (:lam-group

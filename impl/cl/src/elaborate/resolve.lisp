@@ -217,15 +217,11 @@
                                 :type
                                 (readback-value payload-type (+ depth index))
                                 :multiplicity
-                                (if (eq payload-multiplicity :erased)
-                                    :default
-                                    payload-multiplicity)
-                                :visibility :explicit
-                                :relevance
                                 (if (or (sem-universe-p payload-type)
                                         (eq payload-multiplicity :erased))
                                     :erased
-                                    :runtime))))
+                                    payload-multiplicity)
+                                :visibility :explicit)))
                (pi-term
                  (make-core-pi-group
                   :binders binders
@@ -392,13 +388,9 @@
                                 :type (core-shift payload-type index 0)
                                 :multiplicity
                                 (if (eq payload-multiplicity :erased)
-                                    :default
+                                    :erased
                                     payload-multiplicity)
                                 :visibility :explicit
-                                :relevance
-                                (if (eq payload-multiplicity :erased)
-                                    :erased
-                                    :runtime)
                                 :span span)))
                (result-term
                  (if (null outer-binders)

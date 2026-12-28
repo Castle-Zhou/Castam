@@ -79,7 +79,7 @@
          (ctx3 (castam::kernel-context-extend ctx2 "xs" vect-ty))
          (info (castam::family-case-schemas ge vect-ty))
          (cons-plan (castam::family-case-branch-plan info "Cons" nil 3))
-         (k-binder (kt-binder "$k" (fc-global "std:Nat") :relevance :erased))
+         (k-binder (kt-binder "$k" (fc-global "std:Nat") :multiplicity :erased))
          (payload-types (castam::family-case-plan-payload-types
                          cons-plan
                          (nth-value 2 (castam::family-case-unify-branch cons-plan (list (castam::make-sem-neutral-var 0)) 3))))
@@ -227,12 +227,12 @@
        (fc-check-code
         (format nil "myLen: total <A: Type, n: erase Nat>(Vect(n, A)) -> Nat~%myLen <- <A: Type, n: erase Nat>(~% (@Nil) => Z~% <| (@Cons(x, rest)) => S(myLen(rest)))~%eqProof: Equal<Nat>(myLen<Int, 2>(Cons(5, Cons(6, Nil))), S(S(Z))) = Refl~%main: () -> Int = () => 0~%")))))
 
-(defun fc-binder-relevance (term binder-name)
+(defun fc-binder-multiplicity (term binder-name)
   (when (typep term 'castam::core-pi-group)
     (let ((hit (find binder-name (castam::core-pi-group-binders term)
                      :key #'castam::core-binder-name :test #'equal)))
-      (or (and hit (castam::core-binder-relevance hit))
-          (fc-binder-relevance (castam::core-pi-group-result term) binder-name)))))
+      (or (and hit (castam::core-binder-multiplicity hit))
+          (fc-binder-multiplicity (castam::core-pi-group-result term) binder-name)))))
 
 (test v-sunk-pure-functions-inventory-and-signatures
   (is (null (castam::validate-oracle-inventory)))
@@ -255,7 +255,7 @@
                (castam::core-signature-runtime-binder-count
                 (castam::core-definition-signature def))))
         (is (eq :erased
-                (fc-binder-relevance (castam::core-definition-signature def) "n")))))))
+                (fc-binder-multiplicity (castam::core-definition-signature def) "n")))))))
 
 (test v-sunk-pure-functions-type-level-reduction
   (dolist (body

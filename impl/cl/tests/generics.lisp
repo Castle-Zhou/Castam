@@ -138,7 +138,7 @@ main: () -> List(Int) = () => mapListLocal((x: Int) => x * 2, [1, 2])"))))
                     (castam::make-core-universe
                      :level (castam::make-core-global :id "std:Z"))
                     nil env)
-                   :relevance :erased))
+                   :multiplicity :erased))
          (pi-type (castam::make-sem-pi-group
                    :term (castam::make-core-pi-group
                           :binders

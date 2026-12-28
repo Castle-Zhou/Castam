@@ -204,12 +204,12 @@
             (cons (castam::make-core-pi-group
                    :binders (list binder) :result nat :total-p nil)
                   '(:pi-group
-                    ((:binder "x" (:global "std:Nat") :default :explicit :runtime))
+                    ((:binder "x" (:global "std:Nat") :default :explicit))
                     (:global "std:Nat") nil))
             (cons (castam::make-core-lam-group
                    :binders (list binder) :body (core-test-var 0))
                   '(:lam-group
-                    ((:binder "x" (:global "std:Nat") :default :explicit :runtime))
+                    ((:binder "x" (:global "std:Nat") :default :explicit))
                     (:var 0)))
             (cons (castam::make-core-app-group
                    :function (core-test-global "std:f")
@@ -217,7 +217,7 @@
                   '(:app-group (:global "std:f") ((:var 0))))
             (cons (castam::make-core-record-type :fields (list field))
                   '(:record-type
-                    ((:field "n" (:global "std:Nat") :default :runtime))))
+                    ((:field "n" (:global "std:Nat") :default))))
             (cons (castam::make-core-record-value :entries (list entry))
                   '(:record-value
                     ((:entry "n" (:global "std:Z")))))
@@ -229,7 +229,7 @@
                    :value (core-test-global "std:Z")
                    :body (core-test-var 0))
                   '(:let
-                    (:binder "x" (:global "std:Nat") :default :explicit :runtime)
+                    (:binder "x" (:global "std:Nat") :default :explicit)
                     (:global "std:Z")
                     (:var 0))))))
     (dolist (test-case cases)
@@ -240,12 +240,11 @@
   (let ((binder (castam::make-core-binder
                  :name "resource"
                  :type (core-test-global "std:File")
-                 :multiplicity :linear
-                 :visibility :implicit
-                 :relevance :erased)))
+                 :multiplicity :erased
+                 :visibility :implicit)))
     (is (equal
          '(:lam-group
-           ((:binder "resource" (:global "std:File") :linear :implicit :erased))
+           ((:binder "resource" (:global "std:File") :erased :implicit))
            (:var 0))
          (castam::core-term->s-expression
           (castam::make-core-lam-group
@@ -258,13 +257,10 @@
         (stealth (castam::make-core-field
                   :name "proof"
                   :type (core-test-global "std:Equal")
-                  :multiplicity :affine
-                  :relevance :erased)))
+                  :multiplicity :erased)))
     (is (eq :default (castam::core-field-multiplicity plain)))
-    (is (eq :runtime (castam::core-field-relevance plain)))
-    (is (eq :affine (castam::core-field-multiplicity stealth)))
-    (is (eq :erased (castam::core-field-relevance stealth)))
-    (is (equal '(:field "proof" (:global "std:Equal") :affine :erased)
+    (is (eq :erased (castam::core-field-multiplicity stealth)))
+    (is (equal '(:field "proof" (:global "std:Equal") :erased)
                (castam::core-field->s-expression stealth)))))
 
 (test core-printer-covers-literals
@@ -343,7 +339,7 @@
                      (castam::core-case-alternative-body shifted-alt))))
     (is (equal '(:alternative
                  "S" nil
-                 ((:binder "x" (:global "std:Nat") :default :explicit :runtime))
+                 ((:binder "x" (:global "std:Nat") :default :explicit))
                  (:app-group (:global "std:f") ((:var 0) (:var 1))))
                (castam::core-term->s-expression alternative)))
     (is (equal '(:case
@@ -352,7 +348,7 @@
                  (:global "std:Nat")
                  ((:alternative
                    "S" nil
-                   ((:binder "x" (:global "std:Nat") :default :explicit :runtime))
+                   ((:binder "x" (:global "std:Nat") :default :explicit))
                    (:app-group (:global "std:f") ((:var 0) (:var 1))))))
                (castam::core-term->s-expression case-term)))
     (is (= 3 (castam::core-var-index
@@ -422,9 +418,8 @@
   (castam::make-core-binder
    :name name
    :type (core-test-global "std:Type")
-   :multiplicity :affine
+   :multiplicity :erased
    :visibility :implicit
-   :relevance :erased
    :role :proof
    :role-data (list :interface-id "std:Example"
                     :arg-cores (list (core-test-var 0)))))
@@ -514,7 +509,6 @@
             :binders (list binder)
             :result rich-body
             :total-p t
-            :result-relevance :runtime
             :result-multiplicity :affine
             :multiplicity :default))
          (pi-alt
@@ -527,7 +521,7 @@
             :binders (list binder)
             :result (core-test-global "std:Nat")
             :total-p t
-            :result-relevance :erased)))
+            :result-multiplicity :erased)))
     (let* ((sexpr (castam::core-term->canonical-sexpr term :strip-names nil))
            (roundtrip (castam::canonical-sexpr->core-term sexpr))
            (printed (write-to-string sexpr :readably t))
@@ -551,12 +545,10 @@
 (test case-alternative-index-binders-walk-and-serialize
   (let* ((k-binder (castam::make-core-binder
                     :name "k" :type (core-test-global "std:Nat")
-                    :multiplicity :default :visibility :explicit
-                    :relevance :erased))
+                    :multiplicity :erased :visibility :explicit))
          (p-binder (castam::make-core-binder
                     :name "rest" :type (core-test-global "std:Nat")
-                    :multiplicity :default :visibility :explicit
-                    :relevance :runtime))
+                    :multiplicity :default :visibility :explicit))
          (body (castam::make-core-app-group
                 :function (castam::make-core-var :index 2)
                 :arguments (list (castam::make-core-var :index 1)
@@ -589,9 +581,8 @@
               :name "$proof0"
               :type (castam::make-equal-type-application
                      nat (core-test-var 0) (core-test-var 1))
-              :multiplicity :default
-              :visibility :implicit
-              :relevance :erased))
+              :multiplicity :erased
+              :visibility :implicit))
          (spec (castam::make-core-constructor-spec
                 :name "Even"
                 :payload-types (list nat)

@@ -180,14 +180,14 @@ main: String = p.answer")))
            (signature (castam::core-definition-signature definition))
            (binders (castam::core-pi-group-binders signature)))
       (is (= 2 (length binders)))
-      (is (eq :erased (castam::core-binder-relevance (first binders))))
-      (is (eq :runtime (castam::core-binder-relevance (second binders))))))
+      (is (eq :erased (castam::core-binder-multiplicity (first binders))))
+      (is (eq :default (castam::core-binder-multiplicity (second binders))))))
   (let ((program (elab-ok "dep: { A: Type, x: A } = { A = Int, x = 42 }")))
     (let* ((definition (elab-definition program "main:dep"))
            (record-term (castam::core-definition-signature definition))
            (fields (castam::core-record-type-fields record-term)))
       (is (= 2 (length fields)))
-      (is (eq :erased (castam::core-field-relevance (first fields))))
+      (is (eq :erased (castam::core-field-multiplicity (first fields))))
       (is (not (null (elab-definition program "main:dep")))))))
 
 (test elaborate-explicit-erase-parameters
@@ -198,8 +198,8 @@ main: String = p.answer")))
          (lam-binder (first
                       (castam::core-lam-group-binders
                        (castam::core-definition-body definition)))))
-    (is (eq :erased (castam::core-binder-relevance sig-binder)))
-    (is (eq :erased (castam::core-binder-relevance lam-binder)))))
+    (is (eq :erased (castam::core-binder-multiplicity sig-binder)))
+    (is (eq :erased (castam::core-binder-multiplicity lam-binder)))))
 
 (test elaborate-let-if-logic-and-as
   (elab-ok "main: Int = let @ = { x = 42 } in x")

@@ -397,13 +397,27 @@
         (zerop (length name))
         (char= (char name 0) #\$))))
 
+(defun pretty-type-level-term-p (term)
+  (cond
+    ((core-universe-p term) t)
+    ((core-pi-group-p term)
+     (pretty-type-level-term-p (core-pi-group-result term)))
+    ((core-lam-group-p term)
+     (pretty-type-level-term-p (core-lam-group-body term)))
+    ((core-multiplicity-p term)
+     (pretty-type-level-term-p (core-multiplicity-type term)))
+    (t nil)))
+
 (defun repl-binder-doc (binder &optional display-name)
   (let* ((name (or display-name (core-binder-name binder)))
          (type (core-binder-type binder))
+         (raw-mult (core-binder-multiplicity binder))
          (multiplicity
-           (if (eq (core-binder-visibility binder) :implicit)
-               (core-binder-multiplicity binder)
-               (core-effective-binder-multiplicity binder))))
+           (if (and (eq (core-binder-visibility binder) :implicit)
+                    (eq raw-mult :erased)
+                    (pretty-type-level-term-p type))
+               :default
+               raw-mult)))
     (if (and (null display-name) (repl-binder-anonymous-p binder))
         (repl-annotated-type-doc type multiplicity)
         (fconcat (ftext name) (ftext ": ")
@@ -465,7 +479,7 @@
                                       :force-explicit-parens t)
                    (repl-annotated-type-doc
                     result-term
-                    (core-effective-pi-result-multiplicity term)))))
+                    (core-pi-group-result-multiplicity term)))))
            (outer-multiplicity (core-pi-group-multiplicity term))
            (body
              (if merge-p
@@ -647,7 +661,7 @@
                      (ftext ": ")
                      (repl-annotated-type-doc
                       (core-field-type field)
-                      (core-effective-field-multiplicity field)))
+                      (core-field-multiplicity field)))
                     docs))
             (setf scope (cons (core-field-name field) scope)))
           (repl-doc-delimited "{" "}" (nreverse docs)

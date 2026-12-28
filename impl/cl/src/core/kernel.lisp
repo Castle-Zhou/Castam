@@ -30,7 +30,6 @@
   type
   multiplicity
   visibility
-  relevance
   definition
   dictionary-interface-id
   dictionary-arguments
@@ -70,7 +69,6 @@
                               &key
                                 (multiplicity :default)
                                 (visibility :explicit)
-                                (relevance :runtime)
                                 definition
                                 dictionary-interface-id
                                 dictionary-arguments
@@ -83,7 +81,6 @@
             :type type
             :multiplicity multiplicity
             :visibility visibility
-            :relevance relevance
             :definition definition
             :dictionary-interface-id dictionary-interface-id
             :dictionary-arguments dictionary-arguments
@@ -179,9 +176,8 @@
              (make-core-binder
               :name "i"
               :type nat
-              :multiplicity :default
-              :visibility :explicit
-              :relevance :erased))
+              :multiplicity :erased
+              :visibility :explicit))
            (type-universe-type
              (make-core-pi-group
               :binders (list type-universe-binder)
@@ -201,17 +197,15 @@
               :binders (list (make-core-binder
                               :name "M"
                               :type type-zero
-                              :multiplicity :default
-                              :visibility :explicit
-                              :relevance :erased))
+                              :multiplicity :erased
+                              :visibility :explicit))
               :result
               (make-core-pi-group
                :binders (list (make-core-binder
                                :name "s"
                                :type (make-core-var :index 0)
-                               :multiplicity :default
-                               :visibility :explicit
-                               :relevance :erased))
+                               :multiplicity :erased
+                               :visibility :explicit))
                :result type-zero
                :total-p nil)
               :total-p nil))
@@ -247,9 +241,7 @@
                                :name "S"
                                :payload-types (list nat)
                                :unique-id "std:Nat:ctor:S"))
-                        :nominal-id "std:Nat"))
-           (int (global "std:Int"))
-           (string (global "std:String")))
+                        :nominal-id "std:Nat")))
       (let ((base-environment
               (append
                (list
@@ -515,7 +507,6 @@
                  domain
                  :multiplicity (core-binder-multiplicity binder)
                  :visibility (core-binder-visibility binder)
-                 :relevance (core-binder-relevance binder)
                  :span (core-binder-span binder))))))
     (unless (member (core-pi-group-result-multiplicity term)
                     '(:default :affine :linear :erased))
@@ -553,7 +544,6 @@
                  domain
                  :multiplicity (core-binder-multiplicity binder)
                  :visibility (core-binder-visibility binder)
-                 :relevance (core-binder-relevance binder)
                  :span (core-binder-span binder))))))
     (let* ((body-type (infer-core-term global-env cur (core-lam-group-body term)))
            (final-depth (kernel-context-depth cur))
@@ -628,7 +618,6 @@
                  domain
                  :multiplicity (core-field-multiplicity field)
                  :visibility :explicit
-                 :relevance (core-field-relevance field)
                  :span (core-field-span field))))))
     (make-sem-universe
      :level (kernel-level-max-list (nreverse levels))
@@ -773,7 +762,6 @@
                 binder-type
                 :multiplicity (core-binder-multiplicity binder)
                 :visibility (core-binder-visibility binder)
-                :relevance (core-binder-relevance binder)
                 :definition value-semantic
                 :span (core-binder-span binder)))
              (body-type (infer-core-term
@@ -852,15 +840,14 @@
                       do (setf proof-context
                                (kernel-context-extend
                                 proof-context pname rt
-                                :multiplicity (if (eq mult :erased) :default mult)
+                                :multiplicity (if (or (eq mult :erased)
+                                                      (sem-universe-p rt))
+                                                  :erased
+                                                  mult)
                                 :visibility :explicit
-                                :relevance (if (or (eq mult :erased)
-                                                   (sem-universe-p rt))
-                                               :erased
-                                               :runtime)
                                 :span (core-constructor-spec-span spec))))
                 (dolist (pb proof-binders)
-                  (unless (eq (core-binder-relevance pb) :erased)
+                  (unless (eq (core-binder-multiplicity pb) :erased)
                     (kernel-error :invalid-multiplicity
                                   "constructor proof binder must be erased"
                                   :span (or (core-binder-span pb)
@@ -876,9 +863,8 @@
                       (setf proof-context
                             (kernel-context-extend
                              proof-context (core-binder-name pb) pb-type
-                             :multiplicity :default
+                             :multiplicity :erased
                              :visibility :implicit
-                             :relevance :erased
                              :span (core-binder-span pb))))))))))))
     (make-sem-universe
      :level (kernel-level-max-list (nreverse levels))
@@ -1195,7 +1181,6 @@
                     payload-type
                     :multiplicity (core-binder-multiplicity binder)
                     :visibility (core-binder-visibility binder)
-                    :relevance (core-binder-relevance binder)
                     :definition (when matched-value argument)
                     :span (core-binder-span binder))))
     (let* ((constructor-value
@@ -1269,7 +1254,6 @@
                       payload-type
                       :multiplicity (core-binder-multiplicity binder)
                       :visibility (core-binder-visibility binder)
-                      :relevance (core-binder-relevance binder)
                       :span (core-binder-span binder)))))
     cur-context))
 
@@ -1342,7 +1326,6 @@
                                check-ctx (core-binder-name binder) rtype
                                :multiplicity (core-binder-multiplicity binder)
                                :visibility (core-binder-visibility binder)
-                               :relevance (core-binder-relevance binder)
                                :span (core-binder-span binder))))
                (loop for pb in proof-binders
                      for binder in tail-binders
@@ -1351,7 +1334,7 @@
                                 (force-semantic-value
                                  (eval-core (core-binder-type pb)
                                             proof-env choice-global-env))))
-                          (unless (eq (core-binder-relevance binder) :erased)
+                          (unless (eq (core-binder-multiplicity binder) :erased)
                             (kernel-error :invalid-multiplicity
                                           "case proof binder must be erased"
                                           :span (core-binder-span binder)
@@ -1386,9 +1369,8 @@
                                 (kernel-context-extend
                                  check-ctx (core-binder-name binder)
                                  expected-proof-type
-                                 :multiplicity (core-binder-multiplicity binder)
+                                 :multiplicity :erased
                                  :visibility (core-binder-visibility binder)
-                                 :relevance :erased
                                  :span (core-binder-span binder)))
                           (setf proof-env
                                 (semantic-env-extend
@@ -1447,15 +1429,13 @@
                           :type (readback-value domain (+ depth i))
                           :multiplicity :default
                           :visibility :explicit
-                          :relevance :runtime
                           :span span)))
          (binder-proof
            (make-core-binder
             :name "$acc-proof"
             :type (readback-value relation-result (+ depth arity))
-            :multiplicity :default
+            :multiplicity :erased
             :visibility :explicit
-            :relevance :erased
             :span span))
          (result-type
            (make-sem-acc-type
@@ -1532,7 +1512,6 @@
                 below-type
                 :multiplicity (core-binder-multiplicity binder)
                 :visibility (core-binder-visibility binder)
-                :relevance (core-binder-relevance binder)
                 :definition (when matched below-value)
                 :span (core-binder-span binder)))
              (target-level
@@ -1711,8 +1690,8 @@
                         (setf idx-context
                               (kernel-context-extend
                                idx-context (core-binder-name binder) binder-domain
-                               :multiplicity :default :visibility :explicit
-                               :relevance :erased :definition kval
+                               :multiplicity :erased :visibility :explicit
+                               :definition kval
                                :span (core-binder-span binder))))))
            (let* ((spec (core-family-branch-plan-spec plan))
                   (proof-binders (core-constructor-spec-proof-binders spec))
@@ -1751,7 +1730,6 @@
                                    branch-context (core-binder-name binder) binder-domain
                                    :multiplicity (core-binder-multiplicity binder)
                                    :visibility (core-binder-visibility binder)
-                                   :relevance (core-binder-relevance binder)
                                    :span (core-binder-span binder))))))
                (when proof-binders
                  (let* ((branch-choice
@@ -1774,7 +1752,7 @@
                                      (eval-core (core-binder-type pb)
                                                 proof-env choice-global-env)))
                                   (bt (core-binder-type binder)))
-                              (unless (eq (core-binder-relevance binder) :erased)
+                              (unless (eq (core-binder-multiplicity binder) :erased)
                                 (kernel-error :invalid-multiplicity
                                               "case proof binder must be erased"
                                               :span (core-binder-span binder)
@@ -1806,9 +1784,8 @@
                                     (kernel-context-extend
                                      branch-context (core-binder-name binder)
                                      expected-proof-type
-                                     :multiplicity (core-binder-multiplicity binder)
+                                     :multiplicity :erased
                                      :visibility (core-binder-visibility binder)
-                                     :relevance :erased
                                      :span (core-binder-span binder)))
                               (setf proof-env
                                     (semantic-env-extend
@@ -2785,7 +2762,7 @@
                                       :expected expected-proof-domain
                                       :actual rec-proof-domain
                                       :reason reason)))
-                    (unless (or (eq (core-effective-binder-multiplicity proof-binder) :erased)
+                    (unless (or (eq (core-binder-multiplicity proof-binder) :erased)
                                 (kernel-erased-type-p expected-proof-domain))
                       (kernel-error :invalid-wf-rec-step
                                     "wfRec recursive proof parameter must be erased"
@@ -2925,14 +2902,7 @@
        (kernel-infer-wf-rec global-env context term)))))
 
 (defun kernel-binder-metadata-equal-p (left right)
-  (and (equal (core-binder-multiplicity left)
-              (core-binder-multiplicity right))
-       (equal (core-binder-visibility left)
-              (core-binder-visibility right))
-       (equal (core-binder-relevance left)
-              (core-binder-relevance right))
-       (equal (core-binder-role left)
-              (core-binder-role right))))
+  (%binder-metadata-compatible-p left right))
 
 (defun kernel-check-lam-group (global-env context term expected-type)
   (let* ((pi-term (sem-pi-group-term expected-type))
@@ -2990,7 +2960,6 @@
                           domain
                           :multiplicity (core-binder-multiplicity binder)
                           :visibility (core-binder-visibility binder)
-                          :relevance (core-binder-relevance binder)
                           :span (core-binder-span binder)))
                    (setf prior-values
                          (append prior-values
@@ -3062,7 +3031,6 @@
                binder-type
                :multiplicity (core-binder-multiplicity binder)
                :visibility (core-binder-visibility binder)
-               :relevance (core-binder-relevance binder)
                :definition value-semantic
                :span (core-binder-span binder))))
         (check-core-term global-env inner-context

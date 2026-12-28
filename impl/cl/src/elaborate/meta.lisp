@@ -639,21 +639,19 @@
                (values nil (if (and (not left-total) right-total)
                                :total-direction
                                :binder-mismatch))))
-           (unless (equal (core-effective-pi-result-multiplicity left-term)
-                          (core-effective-pi-result-multiplicity right-term))
+           (unless (equal (core-pi-group-result-multiplicity left-term)
+                          (core-pi-group-result-multiplicity right-term))
              (return-from unify-elab-values
                (values nil :multiplicity-mismatch)))
-           (unless (equal (core-pi-group-outer-multiplicity left-term)
-                          (core-pi-group-outer-multiplicity right-term))
+           (unless (equal (core-pi-group-multiplicity left-term)
+                          (core-pi-group-multiplicity right-term))
              (return-from unify-elab-values
                (values nil :multiplicity-mismatch))))
          (unless (every (lambda (a b)
                                (and (equal (core-binder-multiplicity a)
                                            (core-binder-multiplicity b))
                                     (equal (core-binder-visibility a)
-                                           (core-binder-visibility b))
-                                    (equal (core-binder-relevance a)
-                                           (core-binder-relevance b))))
+                                           (core-binder-visibility b))))
                              left-binders right-binders)
            (return-from unify-elab-values
              (values nil :binder-mismatch)))
@@ -881,7 +879,7 @@
                                                right-env (semantic-env-extend right-env (list fresh))
                                                inner-ctx (kernel-context-extend
                                                           inner-ctx (format nil "$unify-pr~D" j)
-                                                          ltype :relevance :erased)))))))))))
+                                                          ltype :multiplicity :erased)))))))))))
                 (values t :equal))
            (when pushed-nominal-p
              (setf (elaboration-state-active-nominal-choices state) saved-active)))))
@@ -1323,7 +1321,6 @@
      :body (when body (zonk-core-term body state))
      :total-p (core-definition-total-p definition)
      :pure-p (core-definition-pure-p definition)
-     :result-erased-p (core-definition-result-erased-p definition)
      :coverage-complete-p (core-definition-coverage-complete-p definition)
      :value-multiplicity (core-definition-value-multiplicity definition)
      :unrestricted-p (core-definition-unrestricted-p definition)

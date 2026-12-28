@@ -307,8 +307,7 @@
                           :name (if (= index 0) "x" "y")
                           :type (builtin-type-term type-id)
                           :multiplicity :default
-                          :visibility :explicit
-                          :relevance :runtime)))
+                          :visibility :explicit)))
          (signature
            (make-core-pi-group
             :binders binders
@@ -332,23 +331,20 @@
       :binders (list (make-core-binder
                       :name "A"
                       :type (builtin-type-zero-term)
-                      :multiplicity :default
-                      :visibility :implicit
-                      :relevance :erased))
+                      :multiplicity :erased
+                      :visibility :implicit))
       :result
       (make-core-pi-group
        :binders (list (make-core-binder
                        :name "x"
                        :type (make-core-var :index 0)
                        :multiplicity :default
-                       :visibility :explicit
-                       :relevance :runtime)
+                       :visibility :explicit)
                       (make-core-binder
                        :name "y"
                        :type (make-core-var :index 1)
                        :multiplicity :default
-                       :visibility :explicit
-                       :relevance :runtime))
+                       :visibility :explicit))
        :result type-term
        :total-p nil)
       :total-p nil)

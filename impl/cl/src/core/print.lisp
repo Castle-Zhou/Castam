@@ -5,15 +5,13 @@
     ,(core-binder-name binder)
     ,(core-term->s-expression (core-binder-type binder))
     ,(core-binder-multiplicity binder)
-    ,(core-binder-visibility binder)
-    ,(core-binder-relevance binder)))
+    ,(core-binder-visibility binder)))
 
 (defun core-field->s-expression (field)
   `(:field
     ,(core-field-name field)
     ,(core-term->s-expression (core-field-type field))
-    ,(core-field-multiplicity field)
-    ,(core-field-relevance field)))
+    ,(core-field-multiplicity field)))
 
 (defun core-term->s-expression (term)
   (etypecase term

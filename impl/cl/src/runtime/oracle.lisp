@@ -251,8 +251,9 @@
 
 (defun core-signature-runtime-binder-count (term)
   (if (core-pi-group-p term)
-      (+ (count :runtime (core-pi-group-binders term)
-                :key #'core-binder-relevance)
+      (+ (count-if (lambda (binder)
+                     (not (eq (core-binder-multiplicity binder) :erased)))
+                   (core-pi-group-binders term))
          (core-signature-runtime-binder-count
           (core-pi-group-result term)))
       0))

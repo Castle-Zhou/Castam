@@ -194,7 +194,7 @@ h: (x: affine Int) -> affine Int = x => x"))
          (int (kt-global "std:Int"))
          (record-type
            (kt-record-type
-            (list (kt-field "hidden" int :relevance :erased)
+            (list (kt-field "hidden" int :multiplicity :erased)
                   (kt-field "keep" int))))
          (signature
            (kt-pi (list (kt-binder "r" record-type)) int))

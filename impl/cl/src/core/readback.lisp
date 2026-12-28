@@ -127,7 +127,6 @@
        :binders (nreverse out-binders)
        :result result-term
        :total-p (core-pi-group-total-p term)
-       :result-relevance (core-pi-group-result-relevance term)
        :result-multiplicity (core-pi-group-result-multiplicity term)
        :multiplicity (core-pi-group-multiplicity term)
        :span (core-pi-group-span term)))))
@@ -459,11 +458,10 @@
                                        "$wf-y"
                                        (format nil "$wf-y~D" i))
                              :type (readback-value domain (+ depth i))
-                             :multiplicity :default
+                             :multiplicity (if (sem-universe-p domain)
+                                               :erased
+                                               :default)
                              :visibility :explicit
-                             :relevance (if (sem-universe-p domain)
-                                            :erased
-                                            :runtime)
                              :span span)))
             (rel-type
               (apply-semantic-function relation (append y-neutrals indices)))
@@ -471,9 +469,8 @@
               (make-core-binder
                :name "$wf-proof"
                :type (readback-value rel-type (+ depth arity))
-               :multiplicity :default
+               :multiplicity :erased
                :visibility :explicit
-               :relevance :erased
                :span span))
             (p-neutral (make-sem-neutral-var (+ depth arity)))
             (body-val
