@@ -28,8 +28,13 @@
                                (:file "readback")
                                (:file "conversion")
                                (:file "family-case")
-                               (:file "kernel")
-                               (:file "multiplicity")))
+                               (:file "context")
+                               (:file "subst")
+                               (:file "unify")
+                               (:file "positivity")
+                               (:file "check")
+                               (:file "multiplicity")
+                               (:file "program")))
                  (:file "pretty")
                  (:module "elaborate"
                   :serial t

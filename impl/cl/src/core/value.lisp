@@ -20,6 +20,8 @@
                      (core-eval-error-kind condition)
                      (core-eval-error-message condition)))))
 
+(declaim (ftype function print-sem-compact))
+
 (defstruct sem-type-source
   global-id
   groups
@@ -35,21 +37,21 @@
   source
   span)
 
-(defstruct sem-pi-group
+(defstruct (sem-pi-group (:print-function print-sem-compact))
   term
   env
   global-env
   source
   span)
 
-(defstruct sem-record-type
+(defstruct (sem-record-type (:print-function print-sem-compact))
   term
   env
   global-env
   source
   span)
 
-(defstruct sem-choice-type
+(defstruct (sem-choice-type (:print-function print-sem-compact))
   term
   env
   global-env
@@ -57,7 +59,7 @@
   source
   span)
 
-(defstruct sem-newtype-type
+(defstruct (sem-newtype-type (:print-function print-sem-compact))
   term
   env
   global-env
@@ -92,14 +94,14 @@
   term
   span)
 
-(defstruct sem-blocked-case
+(defstruct (sem-blocked-case (:print-function print-sem-compact))
   term
   scrutinee
   env
   global-env
   span)
 
-(defstruct sem-cell
+(defstruct (sem-cell (:print-function print-sem-compact))
   name
   (state :uninitialized)
   body
@@ -110,7 +112,7 @@
   (source-definition nil)
   span)
 
-(defstruct sem-lam-group
+(defstruct (sem-lam-group (:print-function print-sem-compact))
   binders
   body
   env
@@ -143,7 +145,7 @@
 (defstruct sem-neutral-projection
   key)
 
-(defstruct sem-neutral
+(defstruct (sem-neutral (:print-function print-sem-compact))
   head
   spine
   global-env
@@ -188,7 +190,7 @@
 (defun semantic-env-for-neutrals (levels)
   (mapcar #'make-sem-neutral-var levels))
 
-(defstruct meta-cell
+(defstruct (meta-cell (:print-function print-sem-compact))
   id
   depth
   type-core
@@ -427,3 +429,28 @@
 
 (defun sem-newtype-type-source-args (value)
   (semantic-type-origin-args value))
+
+(defun print-sem-compact (object stream depth)
+  (declare (ignore depth))
+  (print-unreadable-object (object stream :type t :identity t)
+    (typecase object
+      (sem-neutral
+       (let ((head (sem-neutral-head object)))
+         (when head
+           (format stream "~S ~S"
+                   (sem-neutral-head-kind head)
+                   (sem-neutral-head-value head)))))
+      (sem-cell
+       (format stream "~S ~S"
+               (sem-cell-name object)
+               (sem-cell-state object)))
+      (meta-cell
+       (format stream "?~A ~S"
+               (meta-cell-id object)
+               (meta-cell-status object)))
+      (sem-choice-type
+       (when (sem-choice-type-nominal-id object)
+         (format stream "~S" (sem-choice-type-nominal-id object))))
+      (sem-newtype-type
+       (when (sem-newtype-type-nominal-id object)
+         (format stream "~S" (sem-newtype-type-nominal-id object)))))))

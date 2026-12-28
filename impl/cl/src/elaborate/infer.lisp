@@ -6433,131 +6433,13 @@ marking every key that lies on a directed cycle (SCC size > 1 or self-loop)."
 
 (defun core-term-references-free-var-p (term target &optional (depth 0))
   "Return T if core TERM references de Bruijn variable (+ TARGET DEPTH)."
-  (when term
-    (typecase term
-      (core-var (= (core-var-index term) (+ target depth)))
-      (core-global nil)
-      (core-literal nil)
-      (core-meta nil)
-      (core-universe
-       (core-term-references-free-var-p (core-universe-level term) target depth))
-      (core-pi-group
-       (let ((d depth))
-         (or (loop for b in (core-pi-group-binders term)
-                   thereis (prog1 (core-term-references-free-var-p
-                                   (core-binder-type b) target d)
-                             (incf d)))
-             (core-term-references-free-var-p
-              (core-pi-group-result term) target d))))
-      (core-lam-group
-       (let ((d depth))
-         (or (loop for b in (core-lam-group-binders term)
-                   thereis (prog1 (core-term-references-free-var-p
-                                   (core-binder-type b) target d)
-                             (incf d)))
-             (core-term-references-free-var-p
-              (core-lam-group-body term) target d))))
-      (core-app-group
-       (or (core-term-references-free-var-p
-            (core-app-group-function term) target depth)
-           (some (lambda (a)
-                   (core-term-references-free-var-p a target depth))
-                 (core-app-group-arguments term))))
-      (core-record-type
-       (let ((d depth))
-         (loop for f in (core-record-type-fields term)
-               thereis (prog1 (core-term-references-free-var-p
-                               (core-field-type f) target d)
-                         (incf d)))))
-      (core-record-value
-       (some (lambda (e)
-               (core-term-references-free-var-p
-                (core-record-entry-value e) target depth))
-             (core-record-value-entries term)))
-      (core-projection
-       (core-term-references-free-var-p
-        (core-projection-object term) target depth))
-      (core-let
-       (or (core-term-references-free-var-p
-            (core-let-value term) target depth)
-           (and (core-let-binder term)
-                (core-term-references-free-var-p
-                 (core-binder-type (core-let-binder term)) target depth))
-           (core-term-references-free-var-p
-            (core-let-body term) target (1+ depth))))
-      (core-choice
-       (some (lambda (spec)
-               (some (lambda (pt)
-                       (core-term-references-free-var-p pt target depth))
-                     (core-constructor-spec-payload-types spec)))
-             (core-choice-constructors term)))
-      (core-constructor
-       (or (core-term-references-free-var-p
-            (core-constructor-owner term) target depth)
-           (some (lambda (a)
-                   (core-term-references-free-var-p a target depth))
-                 (core-constructor-arguments term))))
-      (core-case
-       (or (core-term-references-free-var-p
-            (core-case-scrutinee term) target depth)
-           (core-term-references-free-var-p
-            (core-case-scrutinee-type term) target depth)
-           (core-term-references-free-var-p
-            (core-case-result-type term) target depth)
-           (core-term-references-free-var-p
-            (core-case-motive term) target depth)
-           (some (lambda (alt)
-                   (let ((d (+ depth
-                               (length (core-case-alternative-index-binders alt))
-                               (length (core-case-alternative-binders alt)))))
-                     (core-term-references-free-var-p
-                      (core-case-alternative-body alt) target d)))
-                 (core-case-alternatives term))))
-      (core-rec-group
-       (let* ((ents (core-rec-group-entries term))
-              (n (length ents)))
-         (or (some (lambda (e)
-                     (core-term-references-free-var-p
-                      (core-rec-entry-type e) target depth))
-                   ents)
-             (some (lambda (e)
-                     (core-term-references-free-var-p
-                      (core-rec-entry-body e) target (+ depth n)))
-                   ents))))
-      (core-newtype
-       (core-term-references-free-var-p
-        (core-newtype-underlying term) target depth))
-      (core-coerce
-       (core-term-references-free-var-p (core-coerce-term term) target depth))
-      (core-multiplicity
-       (core-term-references-free-var-p
-        (core-multiplicity-type term) target depth))
-      (core-refl
-       (or (core-term-references-free-var-p (core-refl-type term) target depth)
-           (core-term-references-free-var-p (core-refl-value term) target depth)))
-      (core-rewrite
-       (or (core-term-references-free-var-p (core-rewrite-motive term) target depth)
-           (core-term-references-free-var-p (core-rewrite-proof term) target depth)
-           (core-term-references-free-var-p (core-rewrite-value term) target depth)))
-      (core-acc
-       (or (some (lambda (ty) (core-term-references-free-var-p ty target depth))
-                 (core-acc-types term))
-           (core-term-references-free-var-p (core-acc-relation term) target depth)
-           (some (lambda (idx) (core-term-references-free-var-p idx target depth))
-                 (core-acc-indices term))))
-      (core-acc-intro
-       (or (some (lambda (ty) (core-term-references-free-var-p ty target depth))
-                 (core-acc-intro-types term))
-           (core-term-references-free-var-p (core-acc-intro-relation term) target depth)
-           (some (lambda (idx) (core-term-references-free-var-p idx target depth))
-                 (core-acc-intro-indices term))
-           (core-term-references-free-var-p (core-acc-intro-below term) target depth)))
-      (core-wf-rec
-       (or (core-term-references-free-var-p (core-wf-rec-evidence term) target depth)
-           (core-term-references-free-var-p (core-wf-rec-step term) target depth)
-           (some (lambda (idx) (core-term-references-free-var-p idx target depth))
-                 (core-wf-rec-indices term))))
-      (t nil))))
+  (core-visit-term
+   term
+   (lambda (node d)
+     (when (and (core-var-p node)
+                (= (core-var-index node) (+ target d)))
+       (return-from core-term-references-free-var-p t)))
+   :depth depth))
 
 (defun elaborate-mutual-infer (state context node)
   (let ((signature-items nil)

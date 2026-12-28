@@ -502,3 +502,127 @@
 
 (defun core-instantiate-group (body arguments)
   (core-subst-many body (reverse arguments)))
+
+(defun core-visit-term (term visitor &key (depth 0) (visit-role-data-p nil))
+  "Walk TERM top-down without allocating, calling (VISITOR node current-depth)
+on every CoreTerm subnode with accurate de Bruijn binding depth tracking."
+  (labels ((visit-role-data (role-data d)
+             (when (and visit-role-data-p role-data)
+               (loop for (key val) on role-data by #'cddr
+                     when (eq key :arg-cores)
+                       do (dolist (arg val)
+                            (visit arg d)))))
+           (visit-binders (binders d)
+             (let ((current d))
+               (dolist (binder binders current)
+                 (visit (core-binder-type binder) current)
+                 (visit-role-data (core-binder-role-data binder) current)
+                 (incf current))))
+           (visit (node d)
+             (when node
+               (funcall visitor node d)
+               (etypecase node
+                 (core-var nil)
+                 (core-global nil)
+                 (core-literal nil)
+                 (core-meta nil)
+                 (core-universe
+                  (visit (core-universe-level node) d))
+                 (core-pi-group
+                  (let ((inner (visit-binders (core-pi-group-binders node) d)))
+                    (visit (core-pi-group-result node) inner)))
+                 (core-lam-group
+                  (let ((inner (visit-binders (core-lam-group-binders node) d)))
+                    (visit (core-lam-group-body node) inner)))
+                 (core-app-group
+                  (visit (core-app-group-function node) d)
+                  (dolist (arg (core-app-group-arguments node))
+                    (visit arg d)))
+                 (core-record-type
+                  (let ((current d))
+                    (dolist (field (core-record-type-fields node))
+                      (visit (core-field-type field) current)
+                      (incf current))))
+                 (core-record-value
+                  (dolist (entry (core-record-value-entries node))
+                    (visit (core-record-entry-value entry) d)))
+                 (core-projection
+                  (visit (core-projection-object node) d))
+                 (core-let
+                  (let ((binder (core-let-binder node)))
+                    (when binder
+                      (visit (core-binder-type binder) d)
+                      (visit-role-data (core-binder-role-data binder) d)))
+                  (visit (core-let-value node) d)
+                  (visit (core-let-body node) (1+ d)))
+                 (core-constructor-spec
+                  (let ((payloads (core-constructor-spec-payload-types node)))
+                    (dolist (payload payloads)
+                      (visit payload d))
+                    (visit-binders (core-constructor-spec-proof-binders node)
+                                   (+ d (length payloads)))))
+                 (core-choice
+                  (dolist (spec (core-choice-constructors node))
+                    (visit spec d)))
+                 (core-constructor
+                  (visit (core-constructor-owner node) d)
+                  (dolist (arg (core-constructor-arguments node))
+                    (visit arg d)))
+                 (core-case-alternative
+                  (let* ((idx-depth
+                           (visit-binders
+                            (core-case-alternative-index-binders node) d))
+                         (body-depth
+                           (visit-binders
+                            (core-case-alternative-binders node) idx-depth)))
+                    (visit (core-case-alternative-body node) body-depth)))
+                 (core-case
+                  (visit (core-case-scrutinee node) d)
+                  (visit (core-case-scrutinee-type node) d)
+                  (visit (core-case-result-type node) d)
+                  (visit (core-case-motive node) d)
+                  (dolist (alt (core-case-alternatives node))
+                    (visit alt d)))
+                 (core-rec-entry
+                  (visit (core-rec-entry-type node) d)
+                  (visit (core-rec-entry-body node) d))
+                 (core-rec-group
+                  (let* ((entries (core-rec-group-entries node))
+                         (inner (+ d (length entries))))
+                    (dolist (entry entries)
+                      (visit (core-rec-entry-type entry) d)
+                      (visit (core-rec-entry-body entry) inner))))
+                 (core-newtype
+                  (visit (core-newtype-underlying node) d))
+                 (core-coerce
+                  (visit (core-coerce-term node) d)
+                  (visit (core-coerce-type node) d))
+                 (core-multiplicity
+                  (visit (core-multiplicity-type node) d))
+                 (core-refl
+                  (visit (core-refl-type node) d)
+                  (visit (core-refl-value node) d))
+                 (core-rewrite
+                  (visit (core-rewrite-motive node) d)
+                  (visit (core-rewrite-proof node) d)
+                  (visit (core-rewrite-value node) d))
+                 (core-acc
+                  (dolist (ty (core-acc-types node))
+                    (visit ty d))
+                  (visit (core-acc-relation node) d)
+                  (dolist (idx (core-acc-indices node))
+                    (visit idx d)))
+                 (core-acc-intro
+                  (dolist (ty (core-acc-intro-types node))
+                    (visit ty d))
+                  (visit (core-acc-intro-relation node) d)
+                  (dolist (idx (core-acc-intro-indices node))
+                    (visit idx d))
+                  (visit (core-acc-intro-below node) d))
+                 (core-wf-rec
+                  (visit (core-wf-rec-evidence node) d)
+                  (visit (core-wf-rec-step node) d)
+                  (dolist (idx (core-wf-rec-indices node))
+                    (visit idx d)))))))
+    (visit term depth)
+    nil))
