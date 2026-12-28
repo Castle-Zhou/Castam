@@ -49,6 +49,7 @@
   signature
   expansion
   span
+  name-span
   path
   documentation)
 
@@ -234,7 +235,7 @@
           (kernel-evaluate-type global-env context pi-term)))))
 
 (defun record-semantic-definition
-    (state &key name id kind signature expansion span path documentation)
+    (state &key name id kind signature expansion span name-span path documentation)
   (when state
     (push (make-semantic-definition
            :name name
@@ -243,6 +244,9 @@
            :signature signature
            :expansion expansion
            :span span
+           :name-span (or name-span
+                          (when (and span (stringp name) (plusp (length name)))
+                            (prefix-span span (length name))))
            :path path
            :documentation documentation)
           (elaboration-state-semantic-definitions state))))
@@ -435,19 +439,24 @@
                            (string= (core-constructor-spec-name candidate)
                                     name))
                          specs)))
-             (record-semantic-definition
-              state :name name :id (when unique
-                                     (unique-constructor-entry-unique-id
-                                      unique))
-              :kind :constructor
-              :signature (and spec
-                              (constructor-definition-signature
-                               definition spec))
-              :span (prefix-span (surface-span constructor)
-                                 (length name))
-              :path path
-              :documentation
-              (surface-constructor-documentation constructor)))))))
+             (let* ((ctor-span (surface-span constructor))
+                    (ctor-name-span
+                      (prefix-span ctor-span (length name)
+                                   (if (surface-constructor-unique-p constructor)
+                                       8 0))))
+               (record-semantic-definition
+                state :name name :id (when unique
+                                       (unique-constructor-entry-unique-id
+                                        unique))
+                :kind :constructor
+                :signature (and spec
+                                (constructor-definition-signature
+                                 definition spec))
+                :span ctor-name-span
+                :name-span ctor-name-span
+                :path path
+                :documentation
+                (surface-constructor-documentation constructor))))))))
     ((surface-newtype-p node)
      (record-surface-choice-definitions
       state (surface-newtype-type node) path definition))

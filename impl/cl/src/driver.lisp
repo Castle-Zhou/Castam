@@ -57,13 +57,6 @@
                 (diagnostic-code diagnostic)
                 (diagnostic-message diagnostic)))))
 
-(declaim (ftype (function (t) t) repl-core-term-doc)
-         (ftype (function (t) integer) repl-meta-display-label)
-         (ftype (function (t integer) string) render-fmt-doc)
-         (special *repl-binder-scope*)
-         (special *meta-display-table*)
-         (special *meta-display-counter*))
-
 (defun diagnostic-readback-term (value)
   (loop for depth from 0 below 64
         do (let ((term (handler-case (readback-value value depth)

@@ -30,6 +30,7 @@
                                (:file "family-case")
                                (:file "kernel")
                                (:file "multiplicity")))
+                 (:file "pretty")
                  (:module "elaborate"
                   :serial t
                   :components ((:file "resolve")

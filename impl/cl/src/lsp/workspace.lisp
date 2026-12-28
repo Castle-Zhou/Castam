@@ -9,6 +9,7 @@
   documentation
   path
   span
+  name-span
   source
   module-name)
 
@@ -68,6 +69,7 @@
                         (semantic-definition-documentation definition)
                         :path definition-path
                         :span (semantic-definition-span definition)
+                        :name-span (semantic-definition-name-span definition)
                         :source entry-source
                         :module-name module-name)))
                 (push entry module-entries)
@@ -99,6 +101,7 @@
                   (lsp-workspace-entry-documentation target)
                   :path (lsp-workspace-entry-path target)
                   :span (lsp-workspace-entry-span target)
+                  :name-span (lsp-workspace-entry-name-span target)
                   :source (lsp-workspace-entry-source target)
                   :module-name module-name)
                  :by-id-p nil))
