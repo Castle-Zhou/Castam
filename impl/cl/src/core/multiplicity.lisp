@@ -1016,9 +1016,11 @@
 
 (defun mc-analyze-case
     (context term runtime-p expected-type)
-  (let* ((scrutinee-term (core-case-scrutinee term)))
+  (let* ((scrutinee-term (core-case-scrutinee term))
+         (scrutinee-runtime-p
+           (and runtime-p (not (null (core-case-alternatives term))))))
     (multiple-value-bind (scrutinee-actual scrutinee-usage)
-        (mc-analyze context scrutinee-term runtime-p nil)
+        (mc-analyze context scrutinee-term scrutinee-runtime-p nil)
       (declare (ignore scrutinee-actual))
       (let* ((branch-maps nil)
              (branch-actuals nil))

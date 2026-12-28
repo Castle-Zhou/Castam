@@ -1413,10 +1413,6 @@
                          "expected ',' or '}' after branch, got ~S"
                          (token-lexeme (parser-peek parser)))))))
     (let ((end-token (parser-expect-punctuator parser "}")))
-      (when (null branches)
-        (signal-parser-error
-         parser
-         "match and else! blocks require at least one branch"))
       (values (nreverse branches) end-token))))
 
 (defun parse-match (parser)

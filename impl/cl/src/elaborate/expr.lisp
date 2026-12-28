@@ -1947,6 +1947,19 @@
              (rows (branch-pattern-matrix-rows branches param-count))
              (subject-types (mapcar #'third param-items))
              (subject-values (mapcar #'fourth param-items)))
+        (when (and (null branches)
+                   (not (branch-patterns-covered-p
+                         state subject-types subject-values rows final-depth)))
+          (setf (elaboration-state-definition-coverage-complete-p state) nil)
+          (elaborate-fail
+           :non-exhaustive-pattern
+           "pattern match is not exhaustive"
+           node
+           :span span
+           :details (list :missing-patterns
+                          (missing-branch-pattern-strings
+                           state subject-types subject-values
+                           rows final-depth))))
         (let* ((*branch-compile-threaded-branches*
                  (if threaded-body-p
                      (append branches *branch-compile-threaded-branches*)

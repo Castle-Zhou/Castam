@@ -831,14 +831,17 @@
       "}"
       (fmt-node (surface-do-body node) 0)))
     (surface-match
-     (fmt-block-doc
-      (fconcat
-       (ftext "match ")
-       (fmt-delimited-doc "(" ")" (surface-match-scrutinees node)
-                          :padding :tight)
-       (ftext " {"))
-      "}"
-      (fmt-branch-block-doc (surface-match-branches node))))
+     (let ((branches (surface-match-branches node))
+           (head (fconcat
+                  (ftext "match ")
+                  (fmt-delimited-doc "(" ")" (surface-match-scrutinees node)
+                                     :padding :tight))))
+       (if (null branches)
+           (fconcat head (ftext " {}"))
+           (fmt-block-doc
+            (fconcat head (ftext " {"))
+            "}"
+            (fmt-branch-block-doc branches)))))
     (surface-let
      (let* ((pattern (fmt-node (surface-let-pattern node) 0))
             (value-node (surface-let-value node))
@@ -1071,10 +1074,13 @@
                         :padding :tight :hug-fence-p t))
     (surface-branches
      (if (surface-branches-block-p node)
-         (fmt-block-doc
-          (ftext "{")
-          "}"
-          (fmt-branch-block-doc (surface-branches-branches node)))
+         (let ((branches (surface-branches-branches node)))
+           (if (null branches)
+               (ftext "{}")
+               (fmt-block-doc
+                (ftext "{")
+                "}"
+                (fmt-branch-block-doc branches))))
          (fmt-branch-chain-core (surface-branches-branches node)
                                 :layout :expand)))))
 

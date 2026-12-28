@@ -32,8 +32,12 @@
 
 (defun ensure-else-handler-coverage
     (state context pattern handler-surface subject-type span)
-  (let ((patterns (handler-surface-branch-patterns handler-surface)))
-    (when patterns
+  (let* ((empty-block-p
+           (and (surface-branches-p handler-surface)
+                (surface-branches-block-p handler-surface)
+                (null (surface-branches-branches handler-surface))))
+         (patterns (handler-surface-branch-patterns handler-surface)))
+    (when (or patterns empty-block-p)
       (let* ((subject-value
                (make-sem-neutral-var (kernel-context-depth context)))
              (matrix
@@ -81,28 +85,43 @@
 (defun elaborate-else-handler-core
     (state context pattern handler-surface
      subject-core subject-type subject-value expected-type span)
-  (let ((branches (handler-surface-branches handler-surface)))
-    (if branches
-        (with-elaboration-state-slots
-            state
-            ((elaboration-state-definition-coverage-complete-p
-              (elaboration-state-definition-coverage-complete-p state)))
-          (let ((core
-                  (elaborate-branch-match-check
-                   state context subject-core subject-type
-                   branches span expected-type
-                   :check-exhaustiveness nil)))
-            (ensure-else-handler-coverage
-             state context pattern handler-surface subject-type span)
-            (values core expected-type)))
-        (multiple-value-bind (handler-core handler-type)
-            (elaborate-infer state context handler-surface)
-          (let ((forced (force-semantic-value handler-type)))
-            (unless (sem-pi-group-p forced)
-              (elaborate-fail
-               :not-a-function
-               "else! handler must be a function"
-               handler-surface
+  (let ((branches (handler-surface-branches handler-surface))
+        (empty-block-p
+          (and (surface-branches-p handler-surface)
+               (surface-branches-block-p handler-surface)
+               (null (surface-branches-branches handler-surface)))))
+    (cond
+      (empty-block-p
+       (ensure-else-handler-coverage
+        state context pattern handler-surface subject-type span)
+       (values
+        (elaborate-branch-match-check
+         state context subject-core subject-type
+         nil span expected-type
+         :check-exhaustiveness nil)
+        expected-type))
+      (branches
+       (with-elaboration-state-slots
+           state
+           ((elaboration-state-definition-coverage-complete-p
+             (elaboration-state-definition-coverage-complete-p state)))
+         (let ((core
+                 (elaborate-branch-match-check
+                  state context subject-core subject-type
+                  branches span expected-type
+                  :check-exhaustiveness nil)))
+           (ensure-else-handler-coverage
+            state context pattern handler-surface subject-type span)
+           (values core expected-type))))
+      (t
+       (multiple-value-bind (handler-core handler-type)
+           (elaborate-infer state context handler-surface)
+         (let ((forced (force-semantic-value handler-type)))
+           (unless (sem-pi-group-p forced)
+             (elaborate-fail
+              :not-a-function
+              "else! handler must be a function"
+              handler-surface
                :actual handler-type))
             (let ((binders
                     (core-pi-group-binders (sem-pi-group-term forced))))
@@ -120,7 +139,7 @@
                      :span span)))
               (values
                core
-               (instantiate-pi-result forced (list subject-value)))))))))
+               (instantiate-pi-result forced (list subject-value))))))))))
 
 (defun elaborate-let-else-branches-core
     (state context pattern body-surface else-surface

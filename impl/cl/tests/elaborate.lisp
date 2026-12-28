@@ -1440,7 +1440,34 @@ bad = (a, b) =>
 bad = m =>
   match (m) {
     @Some(x) => x
-  }"))))
+  }")))
+  ;; Empty match on non-empty choice reports :non-exhaustive-pattern with missing patterns
+  (let* ((res (castam:analyze-source "f: List(Char) -> Int
+f = xs =>
+  match (xs) {
+
+  }"))
+         (diags (castam:analysis-result-diagnostics res))
+         (diag (first diags)))
+    (is (= 1 (length diags)))
+    (is (eq :non-exhaustive-pattern (castam:diagnostic-code diag)))
+    (let ((missing (getf (castam::diagnostic-details diag) :missing-patterns)))
+      (is (member "@Nil" missing :test #'string=))
+      (is (some (lambda (p) (search "@Cons" p)) missing))))
+  ;; Empty else! block on refutable let reports :non-exhaustive-pattern with missing patterns
+  (let* ((res (castam:analyze-source "f: Maybe(Int) -> Int
+f = m =>
+  let @Some(x) = m else! {} in
+  x"))
+         (diags (castam:analysis-result-diagnostics res))
+         (diag (first diags)))
+    (is (= 1 (length diags)))
+    (is (eq :non-exhaustive-pattern (castam:diagnostic-code diag)))
+    (is (member "@None" (getf (castam::diagnostic-details diag) :missing-patterns)
+                :test #'string=)))
+  ;; Empty match on Void (0-constructor choice) is exhaustive
+  (elab-ok "absurd: <A: Type>(Void) -> A
+absurd = <A>(v) => match (v) {}"))
 
 (test elaborate-record-spread-update
   (let ((defs "Point = { x: Int, y: Int }

@@ -1546,7 +1546,7 @@
         (format nil "@{ ~{~A~^, ~} }" entries))))
 
 (defun missing-pattern-matrix
-    (state types values matrix next-level &optional (limit 32))
+    (state types values matrix next-level &optional (limit 32) expand-empty-p)
   (when (<= limit 0)
     (return-from missing-pattern-matrix nil))
   (when (some #'semantic-empty-type-p types)
@@ -1556,6 +1556,23 @@
   (when (some #'coverage-irrefutable-row-p matrix)
     (return-from missing-pattern-matrix nil))
   (when (null matrix)
+    (when expand-empty-p
+      (let ((first-type (unwrap-semantic-newtype
+                         (force-semantic-value (first types)))))
+        (when (and (sem-choice-type-p first-type)
+                   (sem-choice-constructor-specs first-type))
+          (let ((tail (make-list (1- (length types)) :initial-element "_")))
+            (return-from missing-pattern-matrix
+              (loop for spec in (sem-choice-constructor-specs first-type)
+                    for idx from 0 below limit
+                    for cname = (core-constructor-spec-name spec)
+                    for arity = (length (eval-choice-payload-types first-type spec))
+                    for pat = (if (zerop arity)
+                                  (format nil "@~A" cname)
+                                  (format nil "@~A(~{~A~^, ~})"
+                                          cname
+                                          (make-list arity :initial-element "_")))
+                    collect (cons pat tail)))))))
     (return-from missing-pattern-matrix
       (list (make-list (length types) :initial-element "_"))))
   (let* ((first-type (unwrap-semantic-newtype
@@ -1794,7 +1811,8 @@
     (state types values matrix next-level &optional (limit 32))
   (handler-case
       (mapcar #'format-missing-pattern-row
-              (missing-pattern-matrix state types values matrix next-level limit))
+              (missing-pattern-matrix
+               state types values matrix next-level limit (null matrix)))
     (error () nil)))
 
 (defun missing-pattern-strings-for-pattern (state context pattern subject-type)
@@ -2887,11 +2905,32 @@
     (state context columns rows result-type-value span)
   (cond
     ((null rows)
-     (elaborate-fail
-      :non-exhaustive-pattern
-      "no branch matches the scrutinee"
-      nil
-      :span span))
+     (let ((empty-col
+             (find-if (lambda (col)
+                        (let ((ft (unwrap-semantic-newtype
+                                   (force-semantic-value (branch-column-type col)))))
+                          (and (sem-choice-type-p ft)
+                               (null (sem-choice-constructor-specs ft)))))
+                      columns)))
+       (if empty-col
+           (let* ((depth (kernel-context-depth context))
+                  (subject-core (branch-column-core empty-col))
+                  (subject-type (branch-column-type empty-col))
+                  (result-term (readback-value result-type-value depth))
+                  (motive (make-case-motive
+                           subject-core subject-type result-term depth span)))
+             (make-core-case
+              :scrutinee subject-core
+              :scrutinee-type (readback-value subject-type depth)
+              :result-type result-term
+              :motive motive
+              :alternatives nil
+              :span span))
+           (elaborate-fail
+            :non-exhaustive-pattern
+            "no branch matches the scrutinee"
+            nil
+            :span span))))
     ((null columns)
      (branch-compile-leaft-row
       state context (first rows) result-type-value))

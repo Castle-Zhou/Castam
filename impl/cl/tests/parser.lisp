@@ -857,8 +857,15 @@ y = 2")))))
     (is (castam::surface-branches-p
          (second (castam::surface-application-arguments node)))))
   (signals castam::parser-error (expr "match () { _ => 0 }"))
-  (signals castam::parser-error (expr "match (x) { }"))
-  (signals castam::parser-error (expr "let @Some(x) = y else! { } in x")))
+  (let ((node (expr "match (x) { }")))
+    (is (castam::surface-match-p node))
+    (is (null (castam::surface-match-branches node))))
+  (let ((node (expr "let @Some(x) = y else! { } in x")))
+    (is (castam::surface-let-p node))
+    (is (castam::surface-let-else-handler-p node))
+    (is (castam::surface-branches-p (castam::surface-let-else-branch node)))
+    (is (castam::surface-branches-block-p (castam::surface-let-else-branch node)))
+    (is (null (castam::surface-branches-branches (castam::surface-let-else-branch node))))))
 
 (test record-spread-update
   (let ((node (expr "{ ...base }")))

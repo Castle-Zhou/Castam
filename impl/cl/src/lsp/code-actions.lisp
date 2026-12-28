@@ -499,7 +499,11 @@ preserving multiline formatting, trailing commas, and indentation."
                before-close
                ""))
          (branch-indent (concatenate 'string close-indent "  "))
-         (open-brace-index (and body-span (lsp-span-start-index source body-span))))
+         (open-brace-index
+           (when (and body-span brace-index)
+             (let ((start (lsp-span-start-index source body-span)))
+               (when (and start (<= start brace-index))
+                 (position #\{ source :start start :end brace-index :from-end t))))))
     (cond
       ((and multiline-p (not existing-p) open-brace-index
             (< open-brace-index brace-index))
