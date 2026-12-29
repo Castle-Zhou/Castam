@@ -7,6 +7,7 @@
   (write-line "Usage:" stream)
   (write-line "  castam run [project-root | file.ctm] [--module NAME] [--entry NAME] [-- ARGS...]" stream)
   (write-line "  castam check [project-root | file.ctm] [--module NAME]" stream)
+  (write-line "  castam export-erased [project-root | file.ctm] [--module NAME] [--entry NAME] [--out FILE]" stream)
   (write-line "  castam test [project-root | file.test.ctm] [--filter SUBSTRING]" stream)
   (write-line "  castam repl [project-root] [--module NAME]" stream)
   (write-line "  castam fmt [--check] <file.ctm | directory>..." stream)
@@ -142,6 +143,127 @@
         (let ((probe (probe-file argument)))
           (and probe (not (uiop:directory-exists-p probe)))))))
 
+(defun cli-parse-export-erased-options (arguments)
+  (let ((root nil)
+        (module nil)
+        (entry nil)
+        (out nil)
+        (index 0))
+    (loop while (< index (length arguments))
+          do (let ((argument (nth index arguments)))
+               (cond
+                 ((string= argument "--module")
+                  (incf index)
+                  (unless (< index (length arguments))
+                    (return-from cli-parse-export-erased-options
+                      (values nil nil nil nil "missing value for --module")))
+                  (setf module (nth index arguments))
+                  (incf index))
+                 ((string= argument "--entry")
+                  (incf index)
+                  (unless (< index (length arguments))
+                    (return-from cli-parse-export-erased-options
+                      (values nil nil nil nil "missing value for --entry")))
+                  (setf entry (nth index arguments))
+                  (incf index))
+                 ((string= argument "--out")
+                  (incf index)
+                  (unless (< index (length arguments))
+                    (return-from cli-parse-export-erased-options
+                      (values nil nil nil nil "missing value for --out")))
+                  (setf out (nth index arguments))
+                  (incf index))
+                 ((and (plusp (length argument))
+                       (char= (char argument 0) #\-))
+                  (return-from cli-parse-export-erased-options
+                    (values nil nil nil nil
+                            (format nil "unknown option ~S" argument))))
+                 ((null root)
+                  (setf root argument)
+                  (incf index))
+                 (t
+                  (return-from cli-parse-export-erased-options
+                    (values nil nil nil nil
+                            (format nil "unexpected argument ~S" argument)))))))
+    (values (or root ".") module entry out nil)))
+
+(defun cli-export-erased (root module entry out output error-output)
+  (let ((result
+          (call-capturing-diagnostic
+           (lambda ()
+             (if (cli-entry-file-p root)
+                 (multiple-value-bind (context diagnostic)
+                     (resolve-entry-file-context root)
+                   (if diagnostic
+                       diagnostic
+                       (multiple-value-bind (checked interface)
+                           (check-project-internal
+                            (getf context :root)
+                            (getf context :module)
+                            (getf context :search-roots))
+                         (if (diagnostic-p checked)
+                             checked
+                             (let* ((manifest-entry (getf context :entry))
+                                    (has-export
+                                      (not (null
+                                            (module-interface-export-core
+                                             interface))))
+                                    (effective-entry
+                                      (or entry
+                                          manifest-entry
+                                          (unless has-export "main")))
+                                    (canonical-module
+                                      (if interface
+                                          (module-interface-name interface)
+                                          (getf context :module)))
+                                    (entry-id
+                                      (when effective-entry
+                                        (format nil "~A:~A"
+                                                canonical-module
+                                                effective-entry))))
+                               (list :checked checked :entry entry-id))))))
+                 (multiple-value-bind (config effective-module effective-roots
+                                              diagnostic)
+                     (resolve-project-check-arguments root module nil)
+                   (if diagnostic
+                       diagnostic
+                       (multiple-value-bind (checked interface)
+                           (check-project-internal
+                            (project-config-root config)
+                            effective-module effective-roots)
+                         (if (diagnostic-p checked)
+                             checked
+                             (let* ((effective-entry
+                                      (or entry
+                                          (project-config-entry config)
+                                          (unless (project-config-manifest-p config)
+                                            "main")))
+                                    (canonical-module
+                                      (if interface
+                                          (module-interface-name interface)
+                                          effective-module))
+                                    (entry-id
+                                      (when effective-entry
+                                        (format nil "~A:~A"
+                                                canonical-module
+                                                effective-entry))))
+                               (list :checked checked :entry entry-id)))))))))))
+    (cond
+      ((diagnostic-p result)
+       (cli-write-diagnostic result error-output)
+       1)
+      (t
+       (let ((checked (getf result :checked))
+             (entry-id (getf result :entry)))
+         (if out
+             (export-erased-program-to-file checked out :entry entry-id)
+             (progn
+               (write-string
+                (export-erased-program-to-string checked :entry entry-id)
+                output)
+               (finish-output output)))
+         0)))))
+
 (defun cli-run-result-code (result output error-output)
   (cond
     ((diagnostic-p result)
@@ -265,6 +387,19 @@
                                         output error-output))
                (cli-check-result-code (analyze-project root :module module)
                                       output error-output)))))
+      ((string= command "export-erased")
+       (multiple-value-bind (root module entry out error)
+           (cli-parse-export-erased-options arguments)
+         (when error
+           (write-line error error-output)
+           (finish-output error-output)
+           (return-from run-cli-command 2))
+         (when (and (cli-entry-file-p root) module)
+           (write-line "--module cannot be used with an entry file"
+                       error-output)
+           (finish-output error-output)
+           (return-from run-cli-command 2))
+         (cli-export-erased root module entry out output error-output)))
       ((string= command "lsp")
        (unless (every (lambda (argument)
                         (string= argument "--stdio"))

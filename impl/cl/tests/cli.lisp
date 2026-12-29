@@ -175,3 +175,27 @@ main = w0 =>
            (is (search "runtime/invalid-argument" error-output)))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test cli-export-erased-command
+  (let* ((root (cli-temp-directory))
+         (out-path (merge-pathnames "out.sexpr" root)))
+    (cli-write-file root "main.ctm" "main: () -> Int = () => 42")
+    (unwind-protect
+         (progn
+           (multiple-value-bind (code output error-output)
+               (cli-run-command (list "export-erased" (namestring root)))
+             (is (= 0 code))
+             (is (equal "" error-output))
+             (is (search "(:erased-program" output))
+             (is (search "(:entry \"main:main\")" output)))
+           (multiple-value-bind (code output error-output)
+               (cli-run-command (list "export-erased" (namestring root)
+                                      "--out" (namestring out-path)))
+             (is (= 0 code))
+             (is (equal "" output))
+             (is (equal "" error-output))
+             (let ((file-text (castam::cli-read-file-string out-path)))
+               (is (search "(:erased-program" file-text))
+               (is (search "(:def \"main:main\"" file-text)))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))

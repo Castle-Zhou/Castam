@@ -1143,3 +1143,57 @@ main: () -> Int = () => count(S(S(Z)))
       (is (castam::erase-context-p extended))
       (is (castam::sem-constructor-p ctor-val))
       (is (null branch-type)))))
+
+(test export-erased-program-sexpr-structure
+  (let* ((checked
+           (elab-ok "MyPair = { x: Int, y: Bool }
+MyChoice = choice { A(Int), B }
+add1: Int -> Int = n => n + 1
+useFloat: Float = 3.14
+mkPair: () -> MyPair = () => { x = 1, y = True }
+mkA: Int -> MyChoice = n => A(n)
+useLet: Int = let a = 10 in a
+matchIt: MyChoice -> Int = c => match (c) { @A(n) => n, @B => 0 }
+main: () -> Int = () => add1(matchIt(mkA(useLet)))"))
+         (sexpr (castam::erased-program->sexpr checked :entry "main:main"))
+         (text (castam::export-erased-program-to-string
+                checked :entry "main:main")))
+    (is (eq :erased-program (first sexpr)))
+    (is (equal '(:version 1) (assoc :version (rest sexpr))))
+    (is (equal '(:entry "main:main") (assoc :entry (rest sexpr))))
+    (is (not (null (assoc :oracles (rest sexpr)))))
+    (is (not (null (assoc :ffi (rest sexpr)))))
+    (let ((layouts (second (assoc :layouts (rest sexpr))))
+          (defs (second (assoc :definitions (rest sexpr)))))
+      (is (not (null (find-if (lambda (l)
+                                (and (eq (first l) :scalar-layout)
+                                     (equal (second l) "std:Int64")))
+                              layouts))))
+      (is (not (null (find-if (lambda (l)
+                                (and (eq (first l) :choice-layout)
+                                     (equal (second l) "std:Nat")
+                                     (eq (third l) :nat)))
+                              layouts))))
+      (is (not (null (find-if (lambda (l)
+                                (and (eq (first l) :choice-layout)
+                                     (equal (second l) "std:Fin")
+                                     (eq (third l) :fin)))
+                              layouts))))
+      (is (not (null (find-if (lambda (l)
+                                (and (eq (first l) :record-layout)
+                                     (equal (second l) "main:MyPair")))
+                              layouts))))
+      (let ((add1-def (find-if (lambda (d)
+                                 (equal (second d) "main:add1"))
+                               defs)))
+        (is (not (null add1-def)))
+        (is (eq :def (first add1-def)))
+        (is (eq :mult (first (third add1-def))))
+        (is (eq :sig-hint (first (fourth add1-def))))
+        (is (eq :lam (first (fifth add1-def))))))
+    (is (stringp text))
+    (is (search "(:erased-program" text))
+    (is (search "(:float-val " text))
+    (is (search "(:ctor " text))
+    (is (search "(:case " text))
+    (is (search "(:let " text))))

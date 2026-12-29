@@ -92,6 +92,9 @@
            #:checked-program-p
            #:checked-program-definitions
            #:checked-program-global-env
+           #:erased-program->sexpr
+           #:export-erased-program-to-string
+           #:export-erased-program-to-file
            #:compare-project-interfaces
            #:interface-difference
            #:interface-difference-p

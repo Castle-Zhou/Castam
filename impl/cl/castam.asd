@@ -57,6 +57,7 @@
                   :components ((:file "primitive-runtime")
                                (:file "value")
                                (:file "erase")
+                               (:file "export-erased")
                                (:file "backend")
                                (:file "scheduler")
                                (:file "oracle")))
