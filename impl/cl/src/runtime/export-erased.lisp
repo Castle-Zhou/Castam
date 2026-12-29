@@ -88,14 +88,16 @@
         (and (= (length ctors) 2)
              (equal names '("FZ" "FS"))))))
 
-(defun export-erased-constructor-layout (spec index total-ctors)
+(defun export-erased-constructor-layout (spec sorted-names total-ctors)
   (let* ((payload-types (core-constructor-spec-payload-types spec))
          (payload-mults (core-constructor-spec-payload-multiplicities spec))
          (unique-id (core-constructor-spec-unique-id spec))
          (tag (cond
                 (unique-id unique-id)
                 ((= total-ctors 1) nil)
-                (t index)))
+                (t (position (core-constructor-spec-name spec)
+                             sorted-names
+                             :test #'string=))))
          (payloads
            (loop for ptype in payload-types
                  for pindex from 0
@@ -128,6 +130,8 @@
       ((and body (core-choice-p body))
        (let* ((ctors (core-choice-constructors body))
               (total (length ctors))
+              (sorted-names (sort (mapcar #'core-constructor-spec-name ctors)
+                                  #'string<))
               (prim-kind (cond
                            ((export-erased-nat-choice-p id body) :nat)
                            ((export-erased-fin-choice-p id body) :fin)
@@ -136,9 +140,8 @@
                id
                prim-kind
                (loop for spec in ctors
-                     for index from 0
                      collect (export-erased-constructor-layout
-                              spec index total)))))
+                              spec sorted-names total)))))
       ((and body (core-newtype-p body))
        (list :newtype-layout
              id
@@ -183,6 +186,18 @@
             (when layout
               (setf (gethash id seen) t)
               (push layout layouts))))))
+    (let ((env-layouts nil))
+      (dolist (env-entry global-env)
+        (when (and (consp env-entry) (core-definition-p (cdr env-entry)))
+          (let* ((def (cdr env-entry))
+                 (id (core-definition-id def)))
+            (when (and id (not (gethash id seen)))
+              (setf (gethash id seen) t)
+              (let ((layout (export-erased-definition-layout def)))
+                (when layout
+                  (push layout env-layouts)))))))
+      (dolist (layout env-layouts)
+        (push layout layouts)))
     (nreverse layouts)))
 
 (defun export-erased-oracle-id (entry)
@@ -192,26 +207,105 @@
     ((and (consp entry) (getf entry :id)) (getf entry :id))
     (t (princ-to-string entry))))
 
-(defun export-erased-collect-oracles (erased-program)
+(defun export-erased-lookup-primitive-op (ops id)
+  (and (hash-table-p ops)
+       (stringp id)
+       (gethash id ops)))
+
+(defun export-erased-lookup-builtin-oracle-spec (id)
+  (when (stringp id)
+    (let ((spec (lookup-builtin-oracle-spec id)))
+      (when (and spec (oracle-spec-runtime-handler-p spec))
+        spec))))
+
+(defun export-erased-oracle-arity (id op spec global-env)
+  (cond
+    (op (castam-primitive-runtime:primitive-op-arity op))
+    (spec
+     (let ((def (and global-env (lookup-core-definition global-env id))))
+       (when (and def (core-definition-signature def))
+         (core-signature-runtime-binder-count
+          (core-definition-signature def)))))))
+
+(defun export-erased-collect-oracle-ids-from-term (term ops record-fn)
+  (typecase term
+    (erased-global
+     (let ((id (erased-global-id term)))
+       (when (or (export-erased-lookup-primitive-op ops id)
+                 (export-erased-lookup-builtin-oracle-spec id))
+         (funcall record-fn id))))
+    (erased-lam
+     (export-erased-collect-oracle-ids-from-term
+      (erased-lam-body term) ops record-fn))
+    (erased-app
+     (export-erased-collect-oracle-ids-from-term
+      (erased-app-function term) ops record-fn)
+     (dolist (arg (erased-app-arguments term))
+       (export-erased-collect-oracle-ids-from-term arg ops record-fn)))
+    (erased-record-value
+     (dolist (entry (erased-record-value-entries term))
+       (export-erased-collect-oracle-ids-from-term entry ops record-fn)))
+    (erased-projection
+     (export-erased-collect-oracle-ids-from-term
+      (erased-projection-object term) ops record-fn))
+    (erased-let
+     (export-erased-collect-oracle-ids-from-term
+      (erased-let-value term) ops record-fn)
+     (export-erased-collect-oracle-ids-from-term
+      (erased-let-body term) ops record-fn))
+    (erased-release
+     (export-erased-collect-oracle-ids-from-term
+      (erased-release-body term) ops record-fn))
+    (erased-constructor
+     (dolist (arg (erased-constructor-arguments term))
+       (export-erased-collect-oracle-ids-from-term arg ops record-fn)))
+    (erased-case
+     (export-erased-collect-oracle-ids-from-term
+      (erased-case-scrutinee term) ops record-fn)
+     (dolist (alt (erased-case-alternatives term))
+       (export-erased-collect-oracle-ids-from-term
+        (erased-case-alternative-body alt) ops record-fn)))
+    (erased-rec-group
+     (dolist (entry (erased-rec-group-entries term))
+       (export-erased-collect-oracle-ids-from-term
+        (erased-rec-entry-body entry) ops record-fn)))
+    (erased-wf-rec
+     (export-erased-collect-oracle-ids-from-term
+      (erased-wf-rec-step term) ops record-fn)
+     (dolist (idx (erased-wf-rec-indices term))
+       (export-erased-collect-oracle-ids-from-term idx ops record-fn)))))
+
+(defun export-erased-collect-oracles (erased-program &optional global-env)
   (let ((ops castam-primitive-runtime:*primitive-runtime-ops*)
         (seen (make-hash-table :test #'equal))
         (result nil))
-    (dolist (entry (erased-program-oracles erased-program))
-      (let ((id (export-erased-oracle-id entry)))
-        (unless (gethash id seen)
-          (setf (gethash id seen) t)
-          (let ((op (and (listp ops)
-                         (find id ops
-                               :key #'castam-primitive-runtime:primitive-op-id
-                               :test #'string=))))
-            (push (list :oracle
-                        id
-                        (when op
-                          (castam-primitive-runtime:primitive-op-arity op))
-                        (when op
-                          (castam-primitive-runtime:primitive-op-semantics-domain op)))
-                  result)))))
+    (flet ((record (id)
+             (unless (gethash id seen)
+               (setf (gethash id seen) t)
+               (let ((op (export-erased-lookup-primitive-op ops id))
+                     (spec (export-erased-lookup-builtin-oracle-spec id)))
+                 (push (list :oracle
+                             id
+                             (export-erased-oracle-arity id op spec global-env)
+                             (when op
+                               (castam-primitive-runtime:primitive-op-semantics-domain op)))
+                       result)))))
+      (dolist (entry (erased-program-oracles erased-program))
+        (record (export-erased-oracle-id entry)))
+      (dolist (edef (erased-program-definitions erased-program))
+        (export-erased-collect-oracle-ids-from-term
+         (erased-definition-body edef) ops #'record)))
     (nreverse result)))
+
+(defun export-erased-entry-kind (checked-program entry)
+  (when (and checked-program (stringp entry))
+    (let* ((global-env (checked-program-global-env checked-program))
+           (def (lookup-core-definition global-env entry)))
+      (when def
+        (let ((declared-type
+                (eval-core (core-definition-signature def) nil global-env)))
+          (when (and declared-type (sem-pi-group-p declared-type))
+            (entry-type-kind declared-type global-env)))))))
 
 (defun export-erased-literal-value->sexpr (value)
   (cond
@@ -296,13 +390,21 @@
 
 (defun erased-program->sexpr (checked-program &key entry erased-program)
   (let* ((erased (or erased-program (erase-program checked-program)))
+         (global-env (checked-program-global-env checked-program))
          (def-table (make-hash-table :test #'equal)))
     (dolist (def (checked-program-definitions checked-program))
       (setf (gethash (core-definition-id def) def-table) def))
+    (dolist (env-entry global-env)
+      (when (and (consp env-entry) (core-definition-p (cdr env-entry)))
+        (let* ((def (cdr env-entry))
+               (id (core-definition-id def)))
+          (unless (gethash id def-table)
+            (setf (gethash id def-table) def)))))
     (list :erased-program
           (list :version *erased-export-schema-version*)
           (list :entry entry)
-          (list :oracles (export-erased-collect-oracles erased))
+          (list :entry-kind (export-erased-entry-kind checked-program entry))
+          (list :oracles (export-erased-collect-oracles erased global-env))
           (list :ffi nil)
           (list :layouts (export-erased-collect-layouts checked-program))
           (list :definitions
