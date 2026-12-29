@@ -1,0 +1,292 @@
+import("utils/sexpr")
+import impl "utils/sexpr"
+@{ toBits } = import("std:float")
+
+mutual {
+  Multiplicity = choice {
+    Default,
+    Affine,
+    Linear,
+    Erased
+  }
+
+  Visibility = choice { Explicit, Implicit }
+
+  BinderRole = choice {
+    NoneRole,
+    Dictionary(interfaceId: String, args: List(CoreTerm)),
+    Proof
+  }
+
+  LiteralValue = choice {
+    IntVal(Int),
+    FloatVal(Float),
+    StringVal(String),
+    CharVal(Char)
+  }
+
+  Binder = {
+    name: Maybe(String),
+    type: CoreTerm,
+    multiplicity: Multiplicity,
+    visibility: Visibility,
+    role: BinderRole
+  }
+
+  Key = { name: String, type: CoreTerm, multiplicity: Multiplicity }
+
+  RecordEntry = { name: String, value: CoreTerm }
+
+  ConstructorSpec = {
+    name: String,
+    uniqueId: Maybe(String),
+    payloadTypes: List(CoreTerm),
+    payloadMultiplicities: List(Multiplicity),
+    proofBinders: List(Binder)
+  }
+
+  CaseAlternative = {
+    constructorName: String,
+    constructorUniqueId: Maybe(String),
+    binders: List(Binder),
+    indexBinders: List(Binder),
+    isImpossible: Bool,
+    body: Maybe(CoreTerm)
+  }
+
+  CoreTerm <- choice {
+    Var(index: Nat),
+    Global(id: String),
+    Universe(level: CoreTerm),
+    PiGroup(
+      binders: List(Binder),
+      result: CoreTerm,
+      isTotal: Bool,
+      resultMultiplicity: Multiplicity,
+      multiplicity: Multiplicity
+    ),
+    LamGroup(params: List(Binder), body: CoreTerm),
+    AppGroup(function: CoreTerm, args: List(CoreTerm)),
+    RecordType(keys: List(Key)),
+    RecordValue(entries: List(RecordEntry)),
+    Projection(expr: CoreTerm, key: String),
+    Let(binder: Binder, value: CoreTerm, body: CoreTerm),
+    Literal(value: LiteralValue),
+    Choice(nominalId: Maybe(String), constructors: List(ConstructorSpec)),
+    Constructor(
+      owner: CoreTerm,
+      name: String,
+      uniqueId: Maybe(String),
+      payloads: List(CoreTerm)
+    ),
+    Case(
+      expr: CoreTerm,
+      type: CoreTerm,
+      resultType: CoreTerm,
+      motive: Maybe(CoreTerm),
+      branches: List(CaseAlternative)
+    )
+  }
+}
+
+mutual {
+  impl ToSexpr(Multiplicity) = {
+    toSexpr =
+      @Default => Sym(":default")
+      <| @Affine => Sym(":affine")
+      <| @Linear => Sym(":linear")
+      <| @Erased => Sym(":erased")
+  }
+
+  impl ToSexpr(Visibility) = {
+    toSexpr = @Explicit => Sym(":explicit") <| @Implicit => Sym(":implicit")
+  }
+
+  impl ToSexpr(BinderRole) = {
+    toSexpr =
+      @NoneRole => Sym("nil")
+      <| @Dictionary(interfaceId, args) =>
+        SList([Sym(":role-data"), toSexpr(interfaceId), toSexpr(args)])
+      <| @Proof => Sym(":proof")
+  }
+
+  impl ToSexpr(LiteralValue) = {
+    toSexpr =
+      @IntVal(n) =>
+        SList([
+          Sym(":literal"),
+          Sym(":integer"),
+          SList([Sym(":scalar"), toSexpr(n)])
+        ])
+      <| @FloatVal(f) =>
+        SList([
+          Sym(":literal"),
+          Sym(":float"),
+          SList([Sym(":float-val"), toSexpr(toBits(f))])
+        ])
+      <| @StringVal(s) =>
+        SList([
+          Sym(":literal"),
+          Sym(":string"),
+          SList([Sym(":scalar"), toSexpr(s)])
+        ])
+      <| @CharVal(c) =>
+        SList([
+          Sym(":literal"),
+          Sym(":character"),
+          SList([Sym(":scalar"), toSexpr(c)])
+        ])
+  }
+
+  impl ToSexpr(Binder) = {
+    toSexpr = binder =>
+      SList([
+        Sym(":binder"),
+        toSexpr(binder.name),
+        toSexpr(binder.type),
+        toSexpr(binder.multiplicity),
+        toSexpr(binder.visibility),
+        toSexpr(binder.role)
+      ])
+  }
+
+  impl ToSexpr(Key) = {
+    toSexpr = key =>
+      SList([
+        Sym(":field"),
+        toSexpr(key.name),
+        toSexpr(key.type),
+        toSexpr(key.multiplicity)
+      ])
+  }
+
+  impl ToSexpr(RecordEntry) = {
+    toSexpr = entry =>
+      SList([Sym(":entry"), toSexpr(entry.name), toSexpr(entry.value)])
+  }
+
+  impl ToSexpr(ConstructorSpec) = {
+    toSexpr = spec =>
+      SList([
+        Sym(":constructor-spec"),
+        toSexpr(spec.name),
+        toSexpr(spec.uniqueId),
+        toSexpr(spec.payloadTypes),
+        toSexpr(spec.payloadMultiplicities),
+        toSexpr(spec.proofBinders)
+      ])
+  }
+
+  impl ToSexpr(CaseAlternative) = {
+    toSexpr = alter =>
+      SList([
+        Sym(":alternative"),
+        toSexpr(alter.constructorName),
+        toSexpr(alter.constructorUniqueId),
+        toSexpr(alter.binders),
+        toSexpr(alter.isImpossible),
+        toSexpr(alter.body),
+        toSexpr(alter.indexBinders)
+      ])
+  }
+
+  impl ToSexpr(CoreTerm) = {
+    toSexpr =
+      @Var(index) => SList([Sym(":var"), toSexpr(index)])
+      <| @Global(id) => SList([Sym(":global"), toSexpr(id)])
+      <| @Universe(level) => SList([Sym(":universe"), toSexpr(level)])
+      <| @PiGroup(binders, result, isTotal, resultMultiplicity, multiplicity) =>
+        SList([
+          Sym(":pi-group"),
+          toSexpr(binders),
+          toSexpr(result),
+          toSexpr(isTotal),
+          toSexpr(resultMultiplicity),
+          toSexpr(multiplicity)
+        ])
+      <| @LamGroup(params, body) =>
+        SList([Sym(":lam-group"), toSexpr(params), toSexpr(body)])
+      <| @AppGroup(function, args) =>
+        SList([Sym(":app-group"), toSexpr(function), toSexpr(args)])
+      <| @RecordType(keys) => SList([Sym(":record-type"), toSexpr(keys)])
+      <| @RecordValue(entries) =>
+        SList([Sym(":record-value"), toSexpr(entries)])
+      <| @Projection(expr, key) =>
+        SList([Sym(":projection"), toSexpr(expr), toSexpr(key)])
+      <| @Let(binder, value, body) =>
+        SList([Sym(":let"), toSexpr(binder), toSexpr(value), toSexpr(body)])
+      <| @Literal(value) => toSexpr(value)
+      <| @Choice(nominalId, constructors) =>
+        SList([Sym(":choice"), toSexpr(nominalId), toSexpr(constructors)])
+      <| @Constructor(owner, name, uniqueId, payloads) =>
+        SList([
+          Sym(":constructor"),
+          toSexpr(owner),
+          toSexpr(name),
+          toSexpr(uniqueId),
+          toSexpr(payloads)
+        ])
+      <| @Case(expr, type, resultType, motive, branches) =>
+        SList([
+          Sym(":case"),
+          toSexpr(expr),
+          toSexpr(type),
+          toSexpr(resultType),
+          toSexpr(motive),
+          toSexpr(branches)
+        ])
+  }
+}
+
+impl Show(Multiplicity) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(Visibility) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(BinderRole) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(LiteralValue) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(Binder) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(Key) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(RecordEntry) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(ConstructorSpec) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(CaseAlternative) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(CoreTerm) = {
+  show = x => show(toSexpr(x))
+}
+
+export {
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  Binder,
+  Key,
+  RecordEntry,
+  ConstructorSpec,
+  CaseAlternative,
+  CoreTerm
+}

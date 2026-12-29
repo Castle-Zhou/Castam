@@ -1,0 +1,177 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectErr,
+  expectAll
+} = import("std:test")
+@{
+  Sexpr,
+  LexErrPayload,
+  LexErr,
+  ParseErrPayload,
+  ParseErr,
+  tokenize,
+  parseSexpr
+} = import("utils/sexpr")
+import impl "utils/sexpr"
+
+expectParsed: (String, String) -> TestResult
+expectParsed = (input, expected) =>
+  match (parseSexpr(input)) {
+    @Ok(s) => expectEq(show(s), expected),
+    @Err(e) => expectEq("ERR: " + show(e), expected)
+  }
+
+expectParseErr: (String, ParseErrPayload, Nat, Nat) -> TestResult
+expectParseErr = (input, expectedPayload, expectedLine, expectedCol) =>
+  match (parseSexpr(input)) {
+    @Ok(s) => expectEq("OK: " + show(s), "ERR: " + show(expectedPayload)),
+    @Err(e) =>
+      expectAll([
+        expectEq(show(e.payload), show(expectedPayload)),
+        expectEq(e.line, expectedLine),
+        expectEq(e.col, expectedCol)
+      ])
+  }
+
+tests: List(Test) = [
+  suite(
+    "sexpr",
+    [
+      suite(
+        "atoms",
+        [
+          test(
+            "symbols and keywords",
+            () =>
+              expectAll([
+                expectParsed(":var", ":var"),
+                expectParsed("NIL", "NIL"),
+                expectParsed("T", "T"),
+                expectParsed(":pi-group", ":pi-group")
+              ])
+          ),
+          test(
+            "integers including negative and 64-bit",
+            () =>
+              expectAll([
+                expectParsed("0", "0"),
+                expectParsed("42", "42"),
+                expectParsed("-123", "-123"),
+                expectParsed("4614256656552045848", "4614256656552045848")
+              ])
+          ),
+          test(
+            "strings and escapes",
+            () =>
+              expectAll([
+                expectParsed("\"hello\"", "\"hello\""),
+                expectParsed(
+                  "\"a\\\"b\\\\c\\nd\\te\\rf\"",
+                  show("a\"b\\c\nd\te\rf")
+                ),
+                expectParsed("\"\"", "\"\"")
+              ])
+          ),
+          test(
+            "char literals",
+            () =>
+              expectAll([
+                expectParsed("#\\a", "'a'"),
+                expectParsed("#\\Space", "' '"),
+                expectParsed("#\\Newline", "'\\n'"),
+                expectParsed("#\\Tab", "'\\t'"),
+                expectParsed("#\\Return", show('\r')),
+                expectParsed("#\\(", "'('"),
+                expectParsed("#\\)", "')'"),
+                expectParsed("#\\\"", show('"')),
+                expectParsed("#\\;", "';'")
+              ])
+          )
+        ]
+      ),
+      suite(
+        "lists and comments",
+        [
+          test(
+            "empty and nested lists",
+            () =>
+              expectAll([
+                expectParsed("()", "()"),
+                expectParsed("(:var 0)", "(:var 0)"),
+                expectParsed(
+                  "(:pi-group ((:binder NIL (:global \"std:Int\") :default :explicit NIL NIL)) (:global \"std:Bool\") T :default :default)",
+                  "(:pi-group ((:binder NIL (:global \"std:Int\") :default :explicit NIL NIL)) (:global \"std:Bool\") T :default :default)"
+                )
+              ])
+          ),
+          test(
+            "whitespace and line comments",
+            () =>
+              expectParsed(
+                "  ; header comment\n  (:app-group ; inline\n    (:global \"std:add\")\n    ((:literal :integer (:scalar 1))\n     (:literal :float (:float-val 4614256656552045848))))\n",
+                "(:app-group (:global \"std:add\") ((:literal :integer (:scalar 1)) (:literal :float (:float-val 4614256656552045848))))"
+              )
+          ),
+          test(
+            "tokenize tracks line and col",
+            () =>
+              match (tokenize("(:var\n  0)")) {
+                @Ok(toks) =>
+                  match (toks) {
+                    @Cons(t0, @Cons(t1, @Cons(t2, @Cons(t3, @Nil)))) =>
+                      expectAll([
+                        expectEq(t0.line, 1),
+                        expectEq(t0.col, 1),
+                        expectEq(t1.line, 1),
+                        expectEq(t1.col, 2),
+                        expectEq(t2.line, 2),
+                        expectEq(t2.col, 3),
+                        expectEq(t3.line, 2),
+                        expectEq(t3.col, 4)
+                      ]),
+                    _ => expectEq(length(toks), 4)
+                  },
+                @Err(e) => expectEq("ERR: " + show(e), "ok")
+              }
+          )
+        ]
+      ),
+      suite(
+        "errors",
+        [
+          test(
+            "rejects malformed inputs",
+            () =>
+              expectAll([
+                expectParseErr("", UnexpectedEof, 1, 1),
+                expectParseErr("   ; only comment\n", UnexpectedEof, 2, 1),
+                expectParseErr(")", UnexpectedRightParen, 1, 1),
+                expectParseErr("(:var 0", UnterminatedList, 1, 1),
+                expectParseErr(
+                  "(:var 0) extra",
+                  UnexpectedTrailingToken,
+                  1,
+                  10
+                ),
+                expectParseErr("\"unterminated", Lex(UnterminatedString), 1, 1),
+                expectParseErr("\"bad\\", Lex(UnterminatedEscape), 1, 5),
+                expectParseErr("#\\", Lex(MissingCharLiteral), 1, 1),
+                expectParseErr(
+                  "#\\UnknownChar",
+                  Lex(UnknownCharLiteral("UnknownChar")),
+                  1,
+                  1
+                )
+              ])
+          )
+        ]
+      )
+    ]
+  )
+]
+
+export { tests }

@@ -1,0 +1,378 @@
+@{ join, fromChars, toChars } = import("std:string")
+@{ isSpace } = import("std:char")
+@{ parseInt = parse } = import("std:int")
+
+Sexpr <- choice {
+  Sym(String),
+  Str(String),
+  IntAtom(Int),
+  CharAtom(Char),
+  SList(List(Sexpr))
+}
+
+ToSexpr = interface (A: Type) => { toSexpr: A -> Sexpr }
+
+showSexpr: Sexpr -> String
+showSexpr <-
+  @Sym(s) => s
+  <| @Str(s) => show(s)
+  <| @IntAtom(n) => show(n)
+  <| @CharAtom(c) => show(c)
+  <| @SList(list) => "(" + join(map(list, showSexpr), " ") + ")"
+
+impl Show(Sexpr) = {
+  show = showSexpr
+}
+
+impl ToSexpr(Sexpr) = {
+  toSexpr = `_`
+}
+
+impl ToSexpr(Bool) = {
+  toSexpr = @True => Sym("t") <| @False => Sym("nil")
+}
+
+impl ToSexpr(Int) = {
+  toSexpr = `IntAtom(_)`
+}
+
+impl ToSexpr(Nat) = {
+  toSexpr = `IntAtom(natToInt(_))`
+}
+
+impl ToSexpr(Char) = {
+  toSexpr = `CharAtom(_)`
+}
+
+impl ToSexpr(String) = {
+  toSexpr = `Str(_)`
+}
+
+impl <A: Type | ToSexpr(A)> ToSexpr(Maybe(A)) = {
+  toSexpr = @None => Sym("nil") <| @Some(x) => toSexpr(x)
+}
+
+impl <A: Type | ToSexpr(A)> ToSexpr(List(A)) = {
+  toSexpr = xs => SList(map(xs, toSexpr))
+}
+
+// lexer & parser
+
+TokenKind = choice {
+  LBracket,
+  RBracket,
+  StringTok(String),
+  CharTok(Char),
+  IntTok(Int),
+  SymTok(String)
+}
+
+Token = { kind: TokenKind, line: Nat, col: Nat }
+
+LexErrPayload = choice {
+  UnterminatedString,
+  UnterminatedEscape,
+  MissingCharLiteral,
+  UnknownCharLiteral(text: String)
+}
+
+LexErr = { payload: LexErrPayload, line: Nat, col: Nat }
+
+ParseErrPayload = choice {
+  Lex(LexErrPayload),
+  UnexpectedEof,
+  UnterminatedList,
+  UnexpectedRightParen,
+  UnexpectedTrailingToken
+}
+
+ParseErr = { payload: ParseErrPayload, line: Nat, col: Nat }
+
+LexState = { chars: List(Char), line: Nat, col: Nat }
+
+showPos: (Nat, Nat) -> String
+showPos = (line, col) => show(line) + ":" + show(col)
+
+showLexErrPayload: LexErrPayload -> String
+showLexErrPayload <-
+  @UnterminatedString => "unterminated string literal"
+  <| @UnterminatedEscape => "unterminated escape sequence"
+  <| @MissingCharLiteral => "expected character after #\\"
+  <| @UnknownCharLiteral(text) => "unknown char literal #\\" + text
+
+showParseErrPayload: ParseErrPayload -> String
+showParseErrPayload <-
+  @Lex(err) => showLexErrPayload(err)
+  <| @UnexpectedEof => "unexpected end of input"
+  <| @UnterminatedList => "unterminated list"
+  <| @UnexpectedRightParen => "unexpected ')'"
+  <| @UnexpectedTrailingToken => "unexpected trailing token"
+
+impl Show(LexErrPayload) = {
+  show = showLexErrPayload
+}
+
+impl Show(LexErr) = {
+  show = err =>
+    showPos(err.line, err.col) + ": " + showLexErrPayload(err.payload)
+}
+
+impl Show(ParseErrPayload) = {
+  show = showParseErrPayload
+}
+
+impl Show(ParseErr) = {
+  show = err =>
+    showPos(err.line, err.col) + ": " + showParseErrPayload(err.payload)
+}
+
+mkLexErr: (LexErrPayload, Nat, Nat) -> LexErr
+mkLexErr = (payload, line, col) => { payload = payload, line = line, col = col }
+
+mkParseErr: (ParseErrPayload, Nat, Nat) -> ParseErr
+mkParseErr = (payload, line, col) => {
+  payload = payload,
+  line = line,
+  col = col
+}
+
+lexerAdvance: (Char, LexState) -> LexState
+lexerAdvance = (c, lexer) =>
+  if c == '\n' then
+    { ...lexer, line = lexer.line + 1, col = 1 }
+  else
+    { ...lexer, col = lexer.col + 1 }
+
+isDelim: Char -> Bool
+isDelim = c => isSpace(c) || c == '(' || c == ')' || c == ';' || c == '"'
+
+skipLineComment: LexState -> LexState
+skipLineComment <- lexer =>
+  match (lexer.chars) {
+    @Nil => lexer,
+    @Cons(c, rest) =>
+      let next = lexerAdvance(c, { ...lexer, chars = rest }) in
+      if c == '\n' then next else skipLineComment(next)
+  }
+
+skipWhiteSpaces: LexState -> LexState
+skipWhiteSpaces <- lexer =>
+  match (lexer.chars) {
+    @Nil => lexer,
+    @Cons(c, rest) =>
+      if isSpace(c) then
+        skipWhiteSpaces(lexerAdvance(c, { ...lexer, chars = rest }))
+      else if c == ';' then
+        skipWhiteSpaces(skipLineComment(lexer))
+      else
+        lexer
+  }
+
+lexString: (LexState, List(Char), Nat, Nat) ->
+  Result({ value: String, state: LexState }, LexErr)
+lexString <- (st, acc, startLine, startCol) =>
+  match (st.chars) {
+    @Nil => Err(mkLexErr(UnterminatedString, startLine, startCol)),
+    @Cons('"', rest) =>
+      Ok({
+        value = fromChars(reverse(acc)),
+        state = lexerAdvance('"', { ...st, chars = rest })
+      }),
+    @Cons('\\', @Nil) => Err(mkLexErr(UnterminatedEscape, st.line, st.col)),
+    @Cons('\\', @Cons(esc, rest)) =>
+      let ch = match (esc) {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        '"' => '"',
+        '\\' => '\\',
+        other => other
+      } in
+      let next = lexerAdvance(
+        esc,
+        lexerAdvance('\\', { ...st, chars = rest })
+      ) in
+      lexString(next, Cons(ch, acc), startLine, startCol),
+    @Cons(c, rest) =>
+      lexString(
+        lexerAdvance(c, { ...st, chars = rest }),
+        Cons(c, acc),
+        startLine,
+        startCol
+      )
+  }
+
+lexAtom: (LexState, List(Char)) -> { text: String, state: LexState }
+lexAtom <- (st, acc) =>
+  match (st.chars) {
+    @Nil => { text = fromChars(reverse(acc)), state = st },
+    @Cons(c, rest) =>
+      if isDelim(c) then
+        { text = fromChars(reverse(acc)), state = st }
+      else
+        lexAtom(lexerAdvance(c, { ...st, chars = rest }), Cons(c, acc))
+  }
+
+lexChar: (LexState, Nat, Nat) ->
+  Result({ value: Char, state: LexState }, LexErr)
+lexChar = (st, startLine, startCol) =>
+  match (st.chars) {
+    @Nil => Err(mkLexErr(MissingCharLiteral, startLine, startCol)),
+    @Cons(c, rest) =>
+      let @{ text, next = state } = lexAtom(
+        lexerAdvance(c, { ...st, chars = rest }),
+        [c]
+      ) in
+      match (text) {
+        "Space" => Ok({ value = ' ', state = next }),
+        "Newline" => Ok({ value = '\n', state = next }),
+        "Tab" => Ok({ value = '\t', state = next }),
+        "Return" => Ok({ value = '\r', state = next }),
+        other =>
+          match (toChars(other)) {
+            @Cons(single, @Nil) => Ok({ value = single, state = next }),
+            _ => Err(mkLexErr(UnknownCharLiteral(other), startLine, startCol))
+          }
+      }
+  }
+
+lexLoop: (LexState, List(Token)) ->
+  Result({ tokens: List(Token), endLine: Nat, endCol: Nat }, LexErr)
+lexLoop <- (st0, acc) =>
+  let st = skipWhiteSpaces(st0) in
+  match (st.chars) {
+    @Nil => Ok({ tokens = reverse(acc), endLine = st.line, endCol = st.col }),
+    @Cons('(', rest) =>
+      let tok = { kind = LBracket, line = st.line, col = st.col } as Token in
+      lexLoop(lexerAdvance('(', { ...st, chars = rest }), Cons(tok, acc)),
+    @Cons(')', rest) =>
+      let tok = { kind = RBracket, line = st.line, col = st.col } as Token in
+      lexLoop(lexerAdvance(')', { ...st, chars = rest }), Cons(tok, acc)),
+    @Cons('"', rest) =>
+      let startLine = st.line in
+      let startCol = st.col in
+      let afterOpen = lexerAdvance('"', { ...st, chars = rest }) in
+      match (lexString(afterOpen, Nil, startLine, startCol)) {
+        @Err(e) => Err(e),
+        @Ok(@{ value, next = state }) =>
+          let tok = {
+            kind = StringTok(value),
+            line = startLine,
+            col = startCol
+          } as Token in
+          lexLoop(next, Cons(tok, acc))
+      },
+    @Cons('#', @Cons('\\', rest)) =>
+      let startLine = st.line in
+      let startCol = st.col in
+      let afterPrefix = lexerAdvance(
+        '\\',
+        lexerAdvance('#', { ...st, chars = rest })
+      ) in
+      match (lexChar(afterPrefix, startLine, startCol)) {
+        @Err(e) => Err(e),
+        @Ok(@{ value, next = state }) =>
+          let tok = {
+            kind = CharTok(value),
+            line = startLine,
+            col = startCol
+          } as Token in
+          lexLoop(next, Cons(tok, acc))
+      },
+    _ =>
+      let startLine = st.line in
+      let startCol = st.col in
+      let @{ text, next = state } = lexAtom(st, Nil) in
+      let kind = match (parseInt(text)) {
+        @Some(n) => IntTok(n) as TokenKind,
+        @None => SymTok(text) as TokenKind
+      } in
+      let tok = { kind = kind, line = startLine, col = startCol } as Token in
+      lexLoop(next, Cons(tok, acc))
+  }
+
+tokenize: String -> Result(List(Token), LexErr)
+tokenize = source =>
+  match (lexLoop({ chars = toChars(source), line = 1, col = 1 }, Nil)) {
+    @Err(e) => Err(e),
+    @Ok(@{ tokens, endLine, endCol }) => Ok(tokens)
+  }
+
+ParseResult = (A: Type) => Result({ value: A, rest: List(Token) }, ParseErr)
+
+mutual {
+  parseListTokens: (List(Token), Nat, Nat, Nat, Nat, List(Sexpr)) ->
+    ParseResult(List(Sexpr))
+  parseListTokens <- (tokens, startLine, startCol, eofLine, eofCol, acc) =>
+    match (tokens) {
+      @Nil => Err(mkParseErr(UnterminatedList, startLine, startCol)),
+      @Cons(tok, rest) =>
+        match (tok.kind) {
+          @RBracket => Ok({ value = reverse(acc), rest = rest }),
+          _ =>
+            match (parseOneToken(tokens, eofLine, eofCol)) {
+              @Err(e) => Err(e),
+              @Ok(@{ item = value, next = rest }) =>
+                parseListTokens(
+                  next,
+                  startLine,
+                  startCol,
+                  eofLine,
+                  eofCol,
+                  Cons(item, acc)
+                )
+            }
+        }
+    }
+
+  parseOneToken: (List(Token), Nat, Nat) -> ParseResult(Sexpr)
+  parseOneToken <- (tokens, eofLine, eofCol) =>
+    match (tokens) {
+      @Nil => Err(mkParseErr(UnexpectedEof, eofLine, eofCol)),
+      @Cons(tok, rest) =>
+        match (tok.kind) {
+          @LBracket =>
+            match (
+              parseListTokens(rest, tok.line, tok.col, eofLine, eofCol, Nil)
+            ) {
+              @Err(e) => Err(e),
+              @Ok(@{ items = value, next = rest }) =>
+                Ok({ value = SList(items), rest = next })
+            },
+          @RBracket => Err(mkParseErr(UnexpectedRightParen, tok.line, tok.col)),
+          @StringTok(s) => Ok({ value = Str(s), rest = rest }),
+          @CharTok(c) => Ok({ value = CharAtom(c), rest = rest }),
+          @IntTok(n) => Ok({ value = IntAtom(n), rest = rest }),
+          @SymTok(s) => Ok({ value = Sym(s), rest = rest })
+        }
+    }
+}
+
+parseSexpr: String -> Result(Sexpr, ParseErr)
+parseSexpr = source =>
+  match (lexLoop({ chars = toChars(source), line = 1, col = 1 }, Nil)) {
+    @Err(e) => Err(mkParseErr(Lex(e.payload), e.line, e.col)),
+    @Ok(@{ tokens, endLine, endCol }) =>
+      match (parseOneToken(tokens, endLine, endCol)) {
+        @Err(e) => Err(e),
+        @Ok(@{ value, rest }) =>
+          match (rest) {
+            @Nil => Ok(value),
+            @Cons(tok, _) =>
+              Err(mkParseErr(UnexpectedTrailingToken, tok.line, tok.col))
+          }
+      }
+  }
+
+export {
+  Sexpr,
+  ToSexpr,
+  TokenKind,
+  Token,
+  LexErrPayload,
+  LexErr,
+  ParseErrPayload,
+  ParseErr,
+  tokenize,
+  parseSexpr
+}

@@ -1,0 +1,6 @@
+export {
+  name = "castam",
+  root = "src",
+  main = "main.ctm",
+  entry = "main"
+}
