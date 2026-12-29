@@ -32,7 +32,40 @@ lst: List(Int) = [1, 2, 3]
 
 没有期望类型时，`[ ... ]` 会被推导成列表，即 `List(A)`。没有期望类型的空列表会报错。
 
-数组字面量只能用于创建值，不能用于模式匹配。
+对于 `List(A)` 和 `Vect(n, A)`，序列字面量还支持在末尾使用 `...tail` 展开尾部，等价于嵌套调用 `Cons`（例如 `[car, ...cdr]` 等价于 `Cons(car, cdr)`，`[a, b, ...rest]` 等价于 `Cons(a, Cons(b, rest))`）：
+
+```ctm
+xs: List(Int) = [3, 4]
+ys: List(Int) = [1, 2, ...xs] // [1, 2, 3, 4]
+
+v2: Vect(2, Int) = [2, 3]
+v3: Vect(3, Int) = [1, ...v2] // 长度自动加 1
+```
+
+`...tail` 只能出现在序列末尾，是 `Cons` 的语法糖，仅支持 `List` 和 `Vect`，不能用于 `Array`。
+
+相应地，模式匹配中 `List` 和 `Vect` 也支持镜像写法 `@[...]`（作为 `Nil` / `Cons` 嵌套的语法糖），同样支持尾部 `...rest` 与命名模式 `xs @ [a, ...rest]`，并保留 `Vect` 的长度精化与穷尽检查：
+
+```ctm
+// @[]           等价于 @Nil
+// @[a, b]       等价于 @Cons(a, @Cons(b, @Nil))
+// @[a, ...rest] 等价于 @Cons(a, rest)
+lexStep: List(Char) -> Int
+lexStep = xs =>
+  match (xs) {
+    @[] => 0,
+    @['"', ...rest] => 1,
+    @['\\', esc, ...rest] => 2,
+    @[c, ...rest] => 3
+  }
+
+sum2: Vect(2, Int) -> Int
+sum2 = v => match (v) {
+  @[a, b] => a + b
+}
+```
+
+底层原语 `Array` 没有 `Nil` / `Cons` 构造子，不支持 `[ ... ]` 或 `@[ ... ]` 模式匹配。
 
 ## 神谕 API
 

@@ -47,7 +47,7 @@ TypeUniverse: (i: Nat) -> TypeUniverse(S(i))
 
 `Float` 采用 IEEE-754 binary64；`Float64` 是 `Float` 的别名。`Float32` 采用 IEEE-754 binary32。浮点除零按 IEEE-754 返回带符号无穷或 NaN，不报运行时错误。`NaN` 的比较与相等、`+0.0` 与 `-0.0` 的行为按 IEEE-754 规则定义。prelude 已经提供 `Ord(Float)` 和 `Ord(Float32)` 实例，其 `less` 直接用底层 `<`：由于 `NaN` 下 `<` 双向为假且 `==` 为假，这不是数学意义上的全序，调用方遇到 `NaN` 时需自行处理。
 
-`Char` 表示 Unicode 标量值，是内建原语类型，不是 `newtype String`。字符字面量用单引号，例如 `'a'`，支持 `\n`、`\t`、`\\`、`\'`、`\"` 转义。`String` 表示不可变字符串。两者之间通过 `std:string` 的 `toChars` / `fromChars` 转换，不能用 `as`。长度、下标、切片、空白和格式化等规则由编译器中的版本化神谕语义表（`*oracle-semantics-versions*`，当前版本标识 `:string-code-point-v1`、`:ieee-binary64-v1`、`:splitmix64-v1`、`:effect-random-v1`）固定并驱动运行时行为，具体契约写在下面对应段落中。
+`Char` 表示 Unicode 标量值，是内建原语类型，不是 `newtype String`。字符字面量用单引号，例如 `'a'`，支持 `\n`、`\r`、`\t`、`\0`、`\\`、`\'`、`\"` 转义。`String` 表示不可变字符串。两者之间通过 `std:string` 的 `toChars` / `fromChars` 转换，不能用 `as`。长度、下标、切片、空白和格式化等规则由编译器中的版本化神谕语义表（`*oracle-semantics-versions*`，当前版本标识 `:string-code-point-v1`、`:ieee-binary64-v1`、`:splitmix64-v1`、`:effect-random-v1`）固定并驱动运行时行为，具体契约写在下面对应段落中。
 
 字符串与位置的横向单位要分清三套约定：`std:string` 的 `length` 和 `charAt`/`substring` 使用 **Unicode 码点**（0 起始下标）；编译器内部源码 `span` 使用 **1 起始行号与 1 起始码点列号**；LSP 线协议的 `position.character` 使用 **0 起始 UTF-16 code unit**（LSP 层在两者之间做显式双向换算，遇到 emoji 等增补平面字符时码点宽为 1、UTF-16 宽为 2）。
 

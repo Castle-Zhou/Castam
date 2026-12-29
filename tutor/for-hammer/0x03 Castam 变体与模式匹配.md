@@ -131,17 +131,128 @@ addComb: { x: Int, y: Int } -> Int = (point @ { x, y }) => point.x + point.y
 组合字段也可以递归嵌套模式，并且沿用“模式在左、被匹配对象在右”的方向：
 
 ```ctm
-swap: { x: Int, y: Int } -> { x: Int, y: Int } = @{ a = x, b = y } => {
-  x = b,
-  y = a
-}
+swap: { x: Int, y: Int } -> { x: Int, y: Int } =
+  @{ a = x, b = y } => { x = b, y = a }
 
 firstOf: { value: MaybeInt, next: Int } -> Int =
   @{ @Some(x) = value, next } => x
   <| @{ @None = value, next } => next
 ```
 
-组合字段写 `pattern = key` 时，字段 `key` 的值按 `pattern` 匹配。省略 `= key` 时，`key` 简写为同名变量绑定（等价于 `key = key`）。`name @ key` 是重命名的简写，等价于 `name = key`，例如上面的 `swap` 也可以写成 `(@{ a @ x, b @ y })`。字段的 `pattern` 也可以是命名模式，例如 `whole @ Some(x) = value` 同时把整个字段值绑定到 `whole` 并解构出 `x`；`_ = ignored` 则忽略字段。
+组合字段写 `pattern = key` 时，字段 `key` 的值按 `pattern` 匹配。省略 `= key` 时，`key` 简写为同名变量绑定（等价于 `key = key`）。`name @ key` 是重命名的简写，等价于 `name = key`，例如上面的 `swap` 也可以写成 `(@{ a @ x, b @ y })`。字段的 `pattern` 也可以是命名模式，例如 `whole @ Some(x) = value` 同时把整个字段值绑定到 `whole` 并解构出 `x`，`_ = ignored` 则忽略字段。
+
+### 字面量匹配
+
+字面量匹配允许整数、字符和字符串字面量直接出现在模式中，用于匹配具体的常量值：
+
+```ctm
+isZero: Int -> Bool
+isZero = n =>
+  match (n) {
+    0 => True,
+    _ => False
+  }
+
+greet: String -> String
+greet = lang =>
+  match (lang) {
+    "zh" => "你好",
+    "en" => "Hello",
+    _ => "Hi"
+  }
+```
+
+浮点字面量不支持模式匹配；`Bool` 本身是变体类型，继续使用 `@True` / `@False`。
+
+### 范围匹配
+
+范围匹配允许用 `a..b` 闭区间来匹配整数或字符的范围：
+
+```ctm
+isByteRange: Int -> Bool
+isByteRange = n =>
+  match (n) {
+    0..255 => True,
+    _ => False
+  }
+
+isCapital: Char -> Bool
+isCapital = c =>
+  match (c) {
+    'A'..'Z' => True,
+    _ => False
+  }
+```
+
+字符串字面量不支持范围匹配。
+
+也可以省略下界或上界，写出半开放区间 `..b`（`<= b`）和 `a..`（`>= a`）。当区间和单点合并后覆盖整个值域时，编译器会直接判定为穷尽，不需要额外的 `_` 兜底：
+
+```ctm
+Sign = choice { Minus, Zero, Plus }
+
+sign: Int -> Sign
+sign = n =>
+  match (n) {
+    ..-1 => Minus,
+    0 => Zero,
+    1.. => Plus
+  }
+```
+
+范围模式也可以嵌套在构造子模式中，配合命名模式同时取出值：
+
+```ctm
+absMaybe: MaybeInt -> Int
+absMaybe = m =>
+  match (m) {
+    @Some(x @ ..-1) => -x,
+    @Some(x @ 0..) => x,
+    @None => 0
+  }
+```
+
+### 或模式
+
+或模式允许在同一个分支中匹配多个备选模式，模式之间用 `|` 分隔：
+
+```ctm
+isVowel: Char -> Bool
+isVowel = c =>
+  match (c) {
+    'a' | 'e' | 'i' | 'o' | 'u' => True,
+    _ => False
+  }
+
+isAlphabet: Char -> Bool
+isAlphabet = c =>
+  match (c) {
+    'a'..'z' | 'A'..'Z' => True,
+    _ => False
+  }
+```
+
+或模式也可以用在构造子模式内部或构造子分支之间，如果备选模式包含变量绑定，所有分支必须绑定相同的变量名集合：
+
+```ctm
+isLuckyNumber: MaybeInt -> Bool
+isLuckyNumber = m =>
+  match (m) {
+    @Some(0 | 42) => True,
+    @Some(_) => False,
+    @None => False
+  }
+
+EitherInt = choice { Left(Int), Right(Int) }
+
+unwrapEither: EitherInt -> Int
+unwrapEither = e =>
+  match (e) {
+    @Left(x) | @Right(x) => x
+  }
+```
+
+> 提示：字面量与范围模式本身不带 `@`，但在命名模式中仍需使用 `name @ pat` 来绑定整个值；当命名模式内部是或模式时，需要用括号包住或模式，例如 `ch @ ('a' | 'b')`。
 
 ### 模式绑定
 
