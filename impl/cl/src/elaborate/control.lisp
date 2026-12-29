@@ -378,7 +378,7 @@
      :threaded-let-outside-do
      "let! is only allowed directly inside a do block"
      node))
-  (when (pattern-contains-constructor-p (surface-let-pattern node))
+  (when (pattern-contains-refutable-p (surface-let-pattern node))
     (return-from elaborate-let-node
       (if expected-type
           (elaborate-let-constructor-check

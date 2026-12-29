@@ -219,6 +219,7 @@
 (defun pattern-contains-constructor-p (pattern)
   (cond
     ((surface-constructor-pattern-p pattern) t)
+    ((surface-list-pattern-p pattern) t)
     ((surface-named-pattern-p pattern)
      (pattern-contains-constructor-p
       (surface-named-pattern-pattern pattern)))
@@ -227,6 +228,474 @@
              (pattern-contains-constructor-p
               (surface-record-pattern-entry-pattern entry)))
            (surface-record-pattern-entries pattern)))
+    ((surface-or-pattern-p pattern)
+     (some #'pattern-contains-constructor-p
+           (surface-or-pattern-alternatives pattern)))
+    (t nil)))
+
+(defun pattern-contains-refutable-p (pattern)
+  (cond
+    ((or (surface-constructor-pattern-p pattern)
+         (surface-list-pattern-p pattern)
+         (surface-literal-pattern-p pattern)
+         (surface-range-pattern-p pattern)
+         (surface-or-pattern-p pattern))
+     t)
+    ((surface-named-pattern-p pattern)
+     (pattern-contains-refutable-p
+      (surface-named-pattern-pattern pattern)))
+    ((surface-record-pattern-p pattern)
+     (some (lambda (entry)
+             (pattern-contains-refutable-p
+              (surface-record-pattern-entry-pattern entry)))
+           (surface-record-pattern-entries pattern)))
+    (t nil)))
+
+;;; List-pattern desugaring, or-pattern expansion, and scalar literal/range helpers
+
+(defun desugar-list-pattern (pattern)
+  "Recursively desugar `surface-list-pattern` (`@[]`, `@[a, b]`, `@[a, ...rest]`)
+into nested `Nil`/`Cons` `surface-constructor-pattern` nodes."
+  (cond
+    ((surface-list-pattern-p pattern)
+     (let* ((span (surface-list-pattern-span pattern))
+            (elements (mapcar #'desugar-list-pattern
+                              (surface-list-pattern-elements pattern)))
+            (tail (if (surface-list-pattern-tail pattern)
+                      (desugar-list-pattern (surface-list-pattern-tail pattern))
+                      (make-surface-constructor-pattern
+                       :name "Nil"
+                       :arguments nil
+                       :span span))))
+       (dolist (el (reverse elements) tail)
+         (setf tail
+               (make-surface-constructor-pattern
+                :name "Cons"
+                :arguments (list el tail)
+                :span span)))))
+    ((surface-named-pattern-p pattern)
+     (make-surface-named-pattern
+      :name (surface-named-pattern-name pattern)
+      :pattern (desugar-list-pattern (surface-named-pattern-pattern pattern))
+      :span (surface-named-pattern-span pattern)))
+    ((surface-constructor-pattern-p pattern)
+     (make-surface-constructor-pattern
+      :name (surface-constructor-pattern-name pattern)
+      :arguments (mapcar #'desugar-list-pattern
+                         (surface-constructor-pattern-arguments pattern))
+      :proof-arguments (mapcar #'desugar-list-pattern
+                               (surface-constructor-pattern-proof-arguments pattern))
+      :span (surface-constructor-pattern-span pattern)))
+    ((surface-record-pattern-p pattern)
+     (make-surface-record-pattern
+      :entries (mapcar (lambda (entry)
+                         (make-surface-record-pattern-entry
+                          :key (surface-record-pattern-entry-key entry)
+                          :pattern (desugar-list-pattern
+                                    (surface-record-pattern-entry-pattern entry))
+                          :span (surface-record-pattern-entry-span entry)))
+                       (surface-record-pattern-entries pattern))
+      :span (surface-record-pattern-span pattern)))
+    ((surface-or-pattern-p pattern)
+     (make-surface-or-pattern
+      :alternatives (mapcar #'desugar-list-pattern
+                            (surface-or-pattern-alternatives pattern))
+      :span (surface-or-pattern-span pattern)))
+    (t pattern)))
+
+(defun pattern-bound-names (pattern)
+  "Return sorted deduplicated list of variable names bound by PATTERN."
+  (let ((names nil))
+    (labels ((walk (p)
+               (cond
+                 ((surface-variable-pattern-p p)
+                  (pushnew (surface-variable-pattern-name p) names :test #'string=))
+                 ((surface-named-pattern-p p)
+                  (pushnew (surface-named-pattern-name p) names :test #'string=)
+                  (walk (surface-named-pattern-pattern p)))
+                 ((surface-open-pattern-p p)
+                  (when (surface-open-pattern-name p)
+                    (pushnew (surface-open-pattern-name p) names :test #'string=)))
+                 ((surface-constructor-pattern-p p)
+                  (dolist (arg (surface-constructor-pattern-arguments p))
+                    (walk arg))
+                  (dolist (parg (surface-constructor-pattern-proof-arguments p))
+                    (walk parg)))
+                 ((surface-list-pattern-p p)
+                  (dolist (el (surface-list-pattern-elements p))
+                    (walk el))
+                  (when (surface-list-pattern-tail p)
+                    (walk (surface-list-pattern-tail p))))
+                 ((surface-record-pattern-p p)
+                  (dolist (entry (surface-record-pattern-entries p))
+                    (walk (surface-record-pattern-entry-pattern entry))))
+                 ((surface-or-pattern-p p)
+                  (when (surface-or-pattern-alternatives p)
+                    (walk (first (surface-or-pattern-alternatives p))))))))
+      (walk pattern))
+    (sort names #'string<)))
+
+(defun validate-or-pattern-bindings (pattern)
+  "Ensure every `surface-or-pattern` inside PATTERN binds the exact same variable set
+across all its alternatives."
+  (cond
+    ((surface-or-pattern-p pattern)
+     (let* ((alts (surface-or-pattern-alternatives pattern))
+            (expected (when alts (pattern-bound-names (first alts)))))
+       (dolist (alt alts)
+         (validate-or-pattern-bindings alt)
+         (unless (equal expected (pattern-bound-names alt))
+           (elaborate-fail
+            :or-pattern-binding-mismatch
+            "all alternatives of an or-pattern must bind the same variables"
+            pattern)))))
+    ((surface-named-pattern-p pattern)
+     (validate-or-pattern-bindings (surface-named-pattern-pattern pattern)))
+    ((surface-constructor-pattern-p pattern)
+     (dolist (arg (surface-constructor-pattern-arguments pattern))
+       (validate-or-pattern-bindings arg))
+     (dolist (parg (surface-constructor-pattern-proof-arguments pattern))
+       (validate-or-pattern-bindings parg)))
+    ((surface-list-pattern-p pattern)
+     (dolist (el (surface-list-pattern-elements pattern))
+       (validate-or-pattern-bindings el))
+     (when (surface-list-pattern-tail pattern)
+       (validate-or-pattern-bindings (surface-list-pattern-tail pattern))))
+    ((surface-record-pattern-p pattern)
+     (dolist (entry (surface-record-pattern-entries pattern))
+       (validate-or-pattern-bindings
+        (surface-record-pattern-entry-pattern entry))))))
+
+(defun cartesian-expand-lists (lists)
+  (if (null lists)
+      (list nil)
+      (let ((rest-prod (cartesian-expand-lists (rest lists))))
+        (loop for item in (first lists)
+              nconc (loop for tail in rest-prod
+                          collect (cons item tail))))))
+
+(defun expand-pattern-or (pattern)
+  "Desugar list patterns, validate or-pattern bindings, and expand `|` into
+a list of or-free patterns preserving left-to-right order."
+  (let ((norm (desugar-list-pattern pattern)))
+    (validate-or-pattern-bindings norm)
+    (labels ((expand (p)
+               (cond
+                 ((surface-or-pattern-p p)
+                  (mapcan #'expand (surface-or-pattern-alternatives p)))
+                 ((surface-named-pattern-p p)
+                  (mapcar (lambda (inner)
+                            (make-surface-named-pattern
+                             :name (surface-named-pattern-name p)
+                             :pattern inner
+                             :span (surface-named-pattern-span p)))
+                          (expand (surface-named-pattern-pattern p))))
+                 ((surface-constructor-pattern-p p)
+                  (let ((arg-combos
+                          (cartesian-expand-lists
+                           (mapcar #'expand
+                                   (surface-constructor-pattern-arguments p))))
+                        (parg-combos
+                          (cartesian-expand-lists
+                           (mapcar #'expand
+                                   (surface-constructor-pattern-proof-arguments p)))))
+                    (loop for args in arg-combos
+                          nconc (loop for pargs in parg-combos
+                                      collect (make-surface-constructor-pattern
+                                               :name (surface-constructor-pattern-name p)
+                                               :arguments args
+                                               :proof-arguments pargs
+                                               :span (surface-constructor-pattern-span p))))))
+                 ((surface-record-pattern-p p)
+                  (let* ((entries (surface-record-pattern-entries p))
+                         (entry-combos
+                           (cartesian-expand-lists
+                            (mapcar (lambda (entry)
+                                      (mapcar (lambda (ep)
+                                                (make-surface-record-pattern-entry
+                                                 :key (surface-record-pattern-entry-key entry)
+                                                 :pattern ep
+                                                 :span (surface-record-pattern-entry-span entry)))
+                                              (expand (surface-record-pattern-entry-pattern entry))))
+                                    entries))))
+                    (mapcar (lambda (es)
+                              (make-surface-record-pattern
+                               :entries es
+                               :span (surface-record-pattern-span p)))
+                            entry-combos)))
+                 (t (list p)))))
+      (expand norm))))
+
+(defun expand-pattern-row-or (row)
+  "Expand a row of patterns into 1+ or-free rows."
+  (cartesian-expand-lists (mapcar #'expand-pattern-or row)))
+
+(defun char->scalar-ordinal (ch)
+  "Map a Unicode scalar value character to a contiguous integer in [0, #x10F7FF]."
+  (let ((code (char-code ch)))
+    (if (< code #xD800) code (- code #x800))))
+
+(defun scalar-ordinal->char (ord)
+  "Inverse of `char->scalar-ordinal`."
+  (code-char (if (< ord #xD800) ord (+ ord #x800))))
+
+(defun scalar-pattern-type-info (subject-type)
+  "If SUBJECT-TYPE supports scalar literal/range patterns, return a plist describing
+its kind, equality/less-than builtin IDs, and discrete domain bounds; otherwise NIL."
+  (let* ((forced (unwrap-semantic-newtype (force-semantic-value subject-type)))
+         (type-id (semantic-primitive-type-id forced)))
+    (cond
+      ((equal type-id "std:Char")
+       (list :kind :character :type-id "std:Char"
+             :eq-id "std:eqChar" :lt-id "std:ltChar"
+             :min 0 :max #x10F7FF))
+      ((equal type-id "std:String")
+       (list :kind :string :type-id "std:String"
+             :eq-id "std:eqString" :lt-id nil
+             :min nil :max nil))
+      ((equal type-id "std:Int")
+       (list :kind :integer :type-id "std:Int"
+             :eq-id "std:eqInt" :lt-id "std:ltInt"
+             :min nil :max nil))
+      ((stringp type-id)
+       (let ((desc (builtin-numeric-type-descriptor-by-id type-id)))
+         (when (and desc (eq (getf desc :kind) :integer) (getf desc :bits))
+           (multiple-value-bind (lo hi)
+               (builtin-fixed-integer-range (getf desc :bits) (getf desc :signed))
+             (let ((suffix (getf desc :suffix)))
+               (list :kind :integer :type-id type-id
+                     :eq-id (format nil "std:eq~A" suffix)
+                     :lt-id (format nil "std:lt~A" suffix)
+                     :min lo :max hi))))))
+      (t nil))))
+
+(defun validate-literal-or-range-pattern (pattern info subject-type)
+  "Validate that literal/range PATTERN matches scalar type INFO and lies in bounds."
+  (unless info
+    (elaborate-fail
+     :type-mismatch
+     "literal or range pattern requires Char, String, or a primitive integer type"
+     pattern
+     :actual subject-type))
+  (let ((expected-kind (getf info :kind))
+        (min-val (getf info :min))
+        (max-val (getf info :max))
+        (type-id (getf info :type-id)))
+    (cond
+      ((surface-literal-pattern-p pattern)
+       (unless (eq (surface-literal-pattern-kind pattern) expected-kind)
+         (elaborate-fail
+          :type-mismatch
+          (format nil "literal pattern of kind ~A cannot match ~A"
+                  (surface-literal-pattern-kind pattern) type-id)
+          pattern
+          :expected subject-type))
+       (when (and (eq expected-kind :integer) min-val max-val)
+         (let ((v (surface-literal-pattern-value pattern)))
+           (unless (<= min-val v max-val)
+             (elaborate-fail
+              :integer-literal-out-of-range
+              (format nil "integer literal ~D is outside the range of ~A"
+                      v type-id)
+              pattern
+              :expected subject-type
+              :details (list :value v :minimum min-val :maximum max-val))))))
+      ((surface-range-pattern-p pattern)
+       (unless (and (getf info :lt-id)
+                    (eq (surface-range-pattern-kind pattern) expected-kind))
+         (elaborate-fail
+          :type-mismatch
+          (format nil "range pattern of kind ~A cannot match ~A"
+                  (surface-range-pattern-kind pattern) type-id)
+          pattern
+          :expected subject-type))
+       (let ((start (surface-range-pattern-start pattern))
+             (end (surface-range-pattern-end pattern)))
+         (when start
+           (validate-literal-or-range-pattern start info subject-type))
+         (when end
+           (validate-literal-or-range-pattern end info subject-type))
+         (when (and start end)
+           (let ((lo (if (eq expected-kind :character)
+                         (char->scalar-ordinal (surface-literal-pattern-value start))
+                         (surface-literal-pattern-value start)))
+                 (hi (if (eq expected-kind :character)
+                         (char->scalar-ordinal (surface-literal-pattern-value end))
+                         (surface-literal-pattern-value end))))
+             (when (> lo hi)
+               (elaborate-fail
+                :invalid-range-pattern
+                "range pattern lower bound must be less than or equal to upper bound"
+                pattern)))))))))
+
+(defun scalar-pattern-core-literal (lit-pat span)
+  (make-core-literal
+   :kind (surface-literal-pattern-kind lit-pat)
+   :value (surface-literal-pattern-value lit-pat)
+   :span span))
+
+(defun build-bool-case-core (state depth cond-core true-body false-body result-type-value span)
+  (let* ((global-env (elaboration-state-global-env state))
+         (bool-type (kernel-primitive-type global-env *bool-type-id*))
+         (bool-owner (readback-value bool-type depth))
+         (result-term (readback-value result-type-value depth))
+         (motive (make-case-motive cond-core bool-type result-term depth span)))
+    (make-core-case
+     :scrutinee cond-core
+     :scrutinee-type bool-owner
+     :result-type result-term
+     :motive motive
+     :alternatives
+     (list
+      (make-core-case-alternative
+       :constructor-name "True"
+       :constructor-unique-id *true-constructor-unique-id*
+       :binders nil
+       :body true-body
+       :span span)
+      (make-core-case-alternative
+       :constructor-name "False"
+       :constructor-unique-id *false-constructor-unique-id*
+       :binders nil
+       :body false-body
+       :span span))
+     :span span)))
+
+(defun build-literal-pattern-case
+    (state depth subject-core pattern info then-core else-core result-type-value span)
+  "Emit nested `std:Bool` `core-case` testing SUBJECT-CORE against literal/range PATTERN."
+  (cond
+    ((surface-literal-pattern-p pattern)
+     (let ((cond-core
+             (make-core-app-group
+              :function (make-core-global :id (getf info :eq-id) :span span)
+              :arguments (list subject-core
+                               (scalar-pattern-core-literal pattern span))
+              :span span)))
+       (build-bool-case-core
+        state depth cond-core then-core else-core result-type-value span)))
+    ((surface-range-pattern-p pattern)
+     (let ((start (surface-range-pattern-start pattern))
+           (end (surface-range-pattern-end pattern))
+           (lt-id (getf info :lt-id)))
+       (cond
+         ;; `..hi`: matches iff NOT (hi < subject)
+         ((null start)
+          (let ((gt-hi (make-core-app-group
+                        :function (make-core-global :id lt-id :span span)
+                        :arguments (list (scalar-pattern-core-literal end span)
+                                         subject-core)
+                        :span span)))
+            (build-bool-case-core
+             state depth gt-hi else-core then-core result-type-value span)))
+         ;; `lo..`: matches iff NOT (subject < lo)
+         ((null end)
+          (let ((lt-lo (make-core-app-group
+                        :function (make-core-global :id lt-id :span span)
+                        :arguments (list subject-core
+                                         (scalar-pattern-core-literal start span))
+                        :span span)))
+            (build-bool-case-core
+             state depth lt-lo else-core then-core result-type-value span)))
+         ;; `lo..hi`: matches iff NOT (subject < lo) AND NOT (hi < subject)
+         (t
+          (let* ((gt-hi (make-core-app-group
+                         :function (make-core-global :id lt-id :span span)
+                         :arguments (list (scalar-pattern-core-literal end span)
+                                          subject-core)
+                         :span span))
+                 (upper-check
+                   (build-bool-case-core
+                    state depth gt-hi else-core then-core result-type-value span))
+                 (lt-lo (make-core-app-group
+                         :function (make-core-global :id lt-id :span span)
+                         :arguments (list subject-core
+                                          (scalar-pattern-core-literal start span))
+                         :span span)))
+            (build-bool-case-core
+             state depth lt-lo else-core upper-check result-type-value span))))))))
+
+(defun scalar-pattern-interval (pattern info)
+  "Convert a literal or range PATTERN into a discrete interval (lo . hi),
+using :neg-inf / :pos-inf for open bounds on unbounded types."
+  (let ((kind (getf info :kind))
+        (dom-min (or (getf info :min) :neg-inf))
+        (dom-max (or (getf info :max) :pos-inf)))
+    (flet ((lit-ord (lit)
+             (if (eq kind :character)
+                 (char->scalar-ordinal (surface-literal-pattern-value lit))
+                 (surface-literal-pattern-value lit))))
+      (cond
+        ((surface-literal-pattern-p pattern)
+         (let ((v (lit-ord pattern)))
+           (cons v v)))
+        ((surface-range-pattern-p pattern)
+         (let ((start (surface-range-pattern-start pattern))
+               (end (surface-range-pattern-end pattern)))
+           (cons (if start (lit-ord start) dom-min)
+                 (if end (lit-ord end) dom-max))))
+        (t nil)))))
+
+(defun discrete-bound-< (a b)
+  (cond
+    ((eq a b) nil)
+    ((eq a :neg-inf) t)
+    ((eq b :neg-inf) nil)
+    ((eq a :pos-inf) nil)
+    ((eq b :pos-inf) t)
+    (t (< a b))))
+
+(defun discrete-bound-max (a b)
+  (if (discrete-bound-< a b) b a))
+
+(defun discrete-intervals-adjacent-or-overlapping-p (prev-hi next-lo)
+  (cond
+    ((or (eq prev-hi :pos-inf) (eq next-lo :neg-inf)) t)
+    ((or (eq prev-hi :neg-inf) (eq next-lo :pos-inf)) nil)
+    (t (<= next-lo (1+ prev-hi)))))
+
+(defun merge-discrete-intervals (intervals)
+  "Sort and merge overlapping or adjacent discrete closed intervals (lo . hi)."
+  (when intervals
+    (let* ((sorted (sort (copy-list intervals)
+                         (lambda (a b)
+                           (or (discrete-bound-< (car a) (car b))
+                               (and (equal (car a) (car b))
+                                    (discrete-bound-< (cdr a) (cdr b)))))))
+           (merged (list (first sorted))))
+      (dolist (iv (rest sorted))
+        (let ((cur (first merged)))
+          (if (discrete-intervals-adjacent-or-overlapping-p (cdr cur) (car iv))
+              (setf (first merged)
+                    (cons (car cur) (discrete-bound-max (cdr cur) (cdr iv))))
+              (push iv merged))))
+      (nreverse merged))))
+
+(defun discrete-intervals-cover-domain-p (intervals info)
+  (let* ((dom-min (or (getf info :min) :neg-inf))
+         (dom-max (or (getf info :max) :pos-inf))
+         (merged (merge-discrete-intervals intervals)))
+    (and (= 1 (length merged))
+         (equal (caar merged) dom-min)
+         (equal (cdar merged) dom-max))))
+
+(defun scalar-pattern-equal-p (a b)
+  (cond
+    ((and (surface-literal-pattern-p a) (surface-literal-pattern-p b))
+     (and (eq (surface-literal-pattern-kind a) (surface-literal-pattern-kind b))
+          (equal (surface-literal-pattern-value a) (surface-literal-pattern-value b))))
+    ((and (surface-range-pattern-p a) (surface-range-pattern-p b))
+     (and (eq (surface-range-pattern-kind a) (surface-range-pattern-kind b))
+          (if (surface-range-pattern-start a)
+              (and (surface-range-pattern-start b)
+                   (scalar-pattern-equal-p (surface-range-pattern-start a)
+                                           (surface-range-pattern-start b)))
+              (null (surface-range-pattern-start b)))
+          (if (surface-range-pattern-end a)
+              (and (surface-range-pattern-end b)
+                   (scalar-pattern-equal-p (surface-range-pattern-end a)
+                                           (surface-range-pattern-end b)))
+              (null (surface-range-pattern-end b)))))
     (t nil)))
 
 (defun effective-pattern-binding-multiplicity (binding)
@@ -1124,6 +1593,43 @@
                                      (surface-open-pattern-span pattern)))
                           bindings))))
        (funcall success-fn context bindings nil result-type-value)))
+    ((surface-list-pattern-p pattern)
+     (compile-pattern-match
+      state context subject-core subject-type subject-value
+      (desugar-list-pattern pattern) bindings
+      on-fail-core on-fail-type fail-depth
+      result-type-value result-type-term success-fn multiplicity))
+    ((or (surface-literal-pattern-p pattern)
+         (surface-range-pattern-p pattern))
+     (let* ((info (scalar-pattern-type-info subject-type))
+            (depth (kernel-context-depth context))
+            (span (surface-span pattern)))
+       (validate-literal-or-range-pattern pattern info subject-type)
+       (let ((then-core (funcall success-fn context bindings nil result-type-value)))
+         (if (null on-fail-core)
+             then-core
+             (let ((shifted-fail (core-shift on-fail-core (- depth fail-depth) 0)))
+               (build-literal-pattern-case
+                state depth subject-core pattern info
+                then-core shifted-fail result-type-value span))))))
+    ((surface-or-pattern-p pattern)
+     (validate-or-pattern-bindings pattern)
+     (let ((alts (expand-pattern-or pattern))
+           (depth (kernel-context-depth context)))
+       (labels ((try-alts (remaining)
+                  (if (= 1 (length remaining))
+                      (compile-pattern-match
+                       state context subject-core subject-type subject-value
+                       (first remaining) bindings
+                       on-fail-core on-fail-type fail-depth
+                       result-type-value result-type-term success-fn multiplicity)
+                      (let ((next-fail (try-alts (rest remaining))))
+                        (compile-pattern-match
+                         state context subject-core subject-type subject-value
+                         (first remaining) bindings
+                         next-fail result-type-value depth
+                         result-type-value result-type-term success-fn multiplicity)))))
+         (try-alts alts))))
     ((surface-constructor-pattern-p pattern)
      (compile-constructor-pattern
       state context subject-core subject-type subject-value pattern bindings
@@ -1447,9 +1953,63 @@
       ((sem-acc-type-p first-type)
        (coverage-acc-covered-p
         state matrix first-type rest-types rest-values next-level nil))
+      ((scalar-pattern-type-info first-type)
+       (coverage-literal-covered-p
+        state matrix first-type rest-types rest-values next-level))
       (t
        (coverage-family-covered-p
         state matrix first-type rest-types rest-values next-level)))))
+
+(defun coverage-literal-covered-p
+    (state matrix first-type rest-types rest-values next-level)
+  (let* ((info (scalar-pattern-type-info first-type))
+         (irrefutable-rest
+           (loop for row in matrix
+                 when (pattern-irrefutable-p (unwrap-pattern-named (first row)))
+                   collect (rest row)))
+         (default-covered-p
+           (and irrefutable-rest
+                (patterns-covered-p
+                 state rest-types rest-values irrefutable-rest next-level))))
+    (cond
+      ;; String or non-orderable scalar: only covered if irrefutable rows cover rest-types
+      ((null (getf info :lt-id))
+       default-covered-p)
+      ;; Single-column discrete scalar: merge intervals of all literal/range rows
+      ((null rest-types)
+       (or default-covered-p
+           (let ((intervals nil))
+             (dolist (row matrix)
+               (let ((pat (unwrap-pattern-named (first row))))
+                 (when (or (surface-literal-pattern-p pat)
+                           (surface-range-pattern-p pat))
+                   (let ((iv (scalar-pattern-interval pat info)))
+                     (when iv (push iv intervals))))))
+             (discrete-intervals-cover-domain-p intervals info))))
+      ;; Multi-column discrete scalar: check each distinct literal/range group AND domain coverage
+      (t
+       (let ((intervals nil)
+             (distinct-pats nil))
+         (dolist (row matrix)
+           (let ((pat (unwrap-pattern-named (first row))))
+             (when (or (surface-literal-pattern-p pat)
+                       (surface-range-pattern-p pat))
+               (let ((iv (scalar-pattern-interval pat info)))
+                 (when iv (push iv intervals)))
+               (unless (find pat distinct-pats :test #'scalar-pattern-equal-p)
+                 (push pat distinct-pats)))))
+         (and (or default-covered-p
+                  (discrete-intervals-cover-domain-p intervals info))
+              (every (lambda (pat)
+                       (let ((specialized
+                               (loop for row in matrix
+                                     for p = (unwrap-pattern-named (first row))
+                                     when (or (pattern-irrefutable-p p)
+                                              (scalar-pattern-equal-p p pat))
+                                       collect (rest row))))
+                         (patterns-covered-p
+                          state rest-types rest-values specialized next-level)))
+                     distinct-pats)))))))
 
 (defun coverage-family-covered-p
     (state matrix first-type rest-types rest-values next-level)
@@ -1525,8 +2085,9 @@
 
 (defun branch-patterns-covered-p
     (state parameter-types parameter-values pattern-rows next-level)
-  (patterns-covered-p state parameter-types parameter-values
-                      pattern-rows next-level))
+  (let ((expanded-rows (mapcan #'expand-pattern-row-or pattern-rows)))
+    (patterns-covered-p state parameter-types parameter-values
+                        expanded-rows next-level)))
 
 (defun format-constructor-pattern-witness (spec runtime-patterns)
   (let ((name (core-constructor-spec-name spec)))
@@ -1810,9 +2371,10 @@
 (defun missing-branch-pattern-strings
     (state types values matrix next-level &optional (limit 32))
   (handler-case
-      (mapcar #'format-missing-pattern-row
-              (missing-pattern-matrix
-               state types values matrix next-level limit (null matrix)))
+      (let ((expanded (mapcan #'expand-pattern-row-or matrix)))
+        (mapcar #'format-missing-pattern-row
+                (missing-pattern-matrix
+                 state types values expanded next-level limit (null expanded))))
     (error () nil)))
 
 (defun missing-pattern-strings-for-pattern (state context pattern subject-type)
@@ -1825,22 +2387,23 @@
      (1+ (kernel-context-depth context)))))
 
 (defun pattern-exhaustive-p (state context pattern subject-type)
-  (let ((global-env (elaboration-state-global-env state)))
-    (when (and (pattern-contains-constructor-p pattern)
+  (let* ((expanded (expand-pattern-or pattern))
+         (global-env (elaboration-state-global-env state)))
+    (when (and (some #'pattern-contains-constructor-p expanded)
                (not (or (kernel-resolve-choice-value global-env subject-type)
                         (family-case-schemas global-env subject-type))))
       (elaborate-fail :not-a-choice
                       "constructor pattern requires a choice type"
                       pattern
-                      :actual subject-type)))
-  (let ((subject-value
-          (make-sem-neutral-var (kernel-context-depth context))))
-    (patterns-covered-p
-     state
-     (list subject-type)
-     (list subject-value)
-     (list (list pattern))
-     (1+ (kernel-context-depth context)))))
+                      :actual subject-type))
+    (let ((subject-value
+            (make-sem-neutral-var (kernel-context-depth context))))
+      (patterns-covered-p
+       state
+       (list subject-type)
+       (list subject-value)
+       (mapcar #'list expanded)
+       (1+ (kernel-context-depth context))))))
 
 ;;; Branch-matrix decision tree compiler
 
@@ -1913,6 +2476,12 @@
     ((surface-constructor-pattern-p pattern)
      (make-branch-pattern-info
       :bindings nil :kind :constructor :pattern pattern))
+    ((surface-literal-pattern-p pattern)
+     (make-branch-pattern-info
+      :bindings nil :kind :literal :pattern pattern))
+    ((surface-range-pattern-p pattern)
+     (make-branch-pattern-info
+      :bindings nil :kind :range :pattern pattern))
     (t
      (elaborate-fail :unsupported-syntax
                      "unsupported pattern form" pattern))))
@@ -2901,6 +3470,68 @@
        :alternatives (nreverse alternatives)
        :span span))))
 
+(defun compile-branch-literal-column
+    (state context column rest-columns rows infos result-type-value span)
+  (let* ((subject-core (branch-column-core column))
+         (subject-type (branch-column-type column))
+         (info (scalar-pattern-type-info subject-type))
+         (depth (kernel-context-depth context))
+         (test-info (find-if (lambda (bi)
+                               (member (branch-pattern-info-kind bi)
+                                       '(:literal :range)))
+                             infos))
+         (test-pat (branch-pattern-info-pattern test-info)))
+    ;; Validate every literal/range pattern in this column upfront
+    (dolist (bi infos)
+      (when (member (branch-pattern-info-kind bi) '(:literal :range))
+        (validate-literal-or-range-pattern
+         (branch-pattern-info-pattern bi) info subject-type)))
+    (let ((matched-rows nil)
+          (fallback-rows nil))
+      (loop for row in rows
+            for bi in infos
+            for kind = (branch-pattern-info-kind bi)
+            for pat = (branch-pattern-info-pattern bi)
+            do (cond
+                 ((eq kind :irrefutable)
+                  (let ((stripped
+                          (make-branch-row
+                           :patterns (rest (branch-row-patterns row))
+                           :bindings (merge-row-bindings
+                                      (branch-row-bindings row)
+                                      (branch-pattern-info-bindings bi)
+                                      (first (branch-row-patterns row)))
+                           :branch (branch-row-branch row))))
+                    (push stripped matched-rows)
+                    (push row fallback-rows)))
+                 ((and (member kind '(:literal :range))
+                       (scalar-pattern-equal-p pat test-pat))
+                  (push (make-branch-row
+                         :patterns (rest (branch-row-patterns row))
+                         :bindings (merge-row-bindings
+                                    (branch-row-bindings row)
+                                    (branch-pattern-info-bindings bi)
+                                    (first (branch-row-patterns row)))
+                         :branch (branch-row-branch row))
+                        matched-rows))
+                 (t
+                  (push row fallback-rows))))
+      (let* ((matched-rows (nreverse matched-rows))
+             (fallback-rows (nreverse fallback-rows))
+             (then-core
+               (compile-branch-matrix
+                state context rest-columns matched-rows
+                result-type-value span)))
+        (if (null fallback-rows)
+            then-core
+            (let ((else-core
+                    (compile-branch-matrix
+                     state context (cons column rest-columns) fallback-rows
+                     result-type-value span)))
+              (build-literal-pattern-case
+               state depth subject-core test-pat info
+               then-core else-core result-type-value span)))))))
+
 (defun compile-branch-matrix
     (state context columns rows result-type-value span)
   (cond
@@ -2983,6 +3614,13 @@
                 (compile-branch-record-column
                  state context column (rest columns) rows
                  result-type-value span))
+               ((some (lambda (bi)
+                        (member (branch-pattern-info-kind bi)
+                                '(:literal :range)))
+                      infos)
+                (compile-branch-literal-column
+                 state context column (rest columns) rows infos
+                 result-type-value span))
                (t
                 (let ((info (and (sem-neutral-p forced-type)
                                  (family-case-schemas
@@ -3018,14 +3656,13 @@
                :value (fourth item)
                :multiplicity (or (fifth item) :default)))
             param-items))
-         (rows (mapcar
-                (lambda (branch row-patterns)
-                  (make-branch-row
-                   :patterns row-patterns
-                   :bindings nil
-                   :branch branch))
-                branches
-                (branch-pattern-matrix-rows
-                 branches (length param-items)))))
+         (rows (loop for branch in branches
+                     for raw-row in (branch-pattern-matrix-rows
+                                     branches (length param-items))
+                     nconc (loop for expanded in (expand-pattern-row-or raw-row)
+                                 collect (make-branch-row
+                                          :patterns expanded
+                                          :bindings nil
+                                          :branch branch)))))
     (compile-branch-matrix
      state context columns rows result-type-value span)))

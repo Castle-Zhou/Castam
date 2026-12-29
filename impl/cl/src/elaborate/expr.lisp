@@ -3124,7 +3124,7 @@
 
 (defun lambda-pattern-parameters-contain-constructor-p (node)
   (some (lambda (parameter)
-          (pattern-contains-constructor-p
+          (pattern-contains-refutable-p
            (surface-pattern-parameter-pattern parameter)))
         (surface-lambda-parameters node)))
 

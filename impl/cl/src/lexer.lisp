@@ -216,8 +216,10 @@
     (loop while (let ((ch (lexer-peek scanner)))
                   (and ch (digit-char-p ch)))
           do (lexer-consume scanner))
-    (let ((curr (lexer-peek scanner)))
-      (when (and curr (char= curr #\.))
+    (let ((curr (lexer-peek scanner))
+          (next (lexer-peek scanner 1)))
+      (when (and curr (char= curr #\.)
+                 (not (and next (char= next #\.))))
         (setf kind :float)
         (lexer-consume scanner)
         (loop while (let ((ch (lexer-peek scanner)))
@@ -319,7 +321,7 @@
 
 (defparameter *punctuators*
   (sort
-   (list "..." "->" "<-" "=>" "|>" "<|" "==" "!=" "<=" ">=" "&&" "||"
+   (list "..." ".." "->" "<-" "=>" "|>" "<|" "==" "!=" "<=" ">=" "&&" "||"
          "+" "-" "*" "/" "%" "=" ":" "<" ">" "!" "&" "|" "."
          "," "(" ")" "{" "}" "[" "]" "@" "`" "?")
    #'>

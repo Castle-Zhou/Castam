@@ -476,7 +476,11 @@
                   (or (surface-variable-pattern-p pattern)
                       (surface-wildcard-pattern-p pattern)
                       (surface-constructor-pattern-p pattern)
-                      (surface-record-pattern-p pattern))))
+                      (surface-record-pattern-p pattern)
+                      (surface-list-pattern-p pattern)
+                      (surface-literal-pattern-p pattern)
+                      (surface-range-pattern-p pattern)
+                      (surface-or-pattern-p pattern))))
        (fmt-node parameter 0)))))
 
 (defun fmt-parameter-list-doc (parameters &key implicit-p result-annotation group-id)
@@ -666,10 +670,45 @@
                    (fconcat (ftext "export ")
                             (fmt-export-combination-doc value))))))))
 
+(defun fmt-list-pattern-body (node)
+  (let* ((elements (surface-list-pattern-elements node))
+         (tail (surface-list-pattern-tail node))
+         (items (append
+                 (mapcar (lambda (el) (fmt-node el 0)) elements)
+                 (when tail
+                   (list (fconcat (ftext "...") (fmt-node tail 0)))))))
+    (if (null items)
+        (ftext "[]")
+        (fgroup
+         (fconcat
+          (ftext "[")
+          (fnest 2
+                 (fconcat
+                  (fsoftline)
+                  (fjoin (fconcat (ftext ",") (fline)) items)))
+          (fsoftline)
+          (ftext "]"))))))
+
 (defun fmt-render (node &optional (context (make-fmt-render-context)))
   (etypecase node
     (surface-variable-pattern (ftext (surface-variable-pattern-name node)))
     (surface-wildcard-pattern (ftext "_"))
+    (surface-literal-pattern (ftext (surface-literal-pattern-lexeme node)))
+    (surface-range-pattern
+     (let ((start (surface-range-pattern-start node))
+           (end (surface-range-pattern-end node)))
+       (fconcat
+        (when start (ftext (surface-literal-pattern-lexeme start)))
+        (ftext "..")
+        (when end (ftext (surface-literal-pattern-lexeme end))))))
+    (surface-or-pattern
+     (fjoin (ftext " | ")
+            (mapcar (lambda (alt) (fmt-node alt 0))
+                    (surface-or-pattern-alternatives node))))
+    (surface-list-pattern
+     (fconcat
+      (ftext "@")
+      (fmt-list-pattern-body node)))
     (surface-constructor-pattern
      (fconcat
       (ftext "@")
@@ -683,8 +722,12 @@
           ((surface-record-pattern-p pattern)
            (fmt-delimited-doc "{" "}" (surface-record-pattern-entries pattern)
                               :padding :space))
+          ((surface-list-pattern-p pattern)
+           (fmt-list-pattern-body pattern))
           ((surface-constructor-pattern-p pattern)
            (fmt-constructor-pattern-body pattern))
+          ((surface-or-pattern-p pattern)
+           (fconcat (ftext "(") (fmt-node pattern 0) (ftext ")")))
           (t (fmt-node pattern 80))))))
     (surface-record-pattern
      (fconcat
@@ -1072,8 +1115,23 @@
            (ftext " proof ")
            (fmt-delimited-doc "{" "}" proof-types :padding :space))))))
     (surface-sequence
-     (fmt-delimited-doc "[" "]" (surface-sequence-elements node)
-                        :padding :tight :hug-fence-p t))
+     (let ((tail (surface-sequence-tail node)))
+       (if tail
+           (let ((items (append
+                         (mapcar (lambda (el) (fmt-node el 0))
+                                 (surface-sequence-elements node))
+                         (list (fconcat (ftext "...") (fmt-node tail 0))))))
+             (fgroup
+              (fconcat
+               (ftext "[")
+               (fnest 2
+                      (fconcat
+                       (fsoftline)
+                       (fjoin (fconcat (ftext ",") (fline)) items)))
+               (fsoftline)
+               (ftext "]"))))
+           (fmt-delimited-doc "[" "]" (surface-sequence-elements node)
+                              :padding :tight :hug-fence-p t))))
     (surface-branches
      (if (surface-branches-block-p node)
          (let ((branches (surface-branches-branches node)))

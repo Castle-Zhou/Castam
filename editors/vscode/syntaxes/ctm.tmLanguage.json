@@ -262,6 +262,10 @@
           "match": "\\.\\.\\."
         },
         {
+          "name": "keyword.operator.range.ctm",
+          "match": "\\.\\."
+        },
+        {
           "name": "keyword.operator.arrow.ctm",
           "match": "=>|->|<-"
         },

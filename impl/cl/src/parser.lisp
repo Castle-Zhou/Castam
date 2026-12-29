@@ -186,8 +186,9 @@
         (kind (token-kind (parser-peek parser))))
     (cond
       ((or (parser-punctuator-p parser "@")
-           (parser-keyword-p parser "_"))
-       (let ((pattern (parse-pattern-primary parser nil)))
+           (parser-keyword-p parser "_")
+           (pattern-literal-or-range-start-p parser))
+       (let ((pattern (parse-pattern parser)))
          (parser-expect-punctuator parser "=")
          (let ((field (parse-record-pattern-field-name parser)))
            (make-surface-record-pattern-entry
@@ -319,21 +320,194 @@
        :proof-arguments (nreverse proof-arguments)
        :span (span-between start-token (parser-peek parser -1))))))
 
+(defun pattern-literal-or-range-start-p (parser)
+  "return true if the next token(s) start a literal or range pattern"
+  (let* ((tok (parser-peek parser))
+         (kind (token-kind tok)))
+    (or (member kind '(:character :string :integer :float))
+        (parser-punctuator-p parser "..")
+        (and (parser-punctuator-p parser "-")
+             (member (token-kind (parser-peek parser 1)) '(:integer :float))))))
+
+(defun parse-pattern-literal (parser)
+  "parse a scalar literal pattern ('a', \"str\", 42, -1)"
+  (let* ((tok (parser-peek parser))
+         (kind (token-kind tok)))
+    (cond
+      ((eq kind :character)
+       (parser-consume parser)
+       (make-surface-literal-pattern
+        :kind :character
+        :value (token-value tok)
+        :lexeme (token-lexeme tok)
+        :span (token-span tok)))
+      ((eq kind :string)
+       (parser-consume parser)
+       (make-surface-literal-pattern
+        :kind :string
+        :value (token-value tok)
+        :lexeme (token-lexeme tok)
+        :span (token-span tok)))
+      ((eq kind :integer)
+       (parser-consume parser)
+       (make-surface-literal-pattern
+        :kind :integer
+        :value (parse-integer (token-lexeme tok))
+        :lexeme (token-lexeme tok)
+        :span (token-span tok)))
+      ((eq kind :float)
+       (signal-parser-error
+        parser
+        "floating-point literals are not allowed in patterns"))
+      ((parser-punctuator-p parser "-")
+       (let ((minus-tok (parser-consume parser))
+             (num-tok (parser-peek parser)))
+         (cond
+           ((eq (token-kind num-tok) :integer)
+            (parser-consume parser)
+            (make-surface-literal-pattern
+             :kind :integer
+             :value (- (parse-integer (token-lexeme num-tok)))
+             :lexeme (concatenate 'string "-" (token-lexeme num-tok))
+             :span (span-between minus-tok num-tok)))
+           ((eq (token-kind num-tok) :float)
+            (signal-parser-error
+             parser
+             "floating-point literals are not allowed in patterns"))
+           (t
+            (signal-parser-error
+             parser
+             (format nil "expected an integer literal after '-' in pattern, got ~S"
+                     (token-lexeme num-tok)))))))
+      (t
+       (signal-parser-error
+        parser
+        (format nil "expected a literal pattern, got ~S"
+                (token-lexeme tok)))))))
+
+(defun parse-pattern-literal-or-range (parser)
+  "parse a literal pattern or a range pattern (lo..hi, ..hi, lo..)"
+  (let ((start-tok (parser-peek parser)))
+    (if (parser-punctuator-p parser "..")
+        (let* ((dots-tok (parser-consume parser))
+               (end-lit (parse-pattern-literal parser)))
+          (unless (member (surface-literal-pattern-kind end-lit)
+                          '(:character :integer))
+            (signal-parser-error
+             parser
+             "range patterns only support character and integer literals"))
+          (make-surface-range-pattern
+           :kind (surface-literal-pattern-kind end-lit)
+           :start nil
+           :end end-lit
+           :span (span-between dots-tok (parser-peek parser -1))))
+        (let ((start-lit (parse-pattern-literal parser)))
+          (if (parser-punctuator-p parser "..")
+              (progn
+                (unless (member (surface-literal-pattern-kind start-lit)
+                                '(:character :integer))
+                  (signal-parser-error
+                   parser
+                   "range patterns only support character and integer literals"))
+                (let ((dots-tok (parser-consume parser)))
+                  (if (and (pattern-literal-or-range-start-p parser)
+                           (not (parser-punctuator-p parser "..")))
+                      (let ((end-lit (parse-pattern-literal parser)))
+                        (unless (eq (surface-literal-pattern-kind start-lit)
+                                    (surface-literal-pattern-kind end-lit))
+                          (signal-parser-error
+                           parser
+                           "range pattern bounds must have the same literal kind"))
+                        (make-surface-range-pattern
+                         :kind (surface-literal-pattern-kind start-lit)
+                         :start start-lit
+                         :end end-lit
+                         :span (span-between start-tok (parser-peek parser -1))))
+                      (make-surface-range-pattern
+                       :kind (surface-literal-pattern-kind start-lit)
+                       :start start-lit
+                       :end nil
+                       :span (span-between start-tok dots-tok)))))
+              start-lit)))))
+
+(defun parse-list-pattern (parser &optional (require-at-p t))
+  "parse a list/vect pattern: @[], @[a, b], @[a, ...rest]"
+  (let ((start-token (if require-at-p
+                         (parser-expect-punctuator parser "@")
+                         (parser-peek parser)))
+        (elements '())
+        (tail nil))
+    (parser-expect-punctuator parser "[")
+    (let ((*pattern-nested-constructor-p* t))
+      (unless (parser-punctuator-p parser "]")
+        (loop
+          (cond
+            ((parser-punctuator-p parser "...")
+             (parser-consume parser)
+             (setf tail (parse-pattern parser))
+             (when (parser-punctuator-p parser ",")
+               (parser-consume parser)
+               (unless (parser-punctuator-p parser "]")
+                 (signal-parser-error
+                  parser
+                  "rest pattern '...tail' must be the last element of a list pattern")))
+             (return))
+            (t
+             (push (parse-pattern parser) elements)
+             (if (parser-punctuator-p parser ",")
+                 (progn
+                   (parser-consume parser)
+                   (when (parser-punctuator-p parser "]")
+                     (return)))
+                 (return)))))))
+    (let ((end-token (parser-expect-punctuator parser "]")))
+      (make-surface-list-pattern
+       :elements (nreverse elements)
+       :tail tail
+       :span (span-between start-token end-token)))))
+
 (defun parse-named-pattern (parser)
-  "parse a named pattern"
+  "parse a named pattern: name @ pat or name @ (p1 | p2)"
   (let ((name-token (parser-consume parser)))
     (parser-expect-punctuator parser "@")
-    (let ((pattern (if (parser-punctuator-p parser "{")
-                     (parse-record-pattern parser nil)
-                     (parse-constructor-pattern parser nil))))
+    (let ((pattern
+            (cond
+              ((parser-punctuator-p parser "(")
+               (parser-consume parser)
+               (let ((inner (parse-pattern parser)))
+                 (parser-expect-punctuator parser ")")
+                 inner))
+              ((parser-punctuator-p parser "{")
+               (parse-record-pattern parser nil))
+              ((parser-punctuator-p parser "[")
+               (parse-list-pattern parser nil))
+              ((pattern-literal-or-range-start-p parser)
+               (parse-pattern-literal-or-range parser))
+              (t
+               (parse-constructor-pattern parser nil)))))
       (make-surface-named-pattern
        :name (token-lexeme name-token)
        :pattern pattern
        :span (span-between name-token (parser-peek parser -1))))))
 
+(defun parse-pattern-or (parser allow-open-p)
+  "parse an or-pattern `p1 | p2 | ...` or a single primary pattern"
+  (let* ((start-tok (parser-peek parser))
+         (first (parse-pattern-primary parser allow-open-p)))
+    (if (parser-punctuator-p parser "|")
+        (let ((alts (list first)))
+          (loop while (parser-punctuator-p parser "|")
+                do (parser-consume parser)
+                   (push (parse-pattern-primary parser nil) alts))
+          (let ((ordered (nreverse alts)))
+            (make-surface-or-pattern
+             :alternatives ordered
+             :span (span-between start-tok (parser-peek parser -1)))))
+        first)))
+
 (defun parse-pattern (parser &key allow-open-p allow-annotation-p)
   "parse a pattern, optionally allowing open patterns or `pattern: Type` annotations"
-  (let ((pattern (parse-pattern-primary parser allow-open-p)))
+  (let ((pattern (parse-pattern-or parser allow-open-p)))
     (if (and allow-annotation-p (parser-punctuator-p parser ":"))
         (progn
           (parser-consume parser)
@@ -348,6 +522,8 @@
       (cond
         ((token-punctuator-p (parser-peek parser 1) "{")
          (parse-record-pattern parser))
+        ((token-punctuator-p (parser-peek parser 1) "[")
+         (parse-list-pattern parser))
         ((eq (token-kind (parser-peek parser 1)) :identifier)
          (parse-constructor-pattern parser))
         (allow-open-p
@@ -369,6 +545,13 @@
            :name (token-lexeme name-token)
            :span (span-between name-token (parser-peek parser -1))))
         (parse-named-pattern parser)))
+     ((pattern-literal-or-range-start-p parser)
+      (parse-pattern-literal-or-range parser))
+     ((parser-punctuator-p parser "(")
+      (parser-consume parser)
+      (let ((inner (parse-pattern parser)))
+        (parser-expect-punctuator parser ")")
+        inner))
      ((parser-keyword-p parser "_")
       (parser-consume parser)
       (make-surface-wildcard-pattern :span (token-span token)))
@@ -1191,22 +1374,39 @@
 ;;; sequence literal
 
 (defun parse-sequence (parser)
-  "parse a sequence literal"
+  "parse a sequence literal `[a, b]` or list/vect spread `[a, b, ...rest]`"
   (let ((start-token (parser-expect-punctuator parser "["))
         (elements '())
+        (tail nil)
         (*disallow-branches-p* nil)
         (*infix-terminators* (remove ">" *infix-terminators*
                                      :test #'string= :count 1)))
     (unless (parser-punctuator-p parser "]")
       (loop
-       (push (parse-expression parser) elements)
-       (if (parser-punctuator-p parser ",")
-         (parser-consume parser)
-         (return))))
+        (cond
+          ((parser-punctuator-p parser "...")
+           (parser-consume parser)
+           (setf tail (parse-expression parser))
+           (when (parser-punctuator-p parser ",")
+             (parser-consume parser)
+             (unless (parser-punctuator-p parser "]")
+               (signal-parser-error
+                parser
+                "spread element '...tail' must be the last element of a sequence")))
+           (return))
+          (t
+           (push (parse-expression parser) elements)
+           (if (parser-punctuator-p parser ",")
+               (progn
+                 (parser-consume parser)
+                 (when (parser-punctuator-p parser "]")
+                   (return)))
+               (return))))))
 
     (let ((end-token (parser-expect-punctuator parser "]")))
       (make-surface-sequence
        :elements (nreverse elements)
+       :tail tail
        :span (span-between start-token end-token)))))
 
 ;;; basic expression
@@ -1360,13 +1560,35 @@
        :span (span-between start-token end-token)))))
 
 (defun parse-bare-pattern-lambda (parser)
-  "parse an unparenthesized single-pattern lambda starting with @"
+  "parse an unparenthesized single-pattern lambda"
   (let* ((start-token (parser-peek parser))
          (pattern (parse-pattern parser :allow-open-p t))
          (param (make-surface-pattern-parameter
                  :pattern pattern
                  :span (surface-span pattern))))
     (parse-lambda-from-parameters parser (list param) start-token nil nil nil)))
+
+(defun try-parse-bare-pattern-lambda (parser)
+  "try parsing a bare single-pattern lambda (e.g. `'n' => ...`, `..1 => ...`, `'a' | 'b' => ...`);
+restore parser position and return NIL if not followed by `=>`."
+  (let ((checkpoint (parser-index parser))
+        (start-token (parser-peek parser)))
+    (let ((pattern
+            (handler-case
+                (let ((candidate (parse-pattern parser :allow-open-p t)))
+                  (if (parser-punctuator-p parser "=>")
+                      candidate
+                      (progn
+                        (setf (parser-index parser) checkpoint)
+                        nil)))
+              (parser-error ()
+                (setf (parser-index parser) checkpoint)
+                nil))))
+      (when pattern
+        (let ((param (make-surface-pattern-parameter
+                      :pattern pattern
+                      :span (surface-span pattern))))
+          (parse-lambda-from-parameters parser (list param) start-token nil nil nil))))))
 
 (defun parse-branch-block-entry (parser)
   "parse a single branch entry inside match { ... } or else! { ... }"
@@ -1571,10 +1793,19 @@
   (let ((token (parser-peek parser)))
     (cond
      ((member (token-kind token)
-              '(:integer :float :string :character))
+              '(:integer :string :character))
+      (or (try-parse-bare-pattern-lambda parser)
+          (progn
+            (parser-consume parser)
+            (make-surface-literal
+             :kind (token-kind token)
+             :lexeme (token-lexeme token)
+             :value (token-value token)
+             :span (token-span token)))))
+     ((eq (token-kind token) :float)
       (parser-consume parser)
       (make-surface-literal
-       :kind (token-kind token)
+       :kind :float
        :lexeme (token-lexeme token)
        :value (token-value token)
        :span (token-span token)))
@@ -1626,13 +1857,17 @@
       (parse-multiplicity parser))
      ((eq (token-kind token)
           :identifier)
-      (parser-consume parser)
-      (make-surface-variable
-       :name (token-lexeme token)
-       :span (token-span token)))
+      (or (and (token-punctuator-p (parser-peek parser 1) "@")
+               (try-parse-bare-pattern-lambda parser))
+          (progn
+            (parser-consume parser)
+            (make-surface-variable
+             :name (token-lexeme token)
+             :span (token-span token)))))
      ((parser-punctuator-p parser "(")
       (parse-parenthesized-expression-or-lambda parser))
-     ((parser-punctuator-p parser "@")
+     ((or (parser-punctuator-p parser "@")
+          (parser-punctuator-p parser ".."))
       (parse-bare-pattern-lambda parser))
      ((parser-punctuator-p parser "<")
       (parse-function-heading parser))
@@ -1644,8 +1879,11 @@
       (parse-section parser))
      ((parser-punctuator-p parser "?")
       (parse-hole parser))
-     ((or (parser-punctuator-p parser "-")
-          (parser-punctuator-p parser "!")
+     ((parser-punctuator-p parser "-")
+      (or (and (eq (token-kind (parser-peek parser 1)) :integer)
+               (try-parse-bare-pattern-lambda parser))
+          (parse-prefix-operator parser)))
+     ((or (parser-punctuator-p parser "!")
           (parser-punctuator-p parser "+"))
       (parse-prefix-operator parser))
      (t

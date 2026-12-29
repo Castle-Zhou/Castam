@@ -183,6 +183,7 @@
 ;; array/sequence literal
 (defstruct surface-sequence
   elements
+  (tail nil)
   span)
 
 ;;; patterns
@@ -223,6 +224,31 @@
 ;; open pattern
 (defstruct surface-open-pattern
   name
+  span)
+
+;; literal pattern: 'a', "let", 0, -1
+(defstruct surface-literal-pattern
+  kind
+  value
+  lexeme
+  span)
+
+;; range pattern: 'a'..'z', 0..9, ..1, 2..
+(defstruct surface-range-pattern
+  kind
+  start
+  end
+  span)
+
+;; or-pattern: p1 | p2 | ...
+(defstruct surface-or-pattern
+  alternatives
+  span)
+
+;; list/vect pattern: @[], @[a, b], @[a, ...rest]
+(defstruct surface-list-pattern
+  elements
+  (tail nil)
   span)
 
 ;; pattern binding
@@ -526,12 +552,39 @@
     (surface-sequence
      `(:sequence
        ,@(mapcar #'surface-ast->s-expression
-                 (surface-sequence-elements node))))
+                 (surface-sequence-elements node))
+       ,@(when (surface-sequence-tail node)
+           (list (list :tail
+                       (surface-ast->s-expression
+                        (surface-sequence-tail node)))))))
     ;; pattern
     (surface-variable-pattern
      `(:variable-pattern ,(surface-variable-pattern-name node)))
     (surface-wildcard-pattern
      '(:wildcard-pattern))
+    (surface-literal-pattern
+     `(:literal-pattern
+       ,(surface-literal-pattern-kind node)
+       ,(surface-literal-pattern-lexeme node)))
+    (surface-range-pattern
+     `(:range-pattern
+       ,(surface-range-pattern-kind node)
+       ,(when (surface-range-pattern-start node)
+          (surface-ast->s-expression (surface-range-pattern-start node)))
+       ,(when (surface-range-pattern-end node)
+          (surface-ast->s-expression (surface-range-pattern-end node)))))
+    (surface-or-pattern
+     `(:or-pattern
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-or-pattern-alternatives node))))
+    (surface-list-pattern
+     `(:list-pattern
+       ,@(mapcar #'surface-ast->s-expression
+                 (surface-list-pattern-elements node))
+       ,@(when (surface-list-pattern-tail node)
+           (list (list :tail
+                       (surface-ast->s-expression
+                        (surface-list-pattern-tail node)))))))
     (surface-constructor-pattern
      `(:constructor-pattern
        ,(surface-constructor-pattern-name node)

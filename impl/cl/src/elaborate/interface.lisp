@@ -771,8 +771,11 @@
                         (surface-constructor-proof-types ctor))))
              (surface-choice-constructors surface)))
     ((surface-sequence-p surface)
-     (mapcan #'surface-referenced-variable-names
-             (surface-sequence-elements surface)))
+     (append
+      (mapcan #'surface-referenced-variable-names
+              (surface-sequence-elements surface))
+      (when (surface-sequence-tail surface)
+        (surface-referenced-variable-names (surface-sequence-tail surface)))))
     ((surface-record-update-p surface)
      (append
       (surface-referenced-variable-names (surface-record-update-base surface))

@@ -84,7 +84,9 @@
            (surface-if-then-branch node)
            (surface-if-else-branch node)))
     ((surface-sequence-p node)
-     (surface-sequence-elements node))
+     (append (surface-sequence-elements node)
+             (when (surface-sequence-tail node)
+               (list (surface-sequence-tail node)))))
     ((surface-do-p node)
      (list (surface-do-body node)))
     ((surface-match-p node)
@@ -1885,6 +1887,16 @@ preserving multiline formatting, trailing commas, and indentation."
      (loop for entry in (surface-record-pattern-entries pattern)
            append (lsp-pattern-bound-names
                    (surface-record-pattern-entry-pattern entry))))
+    ((surface-list-pattern-p pattern)
+     (append
+      (loop for el in (surface-list-pattern-elements pattern)
+            append (lsp-pattern-bound-names el))
+      (when (surface-list-pattern-tail pattern)
+        (lsp-pattern-bound-names (surface-list-pattern-tail pattern)))))
+    ((surface-or-pattern-p pattern)
+     (when (surface-or-pattern-alternatives pattern)
+       (lsp-pattern-bound-names
+        (first (surface-or-pattern-alternatives pattern)))))
     ((surface-open-pattern-p pattern)
      (when (surface-open-pattern-name pattern)
        (list (surface-open-pattern-name pattern))))

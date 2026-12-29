@@ -2151,3 +2151,175 @@ c = mutual {
   }
 }
 "))))
+
+(test literal-range-or-and-list-spread-patterns
+  ;; 1. Expression `[car, ...cdr]` for List and Vect (check & infer) + Array rejection
+  (let ((res (castam:run-source "
+prependTwo: (Int, Int, List(Int)) -> List(Int)
+prependTwo = (a, b, xs) => [a, b, ...xs]
+
+main: () -> Int = () =>
+  match (prependTwo(1, 2, [3, 4])) {
+    @[1, 2, ...rest] =>
+      match (rest) {
+        @[x, y] => x + y,
+        _ => 0
+      },
+    _ => -1
+  }
+")))
+    (is (= 7 (castam::rt-integer-value res))))
+  (is (castam:checked-program-p
+       (elab-ok "
+v2: Vect(2, Int) = [2, 3]
+v3: Vect(3, Int) = [1, ...v2]
+v3Inferred = [1, ...v2]
+sum2: Vect(2, Int) -> Int
+sum2 = v => match (v) {
+  @[a, b] => a + b
+}
+")))
+  (is (eq :unsupported-sequence-spread
+          (elab-code "
+v2: Vect(2, Int) = [2, 3]
+arr: Array(3, Int) = [1, ...v2]
+")))
+  ;; 2. Char / String / Int literal patterns + nested `@['\\', esc, ...rest]` + `<|`
+  (let ((res (castam:run-source "
+unescape: Char -> Char
+unescape =
+  'n' => '\\n'
+  <| 't' => '\\t'
+  <| 'r' => '\\r'
+  <| other => other
+
+kwCode: String -> Int
+kwCode = s =>
+  match (s) {
+    \"let\" => 1,
+    \"match\" => 2,
+    _ => 0
+  }
+
+headTag: List(Char) -> Int
+headTag = xs =>
+  match (xs) {
+    @[] => 0,
+    @['\"', ...rest] => 1,
+    @['\\\\', esc, ...rest] =>
+      if unescape(esc) == '\\r' then 2 else 3,
+    @[c, ...rest] => 4
+  }
+
+main: () -> Int = () =>
+  kwCode(\"match\") * 100
+    + headTag(['\\\\', 'r', 'x']) * 10
+    + headTag(['\"'])
+")))
+    (is (= 221 (castam::rt-integer-value res))))
+  ;; 3. Range patterns (`..hi`, `lo..hi`, `lo..`) + discrete interval-merging exhaustiveness
+  (let ((res (castam:run-source "
+sign: Int -> String
+sign = n =>
+  match (n) {
+    ..-1 => \"neg\",
+    0 => \"zero\",
+    1.. => \"pos\"
+  }
+
+classifyChar: Char -> Int
+classifyChar = c =>
+  match (c) {
+    ' ' | '\\t' | '\\r' | '\\n' => 1,
+    '0'..'9' => 2,
+    'a'..'z' | 'A'..'Z' => 3,
+    _ => 0
+  }
+
+byteHalf: UInt8 -> Int
+byteHalf = b =>
+  match (b) {
+    0..127 => 0,
+    128..255 => 1
+  }
+
+namedOr: Char -> Char
+namedOr = c =>
+  match (c) {
+    ch @ ('a' | 'b') => ch,
+    _ => 'z'
+  }
+
+main: () -> String = () =>
+  sign(-5) + \":\" + sign(0) + \":\" + sign(9)
+    + \":\" + show(classifyChar('7'))
+    + \":\" + show(classifyChar('Q'))
+    + \":\" + show(classifyChar('\\r'))
+    + \":\" + show(byteHalf(200))
+    + \":\" + show(namedOr('b'))
+")))
+    (is (equal "neg:zero:pos:2:3:1:1:'b'" (castam::rt-string-value res))))
+  ;; 4. Exhaustiveness gap detection, fixed-width range check, reversed range, or-pattern binding mismatch
+  (is (eq :non-exhaustive-pattern
+          (elab-code "
+f: Int -> Int
+f = n => match (n) {
+  ..0 => 0,
+  2.. => 2
+}
+")))
+  (is (eq :integer-literal-out-of-range
+          (elab-code "
+f: UInt8 -> Int
+f = b => match (b) {
+  256 => 1,
+  _ => 0
+}
+")))
+  (is (eq :invalid-range-pattern
+          (elab-code "
+f: Char -> Int
+f = c => match (c) {
+  'z'..'a' => 1,
+  _ => 0
+}
+")))
+  (is (eq :or-pattern-binding-mismatch
+          (elab-code "
+f: Maybe(Int) -> Int
+f = m => match (m) {
+  @Some(x) | @None => 0
+}
+")))
+  ;; 5. Or-pattern with matching bindings works end-to-end
+  (let ((res (castam:run-source "
+Pair2 = choice { Left(Int), Right(Int) }
+val: Pair2 -> Int
+val = p => match (p) {
+  @Left(x) | @Right(x) => x
+}
+main: () -> Int = () => val(Left(10)) + val(Right(32))
+")))
+    (is (= 42 (castam::rt-integer-value res))))
+  ;; 6. Formatter idempotence on all new syntax
+  (let* ((src "f: (Int, List(Char)) -> Int
+f = (n, xs) =>
+  match (n) {
+    ..-1 => 0,
+    0..9 =>
+      match (xs) {
+        @['\\\\', c @ ('n' | 'r'), ...rest] => 1,
+        _ => 2
+      },
+    10.. => 3
+  }
+")
+         (fmt1 (castam:format-source src))
+         (fmt2 (castam:format-source fmt1)))
+    (is (string= fmt1 fmt2))
+    (is (search "@['\\\\', c @ ('n' | 'r'), ...rest]" fmt1))
+    (is (search "..-1 => 0" fmt1))
+    (is (search "10.. => 3" fmt1))
+    ;; 7. LSP analysis (`analyze-source` / `surface-ast->s-expression`) succeeds with zero diagnostics
+    (let ((analysis (castam:analyze-source src)))
+      (is (null (castam::analysis-result-diagnostics analysis))))))

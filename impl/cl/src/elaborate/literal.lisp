@@ -252,13 +252,14 @@
   (or (lookup-surface-global (elaboration-state-names state) "List")
       "std:List"))
 
-(defun build-list-constructor-core (owner elements span)
-  (let ((tail (make-core-constructor
-               :owner owner
-               :name "Nil"
-               :unique-id nil
-               :arguments nil
-               :span span)))
+(defun build-list-constructor-core (owner elements span &optional tail-core)
+  (let ((tail (or tail-core
+                  (make-core-constructor
+                   :owner owner
+                   :name "Nil"
+                   :unique-id nil
+                   :arguments nil
+                   :span span))))
     (dolist (element (reverse elements) tail)
       (setf tail
             (make-core-constructor
@@ -269,7 +270,10 @@
              :span span)))))
 
 (defun elaborate-sequence-check-into
-    (state context elements expected-type depth span node)
+    (state context elements expected-type depth span node &optional tail)
+  (when (and (null elements) tail)
+    (return-from elaborate-sequence-check-into
+      (elaborate-check state context tail expected-type)))
   (let* ((forced (force-semantic-value expected-type))
          (specs (when (sem-choice-type-p forced)
                   (sem-choice-constructor-specs forced))))
@@ -318,7 +322,7 @@
                      (tail-core
                        (elaborate-sequence-check-into
                         state context (rest elements) tail-type
-                        depth span node)))
+                        depth span node tail)))
                 (make-core-constructor
                  :owner owner-term
                  :name "Cons"
@@ -381,8 +385,9 @@
 (defun elaborate-sequence-check (state context node expected-type)
   (let* ((span (surface-span node))
          (forced-expected (force-semantic-value expected-type))
-         (elements (surface-sequence-elements node)))
-    (when (and (sem-meta-p forced-expected) elements)
+         (elements (surface-sequence-elements node))
+         (tail (surface-sequence-tail node)))
+    (when (and (sem-meta-p forced-expected) (or elements tail))
       (multiple-value-bind (core type)
           (elaborate-sequence-infer state context node)
         (multiple-value-bind (ok reason)
@@ -400,24 +405,110 @@
     (multiple-value-bind (array-arguments array-p)
         (semantic-global-application-arguments forced-expected "std:Array")
       (when (and array-p (= 2 (length array-arguments)))
+        (when tail
+          (elaborate-fail
+           :unsupported-sequence-spread
+           "sequence spread '[..., ...tail]' is only supported for List and Vect, not Array"
+           node
+           :expected expected-type))
         (return-from elaborate-sequence-check
           (elaborate-array-literal-check
            state context node expected-type
            (first array-arguments) (second array-arguments)))))
     (elaborate-sequence-check-into
      state context elements forced-expected
-     (kernel-context-depth context) span node)))
+     (kernel-context-depth context) span node tail)))
 
 (defun elaborate-sequence-infer (state context node)
   (let* ((span (surface-span node))
-         (elements (surface-sequence-elements node)))
+         (elements (surface-sequence-elements node))
+         (tail (surface-sequence-tail node))
+         (global-env (elaboration-state-global-env state))
+         (depth (kernel-context-depth context)))
+    (when tail
+      (multiple-value-bind (tail-core tail-type)
+          (elaborate-infer state context tail)
+        (let* ((forced-tail (force-semantic-value tail-type))
+               (source-id (cond
+                            ((sem-choice-type-p forced-tail)
+                             (sem-choice-type-source-global-id forced-tail))
+                            ((and (sem-neutral-p forced-tail)
+                                  (eq (sem-neutral-head-kind
+                                       (sem-neutral-head forced-tail))
+                                      :global))
+                             (sem-neutral-head-value
+                              (sem-neutral-head forced-tail)))
+                            (t nil)))
+               (source-args (cond
+                              ((sem-choice-type-p forced-tail)
+                               (sem-choice-type-source-args forced-tail))
+                              ((sem-neutral-p forced-tail)
+                               (multiple-value-bind (args ok)
+                                   (semantic-global-application-arguments
+                                    forced-tail source-id)
+                                 (when ok args)))
+                              (t nil))))
+          (cond
+            ((and (equal source-id "std:Vect")
+                  (= 2 (length source-args)))
+             (let* ((n-val (first source-args))
+                    (elem-val (second source-args))
+                    (nat-type (kernel-primitive-type global-env "std:Nat"))
+                    (nat-owner (readback-value nat-type depth))
+                    (n-core (readback-value n-val depth)))
+               (dotimes (i (length elements))
+                 (setf n-core
+                       (make-core-constructor
+                        :owner nat-owner
+                        :name "S"
+                        :unique-id "std:Nat:ctor:S"
+                        :arguments (list n-core)
+                        :span span)))
+               (let* ((vect-id (or (lookup-surface-global
+                                    (elaboration-state-names state) "Vect")
+                                   "std:Vect"))
+                      (elem-core (readback-value elem-val depth))
+                      (vect-type-term
+                        (make-core-app-group
+                         :function (make-core-global :id vect-id :span span)
+                         :arguments (list n-core elem-core)
+                         :span span))
+                      (vect-type
+                        (kernel-evaluate-type global-env context vect-type-term)))
+                 (return-from elaborate-sequence-infer
+                   (values
+                    (elaborate-sequence-check-into
+                     state context elements vect-type depth span node tail)
+                    vect-type)))))
+            ((and (sem-choice-type-p forced-tail)
+                  (find "Cons" (sem-choice-constructor-specs forced-tail)
+                        :key #'core-constructor-spec-name
+                        :test #'string=))
+             (let* ((cons-spec (find "Cons" (sem-choice-constructor-specs forced-tail)
+                                     :key #'core-constructor-spec-name
+                                     :test #'string=))
+                    (payloads (eval-choice-payload-types forced-tail cons-spec))
+                    (elem-type (first payloads))
+                    (elem-cores
+                      (mapcar (lambda (el)
+                                (elaborate-check state context el elem-type))
+                              elements))
+                    (owner-term (readback-value forced-tail depth)))
+               (return-from elaborate-sequence-infer
+                 (values
+                  (build-list-constructor-core owner-term elem-cores span tail-core)
+                  forced-tail))))
+            (t
+             (elaborate-fail
+              :type-mismatch
+              "sequence spread tail must have a List or Vect type"
+              tail
+              :actual tail-type))))))
     (when (null elements)
       (elaborate-fail :cannot-infer-empty-sequence
                       "empty sequence literal requires an expected List type"
                       node))
-    (let* ((global-env (elaboration-state-global-env state))
-           (depth (kernel-context-depth context))
-           (first-element (first elements))
+    (let* ((first-element (first elements))
            (first-core nil)
            (element-type nil))
       (multiple-value-bind (core type)

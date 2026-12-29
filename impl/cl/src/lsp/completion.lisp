@@ -91,6 +91,17 @@
            append (lsp-pattern-local-bindings
                    (surface-record-pattern-entry-pattern entry)
                    type-table)))
+    ((surface-list-pattern-p pattern)
+     (append
+      (loop for el in (surface-list-pattern-elements pattern)
+            append (lsp-pattern-local-bindings el type-table))
+      (when (surface-list-pattern-tail pattern)
+        (lsp-pattern-local-bindings
+         (surface-list-pattern-tail pattern) type-table))))
+    ((surface-or-pattern-p pattern)
+     (when (surface-or-pattern-alternatives pattern)
+       (lsp-pattern-local-bindings
+        (first (surface-or-pattern-alternatives pattern)) type-table)))
     ((surface-open-pattern-p pattern)
      (let* ((name (surface-open-pattern-name pattern))
             (span (and name
@@ -318,7 +329,9 @@
           env line column type-table))
         ((surface-sequence-p node)
          (lsp-first-containing-child
-          (surface-sequence-elements node)
+          (append (surface-sequence-elements node)
+                  (when (surface-sequence-tail node)
+                    (list (surface-sequence-tail node))))
           env line column type-table))
         ((surface-combination-p node)
          (lsp-first-containing-child
