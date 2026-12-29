@@ -835,3 +835,18 @@ proof inc = {
     ;; Idempotent & AST-preserving
     (is (equal formatted (format-ok formatted)))
     (is (format-source-ast-equal-p source))))
+
+(test format-single-record-or-sequence-arg-hugs-parens
+  (let* ((source "f = (st, acc, rest) =>
+  Ok({ value = fromChars(reverse(acc)), state = lexerAdvance('\"', { ...st, chars = rest }) })
+")
+         (formatted (format-ok source)))
+    (is (equal "f = (st, acc, rest) =>
+  Ok({
+    value = fromChars(reverse(acc)),
+    state = lexerAdvance('\"', { ...st, chars = rest })
+  })
+"
+               formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))

@@ -80,14 +80,12 @@ tests: List(Test) = [
       test(
         "summary",
         () =>
-          expectAll(
-            [
-              expectEq(toRoman(1994), Some("MCMXCIV")),
-              fromRoman("MCMXCIV") |> `expectEq(_, Some(1994))`,
-              expectNone(toRoman(0)),
-              expectNone(fromRoman("ABC"))
-            ]
-          )
+          expectAll([
+            expectEq(toRoman(1994), Some("MCMXCIV")),
+            fromRoman("MCMXCIV") |> `expectEq(_, Some(1994))`,
+            expectNone(toRoman(0)),
+            expectNone(fromRoman("ABC"))
+          ])
       )
     ]
   )

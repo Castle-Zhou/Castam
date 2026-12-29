@@ -765,12 +765,31 @@
       (ftext ".")
       (ftext (surface-projection-key node))))
     (surface-application
-     (fconcat
-      (fmt-node (surface-application-function node) 80)
-      (fmt-delimited-doc "(" ")"
-                         (surface-application-arguments node)
-                         :padding :tight
-                         :hug-fence-p t)))
+     (let* ((args (surface-application-arguments node))
+            (single-arg (and (= 1 (length args)) (first args)))
+            (hug-single-p
+              (and single-arg
+                   (or (surface-combination-p single-arg)
+                       (surface-record-update-p single-arg)
+                       (surface-combination-type-p single-arg)
+                       (surface-sequence-p single-arg))
+                   (not (and *fmt-state*
+                             (or (gethash single-arg
+                                          (fmt-state-leading *fmt-state*))
+                                 (gethash single-arg
+                                          (fmt-state-trailing *fmt-state*))))))))
+       (if hug-single-p
+           (fconcat
+            (fmt-node (surface-application-function node) 80)
+            (ftext "(")
+            (fmt-node single-arg 0)
+            (ftext ")"))
+           (fconcat
+            (fmt-node (surface-application-function node) 80)
+            (fmt-delimited-doc "(" ")"
+                               args
+                               :padding :tight
+                               :hug-fence-p t)))))
     (surface-rewrite-block
      (fmt-delimited-doc "rewrite {" "}"
                         (surface-rewrite-block-items node)

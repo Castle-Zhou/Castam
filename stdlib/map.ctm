@@ -126,13 +126,11 @@ removeMinTree <- <K: Type, V: Type>(tree) =>
       match (removeMinTree<K, V>(left)) {
         @None => None,
         @Some(m) =>
-          Some(
-            {
-              key = m.key,
-              value = m.value,
-              rest = balanceNode<K, V>(k, v, m.rest, right)
-            }
-          )
+          Some({
+            key = m.key,
+            value = m.value,
+            rest = balanceNode<K, V>(k, v, m.rest, right)
+          })
       }
   }
 
