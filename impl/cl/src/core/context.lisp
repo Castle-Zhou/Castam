@@ -278,10 +278,11 @@
   (eval-core (make-core-global :id id) nil global-env))
 
 (defun kernel-level-max-list (levels)
-  (if (null levels)
-      (make-sem-level-zero)
-      (reduce #'make-sem-level-max (rest levels)
-              :initial-value (first levels))))
+  (cond
+    ((null levels) (make-sem-level-zero))
+    ((some #'sem-level-has-omega-p levels) (make-sem-level-omega))
+    (t (reduce #'make-sem-level-max (rest levels)
+               :initial-value (first levels)))))
 
 (defun kernel-context-definition-allowed-p (allowed id)
   (cond

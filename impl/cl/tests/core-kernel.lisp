@@ -1439,3 +1439,72 @@
                       :body (kt-literal :integer 2))))
       (is-true (castam::core-term-contains-parameter-index-p let-term 0 1))
       (is-true (castam::core-term-target-var-occurs-p let-term '(0) 0)))))
+
+(test kernel-refl-rejects-higher-universe-domain
+  (let* ((env (castam::standard-core-environment))
+         (ctx (kt-ctx))
+         (type0 (kt-universe (kt-global "std:Z")))
+         (int (kt-global "std:Int"))
+         (bad-refl (castam::make-core-refl :type type0 :value int))
+         (good-refl (castam::make-core-refl :type int :value (kt-literal :integer 7))))
+    (is (castam::sem-equal-type-p
+         (castam::infer-core-term env ctx good-refl)))
+    (is (eq :type-mismatch
+            (kt-error-code
+             (lambda ()
+               (castam::infer-core-term env ctx bad-refl)))))))
+
+(test kernel-dependent-universe-does-not-escape-binder-scope
+  (let* ((env (castam::standard-core-environment))
+         (nat (kt-global "std:Nat"))
+         (type0 (kt-universe (kt-global "std:Z")))
+         (type1 (kt-universe (kt-app (kt-global "std:S") (list (kt-global "std:Z")))))
+         ;; T = (i: Nat, A: TypeUniverse(i)) -> A
+         (uid-type
+           (kt-pi (list (kt-binder "i" nat :multiplicity :erased)
+                        (kt-binder "A" (kt-universe (kt-var 0)) :multiplicity :erased))
+                  (kt-pi (list (kt-binder "x" (kt-var 0)))
+                         (kt-var 1))))
+         ;; R = { i: Nat, A: TypeUniverse(i) }
+         (urec-type
+           (kt-record-type
+            (list (kt-field "i" nat :multiplicity :erased)
+                  (kt-field "A" (kt-universe (kt-var 0)) :multiplicity :erased))))
+         ;; C = choice { Pack(i: Nat, proof p: TypeUniverse(i)) }
+         (uchoice-type
+           (castam::make-core-choice
+            :constructors
+            (list (castam::make-core-constructor-spec
+                   :name "Pack"
+                   :payload-names (list "i")
+                   :payload-types (list nat)
+                   :payload-multiplicities (list :erased)
+                   :proof-binders
+                   (list (kt-binder "p" (kt-universe (kt-var 0))
+                                    :multiplicity :erased
+                                    :visibility :implicit))))))
+         (outer-ctx (castam::kernel-context-extend
+                     (kt-ctx) "y" (kt-type-value env (kt-ctx) nat)))
+         ;; TypeUniverse(S(y)) in outer-ctx (y is var 0)
+         (type-sy (kt-type-value env outer-ctx
+                                 (kt-universe
+                                  (kt-app (kt-global "std:S") (list (kt-var 0))))))
+         (inferred-pi-at-zero (castam::infer-core-term env (kt-ctx) uid-type))
+         (inferred-pi (castam::infer-core-term env outer-ctx uid-type))
+         (inferred-rec (castam::infer-core-term env outer-ctx urec-type))
+         (inferred-choice (castam::infer-core-term env outer-ctx uchoice-type)))
+    (is (castam::sem-universe-p inferred-pi-at-zero))
+    (is (castam::sem-universe-p inferred-pi))
+    (is (castam::sem-universe-p inferred-rec))
+    (is (castam::sem-universe-p inferred-choice))
+    ;; Neither Pi, Record, nor Choice may escape its local Nat binder into a
+    ;; finite universe or accidentally match an unrelated outer Nat variable y
+    ;; (even when local i and outer y share de Bruijn level 0).
+    (is (eq :no (castam::type-compatible inferred-pi-at-zero type-sy)))
+    (is (eq :no (castam::type-compatible
+                 inferred-pi (kt-type-value env (kt-ctx) type0))))
+    (is (eq :no (castam::type-compatible
+                 inferred-pi (kt-type-value env (kt-ctx) type1))))
+    (is (eq :no (castam::type-compatible inferred-pi type-sy)))
+    (is (eq :no (castam::type-compatible inferred-rec type-sy)))
+    (is (eq :no (castam::type-compatible inferred-choice type-sy)))))

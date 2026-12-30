@@ -84,6 +84,20 @@
            (some (lambda (entry)
                    (kernel-semantic-contains-level-p entry level))
                  (sem-newtype-type-env value))))
+      ((sem-universe-p value)
+       (kernel-semantic-contains-level-p
+        (sem-universe-level value) level))
+      ((sem-level-succ-p value)
+       (kernel-semantic-contains-level-p
+        (sem-level-succ-argument value) level))
+      ((sem-level-max-p value)
+       (or (kernel-semantic-contains-level-p
+            (sem-level-max-left value) level)
+           (kernel-semantic-contains-level-p
+            (sem-level-max-right value) level)))
+      ((sem-level-neutral-p value)
+       (kernel-semantic-contains-level-p
+        (sem-level-neutral-value value) level))
       ((sem-meta-p value)
        (some (lambda (argument)
                (kernel-semantic-contains-level-p argument level))

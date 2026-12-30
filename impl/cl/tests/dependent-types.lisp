@@ -727,7 +727,21 @@ bad = f(f)")))
   (is (eq :type-mismatch
           (dependent-code
            "highId = <T: TypeUniverse(1)>(x: T) => x
-bad = highId(Type)"))))
+bad = highId(Type)")))
+  (is (eq :ok
+          (dependent-code
+           "swapArrow = <i: Nat, j: Nat, A: TypeUniverse(i), B: TypeUniverse(j)>(flag: Bool) =>
+  let @True = flag else (B -> A) in
+  (A -> B)")))
+  (is (eq :type-mismatch
+          (dependent-code
+           "uId = <i: Nat, A: TypeUniverse(i)>(x: A) => x
+highId = <T: TypeUniverse(1)>(x: T) => x
+bad = highId(uId)")))
+  (is (eq :type-mismatch
+          (dependent-code
+           "bad: (y: erase Nat) -> TypeUniverse(S(y))
+bad = y => (<i: Nat, A: TypeUniverse(i)>(x: A) -> A)"))))
 
 (test dependent-equal-proof-irrelevance
   (is (eq :ok

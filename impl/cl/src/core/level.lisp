@@ -16,6 +16,19 @@
             (:constructor make-sem-level-neutral (value)))
   value)
 
+(defstruct (sem-level-omega
+            (:constructor make-sem-level-omega ())))
+
+(defun sem-level-has-omega-p (level)
+  (cond
+    ((sem-level-omega-p level) t)
+    ((sem-level-succ-p level)
+     (sem-level-has-omega-p (sem-level-succ-argument level)))
+    ((sem-level-max-p level)
+     (or (sem-level-has-omega-p (sem-level-max-left level))
+         (sem-level-has-omega-p (sem-level-max-right level))))
+    (t nil)))
+
 (defstruct compare-context
   (next-level -1)
   (variable-types nil)
@@ -30,6 +43,10 @@
 
 (defun %level-equal-p (left right context)
   (cond
+    ((and (sem-level-has-omega-p left) (sem-level-has-omega-p right))
+     t)
+    ((or (sem-level-has-omega-p left) (sem-level-has-omega-p right))
+     nil)
     ((and (sem-level-zero-p left) (sem-level-zero-p right))
      t)
     ((and (sem-level-succ-p left) (sem-level-succ-p right))
@@ -71,10 +88,43 @@
 
 (defun %level-leq-open (left right context)
   (cond
+    ((sem-level-has-omega-p right)
+     :yes)
+    ((sem-level-has-omega-p left)
+     :no)
     ((%level-equal-p left right context)
      :yes)
     ((sem-level-zero-p left)
      :yes)
+    ((sem-level-max-p left)
+     (let ((left-part (%level-leq (sem-level-max-left left)
+                                  right
+                                  context))
+           (right-part (%level-leq (sem-level-max-right left)
+                                   right
+                                   context)))
+       (cond
+         ((and (eq left-part :yes) (eq right-part :yes)) :yes)
+         ((or (eq left-part :no) (eq right-part :no)) :no)
+         (t :unknown))))
+    ((and (sem-level-succ-p left)
+          (sem-level-max-p (sem-level-succ-argument left)))
+     (let ((inner (sem-level-succ-argument left)))
+       (%level-leq
+        (make-sem-level-max
+         (make-sem-level-succ (sem-level-max-left inner))
+         (make-sem-level-succ (sem-level-max-right inner)))
+        right
+        context)))
+    ((and (sem-level-succ-p right)
+          (sem-level-max-p (sem-level-succ-argument right)))
+     (let ((inner (sem-level-succ-argument right)))
+       (%level-leq
+        left
+        (make-sem-level-max
+         (make-sem-level-succ (sem-level-max-left inner))
+         (make-sem-level-succ (sem-level-max-right inner)))
+        context)))
     ((and (sem-level-succ-p left) (sem-level-succ-p right))
      (%level-leq (sem-level-succ-argument left)
                  (sem-level-succ-argument right)
@@ -89,17 +139,6 @@
        (cond
          ((or (eq left-branch :yes) (eq right-branch :yes)) :yes)
          ((and (eq left-branch :no) (eq right-branch :no)) :no)
-         (t :unknown))))
-    ((sem-level-max-p left)
-     (let ((left-part (%level-leq (sem-level-max-left left)
-                                  right
-                                  context))
-           (right-part (%level-leq (sem-level-max-right left)
-                                   right
-                                   context)))
-       (cond
-         ((and (eq left-part :yes) (eq right-part :yes)) :yes)
-         ((or (eq left-part :no) (eq right-part :no)) :no)
          (t :unknown))))
     ((sem-level-succ-p right)
      (%level-leq left (sem-level-succ-argument right) context))
@@ -121,7 +160,8 @@
     ((or (sem-level-zero-p value)
          (sem-level-succ-p value)
          (sem-level-max-p value)
-         (sem-level-neutral-p value))
+         (sem-level-neutral-p value)
+         (sem-level-omega-p value))
      value)
     ((sem-neutral-p value)
      (let ((head (sem-neutral-head value))

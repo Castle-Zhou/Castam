@@ -254,6 +254,29 @@
                   (castam::make-sem-level-succ one))))
     (is (eq :no (castam::level-leq one zero)))))
 
+(test core-level-leq-max-commutativity-and-succ-distributivity
+  (let* ((neutral-a (cv-neutral-level 0))
+         (neutral-b (cv-neutral-level 1))
+         (neutral-c (cv-neutral-level 2))
+         (max-ab (castam::make-sem-level-max neutral-a neutral-b))
+         (max-ba (castam::make-sem-level-max neutral-b neutral-a))
+         (succ-a (castam::make-sem-level-succ neutral-a))
+         (succ-b (castam::make-sem-level-succ neutral-b))
+         (succ-max-ab (castam::make-sem-level-succ max-ab))
+         (max-sa-sb (castam::make-sem-level-max succ-a succ-b)))
+    ;; Commutativity of max
+    (is (eq :yes (castam::level-leq max-ab max-ba)))
+    (is (eq :yes (castam::level-leq max-ba max-ab)))
+    ;; Associativity + commutativity across 3 neutral levels
+    (is (eq :yes (castam::level-leq
+                  (castam::make-sem-level-max max-ab neutral-c)
+                  (castam::make-sem-level-max neutral-c max-ba))))
+    ;; Distributivity of succ over max in both directions
+    (is (eq :yes (castam::level-leq succ-max-ab max-sa-sb)))
+    (is (eq :yes (castam::level-leq max-sa-sb succ-max-ab)))
+    ;; Succ monotonicity into max
+    (is (eq :yes (castam::level-leq succ-a succ-max-ab)))))
+
 (test core-level-leq-open-unknown
   (let ((neutral-a (cv-neutral-level 0))
         (neutral-b (cv-neutral-level 1))

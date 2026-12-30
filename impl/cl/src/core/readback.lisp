@@ -534,7 +534,8 @@
     ((or (sem-level-zero-p value)
          (sem-level-succ-p value)
          (sem-level-max-p value)
-         (sem-level-neutral-p value))
+         (sem-level-neutral-p value)
+         (sem-level-omega-p value))
      (level->core-at value depth))
     (t
      (error 'core-eval-error

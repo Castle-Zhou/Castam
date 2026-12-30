@@ -1,7 +1,33 @@
 (in-package #:castam)
 
+(defun kernel-level-contains-binder-p (level min-depth max-depth)
+  (when (< min-depth max-depth)
+    (cond
+      ((or (sem-level-zero-p level) (sem-level-omega-p level)) nil)
+      ((sem-level-succ-p level)
+       (kernel-level-contains-binder-p
+        (sem-level-succ-argument level) min-depth max-depth))
+      ((sem-level-max-p level)
+       (or (kernel-level-contains-binder-p
+            (sem-level-max-left level) min-depth max-depth)
+           (kernel-level-contains-binder-p
+            (sem-level-max-right level) min-depth max-depth)))
+      ((sem-level-neutral-p level)
+       (let ((value (sem-level-neutral-value level)))
+         (loop for depth from min-depth below max-depth
+               thereis (kernel-semantic-contains-level-p value depth))))
+      (t nil))))
+
+(defun kernel-level-close-binder-levels (levels base-depth final-depth)
+  (if (some (lambda (level)
+              (kernel-level-contains-binder-p level base-depth final-depth))
+            levels)
+      (make-sem-level-omega)
+      (kernel-level-max-list levels)))
+
 (defun kernel-infer-pi-group (global-env context term)
   (let ((cur context)
+        (base-depth (kernel-context-depth context))
         (levels nil))
     (dolist (binder (core-pi-group-binders term))
       (let ((binder-type (core-binder-type binder)))
@@ -37,7 +63,8 @@
               (append (nreverse levels)
                       (list (sem-universe-level result-type)))))
         (make-sem-universe
-         :level (kernel-level-max-list all-levels)
+         :level (kernel-level-close-binder-levels
+                 all-levels base-depth (kernel-context-depth cur))
          :term term
          :span (core-pi-group-span term))))))
 
@@ -107,6 +134,7 @@
 
 (defun kernel-infer-record-type (global-env context term)
   (let ((cur context)
+        (base-depth (kernel-context-depth context))
         (levels nil)
         (seen nil))
     (dolist (field (core-record-type-fields term))
@@ -136,7 +164,8 @@
                  :visibility :explicit
                  :span (core-field-span field))))))
     (make-sem-universe
-     :level (kernel-level-max-list (nreverse levels))
+     :level (kernel-level-close-binder-levels
+             (nreverse levels) base-depth (kernel-context-depth cur))
      :term term
      :span (core-record-type-span term))))
 
@@ -308,6 +337,8 @@
 
 (defun kernel-infer-choice (global-env context term)
   (let ((levels nil)
+        (base-depth (kernel-context-depth context))
+        (max-proof-depth (kernel-context-depth context))
         (seen nil))
     (dolist (spec (core-choice-constructors term))
       (let ((name (core-constructor-spec-name spec)))
@@ -381,9 +412,13 @@
                              proof-context (core-binder-name pb) pb-type
                              :multiplicity :erased
                              :visibility :implicit
-                             :span (core-binder-span pb))))))))))))
+                             :span (core-binder-span pb))))))
+                (setf max-proof-depth
+                      (max max-proof-depth
+                           (kernel-context-depth proof-context)))))))))
     (make-sem-universe
-     :level (kernel-level-max-list (nreverse levels))
+     :level (kernel-level-close-binder-levels
+             (nreverse levels) base-depth max-proof-depth)
      :term term
      :span (core-choice-span term))))
 
@@ -1298,6 +1333,17 @@
   (let* ((type-term (core-refl-type term))
          (type-universe (infer-core-term global-env context type-term)))
     (kernel-require-universe type-universe type-term context)
+    (unless (eq (level-leq (sem-universe-level type-universe)
+                           (make-sem-level-zero))
+                :yes)
+      (kernel-error :type-mismatch
+                    "Refl domain type must inhabit TypeUniverse(0)"
+                    :span (or (core-refl-span term)
+                              (core-term-span type-term))
+                    :term term
+                    :expected (make-sem-universe :level (make-sem-level-zero))
+                    :actual type-universe
+                    :reason :universe-level))
     (let* ((domain (kernel-evaluate-type global-env context type-term))
            (value-term (core-refl-value term)))
       (kernel-check-type-term-globals value-term (kernel-context-type-position-global-env context) (kernel-context-allowed-definition-id context))
