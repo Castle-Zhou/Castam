@@ -109,6 +109,16 @@
                (kernel-env-for-context context)
                global-env)))
 
+(defun kernel-make-lazy-value (global-env context term &key name span)
+  (let ((context (ensure-kernel-context context)))
+    (make-sem-cell
+     :name name
+     :state :uninitialized
+     :body term
+     :env (kernel-env-for-context context)
+     :global-env global-env
+     :span span)))
+
 (defun core-term-span (term)
   (typecase term
     (core-var (core-var-span term))

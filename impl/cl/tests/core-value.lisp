@@ -2014,3 +2014,28 @@ checkFirst = () =>
   let @[first] = out.items else 0 in
   first.value")))
     (is (castam::checked-program-p checked))))
+
+(test core-kernel-lazy-let-defers-unneeded-evaluation
+  ;; Dependent let still forces on demand for zeta conversion
+  (let ((dep-ok
+          (castam::check-source
+           "depProof: () -> Equal(S(S(Z)), S(S(Z)))
+depProof = () =>
+  let x = plus(S(Z), S(Z)) in
+  let eq = Refl as Equal(x, S(S(Z))) in
+  eq")))
+    (is (castam::checked-program-p dep-ok)))
+  ;; Non-dependent let must not force its value cell during kernel type checking
+  (let* ((cell (castam::kernel-make-lazy-value
+                nil (castam::empty-kernel-context)
+                (cv-literal :integer 42)
+                :name "x"))
+         (substituted (castam::kernel-subst-semantic
+                       cell 0 (cv-literal :integer 0))))
+    (is (eq :uninitialized (castam::sem-cell-state cell)))
+    (is (eq cell substituted))
+    (is (eq :uninitialized (castam::sem-cell-state cell)))
+    (let ((forced (castam::force-semantic-value cell)))
+      (is (castam::sem-literal-p forced))
+      (is (= 42 (castam::sem-literal-value forced)))
+      (is (eq :ready (castam::sem-cell-state cell))))))

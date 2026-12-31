@@ -489,10 +489,12 @@
                   kernel-context
                   binder-type-term))
          (value-definition
-           (kernel-evaluate-type
+           (kernel-make-lazy-value
             global-env
             kernel-context
-            (core-let-value term))))
+            (core-let-value term)
+            :name (core-binder-name binder)
+            :span (core-binder-span binder))))
     (values binder domain
             (or (core-binder-erased-p binder domain)
                 (mc-erased-type-p domain))

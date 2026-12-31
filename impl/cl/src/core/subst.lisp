@@ -115,17 +115,38 @@
                   value))
             (core-eval-error () nil)))))))
 
+(defvar *kernel-subst-memo* nil)
+(defvar *kernel-subst-memo-target* nil)
+(defvar *kernel-subst-memo-replacement* nil)
+
+(defun %kernel-subst-semantic-memoized (value target replacement)
+  (multiple-value-bind (cached found)
+      (gethash value *kernel-subst-memo*)
+    (if found
+        cached
+        (let* ((source (semantic-type-source value))
+               (result
+                 (kernel-subst-semantic-structure value target replacement))
+               (final
+                 (if source
+                     (let ((new-source
+                             (kernel-subst-type-source source target replacement)))
+                       (if (and (eq result value) (eq new-source source))
+                           value
+                           (semantic-type-copy-with-source result new-source)))
+                     result)))
+          (setf (gethash value *kernel-subst-memo*) final)
+          final))))
+
 (defun kernel-subst-semantic (value target replacement)
-  (let* ((source (semantic-type-source value))
-         (result
-           (kernel-subst-semantic-structure value target replacement)))
-    (if source
-        (let ((new-source
-                (kernel-subst-type-source source target replacement)))
-          (if (and (eq result value) (eq new-source source))
-              value
-              (semantic-type-copy-with-source result new-source)))
-        result)))
+  (if (and *kernel-subst-memo*
+           (eql *kernel-subst-memo-target* target)
+           (eq *kernel-subst-memo-replacement* replacement))
+      (%kernel-subst-semantic-memoized value target replacement)
+      (let ((*kernel-subst-memo* (make-hash-table :test #'eq))
+            (*kernel-subst-memo-target* target)
+            (*kernel-subst-memo-replacement* replacement))
+        (%kernel-subst-semantic-memoized value target replacement))))
 
 (defun kernel-subst-semantic-structure (value target replacement)
   (cond
@@ -250,7 +271,36 @@
                 :global-env global-env
                 :span (sem-blocked-case-span value))))))
     ((sem-cell-p value)
-     (force-semantic-value value))
+     (case (sem-cell-state value)
+       (:ready
+        (let ((copy (copy-sem-cell value)))
+          (when *kernel-subst-memo*
+            (setf (gethash value *kernel-subst-memo*) copy))
+          (let* ((old-val (sem-cell-value value))
+                 (new-val (kernel-subst-semantic old-val target replacement)))
+            (if (eq new-val old-val)
+                (progn
+                  (when *kernel-subst-memo*
+                    (setf (gethash value *kernel-subst-memo*) value))
+                  value)
+                (progn
+                  (setf (sem-cell-value copy) new-val)
+                  copy)))))
+       (:uninitialized
+        (let* ((env (sem-cell-env value))
+               (copy (copy-sem-cell value)))
+          (when *kernel-subst-memo*
+            (setf (gethash value *kernel-subst-memo*) copy))
+          (let ((new-env (kernel-subst-environment env target replacement)))
+            (if (eq new-env env)
+                (progn
+                  (when *kernel-subst-memo*
+                    (setf (gethash value *kernel-subst-memo*) value))
+                  value)
+                (progn
+                  (setf (sem-cell-env copy) new-env)
+                  copy)))))
+       (otherwise value)))
     ((sem-meta-p value)
      (let* ((args (sem-meta-arguments value))
             (new-args

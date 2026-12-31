@@ -299,7 +299,10 @@
            (value-term (core-let-value term)))
       (check-core-term global-env context value-term binder-type)
       (let* ((value-semantic
-               (kernel-evaluate-type global-env context value-term))
+               (kernel-make-lazy-value
+                global-env context value-term
+                :name (core-binder-name binder)
+                :span (core-binder-span binder)))
              (inner-context
                (kernel-context-extend
                 context
@@ -2053,7 +2056,10 @@
            (value-term (core-let-value term)))
       (check-core-term global-env context value-term binder-type)
       (let* ((value-semantic
-               (kernel-evaluate-type global-env context value-term))
+               (kernel-make-lazy-value
+                global-env context value-term
+                :name (core-binder-name binder)
+                :span (core-binder-span binder)))
              (inner-context
               (kernel-context-extend
                context

@@ -196,7 +196,10 @@
         (t (values :unresolved nil))))))
 
 (defun kernel-refine-context (context target-level replacement)
-  (let* ((context (ensure-kernel-context context))
+  (let* ((*kernel-subst-memo* (make-hash-table :test #'eq))
+         (*kernel-subst-memo-target* target-level)
+         (*kernel-subst-memo-replacement* replacement)
+         (context (ensure-kernel-context context))
          (depth (kernel-context-depth context))
          (bindings (kernel-context-bindings context)))
     (make-kernel-context
