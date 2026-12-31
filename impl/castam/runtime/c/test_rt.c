@@ -1,0 +1,896 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "castam_rt.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void assert_str_eq(ctm_val_t str_val, const char* expected) {
+  const ctm_string_t* s = ctm_as_string(str_val, "assert_str_eq");
+  size_t elen = strlen(expected);
+  if (s->byte_len != elen || (elen > 0 && memcmp(s->bytes, expected, elen) != 0)) {
+    fprintf(stderr, "FAIL: expected \"%s\" (len %zu), got \"%.*s\" (len %u)\n",
+            expected, elen, (int)s->byte_len, s->bytes, s->byte_len);
+    exit(2);
+  }
+}
+
+static void assert_str_bytes(ctm_val_t str_val, const char* expected, uint32_t elen) {
+  const ctm_string_t* s = ctm_as_string(str_val, "assert_str_bytes");
+  if (s->byte_len != elen || (elen > 0 && memcmp(s->bytes, expected, elen) != 0)) {
+    fprintf(stderr, "FAIL: byte string mismatch (expected len %u, got len %u)\n",
+            elen, s->byte_len);
+    exit(2);
+  }
+}
+
+static void test_tagging(void) {
+  int64_t samples[] = {
+    0, 1, -1, 42, -42, 1000000000LL, -1000000000LL,
+    CTM_SMALL_INT_MIN, CTM_SMALL_INT_MAX,
+    CTM_SMALL_INT_MIN + 1, CTM_SMALL_INT_MAX - 1
+  };
+  for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
+    ctm_val_t v = ctm_make_small_int(samples[i]);
+    assert(ctm_is_small_int(v));
+    assert(!ctm_is_ptr(v));
+    assert(ctm_small_int_val(v) == samples[i]);
+  }
+
+  uint64_t nat_samples[] = { 0, 1, 42, CTM_SMALL_NAT_MAX, CTM_SMALL_NAT_MAX - 1 };
+  for (size_t i = 0; i < sizeof(nat_samples) / sizeof(nat_samples[0]); i++) {
+    ctm_val_t v = ctm_make_small_nat(nat_samples[i]);
+    assert(ctm_is_small_nat(v));
+    assert(!ctm_is_ptr(v));
+    assert(ctm_small_nat_val(v) == nat_samples[i]);
+  }
+
+  assert(!ctm_is_ptr(CTM_NULL_SLOT));
+  assert(!ctm_is_ptr(CTM_UNIT));
+  assert(ctm_is_bool(CTM_TRUE) && ctm_bool_val(CTM_TRUE));
+  assert(ctm_is_bool(CTM_FALSE) && !ctm_bool_val(CTM_FALSE));
+  assert(ctm_char_val(ctm_make_char(0x1F600U)) == 0x1F600U);
+  assert(ctm_small_fin_val(ctm_make_small_fin(CTM_SMALL_FIN_MAX)) == CTM_SMALL_FIN_MAX);
+
+  /* Fin >= 2^58 boxes in CTM_OBJ_BIGNAT with subkind = CTM_BIGNAT_FIN. */
+  ctm_val_t big_fin = ctm_make_fin(CTM_SMALL_FIN_MAX + 1ULL);
+  assert(ctm_is_ptr(big_fin));
+  assert(ctm_as_ptr(big_fin)->kind == CTM_OBJ_BIGNAT);
+  assert(ctm_as_ptr(big_fin)->subkind == CTM_BIGNAT_FIN);
+
+  ctm_val_t fin_pred = ctm_fin_pred_owned(big_fin);
+  assert(ctm_is_small_fin(fin_pred));
+  assert(ctm_small_fin_val(fin_pred) == CTM_SMALL_FIN_MAX);
+
+  ctm_val_t fin_succ = ctm_fin_succ_consume(fin_pred);
+  assert(ctm_is_ptr(fin_succ));
+  ctm_val_t as_int = ctm_op_finToInt(ctm_make_small_nat(1), fin_succ);
+  assert(ctm_small_int_val(as_int) == (int64_t)(CTM_SMALL_FIN_MAX + 1ULL));
+  ctm_dec(as_int);
+  ctm_dec(fin_succ);
+  ctm_dec(big_fin);
+}
+
+static void test_bigint_and_nat(void) {
+  /* Boundary promotion and normalization around +/- 2^61. */
+  ctm_val_t max_si = ctm_make_small_int(CTM_SMALL_INT_MAX);
+  ctm_val_t min_si = ctm_make_small_int(CTM_SMALL_INT_MIN);
+  ctm_val_t one = ctm_make_small_int(1);
+  ctm_val_t neg_one = ctm_make_small_int(-1);
+
+  ctm_val_t over = ctm_op_addInt(max_si, one);
+  assert(ctm_is_ptr(over) && ctm_as_ptr(over)->kind == CTM_OBJ_BIGINT);
+  ctm_val_t back_max = ctm_op_addInt(over, neg_one);
+  assert(ctm_is_small_int(back_max) && ctm_small_int_val(back_max) == CTM_SMALL_INT_MAX);
+
+  ctm_val_t under = ctm_op_addInt(min_si, neg_one);
+  assert(ctm_is_ptr(under) && ctm_as_ptr(under)->kind == CTM_OBJ_BIGINT);
+  ctm_val_t back_min = ctm_op_addInt(under, one);
+  assert(ctm_is_small_int(back_min) && ctm_small_int_val(back_min) == CTM_SMALL_INT_MIN);
+
+  ctm_val_t neg_min = ctm_op_negInt(min_si);
+  assert(ctm_is_ptr(neg_min) && ctm_bool_val(ctm_op_eqInt(neg_min, over)));
+  ctm_dec(over);
+  ctm_dec(under);
+  ctm_dec(neg_min);
+
+  /* Multi-limb arithmetic and Knuth D division/modulo with sign rules. */
+  ctm_val_t sa_s = ctm_string_from_cstr("-1234567890123456789012345678901234567890");
+  ctm_val_t sb_s = ctm_string_from_cstr("98765432109876543210987654321");
+  ctm_val_t pa = ctm_op_intParse(sa_s);
+  ctm_val_t pb = ctm_op_intParse(sb_s);
+  assert(ctm_ctor_matches(pa, CTM_TAG_KIND_INT, 1, NULL, "Some", NULL));
+  assert(ctm_ctor_matches(pb, CTM_TAG_KIND_INT, 1, NULL, "Some", NULL));
+  ctm_val_t a = ctm_ctor_slot(pa, 0);
+  ctm_val_t b = ctm_ctor_slot(pb, 0);
+
+  ctm_val_t q = ctm_op_divInt(a, b);
+  ctm_val_t r = ctm_op_modInt(a, b);
+  ctm_val_t qb = ctm_op_mulInt(q, b);
+  ctm_val_t recon = ctm_op_addInt(qb, r);
+  assert(ctm_bool_val(ctm_op_eqInt(recon, a)));
+  /* Truncation toward 0: q < 0 and r <= 0 for a < 0, b > 0. */
+  assert(ctm_bool_val(ctm_op_ltInt(q, ctm_make_small_int(0))));
+  assert(ctm_bool_val(ctm_op_ltInt(r, ctm_make_small_int(0))));
+  ctm_val_t q_str = ctm_op_showInt(q);
+  assert_str_eq(q_str, "-12499999886");
+  ctm_dec(q_str);
+  ctm_dec(recon);
+  ctm_dec(qb);
+  ctm_dec(r);
+  ctm_dec(q);
+  ctm_dec(pa);
+  ctm_dec(pb);
+  ctm_dec(sa_s);
+  ctm_dec(sb_s);
+
+  /* Small div/mod truncation semantics. */
+  assert(ctm_small_int_val(ctm_op_divInt(ctm_make_small_int(-7), ctm_make_small_int(2))) == -3);
+  assert(ctm_small_int_val(ctm_op_modInt(ctm_make_small_int(-7), ctm_make_small_int(2))) == -1);
+  assert(ctm_small_int_val(ctm_op_divInt(ctm_make_small_int(7), ctm_make_small_int(-2))) == -3);
+  assert(ctm_small_int_val(ctm_op_modInt(ctm_make_small_int(7), ctm_make_small_int(-2))) == 1);
+
+  /* Invalid intParse cases. */
+  const char* bad_ints[] = { "", "+", "-", " 1", "1 ", "12a", "1.0" };
+  for (size_t i = 0; i < sizeof(bad_ints) / sizeof(bad_ints[0]); i++) {
+    ctm_val_t bs = ctm_string_from_cstr(bad_ints[i]);
+    ctm_val_t res = ctm_op_intParse(bs);
+    assert(ctm_ctor_matches(res, CTM_TAG_KIND_INT, 0, NULL, "None", NULL));
+    ctm_dec(res);
+    ctm_dec(bs);
+  }
+
+  /* Nat overflow across 2^62 boundary and succ_consume / pred_owned. */
+  ctm_val_t max_nat = ctm_make_small_nat(CTM_SMALL_NAT_MAX);
+  ctm_val_t big_nat = ctm_nat_succ_consume(max_nat);
+  assert(ctm_is_ptr(big_nat) && ctm_as_ptr(big_nat)->kind == CTM_OBJ_BIGNAT);
+  assert(ctm_as_ptr(big_nat)->subkind == CTM_BIGNAT_NAT);
+  ctm_val_t pred_nat = ctm_nat_pred_owned(big_nat);
+  assert(ctm_is_small_nat(pred_nat) && ctm_small_nat_val(pred_nat) == CTM_SMALL_NAT_MAX);
+  ctm_val_t big_nat2 = ctm_nat_succ_consume(big_nat); /* consumes big_nat! */
+  ctm_val_t diff = ctm_op_natSub(big_nat2, pred_nat);
+  assert(ctm_small_nat_val(diff) == 2ULL);
+  assert(ctm_bool_val(ctm_op_isOdd(big_nat2)));
+  ctm_val_t half_val = ctm_op_half(big_nat2);
+  assert(ctm_small_nat_val(half_val) == (UINT64_C(1) << 61));
+  ctm_dec(big_nat2);
+
+  /* decPositive, intMeasure, integerToFin, pred. */
+  ctm_val_t yes = ctm_op_decPositive(ctm_make_small_int(5));
+  ctm_val_t no = ctm_op_decPositive(ctm_make_small_int(0));
+  assert(ctm_ctor_matches(yes, CTM_TAG_KIND_INT, 1, NULL, "Yes", NULL));
+  assert(ctm_ctor_matches(no, CTM_TAG_KIND_INT, 0, NULL, "No", NULL));
+  ctm_dec(yes);
+  ctm_dec(no);
+  assert(ctm_small_nat_val(ctm_op_intMeasure(ctm_make_small_int(-5))) == 0ULL);
+  assert(ctm_small_nat_val(ctm_op_intMeasure(ctm_make_small_int(9))) == 9ULL);
+  assert(ctm_op_intMeasureStep(ctm_make_small_int(9)) == CTM_UNIT);
+  ctm_val_t p0 = ctm_op_pred(ctm_make_small_nat(0));
+  assert(ctm_ctor_matches(p0, CTM_TAG_KIND_INT, 0, NULL, "None", NULL));
+  ctm_dec(p0);
+  ctm_val_t p1 = ctm_op_pred(ctm_make_small_nat(5));
+  assert(ctm_ctor_matches(p1, CTM_TAG_KIND_INT, 1, NULL, "Some", NULL));
+  assert(ctm_small_nat_val(ctm_ctor_slot(p1, 0)) == 4ULL);
+  ctm_dec(p1);
+  ctm_val_t itf = ctm_op_integerToFin(ctm_make_small_int(3), ctm_make_small_nat(5));
+  assert(ctm_ctor_matches(itf, CTM_TAG_KIND_INT, 1, NULL, "Some", NULL));
+  assert(ctm_small_fin_val(ctm_ctor_slot(itf, 0)) == 3ULL);
+  ctm_dec(itf);
+}
+
+static void test_fixed_width(void) {
+  assert(ctm_small_int_val(ctm_op_addInt8(ctm_make_small_int(127), ctm_make_small_int(1))) == -128);
+  assert(ctm_small_int_val(ctm_op_divInt8(ctm_make_small_int(-128), ctm_make_small_int(-1))) == -128);
+  assert(ctm_small_int_val(ctm_op_modInt8(ctm_make_small_int(-128), ctm_make_small_int(-1))) == 0);
+  assert(ctm_small_int_val(ctm_op_negInt8(ctm_make_small_int(-128))) == -128);
+  assert(ctm_small_int_val(ctm_op_intToInt8(ctm_make_small_int(255))) == -1);
+  assert(ctm_small_int_val(ctm_op_intToUInt8(ctm_make_small_int(-1))) == 255);
+
+  ctm_val_t i64_min = ctm_int_from_i64(INT64_MIN);
+  ctm_val_t i64_div = ctm_op_divInt64(i64_min, ctm_make_small_int(-1));
+  ctm_val_t i64_mod = ctm_op_modInt64(i64_min, ctm_make_small_int(-1));
+  assert(ctm_bool_val(ctm_op_eqInt(i64_div, i64_min)));
+  assert(ctm_small_int_val(i64_mod) == 0);
+  ctm_dec(i64_div);
+  ctm_dec(i64_mod);
+  ctm_dec(i64_min);
+
+  ctm_val_t u64_max = ctm_op_negUInt64(ctm_make_small_int(1));
+  assert(ctm_is_ptr(u64_max));
+  ctm_val_t u64_str = ctm_op_showUInt64(u64_max);
+  assert_str_eq(u64_str, "18446744073709551615");
+  ctm_val_t u64_wrap = ctm_op_addUInt64(u64_max, ctm_make_small_int(1));
+  assert(ctm_small_int_val(u64_wrap) == 0);
+  ctm_dec(u64_str);
+  ctm_dec(u64_max);
+}
+
+static void test_float_and_exact_rational(void) {
+  struct { double x; const char* expected; } f64_cases[] = {
+    { 0.0, "0.0" },
+    { -0.0, "-0.0" },
+    { 1.0, "1.0" },
+    { 4.0, "4.0" },
+    { -4.0, "-4.0" },
+    { 0.1, "0.1" },
+    { 0.5, "0.5" },
+    { 1e-10, "0.0000000001" },
+    { 1e20, "100000000000000000000.0" },
+    { 3.141592653589793, "3.141592653589793" },
+    { 1.0 / 0.0, "Infinity" },
+    { -1.0 / 0.0, "-Infinity" },
+    { 0.0 / 0.0, "NaN" }
+  };
+  for (size_t i = 0; i < sizeof(f64_cases) / sizeof(f64_cases[0]); i++) {
+    ctm_val_t fv = ctm_make_float(f64_cases[i].x);
+    ctm_val_t sv = ctm_op_showFloat(fv);
+    assert_str_eq(sv, f64_cases[i].expected);
+    ctm_dec(sv);
+    ctm_dec(fv);
+  }
+
+  /* Float32 shortest round-trip including extreme subnormal and max. */
+  struct { float x; const char* expected; } f32_cases[] = {
+    { 3.1415927f, "3.1415927" },
+    { 1.0f / 3.0f, "0.33333334" },
+    { 1.4012985e-45f, "0.000000000000000000000000000000000000000000001" },
+    { 3.4028235e38f, "340282350000000000000000000000000000000.0" }
+  };
+  for (size_t i = 0; i < sizeof(f32_cases) / sizeof(f32_cases[0]); i++) {
+    ctm_val_t f32 = ctm_make_float32(f32_cases[i].x);
+    ctm_val_t f32s = ctm_op_showFloat32(f32);
+    assert_str_eq(f32s, f32_cases[i].expected);
+    ctm_dec(f32s);
+    ctm_dec(f32);
+  }
+
+  /* Extreme binary64 values: min subnormal, max subnormal, min normal, max finite. */
+  ctm_val_t d_min_sub = ctm_make_float(5.0e-324);
+  ctm_val_t s_min_sub = ctm_op_showFloat(d_min_sub);
+  assert(ctm_as_string(s_min_sub, "test")->byte_len == 326U);
+  assert(ctm_as_string(s_min_sub, "test")->bytes[325] == '5');
+  ctm_dec(s_min_sub);
+  ctm_dec(d_min_sub);
+
+  ctm_val_t d_min_norm = ctm_make_float(2.2250738585072014e-308);
+  ctm_val_t s_min_norm = ctm_op_showFloat(d_min_norm);
+  assert(ctm_as_string(s_min_norm, "test")->byte_len == 326U);
+  assert(memcmp(ctm_as_string(s_min_norm, "test")->bytes + 309, "22250738585072014", 17) == 0);
+  ctm_dec(s_min_norm);
+  ctm_dec(d_min_norm);
+
+  ctm_val_t d_max_sub = ctm_make_float(2.225073858507201e-308);
+  ctm_val_t s_max_sub = ctm_op_showFloat(d_max_sub);
+  assert(ctm_as_string(s_max_sub, "test")->byte_len == 325U);
+  assert(memcmp(ctm_as_string(s_max_sub, "test")->bytes + 309, "2225073858507201", 16) == 0);
+  ctm_dec(s_max_sub);
+  ctm_dec(d_max_sub);
+
+  ctm_val_t d_max = ctm_make_float(1.7976931348623157e308);
+  ctm_val_t s_max = ctm_op_showFloat(d_max);
+  assert(ctm_as_string(s_max, "test")->byte_len == 311U);
+  assert(memcmp(ctm_as_string(s_max, "test")->bytes, "17976931348623157", 17) == 0);
+  assert(memcmp(ctm_as_string(s_max, "test")->bytes + 309, ".0", 2) == 0);
+  ctm_dec(s_max);
+  ctm_dec(d_max);
+
+  /* formatFloatFixed banker's rounding and negative zero. */
+  ctm_val_t fx1 = ctm_make_float(2.5);
+  ctm_val_t fx2 = ctm_make_float(3.5);
+  ctm_val_t fx3 = ctm_make_float(-0.0);
+  ctm_val_t fx4 = ctm_make_float(0.125);
+  ctm_val_t fx5 = ctm_make_float(0.375);
+  ctm_val_t s1 = ctm_op_formatFloatFixed(fx1, ctm_make_small_nat(0));
+  ctm_val_t s2 = ctm_op_formatFloatFixed(fx2, ctm_make_small_nat(0));
+  ctm_val_t s3 = ctm_op_formatFloatFixed(fx3, ctm_make_small_nat(2));
+  ctm_val_t s4 = ctm_op_formatFloatFixed(fx4, ctm_make_small_nat(2));
+  ctm_val_t s5 = ctm_op_formatFloatFixed(fx5, ctm_make_small_nat(2));
+  assert_str_eq(s1, "2");
+  assert_str_eq(s2, "4");
+  assert_str_eq(s3, "-0.00");
+  assert_str_eq(s4, "0.12");
+  assert_str_eq(s5, "0.38");
+  ctm_dec(s1); ctm_dec(s2); ctm_dec(s3); ctm_dec(s4); ctm_dec(s5);
+  ctm_dec(fx1); ctm_dec(fx2); ctm_dec(fx3); ctm_dec(fx4); ctm_dec(fx5);
+
+  /* parseFloat valid & edge cases. */
+  ctm_val_t ps1 = ctm_string_from_cstr("-0.0");
+  ctm_val_t pr1 = ctm_op_floatParse(ps1);
+  assert(ctm_ctor_matches(pr1, CTM_TAG_KIND_INT, 1, NULL, "Some", NULL));
+  double v1 = ctm_float_val(ctm_ctor_slot(pr1, 0));
+  assert(v1 == 0.0 && signbit(v1) != 0);
+  ctm_dec(pr1);
+  ctm_dec(ps1);
+
+  ctm_val_t ps2 = ctm_string_from_cstr("5e-324");
+  ctm_val_t pr2 = ctm_op_floatParse(ps2);
+  assert(ctm_ctor_matches(pr2, CTM_TAG_KIND_INT, 1, NULL, "Some", NULL));
+  ctm_val_t b2 = ctm_op_floatToBits(ctm_ctor_slot(pr2, 0));
+  assert(ctm_small_int_val(b2) == 1);
+  ctm_dec(b2);
+  ctm_dec(pr2);
+  ctm_dec(ps2);
+
+  const char* bad_floats[] = { "", ".", "+", "-", "NaN", "Infinity", "-Infinity", "0x1p0", " 1.0", "1.0 ", "1e", "1e309" };
+  for (size_t i = 0; i < sizeof(bad_floats) / sizeof(bad_floats[0]); i++) {
+    ctm_val_t bs = ctm_string_from_cstr(bad_floats[i]);
+    ctm_val_t br = ctm_op_floatParse(bs);
+    assert(ctm_ctor_matches(br, CTM_TAG_KIND_INT, 0, NULL, "None", NULL));
+    ctm_dec(br);
+    ctm_dec(bs);
+  }
+
+  /* floatFloor / floatCeil / floatRound including huge float -> BigInt. */
+  ctm_val_t f_neg = ctm_make_float(-2.5);
+  ctm_val_t f_neg3 = ctm_make_float(-3.5);
+  ctm_val_t r_fl = ctm_op_floatFloor(f_neg);
+  ctm_val_t r_ce = ctm_op_floatCeil(f_neg);
+  ctm_val_t r_rn = ctm_op_floatRound(f_neg);
+  ctm_val_t r_rn3 = ctm_op_floatRound(f_neg3);
+  assert(ctm_small_int_val(r_fl) == -3);
+  assert(ctm_small_int_val(r_ce) == -2);
+  assert(ctm_small_int_val(r_rn) == -2);
+  assert(ctm_small_int_val(r_rn3) == -4);
+  ctm_dec(f_neg);
+  ctm_dec(f_neg3);
+
+  ctm_val_t f_huge = ctm_make_float(1e30);
+  ctm_val_t big_from_f = ctm_op_floatRound(f_huge);
+  assert(ctm_is_ptr(big_from_f));
+  ctm_val_t back_f = ctm_op_floatFromInt(big_from_f);
+  assert(ctm_float_val(back_f) == 1e30);
+  ctm_dec(back_f);
+  ctm_dec(big_from_f);
+  ctm_dec(f_huge);
+
+  /* floatToBits / bitsToFloat round-trip on -0.0. */
+  ctm_val_t nz = ctm_make_float(-0.0);
+  ctm_val_t nz_bits = ctm_op_floatToBits(nz);
+  assert(ctm_is_ptr(nz_bits)); /* 2^63 > SmallIntMax */
+  ctm_val_t nz_back = ctm_op_bitsToFloat(nz_bits);
+  assert(ctm_float_val(nz_back) == 0.0 && signbit(ctm_float_val(nz_back)) != 0);
+  ctm_dec(nz_back);
+  ctm_dec(nz_bits);
+  ctm_dec(nz);
+}
+
+static void test_strings_and_chars(void) {
+  /* Embedded NUL bytes and explicit byte_len. */
+  const char nul_bytes[5] = { 'a', '\0', 'b', '\0', 'c' };
+  ctm_val_t ns = ctm_string_from_bytes(nul_bytes, 5);
+  assert(ctm_small_nat_val(ctm_op_stringLength(ns)) == 5ULL);
+  ctm_val_t fmt_ns = ctm_format_value(ns);
+  assert_str_eq(fmt_ns, "\"a\\0b\\0c\"");
+  ctm_dec(fmt_ns);
+
+  const char nul_sep_b[1] = { '\0' };
+  ctm_val_t nul_sep = ctm_string_from_bytes(nul_sep_b, 1);
+  assert(ctm_bool_val(ctm_op_stringContains(ns, nul_sep)));
+  ctm_val_t parts = ctm_op_stringSplit(ns, nul_sep);
+  ctm_val_t joined = ctm_op_stringJoin(parts, nul_sep);
+  assert(ctm_bool_val(ctm_op_eqString(ns, joined)));
+  ctm_dec(joined);
+  ctm_dec(parts);
+  ctm_dec(nul_sep);
+  ctm_dec(ns);
+
+  /* Long UTF-8 string (> 4095 bytes). */
+  size_t reps = 1500; /* 1500 * 4 = 6000 bytes, 1500 code points */
+  char* big_utf8 = (char*)malloc(reps * 4U);
+  assert(big_utf8 != NULL);
+  for (size_t i = 0; i < reps; i++) {
+    big_utf8[i * 4U + 0] = (char)0xF0;
+    big_utf8[i * 4U + 1] = (char)0x9F;
+    big_utf8[i * 4U + 2] = (char)0x9A;
+    big_utf8[i * 4U + 3] = (char)0x80;
+  }
+  ctm_val_t lu = ctm_string_from_bytes(big_utf8, (uint32_t)(reps * 4U));
+  free(big_utf8);
+  assert(ctm_small_nat_val(ctm_op_stringLength(lu)) == reps);
+  ctm_val_t ch = ctm_op_stringCharAt(lu, ctm_make_small_nat(1499));
+  assert(ctm_ctor_matches(ch, CTM_TAG_KIND_INT, 1, NULL, "Some", NULL));
+  assert(ctm_char_val(ctm_ctor_slot(ch, 0)) == 0x1F680U);
+  ctm_dec(ch);
+  ctm_val_t sub = ctm_op_stringSubstring(lu, ctm_make_small_nat(10), ctm_make_small_nat(2));
+  assert(ctm_small_nat_val(ctm_op_stringLength(sub)) == 2ULL);
+  ctm_val_t chars = ctm_op_stringToChars(sub);
+  ctm_val_t round = ctm_op_stringFromChars(chars);
+  assert(ctm_bool_val(ctm_op_eqString(sub, round)));
+  ctm_dec(round);
+  ctm_dec(chars);
+  ctm_dec(sub);
+  ctm_dec(lu);
+
+  /* lines (no CR strip), words, split with empty sep, trim, upper/lower. */
+  ctm_val_t lsrc = ctm_string_from_cstr("a\r\nb\n");
+  ctm_val_t lines = ctm_op_stringLines(lsrc);
+  ctm_val_t lfmt = ctm_format_value(lines);
+  assert_str_eq(lfmt, "[\"a\\r\", \"b\", \"\"]");
+  ctm_dec(lfmt);
+  ctm_dec(lines);
+  ctm_dec(lsrc);
+
+  ctm_val_t wsrc = ctm_string_from_cstr(" \t foo \r\n bar \n ");
+  ctm_val_t words = ctm_op_stringWords(wsrc);
+  ctm_val_t wfmt = ctm_format_value(words);
+  assert_str_eq(wfmt, "[\"foo\", \"bar\"]");
+  ctm_dec(wfmt);
+  ctm_dec(words);
+  ctm_val_t trimmed = ctm_op_stringTrim(wsrc);
+  assert_str_eq(trimmed, "foo \r\n bar");
+  ctm_dec(trimmed);
+  ctm_dec(wsrc);
+
+  ctm_val_t esrc = ctm_string_from_cstr("a\xE4\xB8\xAD");
+  ctm_val_t empty = ctm_string_from_cstr("");
+  ctm_val_t esplit = ctm_op_stringSplit(esrc, empty);
+  ctm_val_t efmt = ctm_format_value(esplit);
+  assert_str_eq(efmt, "[\"a\", \"\xE4\xB8\xAD\"]");
+  ctm_dec(efmt);
+  ctm_dec(esplit);
+  ctm_dec(empty);
+  ctm_dec(esrc);
+
+  /* Chars */
+  assert(ctm_bool_val(ctm_op_charIsSpace(ctm_make_char('\t'))));
+  assert(!ctm_bool_val(ctm_op_charIsSpace(ctm_make_char('\v'))));
+  ctm_val_t cf_bad = ctm_op_charFromInt(ctm_make_small_int(0xD800));
+  assert(ctm_ctor_matches(cf_bad, CTM_TAG_KIND_INT, 0, NULL, "None", NULL));
+  ctm_dec(cf_bad);
+}
+
+static void test_seed(void) {
+  /* Negative seedFromInt (-1 == 0xFFFFFFFFFFFFFFFF mod 2^64). */
+  ctm_val_t s1 = ctm_op_seedFromInt(ctm_make_small_int(-1));
+  ctm_val_t r1 = ctm_op_seedNext(s1);
+  ctm_val_t val1 = ctm_proj(r1, 0);
+  /* Compute expected SplitMix64(-1):
+     state = 0xFFFFFFFFFFFFFFFF + 0x9E3779B97F4A7C15 = 0x9E3779B97F4A7C14 */
+  uint64_t st = UINT64_C(0xFFFFFFFFFFFFFFFF) + UINT64_C(0x9E3779B97F4A7C15);
+  uint64_t z = (st ^ (st >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+  z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+  uint64_t expected = z ^ (z >> 31);
+  /* Verify high-bit SplitMix64 output boxes into CTM_OBJ_BIGINT when > SmallIntMax. */
+  assert(expected > (uint64_t)CTM_SMALL_INT_MAX);
+  assert(ctm_is_ptr(val1) && ctm_as_ptr(val1)->kind == CTM_OBJ_BIGINT);
+  ctm_val_t exp_v = ctm_int_from_u64(expected);
+  assert(ctm_bool_val(ctm_op_eqInt(val1, exp_v)));
+
+  /* Negative BigInt -(2^64 + 1) must yield identical mod 2^64 seed state as -1. */
+  ctm_val_t neg_big_s = ctm_string_from_cstr("-18446744073709551617");
+  ctm_val_t neg_big_p = ctm_op_intParse(neg_big_s);
+  ctm_val_t s2 = ctm_op_seedFromInt(ctm_ctor_slot(neg_big_p, 0));
+  ctm_val_t r2 = ctm_op_seedNext(s2);
+  assert(ctm_bool_val(ctm_op_eqInt(ctm_proj(r2, 0), exp_v)));
+  ctm_dec(r2);
+  ctm_dec(s2);
+  ctm_dec(neg_big_p);
+  ctm_dec(neg_big_s);
+  ctm_dec(exp_v);
+  ctm_dec(r1);
+  ctm_dec(s1);
+}
+
+static void test_rc_and_reuse(void) {
+  int64_t live_before = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+
+  /* Ctor reset/reuse hit (same pointer). */
+  ctm_val_t child = ctm_string_from_cstr("hello");
+  ctm_val_t c1 = ctm_alloc_ctor(CTM_TAG_KIND_INT, 1, NULL, "Box", NULL, 1, &child);
+  ctm_val_t slot = ctm_reset_ctor(c1, 1);
+  assert(slot == c1);
+  ctm_val_t child2 = ctm_string_from_cstr("world");
+  ctm_val_t c2 = ctm_reuse_ctor(slot, CTM_TAG_KIND_INT, 1, NULL, "Box", NULL, 1, &child2);
+  assert(c2 == c1);
+  assert_str_eq(ctm_ctor_slot(c2, 0), "world");
+
+  /* Reset miss when rc == 2. */
+  ctm_inc(c2, 1);
+  ctm_val_t miss_slot = ctm_reset_ctor(c2, 1);
+  assert(miss_slot == CTM_NULL_SLOT);
+  ctm_val_t child3 = ctm_string_from_cstr("fresh");
+  ctm_val_t c3 = ctm_reuse_ctor(miss_slot, CTM_TAG_KIND_INT, 1, NULL, "Box", NULL, 1, &child3);
+  assert(c3 != c2);
+  ctm_dec(c2);
+  ctm_dec(c3);
+
+  /* Unconsumed reset slot token freed cleanly via ctm_dec. */
+  ctm_val_t r_ch = ctm_string_from_cstr("rec");
+  ctm_val_t rec = ctm_alloc_record(1, &r_ch);
+  ctm_val_t rslot = ctm_reset_record(rec, 1);
+  assert(rslot == rec);
+  ctm_dec(rslot);
+
+  /* Shared atomic RC path. */
+  ctm_val_t sh_s = ctm_string_from_cstr("shared");
+  ctm_val_t sh_r = ctm_alloc_record(1, &sh_s);
+  ctm_mark_shared(sh_r);
+  ctm_inc(sh_r, 3);
+  ctm_dec(sh_r);
+  ctm_dec(sh_r);
+  ctm_dec(sh_r);
+  ctm_dec(sh_r);
+
+  /* Deep list (100,000 nodes) iterative free without stack overflow. */
+  ctm_val_t list = ctm_make_nil();
+  for (int i = 0; i < 100000; i++) {
+    list = ctm_make_cons(ctm_make_small_int(i), list);
+  }
+  ctm_dec(list);
+
+  int64_t live_after = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  assert(live_after == live_before);
+}
+
+/* Closure and trampoline test targets */
+
+static ctm_val_t add3_apply(const ctm_val_t* argv) {
+  int64_t a = ctm_small_int_val(argv[0]);
+  int64_t b = ctm_small_int_val(argv[1]);
+  int64_t c = ctm_small_int_val(argv[2]);
+  return ctm_make_small_int(a + b + c);
+}
+
+static ctm_val_t make_adder_apply(const ctm_val_t* argv) {
+  ctm_val_t x = argv[0];
+  /* Capture x (Owned) into returned 2-arity closure (takes 1 more arg). */
+  return ctm_alloc_closure(add3_apply, 3, 1, &x);
+}
+
+static ctm_val_t mutual_odd_apply(const ctm_val_t* argv);
+
+static ctm_val_t mutual_even_apply(const ctm_val_t* argv) {
+  int64_t n = ctm_small_int_val(argv[0]);
+  if (n == 0) {
+    return CTM_TRUE;
+  }
+  ctm_val_t next = ctm_make_small_int(n - 1);
+  if (ctm_tail_budget > 0) {
+    ctm_tail_budget--;
+    return mutual_odd_apply(&next);
+  }
+  return ctm_bounce_v(mutual_odd_apply, 1, &next);
+}
+
+static ctm_val_t mutual_odd_apply(const ctm_val_t* argv) {
+  int64_t n = ctm_small_int_val(argv[0]);
+  if (n == 0) {
+    return CTM_FALSE;
+  }
+  ctm_val_t next = ctm_make_small_int(n - 1);
+  if (ctm_tail_budget > 0) {
+    ctm_tail_budget--;
+    return mutual_even_apply(&next);
+  }
+  return ctm_bounce_v(mutual_even_apply, 1, &next);
+}
+
+static ctm_val_t sum70_apply(const ctm_val_t* argv) {
+  int64_t acc = 0;
+  for (int i = 0; i < 70; i++) {
+    acc += ctm_small_int_val(argv[i]);
+  }
+  return ctm_make_small_int(acc);
+}
+
+static ctm_val_t nested_resolve_apply(const ctm_val_t* argv) {
+  int64_t n = ctm_small_int_val(argv[0]);
+  ctm_val_t inner_arg = ctm_make_small_int(200);
+  ctm_val_t inner = ctm_resolve(ctm_bounce_v(mutual_even_apply, 1, &inner_arg));
+  assert(inner == CTM_TRUE);
+  return ctm_make_small_int(n + 1);
+}
+
+static int global_init_calls = 0;
+static ctm_val_t test_global_init(void) {
+  global_init_calls++;
+  ctm_val_t s = ctm_string_from_cstr("immortal-global");
+  return ctm_alloc_record(1, &s);
+}
+
+static ctm_global_cell_t test_global_cell = {
+  .name = "test:global",
+  .init_fn = test_global_init,
+  .state = 0,
+  .value = CTM_NULL_SLOT
+};
+
+static void test_closures_trampoline_globals(void) {
+  /* Partial, 0-arg under-saturated, and saturated calls. */
+  ctm_val_t f = ctm_alloc_closure(add3_apply, 3, 0, NULL);
+  ctm_val_t f_same = ctm_call_indirect(f, 0, NULL);
+  assert(f_same == f);
+  ctm_dec(f_same);
+
+  ctm_val_t a1 = ctm_make_small_int(10);
+  ctm_val_t f1 = ctm_call_indirect(f, 1, &a1);
+  ctm_val_t rest[2] = { ctm_make_small_int(20), ctm_make_small_int(12) };
+  ctm_val_t res = ctm_call_indirect(f1, 2, rest);
+  assert(ctm_small_int_val(res) == 42);
+  ctm_dec(f1);
+  ctm_dec(f);
+
+  /* Over-saturated call: make_adder(1) returns closure expecting 2 more args. */
+  ctm_val_t maker = ctm_alloc_closure(make_adder_apply, 1, 0, NULL);
+  ctm_val_t over_args[3] = { ctm_make_small_int(100), ctm_make_small_int(20), ctm_make_small_int(3) };
+  ctm_val_t over_res = ctm_call_indirect(maker, 3, over_args);
+  assert(ctm_small_int_val(over_res) == 123);
+  ctm_dec(maker);
+
+  /* 1,000,000 mutual tail-call bounces. */
+  ctm_val_t million = ctm_make_small_int(1000000);
+  ctm_val_t even_res = ctm_resolve(mutual_even_apply(&million));
+  assert(even_res == CTM_TRUE);
+
+  /* > 64-argument bounce using heap_args overflow path. */
+  ctm_val_t args70[70];
+  for (int i = 0; i < 70; i++) {
+    args70[i] = ctm_make_small_int(i + 1);
+  }
+  ctm_val_t sum70 = ctm_resolve(ctm_bounce_v(sum70_apply, 70, args70));
+  assert(ctm_small_int_val(sum70) == 70 * 71 / 2);
+
+  /* Nested ctm_resolve inside bounced call. */
+  ctm_val_t narg = ctm_make_small_int(41);
+  ctm_val_t nres = ctm_resolve(ctm_bounce_v(nested_resolve_apply, 1, &narg));
+  assert(ctm_small_int_val(nres) == 42);
+
+  /* Lazy global initialization + immortalization (does not count as a leak). */
+  ctm_val_t g1 = ctm_global_get(&test_global_cell);
+  ctm_val_t g2 = ctm_global_get(&test_global_cell);
+  assert(g1 == g2 && global_init_calls == 1);
+  assert_str_eq(ctm_proj(g1, 0), "immortal-global");
+  /* Inc/dec on immortal object must be safe no-ops. */
+  ctm_inc(g1, 2);
+  ctm_dec(g1);
+  ctm_dec(g1);
+
+  /* Immortalizing a DAG referencing an already-immortal node must not double-decrement live count. */
+  int64_t live_before_dag = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  ctm_val_t dag_slots[2] = { g1, g1 };
+  ctm_val_t dag = ctm_alloc_record(2, dag_slots);
+  ctm_mark_immortal(dag);
+  assert(atomic_load_explicit(&ctm_live_objects, memory_order_relaxed) == live_before_dag);
+  /* Keep immortal test DAG reachable via a static root for LeakSanitizer. */
+  static ctm_val_t anchored_dag = CTM_NULL_SLOT;
+  anchored_dag = dag;
+  (void)anchored_dag;
+}
+
+static void test_arrays(void) {
+  int64_t live_before = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+
+  /* Build Vect [ "a", "b", "c" ]. */
+  ctm_val_t vnil = ctm_alloc_ctor(CTM_TAG_KIND_UNIT, 0, NULL, "Nil", NULL, 0, NULL);
+  ctm_val_t s_c = ctm_string_from_cstr("c");
+  ctm_val_t s_b = ctm_string_from_cstr("b");
+  ctm_val_t s_a = ctm_string_from_cstr("a");
+  ctm_val_t p2[2] = { s_c, vnil };
+  ctm_val_t v2 = ctm_alloc_ctor(CTM_TAG_KIND_UNIT, 0, NULL, "Cons", NULL, 2, p2);
+  ctm_val_t p1[2] = { s_b, v2 };
+  ctm_val_t v1 = ctm_alloc_ctor(CTM_TAG_KIND_UNIT, 0, NULL, "Cons", NULL, 2, p1);
+  ctm_val_t p0[2] = { s_a, v1 };
+  ctm_val_t vect = ctm_alloc_ctor(CTM_TAG_KIND_UNIT, 0, NULL, "Cons", NULL, 2, p0);
+
+  ctm_val_t arr = ctm_op_arrayFromVect(vect);
+  ctm_dec(vect);
+
+  ctm_val_t elem1 = ctm_op_arrayAt(arr, ctm_make_small_fin(1));
+  assert_str_eq(elem1, "b");
+  ctm_dec(elem1);
+
+  /* arrayModify moves Owned new_val and leaves borrowed arr intact. */
+  ctm_val_t new_b = ctm_string_from_cstr("B");
+  ctm_val_t arr2 = ctm_op_arrayModify(arr, ctm_make_small_fin(1), new_b);
+  ctm_val_t fmt1 = ctm_format_value(arr);
+  ctm_val_t fmt2 = ctm_format_value(arr2);
+  assert_str_eq(fmt1, "[\"a\", \"b\", \"c\"]");
+  assert_str_eq(fmt2, "[\"a\", \"B\", \"c\"]");
+  ctm_dec(fmt1);
+  ctm_dec(fmt2);
+
+  /* arraySlice in-bounds and out-of-bounds. */
+  ctm_val_t sl = ctm_op_arraySlice(
+      ctm_make_small_nat(3), arr2, ctm_make_small_fin(1), ctm_make_small_nat(2));
+  assert(ctm_ctor_matches(sl, CTM_TAG_KIND_INT, 1, NULL, "Some", NULL));
+  ctm_val_t sl_fmt = ctm_format_value(ctm_ctor_slot(sl, 0));
+  assert_str_eq(sl_fmt, "[\"B\", \"c\"]");
+  ctm_dec(sl_fmt);
+
+  ctm_val_t sl_oob = ctm_op_arraySlice(
+      ctm_make_small_nat(3), arr2, ctm_make_small_fin(2), ctm_make_small_nat(2));
+  assert(ctm_ctor_matches(sl_oob, CTM_TAG_KIND_INT, 0, NULL, "None", NULL));
+  ctm_dec(sl_oob);
+
+  ctm_val_t back_vect = ctm_op_arrayToVect(ctm_ctor_slot(sl, 0));
+  ctm_val_t bv_fmt = ctm_format_value(back_vect);
+  assert_str_eq(bv_fmt, "[\"B\", \"c\"]");
+  ctm_dec(bv_fmt);
+  ctm_dec(back_vect);
+  ctm_dec(sl);
+  ctm_dec(arr2);
+  ctm_dec(arr);
+
+  int64_t live_after = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  assert(live_after == live_before);
+}
+
+static void test_io_and_release(void) {
+  char* fake_argv[] = { "test_rt", "arg1", "arg2" };
+  ctm_runtime_init(3, fake_argv);
+
+  ctm_val_t start_rec = ctm_op_osStart(CTM_OSWORLD_READY);
+  assert(ctm_proj(start_rec, 0) == CTM_OSWORLD_RUNNING);
+  assert(ctm_proj(start_rec, 1) == CTM_IO);
+  ctm_val_t args_fmt = ctm_format_value(ctm_proj(start_rec, 2));
+  assert_str_eq(args_fmt, "[\"arg1\", \"arg2\"]");
+  ctm_dec(args_fmt);
+  ctm_dec(start_rec);
+
+  char dir[128];
+  (void)snprintf(dir, sizeof(dir), "/tmp/castam_rt_test_%ld", (long)getpid());
+  (void)rmdir(dir);
+  assert(mkdir(dir, 0700) == 0);
+
+  char fpath_buf[256];
+  (void)snprintf(fpath_buf, sizeof(fpath_buf), "%s/sample.txt", dir);
+  ctm_val_t fpath = ctm_string_from_cstr(fpath_buf);
+  ctm_val_t dpath = ctm_string_from_cstr(dir);
+
+  /* Write, append, exists, readFile with embedded NUL + UTF-8. */
+  const char payload1[6] = { 'h', 'i', '\0', '!', '\r', '\n' };
+  ctm_val_t c1 = ctm_string_from_bytes(payload1, 6);
+  ctm_val_t wr = ctm_op_osWriteFile(fpath, c1, CTM_IO);
+  assert(ctm_ctor_matches(ctm_proj(wr, 0), CTM_TAG_KIND_INT, 1, NULL, "Ok", NULL));
+  ctm_dec(wr);
+  ctm_dec(c1);
+
+  ctm_val_t c2 = ctm_string_from_cstr("line2\n");
+  ctm_val_t ap = ctm_op_osAppendFile(fpath, c2, CTM_IO);
+  assert(ctm_ctor_matches(ctm_proj(ap, 0), CTM_TAG_KIND_INT, 1, NULL, "Ok", NULL));
+  ctm_dec(ap);
+  ctm_dec(c2);
+
+  ctm_val_t ex = ctm_op_osExists(fpath, CTM_IO);
+  assert(ctm_ctor_slot(ctm_proj(ex, 0), 0) == CTM_TRUE);
+  ctm_dec(ex);
+
+  ctm_val_t rd = ctm_op_osReadFile(fpath, CTM_IO);
+  const char full_expected[12] = { 'h', 'i', '\0', '!', '\r', '\n', 'l', 'i', 'n', 'e', '2', '\n' };
+  assert_str_bytes(ctm_ctor_slot(ctm_proj(rd, 0), 0), full_expected, 12);
+  ctm_dec(rd);
+
+  /* Stream reader: readLine (strips CR) + readAllLines + close. */
+  ctm_val_t or_rec = ctm_op_osOpenRead(fpath, CTM_IO);
+  ctm_val_t or_ctor = ctm_proj(or_rec, 0);
+  assert(ctm_ctor_matches(or_ctor, CTM_TAG_KIND_INT, 1, NULL, "OpenedReader", NULL));
+  ctm_val_t reader = ctm_ctor_slot(or_ctor, 0);
+  ctm_inc(reader, 1);
+  ctm_dec(or_rec);
+
+  ctm_val_t rl1 = ctm_op_readerReadLine(reader, CTM_IO);
+  ctm_val_t line1 = ctm_proj(rl1, 0);
+  assert(ctm_ctor_matches(line1, CTM_TAG_KIND_INT, 2, NULL, "Line", NULL));
+  const char line1_exp[4] = { 'h', 'i', '\0', '!' };
+  assert_str_bytes(ctm_ctor_slot(line1, 0), line1_exp, 4);
+  ctm_dec(rl1);
+
+  ctm_val_t rlines = ctm_op_readerReadAllLines(reader, CTM_IO);
+  ctm_val_t rl_fmt = ctm_format_value(ctm_ctor_slot(ctm_proj(rlines, 0), 0));
+  assert_str_eq(rl_fmt, "[\"line2\"]");
+  ctm_dec(rl_fmt);
+  ctm_dec(rlines);
+
+  ctm_val_t rc = ctm_op_readerClose(reader, CTM_IO);
+  assert(ctm_ctor_matches(ctm_proj(rc, 0), CTM_TAG_KIND_INT, 1, NULL, "Ok", NULL));
+  ctm_dec(rc);
+  ctm_dec(reader);
+
+  /* Stream writer + ctm_release closing handle without dec. */
+  char fpath2_buf[256];
+  (void)snprintf(fpath2_buf, sizeof(fpath2_buf), "%s/b_out.txt", dir);
+  ctm_val_t fpath2 = ctm_string_from_cstr(fpath2_buf);
+  ctm_val_t ow_rec = ctm_op_osOpenWrite(fpath2, CTM_IO);
+  ctm_val_t writer = ctm_ctor_slot(ctm_proj(ow_rec, 0), 0);
+  ctm_inc(writer, 1);
+  ctm_dec(ow_rec);
+
+  ctm_val_t wt = ctm_string_from_cstr("alpha");
+  ctm_val_t w1 = ctm_op_writerWriteLine(writer, wt, CTM_IO);
+  ctm_val_t wf = ctm_op_writerFlush(writer, CTM_IO);
+  ctm_dec(w1);
+  ctm_dec(wf);
+  ctm_dec(wt);
+  ctm_release(writer);
+  assert(((ctm_handle_t*)ctm_as_ptr(writer))->closed == 1);
+  ctm_dec(writer);
+
+  /* osListDir sorted without '.' or '..'. */
+  ctm_val_t ld = ctm_op_osListDir(dpath, CTM_IO);
+  ctm_val_t ld_fmt = ctm_format_value(ctm_ctor_slot(ctm_proj(ld, 0), 0));
+  assert_str_eq(ld_fmt, "[\"b_out.txt\", \"sample.txt\"]");
+  ctm_dec(ld_fmt);
+  ctm_dec(ld);
+
+  /* osRandomInt, osCurrentTimeMillis, osGetEnv, osExitWithCode. */
+  ctm_val_t rnd = ctm_op_osRandomInt(ctm_make_small_int(10), ctm_make_small_int(12), CTM_IO);
+  int64_t rv = ctm_small_int_val(ctm_proj(rnd, 0));
+  assert(rv >= 10 && rv <= 12);
+  ctm_dec(rnd);
+
+  ctm_val_t tm = ctm_op_osCurrentTimeMillis(CTM_IO);
+  assert(ctm_small_int_val(ctm_proj(tm, 0)) > 0);
+  ctm_dec(tm);
+
+  ctm_val_t env_k = ctm_string_from_cstr("PATH");
+  ctm_val_t env_r = ctm_op_osGetEnv(env_k, CTM_IO);
+  assert(ctm_ctor_matches(ctm_proj(env_r, 0), CTM_TAG_KIND_INT, 1, NULL, "Some", NULL));
+  ctm_dec(env_r);
+  ctm_dec(env_k);
+
+  ctm_val_t done = ctm_op_osExitWithCode(CTM_OSWORLD_RUNNING, ctm_make_small_int(7), CTM_IO);
+  assert(done == CTM_OSWORLD_DONE);
+  assert(ctm_exit_code == 7);
+  ctm_exit_code = 0;
+
+  /* Standard stream close marks handle closed without closing process stdout. */
+  ctm_val_t so_rec = ctm_op_osStdout(CTM_IO);
+  ctm_val_t so_h = ctm_proj(so_rec, 0);
+  ctm_val_t so_fmt = ctm_format_value(so_h);
+  assert_str_eq(so_fmt, "#<writer>");
+  ctm_dec(so_fmt);
+  ctm_val_t so_cl = ctm_op_writerClose(so_h, CTM_IO);
+  assert(ctm_ctor_matches(ctm_proj(so_cl, 0), CTM_TAG_KIND_INT, 1, NULL, "Ok", NULL));
+  ctm_dec(so_cl);
+  ctm_dec(so_rec);
+
+  /* Format value parity checks across unit, char escapes, handles, records, ctors, closures. */
+  ctm_val_t fu = ctm_format_value(CTM_UNIT);
+  assert_str_eq(fu, "{}");
+  ctm_dec(fu);
+  ctm_val_t fc = ctm_format_value(ctm_make_char('\n'));
+  assert_str_eq(fc, "'\\n'");
+  ctm_dec(fc);
+  ctm_val_t fio = ctm_format_value(CTM_IO);
+  assert_str_eq(fio, "#<io>");
+  ctm_dec(fio);
+  ctm_val_t fw = ctm_format_value(CTM_OSWORLD_READY);
+  assert_str_eq(fw, "#<handle>");
+  ctm_dec(fw);
+  ctm_val_t fcl_v = ctm_alloc_closure(add3_apply, 3, 0, NULL);
+  ctm_val_t fcl = ctm_format_value(fcl_v);
+  assert_str_eq(fcl, "#<function>");
+  ctm_dec(fcl);
+  ctm_dec(fcl_v);
+
+  ctm_dec(fpath);
+  ctm_dec(fpath2);
+  ctm_dec(dpath);
+  (void)unlink(fpath_buf);
+  (void)unlink(fpath2_buf);
+  (void)rmdir(dir);
+}
+
+int main(void) {
+  test_tagging();
+  test_bigint_and_nat();
+  test_fixed_width();
+  test_float_and_exact_rational();
+  test_strings_and_chars();
+  test_seed();
+  test_rc_and_reuse();
+  test_closures_trampoline_globals();
+  test_arrays();
+  test_io_and_release();
+
+  int64_t live = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  assert(live == 0);
+  ctm_check_leaks_on_exit();
+  printf("ALL C11 RUNTIME TESTS PASSED (live_objects=%lld)\n", (long long)live);
+  return 0;
+}
