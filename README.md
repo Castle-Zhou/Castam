@@ -59,14 +59,14 @@ $ ./impl/cl/dist/castam repl
 
 ## 命令行
 
-| 命令 | 说明 |
-| --- | --- |
-| `castam run [project-root \| file.ctm] [--module NAME] [--entry NAME] [-- ARGS...]` | 运行项目或单文件；`--` 后的参数传给程序 |
-| `castam check [project-root \| file.ctm] [--module NAME]` | 对项目或文件做静态检查，通过时输出 `ok` |
-| `castam test [project-root \| file.test.ctm] [--filter SUBSTRING]` | 发现并运行 `*.test.ctm` 单元测试；`--filter` 按测试路径子串过滤 |
-| `castam repl [project-root] [--module NAME]` | 启动交互式 REPL，`:help` 查看可用命令 |
-| `castam fmt [--check] <file.ctm \| directory>...` | 格式化 `.ctm` 源码；`--check` 只检查不修改 |
-| `castam lsp [--stdio]` | 在标准输入输出上启动 LSP 服务器；`--stdio` 为兼容标准编辑器客户端可接受 |
+| 命令                                                                                | 说明                                                                    |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `castam run [project-root \| file.ctm] [--module NAME] [--entry NAME] [-- ARGS...]` | 运行项目或单文件；`--` 后的参数传给程序                                 |
+| `castam check [project-root \| file.ctm] [--module NAME]`                           | 对项目或文件做静态检查，通过时输出 `ok`                                 |
+| `castam test [project-root \| file.test.ctm] [--filter SUBSTRING]`                  | 发现并运行 `*.test.ctm` 单元测试；`--filter` 按测试路径子串过滤         |
+| `castam repl [project-root] [--module NAME]`                                        | 启动交互式 REPL，`:help` 查看可用命令                                   |
+| `castam fmt [--check] <file.ctm \| directory>...`                                   | 格式化 `.ctm` 源码；`--check` 只检查不修改                              |
+| `castam lsp [--stdio]`                                                              | 在标准输入输出上启动 LSP 服务器；`--stdio` 为兼容标准编辑器客户端可接受 |
 
 `castam lsp` 提供诊断、补全、悬停、定义跳转、引用查找、重命名、签名帮助、语义高亮、文档符号、inlay hints、code actions 与格式化。
 
@@ -128,7 +128,8 @@ impl/cl/            参考实现（Common Lisp）
 stdlib/             标准库，prelude.ctm 为核心自动导入部分
 examples/           示例项目与单文件程序
 tests/conformance/  一致性测试：accept / reject / eval
-tutor/for-hammer/   中文教程、标准库 API 参考与术语表
+tutor/for-hammer/   Castam 中文教程、标准库 API 参考与术语表
+tutor/for-castamer/ Calamus（远期姊妹语言，设计预览）面向 Castam 读者的中文教程
 ```
 
 ## 许可
@@ -142,3 +143,8 @@ tutor/for-hammer/   中文教程、标准库 API 参考与术语表
 - 基础：[0x00 值与类型](<tutor/for-hammer/0x00 Castam 值与类型.md>)、[0x01 函数](<tutor/for-hammer/0x01 Castam 函数.md>)、[0x02 组合](<tutor/for-hammer/0x02 Castam 组合.md>)、[0x03 变体与模式匹配](<tutor/for-hammer/0x03 Castam 变体与模式匹配.md>)、[0x04 递归](<tutor/for-hammer/0x04 Castam 递归.md>)、[0x05 泛型](<tutor/for-hammer/0x05 Castam 泛型.md>)、[0x06 错误处理](<tutor/for-hammer/0x06 Castam 错误处理.md>)、[0x07 分支与控制流](<tutor/for-hammer/0x07 Castam 分支与控制流.md>)
 - 进阶：[0x08 接口与重载](<tutor/for-hammer/0x08 Castam 接口与重载.md>)、[0x09 依赖类型与索引族](<tutor/for-hammer/0x09 Castam 依赖类型与索引族.md>)、[0x0A 函子、应用式与单子](<tutor/for-hammer/0x0A Castam 函子、应用式与单子.md>)、[0x0B 数组](<tutor/for-hammer/0x0B Castam 数组.md>)、[0x0C 神谕与状态机](<tutor/for-hammer/0x0C Castam 神谕与状态机.md>)、[0x0D 模块与工程化](<tutor/for-hammer/0x0D Castam 模块与工程化.md>)、[0x0E 证明与等式](<tutor/for-hammer/0x0E Castam 证明与等式.md>)、[0x0F 编译与运行时表示](<tutor/for-hammer/0x0F Castam 编译与运行时表示.md>)、[0x10 良基递归](<tutor/for-hammer/0x10 Castam 良基递归.md>)、[0x11 视图与依值递归](<tutor/for-hammer/0x11 Castam 视图与依值递归.md>)、[0x12 FFI 与宿主嵌入](<tutor/for-hammer/0x12 Castam FFI 与宿主嵌入.md>)
 - 参考：[0xFC 最佳实践](<tutor/for-hammer/0xFC Castam 最佳实践.md>)、[0xFD 测试与纯模型](<tutor/for-hammer/0xFD Castam 测试与纯模型.md>)、[0xFE 标准库 API](<tutor/for-hammer/0xFE Castam 标准库 API.md>)、[0xFF 术语表与索引](<tutor/for-hammer/0xFF Castam 术语表与索引.md>)
+
+远期姊妹语言 Calamus（`.clm`，设计预览、尚未实现）面向熟悉 Castam 读者的中文教程位于 `tutor/for-castamer/`：
+
+- 语法与类型：[0x00 导览](<tutor/for-castamer/0x00 Calamus 导览.md>)、[0x01 绑定、函数与模式匹配](<tutor/for-castamer/0x01 Calamus 绑定、函数与模式匹配.md>)、[0x02 数据、GADT 与宇宙多态](<tutor/for-castamer/0x02 Calamus 数据、GADT 与宇宙多态.md>)、[0x03 行多态、多参接口与错误处理](<tutor/for-castamer/0x03 Calamus 行多态、多参接口与错误处理.md>)
+- 元编程与工程化：[0x04 卫生语法宏](<tutor/for-castamer/0x04 Calamus 卫生语法宏.md>)、[0x05 类型化多阶段代码生成](<tutor/for-castamer/0x05 Calamus 类型化多阶段代码生成.md>)、[0x06 详尽化反射宏](<tutor/for-castamer/0x06 Calamus 详尽化反射宏.md>)、[0x07 证明、并发与工程化](<tutor/for-castamer/0x07 Calamus 证明、并发与工程化.md>)、[0xFF 术语表与索引](<tutor/for-castamer/0xFF Calamus 术语表与索引.md>)
