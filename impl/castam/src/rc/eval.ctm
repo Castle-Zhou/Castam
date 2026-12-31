@@ -1,0 +1,3246 @@
+Floats = import("std:float")
+Seeds = import("std:seed")
+Maps = import("std:map")
+Sets = import("std:set")
+Strings = import("std:string")
+@{ CtorTag, EntryKind } = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  JpId,
+  CirLit,
+  CirAtom,
+  CirGlobalInit
+} = import("cir/ast")
+@{
+  RcParam,
+  RcExpr,
+  RcAlt,
+  RcBlock,
+  RcFn,
+  CirRcProgram
+} = import("rc/ast")
+@{
+  HandleKind,
+  CirVal,
+  EvalError,
+  VirtualIoState,
+  VirtualOracleRes,
+  RealIoState,
+  RealOracleRes,
+  RealExitRes,
+  isEffectOracle,
+  evalPureOracle,
+  emptyVirtualIo,
+  evalEffectOracleVirtual,
+  releaseHandleVirtual,
+  makeRealIoState,
+  evalEffectOracleReal,
+  releaseHandleReal,
+  realIoExitCode,
+  unwrapRealIo
+} = import("cir/oracle")
+import impl "cir/oracle"
+@{ formatCirVal } = import("cir/eval")
+
+ObjId = Int
+
+// 63-bit tagged immediate boundaries: [-2^62, 2^62 - 1]
+SmallIntMin: Int
+SmallIntMin = -4611686018427387904
+
+SmallIntMax: Int
+SmallIntMax = 4611686018427387903
+
+RcVal = choice {
+  RVUnit,
+  RVBool(Bool),
+  RVChar(Char),
+  RVSmallInt(Int),
+  RVSmallNat(Int),
+  RVFin(Int),
+  RVFloat(Float),
+  RVHandle(HandleKind),
+  RVRef(ObjId),
+  RVResetSlot(Maybe(ObjId))
+}
+
+HeapPayload = choice {
+  HBigInt(Int),
+  HBigNat(Int),
+  HString(String),
+  HCtor(
+    tag: CtorTag,
+    name: Maybe(String),
+    uniqueId: Maybe(String),
+    slots: List(RcVal)
+  ),
+  HRecord(slots: List(RcVal)),
+  HClosure(fnId: FnId, env: List(RcVal)),
+  HArray(List(RcVal)),
+  HSeed(Seeds.Seed),
+  HSlotToken(expectedSlots: Int, isRecord: Bool)
+}
+
+HeapObj = {
+  id: ObjId,
+  rc: Int,
+  immortal: Bool,
+  alive: Bool,
+  shared: Bool,
+  payload: HeapPayload
+}
+
+RcStats = {
+  allocs: Int,
+  reuses: Int,
+  resets: Int,
+  resetMisses: Int,
+  incs: Int,
+  decs: Int,
+  marksShared: Int,
+  peakLive: Int,
+  finalLive: Int
+}
+
+RcError = choice {
+  UseAfterFree(objId: ObjId, op: String),
+  DoubleFree(objId: ObjId),
+  InvalidResetSlot(objId: ObjId, detail: String),
+  MemoryLeak(liveIds: List(ObjId)),
+  EvalFailure(EvalError)
+}
+
+VirtualRcEvalResult = {
+  value: CirVal,
+  formatted: String,
+  stats: RcStats,
+  io: VirtualIoState
+}
+
+RealRcEvalResult = choice {
+  MkRealRcEvalResult(
+    outcome: Result({ formatted: String, stats: RcStats }, RcError),
+    exitCode: Maybe(Int),
+    io: affine IO
+  )
+}
+
+Heap = {
+  nextId: ObjId,
+  objs: Maps.Map(ObjId, HeapObj),
+  liveCount: Int,
+  peakLive: Int,
+  allocs: Int,
+  reuses: Int,
+  resets: Int,
+  resetMisses: Int,
+  incs: Int,
+  decs: Int,
+  marksShared: Int
+}
+
+FnMap = Maps.Map(FnId, RcFn)
+
+GlobalInitMap = Maps.Map(String, FnId)
+
+RcEvalCtx = { fns: FnMap, globalInits: GlobalInitMap }
+
+RcGlobalState = {
+  cache: Maps.Map(String, RcVal),
+  evaluating: Sets.Set(String),
+  initCount: Int
+}
+
+RcLocalEnv <- choice {
+  RcEnvNil,
+  RcEnvCons(id: VarId, val: RcVal, rest: RcLocalEnv)
+}
+
+mutual {
+  RcJpBinding <- choice {
+    MkRcJpBinding(
+      jpId: JpId,
+      isLoop: Bool,
+      params: List(RcParam),
+      body: RcBlock,
+      env: RcLocalEnv,
+      jps: List(RcJpBinding)
+    )
+  }
+}
+
+RcJpEnv = List(RcJpBinding)
+
+RcValHeap = { val: RcVal, heap: Heap }
+
+RcValsHeap = { vals: List(RcVal), heap: Heap }
+
+RcCaseMatch = choice {
+  MkRcCaseMatch(alt: RcAlt, payload: List(RcVal))
+}
+
+RcVirtualExprRes = choice {
+  MkRcVirtualExprRes(
+    outcome: Result(RcVal, RcError),
+    globals: RcGlobalState,
+    heap: Heap,
+    io: VirtualIoState
+  )
+}
+
+RcVirtualStep = choice {
+  RVSDone(
+    outcome: Result(RcVal, RcError),
+    globals: RcGlobalState,
+    heap: Heap,
+    io: VirtualIoState
+  ),
+  RVSJump(
+    jpId: JpId,
+    args: List(RcVal),
+    jps: RcJpEnv,
+    globals: RcGlobalState,
+    heap: Heap,
+    io: VirtualIoState
+  ),
+  RVSTailCall(
+    fnId: FnId,
+    args: List(RcVal),
+    globals: RcGlobalState,
+    heap: Heap,
+    io: VirtualIoState
+  )
+}
+
+RcRealExprRes = choice {
+  MkRcRealExprRes(
+    outcome: Result(RcVal, RcError),
+    globals: RcGlobalState,
+    heap: Heap,
+    state: affine RealIoState
+  )
+}
+
+RcRealStep = choice {
+  RRSDone(
+    outcome: Result(RcVal, RcError),
+    globals: RcGlobalState,
+    heap: Heap,
+    state: affine RealIoState
+  ),
+  RRSJump(
+    jpId: JpId,
+    args: List(RcVal),
+    jps: RcJpEnv,
+    globals: RcGlobalState,
+    heap: Heap,
+    state: affine RealIoState
+  ),
+  RRSTailCall(
+    fnId: FnId,
+    args: List(RcVal),
+    globals: RcGlobalState,
+    heap: Heap,
+    state: affine RealIoState
+  )
+}
+
+RcRealReleaseRes = choice {
+  MkRcRealReleaseRes(outcome: Result(Unit, RcError), state: affine RealIoState)
+}
+
+listLenAcc: <A: Type>(List(A), Int) -> Int
+listLenAcc <- (xs, acc) =>
+  match (xs) {
+    @[] => acc,
+    @[_, ...rest] => listLenAcc(rest, acc + 1)
+  }
+
+listLenInt: <A: Type>(List(A)) -> Int
+listLenInt = xs => listLenAcc(xs, 0)
+
+isEmptyList: <A: Type>(List(A)) -> Bool
+isEmptyList = @[] => True <| _ => False
+
+showRcError: RcError -> String
+showRcError =
+  @UseAfterFree(id, op) =>
+    "use-after-free on obj #" + show(id) + " during " + op
+  <| @DoubleFree(id) => "double-free on obj #" + show(id)
+  <| @InvalidResetSlot(id, detail) =>
+    "invalid reset slot on obj #" + show(id) + ": " + detail
+  <| @MemoryLeak(ids) =>
+    "memory leak: "
+      + show(listLenInt(ids))
+      + " live object(s) ["
+      + Strings.join(map(ids, show), ", ")
+      + "]"
+  <| @EvalFailure(err) => show(err)
+
+impl Show(RcError) = {
+  show = showRcError
+}
+
+formatRcStats: RcStats -> String
+formatRcStats = stats =>
+  let totalOps = stats.allocs + stats.reuses in
+  let rate = if totalOps == 0 then 0 else (stats.reuses * 100) / totalOps in
+  "rc-stats: allocs="
+    + show(stats.allocs)
+    + " reuses="
+    + show(stats.reuses)
+    + " reuse_rate="
+    + show(rate)
+    + "% incs="
+    + show(stats.incs)
+    + " decs="
+    + show(stats.decs)
+    + " peak_live="
+    + show(stats.peakLive)
+    + " leaks="
+    + show(stats.finalLive)
+
+// Simulated heap primitives
+
+emptyHeap: Heap
+emptyHeap = {
+  nextId = 1,
+  objs = Maps.empty(),
+  liveCount = 0,
+  peakLive = 0,
+  allocs = 0,
+  reuses = 0,
+  resets = 0,
+  resetMisses = 0,
+  incs = 0,
+  decs = 0,
+  marksShared = 0
+}
+
+isSmallInt: Int -> Bool
+isSmallInt = n => n >= SmallIntMin && n <= SmallIntMax
+
+isSmallNat: Int -> Bool
+isSmallNat = n => n >= 0 && n <= SmallIntMax
+
+payloadChildren: HeapPayload -> List(RcVal)
+payloadChildren =
+  @HCtor(_, _, _, slots) => slots
+  <| @HRecord(slots) => slots
+  <| @HClosure(_, env) => env
+  <| @HArray(elems) => elems
+  <| @HBigInt(_) | @HBigNat(_) | @HString(_) | @HSeed(_) | @HSlotToken(_, _) =>
+    []
+
+heapAlloc: (Heap, HeapPayload) -> RcValHeap
+heapAlloc = (heap, payload) =>
+  let id = heap.nextId in
+  let obj: HeapObj = {
+    id = id,
+    rc = 1,
+    immortal = False,
+    alive = True,
+    shared = False,
+    payload = payload
+  } in
+  let nextLive = heap.liveCount + 1 in
+  let nextPeak = if nextLive > heap.peakLive then nextLive else heap.peakLive in
+  let nextHeap: Heap = {
+    ...heap,
+    nextId = id + 1,
+    objs = Maps.insert(heap.objs, id, obj),
+    liveCount = nextLive,
+    peakLive = nextPeak,
+    allocs = heap.allocs + 1
+  } in
+  { val = RVRef(id), heap = nextHeap }
+
+heapAllocImmortal: (Heap, HeapPayload) -> RcValHeap
+heapAllocImmortal = (heap, payload) =>
+  let id = heap.nextId in
+  let obj: HeapObj = {
+    id = id,
+    rc = 1,
+    immortal = True,
+    alive = True,
+    shared = False,
+    payload = payload
+  } in
+  let nextHeap: Heap = {
+    ...heap,
+    nextId = id + 1,
+    objs = Maps.insert(heap.objs, id, obj)
+  } in
+  { val = RVRef(id), heap = nextHeap }
+
+allocIntVal: (Heap, Int) -> RcValHeap
+allocIntVal = (heap, n) =>
+  if isSmallInt(n) then
+    { val = RVSmallInt(n), heap = heap }
+  else
+    heapAlloc(heap, HBigInt(n))
+
+allocNatVal: (Heap, Int) -> RcValHeap
+allocNatVal = (heap, n) =>
+  if isSmallNat(n) then
+    { val = RVSmallNat(n), heap = heap }
+  else
+    heapAlloc(heap, HBigNat(n))
+
+heapDerefObj: (Heap, ObjId, String) -> Result(HeapObj, RcError)
+heapDerefObj = (heap, id, op) =>
+  let @Some(obj) = Maps.lookup(heap.objs, id)
+    else Err(UseAfterFree(id, op)) in
+  if !obj.alive then
+    Err(UseAfterFree(id, op))
+  else
+    match (obj.payload) {
+      @HSlotToken(_, _) =>
+        Err(InvalidResetSlot(id, "deref on reset slot token during " + op)),
+      _ => Ok(obj)
+    }
+
+ensureNotResetSlot: (Heap, RcVal, String) -> Result(Unit, RcError)
+ensureNotResetSlot = (heap, val, op) =>
+  match (val) {
+    @RVResetSlot(@Some(id)) =>
+      Err(InvalidResetSlot(id, "reset slot cannot be used in " + op)),
+    @RVResetSlot(@None) =>
+      Err(InvalidResetSlot(0, "null reset slot cannot be used in " + op)),
+    @RVRef(id) =>
+      match (Maps.lookup(heap.objs, id)) {
+        @Some(obj) =>
+          if obj.alive then
+            match (obj.payload) {
+              @HSlotToken(_, _) =>
+                Err(
+                  InvalidResetSlot(
+                    id,
+                    "reset slot token cannot be used in " + op
+                  )
+                ),
+              _ => Ok({})
+            }
+          else
+            Ok({}),
+        @None => Ok({})
+      },
+    _ => Ok({})
+  }
+
+heapInc: (Heap, RcVal, Int) -> Result(Heap, RcError)
+heapInc = (heap, val, count) =>
+  if count <= 0 then
+    Err(EvalFailure(RuntimeTrap("inc count must be >= 1")))
+  else
+    match (val) {
+      @RVResetSlot(@Some(id)) => Err(InvalidResetSlot(id, "inc on reset slot")),
+      @RVResetSlot(@None) => Err(InvalidResetSlot(0, "inc on null reset slot")),
+      @RVRef(id) =>
+        let @Some(obj) = Maps.lookup(heap.objs, id)
+          else Err(UseAfterFree(id, "inc")) in
+        if !obj.alive then
+          Err(UseAfterFree(id, "inc"))
+        else
+          match (obj.payload) {
+            @HSlotToken(_, _) =>
+              Err(InvalidResetSlot(id, "inc on reset slot token")),
+            _ =>
+              if obj.immortal then
+                Ok(heap)
+              else
+                let updated = { ...obj, rc = obj.rc + count } in
+                Ok({
+                  ...heap,
+                  objs = Maps.insert(heap.objs, id, updated),
+                  incs = heap.incs + count
+                })
+          },
+      _ => Ok(heap)
+    }
+
+heapIncList: (Heap, List(RcVal)) -> Result(Heap, RcError)
+heapIncList <- (heap, vals) =>
+  match (vals) {
+    @[] => Ok(heap),
+    @[v, ...rest] =>
+      let @Ok(h1) = heapInc(heap, v, 1) else! @Err(e) => Err(e) in
+      heapIncList(h1, rest)
+  }
+
+mutual {
+  heapDecList: (Heap, List(RcVal)) -> Result(Heap, RcError)
+  heapDecList <- (heap, vals) =>
+    match (vals) {
+      @[] => Ok(heap),
+      @[v, ...rest] =>
+        let @Ok(h1) = heapDec(heap, v) else! @Err(e) => Err(e) in
+        heapDecList(h1, rest)
+    }
+
+  heapDec: (Heap, RcVal) -> Result(Heap, RcError)
+  heapDec <- (heap, val) =>
+    match (val) {
+      @RVResetSlot(@None) => Ok(heap),
+      @RVResetSlot(@Some(id)) =>
+        let @Some(obj) = Maps.lookup(heap.objs, id) else Err(DoubleFree(id)) in
+        if !obj.alive then
+          Err(DoubleFree(id))
+        else
+          match (obj.payload) {
+            @HSlotToken(_, _) =>
+              let freed = { ...obj, rc = 0, alive = False } in
+              Ok({
+                ...heap,
+                objs = Maps.insert(heap.objs, id, freed),
+                liveCount = heap.liveCount - 1,
+                decs = heap.decs + 1
+              }),
+            _ =>
+              Err(
+                InvalidResetSlot(
+                  id,
+                  "dec on already-reused reset slot"
+                )
+              )
+          },
+      @RVRef(id) =>
+        let @Some(obj) = Maps.lookup(heap.objs, id) else Err(DoubleFree(id)) in
+        if !obj.alive then
+          Err(DoubleFree(id))
+        else
+          match (obj.payload) {
+            @HSlotToken(_, _) =>
+              Err(InvalidResetSlot(id, "dec ref on reset slot token")),
+            _ =>
+              if obj.immortal then
+                Ok(heap)
+              else if obj.rc > 1 then
+                let updated = { ...obj, rc = obj.rc - 1 } in
+                Ok({
+                  ...heap,
+                  objs = Maps.insert(heap.objs, id, updated),
+                  decs = heap.decs + 1
+                })
+              else
+                let freed = { ...obj, rc = 0, alive = False } in
+                let h1: Heap = {
+                  ...heap,
+                  objs = Maps.insert(heap.objs, id, freed),
+                  liveCount = heap.liveCount - 1,
+                  decs = heap.decs + 1
+                } in
+                heapDecList(h1, payloadChildren(obj.payload))
+          },
+      _ => Ok(heap)
+    }
+}
+
+heapReset: (Heap, RcVal, Int, Bool) -> Result(RcValHeap, RcError)
+heapReset = (heap, val, expectedSlots, isRecord) =>
+  if expectedSlots <= 0 then
+    Err(InvalidResetSlot(0, "reset expectedSlots must be >= 1"))
+  else
+    match (val) {
+      @RVResetSlot(@Some(id)) =>
+        Err(InvalidResetSlot(id, "reset on reset slot")),
+      @RVResetSlot(@None) =>
+        Err(InvalidResetSlot(0, "reset on null reset slot")),
+      @RVRef(id) =>
+        let @Some(obj) = Maps.lookup(heap.objs, id)
+          else Err(UseAfterFree(id, "reset")) in
+        if !obj.alive then
+          Err(UseAfterFree(id, "reset"))
+        else
+          match (obj.payload) {
+            @HSlotToken(_, _) =>
+              Err(InvalidResetSlot(id, "reset on reset slot token")),
+            payload =>
+              let matchedSlots: Maybe(List(RcVal)) = if obj.immortal
+                || obj.rc != 1 then
+                None
+              else if isRecord then
+                match (payload) {
+                  @HRecord(slots) =>
+                    if listLenInt(slots) == expectedSlots then
+                      Some(slots)
+                    else
+                      None,
+                  _ => None
+                }
+              else
+                match (payload) {
+                  @HCtor(_, _, _, slots) =>
+                    if listLenInt(slots) == expectedSlots then
+                      Some(slots)
+                    else
+                      None,
+                  _ => None
+                } in
+              match (matchedSlots) {
+                @Some(oldSlots) =>
+                  let tokenObj = {
+                    ...obj,
+                    payload = HSlotToken(expectedSlots, isRecord)
+                  } in
+                  let h1: Heap = {
+                    ...heap,
+                    objs = Maps.insert(heap.objs, id, tokenObj),
+                    resets = heap.resets + 1
+                  } in
+                  let @Ok(h2) = heapDecList(h1, oldSlots)
+                    else! @Err(e) => Err(e) in
+                  Ok({ val = RVResetSlot(Some(id)), heap = h2 }),
+                @None =>
+                  let h1: Heap = {
+                    ...heap,
+                    resetMisses = heap.resetMisses + 1
+                  } in
+                  let @Ok(h2) = heapDec(h1, val) else! @Err(e) => Err(e) in
+                  Ok({ val = RVResetSlot(None), heap = h2 })
+              }
+          },
+      _ =>
+        let h1: Heap = { ...heap, resetMisses = heap.resetMisses + 1 } in
+        Ok({ val = RVResetSlot(None), heap = h1 })
+    }
+
+heapReuse: (Heap, RcVal, HeapPayload, Int, Bool) -> Result(RcValHeap, RcError)
+heapReuse = (heap, slotVal, newPayload, expectedSlots, isRecord) =>
+  match (slotVal) {
+    @RVResetSlot(@None) => Ok(heapAlloc(heap, newPayload)),
+    @RVResetSlot(@Some(id)) =>
+      let @Some(obj) = Maps.lookup(heap.objs, id)
+        else Err(InvalidResetSlot(id, "reuse on unknown slot")) in
+      if !obj.alive then
+        Err(InvalidResetSlot(id, "reuse on freed slot"))
+      else
+        match (obj.payload) {
+          @HSlotToken(tokSlots, tokIsRecord) =>
+            if tokSlots != expectedSlots || tokIsRecord != isRecord then
+              Err(
+                InvalidResetSlot(
+                  id,
+                  "reuse slot kind or arity mismatch"
+                )
+              )
+            else
+              let reused: HeapObj = {
+                ...obj,
+                rc = 1,
+                shared = False,
+                payload = newPayload
+              } in
+              let nextHeap: Heap = {
+                ...heap,
+                objs = Maps.insert(heap.objs, id, reused),
+                reuses = heap.reuses + 1
+              } in
+              Ok({ val = RVRef(id), heap = nextHeap }),
+          _ => Err(InvalidResetSlot(id, "reuse on already-consumed slot"))
+        },
+    @RVRef(id) => Err(InvalidResetSlot(id, "reuse on non-slot heap object")),
+    _ => Err(InvalidResetSlot(0, "reuse on non-slot immediate value"))
+  }
+
+mutual {
+  heapMarkSharedList: (Heap, List(RcVal)) -> Result(Heap, RcError)
+  heapMarkSharedList <- (heap, vals) =>
+    match (vals) {
+      @[] => Ok(heap),
+      @[v, ...rest] =>
+        let @Ok(h1) = heapMarkShared(heap, v) else! @Err(e) => Err(e) in
+        heapMarkSharedList(h1, rest)
+    }
+
+  heapMarkShared: (Heap, RcVal) -> Result(Heap, RcError)
+  heapMarkShared <- (heap, val) =>
+    match (val) {
+      @RVResetSlot(@Some(id)) =>
+        Err(InvalidResetSlot(id, "mark-shared on reset slot")),
+      @RVResetSlot(@None) =>
+        Err(InvalidResetSlot(0, "mark-shared on null reset slot")),
+      @RVRef(id) =>
+        let @Some(obj) = Maps.lookup(heap.objs, id)
+          else Err(UseAfterFree(id, "mark-shared")) in
+        if !obj.alive then
+          Err(UseAfterFree(id, "mark-shared"))
+        else
+          match (obj.payload) {
+            @HSlotToken(_, _) =>
+              Err(InvalidResetSlot(id, "mark-shared on reset slot token")),
+            _ =>
+              if obj.immortal || obj.shared then
+                Ok(heap)
+              else
+                let updated = { ...obj, shared = True } in
+                let h1: Heap = {
+                  ...heap,
+                  objs = Maps.insert(heap.objs, id, updated),
+                  marksShared = heap.marksShared + 1
+                } in
+                heapMarkSharedList(h1, payloadChildren(obj.payload))
+          },
+      _ => Ok(heap)
+    }
+}
+
+mutual {
+  markImmortalList: (Heap, List(RcVal)) -> Result(Heap, RcError)
+  markImmortalList <- (heap, vals) =>
+    match (vals) {
+      @[] => Ok(heap),
+      @[v, ...rest] =>
+        let @Ok(h1) = markImmortalSubgraph(heap, v) else! @Err(e) => Err(e) in
+        markImmortalList(h1, rest)
+    }
+
+  // Recursively mark global init results immortal, skipping already-immortal objects
+  markImmortalSubgraph: (Heap, RcVal) -> Result(Heap, RcError)
+  markImmortalSubgraph <- (heap, val) =>
+    match (val) {
+      @RVResetSlot(@Some(id)) =>
+        Err(InvalidResetSlot(id, "global init returned reset slot")),
+      @RVResetSlot(@None) =>
+        Err(InvalidResetSlot(0, "global init returned null reset slot")),
+      @RVRef(id) =>
+        let @Some(obj) = Maps.lookup(heap.objs, id)
+          else Err(UseAfterFree(id, "immortalize-global")) in
+        if !obj.alive then
+          Err(UseAfterFree(id, "immortalize-global"))
+        else
+          match (obj.payload) {
+            @HSlotToken(_, _) =>
+              Err(InvalidResetSlot(id, "global init returned slot token")),
+            _ =>
+              if obj.immortal then
+                Ok(heap)
+              else
+                let updated = { ...obj, immortal = True } in
+                let h1: Heap = {
+                  ...heap,
+                  objs = Maps.insert(heap.objs, id, updated),
+                  liveCount = heap.liveCount - 1
+                } in
+                markImmortalList(h1, payloadChildren(obj.payload))
+          },
+      _ => Ok(heap)
+    }
+}
+
+// Conversion between RcVal and CirVal
+
+mutual {
+  rcValsToCirValsAcc: (Heap, List(RcVal), String, List(CirVal)) ->
+    Result(List(CirVal), RcError)
+  rcValsToCirValsAcc <- (heap, vals, op, revAcc) =>
+    match (vals) {
+      @[] => Ok(reverse(revAcc)),
+      @[v, ...rest] =>
+        let @Ok(cv) = rcValToCirVal(heap, v, op) else! @Err(e) => Err(e) in
+        rcValsToCirValsAcc(heap, rest, op, [cv, ...revAcc])
+    }
+
+  rcValToCirVal: (Heap, RcVal, String) -> Result(CirVal, RcError)
+  rcValToCirVal <- (heap, val, op) =>
+    match (val) {
+      @RVUnit => Ok(VUnit),
+      @RVBool(b) => Ok(VBool(b)),
+      @RVChar(c) => Ok(VChar(c)),
+      @RVSmallInt(n) => Ok(VInt(n)),
+      @RVSmallNat(n) => Ok(VNat(n)),
+      @RVFin(n) => Ok(VFin(n)),
+      @RVFloat(f) => Ok(VFloat(f)),
+      @RVHandle(kind) => Ok(VHandle(kind)),
+      @RVResetSlot(@Some(id)) =>
+        Err(InvalidResetSlot(id, "reset slot materialized during " + op)),
+      @RVResetSlot(@None) =>
+        Err(InvalidResetSlot(0, "null reset slot materialized during " + op)),
+      @RVRef(id) =>
+        let @Ok(obj) = heapDerefObj(heap, id, op) else! @Err(e) => Err(e) in
+        match (obj.payload) {
+          @HBigInt(n) => Ok(VInt(n)),
+          @HBigNat(n) => Ok(VNat(n)),
+          @HString(s) => Ok(VString(s)),
+          @HSeed(seed) => Ok(VSeed(seed)),
+          @HCtor(tag, name, uniqueId, slots) =>
+            let @Ok(cirSlots) = rcValsToCirValsAcc(heap, slots, op, [])
+              else! @Err(e) => Err(e) in
+            Ok(VCtor(tag, name, uniqueId, cirSlots)),
+          @HRecord(slots) =>
+            let @Ok(cirSlots) = rcValsToCirValsAcc(heap, slots, op, [])
+              else! @Err(e) => Err(e) in
+            Ok(VRecord(cirSlots)),
+          @HClosure(fnId, env) =>
+            let @Ok(cirEnv) = rcValsToCirValsAcc(heap, env, op, [])
+              else! @Err(e) => Err(e) in
+            Ok(VClosure(fnId, cirEnv)),
+          @HArray(elems) =>
+            let @Ok(cirElems) = rcValsToCirValsAcc(heap, elems, op, [])
+              else! @Err(e) => Err(e) in
+            Ok(VArray(cirElems)),
+          @HSlotToken(_, _) =>
+            Err(InvalidResetSlot(id, "slot token materialized during " + op))
+        }
+    }
+}
+
+mutual {
+  cirValsToRcValsAcc: (Heap, List(CirVal), List(RcVal)) -> RcValsHeap
+  cirValsToRcValsAcc <- (heap, vals, revAcc) =>
+    match (vals) {
+      @[] => { vals = reverse(revAcc), heap = heap },
+      @[v, ...rest] =>
+        let r = cirValToRcVal(heap, v) in
+        cirValsToRcValsAcc(r.heap, rest, [r.val, ...revAcc])
+    }
+
+  cirValToRcVal: (Heap, CirVal) -> RcValHeap
+  cirValToRcVal <- (heap, val) =>
+    match (val) {
+      @VUnit => { val = RVUnit, heap = heap },
+      @VBool(b) => { val = RVBool(b), heap = heap },
+      @VChar(c) => { val = RVChar(c), heap = heap },
+      @VInt(n) => allocIntVal(heap, n),
+      @VNat(n) => allocNatVal(heap, n),
+      @VFin(n) => { val = RVFin(n), heap = heap },
+      @VFloat(f) => { val = RVFloat(f), heap = heap },
+      @VHandle(kind) => { val = RVHandle(kind), heap = heap },
+      @VString(s) => heapAlloc(heap, HString(s)),
+      @VSeed(seed) => heapAlloc(heap, HSeed(seed)),
+      @VCtor(tag, name, uniqueId, slots) =>
+        let converted = cirValsToRcValsAcc(heap, slots, []) in
+        heapAlloc(converted.heap, HCtor(tag, name, uniqueId, converted.vals)),
+      @VRecord(slots) =>
+        let converted = cirValsToRcValsAcc(heap, slots, []) in
+        heapAlloc(converted.heap, HRecord(converted.vals)),
+      @VClosure(fnId, env) =>
+        let converted = cirValsToRcValsAcc(heap, env, []) in
+        heapAlloc(converted.heap, HClosure(fnId, converted.vals)),
+      @VArray(elems) =>
+        let converted = cirValsToRcValsAcc(heap, elems, []) in
+        heapAlloc(converted.heap, HArray(converted.vals))
+    }
+}
+
+// Context, environment, atom evaluation, constructors, and case matching
+
+lookupLocal: (RcLocalEnv, VarId) -> Maybe(RcVal)
+lookupLocal <- (env, targetId) =>
+  match (env) {
+    @RcEnvNil => None,
+    @RcEnvCons(id, val, rest) =>
+      if id == targetId then Some(val) else lookupLocal(rest, targetId)
+  }
+
+lookupJp: (RcJpEnv, JpId) -> Maybe(RcJpBinding)
+lookupJp <- (jps, targetId) =>
+  match (jps) {
+    @[] => None,
+    @[entry, ...rest] =>
+      let @MkRcJpBinding(jpId, _, _, _, _, _) = entry in
+      if jpId == targetId then Some(entry) else lookupJp(rest, targetId)
+  }
+
+buildFnMap: (List(RcFn), FnMap) -> FnMap
+buildFnMap <- (fns, acc) =>
+  match (fns) {
+    @[] => acc,
+    @[fn, ...rest] => buildFnMap(rest, Maps.insert(acc, fn.id, fn))
+  }
+
+buildGlobalInitMap: (List(CirGlobalInit), GlobalInitMap) -> GlobalInitMap
+buildGlobalInitMap <- (globals, acc) =>
+  match (globals) {
+    @[] => acc,
+    @[g, ...rest] =>
+      buildGlobalInitMap(rest, Maps.insert(acc, g.id, g.initFnId))
+  }
+
+buildCtx: CirRcProgram -> RcEvalCtx
+buildCtx = prog => {
+  fns = buildFnMap(prog.fns, Maps.empty()),
+  globalInits = buildGlobalInitMap(prog.globals, Maps.empty())
+}
+
+emptyGlobalState: RcGlobalState
+emptyGlobalState = {
+  cache = Maps.empty(),
+  evaluating = Sets.empty(),
+  initCount = 0
+}
+
+bindParams: (List(RcParam), List(RcVal), RcLocalEnv, String) ->
+  Result(RcLocalEnv, RcError)
+bindParams <- (params, vals, env, label) =>
+  match (params, vals) {
+    (@[], @[]) => Ok(env),
+    (@[p, ...pRest], @[v, ...vRest]) =>
+      bindParams(pRest, vRest, RcEnvCons(p.id, v, env), label),
+    _ => Err(EvalFailure(RuntimeTrap("arity mismatch binding " + label)))
+  }
+
+evalLitRc: (Heap, CirLit) -> RcValHeap
+evalLitRc = (heap, lit) =>
+  match (lit) {
+    @LitUnit => { val = RVUnit, heap = heap },
+    @LitBool(b) => { val = RVBool(b), heap = heap },
+    @LitChar(c) => { val = RVChar(c), heap = heap },
+    @LitFloatBits(bits) => { val = RVFloat(Floats.fromBits(bits)), heap = heap },
+    @LitFin(n) => { val = RVFin(n), heap = heap },
+    @LitInt(n) =>
+      if isSmallInt(n) then
+        { val = RVSmallInt(n), heap = heap }
+      else
+        heapAllocImmortal(heap, HBigInt(n)),
+    @LitNat(n) =>
+      if isSmallNat(n) then
+        { val = RVSmallNat(n), heap = heap }
+      else
+        heapAllocImmortal(heap, HBigNat(n)),
+    @LitString(s) => heapAllocImmortal(heap, HString(s))
+  }
+
+evalAtomRc: (Heap, CirAtom, RcLocalEnv, String) -> Result(RcValHeap, RcError)
+evalAtomRc = (heap, atom, env, op) =>
+  match (atom) {
+    @AVar(id) =>
+      let @Some(val) = lookupLocal(env, id)
+        else Err(EvalFailure(RuntimeTrap("unbound var " + show(id)))) in
+      let @Ok(_) = ensureNotResetSlot(heap, val, op)
+        else! @Err(e) => Err(e) in
+      Ok({ val = val, heap = heap }),
+    @ALit(lit) => Ok(evalLitRc(heap, lit))
+  }
+
+evalAtomsRcAcc: (Heap, List(CirAtom), RcLocalEnv, String, List(RcVal)) ->
+  Result(RcValsHeap, RcError)
+evalAtomsRcAcc <- (heap, atoms, env, op, revAcc) =>
+  match (atoms) {
+    @[] => Ok({ vals = reverse(revAcc), heap = heap }),
+    @[a, ...rest] =>
+      let @Ok(r) = evalAtomRc(heap, a, env, op) else! @Err(e) => Err(e) in
+      evalAtomsRcAcc(r.heap, rest, env, op, [r.val, ...revAcc])
+  }
+
+evalAtomsRc: (Heap, List(CirAtom), RcLocalEnv, String) ->
+  Result(RcValsHeap, RcError)
+evalAtomsRc = (heap, atoms, env, op) => evalAtomsRcAcc(heap, atoms, env, op, [])
+
+recordSlotAtRc: (List(RcVal), Int) -> Maybe(RcVal)
+recordSlotAtRc <- (slots, idx) =>
+  match (slots) {
+    @[] => None,
+    @[hd, ...rest] =>
+      if idx < 0 then
+        None
+      else if idx == 0 then
+        Some(hd)
+      else
+        recordSlotAtRc(rest, idx - 1)
+  }
+
+isBoolTag: (String, CtorTag, Maybe(String)) -> Bool
+isBoolTag = (uid, tag, uniqueId) =>
+  uniqueId == Some(uid)
+    || match (tag) {
+      @StrTag(s) => s == uid,
+      _ => False
+    }
+
+extractNatForCtorS: (Heap, RcVal) -> Result(Int, RcError)
+extractNatForCtorS = (heap, val) =>
+  match (val) {
+    @RVSmallNat(n) =>
+      if n < 0 then
+        Err(EvalFailure(InvalidArgument("std:Nat:ctor:S", "negative Nat")))
+      else
+        Ok(n),
+    @RVRef(id) =>
+      let @Ok(obj) = heapDerefObj(heap, id, "std:Nat:ctor:S")
+        else! @Err(e) => Err(e) in
+      match (obj.payload) {
+        @HBigNat(n) =>
+          if n < 0 then
+            Err(EvalFailure(InvalidArgument("std:Nat:ctor:S", "negative Nat")))
+          else
+            Ok(n),
+        _ =>
+          Err(EvalFailure(OracleTypeError("std:Nat:ctor:S", "expected Nat")))
+      },
+    _ => Err(EvalFailure(OracleTypeError("std:Nat:ctor:S", "expected Nat")))
+  }
+
+makeCtorRc: (Heap, CtorTag, Maybe(String), Maybe(String), List(RcVal)) ->
+  Result(RcValHeap, RcError)
+makeCtorRc = (heap, tag, name, uniqueId, vals) =>
+  if uniqueId == Some("std:Nat:ctor:Z") then
+    match (vals) {
+      @[] => Ok({ val = RVSmallNat(0), heap = heap }),
+      _ =>
+        Err(
+          EvalFailure(
+            OracleArityMismatch("std:Nat:ctor:Z", 0, listLenInt(vals))
+          )
+        )
+    }
+  else if uniqueId == Some("std:Nat:ctor:S") then
+    match (vals) {
+      @[x] =>
+        let @Ok(n) = extractNatForCtorS(heap, x) else! @Err(e) => Err(e) in
+        let next = allocNatVal(heap, n + 1) in
+        // Consume transferred Owned operand x after computing n + 1
+        let @Ok(hAfterDec) = heapDec(next.heap, x) else! @Err(e) => Err(e) in
+        Ok({ val = next.val, heap = hAfterDec }),
+      _ =>
+        Err(
+          EvalFailure(
+            OracleArityMismatch("std:Nat:ctor:S", 1, listLenInt(vals))
+          )
+        )
+    }
+  else if uniqueId == Some("std:Fin:ctor:FZ") then
+    match (vals) {
+      @[] => Ok({ val = RVFin(0), heap = heap }),
+      _ =>
+        Err(
+          EvalFailure(
+            OracleArityMismatch("std:Fin:ctor:FZ", 0, listLenInt(vals))
+          )
+        )
+    }
+  else if uniqueId == Some("std:Fin:ctor:FS") then
+    match (vals) {
+      @[@RVFin(n)] =>
+        if n < 0 then
+          Err(EvalFailure(InvalidArgument("std:Fin:ctor:FS", "negative Fin")))
+        else
+          Ok({ val = RVFin(n + 1), heap = heap }),
+      @[_] =>
+        Err(EvalFailure(OracleTypeError("std:Fin:ctor:FS", "expected Fin"))),
+      _ =>
+        Err(
+          EvalFailure(
+            OracleArityMismatch("std:Fin:ctor:FS", 1, listLenInt(vals))
+          )
+        )
+    }
+  else if isBoolTag("std:True", tag, uniqueId) then
+    match (vals) {
+      @[] => Ok({ val = RVBool(True), heap = heap }),
+      _ =>
+        Err(EvalFailure(OracleArityMismatch("std:True", 0, listLenInt(vals))))
+    }
+  else if isBoolTag("std:False", tag, uniqueId) then
+    match (vals) {
+      @[] => Ok({ val = RVBool(False), heap = heap }),
+      _ =>
+        Err(EvalFailure(OracleArityMismatch("std:False", 0, listLenInt(vals))))
+    }
+  else
+    Ok(heapAlloc(heap, HCtor(tag, name, uniqueId, vals)))
+
+eqCtorTag: (CtorTag, CtorTag) -> Bool
+eqCtorTag = (a, b) =>
+  match (a, b) {
+    (@IntTag(x), @IntTag(y)) => x == y,
+    (@StrTag(x), @StrTag(y)) => x == y,
+    (@UnitTag, @UnitTag) => True,
+    _ => False
+  }
+
+altMatchesPrimCtor: (RcAlt, String, String) -> Bool
+altMatchesPrimCtor = (alt, expectedUid, expectedName) =>
+  alt.uniqueId == Some(expectedUid)
+    || eqCtorTag(alt.tag, StrTag(expectedUid))
+    || alt.ctorName == Some(expectedName)
+
+findPrimAlt: (List(RcAlt), String, String) -> Maybe(RcAlt)
+findPrimAlt <- (alts, expectedUid, expectedName) =>
+  match (alts) {
+    @[] => None,
+    @[alt, ...rest] =>
+      if altMatchesPrimCtor(alt, expectedUid, expectedName) then
+        Some(alt)
+      else
+        findPrimAlt(rest, expectedUid, expectedName)
+  }
+
+altMatchesCtor: (RcAlt, CtorTag, Maybe(String), Maybe(String)) -> Bool
+altMatchesCtor = (alt, tag, name, uniqueId) =>
+  let uidMatch = match (alt.uniqueId, uniqueId) {
+    (@Some(a), @Some(b)) => a == b,
+    _ => False
+  } in
+  let nameMatch = match (alt.ctorName, name) {
+    (@Some(a), @Some(b)) => a == b,
+    _ => True
+  } in
+  uidMatch || eqCtorTag(alt.tag, tag) && nameMatch
+
+findCtorAlt: (List(RcAlt), CtorTag, Maybe(String), Maybe(String)) ->
+  Maybe(RcAlt)
+findCtorAlt <- (alts, tag, name, uniqueId) =>
+  match (alts) {
+    @[] => None,
+    @[alt, ...rest] =>
+      if altMatchesCtor(alt, tag, name, uniqueId) then
+        Some(alt)
+      else
+        findCtorAlt(rest, tag, name, uniqueId)
+  }
+
+selectNatCaseAlt: (Heap, Int, List(RcAlt)) ->
+  Result({ matched: Maybe(RcCaseMatch), heap: Heap }, RcError)
+selectNatCaseAlt = (heap, n, alts) =>
+  if n < 0 then
+    Err(EvalFailure(RuntimeTrap("negative Nat in case")))
+  else if n == 0 then
+    match (findPrimAlt(alts, "std:Nat:ctor:Z", "Z")) {
+      @Some(alt) => Ok({ matched = Some(MkRcCaseMatch(alt, [])), heap = heap }),
+      @None => Ok({ matched = None, heap = heap })
+    }
+  else
+    match (findPrimAlt(alts, "std:Nat:ctor:S", "S")) {
+      @Some(alt) =>
+        let predRes = allocNatVal(heap, n - 1) in
+        Ok({
+          matched = Some(MkRcCaseMatch(alt, [predRes.val])),
+          heap = predRes.heap
+        }),
+      @None => Ok({ matched = None, heap = heap })
+    }
+
+selectCaseAltRc: (Heap, RcVal, List(RcAlt)) ->
+  Result({ matched: Maybe(RcCaseMatch), heap: Heap }, RcError)
+selectCaseAltRc = (heap, scrut, alts) =>
+  match (scrut) {
+    @RVSmallNat(n) => selectNatCaseAlt(heap, n, alts),
+    @RVFin(n) =>
+      if n < 0 then
+        Err(EvalFailure(RuntimeTrap("negative Fin in case")))
+      else if n == 0 then
+        match (findPrimAlt(alts, "std:Fin:ctor:FZ", "FZ")) {
+          @Some(alt) =>
+            Ok({ matched = Some(MkRcCaseMatch(alt, [])), heap = heap }),
+          @None => Ok({ matched = None, heap = heap })
+        }
+      else
+        match (findPrimAlt(alts, "std:Fin:ctor:FS", "FS")) {
+          @Some(alt) =>
+            Ok({
+              matched = Some(MkRcCaseMatch(alt, [RVFin(n - 1)])),
+              heap = heap
+            }),
+          @None => Ok({ matched = None, heap = heap })
+        },
+    @RVBool(b) =>
+      let uid = if b then "std:True" else "std:False" in
+      let cname = if b then "True" else "False" in
+      match (findPrimAlt(alts, uid, cname)) {
+        @Some(alt) =>
+          Ok({ matched = Some(MkRcCaseMatch(alt, [])), heap = heap }),
+        @None => Ok({ matched = None, heap = heap })
+      },
+    @RVResetSlot(@Some(id)) =>
+      Err(InvalidResetSlot(id, "case scrutinee cannot be reset slot")),
+    @RVResetSlot(@None) =>
+      Err(InvalidResetSlot(0, "case scrutinee cannot be null reset slot")),
+    @RVRef(id) =>
+      let @Ok(obj) = heapDerefObj(heap, id, "case") else! @Err(e) => Err(e) in
+      match (obj.payload) {
+        @HBigNat(n) => selectNatCaseAlt(heap, n, alts),
+        @HCtor(tag, name, uniqueId, slots) =>
+          match (findCtorAlt(alts, tag, name, uniqueId)) {
+            @Some(alt) =>
+              Ok({ matched = Some(MkRcCaseMatch(alt, slots)), heap = heap }),
+            @None => Ok({ matched = None, heap = heap })
+          },
+        _ => Ok({ matched = None, heap = heap })
+      },
+    _ => Ok({ matched = None, heap = heap })
+  }
+
+// Polymorphic array and vect oracles preserving ObjId identity and exact element RC
+
+expectRcNat: (Heap, String, RcVal) -> Result(Int, RcError)
+expectRcNat <- (heap, id, val) =>
+  match (val) {
+    @RVSmallNat(n) =>
+      if n < 0 then
+        Err(EvalFailure(InvalidArgument(id, "negative Nat")))
+      else
+        Ok(n),
+    @RVRef(objId) =>
+      let @Ok(obj) = heapDerefObj(heap, objId, id) else! @Err(e) => Err(e) in
+      match (obj.payload) {
+        @HBigNat(n) =>
+          if n < 0 then
+            Err(EvalFailure(InvalidArgument(id, "negative Nat")))
+          else
+            Ok(n),
+        @HCtor(_, name, uniqueId, slots) =>
+          if uniqueId == Some("std:Nat:ctor:Z") || name == Some("Z") then
+            match (slots) {
+              @[] => Ok(0),
+              _ => Err(EvalFailure(OracleTypeError(id, "malformed Nat Z")))
+            }
+          else if uniqueId == Some("std:Nat:ctor:S") || name == Some("S") then
+            match (slots) {
+              @[inner] =>
+                let @Ok(n) = expectRcNat(heap, id, inner)
+                  else! @Err(e) => Err(e) in
+                Ok(n + 1),
+              _ => Err(EvalFailure(OracleTypeError(id, "malformed Nat S")))
+            }
+          else
+            Err(EvalFailure(OracleTypeError(id, "expected Nat"))),
+        _ => Err(EvalFailure(OracleTypeError(id, "expected Nat")))
+      },
+    @RVResetSlot(@Some(objId)) =>
+      Err(InvalidResetSlot(objId, "reset slot in " + id)),
+    @RVResetSlot(@None) =>
+      Err(InvalidResetSlot(0, "null reset slot in " + id)),
+    _ => Err(EvalFailure(OracleTypeError(id, "expected Nat")))
+  }
+
+expectRcFin: (Heap, String, RcVal) -> Result(Int, RcError)
+expectRcFin <- (heap, id, val) =>
+  match (val) {
+    @RVFin(n) =>
+      if n < 0 then
+        Err(EvalFailure(InvalidArgument(id, "negative Fin")))
+      else
+        Ok(n),
+    @RVRef(objId) =>
+      let @Ok(obj) = heapDerefObj(heap, objId, id) else! @Err(e) => Err(e) in
+      match (obj.payload) {
+        @HCtor(_, name, uniqueId, slots) =>
+          if uniqueId == Some("std:Fin:ctor:FZ") || name == Some("FZ") then
+            match (slots) {
+              @[] => Ok(0),
+              _ => Err(EvalFailure(OracleTypeError(id, "malformed Fin FZ")))
+            }
+          else if uniqueId == Some("std:Fin:ctor:FS") || name == Some("FS") then
+            match (slots) {
+              @[inner] =>
+                let @Ok(n) = expectRcFin(heap, id, inner)
+                  else! @Err(e) => Err(e) in
+                Ok(n + 1),
+              _ => Err(EvalFailure(OracleTypeError(id, "malformed Fin FS")))
+            }
+          else
+            Err(EvalFailure(OracleTypeError(id, "expected Fin"))),
+        _ => Err(EvalFailure(OracleTypeError(id, "expected Fin")))
+      },
+    @RVResetSlot(@Some(objId)) =>
+      Err(InvalidResetSlot(objId, "reset slot in " + id)),
+    @RVResetSlot(@None) =>
+      Err(InvalidResetSlot(0, "null reset slot in " + id)),
+    _ => Err(EvalFailure(OracleTypeError(id, "expected Fin")))
+  }
+
+expectRcArray: (Heap, String, RcVal) -> Result(List(RcVal), RcError)
+expectRcArray = (heap, id, val) =>
+  match (val) {
+    @RVRef(objId) =>
+      let @Ok(obj) = heapDerefObj(heap, objId, id) else! @Err(e) => Err(e) in
+      match (obj.payload) {
+        @HArray(elems) => Ok(elems),
+        _ => Err(EvalFailure(OracleTypeError(id, "expected Array")))
+      },
+    @RVResetSlot(@Some(objId)) =>
+      Err(InvalidResetSlot(objId, "reset slot in " + id)),
+    @RVResetSlot(@None) =>
+      Err(InvalidResetSlot(0, "null reset slot in " + id)),
+    _ => Err(EvalFailure(OracleTypeError(id, "expected Array")))
+  }
+
+expectRcVectAcc: (Heap, String, RcVal, List(RcVal)) ->
+  Result(List(RcVal), RcError)
+expectRcVectAcc <- (heap, id, val, acc) =>
+  match (val) {
+    @RVRef(objId) =>
+      let @Ok(obj) = heapDerefObj(heap, objId, id) else! @Err(e) => Err(e) in
+      match (obj.payload) {
+        @HCtor(_, name, _, slots) =>
+          if name == Some("Nil") then
+            match (slots) {
+              @[] => Ok(reverse(acc)),
+              _ => Err(EvalFailure(OracleTypeError(id, "malformed Vect Nil")))
+            }
+          else if name == Some("Cons") then
+            match (slots) {
+              @[hd, tl] => expectRcVectAcc(heap, id, tl, [hd, ...acc]),
+              _ => Err(EvalFailure(OracleTypeError(id, "malformed Vect Cons")))
+            }
+          else
+            Err(EvalFailure(OracleTypeError(id, "expected Vect"))),
+        _ => Err(EvalFailure(OracleTypeError(id, "expected Vect")))
+      },
+    @RVResetSlot(@Some(objId)) =>
+      Err(InvalidResetSlot(objId, "reset slot in " + id)),
+    @RVResetSlot(@None) =>
+      Err(InvalidResetSlot(0, "null reset slot in " + id)),
+    _ => Err(EvalFailure(OracleTypeError(id, "expected Vect")))
+  }
+
+allocVectSpineRev: (Heap, List(RcVal), RcVal) -> RcValHeap
+allocVectSpineRev <- (heap, revElems, accVal) =>
+  match (revElems) {
+    @[] => { val = accVal, heap = heap },
+    @[hd, ...rest] =>
+      let next = heapAlloc(
+        heap,
+        HCtor(UnitTag, Some("Cons"), None, [hd, accVal])
+      ) in
+      allocVectSpineRev(next.heap, rest, next.val)
+  }
+
+allocVectSpine: (Heap, List(RcVal)) -> RcValHeap
+allocVectSpine = (heap, elems) =>
+  let nilRes = heapAlloc(heap, HCtor(UnitTag, Some("Nil"), None, [])) in
+  allocVectSpineRev(nilRes.heap, reverse(elems), nilRes.val)
+
+listDropRc: (List(RcVal), Int) -> List(RcVal)
+listDropRc <- (xs, n) =>
+  if n <= 0 then
+    xs
+  else
+    match (xs) {
+      @[] => [],
+      @[_, ...rest] => listDropRc(rest, n - 1)
+    }
+
+listTakeRcAcc: (List(RcVal), Int, List(RcVal)) -> List(RcVal)
+listTakeRcAcc <- (xs, n, acc) =>
+  if n <= 0 then
+    reverse(acc)
+  else
+    match (xs) {
+      @[] => reverse(acc),
+      @[h, ...rest] => listTakeRcAcc(rest, n - 1, [h, ...acc])
+    }
+
+// Increment every untouched element while moving owned newVal directly into targetIdx
+arrayModifyElemsAcc: (
+  Heap,
+  List(RcVal),
+  Int,
+  Int,
+  RcVal,
+  List(RcVal)
+) -> Result(RcValsHeap, RcError)
+arrayModifyElemsAcc <- (heap, elems, curIdx, targetIdx, newVal, revAcc) =>
+  match (elems) {
+    @[] => Ok({ vals = reverse(revAcc), heap = heap }),
+    @[h, ...rest] =>
+      if curIdx == targetIdx then
+        arrayModifyElemsAcc(
+          heap,
+          rest,
+          curIdx + 1,
+          targetIdx,
+          newVal,
+          [newVal, ...revAcc]
+        )
+      else
+        let @Ok(h1) = heapInc(heap, h, 1) else! @Err(e) => Err(e) in
+        arrayModifyElemsAcc(
+          h1,
+          rest,
+          curIdx + 1,
+          targetIdx,
+          newVal,
+          [h, ...revAcc]
+        )
+  }
+
+tryEvalPolyArrayOracle: (Heap, String, List(RcVal)) ->
+  Maybe(Result(RcValHeap, RcError))
+tryEvalPolyArrayOracle = (heap, id, args) =>
+  match (id) {
+    "std:arrayFromVect" =>
+      Some(
+        match (args) {
+          @[vectVal] =>
+            let @Ok(elems) = expectRcVectAcc(heap, id, vectVal, [])
+              else! @Err(e) => Err(e) in
+            let @Ok(h1) = heapIncList(heap, elems) else! @Err(e) => Err(e) in
+            Ok(heapAlloc(h1, HArray(elems))),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 1, listLenInt(args))))
+        }
+      ),
+    "std:arrayToVect" =>
+      Some(
+        match (args) {
+          @[arrVal] =>
+            let @Ok(elems) = expectRcArray(heap, id, arrVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(h1) = heapIncList(heap, elems) else! @Err(e) => Err(e) in
+            Ok(allocVectSpine(h1, elems)),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 1, listLenInt(args))))
+        }
+      ),
+    "std:arrayAt" =>
+      Some(
+        match (args) {
+          @[arrVal, idxVal] =>
+            let @Ok(elems) = expectRcArray(heap, id, arrVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(idx) = expectRcFin(heap, id, idxVal)
+              else! @Err(e) => Err(e) in
+            let @Some(elem) = recordSlotAtRc(elems, idx)
+              else Err(EvalFailure(IndexOutOfBounds(id, idx))) in
+            let @Ok(h1) = heapInc(heap, elem, 1) else! @Err(e) => Err(e) in
+            Ok({ val = elem, heap = h1 }),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 2, listLenInt(args))))
+        }
+      ),
+    "std:arrayModify" =>
+      Some(
+        match (args) {
+          @[arrVal, idxVal, newVal] =>
+            let @Ok(elems) = expectRcArray(heap, id, arrVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(idx) = expectRcFin(heap, id, idxVal)
+              else! @Err(e) => Err(e) in
+            let elemLen = listLenInt(elems) in
+            if idx < 0 || idx >= elemLen then
+              Err(EvalFailure(IndexOutOfBounds(id, idx)))
+            else
+              let @Ok(updated) = arrayModifyElemsAcc(
+                heap,
+                elems,
+                0,
+                idx,
+                newVal,
+                []
+              )
+                else! @Err(e) => Err(e) in
+              Ok(heapAlloc(updated.heap, HArray(updated.vals))),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 3, listLenInt(args))))
+        }
+      ),
+    "std:arraySlice" =>
+      Some(
+        match (args) {
+          @[lenBoundVal, arrVal, startVal, countVal] =>
+            let @Ok(lenBound) = expectRcNat(heap, id, lenBoundVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(elems) = expectRcArray(heap, id, arrVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(start) = expectRcFin(heap, id, startVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(count) = expectRcNat(heap, id, countVal)
+              else! @Err(e) => Err(e) in
+            let elemLen = listLenInt(elems) in
+            if start >= 0
+              && count >= 0
+              && start + count <= lenBound
+              && start + count <= elemLen then
+              let sliced = listTakeRcAcc(listDropRc(elems, start), count, []) in
+              let @Ok(h1) = heapIncList(heap, sliced)
+                else! @Err(e) => Err(e) in
+              let arrRes = heapAlloc(h1, HArray(sliced)) in
+              Ok(
+                heapAlloc(
+                  arrRes.heap,
+                  HCtor(IntTag(1), Some("Some"), None, [arrRes.val])
+                )
+              )
+            else
+              Ok(heapAlloc(heap, HCtor(IntTag(0), Some("None"), None, []))),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 4, listLenInt(args))))
+        }
+      ),
+    _ => None
+  }
+
+extractFastIntRc: (Heap, RcVal, String) -> Result(Maybe(Int), RcError)
+extractFastIntRc = (heap, val, op) =>
+  match (val) {
+    @RVSmallInt(n) => Ok(Some(n)),
+    @RVRef(id) =>
+      let @Ok(obj) = heapDerefObj(heap, id, op) else! @Err(e) => Err(e) in
+      match (obj.payload) {
+        @HBigInt(n) => Ok(Some(n)),
+        _ => Ok(None)
+      },
+    _ => Ok(None)
+  }
+
+tryFastPureOracleRc: (Heap, String, List(RcVal)) ->
+  Maybe(Result(RcValHeap, RcError))
+tryFastPureOracleRc = (heap, oracleId, argVals) =>
+  match (oracleId, argVals) {
+    ("std:addInt", @[a, b]) =>
+      match (extractFastIntRc(heap, a, oracleId)) {
+        @Err(e) => Some(Err(e)),
+        @Ok(@Some(na)) =>
+          match (extractFastIntRc(heap, b, oracleId)) {
+            @Err(e) => Some(Err(e)),
+            @Ok(@Some(nb)) => Some(Ok(allocIntVal(heap, na + nb))),
+            @Ok(@None) => None
+          },
+        @Ok(@None) => None
+      },
+    ("std:eqInt", @[a, b]) =>
+      match (extractFastIntRc(heap, a, oracleId)) {
+        @Err(e) => Some(Err(e)),
+        @Ok(@Some(na)) =>
+          match (extractFastIntRc(heap, b, oracleId)) {
+            @Err(e) => Some(Err(e)),
+            @Ok(@Some(nb)) => Some(Ok({ val = RVBool(na == nb), heap = heap })),
+            @Ok(@None) => None
+          },
+        @Ok(@None) => None
+      },
+    ("std:ltInt", @[a, b]) =>
+      match (extractFastIntRc(heap, a, oracleId)) {
+        @Err(e) => Some(Err(e)),
+        @Ok(@Some(na)) =>
+          match (extractFastIntRc(heap, b, oracleId)) {
+            @Err(e) => Some(Err(e)),
+            @Ok(@Some(nb)) => Some(Ok({ val = RVBool(na < nb), heap = heap })),
+            @Ok(@None) => None
+          },
+        @Ok(@None) => None
+      },
+    ("std:mulInt", @[a, b]) =>
+      match (extractFastIntRc(heap, a, oracleId)) {
+        @Err(e) => Some(Err(e)),
+        @Ok(@Some(na)) =>
+          match (extractFastIntRc(heap, b, oracleId)) {
+            @Err(e) => Some(Err(e)),
+            @Ok(@Some(nb)) => Some(Ok(allocIntVal(heap, na * nb))),
+            @Ok(@None) => None
+          },
+        @Ok(@None) => None
+      },
+    ("std:negInt", @[a]) =>
+      match (extractFastIntRc(heap, a, oracleId)) {
+        @Err(e) => Some(Err(e)),
+        @Ok(@Some(na)) => Some(Ok(allocIntVal(heap, -na))),
+        @Ok(@None) => None
+      },
+    _ => None
+  }
+
+// Shared entry resolution and exit leak verification
+
+resolveEntry: (RcEvalCtx, CirRcProgram) ->
+  Result({ fn: RcFn, args: List(RcVal) }, RcError)
+resolveEntry = (ctx, prog) =>
+  let @Some(entryId) = prog.entry
+    else Err(EvalFailure(RuntimeTrap("program has no entry point"))) in
+  let @Some(entryFn) = Maps.lookup(ctx.fns, entryId)
+    else Err(EvalFailure(RuntimeTrap("missing entry fn: " + entryId))) in
+  let entryArgs: List(RcVal) = match (prog.entryKind) {
+    @Some(@EntryOSWorld) => [RVHandle(HOSWorldReady)],
+    _ => []
+  } in
+  let expected = listLenInt(entryFn.params) in
+  let actual = listLenInt(entryArgs) in
+  if expected == actual then
+    Ok({ fn = entryFn, args = entryArgs })
+  else
+    Err(
+      EvalFailure(
+        RuntimeTrap(
+          "entry fn arity mismatch for "
+            + entryId
+            + ": expected "
+            + show(expected)
+            + ", got "
+            + show(actual)
+        )
+      )
+    )
+
+collectLiveIds: Heap -> List(ObjId)
+collectLiveIds = heap =>
+  reverse(
+    Maps.foldEntries(
+      heap.objs,
+      [],
+      (acc, entry) =>
+        let obj = entry.second in
+        if obj.alive && !obj.immortal then [obj.id, ...acc] else acc
+    )
+  )
+
+heapToStats: (Heap, Int) -> RcStats
+heapToStats = (heap, finalLive) => {
+  allocs = heap.allocs,
+  reuses = heap.reuses,
+  resets = heap.resets,
+  resetMisses = heap.resetMisses,
+  incs = heap.incs,
+  decs = heap.decs,
+  marksShared = heap.marksShared,
+  peakLive = heap.peakLive,
+  finalLive = finalLive
+}
+
+finalizeRcResult: (Heap, RcVal) ->
+  Result({ value: CirVal, formatted: String, stats: RcStats }, RcError)
+finalizeRcResult = (heap, retVal) =>
+  let @Ok(cirVal) = rcValToCirVal(heap, retVal, "exit-materialize")
+    else! @Err(e) => Err(e) in
+  let formatted = formatCirVal(cirVal) in
+  let @Ok(heapAfterDec) = heapDec(heap, retVal) else! @Err(e) => Err(e) in
+  let liveIds = collectLiveIds(heapAfterDec) in
+  if heapAfterDec.liveCount != 0 || !isEmptyList(liveIds) then
+    Err(MemoryLeak(liveIds))
+  else
+    Ok({
+      value = cirVal,
+      formatted = formatted,
+      stats = heapToStats(heapAfterDec, 0)
+    })
+
+// Pure and virtual-IO RC evaluation
+
+mutual {
+  releaseValRcVirtual: (Heap, RcVal, VirtualIoState) ->
+    Result(VirtualIoState, RcError)
+  releaseValRcVirtual <- (heap, val, io) =>
+    match (val) {
+      @RVHandle(@HReader(hid)) =>
+        match (releaseHandleVirtual(VHandle(HReader(hid)), io)) {
+          @Ok(io1) => Ok(io1),
+          @Err(e) => Err(EvalFailure(e))
+        },
+      @RVHandle(@HWriter(hid)) =>
+        match (releaseHandleVirtual(VHandle(HWriter(hid)), io)) {
+          @Ok(io1) => Ok(io1),
+          @Err(e) => Err(EvalFailure(e))
+        },
+      @RVResetSlot(@Some(id)) =>
+        Err(InvalidResetSlot(id, "release on reset slot")),
+      @RVResetSlot(@None) =>
+        Err(InvalidResetSlot(0, "release on null reset slot")),
+      @RVRef(id) =>
+        let @Ok(obj) = heapDerefObj(heap, id, "release")
+          else! @Err(e) => Err(e) in
+        match (obj.payload) {
+          @HRecord(slots) | @HCtor(_, _, _, slots) | @HArray(slots) =>
+            releaseValsRcVirtual(heap, slots, io),
+          _ => Ok(io)
+        },
+      _ => Ok(io)
+    }
+
+  releaseValsRcVirtual: (Heap, List(RcVal), VirtualIoState) ->
+    Result(VirtualIoState, RcError)
+  releaseValsRcVirtual <- (heap, vals, io) =>
+    match (vals) {
+      @[] => Ok(io),
+      @[v, ...rest] =>
+        let @Ok(io1) = releaseValRcVirtual(heap, v, io)
+          else! @Err(e) => Err(e) in
+        releaseValsRcVirtual(heap, rest, io1)
+    }
+}
+
+evalOracleRcVirtual: (
+  String,
+  List(RcVal),
+  RcGlobalState,
+  Heap,
+  VirtualIoState
+) -> RcVirtualExprRes
+evalOracleRcVirtual = (oracleId, argVals, globals, heap, io) =>
+  match (tryEvalPolyArrayOracle(heap, oracleId, argVals)) {
+    @Some(@Ok(res)) =>
+      MkRcVirtualExprRes(Ok(res.val), globals, res.heap, io),
+    @Some(@Err(e)) => MkRcVirtualExprRes(Err(e), globals, heap, io),
+    @None =>
+      match (tryFastPureOracleRc(heap, oracleId, argVals)) {
+        @Some(@Ok(res)) =>
+          MkRcVirtualExprRes(Ok(res.val), globals, res.heap, io),
+        @Some(@Err(e)) => MkRcVirtualExprRes(Err(e), globals, heap, io),
+        @None =>
+          let @Ok(cirArgs) = rcValsToCirValsAcc(heap, argVals, oracleId, [])
+            else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+          match (evalPureOracle(oracleId, cirArgs)) {
+            @Ok(cirVal) =>
+              let res = cirValToRcVal(heap, cirVal) in
+              MkRcVirtualExprRes(Ok(res.val), globals, res.heap, io),
+            @Err(@UnknownOracle(_)) =>
+              if isEffectOracle(oracleId) then
+                match (evalEffectOracleVirtual(oracleId, cirArgs, io)) {
+                  @Ok(@MkVirtualOracleRes(cirVal, io1)) =>
+                    let res = cirValToRcVal(heap, cirVal) in
+                    MkRcVirtualExprRes(Ok(res.val), globals, res.heap, io1),
+                  @Err(e) =>
+                    MkRcVirtualExprRes(Err(EvalFailure(e)), globals, heap, io)
+                }
+              else
+                MkRcVirtualExprRes(
+                  Err(EvalFailure(UnknownOracle(oracleId))),
+                  globals,
+                  heap,
+                  io
+                ),
+            @Err(e) =>
+              MkRcVirtualExprRes(Err(EvalFailure(e)), globals, heap, io)
+          }
+      }
+  }
+
+mutual {
+  evalExprRcVirtual: (
+    RcEvalCtx,
+    RcExpr,
+    RcLocalEnv,
+    RcGlobalState,
+    Heap,
+    VirtualIoState
+  ) -> RcVirtualExprRes
+  evalExprRcVirtual <- (ctx, expr, env, globals, heap, io) =>
+    match (expr) {
+      @RAtom(atom) =>
+        match (evalAtomRc(heap, atom, env, "atom")) {
+          @Ok(r) => MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io),
+          @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io)
+        },
+      @RMakeCtor(tag, name, uniqueId, args) =>
+        let @Ok(ar) = evalAtomsRc(heap, args, env, "make-ctor")
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+        match (makeCtorRc(ar.heap, tag, name, uniqueId, ar.vals)) {
+          @Ok(r) => MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io),
+          @Err(e) => MkRcVirtualExprRes(Err(e), globals, ar.heap, io)
+        },
+      @RMakeRecord(args) =>
+        let @Ok(ar) = evalAtomsRc(heap, args, env, "make-record")
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+        let r = heapAlloc(ar.heap, HRecord(ar.vals)) in
+        MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io),
+      @RProj(objAtom, slot, _) =>
+        let @Ok(or) = evalAtomRc(heap, objAtom, env, "proj")
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+        let @RVRef(id) = or.val
+          else MkRcVirtualExprRes(
+            Err(EvalFailure(RuntimeTrap("projection on non-record value"))),
+            globals,
+            or.heap,
+            io
+          ) in
+        let @Ok(obj) = heapDerefObj(or.heap, id, "proj")
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, or.heap, io) in
+        match (obj.payload) {
+          @HRecord(slots) =>
+            match (recordSlotAtRc(slots, slot)) {
+              @Some(fieldVal) =>
+                MkRcVirtualExprRes(Ok(fieldVal), globals, or.heap, io),
+              @None =>
+                MkRcVirtualExprRes(
+                  Err(
+                    EvalFailure(
+                      RuntimeTrap(
+                        "record projection out of bounds: " + show(slot)
+                      )
+                    )
+                  ),
+                  globals,
+                  or.heap,
+                  io
+                )
+            },
+          _ =>
+            MkRcVirtualExprRes(
+              Err(EvalFailure(RuntimeTrap("projection on non-record value"))),
+              globals,
+              or.heap,
+              io
+            )
+        },
+      @RMakeClosure(fnId, envAtoms) =>
+        let @Some(_) = Maps.lookup(ctx.fns, fnId)
+          else MkRcVirtualExprRes(
+            Err(
+              EvalFailure(RuntimeTrap("unknown closure target fn: " + fnId))
+            ),
+            globals,
+            heap,
+            io
+          ) in
+        let @Ok(ar) = evalAtomsRc(heap, envAtoms, env, "make-closure")
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+        let r = heapAlloc(ar.heap, HClosure(fnId, ar.vals)) in
+        MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io),
+      @RCallDirect(fnId, args) =>
+        let @Some(fn) = Maps.lookup(ctx.fns, fnId)
+          else MkRcVirtualExprRes(
+            Err(EvalFailure(RuntimeTrap("unknown fn: " + fnId))),
+            globals,
+            heap,
+            io
+          ) in
+        let @Ok(ar) = evalAtomsRc(heap, args, env, "call-direct")
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+        runFnRcVirtual(ctx, fn, ar.vals, globals, ar.heap, io),
+      @RCallIndirect(callee, args) =>
+        let @Ok(cr) = evalAtomRc(heap, callee, env, "call-indirect")
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+        let @Ok(ar) = evalAtomsRc(cr.heap, args, env, "call-indirect")
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, cr.heap, io) in
+        let @RVRef(cid) = cr.val
+          else MkRcVirtualExprRes(
+            Err(EvalFailure(RuntimeTrap("indirect call on non-closure value"))),
+            globals,
+            ar.heap,
+            io
+          ) in
+        let @Ok(cobj) = heapDerefObj(ar.heap, cid, "call-indirect")
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, ar.heap, io) in
+        let @HClosure(fnId, envVals) = cobj.payload
+          else MkRcVirtualExprRes(
+            Err(EvalFailure(RuntimeTrap("indirect call on non-closure value"))),
+            globals,
+            ar.heap,
+            io
+          ) in
+        let @Some(fn) = Maps.lookup(ctx.fns, fnId)
+          else MkRcVirtualExprRes(
+            Err(EvalFailure(RuntimeTrap("unknown closure fn: " + fnId))),
+            globals,
+            ar.heap,
+            io
+          ) in
+        let expected = listLenInt(fn.params) in
+        let argLen = listLenInt(ar.vals) in
+        let actual = listLenInt(envVals) + argLen in
+        if actual == expected then
+          let @Ok(h1) = heapIncList(ar.heap, envVals)
+            else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, ar.heap, io) in
+          runFnRcVirtual(ctx, fn, append(envVals, ar.vals), globals, h1, io)
+        else if actual < expected then
+          if argLen == 0 then
+            let @Ok(h1) = heapInc(ar.heap, cr.val, 1)
+              else! @Err(e) =>
+                MkRcVirtualExprRes(Err(e), globals, ar.heap, io) in
+            MkRcVirtualExprRes(Ok(cr.val), globals, h1, io)
+          else
+            let @Ok(h1) = heapIncList(ar.heap, envVals)
+              else! @Err(e) =>
+                MkRcVirtualExprRes(Err(e), globals, ar.heap, io) in
+            let r = heapAlloc(h1, HClosure(fnId, append(envVals, ar.vals))) in
+            MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io)
+        else
+          MkRcVirtualExprRes(
+            Err(
+              EvalFailure(
+                RuntimeTrap(
+                  "closure arity mismatch for "
+                    + fnId
+                    + ": expected "
+                    + show(expected)
+                    + ", got "
+                    + show(actual)
+                )
+              )
+            ),
+            globals,
+            ar.heap,
+            io
+          ),
+      @ROracleCall(oracleId, args) =>
+        let @Ok(ar) = evalAtomsRc(heap, args, env, oracleId)
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+        evalOracleRcVirtual(oracleId, ar.vals, globals, ar.heap, io),
+      @RForeignCall(ffiId, _) =>
+        MkRcVirtualExprRes(
+          Err(EvalFailure(RuntimeTrap("unsupported foreign call: " + ffiId))),
+          globals,
+          heap,
+          io
+        ),
+      @RGlobalGet(globalId) =>
+        match (Maps.lookup(globals.cache, globalId)) {
+          @Some(cached) => MkRcVirtualExprRes(Ok(cached), globals, heap, io),
+          @None =>
+            if Sets.member(globals.evaluating, globalId) then
+              MkRcVirtualExprRes(
+                Err(
+                  EvalFailure(
+                    RuntimeTrap("cyclic global initialization: " + globalId)
+                  )
+                ),
+                globals,
+                heap,
+                io
+              )
+            else
+              let @Some(initFnId) = Maps.lookup(ctx.globalInits, globalId)
+                else MkRcVirtualExprRes(
+                  Err(EvalFailure(RuntimeTrap("unknown global: " + globalId))),
+                  globals,
+                  heap,
+                  io
+                ) in
+              let @Some(initFn) = Maps.lookup(ctx.fns, initFnId)
+                else MkRcVirtualExprRes(
+                  Err(
+                    EvalFailure(
+                      RuntimeTrap("missing global init fn: " + initFnId)
+                    )
+                  ),
+                  globals,
+                  heap,
+                  io
+                ) in
+              if listLenInt(initFn.params) == 0 then
+                let g1: RcGlobalState = {
+                  cache = globals.cache,
+                  evaluating = Sets.insert(globals.evaluating, globalId),
+                  initCount = globals.initCount + 1
+                } in
+                match (runFnRcVirtual(ctx, initFn, [], g1, heap, io)) {
+                  @MkRcVirtualExprRes(@Ok(val), g2, h1, io1) =>
+                    match (markImmortalSubgraph(h1, val)) {
+                      @Ok(h2) =>
+                        let g3: RcGlobalState = {
+                          cache = Maps.insert(g2.cache, globalId, val),
+                          evaluating = Sets.delete(g2.evaluating, globalId),
+                          initCount = g2.initCount
+                        } in
+                        MkRcVirtualExprRes(Ok(val), g3, h2, io1),
+                      @Err(e) => MkRcVirtualExprRes(Err(e), g2, h1, io1)
+                    },
+                  @MkRcVirtualExprRes(@Err(e), g2, h1, io1) =>
+                    MkRcVirtualExprRes(Err(e), g2, h1, io1)
+                }
+              else
+                MkRcVirtualExprRes(
+                  Err(
+                    EvalFailure(
+                      RuntimeTrap("global init fn must take 0 args: " + initFnId)
+                    )
+                  ),
+                  globals,
+                  heap,
+                  io
+                )
+        },
+      @RReset(varId, expectedSlots) =>
+        let @Some(val) = lookupLocal(env, varId)
+          else MkRcVirtualExprRes(
+            Err(EvalFailure(RuntimeTrap("unbound var " + show(varId)))),
+            globals,
+            heap,
+            io
+          ) in
+        match (heapReset(heap, val, expectedSlots, False)) {
+          @Ok(r) => MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io),
+          @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io)
+        },
+      @RResetRecord(varId, expectedSlots) =>
+        let @Some(val) = lookupLocal(env, varId)
+          else MkRcVirtualExprRes(
+            Err(EvalFailure(RuntimeTrap("unbound var " + show(varId)))),
+            globals,
+            heap,
+            io
+          ) in
+        match (heapReset(heap, val, expectedSlots, True)) {
+          @Ok(r) => MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io),
+          @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io)
+        },
+      @RReuse(slotVar, tag, name, uniqueId, args) =>
+        let @Some(slotVal) = lookupLocal(env, slotVar)
+          else MkRcVirtualExprRes(
+            Err(EvalFailure(RuntimeTrap("unbound var " + show(slotVar)))),
+            globals,
+            heap,
+            io
+          ) in
+        let @Ok(ar) = evalAtomsRc(heap, args, env, "reuse")
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+        match (
+          heapReuse(
+            ar.heap,
+            slotVal,
+            HCtor(tag, name, uniqueId, ar.vals),
+            listLenInt(ar.vals),
+            False
+          )
+        ) {
+          @Ok(r) => MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io),
+          @Err(e) => MkRcVirtualExprRes(Err(e), globals, ar.heap, io)
+        },
+      @RReuseRecord(slotVar, args) =>
+        let @Some(slotVal) = lookupLocal(env, slotVar)
+          else MkRcVirtualExprRes(
+            Err(EvalFailure(RuntimeTrap("unbound var " + show(slotVar)))),
+            globals,
+            heap,
+            io
+          ) in
+        let @Ok(ar) = evalAtomsRc(heap, args, env, "reuse-record")
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+        match (
+          heapReuse(ar.heap, slotVal, HRecord(ar.vals), listLenInt(ar.vals), True)
+        ) {
+          @Ok(r) => MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io),
+          @Err(e) => MkRcVirtualExprRes(Err(e), globals, ar.heap, io)
+        }
+    }
+
+  stepBlockRcVirtual: (
+    RcEvalCtx,
+    RcBlock,
+    RcLocalEnv,
+    RcJpEnv,
+    RcGlobalState,
+    Heap,
+    VirtualIoState
+  ) -> RcVirtualStep
+  stepBlockRcVirtual <- (ctx, block, env, jps, globals, heap, io) =>
+    match (block) {
+      @RLet(param, expr, next) =>
+        match (evalExprRcVirtual(ctx, expr, env, globals, heap, io)) {
+          @MkRcVirtualExprRes(@Ok(val), g1, h1, io1) =>
+            stepBlockRcVirtual(
+              ctx,
+              next,
+              RcEnvCons(param.id, val, env),
+              jps,
+              g1,
+              h1,
+              io1
+            ),
+          @MkRcVirtualExprRes(@Err(e), g1, h1, io1) =>
+            RVSDone(Err(e), g1, h1, io1)
+        },
+      @RInc(varId, count, next) =>
+        let @Some(val) = lookupLocal(env, varId)
+          else RVSDone(
+            Err(EvalFailure(RuntimeTrap("unbound var " + show(varId)))),
+            globals,
+            heap,
+            io
+          ) in
+        match (heapInc(heap, val, count)) {
+          @Ok(h1) => stepBlockRcVirtual(ctx, next, env, jps, globals, h1, io),
+          @Err(e) => RVSDone(Err(e), globals, heap, io)
+        },
+      @RDec(varId, next) =>
+        let @Some(val) = lookupLocal(env, varId)
+          else RVSDone(
+            Err(EvalFailure(RuntimeTrap("unbound var " + show(varId)))),
+            globals,
+            heap,
+            io
+          ) in
+        match (heapDec(heap, val)) {
+          @Ok(h1) => stepBlockRcVirtual(ctx, next, env, jps, globals, h1, io),
+          @Err(e) => RVSDone(Err(e), globals, heap, io)
+        },
+      @RMarkShared(varId, next) =>
+        let @Some(val) = lookupLocal(env, varId)
+          else RVSDone(
+            Err(EvalFailure(RuntimeTrap("unbound var " + show(varId)))),
+            globals,
+            heap,
+            io
+          ) in
+        match (heapMarkShared(heap, val)) {
+          @Ok(h1) => stepBlockRcVirtual(ctx, next, env, jps, globals, h1, io),
+          @Err(e) => RVSDone(Err(e), globals, heap, io)
+        },
+      @RRelease(varId, next) =>
+        let @Some(val) = lookupLocal(env, varId)
+          else RVSDone(
+            Err(EvalFailure(RuntimeTrap("unbound var " + show(varId)))),
+            globals,
+            heap,
+            io
+          ) in
+        match (releaseValRcVirtual(heap, val, io)) {
+          @Ok(io1) => stepBlockRcVirtual(ctx, next, env, jps, globals, heap, io1),
+          @Err(e) => RVSDone(Err(e), globals, heap, io)
+        },
+      @RJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        let entry = MkRcJpBinding(jpId, isLoop, params, jpBody, env, jps) in
+        stepBlockRcVirtual(ctx, next, env, [entry, ...jps], globals, heap, io),
+      @RCase(scrutinee, alts, default) =>
+        let @Ok(sr) = evalAtomRc(heap, scrutinee, env, "case")
+          else! @Err(e) => RVSDone(Err(e), globals, heap, io) in
+        match (selectCaseAltRc(sr.heap, sr.val, alts)) {
+          @Err(e) => RVSDone(Err(e), globals, sr.heap, io),
+          @Ok(sel) =>
+            match (sel.matched) {
+              @Some(@MkRcCaseMatch(alt, payload)) =>
+                match (bindParams(alt.binders, payload, env, "case binders")) {
+                  @Ok(altEnv) =>
+                    stepBlockRcVirtual(
+                      ctx,
+                      alt.body,
+                      altEnv,
+                      jps,
+                      globals,
+                      sel.heap,
+                      io
+                    ),
+                  @Err(e) => RVSDone(Err(e), globals, sel.heap, io)
+                },
+              @None =>
+                match (default) {
+                  @Some(defBlk) =>
+                    stepBlockRcVirtual(
+                      ctx,
+                      defBlk,
+                      env,
+                      jps,
+                      globals,
+                      sel.heap,
+                      io
+                    ),
+                  @None =>
+                    RVSDone(
+                      Err(EvalFailure(RuntimeTrap("non-exhaustive case match"))),
+                      globals,
+                      sel.heap,
+                      io
+                    )
+                }
+            }
+        },
+      @RJump(jpId, args) =>
+        let @Ok(ar) = evalAtomsRc(heap, args, env, "jump")
+          else! @Err(e) => RVSDone(Err(e), globals, heap, io) in
+        RVSJump(jpId, ar.vals, jps, globals, ar.heap, io),
+      @RTailCallDirect(fnId, args) =>
+        let @Ok(ar) = evalAtomsRc(heap, args, env, "tail-call-direct")
+          else! @Err(e) => RVSDone(Err(e), globals, heap, io) in
+        RVSTailCall(fnId, ar.vals, globals, ar.heap, io),
+      @RTailCallIndirect(callee, args) =>
+        let @Ok(cr) = evalAtomRc(heap, callee, env, "tail-call-indirect")
+          else! @Err(e) => RVSDone(Err(e), globals, heap, io) in
+        let @Ok(ar) = evalAtomsRc(cr.heap, args, env, "tail-call-indirect")
+          else! @Err(e) => RVSDone(Err(e), globals, cr.heap, io) in
+        let @RVRef(cid) = cr.val
+          else RVSDone(
+            Err(
+              EvalFailure(
+                RuntimeTrap("indirect tail call on non-closure value")
+              )
+            ),
+            globals,
+            ar.heap,
+            io
+          ) in
+        let @Ok(cobj) = heapDerefObj(ar.heap, cid, "tail-call-indirect")
+          else! @Err(e) => RVSDone(Err(e), globals, ar.heap, io) in
+        let @HClosure(fnId, envVals) = cobj.payload
+          else RVSDone(
+            Err(
+              EvalFailure(
+                RuntimeTrap("indirect tail call on non-closure value")
+              )
+            ),
+            globals,
+            ar.heap,
+            io
+          ) in
+        let @Some(fn) = Maps.lookup(ctx.fns, fnId)
+          else RVSDone(
+            Err(EvalFailure(RuntimeTrap("unknown closure fn: " + fnId))),
+            globals,
+            ar.heap,
+            io
+          ) in
+        let expected = listLenInt(fn.params) in
+        let argLen = listLenInt(ar.vals) in
+        let actual = listLenInt(envVals) + argLen in
+        if actual == expected then
+          let @Ok(h1) = heapIncList(ar.heap, envVals)
+            else! @Err(e) => RVSDone(Err(e), globals, ar.heap, io) in
+          RVSTailCall(fnId, append(envVals, ar.vals), globals, h1, io)
+        else if actual < expected then
+          if argLen == 0 then
+            let @Ok(h1) = heapInc(ar.heap, cr.val, 1)
+              else! @Err(e) => RVSDone(Err(e), globals, ar.heap, io) in
+            RVSDone(Ok(cr.val), globals, h1, io)
+          else
+            let @Ok(h1) = heapIncList(ar.heap, envVals)
+              else! @Err(e) => RVSDone(Err(e), globals, ar.heap, io) in
+            let r = heapAlloc(h1, HClosure(fnId, append(envVals, ar.vals))) in
+            RVSDone(Ok(r.val), globals, r.heap, io)
+        else
+          RVSDone(
+            Err(
+              EvalFailure(
+                RuntimeTrap(
+                  "closure arity mismatch for "
+                    + fnId
+                    + ": expected "
+                    + show(expected)
+                    + ", got "
+                    + show(actual)
+                )
+              )
+            ),
+            globals,
+            ar.heap,
+            io
+          ),
+      @RReturn(atom) =>
+        match (evalAtomRc(heap, atom, env, "return")) {
+          @Ok(r) => RVSDone(Ok(r.val), globals, r.heap, io),
+          @Err(e) => RVSDone(Err(e), globals, heap, io)
+        }
+    }
+
+  runTrampolineRcVirtual: (RcEvalCtx, RcVirtualStep) -> RcVirtualExprRes
+  runTrampolineRcVirtual <- (ctx, step) =>
+    match (step) {
+      @RVSDone(outcome, globals, heap, io) =>
+        MkRcVirtualExprRes(outcome, globals, heap, io),
+      @RVSJump(jpId, argVals, activeJps, globals, heap, io) =>
+        let @Some(entry) = lookupJp(activeJps, jpId)
+          else MkRcVirtualExprRes(
+            Err(EvalFailure(RuntimeTrap("unbound join point " + show(jpId)))),
+            globals,
+            heap,
+            io
+          ) in
+        let @MkRcJpBinding(_, isLoop, params, body, capEnv, capJps) = entry in
+        let @Ok(nextEnv) = bindParams(
+          params,
+          argVals,
+          capEnv,
+          "join point " + show(jpId)
+        )
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+        let nextJps = if isLoop then [entry, ...capJps] else capJps in
+        runTrampolineRcVirtual(
+          ctx,
+          stepBlockRcVirtual(ctx, body, nextEnv, nextJps, globals, heap, io)
+        ),
+      @RVSTailCall(fnId, argVals, globals, heap, io) =>
+        let @Some(fn) = Maps.lookup(ctx.fns, fnId)
+          else MkRcVirtualExprRes(
+            Err(EvalFailure(RuntimeTrap("unknown fn: " + fnId))),
+            globals,
+            heap,
+            io
+          ) in
+        let @Ok(fnEnv) = bindParams(fn.params, argVals, RcEnvNil, fn.id)
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+        runTrampolineRcVirtual(
+          ctx,
+          stepBlockRcVirtual(ctx, fn.body, fnEnv, [], globals, heap, io)
+        )
+    }
+
+  runFnRcVirtual: (
+    RcEvalCtx,
+    RcFn,
+    List(RcVal),
+    RcGlobalState,
+    Heap,
+    VirtualIoState
+  ) -> RcVirtualExprRes
+  runFnRcVirtual <- (ctx, fn, argVals, globals, heap, io) =>
+    let @Ok(fnEnv) = bindParams(fn.params, argVals, RcEnvNil, fn.id)
+      else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+    runTrampolineRcVirtual(
+      ctx,
+      stepBlockRcVirtual(ctx, fn.body, fnEnv, [], globals, heap, io)
+    )
+}
+
+evalProgramRcVirtual: (CirRcProgram, VirtualIoState) ->
+  Result(VirtualRcEvalResult, RcError)
+evalProgramRcVirtual = (prog, io0) =>
+  let ctx = buildCtx(prog) in
+  let @Ok(entry) = resolveEntry(ctx, prog) else! @Err(e) => Err(e) in
+  match (
+    runFnRcVirtual(ctx, entry.fn, entry.args, emptyGlobalState, emptyHeap, io0)
+  ) {
+    @MkRcVirtualExprRes(@Ok(retVal), _, heap1, io1) =>
+      let @Ok(fin) = finalizeRcResult(heap1, retVal) else! @Err(e) => Err(e) in
+      Ok({
+        value = fin.value,
+        formatted = fin.formatted,
+        stats = fin.stats,
+        io = io1
+      }),
+    @MkRcVirtualExprRes(@Err(e), _, _, _) => Err(e)
+  }
+
+// Real host IO RC evaluation
+
+mutual {
+  releaseValRcReal: (Heap, RcVal, affine RealIoState) -> RcRealReleaseRes
+  releaseValRcReal <- (heap, val, state) =>
+    match (val) {
+      @RVHandle(@HReader(hid)) =>
+        let @MkRealOracleRes(outcome, state1) = releaseHandleReal(
+          VHandle(HReader(hid)),
+          state
+        ) in
+        match (outcome) {
+          @Ok(_) => MkRcRealReleaseRes(Ok({}), state1),
+          @Err(e) => MkRcRealReleaseRes(Err(EvalFailure(e)), state1)
+        },
+      @RVHandle(@HWriter(hid)) =>
+        let @MkRealOracleRes(outcome, state1) = releaseHandleReal(
+          VHandle(HWriter(hid)),
+          state
+        ) in
+        match (outcome) {
+          @Ok(_) => MkRcRealReleaseRes(Ok({}), state1),
+          @Err(e) => MkRcRealReleaseRes(Err(EvalFailure(e)), state1)
+        },
+      @RVResetSlot(@Some(id)) =>
+        MkRcRealReleaseRes(
+          Err(InvalidResetSlot(id, "release on reset slot")),
+          state
+        ),
+      @RVResetSlot(@None) =>
+        MkRcRealReleaseRes(
+          Err(InvalidResetSlot(0, "release on null reset slot")),
+          state
+        ),
+      @RVRef(id) =>
+        match (heapDerefObj(heap, id, "release")) {
+          @Err(e) => MkRcRealReleaseRes(Err(e), state),
+          @Ok(obj) =>
+            match (obj.payload) {
+              @HRecord(slots) | @HCtor(_, _, _, slots) | @HArray(slots) =>
+                releaseValsRcReal(heap, slots, state),
+              _ => MkRcRealReleaseRes(Ok({}), state)
+            }
+        },
+      _ => MkRcRealReleaseRes(Ok({}), state)
+    }
+
+  releaseValsRcReal: (Heap, List(RcVal), affine RealIoState) -> RcRealReleaseRes
+  releaseValsRcReal <- (heap, vals, state) =>
+    match (vals) {
+      @[] => MkRcRealReleaseRes(Ok({}), state),
+      @[v, ...rest] =>
+        let @MkRcRealReleaseRes(outcome, state1) = releaseValRcReal(
+          heap,
+          v,
+          state
+        ) in
+        match (outcome) {
+          @Ok(_) => releaseValsRcReal(heap, rest, state1),
+          @Err(e) => MkRcRealReleaseRes(Err(e), state1)
+        }
+    }
+}
+
+evalOracleRcReal: (
+  String,
+  List(RcVal),
+  RcGlobalState,
+  Heap,
+  affine RealIoState
+) -> RcRealExprRes
+evalOracleRcReal = (oracleId, argVals, globals, heap, state) =>
+  match (tryEvalPolyArrayOracle(heap, oracleId, argVals)) {
+    @Some(@Ok(res)) =>
+      MkRcRealExprRes(Ok(res.val), globals, res.heap, state),
+    @Some(@Err(e)) => MkRcRealExprRes(Err(e), globals, heap, state),
+    @None =>
+      match (tryFastPureOracleRc(heap, oracleId, argVals)) {
+        @Some(@Ok(res)) =>
+          MkRcRealExprRes(Ok(res.val), globals, res.heap, state),
+        @Some(@Err(e)) => MkRcRealExprRes(Err(e), globals, heap, state),
+        @None =>
+          match (rcValsToCirValsAcc(heap, argVals, oracleId, [])) {
+            @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+            @Ok(cirArgs) =>
+              match (evalPureOracle(oracleId, cirArgs)) {
+                @Ok(cirVal) =>
+                  let res = cirValToRcVal(heap, cirVal) in
+                  MkRcRealExprRes(Ok(res.val), globals, res.heap, state),
+                @Err(@UnknownOracle(_)) =>
+                  if isEffectOracle(oracleId) then
+                    let @MkRealOracleRes(outcome, state1) = evalEffectOracleReal(
+                      oracleId,
+                      cirArgs,
+                      state
+                    ) in
+                    match (outcome) {
+                      @Ok(cirVal) =>
+                        let res = cirValToRcVal(heap, cirVal) in
+                        MkRcRealExprRes(Ok(res.val), globals, res.heap, state1),
+                      @Err(e) =>
+                        MkRcRealExprRes(
+                          Err(EvalFailure(e)),
+                          globals,
+                          heap,
+                          state1
+                        )
+                    }
+                  else
+                    MkRcRealExprRes(
+                      Err(EvalFailure(UnknownOracle(oracleId))),
+                      globals,
+                      heap,
+                      state
+                    ),
+                @Err(e) =>
+                  MkRcRealExprRes(Err(EvalFailure(e)), globals, heap, state)
+              }
+          }
+      }
+  }
+
+mutual {
+  evalExprRcReal: (
+    RcEvalCtx,
+    RcExpr,
+    RcLocalEnv,
+    RcGlobalState,
+    Heap,
+    affine RealIoState
+  ) -> RcRealExprRes
+  evalExprRcReal <- (ctx, expr, env, globals, heap, state) =>
+    match (expr) {
+      @RAtom(atom) =>
+        match (evalAtomRc(heap, atom, env, "atom")) {
+          @Ok(r) => MkRcRealExprRes(Ok(r.val), globals, r.heap, state),
+          @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state)
+        },
+      @RMakeCtor(tag, name, uniqueId, args) =>
+        match (evalAtomsRc(heap, args, env, "make-ctor")) {
+          @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+          @Ok(ar) =>
+            match (makeCtorRc(ar.heap, tag, name, uniqueId, ar.vals)) {
+              @Ok(r) => MkRcRealExprRes(Ok(r.val), globals, r.heap, state),
+              @Err(e) => MkRcRealExprRes(Err(e), globals, ar.heap, state)
+            }
+        },
+      @RMakeRecord(args) =>
+        match (evalAtomsRc(heap, args, env, "make-record")) {
+          @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+          @Ok(ar) =>
+            let r = heapAlloc(ar.heap, HRecord(ar.vals)) in
+            MkRcRealExprRes(Ok(r.val), globals, r.heap, state)
+        },
+      @RProj(objAtom, slot, _) =>
+        match (evalAtomRc(heap, objAtom, env, "proj")) {
+          @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+          @Ok(or) =>
+            match (or.val) {
+              @RVRef(id) =>
+                match (heapDerefObj(or.heap, id, "proj")) {
+                  @Err(e) => MkRcRealExprRes(Err(e), globals, or.heap, state),
+                  @Ok(obj) =>
+                    match (obj.payload) {
+                      @HRecord(slots) =>
+                        match (recordSlotAtRc(slots, slot)) {
+                          @Some(fieldVal) =>
+                            MkRcRealExprRes(
+                              Ok(fieldVal),
+                              globals,
+                              or.heap,
+                              state
+                            ),
+                          @None =>
+                            MkRcRealExprRes(
+                              Err(
+                                EvalFailure(
+                                  RuntimeTrap(
+                                    "record projection out of bounds: "
+                                      + show(slot)
+                                  )
+                                )
+                              ),
+                              globals,
+                              or.heap,
+                              state
+                            )
+                        },
+                      _ =>
+                        MkRcRealExprRes(
+                          Err(
+                            EvalFailure(
+                              RuntimeTrap("projection on non-record value")
+                            )
+                          ),
+                          globals,
+                          or.heap,
+                          state
+                        )
+                    }
+                },
+              _ =>
+                MkRcRealExprRes(
+                  Err(
+                    EvalFailure(RuntimeTrap("projection on non-record value"))
+                  ),
+                  globals,
+                  or.heap,
+                  state
+                )
+            }
+        },
+      @RMakeClosure(fnId, envAtoms) =>
+        match (Maps.lookup(ctx.fns, fnId)) {
+          @None =>
+            MkRcRealExprRes(
+              Err(
+                EvalFailure(RuntimeTrap("unknown closure target fn: " + fnId))
+              ),
+              globals,
+              heap,
+              state
+            ),
+          @Some(_) =>
+            match (evalAtomsRc(heap, envAtoms, env, "make-closure")) {
+              @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+              @Ok(ar) =>
+                let r = heapAlloc(ar.heap, HClosure(fnId, ar.vals)) in
+                MkRcRealExprRes(Ok(r.val), globals, r.heap, state)
+            }
+        },
+      @RCallDirect(fnId, args) =>
+        match (Maps.lookup(ctx.fns, fnId)) {
+          @None =>
+            MkRcRealExprRes(
+              Err(EvalFailure(RuntimeTrap("unknown fn: " + fnId))),
+              globals,
+              heap,
+              state
+            ),
+          @Some(fn) =>
+            match (evalAtomsRc(heap, args, env, "call-direct")) {
+              @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+              @Ok(ar) => runFnRcReal(ctx, fn, ar.vals, globals, ar.heap, state)
+            }
+        },
+      @RCallIndirect(callee, args) =>
+        match (evalAtomRc(heap, callee, env, "call-indirect")) {
+          @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+          @Ok(cr) =>
+            match (evalAtomsRc(cr.heap, args, env, "call-indirect")) {
+              @Err(e) => MkRcRealExprRes(Err(e), globals, cr.heap, state),
+              @Ok(ar) =>
+                match (cr.val) {
+                  @RVRef(cid) =>
+                    match (heapDerefObj(ar.heap, cid, "call-indirect")) {
+                      @Err(e) =>
+                        MkRcRealExprRes(Err(e), globals, ar.heap, state),
+                      @Ok(cobj) =>
+                        match (cobj.payload) {
+                          @HClosure(fnId, envVals) =>
+                            match (Maps.lookup(ctx.fns, fnId)) {
+                              @None =>
+                                MkRcRealExprRes(
+                                  Err(
+                                    EvalFailure(
+                                      RuntimeTrap("unknown closure fn: " + fnId)
+                                    )
+                                  ),
+                                  globals,
+                                  ar.heap,
+                                  state
+                                ),
+                              @Some(fn) =>
+                                let expected = listLenInt(fn.params) in
+                                let argLen = listLenInt(ar.vals) in
+                                let actual = listLenInt(envVals) + argLen in
+                                if actual == expected then
+                                  match (heapIncList(ar.heap, envVals)) {
+                                    @Err(e) =>
+                                      MkRcRealExprRes(
+                                        Err(e),
+                                        globals,
+                                        ar.heap,
+                                        state
+                                      ),
+                                    @Ok(h1) =>
+                                      runFnRcReal(
+                                        ctx,
+                                        fn,
+                                        append(envVals, ar.vals),
+                                        globals,
+                                        h1,
+                                        state
+                                      )
+                                  }
+                                else if actual < expected then
+                                  if argLen == 0 then
+                                    match (heapInc(ar.heap, cr.val, 1)) {
+                                      @Err(e) =>
+                                        MkRcRealExprRes(
+                                          Err(e),
+                                          globals,
+                                          ar.heap,
+                                          state
+                                        ),
+                                      @Ok(h1) =>
+                                        MkRcRealExprRes(
+                                          Ok(cr.val),
+                                          globals,
+                                          h1,
+                                          state
+                                        )
+                                    }
+                                  else
+                                    match (heapIncList(ar.heap, envVals)) {
+                                      @Err(e) =>
+                                        MkRcRealExprRes(
+                                          Err(e),
+                                          globals,
+                                          ar.heap,
+                                          state
+                                        ),
+                                      @Ok(h1) =>
+                                        let r = heapAlloc(
+                                          h1,
+                                          HClosure(
+                                            fnId,
+                                            append(envVals, ar.vals)
+                                          )
+                                        ) in
+                                        MkRcRealExprRes(
+                                          Ok(r.val),
+                                          globals,
+                                          r.heap,
+                                          state
+                                        )
+                                    }
+                                else
+                                  MkRcRealExprRes(
+                                    Err(
+                                      EvalFailure(
+                                        RuntimeTrap(
+                                          "closure arity mismatch for "
+                                            + fnId
+                                            + ": expected "
+                                            + show(expected)
+                                            + ", got "
+                                            + show(actual)
+                                        )
+                                      )
+                                    ),
+                                    globals,
+                                    ar.heap,
+                                    state
+                                  )
+                            },
+                          _ =>
+                            MkRcRealExprRes(
+                              Err(
+                                EvalFailure(
+                                  RuntimeTrap(
+                                    "indirect call on non-closure value"
+                                  )
+                                )
+                              ),
+                              globals,
+                              ar.heap,
+                              state
+                            )
+                        }
+                    },
+                  _ =>
+                    MkRcRealExprRes(
+                      Err(
+                        EvalFailure(
+                          RuntimeTrap("indirect call on non-closure value")
+                        )
+                      ),
+                      globals,
+                      ar.heap,
+                      state
+                    )
+                }
+            }
+        },
+      @ROracleCall(oracleId, args) =>
+        match (evalAtomsRc(heap, args, env, oracleId)) {
+          @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+          @Ok(ar) => evalOracleRcReal(oracleId, ar.vals, globals, ar.heap, state)
+        },
+      @RForeignCall(ffiId, _) =>
+        MkRcRealExprRes(
+          Err(EvalFailure(RuntimeTrap("unsupported foreign call: " + ffiId))),
+          globals,
+          heap,
+          state
+        ),
+      @RGlobalGet(globalId) =>
+        match (Maps.lookup(globals.cache, globalId)) {
+          @Some(cached) => MkRcRealExprRes(Ok(cached), globals, heap, state),
+          @None =>
+            if Sets.member(globals.evaluating, globalId) then
+              MkRcRealExprRes(
+                Err(
+                  EvalFailure(
+                    RuntimeTrap("cyclic global initialization: " + globalId)
+                  )
+                ),
+                globals,
+                heap,
+                state
+              )
+            else
+              match (Maps.lookup(ctx.globalInits, globalId)) {
+                @None =>
+                  MkRcRealExprRes(
+                    Err(EvalFailure(RuntimeTrap("unknown global: " + globalId))),
+                    globals,
+                    heap,
+                    state
+                  ),
+                @Some(initFnId) =>
+                  match (Maps.lookup(ctx.fns, initFnId)) {
+                    @None =>
+                      MkRcRealExprRes(
+                        Err(
+                          EvalFailure(
+                            RuntimeTrap("missing global init fn: " + initFnId)
+                          )
+                        ),
+                        globals,
+                        heap,
+                        state
+                      ),
+                    @Some(initFn) =>
+                      if listLenInt(initFn.params) == 0 then
+                        let g1: RcGlobalState = {
+                          cache = globals.cache,
+                          evaluating = Sets.insert(
+                            globals.evaluating,
+                            globalId
+                          ),
+                          initCount = globals.initCount + 1
+                        } in
+                        match (runFnRcReal(ctx, initFn, [], g1, heap, state)) {
+                          @MkRcRealExprRes(@Ok(val), g2, h1, state1) =>
+                            match (markImmortalSubgraph(h1, val)) {
+                              @Ok(h2) =>
+                                let g3: RcGlobalState = {
+                                  cache = Maps.insert(g2.cache, globalId, val),
+                                  evaluating = Sets.delete(
+                                    g2.evaluating,
+                                    globalId
+                                  ),
+                                  initCount = g2.initCount
+                                } in
+                                MkRcRealExprRes(Ok(val), g3, h2, state1),
+                              @Err(e) =>
+                                MkRcRealExprRes(Err(e), g2, h1, state1)
+                            },
+                          @MkRcRealExprRes(@Err(e), g2, h1, state1) =>
+                            MkRcRealExprRes(Err(e), g2, h1, state1)
+                        }
+                      else
+                        MkRcRealExprRes(
+                          Err(
+                            EvalFailure(
+                              RuntimeTrap(
+                                "global init fn must take 0 args: " + initFnId
+                              )
+                            )
+                          ),
+                          globals,
+                          heap,
+                          state
+                        )
+                  }
+              }
+        },
+      @RReset(varId, expectedSlots) =>
+        match (lookupLocal(env, varId)) {
+          @None =>
+            MkRcRealExprRes(
+              Err(EvalFailure(RuntimeTrap("unbound var " + show(varId)))),
+              globals,
+              heap,
+              state
+            ),
+          @Some(val) =>
+            match (heapReset(heap, val, expectedSlots, False)) {
+              @Ok(r) => MkRcRealExprRes(Ok(r.val), globals, r.heap, state),
+              @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state)
+            }
+        },
+      @RResetRecord(varId, expectedSlots) =>
+        match (lookupLocal(env, varId)) {
+          @None =>
+            MkRcRealExprRes(
+              Err(EvalFailure(RuntimeTrap("unbound var " + show(varId)))),
+              globals,
+              heap,
+              state
+            ),
+          @Some(val) =>
+            match (heapReset(heap, val, expectedSlots, True)) {
+              @Ok(r) => MkRcRealExprRes(Ok(r.val), globals, r.heap, state),
+              @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state)
+            }
+        },
+      @RReuse(slotVar, tag, name, uniqueId, args) =>
+        match (lookupLocal(env, slotVar)) {
+          @None =>
+            MkRcRealExprRes(
+              Err(EvalFailure(RuntimeTrap("unbound var " + show(slotVar)))),
+              globals,
+              heap,
+              state
+            ),
+          @Some(slotVal) =>
+            match (evalAtomsRc(heap, args, env, "reuse")) {
+              @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+              @Ok(ar) =>
+                match (
+                  heapReuse(
+                    ar.heap,
+                    slotVal,
+                    HCtor(tag, name, uniqueId, ar.vals),
+                    listLenInt(ar.vals),
+                    False
+                  )
+                ) {
+                  @Ok(r) => MkRcRealExprRes(Ok(r.val), globals, r.heap, state),
+                  @Err(e) => MkRcRealExprRes(Err(e), globals, ar.heap, state)
+                }
+            }
+        },
+      @RReuseRecord(slotVar, args) =>
+        match (lookupLocal(env, slotVar)) {
+          @None =>
+            MkRcRealExprRes(
+              Err(EvalFailure(RuntimeTrap("unbound var " + show(slotVar)))),
+              globals,
+              heap,
+              state
+            ),
+          @Some(slotVal) =>
+            match (evalAtomsRc(heap, args, env, "reuse-record")) {
+              @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+              @Ok(ar) =>
+                match (
+                  heapReuse(
+                    ar.heap,
+                    slotVal,
+                    HRecord(ar.vals),
+                    listLenInt(ar.vals),
+                    True
+                  )
+                ) {
+                  @Ok(r) => MkRcRealExprRes(Ok(r.val), globals, r.heap, state),
+                  @Err(e) => MkRcRealExprRes(Err(e), globals, ar.heap, state)
+                }
+            }
+        }
+    }
+
+  stepBlockRcReal: (
+    RcEvalCtx,
+    RcBlock,
+    RcLocalEnv,
+    RcJpEnv,
+    RcGlobalState,
+    Heap,
+    affine RealIoState
+  ) -> RcRealStep
+  stepBlockRcReal <- (ctx, block, env, jps, globals, heap, state) =>
+    match (block) {
+      @RLet(param, expr, next) =>
+        match (evalExprRcReal(ctx, expr, env, globals, heap, state)) {
+          @MkRcRealExprRes(@Ok(val), g1, h1, state1) =>
+            stepBlockRcReal(
+              ctx,
+              next,
+              RcEnvCons(param.id, val, env),
+              jps,
+              g1,
+              h1,
+              state1
+            ),
+          @MkRcRealExprRes(@Err(e), g1, h1, state1) =>
+            RRSDone(Err(e), g1, h1, state1)
+        },
+      @RInc(varId, count, next) =>
+        match (lookupLocal(env, varId)) {
+          @None =>
+            RRSDone(
+              Err(EvalFailure(RuntimeTrap("unbound var " + show(varId)))),
+              globals,
+              heap,
+              state
+            ),
+          @Some(val) =>
+            match (heapInc(heap, val, count)) {
+              @Ok(h1) => stepBlockRcReal(ctx, next, env, jps, globals, h1, state),
+              @Err(e) => RRSDone(Err(e), globals, heap, state)
+            }
+        },
+      @RDec(varId, next) =>
+        match (lookupLocal(env, varId)) {
+          @None =>
+            RRSDone(
+              Err(EvalFailure(RuntimeTrap("unbound var " + show(varId)))),
+              globals,
+              heap,
+              state
+            ),
+          @Some(val) =>
+            match (heapDec(heap, val)) {
+              @Ok(h1) => stepBlockRcReal(ctx, next, env, jps, globals, h1, state),
+              @Err(e) => RRSDone(Err(e), globals, heap, state)
+            }
+        },
+      @RMarkShared(varId, next) =>
+        match (lookupLocal(env, varId)) {
+          @None =>
+            RRSDone(
+              Err(EvalFailure(RuntimeTrap("unbound var " + show(varId)))),
+              globals,
+              heap,
+              state
+            ),
+          @Some(val) =>
+            match (heapMarkShared(heap, val)) {
+              @Ok(h1) => stepBlockRcReal(ctx, next, env, jps, globals, h1, state),
+              @Err(e) => RRSDone(Err(e), globals, heap, state)
+            }
+        },
+      @RRelease(varId, next) =>
+        match (lookupLocal(env, varId)) {
+          @None =>
+            RRSDone(
+              Err(EvalFailure(RuntimeTrap("unbound var " + show(varId)))),
+              globals,
+              heap,
+              state
+            ),
+          @Some(val) =>
+            let @MkRcRealReleaseRes(outcome, state1) = releaseValRcReal(
+              heap,
+              val,
+              state
+            ) in
+            match (outcome) {
+              @Ok(_) =>
+                stepBlockRcReal(ctx, next, env, jps, globals, heap, state1),
+              @Err(e) => RRSDone(Err(e), globals, heap, state1)
+            }
+        },
+      @RJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        let entry = MkRcJpBinding(jpId, isLoop, params, jpBody, env, jps) in
+        stepBlockRcReal(ctx, next, env, [entry, ...jps], globals, heap, state),
+      @RCase(scrutinee, alts, default) =>
+        match (evalAtomRc(heap, scrutinee, env, "case")) {
+          @Err(e) => RRSDone(Err(e), globals, heap, state),
+          @Ok(sr) =>
+            match (selectCaseAltRc(sr.heap, sr.val, alts)) {
+              @Err(e) => RRSDone(Err(e), globals, sr.heap, state),
+              @Ok(sel) =>
+                match (sel.matched) {
+                  @Some(@MkRcCaseMatch(alt, payload)) =>
+                    match (
+                      bindParams(alt.binders, payload, env, "case binders")
+                    ) {
+                      @Ok(altEnv) =>
+                        stepBlockRcReal(
+                          ctx,
+                          alt.body,
+                          altEnv,
+                          jps,
+                          globals,
+                          sel.heap,
+                          state
+                        ),
+                      @Err(e) => RRSDone(Err(e), globals, sel.heap, state)
+                    },
+                  @None =>
+                    match (default) {
+                      @Some(defBlk) =>
+                        stepBlockRcReal(
+                          ctx,
+                          defBlk,
+                          env,
+                          jps,
+                          globals,
+                          sel.heap,
+                          state
+                        ),
+                      @None =>
+                        RRSDone(
+                          Err(
+                            EvalFailure(
+                              RuntimeTrap("non-exhaustive case match")
+                            )
+                          ),
+                          globals,
+                          sel.heap,
+                          state
+                        )
+                    }
+                }
+            }
+        },
+      @RJump(jpId, args) =>
+        match (evalAtomsRc(heap, args, env, "jump")) {
+          @Ok(ar) => RRSJump(jpId, ar.vals, jps, globals, ar.heap, state),
+          @Err(e) => RRSDone(Err(e), globals, heap, state)
+        },
+      @RTailCallDirect(fnId, args) =>
+        match (evalAtomsRc(heap, args, env, "tail-call-direct")) {
+          @Ok(ar) => RRSTailCall(fnId, ar.vals, globals, ar.heap, state),
+          @Err(e) => RRSDone(Err(e), globals, heap, state)
+        },
+      @RTailCallIndirect(callee, args) =>
+        match (evalAtomRc(heap, callee, env, "tail-call-indirect")) {
+          @Err(e) => RRSDone(Err(e), globals, heap, state),
+          @Ok(cr) =>
+            match (evalAtomsRc(cr.heap, args, env, "tail-call-indirect")) {
+              @Err(e) => RRSDone(Err(e), globals, cr.heap, state),
+              @Ok(ar) =>
+                match (cr.val) {
+                  @RVRef(cid) =>
+                    match (heapDerefObj(ar.heap, cid, "tail-call-indirect")) {
+                      @Err(e) => RRSDone(Err(e), globals, ar.heap, state),
+                      @Ok(cobj) =>
+                        match (cobj.payload) {
+                          @HClosure(fnId, envVals) =>
+                            match (Maps.lookup(ctx.fns, fnId)) {
+                              @None =>
+                                RRSDone(
+                                  Err(
+                                    EvalFailure(
+                                      RuntimeTrap("unknown closure fn: " + fnId)
+                                    )
+                                  ),
+                                  globals,
+                                  ar.heap,
+                                  state
+                                ),
+                              @Some(fn) =>
+                                let expected = listLenInt(fn.params) in
+                                let argLen = listLenInt(ar.vals) in
+                                let actual = listLenInt(envVals) + argLen in
+                                if actual == expected then
+                                  match (heapIncList(ar.heap, envVals)) {
+                                    @Err(e) =>
+                                      RRSDone(Err(e), globals, ar.heap, state),
+                                    @Ok(h1) =>
+                                      RRSTailCall(
+                                        fnId,
+                                        append(envVals, ar.vals),
+                                        globals,
+                                        h1,
+                                        state
+                                      )
+                                  }
+                                else if actual < expected then
+                                  if argLen == 0 then
+                                    match (heapInc(ar.heap, cr.val, 1)) {
+                                      @Err(e) =>
+                                        RRSDone(Err(e), globals, ar.heap, state),
+                                      @Ok(h1) =>
+                                        RRSDone(Ok(cr.val), globals, h1, state)
+                                    }
+                                  else
+                                    match (heapIncList(ar.heap, envVals)) {
+                                      @Err(e) =>
+                                        RRSDone(Err(e), globals, ar.heap, state),
+                                      @Ok(h1) =>
+                                        let r = heapAlloc(
+                                          h1,
+                                          HClosure(
+                                            fnId,
+                                            append(envVals, ar.vals)
+                                          )
+                                        ) in
+                                        RRSDone(
+                                          Ok(r.val),
+                                          globals,
+                                          r.heap,
+                                          state
+                                        )
+                                    }
+                                else
+                                  RRSDone(
+                                    Err(
+                                      EvalFailure(
+                                        RuntimeTrap(
+                                          "closure arity mismatch for "
+                                            + fnId
+                                            + ": expected "
+                                            + show(expected)
+                                            + ", got "
+                                            + show(actual)
+                                        )
+                                      )
+                                    ),
+                                    globals,
+                                    ar.heap,
+                                    state
+                                  )
+                            },
+                          _ =>
+                            RRSDone(
+                              Err(
+                                EvalFailure(
+                                  RuntimeTrap(
+                                    "indirect tail call on non-closure value"
+                                  )
+                                )
+                              ),
+                              globals,
+                              ar.heap,
+                              state
+                            )
+                        }
+                    },
+                  _ =>
+                    RRSDone(
+                      Err(
+                        EvalFailure(
+                          RuntimeTrap("indirect tail call on non-closure value")
+                        )
+                      ),
+                      globals,
+                      ar.heap,
+                      state
+                    )
+                }
+            }
+        },
+      @RReturn(atom) =>
+        match (evalAtomRc(heap, atom, env, "return")) {
+          @Ok(r) => RRSDone(Ok(r.val), globals, r.heap, state),
+          @Err(e) => RRSDone(Err(e), globals, heap, state)
+        }
+    }
+
+  runTrampolineRcReal: (RcEvalCtx, RcRealStep) -> RcRealExprRes
+  runTrampolineRcReal <- (ctx, step) =>
+    match (step) {
+      @RRSDone(outcome, globals, heap, state) =>
+        MkRcRealExprRes(outcome, globals, heap, state),
+      @RRSJump(jpId, argVals, activeJps, globals, heap, state) =>
+        match (lookupJp(activeJps, jpId)) {
+          @None =>
+            MkRcRealExprRes(
+              Err(EvalFailure(RuntimeTrap("unbound join point " + show(jpId)))),
+              globals,
+              heap,
+              state
+            ),
+          @Some(entry) =>
+            let @MkRcJpBinding(_, isLoop, params, body, capEnv, capJps) = entry in
+            match (
+              bindParams(params, argVals, capEnv, "join point " + show(jpId))
+            ) {
+              @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+              @Ok(nextEnv) =>
+                let nextJps = if isLoop then [entry, ...capJps] else capJps in
+                runTrampolineRcReal(
+                  ctx,
+                  stepBlockRcReal(
+                    ctx,
+                    body,
+                    nextEnv,
+                    nextJps,
+                    globals,
+                    heap,
+                    state
+                  )
+                )
+            }
+        },
+      @RRSTailCall(fnId, argVals, globals, heap, state) =>
+        match (Maps.lookup(ctx.fns, fnId)) {
+          @None =>
+            MkRcRealExprRes(
+              Err(EvalFailure(RuntimeTrap("unknown fn: " + fnId))),
+              globals,
+              heap,
+              state
+            ),
+          @Some(fn) =>
+            match (bindParams(fn.params, argVals, RcEnvNil, fn.id)) {
+              @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+              @Ok(fnEnv) =>
+                runTrampolineRcReal(
+                  ctx,
+                  stepBlockRcReal(ctx, fn.body, fnEnv, [], globals, heap, state)
+                )
+            }
+        }
+    }
+
+  runFnRcReal: (
+    RcEvalCtx,
+    RcFn,
+    List(RcVal),
+    RcGlobalState,
+    Heap,
+    affine RealIoState
+  ) -> RcRealExprRes
+  runFnRcReal <- (ctx, fn, argVals, globals, heap, state) =>
+    match (bindParams(fn.params, argVals, RcEnvNil, fn.id)) {
+      @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+      @Ok(fnEnv) =>
+        runTrampolineRcReal(
+          ctx,
+          stepBlockRcReal(ctx, fn.body, fnEnv, [], globals, heap, state)
+        )
+    }
+}
+
+evalProgramRcReal: (CirRcProgram, List(String), affine IO) -> RealRcEvalResult
+evalProgramRcReal = (prog, cliArgs, io0) =>
+  let ctx = buildCtx(prog) in
+  match (resolveEntry(ctx, prog)) {
+    @Err(e) => MkRealRcEvalResult(Err(e), None, io0),
+    @Ok(entry) =>
+      let state0 = makeRealIoState(io0, cliArgs) in
+      let @MkRcRealExprRes(outcome, _, heap1, state1) = runFnRcReal(
+        ctx,
+        entry.fn,
+        entry.args,
+        emptyGlobalState,
+        emptyHeap,
+        state0
+      ) in
+      let @MkRealExitRes(exitCode, state2) = realIoExitCode(state1) in
+      let finalOutcome: Result({ formatted: String, stats: RcStats }, RcError) = match (outcome) {
+        @Ok(retVal) =>
+          match (finalizeRcResult(heap1, retVal)) {
+            @Ok(fin) => Ok({ formatted = fin.formatted, stats = fin.stats }),
+            @Err(e) => Err(e)
+          },
+        @Err(e) => Err(e)
+      } in
+      MkRealRcEvalResult(finalOutcome, exitCode, unwrapRealIo(state2))
+  }
+
+export {
+  ObjId,
+  SmallIntMin,
+  SmallIntMax,
+  RcVal,
+  HeapPayload,
+  HeapObj,
+  RcStats,
+  RcError,
+  VirtualRcEvalResult,
+  RealRcEvalResult,
+  formatRcStats,
+  evalProgramRcVirtual,
+  evalProgramRcReal
+}

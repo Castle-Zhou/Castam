@@ -1,0 +1,1536 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectAll
+} = import("std:test")
+@{ CtorTag, EntryKind } = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  Mult,
+  CirType,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirGlobalInit,
+  CirProgram
+} = import("cir/ast")
+@{
+  RcOwnership,
+  RcParam,
+  RcExpr,
+  RcAlt,
+  RcBlock,
+  RcFn,
+  CirRcProgram
+} = import("rc/ast")
+@{ validateCirRc } = import("rc/validate")
+import impl "rc/validate"
+@{ lowerToCirRc } = import("rc/lower")
+@{ emptyVirtualIo } = import("cir/oracle")
+@{
+  SmallIntMin,
+  SmallIntMax,
+  RcStats,
+  RcError,
+  VirtualRcEvalResult,
+  formatRcStats,
+  evalProgramRcVirtual
+} = import("rc/eval")
+import impl "rc/eval"
+
+mkParam: (VarId, String, CirType) -> CirParam
+mkParam = (id, name, ty) => {
+  id = id,
+  name = Some(name),
+  ty = ty,
+  mult = Unrestricted
+}
+
+mkIntParam: (VarId, String) -> CirParam
+mkIntParam = (id, name) => mkParam(id, name, TyInt)
+
+mkRcParam: (VarId, String, CirType, RcOwnership) -> RcParam
+mkRcParam = (id, name, ty, ownership) => {
+  id = id,
+  name = Some(name),
+  ty = ty,
+  mult = Unrestricted,
+  ownership = ownership
+}
+
+mkCirProg: (List(CirFn), List(CirGlobalInit), Maybe(FnId), Maybe(EntryKind)) ->
+  CirProgram
+mkCirProg = (fns, globals, entry, entryKind) => {
+  layouts = [],
+  oracles = [],
+  ffi = [],
+  globals = globals,
+  fns = fns,
+  entry = entry,
+  entryKind = entryKind
+}
+
+mkRcProg: (List(RcFn), Maybe(FnId), Maybe(EntryKind)) -> CirRcProgram
+mkRcProg = (fns, entry, entryKind) => {
+  layouts = [],
+  oracles = [],
+  ffi = [],
+  globals = [],
+  fns = fns,
+  entry = entry,
+  entryKind = entryKind
+}
+
+consExpr: (CirAtom, CirAtom) -> CirExpr
+consExpr = (hd, tl) => EMakeCtor(IntTag(0), Some("Cons"), None, [hd, tl])
+
+nilExpr: CirExpr
+nilExpr = EMakeCtor(IntTag(1), Some("Nil"), None, [])
+
+vectConsExpr: (CirAtom, CirAtom) -> CirExpr
+vectConsExpr = (hd, tl) => EMakeCtor(UnitTag, Some("Cons"), None, [hd, tl])
+
+vectNilExpr: CirExpr
+vectNilExpr = EMakeCtor(UnitTag, Some("Nil"), None, [])
+
+// Lower CIR to CIR-RC, validate, and run in virtual RC interpreter
+runLoweredVirtual: (CirProgram, List(String), List(String)) ->
+  Result(VirtualRcEvalResult, String)
+runLoweredVirtual = (prog, cliArgs, stdinLines) =>
+  let rcProg = lowerToCirRc(prog) in
+  let @Ok(_) = validateCirRc(rcProg)
+    else! @Err(errs) =>
+      Err("validateCirRc failed: " + show(map(errs, show))) in
+  match (evalProgramRcVirtual(rcProg, emptyVirtualIo(cliArgs, stdinLines))) {
+    @Ok(res) => Ok(res),
+    @Err(err) => Err("evalProgramRcVirtual failed: " + show(err))
+  }
+
+expectLoweredOk: (CirProgram, String) -> TestResult
+expectLoweredOk = (prog, expectedFormatted) =>
+  match (runLoweredVirtual(prog, [], [])) {
+    @Ok(res) =>
+      expectAll([
+        expectEq(res.formatted, expectedFormatted),
+        expectEq(res.stats.finalLive, 0)
+      ]),
+    @Err(msg) => expectEq(msg, expectedFormatted)
+  }
+
+// Shared List.map (+1) helper in CIR
+mkMapIncFn: CirFn
+mkMapIncFn = {
+  id = "mapInc",
+  name = Some("mapInc"),
+  params = [mkParam(0, "xs", TyChoice(None))],
+  retType = TyChoice(None),
+  body = BCase(
+    AVar(0),
+    [
+      {
+        tag = IntTag(1),
+        ctorName = Some("Nil"),
+        uniqueId = None,
+        binders = [],
+        body = BLet(mkParam(1, "empty", TyChoice(None)), nilExpr, BReturn(AVar(1)))
+      },
+      {
+        tag = IntTag(0),
+        ctorName = Some("Cons"),
+        uniqueId = None,
+        binders = [mkIntParam(2, "h"), mkParam(3, "t", TyChoice(None))],
+        body = BLet(
+          mkIntParam(4, "h1"),
+          EOracleCall("std:addInt", [AVar(2), ALit(LitInt(1))]),
+          BLet(
+            mkParam(5, "t1", TyChoice(None)),
+            ECallDirect("mapInc", [AVar(3)]),
+            BLet(
+              mkParam(6, "out", TyChoice(None)),
+              consExpr(AVar(4), AVar(5)),
+              BReturn(AVar(6))
+            )
+          )
+        )
+      }
+    ],
+    None
+  )
+}
+
+tests: List(Test)
+tests = [
+  suite(
+    "rc/eval",
+    [
+      test(
+        "pure arithmetic, records, and projections finish with zero leaks",
+        () =>
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = BLet(
+              mkIntParam(0, "a"),
+              EOracleCall("std:addInt", [ALit(LitInt(20)), ALit(LitInt(1))]),
+              BLet(
+                mkIntParam(1, "b"),
+                EOracleCall("std:mulInt", [AVar(0), ALit(LitInt(2))]),
+                BLet(
+                  mkParam(2, "rec", TyRecord(None)),
+                  EMakeRecord([AVar(0), AVar(1)]),
+                  BLet(
+                    mkIntParam(3, "p0"),
+                    EProj(AVar(2), 0, Some("first")),
+                    BLet(
+                      mkIntParam(4, "p1"),
+                      EProj(AVar(2), 1, Some("second")),
+                      BLet(
+                        mkIntParam(5, "out"),
+                        EOracleCall("std:addInt", [AVar(3), AVar(4)]),
+                        BReturn(AVar(5))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          expectLoweredOk(
+            mkCirProg([mainFn], [], Some("main"), Some(EntryZero)),
+            "63"
+          )
+      ),
+      test(
+        "higher-order closures with heap env and partial application finish with zero leaks",
+        () =>
+          let join3Fn: CirFn = {
+            id = "join3",
+            name = Some("join3"),
+            params = [
+              mkParam(0, "a", TyString),
+              mkParam(1, "b", TyString),
+              mkParam(2, "c", TyString)
+            ],
+            retType = TyString,
+            body = BLet(
+              mkParam(3, "ab", TyString),
+              EOracleCall("std:concatString", [AVar(0), AVar(1)]),
+              BLet(
+                mkParam(4, "abc", TyString),
+                EOracleCall("std:concatString", [AVar(3), AVar(2)]),
+                BReturn(AVar(4))
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyString,
+            body = BLet(
+              mkParam(0, "s0", TyString),
+              EOracleCall("std:concatString", [ALit(LitString("a")), ALit(LitString("-"))]),
+              BLet(
+                mkParam(1, "f1", TyFn),
+                EMakeClosure("join3", [AVar(0)]),
+                BLet(
+                  mkParam(2, "s1", TyString),
+                  EOracleCall("std:concatString", [ALit(LitString("b")), ALit(LitString("-"))]),
+                  BLet(
+                    mkParam(3, "f2", TyFn),
+                    ECallIndirect(AVar(1), [AVar(2)]),
+                    BLet(
+                      mkParam(4, "s2", TyString),
+                      EOracleCall("std:concatString", [ALit(LitString("c")), ALit(LitString("!"))]),
+                      BTailCallIndirect(AVar(3), [AVar(4)])
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          expectLoweredOk(
+            mkCirProg([join3Fn, mainFn], [], Some("main"), Some(EntryZero)),
+            "\"a-b-c!\""
+          )
+      ),
+      test(
+        "mutual recursion isEven and isOdd execute with zero leaks",
+        () =>
+          let isEvenFn: CirFn = {
+            id = "isEven",
+            name = Some("isEven"),
+            params = [mkIntParam(0, "n")],
+            retType = TyBool,
+            body = BLet(
+              mkParam(1, "z", TyBool),
+              EOracleCall("std:eqInt", [AVar(0), ALit(LitInt(0))]),
+              BCase(
+                AVar(1),
+                [
+                  {
+                    tag = StrTag("std:True"),
+                    ctorName = Some("True"),
+                    uniqueId = Some("std:True"),
+                    binders = [],
+                    body = BReturn(ALit(LitBool(True)))
+                  },
+                  {
+                    tag = StrTag("std:False"),
+                    ctorName = Some("False"),
+                    uniqueId = Some("std:False"),
+                    binders = [],
+                    body = BLet(
+                      mkIntParam(2, "m"),
+                      EOracleCall("std:addInt", [AVar(0), ALit(LitInt(-1))]),
+                      BTailCallDirect("isOdd", [AVar(2)])
+                    )
+                  }
+                ],
+                None
+              )
+            )
+          } in
+          let isOddFn: CirFn = {
+            id = "isOdd",
+            name = Some("isOdd"),
+            params = [mkIntParam(0, "n")],
+            retType = TyBool,
+            body = BLet(
+              mkParam(1, "z", TyBool),
+              EOracleCall("std:eqInt", [AVar(0), ALit(LitInt(0))]),
+              BCase(
+                AVar(1),
+                [
+                  {
+                    tag = StrTag("std:True"),
+                    ctorName = Some("True"),
+                    uniqueId = Some("std:True"),
+                    binders = [],
+                    body = BReturn(ALit(LitBool(False)))
+                  },
+                  {
+                    tag = StrTag("std:False"),
+                    ctorName = Some("False"),
+                    uniqueId = Some("std:False"),
+                    binders = [],
+                    body = BLet(
+                      mkIntParam(2, "m"),
+                      EOracleCall("std:addInt", [AVar(0), ALit(LitInt(-1))]),
+                      BTailCallDirect("isEven", [AVar(2)])
+                    )
+                  }
+                ],
+                None
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyBool,
+            body = BTailCallDirect("isEven", [ALit(LitInt(10))])
+          } in
+          expectLoweredOk(
+            mkCirProg([isEvenFn, isOddFn, mainFn], [], Some("main"), Some(EntryZero)),
+            "True"
+          )
+      ),
+      test(
+        "wfRec loop join point capturing outer heap string executes cleanly with zero leaks",
+        () =>
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyString,
+            body = BLet(
+              mkParam(0, "sep", TyString),
+              EOracleCall("std:concatString", [ALit(LitString("x")), ALit(LitString("-"))]),
+              BLet(
+                mkParam(1, "initAcc", TyString),
+                EOracleCall("std:concatString", [ALit(LitString("")), ALit(LitString(""))]),
+                BJoinDecl(
+                  0,
+                  True,
+                  [mkIntParam(2, "i"), mkParam(3, "acc", TyString)],
+                  BLet(
+                    mkParam(4, "done", TyBool),
+                    EOracleCall("std:eqInt", [AVar(2), ALit(LitInt(0))]),
+                    BCase(
+                      AVar(4),
+                      [
+                        {
+                          tag = StrTag("std:True"),
+                          ctorName = Some("True"),
+                          uniqueId = Some("std:True"),
+                          binders = [],
+                          body = BReturn(AVar(3))
+                        },
+                        {
+                          tag = StrTag("std:False"),
+                          ctorName = Some("False"),
+                          uniqueId = Some("std:False"),
+                          binders = [],
+                          body = BLet(
+                            mkIntParam(5, "nextI"),
+                            EOracleCall("std:addInt", [AVar(2), ALit(LitInt(-1))]),
+                            BLet(
+                              mkParam(6, "nextAcc", TyString),
+                              EOracleCall("std:concatString", [AVar(3), AVar(0)]),
+                              BJump(0, [AVar(5), AVar(6)])
+                            )
+                          )
+                        }
+                      ],
+                      None
+                    )
+                  ),
+                  BJump(0, [ALit(LitInt(3)), AVar(1)])
+                )
+              )
+            )
+          } in
+          expectLoweredOk(
+            mkCirProg([mainFn], [], Some("main"), Some(EntryZero)),
+            "\"x-x-x-\""
+          )
+      ),
+      test(
+        "virtual OSWorld IO program with BRelease executes cleanly with zero leaks",
+        () =>
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [mkParam(0, "w", TyUnknown)],
+            retType = TyUnknown,
+            body = BLet(
+              mkParam(1, "started", TyRecord(None)),
+              EOracleCall("std:osStart", [AVar(0)]),
+              BLet(
+                mkParam(2, "w1", TyUnknown),
+                EProj(AVar(1), 0, Some("world")),
+                BLet(
+                  mkParam(3, "io0", TyUnknown),
+                  EProj(AVar(1), 1, Some("io")),
+                  BLet(
+                    mkParam(4, "st", TyRecord(None)),
+                    EOracleCall("std:osStdin", [AVar(3)]),
+                    BLet(
+                      mkParam(5, "reader", TyUnknown),
+                      EProj(AVar(4), 0, Some("reader")),
+                      BLet(
+                        mkParam(6, "io1", TyUnknown),
+                        EProj(AVar(4), 1, Some("io")),
+                        BLet(
+                          mkParam(7, "rd", TyRecord(None)),
+                          EOracleCall("std:readerReadLine", [AVar(5), AVar(6)]),
+                          BLet(
+                            mkParam(8, "lineVal", TyChoice(None)),
+                            EProj(AVar(7), 0, Some("result")),
+                            BLet(
+                              mkParam(9, "reader1", TyUnknown),
+                              EProj(AVar(7), 1, Some("reader")),
+                              BLet(
+                                mkParam(10, "io2", TyUnknown),
+                                EProj(AVar(7), 2, Some("io")),
+                                BRelease(
+                                  9,
+                                  BCase(
+                                    AVar(8),
+                                    [
+                                      {
+                                        tag = IntTag(2),
+                                        ctorName = Some("Line"),
+                                        uniqueId = None,
+                                        binders = [mkParam(11, "txt", TyString)],
+                                        body = BLet(
+                                          mkParam(12, "pr", TyRecord(None)),
+                                          EOracleCall(
+                                            "std:osPrintLine",
+                                            [AVar(11), AVar(10)]
+                                          ),
+                                          BLet(
+                                            mkParam(13, "io3", TyUnknown),
+                                            EProj(AVar(12), 1, Some("io")),
+                                            BLet(
+                                              mkParam(14, "ex", TyUnknown),
+                                              EOracleCall(
+                                                "std:osExitWithCode",
+                                                [AVar(2), ALit(LitInt(7)), AVar(13)]
+                                              ),
+                                              BReturn(AVar(14))
+                                            )
+                                          )
+                                        )
+                                      }
+                                    ],
+                                    Some(
+                                      BLet(
+                                        mkParam(15, "ex0", TyUnknown),
+                                        EOracleCall(
+                                          "std:osExit",
+                                          [AVar(2), AVar(10)]
+                                        ),
+                                        BReturn(AVar(15))
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          match (
+            runLoweredVirtual(
+              mkCirProg([mainFn], [], Some("main"), Some(EntryOSWorld)),
+              ["arg0"],
+              ["hello-rc"]
+            )
+          ) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(res.io.stdout, ["hello-rc\n"]),
+                expectEq(res.io.exitCode, Some(7)),
+                expectEq(res.stats.finalLive, 0),
+                expectTrue(res.stats.allocs > 0)
+              ]),
+            @Err(msg) => expectEq(msg, "Ok")
+          }
+      ),
+      test(
+        "BigInt arithmetic beyond 2^62 and -2^62 allocates HBigInt and finishes with zero leaks",
+        () =>
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = BLet(
+              mkIntParam(0, "bigPos"),
+              EOracleCall("std:addInt", [ALit(LitInt(SmallIntMax)), ALit(LitInt(1))]),
+              BLet(
+                mkIntParam(1, "bigPos2"),
+                EOracleCall("std:mulInt", [AVar(0), ALit(LitInt(2))]),
+                BLet(
+                  mkIntParam(2, "bigNeg"),
+                  EOracleCall("std:addInt", [ALit(LitInt(SmallIntMin)), ALit(LitInt(-1))]),
+                  BLet(
+                    mkIntParam(3, "sum"),
+                    EOracleCall("std:addInt", [AVar(1), AVar(2)]),
+                    BLet(
+                      mkParam(4, "pair", TyRecord(None)),
+                      EMakeRecord([AVar(1), AVar(3)]),
+                      BReturn(AVar(4))
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          match (
+            runLoweredVirtual(
+              mkCirProg([mainFn], [], Some("main"), Some(EntryZero)),
+              [],
+              []
+            )
+          ) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(
+                  res.formatted,
+                  "{9223372036854775808, 4611686018427387903}"
+                ),
+                expectTrue(res.stats.allocs >= 4),
+                expectEq(res.stats.finalLive, 0)
+              ]),
+            @Err(msg) => expectEq(msg, "Ok")
+          }
+      ),
+      test(
+        "BigNat and std:Nat:ctor:S construction and RCase matching across 2^62 finish with zero leaks",
+        () =>
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyNatPrim,
+            body = BLet(
+              mkParam(0, "n1", TyNatPrim),
+              EMakeCtor(
+                StrTag("std:Nat:ctor:S"),
+                Some("S"),
+                Some("std:Nat:ctor:S"),
+                [ALit(LitNat(SmallIntMax))]
+              ),
+              BLet(
+                mkParam(1, "n2", TyNatPrim),
+                EMakeCtor(
+                  StrTag("std:Nat:ctor:S"),
+                  Some("S"),
+                  Some("std:Nat:ctor:S"),
+                  [AVar(0)]
+                ),
+                BCase(
+                  AVar(1),
+                  [
+                    {
+                      tag = StrTag("std:Nat:ctor:Z"),
+                      ctorName = Some("Z"),
+                      uniqueId = Some("std:Nat:ctor:Z"),
+                      binders = [],
+                      body = BReturn(ALit(LitNat(0)))
+                    },
+                    {
+                      tag = StrTag("std:Nat:ctor:S"),
+                      ctorName = Some("S"),
+                      uniqueId = Some("std:Nat:ctor:S"),
+                      binders = [mkParam(2, "p1", TyNatPrim)],
+                      body = BCase(
+                        AVar(2),
+                        [
+                          {
+                            tag = StrTag("std:Nat:ctor:Z"),
+                            ctorName = Some("Z"),
+                            uniqueId = Some("std:Nat:ctor:Z"),
+                            binders = [],
+                            body = BReturn(ALit(LitNat(0)))
+                          },
+                          {
+                            tag = StrTag("std:Nat:ctor:S"),
+                            ctorName = Some("S"),
+                            uniqueId = Some("std:Nat:ctor:S"),
+                            binders = [mkParam(3, "p0", TyNatPrim)],
+                            body = BLet(
+                              mkParam(4, "doubled", TyNatPrim),
+                              EOracleCall("std:plus", [AVar(3), ALit(LitNat(10))]),
+                              BReturn(AVar(4))
+                            )
+                          }
+                        ],
+                        None
+                      )
+                    }
+                  ],
+                  None
+                )
+              )
+            )
+          } in
+          match (
+            runLoweredVirtual(
+              mkCirProg([mainFn], [], Some("main"), Some(EntryZero)),
+              [],
+              []
+            )
+          ) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(res.formatted, "4611686018427387913"),
+                expectTrue(res.stats.allocs >= 4),
+                expectEq(res.stats.finalLive, 0)
+              ]),
+            @Err(msg) => expectEq(msg, "Ok")
+          }
+      ),
+      test(
+        "FBIP List.map over freshly built list triggers in-place reuses with zero leaks",
+        () =>
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyChoice(None),
+            body = BLet(
+              mkParam(0, "n0", TyChoice(None)),
+              nilExpr,
+              BLet(
+                mkParam(1, "c3", TyChoice(None)),
+                consExpr(ALit(LitInt(30)), AVar(0)),
+                BLet(
+                  mkParam(2, "c2", TyChoice(None)),
+                  consExpr(ALit(LitInt(20)), AVar(1)),
+                  BLet(
+                    mkParam(3, "c1", TyChoice(None)),
+                    consExpr(ALit(LitInt(10)), AVar(2)),
+                    BTailCallDirect("mapInc", [AVar(3)])
+                  )
+                )
+              )
+            )
+          } in
+          match (
+            runLoweredVirtual(
+              mkCirProg([mkMapIncFn, mainFn], [], Some("main"), Some(EntryZero)),
+              [],
+              []
+            )
+          ) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(res.formatted, "[11, 21, 31]"),
+                expectTrue(res.stats.reuses >= 3),
+                expectTrue(res.stats.resets >= 3),
+                expectEq(res.stats.finalLive, 0)
+              ]),
+            @Err(msg) => expectEq(msg, "Ok")
+          }
+      ),
+      test(
+        "FBIP record spread update over freshly built record triggers in-place reuse with zero leaks",
+        () =>
+          let bumpXFn: CirFn = {
+            id = "bumpX",
+            name = Some("bumpX"),
+            params = [mkParam(0, "s", TyRecord(None))],
+            retType = TyRecord(None),
+            body = BLet(
+              mkIntParam(1, "x"),
+              EProj(AVar(0), 0, Some("x")),
+              BLet(
+                mkParam(2, "y", TyString),
+                EProj(AVar(0), 1, Some("y")),
+                BLet(
+                  mkIntParam(3, "x1"),
+                  EOracleCall("std:addInt", [AVar(1), ALit(LitInt(1))]),
+                  BLet(
+                    mkParam(4, "out", TyRecord(None)),
+                    EMakeRecord([AVar(3), AVar(2)]),
+                    BReturn(AVar(4))
+                  )
+                )
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(0, "lbl", TyString),
+              EOracleCall("std:concatString", [ALit(LitString("k")), ALit(LitString("1"))]),
+              BLet(
+                mkParam(1, "rec0", TyRecord(None)),
+                EMakeRecord([ALit(LitInt(41)), AVar(0)]),
+                BTailCallDirect("bumpX", [AVar(1)])
+              )
+            )
+          } in
+          match (
+            runLoweredVirtual(
+              mkCirProg([bumpXFn, mainFn], [], Some("main"), Some(EntryZero)),
+              [],
+              []
+            )
+          ) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(res.formatted, "{42, \"k1\"}"),
+                expectTrue(res.stats.reuses >= 1),
+                expectTrue(res.stats.resets >= 1),
+                expectEq(res.stats.finalLive, 0)
+              ]),
+            @Err(msg) => expectEq(msg, "Ok")
+          }
+      ),
+      test(
+        "shared list falls back via resetMisses without corrupting surviving copy",
+        () =>
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(0, "n0", TyChoice(None)),
+              nilExpr,
+              BLet(
+                mkParam(1, "c2", TyChoice(None)),
+                consExpr(ALit(LitInt(2)), AVar(0)),
+                BLet(
+                  mkParam(2, "c1", TyChoice(None)),
+                  consExpr(ALit(LitInt(1)), AVar(1)),
+                  BLet(
+                    mkParam(3, "mapped", TyChoice(None)),
+                    ECallDirect("mapInc", [AVar(2)]),
+                    BLet(
+                      mkParam(4, "pair", TyRecord(None)),
+                      EMakeRecord([AVar(2), AVar(3)]),
+                      BReturn(AVar(4))
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          match (
+            runLoweredVirtual(
+              mkCirProg([mkMapIncFn, mainFn], [], Some("main"), Some(EntryZero)),
+              [],
+              []
+            )
+          ) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(res.formatted, "{[1, 2], [2, 3]}"),
+                expectTrue(res.stats.resetMisses >= 2),
+                expectEq(res.stats.finalLive, 0)
+              ]),
+            @Err(msg) => expectEq(msg, "Ok")
+          }
+      ),
+      test(
+        "multi-hop Case -> Proj -> Proj with root reset executes cleanly with zero leaks",
+        () =>
+          let stepFn: CirFn = {
+            id = "step",
+            name = Some("step"),
+            params = [mkParam(0, "xs", TyChoice(None))],
+            retType = TyChoice(None),
+            body = BCase(
+              AVar(0),
+              [
+                {
+                  tag = IntTag(0),
+                  ctorName = Some("Cons"),
+                  uniqueId = None,
+                  binders = [
+                    mkParam(1, "outerRec", TyRecord(None)),
+                    mkParam(2, "tl", TyChoice(None))
+                  ],
+                  body = BLet(
+                    mkParam(3, "innerRec", TyRecord(None)),
+                    EProj(AVar(1), 0, Some("inner")),
+                    BLet(
+                      mkParam(4, "deepStr", TyString),
+                      EProj(AVar(3), 0, Some("val")),
+                      BLet(
+                        mkParam(5, "rebuilt", TyChoice(None)),
+                        consExpr(AVar(4), AVar(2)),
+                        BReturn(AVar(5))
+                      )
+                    )
+                  )
+                }
+              ],
+              Some(BReturn(AVar(0)))
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyChoice(None),
+            body = BLet(
+              mkParam(0, "s", TyString),
+              EOracleCall("std:concatString", [ALit(LitString("hi")), ALit(LitString("!"))]),
+              BLet(
+                mkParam(1, "inner", TyRecord(None)),
+                EMakeRecord([AVar(0), ALit(LitInt(9))]),
+                BLet(
+                  mkParam(2, "outer", TyRecord(None)),
+                  EMakeRecord([AVar(1), ALit(LitInt(1))]),
+                  BLet(
+                    mkParam(3, "nil", TyChoice(None)),
+                    nilExpr,
+                    BLet(
+                      mkParam(4, "xs", TyChoice(None)),
+                      consExpr(AVar(2), AVar(3)),
+                      BTailCallDirect("step", [AVar(4)])
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          match (
+            runLoweredVirtual(
+              mkCirProg([stepFn, mainFn], [], Some("main"), Some(EntryZero)),
+              [],
+              []
+            )
+          ) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(res.formatted, "[\"hi!\"]"),
+                expectTrue(res.stats.reuses >= 1),
+                expectEq(res.stats.finalLive, 0)
+              ]),
+            @Err(msg) => expectEq(msg, "Ok")
+          }
+      ),
+      test(
+        "mixed alias g(x, x) and self-applied closure RCallIndirect(f, [f]) execute with zero leaks",
+        () =>
+          let mixFn: CirFn = {
+            id = "mix",
+            name = Some("mix"),
+            params = [mkParam(0, "borrowedStr", TyString), mkParam(1, "ownedStr", TyString)],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(2, "len", TyNatPrim),
+              EOracleCall("std:stringLength", [AVar(0)]),
+              BLet(
+                mkParam(3, "out", TyRecord(None)),
+                EMakeRecord([AVar(2), AVar(1)]),
+                BReturn(AVar(3))
+              )
+            )
+          } in
+          let selfFn: CirFn = {
+            id = "selfTarget",
+            name = Some("selfTarget"),
+            params = [mkParam(0, "tag", TyString), mkParam(1, "cl", TyFn)],
+            retType = TyString,
+            body = BReturn(AVar(0))
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(0, "s", TyString),
+              EOracleCall("std:concatString", [ALit(LitString("ab")), ALit(LitString("cd"))]),
+              BLet(
+                mkParam(1, "m", TyRecord(None)),
+                ECallDirect("mix", [AVar(0), AVar(0)]),
+                BLet(
+                  mkParam(2, "tag", TyString),
+                  EOracleCall("std:concatString", [ALit(LitString("o")), ALit(LitString("k"))]),
+                  BLet(
+                    mkParam(3, "f", TyFn),
+                    EMakeClosure("selfTarget", [AVar(2)]),
+                    BLet(
+                      mkParam(4, "r", TyString),
+                      ECallIndirect(AVar(3), [AVar(3)]),
+                      BLet(
+                        mkParam(5, "both", TyRecord(None)),
+                        EMakeRecord([AVar(1), AVar(4)]),
+                        BReturn(AVar(5))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          expectLoweredOk(
+            mkCirProg([mixFn, selfFn, mainFn], [], Some("main"), Some(EntryZero)),
+            "{{4, \"abcd\"}, \"ok\"}"
+          )
+      ),
+      test(
+        "0-arg indirect call on under-saturated closure returns owned closure cleanly",
+        () =>
+          let addPairFn: CirFn = {
+            id = "addPair",
+            name = Some("addPair"),
+            params = [mkParam(0, "a", TyString), mkParam(1, "b", TyString)],
+            retType = TyString,
+            body = BLet(
+              mkParam(2, "res", TyString),
+              EOracleCall("std:concatString", [AVar(0), AVar(1)]),
+              BReturn(AVar(2))
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyString,
+            body = BLet(
+              mkParam(0, "a", TyString),
+              EOracleCall("std:concatString", [ALit(LitString("he")), ALit(LitString("llo"))]),
+              BLet(
+                mkParam(1, "f1", TyFn),
+                EMakeClosure("addPair", [AVar(0)]),
+                BLet(
+                  mkParam(2, "f1Again", TyFn),
+                  ECallIndirect(AVar(1), []),
+                  BLet(
+                    mkParam(3, "b", TyString),
+                    EOracleCall("std:concatString", [ALit(LitString("!")), ALit(LitString("!"))]),
+                    BTailCallIndirect(AVar(2), [AVar(3)])
+                  )
+                )
+              )
+            )
+          } in
+          expectLoweredOk(
+            mkCirProg([addPairFn, mainFn], [], Some("main"), Some(EntryZero)),
+            "\"hello!!\""
+          )
+      ),
+      test(
+        "polymorphic array/vect oracles with heap HString and HCtor elements preserve values and zero leaks",
+        () =>
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(0, "s0", TyString),
+              EOracleCall("std:concatString", [ALit(LitString("e")), ALit(LitString("0"))]),
+              BLet(
+                mkParam(1, "s1", TyString),
+                EOracleCall("std:concatString", [ALit(LitString("e")), ALit(LitString("1"))]),
+                BLet(
+                  mkParam(2, "s2", TyString),
+                  EOracleCall("std:concatString", [ALit(LitString("e")), ALit(LitString("2"))]),
+                  BLet(
+                    mkParam(15, "c2", TyChoice(None)),
+                    EMakeCtor(IntTag(1), Some("Some"), None, [AVar(2)]),
+                    BLet(
+                      mkParam(3, "vNil", TyChoice(None)),
+                      vectNilExpr,
+                      BLet(
+                        mkParam(4, "v2", TyChoice(None)),
+                        vectConsExpr(AVar(15), AVar(3)),
+                        BLet(
+                          mkParam(5, "v1", TyChoice(None)),
+                          vectConsExpr(AVar(1), AVar(4)),
+                          BLet(
+                            mkParam(6, "v0", TyChoice(None)),
+                            vectConsExpr(AVar(0), AVar(5)),
+                            BLet(
+                              mkParam(7, "arr", TyArray),
+                              EOracleCall("std:arrayFromVect", [AVar(6)]),
+                              BLet(
+                                mkParam(8, "elem1", TyString),
+                                EOracleCall("std:arrayAt", [AVar(7), ALit(LitFin(1))]),
+                                BLet(
+                                  mkParam(9, "newElem", TyString),
+                                  EOracleCall(
+                                    "std:concatString",
+                                    [ALit(LitString("X")), ALit(LitString("1"))]
+                                  ),
+                                  BLet(
+                                    mkParam(10, "arr2", TyArray),
+                                    EOracleCall(
+                                      "std:arrayModify",
+                                      [AVar(7), ALit(LitFin(1)), AVar(9)]
+                                    ),
+                                    BLet(
+                                      mkParam(11, "maybeSlice", TyChoice(None)),
+                                      EOracleCall(
+                                        "std:arraySlice",
+                                        [
+                                          ALit(LitNat(3)),
+                                          AVar(10),
+                                          ALit(LitFin(1)),
+                                          ALit(LitNat(2))
+                                        ]
+                                      ),
+                                      BCase(
+                                        AVar(11),
+                                        [
+                                          {
+                                            tag = IntTag(1),
+                                            ctorName = Some("Some"),
+                                            uniqueId = None,
+                                            binders = [mkParam(12, "sl", TyArray)],
+                                            body = BLet(
+                                              mkParam(13, "backVect", TyChoice(None)),
+                                              EOracleCall("std:arrayToVect", [AVar(12)]),
+                                              BLet(
+                                                mkParam(14, "out", TyRecord(None)),
+                                                EMakeRecord([
+                                                  AVar(8),
+                                                  AVar(7),
+                                                  AVar(13)
+                                                ]),
+                                                BReturn(AVar(14))
+                                              )
+                                            )
+                                          }
+                                        ],
+                                        Some(BReturn(AVar(8)))
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          expectLoweredOk(
+            mkCirProg([mainFn], [], Some("main"), Some(EntryZero)),
+            "{\"e1\", [\"e0\", \"e1\", Some(\"e2\")], [\"X1\", Some(\"e2\")]}"
+          )
+      ),
+      test(
+        "immortal global constant used multiple times and passed to resetting consumer never leaks or mutates",
+        () =>
+          let initG: CirFn = {
+            id = "init_g",
+            name = Some("init_g"),
+            params = [],
+            retType = TyChoice(None),
+            body = BLet(
+              mkParam(0, "n0", TyChoice(None)),
+              nilExpr,
+              BLet(
+                mkParam(1, "c2", TyChoice(None)),
+                consExpr(ALit(LitInt(20)), AVar(0)),
+                BLet(
+                  mkParam(2, "c1", TyChoice(None)),
+                  consExpr(ALit(LitInt(10)), AVar(1)),
+                  BReturn(AVar(2))
+                )
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(0, "g1", TyChoice(None)),
+              EGlobalGet("g"),
+              BLet(
+                mkParam(1, "m1", TyChoice(None)),
+                ECallDirect("mapInc", [AVar(0)]),
+                BLet(
+                  mkParam(2, "g2", TyChoice(None)),
+                  EGlobalGet("g"),
+                  BLet(
+                    mkParam(3, "out", TyRecord(None)),
+                    EMakeRecord([AVar(1), AVar(2)]),
+                    BReturn(AVar(3))
+                  )
+                )
+              )
+            )
+          } in
+          let gDecl: CirGlobalInit = {
+            id = "g",
+            initFnId = "init_g"
+          } in
+          match (
+            runLoweredVirtual(
+              mkCirProg(
+                [mkMapIncFn, initG, mainFn],
+                [gDecl],
+                Some("main"),
+                Some(EntryZero)
+              ),
+              [],
+              []
+            )
+          ) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(res.formatted, "{[11, 21], [10, 20]}"),
+                expectTrue(res.stats.resetMisses >= 2),
+                expectEq(res.stats.finalLive, 0)
+              ]),
+            @Err(msg) => expectEq(msg, "Ok")
+          }
+      ),
+      test(
+        "immortal global with DAG sharing and nested global ref does not double-decrement liveCount",
+        () =>
+          let initBase: CirFn = {
+            id = "init_base",
+            name = Some("init_base"),
+            params = [],
+            retType = TyString,
+            body = BLet(
+              mkParam(0, "s", TyString),
+              EOracleCall("std:concatString", [ALit(LitString("b")), ALit(LitString("0"))]),
+              BReturn(AVar(0))
+            )
+          } in
+          let initDag: CirFn = {
+            id = "init_dag",
+            name = Some("init_dag"),
+            params = [],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(0, "b", TyString),
+              EGlobalGet("base"),
+              BLet(
+                mkParam(1, "shared", TyString),
+                EOracleCall("std:concatString", [ALit(LitString("d")), ALit(LitString("1"))]),
+                BLet(
+                  mkParam(2, "rec", TyRecord(None)),
+                  EMakeRecord([AVar(0), AVar(1), AVar(1)]),
+                  BReturn(AVar(2))
+                )
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(0, "d", TyRecord(None)),
+              EGlobalGet("dag"),
+              BReturn(AVar(0))
+            )
+          } in
+          let gBase: CirGlobalInit = { id = "base", initFnId = "init_base" } in
+          let gDag: CirGlobalInit = { id = "dag", initFnId = "init_dag" } in
+          expectLoweredOk(
+            mkCirProg(
+              [initBase, initDag, mainFn],
+              [gBase, gDag],
+              Some("main"),
+              Some(EntryZero)
+            ),
+            "{\"b0\", \"d1\", \"d1\"}"
+          )
+      ),
+      test(
+        "RMarkShared marks reachable subgraph once and unconsumed reset slot frees cleanly via RDec",
+        () =>
+          let markFn: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyUnit,
+            body = RLet(
+              mkRcParam(0, "inner", TyRecord(None), Owned),
+              RMakeRecord([ALit(LitInt(1))]),
+              RInc(
+                0,
+                1,
+                RLet(
+                  mkRcParam(1, "outer", TyRecord(None), Owned),
+                  RMakeRecord([AVar(0), AVar(0)]),
+                  RMarkShared(
+                    1,
+                    RMarkShared(1, RDec(1, RReturn(ALit(LitUnit))))
+                  )
+                )
+              )
+            )
+          } in
+          let unconsumedSlotFn: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyUnit,
+            body = RLet(
+              mkRcParam(0, "box", TyChoice(None), Owned),
+              RMakeCtor(IntTag(0), Some("Box"), None, [ALit(LitInt(5))]),
+              RLet(
+                mkRcParam(1, "slot", TyUnknown, Owned),
+                RReset(0, 1),
+                RDec(1, RReturn(ALit(LitUnit)))
+              )
+            )
+          } in
+          let rMark = evalProgramRcVirtual(
+            mkRcProg([markFn], Some("main"), Some(EntryZero)),
+            emptyVirtualIo([], [])
+          ) in
+          let rSlot = evalProgramRcVirtual(
+            mkRcProg([unconsumedSlotFn], Some("main"), Some(EntryZero)),
+            emptyVirtualIo([], [])
+          ) in
+          expectAll([
+            match (rMark) {
+              @Ok(res) =>
+                expectAll([
+                  expectEq(res.stats.marksShared, 2),
+                  expectEq(res.stats.finalLive, 0)
+                ]),
+              @Err(e) => expectEq(show(e), "Ok")
+            },
+            match (rSlot) {
+              @Ok(res) =>
+                expectAll([
+                  expectEq(res.stats.resets, 1),
+                  expectEq(res.stats.reuses, 0),
+                  expectEq(res.stats.finalLive, 0)
+                ]),
+              @Err(e) => expectEq(show(e), "Ok")
+            }
+          ])
+      ),
+      test(
+        "formatRcStats renders expected single-line stats summary",
+        () =>
+          let stats: RcStats = {
+            allocs = 3,
+            reuses = 1,
+            resets = 2,
+            resetMisses = 1,
+            incs = 4,
+            decs = 5,
+            marksShared = 0,
+            peakLive = 2,
+            finalLive = 0
+          } in
+          expectEq(
+            formatRcStats(stats),
+            "rc-stats: allocs=3 reuses=1 reuse_rate=25% incs=4 decs=5 peak_live=2 leaks=0"
+          )
+      ),
+      test(
+        "negative: dereferencing freed object returns UseAfterFree",
+        () =>
+          let uafProjFn: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = RLet(
+              mkRcParam(0, "r", TyRecord(None), Owned),
+              RMakeRecord([ALit(LitInt(7))]),
+              RDec(
+                0,
+                RLet(
+                  mkRcParam(1, "x", TyInt, Borrowed),
+                  RProj(AVar(0), 0, None),
+                  RReturn(AVar(1))
+                )
+              )
+            )
+          } in
+          let uafIncFn: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyUnit,
+            body = RLet(
+              mkRcParam(0, "r", TyRecord(None), Owned),
+              RMakeRecord([ALit(LitInt(7))]),
+              RDec(0, RInc(0, 1, RReturn(ALit(LitUnit))))
+            )
+          } in
+          let res1 = evalProgramRcVirtual(
+            mkRcProg([uafProjFn], Some("main"), Some(EntryZero)),
+            emptyVirtualIo([], [])
+          ) in
+          let res2 = evalProgramRcVirtual(
+            mkRcProg([uafIncFn], Some("main"), Some(EntryZero)),
+            emptyVirtualIo([], [])
+          ) in
+          expectAll([
+            match (res1) {
+              @Err(@UseAfterFree(id, op)) =>
+                expectAll([expectEq(id, 1), expectEq(op, "proj")]),
+              @Err(e) => expectEq(show(e), "UseAfterFree(1, proj)"),
+              @Ok(r) =>
+                expectEq("Ok(" + r.formatted + ")", "UseAfterFree(1, proj)")
+            },
+            match (res2) {
+              @Err(@UseAfterFree(id, op)) =>
+                expectAll([expectEq(id, 1), expectEq(op, "inc")]),
+              @Err(e) => expectEq(show(e), "UseAfterFree(1, inc)"),
+              @Ok(r) =>
+                expectEq("Ok(" + r.formatted + ")", "UseAfterFree(1, inc)")
+            }
+          ])
+      ),
+      test(
+        "negative: double RDec on rc==1 object returns DoubleFree",
+        () =>
+          let mainFn: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyUnit,
+            body = RLet(
+              mkRcParam(0, "r", TyRecord(None), Owned),
+              RMakeRecord([ALit(LitInt(1))]),
+              RDec(0, RDec(0, RReturn(ALit(LitUnit))))
+            )
+          } in
+          match (
+            evalProgramRcVirtual(
+              mkRcProg([mainFn], Some("main"), Some(EntryZero)),
+              emptyVirtualIo([], [])
+            )
+          ) {
+            @Err(@DoubleFree(id)) => expectEq(id, 1),
+            @Err(e) => expectEq(show(e), "DoubleFree(1)"),
+            @Ok(r) => expectEq("Ok(" + r.formatted + ")", "DoubleFree(1)")
+          }
+      ),
+      test(
+        "negative: RInc on RVResetSlot and mismatched or double RReuse return InvalidResetSlot",
+        () =>
+          let incSlotFn: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyUnit,
+            body = RLet(
+              mkRcParam(0, "c", TyChoice(None), Owned),
+              RMakeCtor(IntTag(0), Some("Box"), None, [ALit(LitInt(1))]),
+              RLet(
+                mkRcParam(1, "slot", TyUnknown, Owned),
+                RReset(0, 1),
+                RInc(1, 1, RDec(1, RReturn(ALit(LitUnit))))
+              )
+            )
+          } in
+          let mismatchReuseFn: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = RLet(
+              mkRcParam(0, "c", TyChoice(None), Owned),
+              RMakeCtor(IntTag(0), Some("Box"), None, [ALit(LitInt(1))]),
+              RLet(
+                mkRcParam(1, "slot", TyUnknown, Owned),
+                RReset(0, 1),
+                RLet(
+                  mkRcParam(2, "rec", TyRecord(None), Owned),
+                  RReuseRecord(1, [ALit(LitInt(2))]),
+                  RReturn(AVar(2))
+                )
+              )
+            )
+          } in
+          let doubleReuseFn: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = RLet(
+              mkRcParam(0, "c", TyChoice(None), Owned),
+              RMakeCtor(IntTag(0), Some("Box"), None, [ALit(LitInt(1))]),
+              RLet(
+                mkRcParam(1, "slot", TyUnknown, Owned),
+                RReset(0, 1),
+                RLet(
+                  mkRcParam(2, "c1", TyChoice(None), Owned),
+                  RReuse(1, IntTag(0), Some("Box"), None, [ALit(LitInt(2))]),
+                  RLet(
+                    mkRcParam(3, "c2", TyChoice(None), Owned),
+                    RReuse(1, IntTag(0), Some("Box"), None, [ALit(LitInt(3))]),
+                    RLet(
+                      mkRcParam(4, "pair", TyRecord(None), Owned),
+                      RMakeRecord([AVar(2), AVar(3)]),
+                      RReturn(AVar(4))
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let r1 = evalProgramRcVirtual(
+            mkRcProg([incSlotFn], Some("main"), Some(EntryZero)),
+            emptyVirtualIo([], [])
+          ) in
+          let r2 = evalProgramRcVirtual(
+            mkRcProg([mismatchReuseFn], Some("main"), Some(EntryZero)),
+            emptyVirtualIo([], [])
+          ) in
+          let r3 = evalProgramRcVirtual(
+            mkRcProg([doubleReuseFn], Some("main"), Some(EntryZero)),
+            emptyVirtualIo([], [])
+          ) in
+          let returnSlotFn: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyUnknown,
+            body = RLet(
+              mkRcParam(0, "c", TyChoice(None), Owned),
+              RMakeCtor(IntTag(0), Some("Box"), None, [ALit(LitInt(1))]),
+              RLet(
+                mkRcParam(1, "slot", TyUnknown, Owned),
+                RReset(0, 1),
+                RReturn(AVar(1))
+              )
+            )
+          } in
+          let r4 = evalProgramRcVirtual(
+            mkRcProg([returnSlotFn], Some("main"), Some(EntryZero)),
+            emptyVirtualIo([], [])
+          ) in
+          expectAll([
+            match (r1) {
+              @Err(@InvalidResetSlot(id, _)) => expectEq(id, 1),
+              @Err(e) => expectEq(show(e), "InvalidResetSlot(1)"),
+              @Ok(r) =>
+                expectEq("Ok(" + r.formatted + ")", "InvalidResetSlot(1)")
+            },
+            match (r2) {
+              @Err(@InvalidResetSlot(id, _)) => expectEq(id, 1),
+              @Err(e) => expectEq(show(e), "InvalidResetSlot(1)"),
+              @Ok(r) =>
+                expectEq("Ok(" + r.formatted + ")", "InvalidResetSlot(1)")
+            },
+            match (r3) {
+              @Err(@InvalidResetSlot(id, _)) => expectEq(id, 1),
+              @Err(e) => expectEq(show(e), "InvalidResetSlot(1)"),
+              @Ok(r) =>
+                expectEq("Ok(" + r.formatted + ")", "InvalidResetSlot(1)")
+            },
+            match (r4) {
+              @Err(@InvalidResetSlot(id, _)) => expectEq(id, 1),
+              @Err(e) => expectEq(show(e), "InvalidResetSlot(1)"),
+              @Ok(r) =>
+                expectEq("Ok(" + r.formatted + ")", "InvalidResetSlot(1)")
+            }
+          ])
+      ),
+      test(
+        "negative: omitting RDec on unused allocated object returns MemoryLeak with leaked ObjId",
+        () =>
+          let mainFn: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = RLet(
+              mkRcParam(0, "leaked", TyRecord(None), Owned),
+              RMakeRecord([ALit(LitInt(99))]),
+              RReturn(ALit(LitInt(0)))
+            )
+          } in
+          match (
+            evalProgramRcVirtual(
+              mkRcProg([mainFn], Some("main"), Some(EntryZero)),
+              emptyVirtualIo([], [])
+            )
+          ) {
+            @Err(@MemoryLeak(ids)) => expectEq(ids, [1]),
+            @Err(e) => expectEq(show(e), "MemoryLeak([1])"),
+            @Ok(r) => expectEq("Ok(" + r.formatted + ")", "MemoryLeak([1])")
+          }
+      )
+    ]
+  )
+]
+
+export { tests }
