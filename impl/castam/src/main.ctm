@@ -1,3 +1,4 @@
+Cli = import("std:cli")
 Strings = import("std:string")
 import("utils/sexpr")
 import impl "utils/sexpr"
@@ -14,8 +15,38 @@ import impl "cir/validate"
 import impl "cir/oracle"
 @{ RealEvalResult, formatCirVal, evalProgramReal } = import("cir/eval")
 
-usageMessage: String
-usageMessage = "Usage: castam-cir eval <path.sexp> [-- args...] | dump-cir <path.sexp>"
+Cmd = choice {
+  Eval(path: String, childArgs: List(String)),
+  DumpCir(path: String)
+}
+
+evalParser: Cli.Parser(Cmd) = Cli.map2(
+  Cli.arg("path", "Path to erased S-expression file"),
+  Cli.rest("args", "Arguments forwarded to the program"),
+  (path, childArgs) => Eval(path, childArgs)
+)
+
+dumpCirParser: Cli.Parser(Cmd) = Cli.map(
+  Cli.arg("path", "Path to erased S-expression file"),
+  path => DumpCir(path)
+)
+
+cliApp: Cli.App(Cmd) = Cli.subcommands(
+  "castam-cir",
+  "Castam CIR toolchain",
+  [
+    Cli.subcommand(
+      "eval",
+      "Evaluate an erased S-expression program",
+      evalParser
+    ),
+    Cli.subcommand(
+      "dump-cir",
+      "Lower and print CIR for an erased S-expression program",
+      dumpCirParser
+    )
+  ]
+)
 
 compileCir: String -> Result(CirProgram, String)
 compileCir = source =>
@@ -28,9 +59,6 @@ compileCir = source =>
     else! @Err(errs) =>
       Err("validate error: " + Strings.join(map(errs, show), "; ")) in
   Ok(cir)
-
-stripDashDash: List(String) -> List(String)
-stripDashDash = @["--", ...rest] => rest <| args => args
 
 failWith: (affine OSWorld(Running), String, affine IO) -> affine OSWorld(Done)
 failWith = (world, msg, io) =>
@@ -92,9 +120,11 @@ runDumpCirCmd = (world, path, io) =>
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w =>
   let @{ io, world, args } = os.start(w) in
-  match (args) {
-    @["eval", path, ...rest] =>
-      runEvalCmd(world, path, stripDashDash(rest), io),
-    @["dump-cir", path] => runDumpCirCmd(world, path, io),
-    _ => failWith(world, usageMessage, io)
+  match (Cli.parse(cliApp, args)) {
+    @Parsed(@Eval(path, childArgs)) => runEvalCmd(world, path, childArgs, io),
+    @Parsed(@DumpCir(path)) => runDumpCirCmd(world, path, io),
+    @ShowHelp(text) =>
+      let r = os.println(text, io) in
+      os.exit(world, r.io),
+    @ParseFailed(err, usage) => failWith(world, Cli.renderError(err, usage), io)
   }
