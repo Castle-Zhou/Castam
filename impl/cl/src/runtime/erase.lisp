@@ -440,8 +440,7 @@
   (let* ((kernel-context (erase-context-kernel-context context))
          (function-term (core-app-group-function term))
          (function-type
-           (infer-core-term global-env kernel-context function-term))
-         (env (erase-context-env context)))
+           (infer-core-term global-env kernel-context function-term)))
     (unless (sem-pi-group-p function-type)
       (erasure-error :internal-invariant
                      "application function does not have a PiGroup type"
@@ -460,7 +459,8 @@
                            function-type global-env))
             (prior-values nil)
             (erased-arguments nil))
-        (loop for binder in binders
+        (loop for binder-cell on binders
+              for binder = (car binder-cell)
               for argument in arguments
               do
                  (let* ((domain
@@ -471,10 +471,11 @@
                      (push (erase-check context argument
                                         domain global-env)
                            erased-arguments))
-                   (setf prior-values
-                         (append prior-values
-                                 (list (eval-core argument
-                                                  env global-env))))))
+                   (when (cdr binder-cell)
+                     (setf prior-values
+                           (append prior-values
+                                   (list (kernel-make-lazy-value
+                                          global-env kernel-context argument)))))))
         (make-erased-app
          :function erased-function
          :arguments (nreverse erased-arguments)
@@ -564,7 +565,10 @@
 
 (defun erase-constructor-infer (context term global-env)
   (let* ((kernel-context (erase-context-kernel-context context))
-         (type (infer-core-term global-env kernel-context term))
+         (owner-term (core-constructor-owner term))
+         (type (if owner-term
+                   (kernel-evaluate-type global-env kernel-context owner-term)
+                   (infer-core-term global-env kernel-context term)))
          (choice (kernel-resolve-choice-value global-env type)))
     (unless choice
       (erasure-error :internal-invariant
@@ -794,11 +798,21 @@
                                 (or branch-type result-type) global-env)
              :span (core-case-alternative-span alternative))))))))
 
-(defun erase-family-case-infer (context term global-env family-info)
+(defun erase-family-case-infer (context term global-env family-info
+                                &optional expected-type)
   (let* ((kernel-context (erase-context-kernel-context context))
-         (result-type (infer-core-term global-env kernel-context term))
+         (result-type
+           (or expected-type
+               (when (core-case-result-type term)
+                 (kernel-evaluate-type global-env kernel-context
+                                       (core-case-result-type term)))
+               (infer-core-term global-env kernel-context term)))
          (scrutinee-term (core-case-scrutinee term))
-         (scrutinee-type (infer-core-term global-env kernel-context scrutinee-term))
+         (scrutinee-type
+           (if (core-case-scrutinee-type term)
+               (kernel-evaluate-type global-env kernel-context
+                                     (core-case-scrutinee-type term))
+               (infer-core-term global-env kernel-context scrutinee-term)))
          (scrutinee (erase-check context scrutinee-term scrutinee-type global-env))
          (motive-term (core-case-motive term))
          (motive-value (when motive-term
@@ -813,18 +827,27 @@
      :alternatives (nreverse alternatives)
      :span (core-case-span term))))
 
-(defun erase-case-infer (context term global-env)
+(defun erase-case-infer (context term global-env &optional expected-type)
   (let* ((kernel-context (erase-context-kernel-context context))
-         (result-type (infer-core-term global-env kernel-context term))
+         (result-type
+           (or expected-type
+               (when (core-case-result-type term)
+                 (kernel-evaluate-type global-env kernel-context
+                                       (core-case-result-type term)))
+               (infer-core-term global-env kernel-context term)))
          (scrutinee-term (core-case-scrutinee term))
-         (scrutinee-type (infer-core-term global-env kernel-context
-                                          scrutinee-term))
+         (scrutinee-type
+           (if (core-case-scrutinee-type term)
+               (kernel-evaluate-type global-env kernel-context
+                                     (core-case-scrutinee-type term))
+               (infer-core-term global-env kernel-context scrutinee-term)))
          (choice (kernel-resolve-choice-value global-env scrutinee-type)))
     (unless choice
       (let ((family-info (family-case-schemas global-env scrutinee-type)))
         (if family-info
             (return-from erase-case-infer
-              (erase-family-case-infer context term global-env family-info))
+              (erase-family-case-infer
+               context term global-env family-info result-type))
             (erasure-error :internal-invariant
                            "case scrutinee is not a choice"
                            :span (core-case-span term)
@@ -1073,7 +1096,7 @@
     ((core-let-p term)
      (erase-let-check context term expected-type global-env))
     ((core-case-p term)
-     (erase-case-infer context term global-env))
+     (erase-case-infer context term global-env expected-type))
     ((core-coerce-p term)
      (let ((inner (core-coerce-term term)))
        (erase-check

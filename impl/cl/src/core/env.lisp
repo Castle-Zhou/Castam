@@ -31,8 +31,18 @@
 
 (defvar *last-core-environment* nil)
 (defvar *last-core-environment-index* nil)
+(defvar *prev-core-environment* nil)
+(defvar *prev-core-environment-index* nil)
 
 (defconstant +core-environment-index-threshold+ 16)
+
+(defun cache-last-core-environment (environment index)
+  (unless (eq environment *last-core-environment*)
+    (setf *prev-core-environment* *last-core-environment*
+          *prev-core-environment-index* *last-core-environment-index*
+          *last-core-environment* environment
+          *last-core-environment-index* index))
+  index)
 
 (defun build-core-environment-index (environment)
   (let ((prefix nil)
@@ -40,9 +50,13 @@
         (cursor environment))
     (loop while cursor
           do (let ((existing
-                     (if (eq cursor *last-core-environment*)
-                         *last-core-environment-index*
-                         (gethash cursor *core-environment-index-cache*))))
+                     (cond
+                       ((eq cursor *last-core-environment*)
+                        *last-core-environment-index*)
+                       ((eq cursor *prev-core-environment*)
+                        *prev-core-environment-index*)
+                       (t
+                        (gethash cursor *core-environment-index-cache*)))))
                (when existing
                  (setf base-index existing)
                  (return)))
@@ -59,24 +73,32 @@
                  base-index))
       (dolist (entry prefix)
         (setf (gethash (car entry) table) (cdr entry)))
-      (setf (gethash environment *core-environment-index-cache*) table
-            *last-core-environment* environment
-            *last-core-environment-index* table)
-      table)))
+      (setf (gethash environment *core-environment-index-cache*) table)
+      (cache-last-core-environment environment table))))
 
 (defun lookup-core-definition (environment id)
+  (when (null environment)
+    (return-from lookup-core-definition nil))
+  (when (eq environment *last-core-environment*)
+    (return-from lookup-core-definition
+      (gethash id *last-core-environment-index*)))
+  (when (eq environment *prev-core-environment*)
+    (return-from lookup-core-definition
+      (gethash id *prev-core-environment-index*)))
+  (let ((cached (gethash environment *core-environment-index-cache*)))
+    (when cached
+      (cache-last-core-environment environment cached)
+      (return-from lookup-core-definition
+        (gethash id cached))))
   (let ((cursor environment)
         (steps 0))
     (loop while cursor
           do (when (eq cursor *last-core-environment*)
                (return-from lookup-core-definition
                  (gethash id *last-core-environment-index*)))
-             (let ((index (gethash cursor *core-environment-index-cache*)))
-               (when index
-                 (setf *last-core-environment* cursor
-                       *last-core-environment-index* index)
-                 (return-from lookup-core-definition
-                   (gethash id index))))
+             (when (eq cursor *prev-core-environment*)
+               (return-from lookup-core-definition
+                 (gethash id *prev-core-environment-index*)))
              (let ((entry (car cursor)))
                (when (string= (car entry) id)
                  (return-from lookup-core-definition (cdr entry))))
