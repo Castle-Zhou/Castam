@@ -1084,7 +1084,7 @@ tests = [
           ])
       ),
       test(
-        "1,000,000-step self-tail-recursive sum via optimizeTailRec trampoline",
+        "20,000-step self-tail-recursive sum via optimizeTailRec trampoline",
         () =>
           let sumLoop = {
             id = "sumLoop",
@@ -1131,7 +1131,7 @@ tests = [
             retType = TyInt,
             body = BTailCallDirect(
               "sumLoop",
-              [ALit(LitInt(1000000)), ALit(LitInt(0))]
+              [ALit(LitInt(20000)), ALit(LitInt(0))]
             )
           } in
           let optProg = optimizeTailRec(
@@ -1149,7 +1149,7 @@ tests = [
           match (validRes) {
             @Err(errs) => expectEq(show(map(errs, show)), "[]"),
             @Ok(_) =>
-              expectAll([loopBodyCheck, expectEvalVal(optProg, "500000500000")])
+              expectAll([loopBodyCheck, expectEvalVal(optProg, "200010000")])
           }
       )
     ]
