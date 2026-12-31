@@ -2243,6 +2243,26 @@ collectOracleArities <- (oracles, acc) =>
       collectOracleArities(rest, nextAcc)
   }
 
+// Standard Nat/Fin definitions intercepted as O(1) fast-fns by impl/cl
+// (*runtime-std-fast-fns* in impl/cl/src/runtime/scheduler.lisp). Lowering
+// them directly to EOracleCall avoids Peano recursion in CIR and compiled code.
+stdFastFnArity: String -> Maybe(Int)
+stdFastFnArity = id =>
+  match (id) {
+    "std:plus" => Some(2),
+    "std:mulNat" => Some(2),
+    "std:eqNat" => Some(2),
+    "std:lessNat" => Some(2),
+    "std:natSub" => Some(2),
+    "std:natToInt" => Some(1),
+    "std:finToInt" => Some(2),
+    "std:integerToFin" => Some(2),
+    "std:half" => Some(1),
+    "std:isOdd" => Some(1),
+    "std:pred" => Some(1),
+    _ => None
+  }
+
 lowerTopDefs: (ProgInfo, List(ErasedDef), ModState) ->
   Result(ModState, LowerErr)
 lowerTopDefs <- (info, defs, modSt) =>
@@ -2260,28 +2280,52 @@ lowerTopDefs <- (info, defs, modSt) =>
             layoutTypes,
             fnSt0
           ) in
-          let fnEnv = pushParamsToEnv(cirParams, []) in
-          let @Ok(@MkBlockRes(loweredBody, _, modSt1)) = lowerTerm(
-            info,
-            body,
-            fnEnv,
-            KReturn,
-            fnSt1,
-            modSt
-          )
-            else! @Err(e) => Err(e) in
           let resolvedName = match (lamName) {
             @Some(_) => lamName,
             @None => Some(def.id)
           } in
-          let cirFn = {
-            id = def.id,
-            name = resolvedName,
-            params = cirParams,
-            retType = retType,
-            body = loweredBody
+          let useFastOracle = match (stdFastFnArity(def.id)) {
+            @Some(expectedArity) => listLenInt(cirParams) == expectedArity,
+            @None => False
           } in
-          lowerTopDefs(info, rest, emitFn(modSt1, cirFn)),
+          if useFastOracle then
+            let @MkVarAlloc(resParam, _) = freshVar(
+              fnSt1,
+              None,
+              retType,
+              Unrestricted
+            ) in
+            let fastFn = {
+              id = def.id,
+              name = resolvedName,
+              params = cirParams,
+              retType = retType,
+              body = BLet(
+                resParam,
+                EOracleCall(def.id, paramsToAtoms(cirParams)),
+                BReturn(AVar(resParam.id))
+              )
+            } in
+            lowerTopDefs(info, rest, emitFn(modSt, fastFn))
+          else
+            let fnEnv = pushParamsToEnv(cirParams, []) in
+            let @Ok(@MkBlockRes(loweredBody, _, modSt1)) = lowerTerm(
+              info,
+              body,
+              fnEnv,
+              KReturn,
+              fnSt1,
+              modSt
+            )
+              else! @Err(e) => Err(e) in
+            let cirFn = {
+              id = def.id,
+              name = resolvedName,
+              params = cirParams,
+              retType = retType,
+              body = loweredBody
+            } in
+            lowerTopDefs(info, rest, emitFn(modSt1, cirFn)),
         _ =>
           let @Some(initFnId) = Maps.lookup(globalInitFnIds, def.id)
             else Err(

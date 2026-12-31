@@ -74,6 +74,18 @@ findFn <- (fns, id) =>
     @[f, ...rest] => if f.id == id then Some(f) else findFn(rest, id)
   }
 
+isOracleStubFn: (CirProgram, FnId, Nat) -> Bool
+isOracleStubFn = (cir, id, arity) =>
+  match (findFn(cir.fns, id)) {
+    @None => False,
+    @Some(fn) =>
+      match (fn.body) {
+        @BLet(res, @EOracleCall(oracleId, args), @BReturn(@AVar(retId))) =>
+          oracleId == id && res.id == retId && length(args) == arity,
+        _ => False
+      }
+  }
+
 findFnByPred: (List(CirFn), CirFn -> Bool) -> Maybe(CirFn)
 findFnByPred <- (fns, pred) =>
   match (fns) {
@@ -1002,6 +1014,55 @@ tests: List(Test) = [
                       @DuplicateDefId("m") => True,
                       _ => False
                     }
+                )
+              ])
+          ),
+          test(
+            "std fast-fns lower directly to EOracleCall when arity matches",
+            () =>
+              let src = wrapProg(
+                "\"std:plus\"",
+                "nil",
+                "",
+                "(:def \"std:plus\" (:mult :default) (:sig-hint (:params (:param nil :default :unknown) (:param nil :default :unknown)) (:result :unknown)) (:lam \"std:plus\" (\"a\" \"b\") nil nil (:app (:global \"std:plus\") ((:var 1) (:var 0))))) "
+                  + "(:def \"std:mulNat\" (:mult :default) (:sig-hint (:params (:param nil :default :unknown) (:param nil :default :unknown)) (:result :unknown)) (:lam \"std:mulNat\" (\"a\" \"b\") nil nil (:literal :integer (:scalar 0)))) "
+                  + "(:def \"std:eqNat\" (:mult :default) (:sig-hint (:params (:param nil :default :unknown) (:param nil :default :unknown)) (:result :unknown)) (:lam \"std:eqNat\" (\"a\" \"b\") nil nil (:literal :integer (:scalar 0)))) "
+                  + "(:def \"std:lessNat\" (:mult :default) (:sig-hint (:params (:param nil :default :unknown) (:param nil :default :unknown)) (:result :unknown)) (:lam \"std:lessNat\" (\"a\" \"b\") nil nil (:literal :integer (:scalar 0)))) "
+                  + "(:def \"std:natSub\" (:mult :default) (:sig-hint (:params (:param nil :default :unknown) (:param nil :default :unknown)) (:result :unknown)) (:lam \"std:natSub\" (\"a\" \"b\") nil nil (:literal :integer (:scalar 0)))) "
+                  + "(:def \"std:natToInt\" (:mult :default) (:sig-hint (:params (:param nil :default :unknown)) (:result :unknown)) (:lam \"std:natToInt\" (\"n\") nil nil (:literal :integer (:scalar 0)))) "
+                  + "(:def \"std:finToInt\" (:mult :default) (:sig-hint (:params (:param nil :default :unknown) (:param nil :default :unknown)) (:result :unknown)) (:lam \"std:finToInt\" (\"b\" \"i\") nil nil (:literal :integer (:scalar 0)))) "
+                  + "(:def \"std:integerToFin\" (:mult :default) (:sig-hint (:params (:param nil :default :unknown) (:param nil :default :unknown)) (:result :unknown)) (:lam \"std:integerToFin\" (\"i\" \"b\") nil nil (:literal :integer (:scalar 0)))) "
+                  + "(:def \"std:half\" (:mult :default) (:sig-hint (:params (:param nil :default :unknown)) (:result :unknown)) (:lam \"std:half\" (\"n\") nil nil (:literal :integer (:scalar 0)))) "
+                  + "(:def \"std:isOdd\" (:mult :default) (:sig-hint (:params (:param nil :default :unknown)) (:result :unknown)) (:lam \"std:isOdd\" (\"n\") nil nil (:literal :integer (:scalar 0)))) "
+                  + "(:def \"std:pred\" (:mult :default) (:sig-hint (:params (:param nil :default :unknown)) (:result :unknown)) (:lam \"std:pred\" (\"n\") nil nil (:literal :integer (:scalar 0))))"
+              ) in
+              let mismatchSrc = wrapProg(
+                "\"std:plus\"",
+                "nil",
+                "",
+                "(:def \"std:plus\" (:mult :default) (:sig-hint (:params (:param nil :default :unknown)) (:result :int)) (:lam \"std:plus\" (\"a\") nil nil (:literal :integer (:scalar 7))))"
+              ) in
+              expectAll([
+                expectLowerOk(
+                  src,
+                  cir =>
+                    expectAll([
+                      expectTrue(isOracleStubFn(cir, "std:plus", 2)),
+                      expectTrue(isOracleStubFn(cir, "std:mulNat", 2)),
+                      expectTrue(isOracleStubFn(cir, "std:eqNat", 2)),
+                      expectTrue(isOracleStubFn(cir, "std:lessNat", 2)),
+                      expectTrue(isOracleStubFn(cir, "std:natSub", 2)),
+                      expectTrue(isOracleStubFn(cir, "std:natToInt", 1)),
+                      expectTrue(isOracleStubFn(cir, "std:finToInt", 2)),
+                      expectTrue(isOracleStubFn(cir, "std:integerToFin", 2)),
+                      expectTrue(isOracleStubFn(cir, "std:half", 1)),
+                      expectTrue(isOracleStubFn(cir, "std:isOdd", 1)),
+                      expectTrue(isOracleStubFn(cir, "std:pred", 1))
+                    ])
+                ),
+                expectLowerOk(
+                  mismatchSrc,
+                  cir => expectEq(isOracleStubFn(cir, "std:plus", 1), False)
                 )
               ])
           )
