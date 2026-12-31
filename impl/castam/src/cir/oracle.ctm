@@ -1,0 +1,2919 @@
+Ints = import("std:int")
+Floats = import("std:float")
+Fmt = import("std:format")
+Strings = import("std:string")
+Chars = import("std:char")
+Seeds = import("std:seed")
+Maps = import("std:map")
+Sets = import("std:set")
+@{ CtorTag } = import("erased/ast")
+@{ FnId } = import("cir/ast")
+
+// CIR Runtime Value Domain & Sequential Oracle Bridge
+//
+// Representation conventions shared with the CIR interpreter:
+// - Bool: normalized uniformly to VBool(Bool). makeCtorVal normalizes
+//   std:True / std:False constructors (by uniqueId or StrTag with 0 slots)
+//   into VBool(True) / VBool(False). Use boolToCirVal / cirValToBool.
+// - Unit: represented uniformly as VUnit.
+// - Nat: normalized uniformly to VNat(Int) (non-negative) for std:Nat:ctor:Z
+//   and std:Nat:ctor:S.
+// - Fin: normalized uniformly to VFin(Int) (non-negative) for std:Fin:ctor:FZ
+//   and std:Fin:ctor:FS.
+// - Int & fixed-width integers (Int8..Int64, UInt8..UInt64): VInt(Int),
+//   wrapped through host std:prelude Cast/Eq/Ord/Add/Mul/Neg/Div/Mod/Show
+//   instances for exact impl/cl semantics.
+// - Float & Float32: VFloat(Float) (64-bit IEEE double; Float32 ops round
+//   through Cast(Float, Float32) / Cast(Float32, Float)).
+// - Seed: VSeed(Seeds.Seed) wrapping the host SplitMix64-v1 seed directly.
+// - Array: VArray(List(CirVal)).
+// - Standard ADT constructor tags (alphabetical, matching impl/cl erase.lisp
+//   and impl/cl/src/runtime/oracle.lisp):
+//   - List:             Cons = IntTag(0), Nil = IntTag(1)
+//   - Maybe:            None = IntTag(0), Some = IntTag(1)
+//   - Result:           Err = IntTag(0), Ok = IntTag(1)
+//   - Dec:              No = IntTag(0), Yes = IntTag(1)
+//   - IOError:          InvalidPath = 0, IoFailure = 1, NotFound = 2,
+//                       PermissionDenied = 3
+//   - ReadLine:         Eof = 0, Failed = 1, Line = 2
+//   - OpenReaderResult: OpenReaderFailed = 0, OpenedReader = 1
+//   - OpenWriterResult: OpenWriterFailed = 0, OpenedWriter = 1
+//   - Vect:             Cons = UnitTag, Nil = UnitTag (family choice)
+// - Record return slot orders match stdlib/primitive.ctm declaration order:
+//   - seedNext:  [result, seed]
+//   - osStart:   [world, io, args]
+//   - osStdin:   [reader, io]
+//   - osStdout / osStderr: [writer, io]
+//   - readerReadLine / readerReadAll / readerReadAllLines: [result, reader, io]
+//   - writerWriteString / writerWriteLine / writerFlush:   [result, writer, io]
+//   - other IO ops (print*, readLine, randomInt, open*, file*, exists, listDir,
+//     getEnv, currentTimeMillis, readerClose, writerClose): [result, io]
+
+HandleKind = choice {
+  HOSWorldReady,
+  HOSWorldRunning,
+  HOSWorldDone,
+  HIO,
+  HReader(id: Int),
+  HWriter(id: Int)
+}
+
+showHandleKind: HandleKind -> String
+showHandleKind =
+  @HOSWorldReady => "OSWorld(Ready)"
+  <| @HOSWorldRunning => "OSWorld(Running)"
+  <| @HOSWorldDone => "OSWorld(Done)"
+  <| @HIO => "IO"
+  <| @HReader(id) => "Reader(" + show(id) + ")"
+  <| @HWriter(id) => "Writer(" + show(id) + ")"
+
+impl Show(HandleKind) = {
+  show = showHandleKind
+}
+
+eqHandleKind: (HandleKind, HandleKind) -> Bool
+eqHandleKind = (a, b) =>
+  match (a) {
+    @HOSWorldReady =>
+      match (b) {
+        @HOSWorldReady => True,
+        _ => False
+      },
+    @HOSWorldRunning =>
+      match (b) {
+        @HOSWorldRunning => True,
+        _ => False
+      },
+    @HOSWorldDone =>
+      match (b) {
+        @HOSWorldDone => True,
+        _ => False
+      },
+    @HIO =>
+      match (b) {
+        @HIO => True,
+        _ => False
+      },
+    @HReader(id1) =>
+      match (b) {
+        @HReader(id2) => id1 == id2,
+        _ => False
+      },
+    @HWriter(id1) =>
+      match (b) {
+        @HWriter(id2) => id1 == id2,
+        _ => False
+      }
+  }
+
+impl Eq(HandleKind) = {
+  eq = eqHandleKind
+}
+
+CirVal <- choice {
+  VUnit,
+  VBool(Bool),
+  VChar(Char),
+  VInt(Int),
+  VFloat(Float),
+  VString(String),
+  VNat(Int),
+  VFin(Int),
+  VSeed(Seeds.Seed),
+  VCtor(
+    tag: CtorTag,
+    name: Maybe(String),
+    uniqueId: Maybe(String),
+    slots: List(CirVal)
+  ),
+  VRecord(slots: List(CirVal)),
+  VClosure(fnId: FnId, env: List(CirVal)),
+  VArray(List(CirVal)),
+  VHandle(HandleKind)
+}
+
+showCtorTag: CtorTag -> String
+showCtorTag = @IntTag(n) => show(n) <| @StrTag(s) => s <| @UnitTag => "unit"
+
+showCirVal: CirVal -> String
+showCirVal <-
+  @VUnit => "()"
+  <| @VBool(b) => if b then "True" else "False"
+  <| @VChar(c) => show(c)
+  <| @VInt(n) => show(n)
+  <| @VFloat(f) => show(f)
+  <| @VString(s) => show(s)
+  <| @VNat(n) => "Nat(" + show(n) + ")"
+  <| @VFin(n) => "Fin(" + show(n) + ")"
+  <| @VSeed(_) => "<seed>"
+  <| @VCtor(tag, name, _, slots) =>
+    let label = match (name) {
+      @Some(n) => n,
+      @None => showCtorTag(tag)
+    } in
+    match (slots) {
+      @[] => label,
+      _ => label + "(" + Strings.join(map(slots, showCirVal), ", ") + ")"
+    }
+  <| @VRecord(slots) => "{" + Strings.join(map(slots, showCirVal), ", ") + "}"
+  <| @VClosure(fnId, _) => "<closure " + fnId + ">"
+  <| @VArray(elems) => "[" + Strings.join(map(elems, showCirVal), ", ") + "]"
+  <| @VHandle(kind) => "<handle " + show(kind) + ">"
+
+impl Show(CirVal) = {
+  show = showCirVal
+}
+
+EvalError = choice {
+  UnknownOracle(id: String),
+  UnsupportedConcurrencyOracle(id: String),
+  OracleArityMismatch(id: String, expected: Int, actual: Int),
+  OracleTypeError(id: String, detail: String),
+  DivisionByZero(id: String),
+  IndexOutOfBounds(id: String, index: Int),
+  InvalidArgument(id: String, detail: String),
+  UseAfterRelease(handleId: Int),
+  RuntimeTrap(message: String)
+}
+
+showEvalError: EvalError -> String
+showEvalError =
+  @UnknownOracle(id) => "unknown oracle: " + id
+  <| @UnsupportedConcurrencyOracle(id) =>
+    "unsupported concurrency oracle: " + id
+  <| @OracleArityMismatch(id, expected, actual) =>
+    "oracle "
+      + id
+      + " expects "
+      + show(expected)
+      + " arg(s), got "
+      + show(actual)
+  <| @OracleTypeError(id, detail) => "oracle " + id + " type error: " + detail
+  <| @DivisionByZero(id) => "division by zero in " + id
+  <| @IndexOutOfBounds(id, idx) =>
+    "index out of bounds in " + id + ": " + show(idx)
+  <| @InvalidArgument(id, detail) => "invalid argument in " + id + ": " + detail
+  <| @UseAfterRelease(handleId) =>
+    "use after release of handle " + show(handleId)
+  <| @RuntimeTrap(msg) => "runtime trap: " + msg
+
+impl Show(EvalError) = {
+  show = showEvalError
+}
+
+// Standard Castam value constructors and normalizers
+
+boolToCirVal: Bool -> CirVal
+boolToCirVal = b => VBool(b)
+
+cirValToBool: CirVal -> Maybe(Bool)
+cirValToBool =
+  @VBool(b) => Some(b)
+  <| @VCtor(tag, _, uniqueId, @[]) =>
+    if uniqueId == Some("std:True") then
+      Some(True)
+    else if uniqueId == Some("std:False") then
+      Some(False)
+    else
+      match (tag) {
+        @StrTag("std:True") => Some(True),
+        @StrTag("std:False") => Some(False),
+        _ => None
+      }
+  <| _ => None
+
+unitToCirVal: Unit -> CirVal
+unitToCirVal = _ => VUnit
+
+maybeToCirVal: Maybe(CirVal) -> CirVal
+maybeToCirVal =
+  @None => VCtor(IntTag(0), Some("None"), None, [])
+  <| @Some(v) => VCtor(IntTag(1), Some("Some"), None, [v])
+
+resultToCirVal: Result(CirVal, CirVal) -> CirVal
+resultToCirVal =
+  @Err(e) => VCtor(IntTag(0), Some("Err"), None, [e])
+  <| @Ok(v) => VCtor(IntTag(1), Some("Ok"), None, [v])
+
+listToCirVal: List(CirVal) -> CirVal
+listToCirVal <-
+  @[] => VCtor(IntTag(1), Some("Nil"), None, [])
+  <| @[h, ...t] => VCtor(IntTag(0), Some("Cons"), None, [h, listToCirVal(t)])
+
+stringListToCirVal: List(String) -> CirVal
+stringListToCirVal = xs => listToCirVal(map(xs, s => VString(s)))
+
+charListToCirVal: List(Char) -> CirVal
+charListToCirVal = cs => listToCirVal(map(cs, c => VChar(c)))
+
+vectToCirVal: List(CirVal) -> CirVal
+vectToCirVal <-
+  @[] => VCtor(UnitTag, Some("Nil"), None, [])
+  <| @[h, ...t] => VCtor(UnitTag, Some("Cons"), None, [h, vectToCirVal(t)])
+
+decToCirVal: Bool -> CirVal
+decToCirVal = yes =>
+  if yes then
+    VCtor(IntTag(1), Some("Yes"), None, [VUnit])
+  else
+    VCtor(IntTag(0), Some("No"), None, [VUnit])
+
+ioErrorToCirVal: IOError -> CirVal
+ioErrorToCirVal =
+  @InvalidPath(msg) =>
+    VCtor(IntTag(0), Some("InvalidPath"), None, [VString(msg)])
+  <| @IoFailure(msg) =>
+    VCtor(IntTag(1), Some("IoFailure"), None, [VString(msg)])
+  <| @NotFound(msg) => VCtor(IntTag(2), Some("NotFound"), None, [VString(msg)])
+  <| @PermissionDenied(msg) =>
+    VCtor(IntTag(3), Some("PermissionDenied"), None, [VString(msg)])
+
+readLineToCirVal: ReadLine -> CirVal
+readLineToCirVal =
+  @Eof => VCtor(IntTag(0), Some("Eof"), None, [])
+  <| @Failed(err) =>
+    VCtor(IntTag(1), Some("Failed"), None, [ioErrorToCirVal(err)])
+  <| @Line(line) => VCtor(IntTag(2), Some("Line"), None, [VString(line)])
+
+unitResultToCirVal: Result(Unit, IOError) -> CirVal
+unitResultToCirVal =
+  @Ok(_) => resultToCirVal(Ok(VUnit))
+  <| @Err(e) => resultToCirVal(Err(ioErrorToCirVal(e)))
+
+stringResultToCirVal: Result(String, IOError) -> CirVal
+stringResultToCirVal =
+  @Ok(s) => resultToCirVal(Ok(VString(s)))
+  <| @Err(e) => resultToCirVal(Err(ioErrorToCirVal(e)))
+
+stringListResultToCirVal: Result(List(String), IOError) -> CirVal
+stringListResultToCirVal =
+  @Ok(xs) => resultToCirVal(Ok(stringListToCirVal(xs)))
+  <| @Err(e) => resultToCirVal(Err(ioErrorToCirVal(e)))
+
+boolResultToCirVal: Result(Bool, IOError) -> CirVal
+boolResultToCirVal =
+  @Ok(b) => resultToCirVal(Ok(VBool(b)))
+  <| @Err(e) => resultToCirVal(Err(ioErrorToCirVal(e)))
+
+openReaderOkVal: Int -> CirVal
+openReaderOkVal = id =>
+  VCtor(IntTag(1), Some("OpenedReader"), None, [VHandle(HReader(id))])
+
+openReaderErrVal: CirVal -> CirVal
+openReaderErrVal = errVal =>
+  VCtor(IntTag(0), Some("OpenReaderFailed"), None, [errVal])
+
+openWriterOkVal: Int -> CirVal
+openWriterOkVal = id =>
+  VCtor(IntTag(1), Some("OpenedWriter"), None, [VHandle(HWriter(id))])
+
+openWriterErrVal: CirVal -> CirVal
+openWriterErrVal = errVal =>
+  VCtor(IntTag(0), Some("OpenWriterFailed"), None, [errVal])
+
+isBoolTag: (String, CtorTag, Maybe(String)) -> Bool
+isBoolTag = (uid, tag, uniqueId) =>
+  uniqueId == Some(uid)
+    || match (tag) {
+      @StrTag(s) => s == uid,
+      _ => False
+    }
+
+makeCtorVal: (CtorTag, Maybe(String), Maybe(String), List(CirVal)) ->
+  Result(CirVal, EvalError)
+makeCtorVal = (tag, name, uniqueId, slots) =>
+  if uniqueId == Some("std:Nat:ctor:Z") then
+    match (slots) {
+      @[] => Ok(VNat(0)),
+      _ =>
+        Err(OracleArityMismatch("std:Nat:ctor:Z", 0, natToInt(length(slots))))
+    }
+  else if uniqueId == Some("std:Nat:ctor:S") then
+    match (slots) {
+      @[@VNat(n)] =>
+        if n < 0 then
+          Err(InvalidArgument("std:Nat:ctor:S", "negative Nat"))
+        else
+          Ok(VNat(n + 1)),
+      @[_] => Err(OracleTypeError("std:Nat:ctor:S", "expected Nat")),
+      _ =>
+        Err(OracleArityMismatch("std:Nat:ctor:S", 1, natToInt(length(slots))))
+    }
+  else if uniqueId == Some("std:Fin:ctor:FZ") then
+    match (slots) {
+      @[] => Ok(VFin(0)),
+      _ =>
+        Err(OracleArityMismatch("std:Fin:ctor:FZ", 0, natToInt(length(slots))))
+    }
+  else if uniqueId == Some("std:Fin:ctor:FS") then
+    match (slots) {
+      @[@VFin(n)] =>
+        if n < 0 then
+          Err(InvalidArgument("std:Fin:ctor:FS", "negative Fin"))
+        else
+          Ok(VFin(n + 1)),
+      @[_] => Err(OracleTypeError("std:Fin:ctor:FS", "expected Fin")),
+      _ =>
+        Err(OracleArityMismatch("std:Fin:ctor:FS", 1, natToInt(length(slots))))
+    }
+  else if isBoolTag("std:True", tag, uniqueId) then
+    match (slots) {
+      @[] => Ok(VBool(True)),
+      _ => Err(OracleArityMismatch("std:True", 0, natToInt(length(slots))))
+    }
+  else if isBoolTag("std:False", tag, uniqueId) then
+    match (slots) {
+      @[] => Ok(VBool(False)),
+      _ => Err(OracleArityMismatch("std:False", 0, natToInt(length(slots))))
+    }
+  else
+    Ok(VCtor(tag, name, uniqueId, slots))
+
+// Oracle classification inventories
+
+concurrencyOracleIds: List(String)
+concurrencyOracleIds = [
+  "std:spawn",
+  "std:actorSend",
+  "std:actorStop",
+  "std:actorJoin",
+  "std:channel",
+  "std:channelSend",
+  "std:channelRecv"
+]
+
+effectOracleIds: List(String)
+effectOracleIds = [
+  "std:osStart",
+  "std:osPrint",
+  "std:osPrintLine",
+  "std:osPrintErr",
+  "std:osPrintLineErr",
+  "std:osReadLine",
+  "std:osRandomInt",
+  "std:osExit",
+  "std:osExitWithCode",
+  "std:osExitFailure",
+  "std:osStdin",
+  "std:osStdout",
+  "std:osStderr",
+  "std:osOpenRead",
+  "std:osOpenWrite",
+  "std:osOpenAppend",
+  "std:osReadFile",
+  "std:osWriteFile",
+  "std:osAppendFile",
+  "std:osExists",
+  "std:osListDir",
+  "std:osGetEnv",
+  "std:osCurrentTimeMillis",
+  "std:readerReadLine",
+  "std:readerReadAll",
+  "std:readerReadAllLines",
+  "std:readerClose",
+  "std:writerWriteString",
+  "std:writerWriteLine",
+  "std:writerFlush",
+  "std:writerClose",
+  "std:spawn",
+  "std:actorSend",
+  "std:actorStop",
+  "std:actorJoin",
+  "std:channel",
+  "std:channelSend",
+  "std:channelRecv"
+]
+
+pureOracleIds: List(String)
+pureOracleIds = [
+  "std:eqInt",
+  "std:ltInt",
+  "std:addInt",
+  "std:mulInt",
+  "std:negInt",
+  "std:divInt",
+  "std:modInt",
+  "std:showInt",
+  "std:eqFloat",
+  "std:ltFloat",
+  "std:addFloat",
+  "std:mulFloat",
+  "std:negFloat",
+  "std:divFloat",
+  "std:showFloat",
+  "std:eqFloat32",
+  "std:ltFloat32",
+  "std:addFloat32",
+  "std:mulFloat32",
+  "std:negFloat32",
+  "std:divFloat32",
+  "std:showFloat32",
+  "std:eqInt8",
+  "std:ltInt8",
+  "std:addInt8",
+  "std:mulInt8",
+  "std:negInt8",
+  "std:divInt8",
+  "std:modInt8",
+  "std:showInt8",
+  "std:eqInt16",
+  "std:ltInt16",
+  "std:addInt16",
+  "std:mulInt16",
+  "std:negInt16",
+  "std:divInt16",
+  "std:modInt16",
+  "std:showInt16",
+  "std:eqInt32",
+  "std:ltInt32",
+  "std:addInt32",
+  "std:mulInt32",
+  "std:negInt32",
+  "std:divInt32",
+  "std:modInt32",
+  "std:showInt32",
+  "std:eqInt64",
+  "std:ltInt64",
+  "std:addInt64",
+  "std:mulInt64",
+  "std:negInt64",
+  "std:divInt64",
+  "std:modInt64",
+  "std:showInt64",
+  "std:eqUInt8",
+  "std:ltUInt8",
+  "std:addUInt8",
+  "std:mulUInt8",
+  "std:negUInt8",
+  "std:divUInt8",
+  "std:modUInt8",
+  "std:showUInt8",
+  "std:eqUInt16",
+  "std:ltUInt16",
+  "std:addUInt16",
+  "std:mulUInt16",
+  "std:negUInt16",
+  "std:divUInt16",
+  "std:modUInt16",
+  "std:showUInt16",
+  "std:eqUInt32",
+  "std:ltUInt32",
+  "std:addUInt32",
+  "std:mulUInt32",
+  "std:negUInt32",
+  "std:divUInt32",
+  "std:modUInt32",
+  "std:showUInt32",
+  "std:eqUInt64",
+  "std:ltUInt64",
+  "std:addUInt64",
+  "std:mulUInt64",
+  "std:negUInt64",
+  "std:divUInt64",
+  "std:modUInt64",
+  "std:showUInt64",
+  "std:floatFromInt",
+  "std:float32FromInt",
+  "std:float32ToFloat",
+  "std:floatToFloat32",
+  "std:int8ToInt",
+  "std:intToInt8",
+  "std:int16ToInt",
+  "std:intToInt16",
+  "std:int32ToInt",
+  "std:intToInt32",
+  "std:int64ToInt",
+  "std:intToInt64",
+  "std:uint8ToInt",
+  "std:intToUInt8",
+  "std:uint16ToInt",
+  "std:intToUInt16",
+  "std:uint32ToInt",
+  "std:intToUInt32",
+  "std:uint64ToInt",
+  "std:intToUInt64",
+  "std:eqString",
+  "std:ltString",
+  "std:concatString",
+  "std:formatFloatFixed",
+  "std:eqChar",
+  "std:ltChar",
+  "std:showChar",
+  "std:intParse",
+  "std:floatParse",
+  "std:floatFloor",
+  "std:floatCeil",
+  "std:floatRound",
+  "std:floatToBits",
+  "std:bitsToFloat",
+  "std:seedFromInt",
+  "std:seedNext",
+  "std:arrayFromVect",
+  "std:arrayToVect",
+  "std:arrayAt",
+  "std:arrayModify",
+  "std:arraySlice",
+  "std:stringLength",
+  "std:stringCharAt",
+  "std:stringToChars",
+  "std:stringFromChars",
+  "std:stringSubstring",
+  "std:stringLines",
+  "std:stringWords",
+  "std:stringSplit",
+  "std:stringJoin",
+  "std:stringTrim",
+  "std:stringStartsWith",
+  "std:stringEndsWith",
+  "std:stringToUpper",
+  "std:stringToLower",
+  "std:stringContains",
+  "std:charIsDigit",
+  "std:charIsAlpha",
+  "std:charIsSpace",
+  "std:charToUpper",
+  "std:charToLower",
+  "std:charToInt",
+  "std:charFromInt",
+  "std:decPositive",
+  "std:intMeasure",
+  "std:intMeasureStep",
+  "std:plus",
+  "std:mulNat",
+  "std:eqNat",
+  "std:lessNat",
+  "std:natSub",
+  "std:natToInt",
+  "std:finToInt",
+  "std:integerToFin",
+  "std:half",
+  "std:isOdd",
+  "std:pred"
+]
+
+containsString: (List(String), String) -> Bool
+containsString <- (xs, target) =>
+  match (xs) {
+    @[] => False,
+    @[h, ...t] => h == target || containsString(t, target)
+  }
+
+isConcurrencyOracle: String -> Bool
+isConcurrencyOracle = id => containsString(concurrencyOracleIds, id)
+
+isEffectOracle: String -> Bool
+isEffectOracle = id => containsString(effectOracleIds, id)
+
+isPureOracle: String -> Bool
+isPureOracle = id => containsString(pureOracleIds, id)
+
+// Argument extraction and low-level helpers
+
+expectInt: (String, CirVal) -> Result(Int, EvalError)
+expectInt = (id, v) =>
+  match (v) {
+    @VInt(n) => Ok(n),
+    _ => Err(OracleTypeError(id, "expected Int"))
+  }
+
+expectFloat: (String, CirVal) -> Result(Float, EvalError)
+expectFloat = (id, v) =>
+  match (v) {
+    @VFloat(f) => Ok(f),
+    _ => Err(OracleTypeError(id, "expected Float"))
+  }
+
+expectChar: (String, CirVal) -> Result(Char, EvalError)
+expectChar = (id, v) =>
+  match (v) {
+    @VChar(c) => Ok(c),
+    _ => Err(OracleTypeError(id, "expected Char"))
+  }
+
+expectString: (String, CirVal) -> Result(String, EvalError)
+expectString = (id, v) =>
+  match (v) {
+    @VString(s) => Ok(s),
+    _ => Err(OracleTypeError(id, "expected String"))
+  }
+
+expectNat: (String, CirVal) -> Result(Int, EvalError)
+expectNat <- (id, v) =>
+  match (v) {
+    @VNat(n) =>
+      if n < 0 then Err(InvalidArgument(id, "negative Nat")) else Ok(n),
+    @VCtor(_, _, uniqueId, slots) =>
+      if uniqueId == Some("std:Nat:ctor:Z") then
+        match (slots) {
+          @[] => Ok(0),
+          _ => Err(OracleTypeError(id, "malformed Nat Z"))
+        }
+      else if uniqueId == Some("std:Nat:ctor:S") then
+        match (slots) {
+          @[inner] =>
+            let @Ok(n) = expectNat(id, inner) else! @Err(e) => Err(e) in
+            Ok(n + 1),
+          _ => Err(OracleTypeError(id, "malformed Nat S"))
+        }
+      else
+        Err(OracleTypeError(id, "expected Nat")),
+    _ => Err(OracleTypeError(id, "expected Nat"))
+  }
+
+expectFin: (String, CirVal) -> Result(Int, EvalError)
+expectFin <- (id, v) =>
+  match (v) {
+    @VFin(n) =>
+      if n < 0 then Err(InvalidArgument(id, "negative Fin")) else Ok(n),
+    @VCtor(_, name, uniqueId, slots) =>
+      if uniqueId == Some("std:Fin:ctor:FZ") || name == Some("FZ") then
+        match (slots) {
+          @[] => Ok(0),
+          _ => Err(OracleTypeError(id, "malformed Fin FZ"))
+        }
+      else if uniqueId == Some("std:Fin:ctor:FS") || name == Some("FS") then
+        match (slots) {
+          @[inner] =>
+            let @Ok(n) = expectFin(id, inner) else! @Err(e) => Err(e) in
+            Ok(n + 1),
+          _ => Err(OracleTypeError(id, "malformed Fin FS"))
+        }
+      else
+        Err(OracleTypeError(id, "expected Fin")),
+    _ => Err(OracleTypeError(id, "expected Fin"))
+  }
+
+expectSeed: (String, CirVal) -> Result(Seeds.Seed, EvalError)
+expectSeed = (id, v) =>
+  match (v) {
+    @VSeed(s) => Ok(s),
+    _ => Err(OracleTypeError(id, "expected Seed"))
+  }
+
+expectArray: (String, CirVal) -> Result(List(CirVal), EvalError)
+expectArray = (id, v) =>
+  match (v) {
+    @VArray(elems) => Ok(elems),
+    _ => Err(OracleTypeError(id, "expected Array"))
+  }
+
+expectHandle: (String, CirVal) -> Result(HandleKind, EvalError)
+expectHandle = (id, v) =>
+  match (v) {
+    @VHandle(k) => Ok(k),
+    _ => Err(OracleTypeError(id, "expected handle"))
+  }
+
+expectIO: (String, CirVal) -> Result(Unit, EvalError)
+expectIO = (id, v) =>
+  let @Ok(kind) = expectHandle(id, v) else! @Err(e) => Err(e) in
+  match (kind) {
+    @HIO => Ok({}),
+    _ => Err(OracleTypeError(id, "expected IO token"))
+  }
+
+expectWorld: (String, HandleKind, CirVal) -> Result(Unit, EvalError)
+expectWorld = (id, expected, v) =>
+  let @Ok(actual) = expectHandle(id, v) else! @Err(e) => Err(e) in
+  if actual == expected then
+    Ok({})
+  else
+    Err(OracleTypeError(id, "expected OSWorld in state " + show(expected)))
+
+expectReaderId: (String, CirVal) -> Result(Int, EvalError)
+expectReaderId = (id, v) =>
+  let @Ok(kind) = expectHandle(id, v) else! @Err(e) => Err(e) in
+  match (kind) {
+    @HReader(hid) => Ok(hid),
+    _ => Err(OracleTypeError(id, "expected Reader handle"))
+  }
+
+expectWriterId: (String, CirVal) -> Result(Int, EvalError)
+expectWriterId = (id, v) =>
+  let @Ok(kind) = expectHandle(id, v) else! @Err(e) => Err(e) in
+  match (kind) {
+    @HWriter(hid) => Ok(hid),
+    _ => Err(OracleTypeError(id, "expected Writer handle"))
+  }
+
+isIntTag: (CtorTag, Int) -> Bool
+isIntTag = (tag, expected) =>
+  match (tag) {
+    @IntTag(n) => n == expected,
+    _ => False
+  }
+
+expectCharListAcc: (String, CirVal, List(Char)) -> Result(List(Char), EvalError)
+expectCharListAcc <- (id, v, acc) =>
+  match (v) {
+    @VCtor(tag, name, _, slots) =>
+      if name == Some("Nil") || isIntTag(tag, 1) then
+        match (slots) {
+          @[] => Ok(reverse(acc)),
+          _ => Err(OracleTypeError(id, "malformed List Nil"))
+        }
+      else if name == Some("Cons") || isIntTag(tag, 0) then
+        match (slots) {
+          @[hd, tl] =>
+            let @Ok(c) = expectChar(id, hd) else! @Err(e) => Err(e) in
+            expectCharListAcc(id, tl, [c, ...acc]),
+          _ => Err(OracleTypeError(id, "malformed List Cons"))
+        }
+      else
+        Err(OracleTypeError(id, "expected List(Char)")),
+    _ => Err(OracleTypeError(id, "expected List(Char)"))
+  }
+
+expectStringListAcc: (String, CirVal, List(String)) ->
+  Result(List(String), EvalError)
+expectStringListAcc <- (id, v, acc) =>
+  match (v) {
+    @VCtor(tag, name, _, slots) =>
+      if name == Some("Nil") || isIntTag(tag, 1) then
+        match (slots) {
+          @[] => Ok(reverse(acc)),
+          _ => Err(OracleTypeError(id, "malformed List Nil"))
+        }
+      else if name == Some("Cons") || isIntTag(tag, 0) then
+        match (slots) {
+          @[hd, tl] =>
+            let @Ok(s) = expectString(id, hd) else! @Err(e) => Err(e) in
+            expectStringListAcc(id, tl, [s, ...acc]),
+          _ => Err(OracleTypeError(id, "malformed List Cons"))
+        }
+      else
+        Err(OracleTypeError(id, "expected List(String)")),
+    _ => Err(OracleTypeError(id, "expected List(String)"))
+  }
+
+expectVectAcc: (String, CirVal, List(CirVal)) -> Result(List(CirVal), EvalError)
+expectVectAcc <- (id, v, acc) =>
+  match (v) {
+    @VCtor(_, name, _, slots) =>
+      if name == Some("Nil") then
+        match (slots) {
+          @[] => Ok(reverse(acc)),
+          _ => Err(OracleTypeError(id, "malformed Vect Nil"))
+        }
+      else if name == Some("Cons") then
+        match (slots) {
+          @[hd, tl] => expectVectAcc(id, tl, [hd, ...acc]),
+          _ => Err(OracleTypeError(id, "malformed Vect Cons"))
+        }
+      else
+        Err(OracleTypeError(id, "expected Vect")),
+    _ => Err(OracleTypeError(id, "expected Vect"))
+  }
+
+expectArg1: (String, List(CirVal)) -> Result(CirVal, EvalError)
+expectArg1 = (id, args) =>
+  match (args) {
+    @[a] => Ok(a),
+    _ => Err(OracleArityMismatch(id, 1, natToInt(length(args))))
+  }
+
+expectArg2: (String, List(CirVal)) ->
+  Result({ a: CirVal, b: CirVal }, EvalError)
+expectArg2 = (id, args) =>
+  match (args) {
+    @[a, b] => Ok({ a = a, b = b }),
+    _ => Err(OracleArityMismatch(id, 2, natToInt(length(args))))
+  }
+
+expectArg3: (String, List(CirVal)) ->
+  Result({ a: CirVal, b: CirVal, c: CirVal }, EvalError)
+expectArg3 = (id, args) =>
+  match (args) {
+    @[a, b, c] => Ok({ a = a, b = b, c = c }),
+    _ => Err(OracleArityMismatch(id, 3, natToInt(length(args))))
+  }
+
+expectArg4: (String, List(CirVal)) ->
+  Result({ a: CirVal, b: CirVal, c: CirVal, d: CirVal }, EvalError)
+expectArg4 = (id, args) =>
+  match (args) {
+    @[a, b, c, d] => Ok({ a = a, b = b, c = c, d = d }),
+    _ => Err(OracleArityMismatch(id, 4, natToInt(length(args))))
+  }
+
+intToHostNat: Int -> Nat
+intToHostNat = n => if n <= 0 then Z else Ints.toNat(n)
+
+hostNatToInt: Nat -> Int
+hostNatToInt = natToInt
+
+listAt: (List(CirVal), Int) -> Maybe(CirVal)
+listAt <- (xs, idx) =>
+  match (xs) {
+    @[] => None,
+    @[h, ...t] =>
+      if idx < 0 then None else if idx == 0 then Some(h) else listAt(t, idx - 1)
+  }
+
+listModifyAcc: (List(CirVal), Int, CirVal, List(CirVal)) -> Maybe(List(CirVal))
+listModifyAcc <- (xs, idx, newVal, prefix) =>
+  match (xs) {
+    @[] => None,
+    @[h, ...t] =>
+      if idx < 0 then
+        None
+      else if idx == 0 then
+        Some(append(reverse(prefix), [newVal, ...t]))
+      else
+        listModifyAcc(t, idx - 1, newVal, [h, ...prefix])
+  }
+
+listDrop: (List(CirVal), Int) -> List(CirVal)
+listDrop <- (xs, n) =>
+  if n <= 0 then
+    xs
+  else
+    match (xs) {
+      @[] => [],
+      @[_, ...t] => listDrop(t, n - 1)
+    }
+
+listTakeAcc: (List(CirVal), Int, List(CirVal)) -> List(CirVal)
+listTakeAcc <- (xs, n, acc) =>
+  if n <= 0 then
+    reverse(acc)
+  else
+    match (xs) {
+      @[] => reverse(acc),
+      @[h, ...t] => listTakeAcc(t, n - 1, [h, ...acc])
+    }
+
+listLengthIntAcc: (List(CirVal), Int) -> Int
+listLengthIntAcc <- (xs, acc) =>
+  match (xs) {
+    @[] => acc,
+    @[_, ...t] => listLengthIntAcc(t, acc + 1)
+  }
+
+listLengthInt: List(CirVal) -> Int
+listLengthInt = xs => listLengthIntAcc(xs, 0)
+
+// 2^64 and 2^52 constants for IEEE-754 binary64 checks
+uint64Modulus: Int
+uint64Modulus = 18446744073709551616
+
+floatExpShift: Int
+floatExpShift = 4503599627370496
+
+isFiniteFloat: Float -> Bool
+isFiniteFloat = x =>
+  let bits = Floats.toBits(x) in
+  let exp = bits / floatExpShift % 2048 in
+  !(exp == 2047)
+
+// Pure argument-dispatch combinators
+
+int1Op: (String, List(CirVal), Int -> Result(CirVal, EvalError)) ->
+  Result(CirVal, EvalError)
+int1Op = (id, args, f) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectInt(id, x) else! @Err(e) => Err(e) in
+  f(a)
+
+int2Op: (String, List(CirVal), (Int, Int) -> Result(CirVal, EvalError)) ->
+  Result(CirVal, EvalError)
+int2Op = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectInt(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectInt(id, p.b) else! @Err(e) => Err(e) in
+  f(a, b)
+
+float1Op: (String, List(CirVal), Float -> Result(CirVal, EvalError)) ->
+  Result(CirVal, EvalError)
+float1Op = (id, args, f) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectFloat(id, x) else! @Err(e) => Err(e) in
+  f(a)
+
+float2Op: (String, List(CirVal), (Float, Float) -> Result(CirVal, EvalError)) ->
+  Result(CirVal, EvalError)
+float2Op = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectFloat(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectFloat(id, p.b) else! @Err(e) => Err(e) in
+  f(a, b)
+
+char1Op: (String, List(CirVal), Char -> Result(CirVal, EvalError)) ->
+  Result(CirVal, EvalError)
+char1Op = (id, args, f) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectChar(id, x) else! @Err(e) => Err(e) in
+  f(a)
+
+char2Op: (String, List(CirVal), (Char, Char) -> Result(CirVal, EvalError)) ->
+  Result(CirVal, EvalError)
+char2Op = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectChar(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectChar(id, p.b) else! @Err(e) => Err(e) in
+  f(a, b)
+
+str1Op: (String, List(CirVal), String -> Result(CirVal, EvalError)) ->
+  Result(CirVal, EvalError)
+str1Op = (id, args, f) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectString(id, x) else! @Err(e) => Err(e) in
+  f(a)
+
+str2Op: (String, List(CirVal), (String, String) -> Result(CirVal, EvalError)) ->
+  Result(CirVal, EvalError)
+str2Op = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectString(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectString(id, p.b) else! @Err(e) => Err(e) in
+  f(a, b)
+
+nat1Op: (String, List(CirVal), Int -> Result(CirVal, EvalError)) ->
+  Result(CirVal, EvalError)
+nat1Op = (id, args, f) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectNat(id, x) else! @Err(e) => Err(e) in
+  f(a)
+
+nat2Op: (String, List(CirVal), (Int, Int) -> Result(CirVal, EvalError)) ->
+  Result(CirVal, EvalError)
+nat2Op = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectNat(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectNat(id, p.b) else! @Err(e) => Err(e) in
+  f(a, b)
+
+// Fixed-width integer oracle dispatch (via host Cast/Eq/Ord/Num/Show)
+
+FixedIntOps = {
+  toInt: Int -> Int,
+  eq: (Int, Int) -> Bool,
+  lt: (Int, Int) -> Bool,
+  add: (Int, Int) -> Int,
+  mul: (Int, Int) -> Int,
+  neg: Int -> Int,
+  div: (Int, Int) -> Int,
+  mod: (Int, Int) -> Int,
+  showVal: Int -> String
+}
+
+makeFixedIntOps: <
+  T: Type
+  | Eq(T)
+  & Ord(T)
+  & Add(T)
+  & Mul(T)
+  & Neg(T)
+  & Div(T)
+  & Mod(T)
+  & Show(T)
+  & Cast(Int, T)
+  & Cast(T, Int)
+>() -> FixedIntOps
+makeFixedIntOps = <T: Type>() => {
+  toInt = n => cast<T, Int>(cast<Int, T>(n)),
+  eq = (a, b) => cast<Int, T>(a) == cast<Int, T>(b),
+  lt = (a, b) => cast<Int, T>(a) < cast<Int, T>(b),
+  add = (a, b) => cast<T, Int>(cast<Int, T>(a) + cast<Int, T>(b)),
+  mul = (a, b) => cast<T, Int>(cast<Int, T>(a) * cast<Int, T>(b)),
+  neg = a => cast<T, Int>(-cast<Int, T>(a)),
+  div = (a, b) => cast<T, Int>(cast<Int, T>(a) / cast<Int, T>(b)),
+  mod = (a, b) => cast<T, Int>(cast<Int, T>(a) % cast<Int, T>(b)),
+  showVal = a => show<T>(cast<Int, T>(a))
+}
+
+fixedInt8Ops: FixedIntOps = makeFixedIntOps<Int8>()
+
+fixedInt16Ops: FixedIntOps = makeFixedIntOps<Int16>()
+
+fixedInt32Ops: FixedIntOps = makeFixedIntOps<Int32>()
+
+fixedInt64Ops: FixedIntOps = makeFixedIntOps<Int64>()
+
+fixedUInt8Ops: FixedIntOps = makeFixedIntOps<UInt8>()
+
+fixedUInt16Ops: FixedIntOps = makeFixedIntOps<UInt16>()
+
+fixedUInt32Ops: FixedIntOps = makeFixedIntOps<UInt32>()
+
+fixedUInt64Ops: FixedIntOps = makeFixedIntOps<UInt64>()
+
+evalFixedIntOp: (String, String, FixedIntOps, List(CirVal)) ->
+  Result(CirVal, EvalError)
+evalFixedIntOp = (id, op, ops, args) =>
+  match (op) {
+    "wrap" => int1Op(id, args, a => Ok(VInt(ops.toInt(a)))),
+    "neg" => int1Op(id, args, a => Ok(VInt(ops.neg(a)))),
+    "show" => int1Op(id, args, a => Ok(VString(ops.showVal(a)))),
+    "eq" => int2Op(id, args, (a, b) => Ok(VBool(ops.eq(a, b)))),
+    "lt" => int2Op(id, args, (a, b) => Ok(VBool(ops.lt(a, b)))),
+    "add" => int2Op(id, args, (a, b) => Ok(VInt(ops.add(a, b)))),
+    "mul" => int2Op(id, args, (a, b) => Ok(VInt(ops.mul(a, b)))),
+    "div" =>
+      int2Op(
+        id,
+        args,
+        (a, b) =>
+          if ops.toInt(b) == 0 then
+            Err(DivisionByZero(id))
+          else
+            Ok(VInt(ops.div(a, b)))
+      ),
+    "mod" =>
+      int2Op(
+        id,
+        args,
+        (a, b) =>
+          if ops.toInt(b) == 0 then
+            Err(DivisionByZero(id))
+          else
+            Ok(VInt(ops.mod(a, b)))
+      ),
+    _ => Err(UnknownOracle(id))
+  }
+
+evalFixedIntOracle: (String, List(CirVal)) -> Maybe(Result(CirVal, EvalError))
+evalFixedIntOracle = (id, args) =>
+  match (id) {
+    "std:eqInt8" => Some(evalFixedIntOp(id, "eq", fixedInt8Ops, args)),
+    "std:ltInt8" => Some(evalFixedIntOp(id, "lt", fixedInt8Ops, args)),
+    "std:addInt8" => Some(evalFixedIntOp(id, "add", fixedInt8Ops, args)),
+    "std:mulInt8" => Some(evalFixedIntOp(id, "mul", fixedInt8Ops, args)),
+    "std:negInt8" => Some(evalFixedIntOp(id, "neg", fixedInt8Ops, args)),
+    "std:divInt8" => Some(evalFixedIntOp(id, "div", fixedInt8Ops, args)),
+    "std:modInt8" => Some(evalFixedIntOp(id, "mod", fixedInt8Ops, args)),
+    "std:showInt8" => Some(evalFixedIntOp(id, "show", fixedInt8Ops, args)),
+    "std:int8ToInt" | "std:intToInt8" =>
+      Some(evalFixedIntOp(id, "wrap", fixedInt8Ops, args)),
+    "std:eqInt16" => Some(evalFixedIntOp(id, "eq", fixedInt16Ops, args)),
+    "std:ltInt16" => Some(evalFixedIntOp(id, "lt", fixedInt16Ops, args)),
+    "std:addInt16" => Some(evalFixedIntOp(id, "add", fixedInt16Ops, args)),
+    "std:mulInt16" => Some(evalFixedIntOp(id, "mul", fixedInt16Ops, args)),
+    "std:negInt16" => Some(evalFixedIntOp(id, "neg", fixedInt16Ops, args)),
+    "std:divInt16" => Some(evalFixedIntOp(id, "div", fixedInt16Ops, args)),
+    "std:modInt16" => Some(evalFixedIntOp(id, "mod", fixedInt16Ops, args)),
+    "std:showInt16" => Some(evalFixedIntOp(id, "show", fixedInt16Ops, args)),
+    "std:int16ToInt" | "std:intToInt16" =>
+      Some(evalFixedIntOp(id, "wrap", fixedInt16Ops, args)),
+    "std:eqInt32" => Some(evalFixedIntOp(id, "eq", fixedInt32Ops, args)),
+    "std:ltInt32" => Some(evalFixedIntOp(id, "lt", fixedInt32Ops, args)),
+    "std:addInt32" => Some(evalFixedIntOp(id, "add", fixedInt32Ops, args)),
+    "std:mulInt32" => Some(evalFixedIntOp(id, "mul", fixedInt32Ops, args)),
+    "std:negInt32" => Some(evalFixedIntOp(id, "neg", fixedInt32Ops, args)),
+    "std:divInt32" => Some(evalFixedIntOp(id, "div", fixedInt32Ops, args)),
+    "std:modInt32" => Some(evalFixedIntOp(id, "mod", fixedInt32Ops, args)),
+    "std:showInt32" => Some(evalFixedIntOp(id, "show", fixedInt32Ops, args)),
+    "std:int32ToInt" | "std:intToInt32" =>
+      Some(evalFixedIntOp(id, "wrap", fixedInt32Ops, args)),
+    "std:eqInt64" => Some(evalFixedIntOp(id, "eq", fixedInt64Ops, args)),
+    "std:ltInt64" => Some(evalFixedIntOp(id, "lt", fixedInt64Ops, args)),
+    "std:addInt64" => Some(evalFixedIntOp(id, "add", fixedInt64Ops, args)),
+    "std:mulInt64" => Some(evalFixedIntOp(id, "mul", fixedInt64Ops, args)),
+    "std:negInt64" => Some(evalFixedIntOp(id, "neg", fixedInt64Ops, args)),
+    "std:divInt64" => Some(evalFixedIntOp(id, "div", fixedInt64Ops, args)),
+    "std:modInt64" => Some(evalFixedIntOp(id, "mod", fixedInt64Ops, args)),
+    "std:showInt64" => Some(evalFixedIntOp(id, "show", fixedInt64Ops, args)),
+    "std:int64ToInt" | "std:intToInt64" =>
+      Some(evalFixedIntOp(id, "wrap", fixedInt64Ops, args)),
+    "std:eqUInt8" => Some(evalFixedIntOp(id, "eq", fixedUInt8Ops, args)),
+    "std:ltUInt8" => Some(evalFixedIntOp(id, "lt", fixedUInt8Ops, args)),
+    "std:addUInt8" => Some(evalFixedIntOp(id, "add", fixedUInt8Ops, args)),
+    "std:mulUInt8" => Some(evalFixedIntOp(id, "mul", fixedUInt8Ops, args)),
+    "std:negUInt8" => Some(evalFixedIntOp(id, "neg", fixedUInt8Ops, args)),
+    "std:divUInt8" => Some(evalFixedIntOp(id, "div", fixedUInt8Ops, args)),
+    "std:modUInt8" => Some(evalFixedIntOp(id, "mod", fixedUInt8Ops, args)),
+    "std:showUInt8" => Some(evalFixedIntOp(id, "show", fixedUInt8Ops, args)),
+    "std:uint8ToInt" | "std:intToUInt8" =>
+      Some(evalFixedIntOp(id, "wrap", fixedUInt8Ops, args)),
+    "std:eqUInt16" => Some(evalFixedIntOp(id, "eq", fixedUInt16Ops, args)),
+    "std:ltUInt16" => Some(evalFixedIntOp(id, "lt", fixedUInt16Ops, args)),
+    "std:addUInt16" => Some(evalFixedIntOp(id, "add", fixedUInt16Ops, args)),
+    "std:mulUInt16" => Some(evalFixedIntOp(id, "mul", fixedUInt16Ops, args)),
+    "std:negUInt16" => Some(evalFixedIntOp(id, "neg", fixedUInt16Ops, args)),
+    "std:divUInt16" => Some(evalFixedIntOp(id, "div", fixedUInt16Ops, args)),
+    "std:modUInt16" => Some(evalFixedIntOp(id, "mod", fixedUInt16Ops, args)),
+    "std:showUInt16" => Some(evalFixedIntOp(id, "show", fixedUInt16Ops, args)),
+    "std:uint16ToInt" | "std:intToUInt16" =>
+      Some(evalFixedIntOp(id, "wrap", fixedUInt16Ops, args)),
+    "std:eqUInt32" => Some(evalFixedIntOp(id, "eq", fixedUInt32Ops, args)),
+    "std:ltUInt32" => Some(evalFixedIntOp(id, "lt", fixedUInt32Ops, args)),
+    "std:addUInt32" => Some(evalFixedIntOp(id, "add", fixedUInt32Ops, args)),
+    "std:mulUInt32" => Some(evalFixedIntOp(id, "mul", fixedUInt32Ops, args)),
+    "std:negUInt32" => Some(evalFixedIntOp(id, "neg", fixedUInt32Ops, args)),
+    "std:divUInt32" => Some(evalFixedIntOp(id, "div", fixedUInt32Ops, args)),
+    "std:modUInt32" => Some(evalFixedIntOp(id, "mod", fixedUInt32Ops, args)),
+    "std:showUInt32" => Some(evalFixedIntOp(id, "show", fixedUInt32Ops, args)),
+    "std:uint32ToInt" | "std:intToUInt32" =>
+      Some(evalFixedIntOp(id, "wrap", fixedUInt32Ops, args)),
+    "std:eqUInt64" => Some(evalFixedIntOp(id, "eq", fixedUInt64Ops, args)),
+    "std:ltUInt64" => Some(evalFixedIntOp(id, "lt", fixedUInt64Ops, args)),
+    "std:addUInt64" => Some(evalFixedIntOp(id, "add", fixedUInt64Ops, args)),
+    "std:mulUInt64" => Some(evalFixedIntOp(id, "mul", fixedUInt64Ops, args)),
+    "std:negUInt64" => Some(evalFixedIntOp(id, "neg", fixedUInt64Ops, args)),
+    "std:divUInt64" => Some(evalFixedIntOp(id, "div", fixedUInt64Ops, args)),
+    "std:modUInt64" => Some(evalFixedIntOp(id, "mod", fixedUInt64Ops, args)),
+    "std:showUInt64" => Some(evalFixedIntOp(id, "show", fixedUInt64Ops, args)),
+    "std:uint64ToInt" | "std:intToUInt64" =>
+      Some(evalFixedIntOp(id, "wrap", fixedUInt64Ops, args)),
+    _ => None
+  }
+
+// Pure oracle category dispatchers
+
+toF32: Float -> Float32
+toF32 = x => cast<Float, Float32>(x)
+
+fromF32: Float32 -> Float
+fromF32 = x => cast<Float32, Float>(x)
+
+evalIntAndFloatOracle: (String, List(CirVal)) ->
+  Maybe(Result(CirVal, EvalError))
+evalIntAndFloatOracle = (id, args) =>
+  match (id) {
+    "std:eqInt" => Some(int2Op(id, args, (a, b) => Ok(VBool(a == b)))),
+    "std:ltInt" => Some(int2Op(id, args, (a, b) => Ok(VBool(a < b)))),
+    "std:addInt" => Some(int2Op(id, args, (a, b) => Ok(VInt(a + b)))),
+    "std:mulInt" => Some(int2Op(id, args, (a, b) => Ok(VInt(a * b)))),
+    "std:negInt" => Some(int1Op(id, args, a => Ok(VInt(-a)))),
+    "std:divInt" =>
+      Some(
+        int2Op(
+          id,
+          args,
+          (a, b) => if b == 0 then Err(DivisionByZero(id)) else Ok(VInt(a / b))
+        )
+      ),
+    "std:modInt" =>
+      Some(
+        int2Op(
+          id,
+          args,
+          (a, b) => if b == 0 then Err(DivisionByZero(id)) else Ok(VInt(a % b))
+        )
+      ),
+    "std:showInt" => Some(int1Op(id, args, a => Ok(VString(show(a))))),
+    "std:intParse" =>
+      Some(
+        str1Op(
+          id,
+          args,
+          s => Ok(maybeToCirVal(mapMaybe(Ints.parse(s), n => VInt(n))))
+        )
+      ),
+    "std:decPositive" => Some(int1Op(id, args, n => Ok(decToCirVal(n > 0)))),
+    "std:intMeasure" =>
+      Some(int1Op(id, args, n => Ok(VNat(if n > 0 then n else 0)))),
+    "std:intMeasureStep" =>
+      Some(
+        let @Ok(_) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        Ok(VUnit)
+      ),
+    "std:eqFloat" => Some(float2Op(id, args, (a, b) => Ok(VBool(a == b)))),
+    "std:ltFloat" => Some(float2Op(id, args, (a, b) => Ok(VBool(a < b)))),
+    "std:addFloat" => Some(float2Op(id, args, (a, b) => Ok(VFloat(a + b)))),
+    "std:mulFloat" => Some(float2Op(id, args, (a, b) => Ok(VFloat(a * b)))),
+    "std:negFloat" => Some(float1Op(id, args, a => Ok(VFloat(-a)))),
+    "std:divFloat" => Some(float2Op(id, args, (a, b) => Ok(VFloat(a / b)))),
+    "std:showFloat" => Some(float1Op(id, args, a => Ok(VString(show(a))))),
+    "std:eqFloat32" =>
+      Some(float2Op(id, args, (a, b) => Ok(VBool(toF32(a) == toF32(b))))),
+    "std:ltFloat32" =>
+      Some(float2Op(id, args, (a, b) => Ok(VBool(toF32(a) < toF32(b))))),
+    "std:addFloat32" =>
+      Some(
+        float2Op(id, args, (a, b) => Ok(VFloat(fromF32(toF32(a) + toF32(b)))))
+      ),
+    "std:mulFloat32" =>
+      Some(
+        float2Op(id, args, (a, b) => Ok(VFloat(fromF32(toF32(a) * toF32(b)))))
+      ),
+    "std:negFloat32" =>
+      Some(float1Op(id, args, a => Ok(VFloat(fromF32(-toF32(a)))))),
+    "std:divFloat32" =>
+      Some(
+        float2Op(id, args, (a, b) => Ok(VFloat(fromF32(toF32(a) / toF32(b)))))
+      ),
+    "std:showFloat32" =>
+      Some(float1Op(id, args, a => Ok(VString(show(toF32(a)))))),
+    "std:floatFromInt" =>
+      Some(int1Op(id, args, a => Ok(VFloat(cast<Int, Float>(a))))),
+    "std:float32FromInt" =>
+      Some(int1Op(id, args, a => Ok(VFloat(fromF32(cast<Int, Float32>(a)))))),
+    "std:float32ToFloat" | "std:floatToFloat32" =>
+      Some(float1Op(id, args, a => Ok(VFloat(fromF32(toF32(a)))))),
+    "std:floatParse" =>
+      Some(
+        str1Op(
+          id,
+          args,
+          s => Ok(maybeToCirVal(mapMaybe(Floats.parse(s), f => VFloat(f))))
+        )
+      ),
+    "std:floatFloor" =>
+      Some(
+        float1Op(
+          id,
+          args,
+          f =>
+            if !isFiniteFloat(f) then
+              Err(InvalidArgument(id, "floatFloor requires a finite Float"))
+            else
+              Ok(VInt(Floats.floor(f)))
+        )
+      ),
+    "std:floatCeil" =>
+      Some(
+        float1Op(
+          id,
+          args,
+          f =>
+            if !isFiniteFloat(f) then
+              Err(InvalidArgument(id, "floatCeil requires a finite Float"))
+            else
+              Ok(VInt(Floats.ceil(f)))
+        )
+      ),
+    "std:floatRound" =>
+      Some(
+        float1Op(
+          id,
+          args,
+          f =>
+            if !isFiniteFloat(f) then
+              Err(InvalidArgument(id, "floatRound requires a finite Float"))
+            else
+              Ok(VInt(Floats.round(f)))
+        )
+      ),
+    "std:floatToBits" =>
+      Some(float1Op(id, args, f => Ok(VInt(Floats.toBits(f))))),
+    "std:bitsToFloat" =>
+      Some(
+        int1Op(
+          id,
+          args,
+          bits =>
+            if bits < 0 || bits >= uint64Modulus then
+              Err(
+                InvalidArgument(
+                  id,
+                  "bitsToFloat requires an integer in [0, 2^64 - 1]"
+                )
+              )
+            else
+              Ok(VFloat(Floats.fromBits(bits)))
+        )
+      ),
+    "std:formatFloatFixed" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(f) = expectFloat(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(digits) = expectNat(id, p.b) else! @Err(e) => Err(e) in
+        Ok(VString(Fmt.formatFixed(f, intToHostNat(digits))))
+      ),
+    _ => None
+  }
+
+evalCharAndStringOracle: (String, List(CirVal)) ->
+  Maybe(Result(CirVal, EvalError))
+evalCharAndStringOracle = (id, args) =>
+  match (id) {
+    "std:eqChar" =>
+      Some(
+        char2Op(id, args, (a, b) => Ok(VBool(Chars.toInt(a) == Chars.toInt(b))))
+      ),
+    "std:ltChar" =>
+      Some(
+        char2Op(id, args, (a, b) => Ok(VBool(Chars.toInt(a) < Chars.toInt(b))))
+      ),
+    "std:showChar" =>
+      Some(char1Op(id, args, c => Ok(VString(Strings.fromChars([c]))))),
+    "std:charIsDigit" =>
+      Some(char1Op(id, args, c => Ok(VBool(Chars.isDigit(c))))),
+    "std:charIsAlpha" =>
+      Some(char1Op(id, args, c => Ok(VBool(Chars.isAlpha(c))))),
+    "std:charIsSpace" =>
+      Some(char1Op(id, args, c => Ok(VBool(Chars.isSpace(c))))),
+    "std:charToUpper" =>
+      Some(char1Op(id, args, c => Ok(VChar(Chars.toUpper(c))))),
+    "std:charToLower" =>
+      Some(char1Op(id, args, c => Ok(VChar(Chars.toLower(c))))),
+    "std:charToInt" => Some(char1Op(id, args, c => Ok(VInt(Chars.toInt(c))))),
+    "std:charFromInt" =>
+      Some(
+        int1Op(
+          id,
+          args,
+          n => Ok(maybeToCirVal(mapMaybe(Chars.fromInt(n), c => VChar(c))))
+        )
+      ),
+    "std:eqString" => Some(str2Op(id, args, (a, b) => Ok(VBool(a == b)))),
+    "std:ltString" => Some(str2Op(id, args, (a, b) => Ok(VBool(a < b)))),
+    "std:concatString" => Some(str2Op(id, args, (a, b) => Ok(VString(a + b)))),
+    "std:stringLength" =>
+      Some(str1Op(id, args, s => Ok(VNat(hostNatToInt(Strings.length(s)))))),
+    "std:stringCharAt" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(s) = expectString(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(idx) = expectNat(id, p.b) else! @Err(e) => Err(e) in
+        let len = hostNatToInt(Strings.length(s)) in
+        if idx >= len then
+          Ok(maybeToCirVal(None))
+        else
+          let ch = Strings.charAt(s, intToHostNat(idx)) in
+          Ok(maybeToCirVal(mapMaybe(ch, c => VChar(c))))
+      ),
+    "std:stringToChars" =>
+      Some(str1Op(id, args, s => Ok(charListToCirVal(Strings.toChars(s))))),
+    "std:stringFromChars" =>
+      Some(
+        let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        let @Ok(cs) = expectCharListAcc(id, x, []) else! @Err(e) => Err(e) in
+        Ok(VString(Strings.fromChars(cs)))
+      ),
+    "std:stringSubstring" =>
+      Some(
+        let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+        let @Ok(s) = expectString(id, t.a) else! @Err(e) => Err(e) in
+        let @Ok(start) = expectNat(id, t.b) else! @Err(e) => Err(e) in
+        let @Ok(count) = expectNat(id, t.c) else! @Err(e) => Err(e) in
+        let len = hostNatToInt(Strings.length(s)) in
+        if start >= len || count <= 0 then
+          Ok(VString(""))
+        else
+          let avail = len - start in
+          let clamped = if count > avail then avail else count in
+          let sub = Strings.substring(
+            s,
+            intToHostNat(start),
+            intToHostNat(clamped)
+          ) in
+          Ok(VString(sub))
+      ),
+    "std:stringLines" =>
+      Some(str1Op(id, args, s => Ok(stringListToCirVal(Strings.lines(s))))),
+    "std:stringWords" =>
+      Some(str1Op(id, args, s => Ok(stringListToCirVal(Strings.words(s))))),
+    "std:stringSplit" =>
+      Some(
+        str2Op(
+          id,
+          args,
+          (s, sep) => Ok(stringListToCirVal(Strings.split(s, sep)))
+        )
+      ),
+    "std:stringJoin" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(parts) = expectStringListAcc(id, p.a, [])
+          else! @Err(e) => Err(e) in
+        let @Ok(sep) = expectString(id, p.b) else! @Err(e) => Err(e) in
+        Ok(VString(Strings.join(parts, sep)))
+      ),
+    "std:stringTrim" =>
+      Some(str1Op(id, args, s => Ok(VString(Strings.trim(s))))),
+    "std:stringStartsWith" =>
+      Some(
+        str2Op(id, args, (s, pref) => Ok(VBool(Strings.startsWith(s, pref))))
+      ),
+    "std:stringEndsWith" =>
+      Some(str2Op(id, args, (s, suf) => Ok(VBool(Strings.endsWith(s, suf))))),
+    "std:stringToUpper" =>
+      Some(str1Op(id, args, s => Ok(VString(Strings.toUpper(s))))),
+    "std:stringToLower" =>
+      Some(str1Op(id, args, s => Ok(VString(Strings.toLower(s))))),
+    "std:stringContains" =>
+      Some(
+        str2Op(id, args, (s, needle) => Ok(VBool(Strings.contains(s, needle))))
+      ),
+    _ => None
+  }
+
+evalNatArraySeedOracle: (String, List(CirVal)) ->
+  Maybe(Result(CirVal, EvalError))
+evalNatArraySeedOracle = (id, args) =>
+  match (id) {
+    "std:plus" => Some(nat2Op(id, args, (a, b) => Ok(VNat(a + b)))),
+    "std:mulNat" => Some(nat2Op(id, args, (a, b) => Ok(VNat(a * b)))),
+    "std:eqNat" => Some(nat2Op(id, args, (a, b) => Ok(VBool(a == b)))),
+    "std:lessNat" => Some(nat2Op(id, args, (a, b) => Ok(VBool(a < b)))),
+    "std:natSub" =>
+      Some(
+        nat2Op(
+          id,
+          args,
+          (a, b) =>
+            let diff = a - b in
+            Ok(VNat(if diff > 0 then diff else 0))
+        )
+      ),
+    "std:natToInt" => Some(nat1Op(id, args, n => Ok(VInt(n)))),
+    "std:finToInt" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(bound) = expectNat(id, p.a) else! @Err(e) => Err(e) in
+        if bound == 0 then
+          Ok(VInt(0))
+        else
+          let @Ok(fi) = expectFin(id, p.b) else! @Err(e) => Err(e) in
+          Ok(VInt(fi))
+      ),
+    "std:integerToFin" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(idx) = expectInt(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(bound) = expectNat(id, p.b) else! @Err(e) => Err(e) in
+        if idx >= 0 && idx < bound then
+          Ok(maybeToCirVal(Some(VFin(idx))))
+        else
+          Ok(maybeToCirVal(None))
+      ),
+    "std:half" => Some(nat1Op(id, args, n => Ok(VNat(n / 2)))),
+    "std:isOdd" => Some(nat1Op(id, args, n => Ok(VBool(n % 2 == 1)))),
+    "std:pred" =>
+      Some(
+        nat1Op(
+          id,
+          args,
+          n =>
+            if n == 0 then
+              Ok(maybeToCirVal(None))
+            else
+              Ok(maybeToCirVal(Some(VNat(n - 1))))
+        )
+      ),
+    "std:arrayFromVect" =>
+      Some(
+        let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectVectAcc(id, x, []) else! @Err(e) => Err(e) in
+        Ok(VArray(elems))
+      ),
+    "std:arrayToVect" =>
+      Some(
+        let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectArray(id, x) else! @Err(e) => Err(e) in
+        Ok(vectToCirVal(elems))
+      ),
+    "std:arrayAt" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectArray(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(idx) = expectFin(id, p.b) else! @Err(e) => Err(e) in
+        let @Some(v) = listAt(elems, idx) else Err(IndexOutOfBounds(id, idx)) in
+        Ok(v)
+      ),
+    "std:arrayModify" =>
+      Some(
+        let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectArray(id, t.a) else! @Err(e) => Err(e) in
+        let @Ok(idx) = expectFin(id, t.b) else! @Err(e) => Err(e) in
+        let @Some(updated) = listModifyAcc(elems, idx, t.c, [])
+          else Err(IndexOutOfBounds(id, idx)) in
+        Ok(VArray(updated))
+      ),
+    "std:arraySlice" =>
+      Some(
+        let @Ok(q) = expectArg4(id, args) else! @Err(e) => Err(e) in
+        let @Ok(lenBound) = expectNat(id, q.a) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectArray(id, q.b) else! @Err(e) => Err(e) in
+        let @Ok(start) = expectFin(id, q.c) else! @Err(e) => Err(e) in
+        let @Ok(count) = expectNat(id, q.d) else! @Err(e) => Err(e) in
+        let elemLen = listLengthInt(elems) in
+        if start >= 0
+          && count >= 0
+          && start + count <= lenBound
+          && start + count <= elemLen then
+          let sliced = listTakeAcc(listDrop(elems, start), count, []) in
+          Ok(maybeToCirVal(Some(VArray(sliced))))
+        else
+          Ok(maybeToCirVal(None))
+      ),
+    "std:seedFromInt" =>
+      Some(int1Op(id, args, n => Ok(VSeed(Seeds.fromInt(n))))),
+    "std:seedNext" =>
+      Some(
+        let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        let @Ok(s) = expectSeed(id, x) else! @Err(e) => Err(e) in
+        let out = Seeds.next(s) in
+        Ok(VRecord([VInt(out.result), VSeed(out.seed)]))
+      ),
+    _ => None
+  }
+
+evalPureOracle: (String, List(CirVal)) -> Result(CirVal, EvalError)
+evalPureOracle = (id, args) =>
+  if isConcurrencyOracle(id) then
+    Err(UnsupportedConcurrencyOracle(id))
+  else
+    match (evalIntAndFloatOracle(id, args)) {
+      @Some(res) => res,
+      @None =>
+        match (evalFixedIntOracle(id, args)) {
+          @Some(res) => res,
+          @None =>
+            match (evalCharAndStringOracle(id, args)) {
+              @Some(res) => res,
+              @None =>
+                match (evalNatArraySeedOracle(id, args)) {
+                  @Some(res) => res,
+                  @None => Err(UnknownOracle(id))
+                }
+            }
+        }
+    }
+
+// Virtual IO mode (pure, deterministic, for std:test)
+
+VirtualIoState = {
+  args: List(String),
+  stdinLines: List(String),
+  stdout: List(String),
+  stderr: List(String),
+  exitCode: Maybe(Int),
+  envVars: Maps.Map(String, String),
+  currentTimeMs: Int,
+  nextRandom: Int,
+  nextHandleId: Int,
+  closedHandles: Sets.Set(Int),
+  virtualReaders: Maps.Map(Int, List(String)),
+  virtualWriters: Maps.Map(Int, List(String))
+}
+
+VirtualOracleRes = choice {
+  MkVirtualOracleRes(val: CirVal, io: VirtualIoState)
+}
+
+VirtualReaderReg = { id: Int, handle: CirVal, io: VirtualIoState }
+
+VirtualWriterReg = { id: Int, handle: CirVal, io: VirtualIoState }
+
+emptyVirtualIo: (List(String), List(String)) -> VirtualIoState
+emptyVirtualIo = (args, stdinLines) => {
+  args = args,
+  stdinLines = stdinLines,
+  stdout = [],
+  stderr = [],
+  exitCode = None,
+  envVars = Maps.empty(),
+  currentTimeMs = 0,
+  nextRandom = 0,
+  nextHandleId = 1,
+  closedHandles = Sets.empty(),
+  virtualReaders = Maps.empty(),
+  virtualWriters = Maps.empty()
+}
+
+registerVirtualReader: (List(String), VirtualIoState) -> VirtualReaderReg
+registerVirtualReader = (lines, io) =>
+  let id = io.nextHandleId in
+  let nextIo: VirtualIoState = {
+    args = io.args,
+    stdinLines = io.stdinLines,
+    stdout = io.stdout,
+    stderr = io.stderr,
+    exitCode = io.exitCode,
+    envVars = io.envVars,
+    currentTimeMs = io.currentTimeMs,
+    nextRandom = io.nextRandom,
+    nextHandleId = id + 1,
+    closedHandles = io.closedHandles,
+    virtualReaders = Maps.insert(io.virtualReaders, id, lines),
+    virtualWriters = io.virtualWriters
+  } in
+  { id = id, handle = VHandle(HReader(id)), io = nextIo }
+
+registerVirtualWriter: VirtualIoState -> VirtualWriterReg
+registerVirtualWriter = io =>
+  let id = io.nextHandleId in
+  let nextIo: VirtualIoState = {
+    args = io.args,
+    stdinLines = io.stdinLines,
+    stdout = io.stdout,
+    stderr = io.stderr,
+    exitCode = io.exitCode,
+    envVars = io.envVars,
+    currentTimeMs = io.currentTimeMs,
+    nextRandom = io.nextRandom,
+    nextHandleId = id + 1,
+    closedHandles = io.closedHandles,
+    virtualReaders = io.virtualReaders,
+    virtualWriters = Maps.insert(io.virtualWriters, id, [])
+  } in
+  { id = id, handle = VHandle(HWriter(id)), io = nextIo }
+
+withStdout: (VirtualIoState, String) -> VirtualIoState
+withStdout = (io, chunk) => {
+  args = io.args,
+  stdinLines = io.stdinLines,
+  stdout = append(io.stdout, [chunk]),
+  stderr = io.stderr,
+  exitCode = io.exitCode,
+  envVars = io.envVars,
+  currentTimeMs = io.currentTimeMs,
+  nextRandom = io.nextRandom,
+  nextHandleId = io.nextHandleId,
+  closedHandles = io.closedHandles,
+  virtualReaders = io.virtualReaders,
+  virtualWriters = io.virtualWriters
+}
+
+withStderr: (VirtualIoState, String) -> VirtualIoState
+withStderr = (io, chunk) => {
+  args = io.args,
+  stdinLines = io.stdinLines,
+  stdout = io.stdout,
+  stderr = append(io.stderr, [chunk]),
+  exitCode = io.exitCode,
+  envVars = io.envVars,
+  currentTimeMs = io.currentTimeMs,
+  nextRandom = io.nextRandom,
+  nextHandleId = io.nextHandleId,
+  closedHandles = io.closedHandles,
+  virtualReaders = io.virtualReaders,
+  virtualWriters = io.virtualWriters
+}
+
+withStdinLines: (VirtualIoState, List(String)) -> VirtualIoState
+withStdinLines = (io, lines) => {
+  args = io.args,
+  stdinLines = lines,
+  stdout = io.stdout,
+  stderr = io.stderr,
+  exitCode = io.exitCode,
+  envVars = io.envVars,
+  currentTimeMs = io.currentTimeMs,
+  nextRandom = io.nextRandom,
+  nextHandleId = io.nextHandleId,
+  closedHandles = io.closedHandles,
+  virtualReaders = io.virtualReaders,
+  virtualWriters = io.virtualWriters
+}
+
+withExitCode: (VirtualIoState, Int) -> VirtualIoState
+withExitCode = (io, code) => {
+  args = io.args,
+  stdinLines = io.stdinLines,
+  stdout = io.stdout,
+  stderr = io.stderr,
+  exitCode = Some(code),
+  envVars = io.envVars,
+  currentTimeMs = io.currentTimeMs,
+  nextRandom = io.nextRandom,
+  nextHandleId = io.nextHandleId,
+  closedHandles = io.closedHandles,
+  virtualReaders = io.virtualReaders,
+  virtualWriters = io.virtualWriters
+}
+
+withNextRandom: (VirtualIoState, Int) -> VirtualIoState
+withNextRandom = (io, nextRand) => {
+  args = io.args,
+  stdinLines = io.stdinLines,
+  stdout = io.stdout,
+  stderr = io.stderr,
+  exitCode = io.exitCode,
+  envVars = io.envVars,
+  currentTimeMs = io.currentTimeMs,
+  nextRandom = nextRand,
+  nextHandleId = io.nextHandleId,
+  closedHandles = io.closedHandles,
+  virtualReaders = io.virtualReaders,
+  virtualWriters = io.virtualWriters
+}
+
+withReaderLines: (VirtualIoState, Int, List(String)) -> VirtualIoState
+withReaderLines = (io, id, lines) => {
+  args = io.args,
+  stdinLines = io.stdinLines,
+  stdout = io.stdout,
+  stderr = io.stderr,
+  exitCode = io.exitCode,
+  envVars = io.envVars,
+  currentTimeMs = io.currentTimeMs,
+  nextRandom = io.nextRandom,
+  nextHandleId = io.nextHandleId,
+  closedHandles = io.closedHandles,
+  virtualReaders = Maps.insert(io.virtualReaders, id, lines),
+  virtualWriters = io.virtualWriters
+}
+
+withWriterChunks: (VirtualIoState, Int, List(String)) -> VirtualIoState
+withWriterChunks = (io, id, chunks) => {
+  args = io.args,
+  stdinLines = io.stdinLines,
+  stdout = io.stdout,
+  stderr = io.stderr,
+  exitCode = io.exitCode,
+  envVars = io.envVars,
+  currentTimeMs = io.currentTimeMs,
+  nextRandom = io.nextRandom,
+  nextHandleId = io.nextHandleId,
+  closedHandles = io.closedHandles,
+  virtualReaders = io.virtualReaders,
+  virtualWriters = Maps.insert(io.virtualWriters, id, chunks)
+}
+
+withClosedHandle: (VirtualIoState, Int) -> VirtualIoState
+withClosedHandle = (io, id) => {
+  args = io.args,
+  stdinLines = io.stdinLines,
+  stdout = io.stdout,
+  stderr = io.stderr,
+  exitCode = io.exitCode,
+  envVars = io.envVars,
+  currentTimeMs = io.currentTimeMs,
+  nextRandom = io.nextRandom,
+  nextHandleId = io.nextHandleId,
+  closedHandles = Sets.insert(io.closedHandles, id),
+  virtualReaders = Maps.delete(io.virtualReaders, id),
+  virtualWriters = Maps.delete(io.virtualWriters, id)
+}
+
+checkVirtualOpen: (VirtualIoState, Int) -> Result(Unit, EvalError)
+checkVirtualOpen = (io, id) =>
+  if Sets.member(io.closedHandles, id) then Err(UseAfterRelease(id)) else Ok({})
+
+releaseHandleVirtual: (CirVal, VirtualIoState) ->
+  Result(VirtualIoState, EvalError)
+releaseHandleVirtual = (val, io) =>
+  match (val) {
+    @VHandle(@HReader(id)) | @VHandle(@HWriter(id)) =>
+      let @Ok(_) = checkVirtualOpen(io, id) else! @Err(e) => Err(e) in
+      Ok(withClosedHandle(io, id)),
+    _ => Ok(io)
+  }
+
+virtualFsUnsupported: (String, VirtualIoState) ->
+  Result(VirtualOracleRes, EvalError)
+virtualFsUnsupported = (path, io) =>
+  let errVal = ioErrorToCirVal(
+    IoFailure("virtual mode has no filesystem: " + path)
+  ) in
+  Ok(
+    MkVirtualOracleRes(VRecord([resultToCirVal(Err(errVal)), VHandle(HIO)]), io)
+  )
+
+evalEffectOracleVirtual: (String, List(CirVal), VirtualIoState) ->
+  Result(VirtualOracleRes, EvalError)
+evalEffectOracleVirtual = (id, args, io) =>
+  if isConcurrencyOracle(id) then
+    Err(UnsupportedConcurrencyOracle(id))
+  else
+    match (id) {
+      "std:osStart" =>
+        let @Ok(w) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectWorld(id, HOSWorldReady, w)
+          else! @Err(e) => Err(e) in
+        let rec = VRecord([
+          VHandle(HOSWorldRunning),
+          VHandle(HIO),
+          stringListToCirVal(io.args)
+        ]) in
+        Ok(MkVirtualOracleRes(rec, io)),
+      "std:osPrint" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(text) = expectString(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([VUnit, VHandle(HIO)]),
+            withStdout(io, text)
+          )
+        ),
+      "std:osPrintLine" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(text) = expectString(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([VUnit, VHandle(HIO)]),
+            withStdout(io, text + "\n")
+          )
+        ),
+      "std:osPrintErr" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(text) = expectString(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([VUnit, VHandle(HIO)]),
+            withStderr(io, text)
+          )
+        ),
+      "std:osPrintLineErr" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(text) = expectString(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([VUnit, VHandle(HIO)]),
+            withStderr(io, text + "\n")
+          )
+        ),
+      "std:osReadLine" =>
+        let @Ok(ioTok) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, ioTok) else! @Err(e) => Err(e) in
+        match (io.stdinLines) {
+          @[] =>
+            Ok(
+              MkVirtualOracleRes(
+                VRecord([readLineToCirVal(Eof), VHandle(HIO)]),
+                io
+              )
+            ),
+          @[line, ...rest] =>
+            Ok(
+              MkVirtualOracleRes(
+                VRecord([readLineToCirVal(Line(line)), VHandle(HIO)]),
+                withStdinLines(io, rest)
+              )
+            )
+        },
+      "std:osExit" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectWorld(id, HOSWorldRunning, p.a)
+          else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        Ok(MkVirtualOracleRes(VHandle(HOSWorldDone), withExitCode(io, 0))),
+      "std:osExitWithCode" =>
+        let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectWorld(id, HOSWorldRunning, t.a)
+          else! @Err(e) => Err(e) in
+        let @Ok(code) = expectInt(id, t.b) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, t.c) else! @Err(e) => Err(e) in
+        if code < 0 || code > 255 then
+          Err(
+            InvalidArgument(
+              id,
+              "exitWithCode requires an exit code between 0 and 255"
+            )
+          )
+        else
+          Ok(MkVirtualOracleRes(VHandle(HOSWorldDone), withExitCode(io, code))),
+      "std:osExitFailure" =>
+        let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectWorld(id, HOSWorldRunning, t.a)
+          else! @Err(e) => Err(e) in
+        let @Ok(code) = expectInt(id, t.b) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, t.c) else! @Err(e) => Err(e) in
+        if code < 1 || code > 255 then
+          Err(
+            InvalidArgument(
+              id,
+              "exitFailure requires an exit code between 1 and 255"
+            )
+          )
+        else
+          Ok(MkVirtualOracleRes(VHandle(HOSWorldDone), withExitCode(io, code))),
+      "std:osGetEnv" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(name) = expectString(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        let found = mapMaybe(Maps.lookup(io.envVars, name), s => VString(s)) in
+        Ok(
+          MkVirtualOracleRes(VRecord([maybeToCirVal(found), VHandle(HIO)]), io)
+        ),
+      "std:osCurrentTimeMillis" =>
+        let @Ok(ioTok) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, ioTok) else! @Err(e) => Err(e) in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([VInt(io.currentTimeMs), VHandle(HIO)]),
+            io
+          )
+        ),
+      "std:osRandomInt" =>
+        let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+        let @Ok(lo) = expectInt(id, t.a) else! @Err(e) => Err(e) in
+        let @Ok(hi) = expectInt(id, t.b) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, t.c) else! @Err(e) => Err(e) in
+        if lo > hi then
+          Err(InvalidArgument(id, "randomInt lower bound exceeds upper bound"))
+        else
+          let span = hi - lo + 1 in
+          let value = lo + Ints.abs(io.nextRandom) % span in
+          Ok(
+            MkVirtualOracleRes(
+              VRecord([VInt(value), VHandle(HIO)]),
+              withNextRandom(io, io.nextRandom + 1)
+            )
+          ),
+      "std:osStdin" =>
+        let @Ok(ioTok) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, ioTok) else! @Err(e) => Err(e) in
+        let reg = registerVirtualReader(
+          io.stdinLines,
+          withStdinLines(io, [])
+        ) in
+        Ok(MkVirtualOracleRes(VRecord([reg.handle, VHandle(HIO)]), reg.io)),
+      "std:osStdout" | "std:osStderr" =>
+        let @Ok(ioTok) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, ioTok) else! @Err(e) => Err(e) in
+        let reg = registerVirtualWriter(io) in
+        Ok(MkVirtualOracleRes(VRecord([reg.handle, VHandle(HIO)]), reg.io)),
+      "std:osOpenRead" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(path) = expectString(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        let errVal = ioErrorToCirVal(NotFound("virtual mode: " + path)) in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([openReaderErrVal(errVal), VHandle(HIO)]),
+            io
+          )
+        ),
+      "std:osOpenWrite" | "std:osOpenAppend" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(path) = expectString(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        let errVal = ioErrorToCirVal(
+          IoFailure("virtual mode has no filesystem: " + path)
+        ) in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([openWriterErrVal(errVal), VHandle(HIO)]),
+            io
+          )
+        ),
+      "std:osReadFile" | "std:osExists" | "std:osListDir" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(path) = expectString(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        virtualFsUnsupported(path, io),
+      "std:osWriteFile" | "std:osAppendFile" =>
+        let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+        let @Ok(path) = expectString(id, t.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectString(id, t.b) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, t.c) else! @Err(e) => Err(e) in
+        virtualFsUnsupported(path, io),
+      "std:readerReadLine" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(hid) = expectReaderId(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        let @Ok(_) = checkVirtualOpen(io, hid) else! @Err(e) => Err(e) in
+        let @Some(lines) = Maps.lookup(io.virtualReaders, hid)
+          else Err(InvalidArgument(id, "unknown reader handle " + show(hid))) in
+        match (lines) {
+          @[] =>
+            Ok(
+              MkVirtualOracleRes(
+                VRecord([
+                  readLineToCirVal(Eof),
+                  VHandle(HReader(hid)),
+                  VHandle(HIO)
+                ]),
+                io
+              )
+            ),
+          @[line, ...rest] =>
+            Ok(
+              MkVirtualOracleRes(
+                VRecord([
+                  readLineToCirVal(Line(line)),
+                  VHandle(HReader(hid)),
+                  VHandle(HIO)
+                ]),
+                withReaderLines(io, hid, rest)
+              )
+            )
+        },
+      "std:readerReadAll" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(hid) = expectReaderId(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        let @Ok(_) = checkVirtualOpen(io, hid) else! @Err(e) => Err(e) in
+        let @Some(lines) = Maps.lookup(io.virtualReaders, hid)
+          else Err(InvalidArgument(id, "unknown reader handle " + show(hid))) in
+        let text = Strings.join(lines, "\n") in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([
+              resultToCirVal(Ok(VString(text))),
+              VHandle(HReader(hid)),
+              VHandle(HIO)
+            ]),
+            withReaderLines(io, hid, [])
+          )
+        ),
+      "std:readerReadAllLines" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(hid) = expectReaderId(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        let @Ok(_) = checkVirtualOpen(io, hid) else! @Err(e) => Err(e) in
+        let @Some(lines) = Maps.lookup(io.virtualReaders, hid)
+          else Err(InvalidArgument(id, "unknown reader handle " + show(hid))) in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([
+              resultToCirVal(Ok(stringListToCirVal(lines))),
+              VHandle(HReader(hid)),
+              VHandle(HIO)
+            ]),
+            withReaderLines(io, hid, [])
+          )
+        ),
+      "std:readerClose" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(hid) = expectReaderId(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        let @Ok(_) = checkVirtualOpen(io, hid) else! @Err(e) => Err(e) in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([resultToCirVal(Ok(VUnit)), VHandle(HIO)]),
+            withClosedHandle(io, hid)
+          )
+        ),
+      "std:writerWriteString" =>
+        let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+        let @Ok(hid) = expectWriterId(id, t.a) else! @Err(e) => Err(e) in
+        let @Ok(text) = expectString(id, t.b) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, t.c) else! @Err(e) => Err(e) in
+        let @Ok(_) = checkVirtualOpen(io, hid) else! @Err(e) => Err(e) in
+        let @Some(chunks) = Maps.lookup(io.virtualWriters, hid)
+          else Err(InvalidArgument(id, "unknown writer handle " + show(hid))) in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([
+              resultToCirVal(Ok(VUnit)),
+              VHandle(HWriter(hid)),
+              VHandle(HIO)
+            ]),
+            withWriterChunks(io, hid, append(chunks, [text]))
+          )
+        ),
+      "std:writerWriteLine" =>
+        let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+        let @Ok(hid) = expectWriterId(id, t.a) else! @Err(e) => Err(e) in
+        let @Ok(text) = expectString(id, t.b) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, t.c) else! @Err(e) => Err(e) in
+        let @Ok(_) = checkVirtualOpen(io, hid) else! @Err(e) => Err(e) in
+        let @Some(chunks) = Maps.lookup(io.virtualWriters, hid)
+          else Err(InvalidArgument(id, "unknown writer handle " + show(hid))) in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([
+              resultToCirVal(Ok(VUnit)),
+              VHandle(HWriter(hid)),
+              VHandle(HIO)
+            ]),
+            withWriterChunks(io, hid, append(chunks, [text + "\n"]))
+          )
+        ),
+      "std:writerFlush" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(hid) = expectWriterId(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        let @Ok(_) = checkVirtualOpen(io, hid) else! @Err(e) => Err(e) in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([
+              resultToCirVal(Ok(VUnit)),
+              VHandle(HWriter(hid)),
+              VHandle(HIO)
+            ]),
+            io
+          )
+        ),
+      "std:writerClose" =>
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(hid) = expectWriterId(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+        let @Ok(_) = checkVirtualOpen(io, hid) else! @Err(e) => Err(e) in
+        Ok(
+          MkVirtualOracleRes(
+            VRecord([resultToCirVal(Ok(VUnit)), VHandle(HIO)]),
+            withClosedHandle(io, hid)
+          )
+        ),
+      _ => Err(UnknownOracle(id))
+    }
+
+// Real Host IO mode (threading affine IO and affine HandleList)
+
+HandleList <- choice {
+  HNil,
+  HReader(id: Int, reader: affine Reader, rest: affine HandleList),
+  HWriter(id: Int, writer: affine Writer, rest: affine HandleList)
+}
+
+TakeReaderRes = choice {
+  FoundReader(reader: affine Reader, rest: affine HandleList),
+  MissingReader(rest: affine HandleList)
+}
+
+TakeWriterRes = choice {
+  FoundWriter(writer: affine Writer, rest: affine HandleList),
+  MissingWriter(rest: affine HandleList)
+}
+
+takeReader: (Int, affine HandleList) -> TakeReaderRes
+takeReader <-
+  (_, @HNil) => MissingReader(HNil)
+  <| (targetId, @HReader(id, reader, rest)) =>
+    if id == targetId then
+      FoundReader(reader, rest)
+    else
+      match (takeReader(targetId, rest)) {
+        @FoundReader(found, newRest) =>
+          FoundReader(found, HReader(id, reader, newRest)),
+        @MissingReader(newRest) => MissingReader(HReader(id, reader, newRest))
+      }
+  <| (targetId, @HWriter(id, writer, rest)) =>
+    match (takeReader(targetId, rest)) {
+      @FoundReader(found, newRest) =>
+        FoundReader(found, HWriter(id, writer, newRest)),
+      @MissingReader(newRest) => MissingReader(HWriter(id, writer, newRest))
+    }
+
+takeWriter: (Int, affine HandleList) -> TakeWriterRes
+takeWriter <-
+  (_, @HNil) => MissingWriter(HNil)
+  <| (targetId, @HWriter(id, writer, rest)) =>
+    if id == targetId then
+      FoundWriter(writer, rest)
+    else
+      match (takeWriter(targetId, rest)) {
+        @FoundWriter(found, newRest) =>
+          FoundWriter(found, HWriter(id, writer, newRest)),
+        @MissingWriter(newRest) => MissingWriter(HWriter(id, writer, newRest))
+      }
+  <| (targetId, @HReader(id, reader, rest)) =>
+    match (takeWriter(targetId, rest)) {
+      @FoundWriter(found, newRest) =>
+        FoundWriter(found, HReader(id, reader, newRest)),
+      @MissingWriter(newRest) => MissingWriter(HReader(id, reader, newRest))
+    }
+
+closeAllHandles: (affine HandleList, affine IO) -> affine IO
+closeAllHandles <-
+  (@HNil, io) => io
+  <| (@HReader(_, reader, rest), io) =>
+    let r = os.reader.close(reader, io) in
+    closeAllHandles(rest, r.io)
+  <| (@HWriter(_, writer, rest), io) =>
+    let r = os.writer.close(writer, io) in
+    closeAllHandles(rest, r.io)
+
+RealMeta = {
+  args: List(String),
+  exitCode: Maybe(Int),
+  nextHandleId: Int,
+  closedHandles: Sets.Set(Int)
+}
+
+metaWithExit: (RealMeta, Int) -> RealMeta
+metaWithExit = (m, code) => {
+  args = m.args,
+  exitCode = Some(code),
+  nextHandleId = m.nextHandleId,
+  closedHandles = m.closedHandles
+}
+
+metaWithNextId: (RealMeta, Int) -> RealMeta
+metaWithNextId = (m, nextId) => {
+  args = m.args,
+  exitCode = m.exitCode,
+  nextHandleId = nextId,
+  closedHandles = m.closedHandles
+}
+
+metaWithClosed: (RealMeta, Int) -> RealMeta
+metaWithClosed = (m, hid) => {
+  args = m.args,
+  exitCode = m.exitCode,
+  nextHandleId = m.nextHandleId,
+  closedHandles = Sets.insert(m.closedHandles, hid)
+}
+
+RealIoState = choice {
+  MkRealIoState(io: affine IO, handles: affine HandleList, meta: RealMeta)
+}
+
+RealOracleRes = choice {
+  MkRealOracleRes(outcome: Result(CirVal, EvalError), state: affine RealIoState)
+}
+
+RealExitRes = choice {
+  MkRealExitRes(exitCode: Maybe(Int), state: affine RealIoState)
+}
+
+makeRealIoState: (affine IO, List(String)) -> affine RealIoState
+makeRealIoState = (io, args) =>
+  MkRealIoState(
+    io,
+    HNil,
+    {
+      args = args,
+      exitCode = None,
+      nextHandleId = 1,
+      closedHandles = Sets.empty()
+    }
+  )
+
+realIoExitCode: affine RealIoState -> RealExitRes
+realIoExitCode = state =>
+  let @MkRealIoState(io, handles, meta) = state in
+  MkRealExitRes(meta.exitCode, MkRealIoState(io, handles, meta))
+
+unwrapRealIo: affine RealIoState -> affine IO
+unwrapRealIo = state =>
+  let @MkRealIoState(io, handles, _) = state in
+  closeAllHandles(handles, io)
+
+realErr: (EvalError, affine RealIoState) -> RealOracleRes
+realErr = (err, state) => MkRealOracleRes(Err(err), state)
+
+realOk: (CirVal, affine RealIoState) -> RealOracleRes
+realOk = (val, state) => MkRealOracleRes(Ok(val), state)
+
+releaseHandleReal: (CirVal, affine RealIoState) -> RealOracleRes
+releaseHandleReal = (val, state) =>
+  let @MkRealIoState(io, handles, meta) = state in
+  match (val) {
+    @VHandle(@HReader(hid)) =>
+      if Sets.member(meta.closedHandles, hid) then
+        realErr(UseAfterRelease(hid), MkRealIoState(io, handles, meta))
+      else
+        match (takeReader(hid, handles)) {
+          @FoundReader(reader, rest) =>
+            let r = os.reader.close(reader, io) in
+            realOk(VUnit, MkRealIoState(r.io, rest, metaWithClosed(meta, hid))),
+          @MissingReader(rest) =>
+            realOk(VUnit, MkRealIoState(io, rest, metaWithClosed(meta, hid)))
+        },
+    @VHandle(@HWriter(hid)) =>
+      if Sets.member(meta.closedHandles, hid) then
+        realErr(UseAfterRelease(hid), MkRealIoState(io, handles, meta))
+      else
+        match (takeWriter(hid, handles)) {
+          @FoundWriter(writer, rest) =>
+            let r = os.writer.close(writer, io) in
+            realOk(VUnit, MkRealIoState(r.io, rest, metaWithClosed(meta, hid))),
+          @MissingWriter(rest) =>
+            realOk(VUnit, MkRealIoState(io, rest, metaWithClosed(meta, hid)))
+        },
+    _ => realOk(VUnit, MkRealIoState(io, handles, meta))
+  }
+
+parseStringIo: (String, List(CirVal)) -> Result(String, EvalError)
+parseStringIo = (id, args) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(s) = expectString(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+  Ok(s)
+
+parseString2Io: (String, List(CirVal)) ->
+  Result({ a: String, b: String }, EvalError)
+parseString2Io = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectString(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectString(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(_) = expectIO(id, t.c) else! @Err(e) => Err(e) in
+  Ok({ a = a, b = b })
+
+parseReaderIo: (String, List(CirVal), Sets.Set(Int)) -> Result(Int, EvalError)
+parseReaderIo = (id, args, closed) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(hid) = expectReaderId(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+  if Sets.member(closed, hid) then Err(UseAfterRelease(hid)) else Ok(hid)
+
+parseWriterIo: (String, List(CirVal), Sets.Set(Int)) -> Result(Int, EvalError)
+parseWriterIo = (id, args, closed) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(hid) = expectWriterId(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+  if Sets.member(closed, hid) then Err(UseAfterRelease(hid)) else Ok(hid)
+
+parseWriterTextIo: (String, List(CirVal), Sets.Set(Int)) ->
+  Result({ hid: Int, text: String }, EvalError)
+parseWriterTextIo = (id, args, closed) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(hid) = expectWriterId(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(text) = expectString(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(_) = expectIO(id, t.c) else! @Err(e) => Err(e) in
+  if Sets.member(closed, hid) then
+    Err(UseAfterRelease(hid))
+  else
+    Ok({ hid = hid, text = text })
+
+parseRangeIo: (String, List(CirVal)) -> Result({ lo: Int, hi: Int }, EvalError)
+parseRangeIo = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(lo) = expectInt(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(hi) = expectInt(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(_) = expectIO(id, t.c) else! @Err(e) => Err(e) in
+  if lo > hi then
+    Err(InvalidArgument(id, "randomInt lower bound exceeds upper bound"))
+  else
+    Ok({ lo = lo, hi = hi })
+
+parseExitCodeArgs: (String, List(CirVal), Int) -> Result(Int, EvalError)
+parseExitCodeArgs = (id, args, minCode) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(_) = expectWorld(id, HOSWorldRunning, t.a) else! @Err(e) => Err(e) in
+  let @Ok(code) = expectInt(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(_) = expectIO(id, t.c) else! @Err(e) => Err(e) in
+  if code < minCode || code > 255 then
+    Err(
+      InvalidArgument(
+        id,
+        "exit code must be between " + show(minCode) + " and 255"
+      )
+    )
+  else
+    Ok(code)
+
+evalRealConsoleAndEnv: (
+  String,
+  List(CirVal),
+  affine IO,
+  affine HandleList,
+  RealMeta
+) -> RealOracleRes
+evalRealConsoleAndEnv = (id, args, io, handles, meta) =>
+  match (id) {
+    "std:osStart" =>
+      match (
+        let @Ok(w) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        expectWorld(id, HOSWorldReady, w)
+      ) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(_) =>
+          let val = VRecord([
+            VHandle(HOSWorldRunning),
+            VHandle(HIO),
+            stringListToCirVal(meta.args)
+          ]) in
+          realOk(val, MkRealIoState(io, handles, meta))
+      },
+    "std:osPrint" =>
+      match (parseStringIo(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(text) =>
+          let r = os.print(text, io) in
+          realOk(
+            VRecord([VUnit, VHandle(HIO)]),
+            MkRealIoState(r.io, handles, meta)
+          )
+      },
+    "std:osPrintLine" =>
+      match (parseStringIo(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(text) =>
+          let r = os.println(text, io) in
+          realOk(
+            VRecord([VUnit, VHandle(HIO)]),
+            MkRealIoState(r.io, handles, meta)
+          )
+      },
+    "std:osPrintErr" =>
+      match (parseStringIo(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(text) =>
+          let r = os.printErr(text, io) in
+          realOk(
+            VRecord([VUnit, VHandle(HIO)]),
+            MkRealIoState(r.io, handles, meta)
+          )
+      },
+    "std:osPrintLineErr" =>
+      match (parseStringIo(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(text) =>
+          let r = os.printlnErr(text, io) in
+          realOk(
+            VRecord([VUnit, VHandle(HIO)]),
+            MkRealIoState(r.io, handles, meta)
+          )
+      },
+    "std:osReadLine" =>
+      match (
+        let @Ok(ioTok) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        expectIO(id, ioTok)
+      ) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(_) =>
+          let r = os.readLine(io) in
+          realOk(
+            VRecord([readLineToCirVal(r.result), VHandle(HIO)]),
+            MkRealIoState(r.io, handles, meta)
+          )
+      },
+    "std:osRandomInt" =>
+      match (parseRangeIo(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(range) =>
+          let r = os.randomInt(range.lo, range.hi, io) in
+          realOk(
+            VRecord([VInt(r.result), VHandle(HIO)]),
+            MkRealIoState(r.io, handles, meta)
+          )
+      },
+    "std:osExit" =>
+      match (
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectWorld(id, HOSWorldRunning, p.a)
+          else! @Err(e) => Err(e) in
+        expectIO(id, p.b)
+      ) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(_) =>
+          realOk(
+            VHandle(HOSWorldDone),
+            MkRealIoState(io, handles, metaWithExit(meta, 0))
+          )
+      },
+    "std:osExitWithCode" =>
+      match (parseExitCodeArgs(id, args, 0)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(code) =>
+          realOk(
+            VHandle(HOSWorldDone),
+            MkRealIoState(io, handles, metaWithExit(meta, code))
+          )
+      },
+    "std:osExitFailure" =>
+      match (parseExitCodeArgs(id, args, 1)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(code) =>
+          realOk(
+            VHandle(HOSWorldDone),
+            MkRealIoState(io, handles, metaWithExit(meta, code))
+          )
+      },
+    "std:osGetEnv" =>
+      match (parseStringIo(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(name) =>
+          let r = os.getEnv(name, io) in
+          let val = maybeToCirVal(mapMaybe(r.result, s => VString(s))) in
+          realOk(
+            VRecord([val, VHandle(HIO)]),
+            MkRealIoState(r.io, handles, meta)
+          )
+      },
+    "std:osCurrentTimeMillis" =>
+      match (
+        let @Ok(ioTok) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        expectIO(id, ioTok)
+      ) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(_) =>
+          let r = os.currentTimeMillis(io) in
+          realOk(
+            VRecord([VInt(r.result), VHandle(HIO)]),
+            MkRealIoState(r.io, handles, meta)
+          )
+      },
+    "std:osExists" =>
+      match (parseStringIo(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(path) =>
+          let r = os.exists(path, io) in
+          realOk(
+            VRecord([boolResultToCirVal(r.result), VHandle(HIO)]),
+            MkRealIoState(r.io, handles, meta)
+          )
+      },
+    "std:osListDir" =>
+      match (parseStringIo(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(path) =>
+          let r = os.listDir(path, io) in
+          realOk(
+            VRecord([stringListResultToCirVal(r.result), VHandle(HIO)]),
+            MkRealIoState(r.io, handles, meta)
+          )
+      },
+    "std:osReadFile" =>
+      match (parseStringIo(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(path) =>
+          let r = os.readFile(path, io) in
+          realOk(
+            VRecord([stringResultToCirVal(r.result), VHandle(HIO)]),
+            MkRealIoState(r.io, handles, meta)
+          )
+      },
+    "std:osWriteFile" =>
+      match (parseString2Io(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(req) =>
+          let r = os.writeFile(req.a, req.b, io) in
+          realOk(
+            VRecord([unitResultToCirVal(r.result), VHandle(HIO)]),
+            MkRealIoState(r.io, handles, meta)
+          )
+      },
+    "std:osAppendFile" =>
+      match (parseString2Io(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(req) =>
+          let r = os.appendFile(req.a, req.b, io) in
+          realOk(
+            VRecord([unitResultToCirVal(r.result), VHandle(HIO)]),
+            MkRealIoState(r.io, handles, meta)
+          )
+      },
+    _ => realErr(UnknownOracle(id), MkRealIoState(io, handles, meta))
+  }
+
+evalRealStreams: (
+  String,
+  List(CirVal),
+  affine IO,
+  affine HandleList,
+  RealMeta
+) -> RealOracleRes
+evalRealStreams = (id, args, io, handles, meta) =>
+  match (id) {
+    "std:osStdin" =>
+      match (
+        let @Ok(ioTok) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        expectIO(id, ioTok)
+      ) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(_) =>
+          let r = os.stdin(io) in
+          let hid = meta.nextHandleId in
+          realOk(
+            VRecord([VHandle(HReader(hid)), VHandle(HIO)]),
+            MkRealIoState(
+              r.io,
+              HReader(hid, r.reader, handles),
+              metaWithNextId(meta, hid + 1)
+            )
+          )
+      },
+    "std:osStdout" =>
+      match (
+        let @Ok(ioTok) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        expectIO(id, ioTok)
+      ) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(_) =>
+          let r = os.stdout(io) in
+          let hid = meta.nextHandleId in
+          realOk(
+            VRecord([VHandle(HWriter(hid)), VHandle(HIO)]),
+            MkRealIoState(
+              r.io,
+              HWriter(hid, r.writer, handles),
+              metaWithNextId(meta, hid + 1)
+            )
+          )
+      },
+    "std:osStderr" =>
+      match (
+        let @Ok(ioTok) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        expectIO(id, ioTok)
+      ) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(_) =>
+          let r = os.stderr(io) in
+          let hid = meta.nextHandleId in
+          realOk(
+            VRecord([VHandle(HWriter(hid)), VHandle(HIO)]),
+            MkRealIoState(
+              r.io,
+              HWriter(hid, r.writer, handles),
+              metaWithNextId(meta, hid + 1)
+            )
+          )
+      },
+    "std:osOpenRead" =>
+      match (parseStringIo(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(path) =>
+          let r = os.openRead(path, io) in
+          match (r.result) {
+            @OpenedReader(reader) =>
+              let hid = meta.nextHandleId in
+              realOk(
+                VRecord([openReaderOkVal(hid), VHandle(HIO)]),
+                MkRealIoState(
+                  r.io,
+                  HReader(hid, reader, handles),
+                  metaWithNextId(meta, hid + 1)
+                )
+              ),
+            @OpenReaderFailed(err) =>
+              realOk(
+                VRecord([openReaderErrVal(ioErrorToCirVal(err)), VHandle(HIO)]),
+                MkRealIoState(r.io, handles, meta)
+              )
+          }
+      },
+    "std:osOpenWrite" =>
+      match (parseStringIo(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(path) =>
+          let r = os.openWrite(path, io) in
+          match (r.result) {
+            @OpenedWriter(writer) =>
+              let hid = meta.nextHandleId in
+              realOk(
+                VRecord([openWriterOkVal(hid), VHandle(HIO)]),
+                MkRealIoState(
+                  r.io,
+                  HWriter(hid, writer, handles),
+                  metaWithNextId(meta, hid + 1)
+                )
+              ),
+            @OpenWriterFailed(err) =>
+              realOk(
+                VRecord([openWriterErrVal(ioErrorToCirVal(err)), VHandle(HIO)]),
+                MkRealIoState(r.io, handles, meta)
+              )
+          }
+      },
+    "std:osOpenAppend" =>
+      match (parseStringIo(id, args)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(path) =>
+          let r = os.openAppend(path, io) in
+          match (r.result) {
+            @OpenedWriter(writer) =>
+              let hid = meta.nextHandleId in
+              realOk(
+                VRecord([openWriterOkVal(hid), VHandle(HIO)]),
+                MkRealIoState(
+                  r.io,
+                  HWriter(hid, writer, handles),
+                  metaWithNextId(meta, hid + 1)
+                )
+              ),
+            @OpenWriterFailed(err) =>
+              realOk(
+                VRecord([openWriterErrVal(ioErrorToCirVal(err)), VHandle(HIO)]),
+                MkRealIoState(r.io, handles, meta)
+              )
+          }
+      },
+    "std:readerReadLine" =>
+      match (parseReaderIo(id, args, meta.closedHandles)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(hid) =>
+          match (takeReader(hid, handles)) {
+            @MissingReader(rest) =>
+              realErr(
+                InvalidArgument(id, "unknown reader handle " + show(hid)),
+                MkRealIoState(io, rest, meta)
+              ),
+            @FoundReader(reader, rest) =>
+              let r = os.reader.readLine(reader, io) in
+              realOk(
+                VRecord([
+                  readLineToCirVal(r.result),
+                  VHandle(HReader(hid)),
+                  VHandle(HIO)
+                ]),
+                MkRealIoState(r.io, HReader(hid, r.reader, rest), meta)
+              )
+          }
+      },
+    "std:readerReadAll" =>
+      match (parseReaderIo(id, args, meta.closedHandles)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(hid) =>
+          match (takeReader(hid, handles)) {
+            @MissingReader(rest) =>
+              realErr(
+                InvalidArgument(id, "unknown reader handle " + show(hid)),
+                MkRealIoState(io, rest, meta)
+              ),
+            @FoundReader(reader, rest) =>
+              let r = os.reader.readAll(reader, io) in
+              realOk(
+                VRecord([
+                  stringResultToCirVal(r.result),
+                  VHandle(HReader(hid)),
+                  VHandle(HIO)
+                ]),
+                MkRealIoState(r.io, HReader(hid, r.reader, rest), meta)
+              )
+          }
+      },
+    "std:readerReadAllLines" =>
+      match (parseReaderIo(id, args, meta.closedHandles)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(hid) =>
+          match (takeReader(hid, handles)) {
+            @MissingReader(rest) =>
+              realErr(
+                InvalidArgument(id, "unknown reader handle " + show(hid)),
+                MkRealIoState(io, rest, meta)
+              ),
+            @FoundReader(reader, rest) =>
+              let r = os.reader.readAllLines(reader, io) in
+              realOk(
+                VRecord([
+                  stringListResultToCirVal(r.result),
+                  VHandle(HReader(hid)),
+                  VHandle(HIO)
+                ]),
+                MkRealIoState(r.io, HReader(hid, r.reader, rest), meta)
+              )
+          }
+      },
+    "std:readerClose" =>
+      match (parseReaderIo(id, args, meta.closedHandles)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(hid) =>
+          match (takeReader(hid, handles)) {
+            @MissingReader(rest) =>
+              realErr(
+                InvalidArgument(id, "unknown reader handle " + show(hid)),
+                MkRealIoState(io, rest, meta)
+              ),
+            @FoundReader(reader, rest) =>
+              let r = os.reader.close(reader, io) in
+              realOk(
+                VRecord([unitResultToCirVal(r.result), VHandle(HIO)]),
+                MkRealIoState(r.io, rest, metaWithClosed(meta, hid))
+              )
+          }
+      },
+    "std:writerWriteString" =>
+      match (parseWriterTextIo(id, args, meta.closedHandles)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(req) =>
+          match (takeWriter(req.hid, handles)) {
+            @MissingWriter(rest) =>
+              realErr(
+                InvalidArgument(id, "unknown writer handle " + show(req.hid)),
+                MkRealIoState(io, rest, meta)
+              ),
+            @FoundWriter(writer, rest) =>
+              let r = os.writer.writeString(writer, req.text, io) in
+              realOk(
+                VRecord([
+                  unitResultToCirVal(r.result),
+                  VHandle(HWriter(req.hid)),
+                  VHandle(HIO)
+                ]),
+                MkRealIoState(r.io, HWriter(req.hid, r.writer, rest), meta)
+              )
+          }
+      },
+    "std:writerWriteLine" =>
+      match (parseWriterTextIo(id, args, meta.closedHandles)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(req) =>
+          match (takeWriter(req.hid, handles)) {
+            @MissingWriter(rest) =>
+              realErr(
+                InvalidArgument(id, "unknown writer handle " + show(req.hid)),
+                MkRealIoState(io, rest, meta)
+              ),
+            @FoundWriter(writer, rest) =>
+              let r = os.writer.writeLine(writer, req.text, io) in
+              realOk(
+                VRecord([
+                  unitResultToCirVal(r.result),
+                  VHandle(HWriter(req.hid)),
+                  VHandle(HIO)
+                ]),
+                MkRealIoState(r.io, HWriter(req.hid, r.writer, rest), meta)
+              )
+          }
+      },
+    "std:writerFlush" =>
+      match (parseWriterIo(id, args, meta.closedHandles)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(hid) =>
+          match (takeWriter(hid, handles)) {
+            @MissingWriter(rest) =>
+              realErr(
+                InvalidArgument(id, "unknown writer handle " + show(hid)),
+                MkRealIoState(io, rest, meta)
+              ),
+            @FoundWriter(writer, rest) =>
+              let r = os.writer.flush(writer, io) in
+              realOk(
+                VRecord([
+                  unitResultToCirVal(r.result),
+                  VHandle(HWriter(hid)),
+                  VHandle(HIO)
+                ]),
+                MkRealIoState(r.io, HWriter(hid, r.writer, rest), meta)
+              )
+          }
+      },
+    "std:writerClose" =>
+      match (parseWriterIo(id, args, meta.closedHandles)) {
+        @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+        @Ok(hid) =>
+          match (takeWriter(hid, handles)) {
+            @MissingWriter(rest) =>
+              realErr(
+                InvalidArgument(id, "unknown writer handle " + show(hid)),
+                MkRealIoState(io, rest, meta)
+              ),
+            @FoundWriter(writer, rest) =>
+              let r = os.writer.close(writer, io) in
+              realOk(
+                VRecord([unitResultToCirVal(r.result), VHandle(HIO)]),
+                MkRealIoState(r.io, rest, metaWithClosed(meta, hid))
+              )
+          }
+      },
+    _ => realErr(UnknownOracle(id), MkRealIoState(io, handles, meta))
+  }
+
+evalEffectOracleReal: (String, List(CirVal), affine RealIoState) ->
+  RealOracleRes
+evalEffectOracleReal = (id, args, state) =>
+  if isConcurrencyOracle(id) then
+    realErr(UnsupportedConcurrencyOracle(id), state)
+  else
+    let @MkRealIoState(io, handles, meta) = state in
+    match (id) {
+      "std:osStdin" | "std:osStdout" | "std:osStderr" | "std:osOpenRead" | "std:osOpenWrite" | "std:osOpenAppend" | "std:readerReadLine" | "std:readerReadAll" | "std:readerReadAllLines" | "std:readerClose" | "std:writerWriteString" | "std:writerWriteLine" | "std:writerFlush" | "std:writerClose" =>
+        evalRealStreams(id, args, io, handles, meta),
+      _ => evalRealConsoleAndEnv(id, args, io, handles, meta)
+    }
+
+export {
+  HandleKind,
+  CirVal,
+  EvalError,
+  VirtualIoState,
+  VirtualOracleRes,
+  VirtualReaderReg,
+  VirtualWriterReg,
+  HandleList,
+  RealMeta,
+  RealIoState,
+  RealOracleRes,
+  RealExitRes,
+  boolToCirVal,
+  cirValToBool,
+  unitToCirVal,
+  maybeToCirVal,
+  resultToCirVal,
+  listToCirVal,
+  stringListToCirVal,
+  ioErrorToCirVal,
+  readLineToCirVal,
+  makeCtorVal,
+  isConcurrencyOracle,
+  isEffectOracle,
+  isPureOracle,
+  pureOracleIds,
+  effectOracleIds,
+  concurrencyOracleIds,
+  evalPureOracle,
+  emptyVirtualIo,
+  registerVirtualReader,
+  registerVirtualWriter,
+  evalEffectOracleVirtual,
+  releaseHandleVirtual,
+  makeRealIoState,
+  evalEffectOracleReal,
+  releaseHandleReal,
+  realIoExitCode,
+  unwrapRealIo
+}

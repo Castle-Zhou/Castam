@@ -1,0 +1,775 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  testIO,
+  expectEq,
+  expectTrue,
+  expectAll
+} = import("std:test")
+Floats = import("std:float")
+Maps = import("std:map")
+Sets = import("std:set")
+@{ CtorTag } = import("erased/ast")
+@{
+  HandleKind,
+  CirVal,
+  EvalError,
+  VirtualIoState,
+  VirtualOracleRes,
+  RealOracleRes,
+  RealExitRes,
+  boolToCirVal,
+  cirValToBool,
+  maybeToCirVal,
+  resultToCirVal,
+  listToCirVal,
+  stringListToCirVal,
+  ioErrorToCirVal,
+  readLineToCirVal,
+  makeCtorVal,
+  isConcurrencyOracle,
+  isEffectOracle,
+  isPureOracle,
+  pureOracleIds,
+  effectOracleIds,
+  concurrencyOracleIds,
+  evalPureOracle,
+  emptyVirtualIo,
+  registerVirtualReader,
+  registerVirtualWriter,
+  evalEffectOracleVirtual,
+  releaseHandleVirtual,
+  makeRealIoState,
+  evalEffectOracleReal,
+  releaseHandleReal,
+  realIoExitCode,
+  unwrapRealIo
+} = import("cir/oracle")
+import impl "cir/oracle"
+
+expectPureOk: (String, List(CirVal), String) -> TestResult
+expectPureOk = (id, args, expected) =>
+  match (evalPureOracle(id, args)) {
+    @Ok(v) => expectEq(show(v), expected),
+    @Err(e) => expectEq("Err(" + show(e) + ")", expected)
+  }
+
+expectPureErr: (String, List(CirVal), String) -> TestResult
+expectPureErr = (id, args, expected) =>
+  match (evalPureOracle(id, args)) {
+    @Ok(v) => expectEq("Ok(" + show(v) + ")", expected),
+    @Err(e) => expectEq(show(e), expected)
+  }
+
+mkVect: List(CirVal) -> CirVal
+mkVect <-
+  @[] => VCtor(UnitTag, Some("Nil"), None, [])
+  <| @[h, ...t] => VCtor(UnitTag, Some("Cons"), None, [h, mkVect(t)])
+
+mkCharList: List(Char) -> CirVal
+mkCharList = cs => listToCirVal(map(cs, c => VChar(c)))
+
+withEnv: (VirtualIoState, String, String) -> VirtualIoState
+withEnv = (io, k, v) => {
+  args = io.args,
+  stdinLines = io.stdinLines,
+  stdout = io.stdout,
+  stderr = io.stderr,
+  exitCode = io.exitCode,
+  envVars = Maps.insert(io.envVars, k, v),
+  currentTimeMs = io.currentTimeMs,
+  nextRandom = io.nextRandom,
+  nextHandleId = io.nextHandleId,
+  closedHandles = io.closedHandles,
+  virtualReaders = io.virtualReaders,
+  virtualWriters = io.virtualWriters
+}
+
+withTimeAndRand: (VirtualIoState, Int, Int) -> VirtualIoState
+withTimeAndRand = (io, timeMs, randSeed) => {
+  args = io.args,
+  stdinLines = io.stdinLines,
+  stdout = io.stdout,
+  stderr = io.stderr,
+  exitCode = io.exitCode,
+  envVars = io.envVars,
+  currentTimeMs = timeMs,
+  nextRandom = randSeed,
+  nextHandleId = io.nextHandleId,
+  closedHandles = io.closedHandles,
+  virtualReaders = io.virtualReaders,
+  virtualWriters = io.virtualWriters
+}
+
+realOutcomeLabel: Result(CirVal, EvalError) -> String
+realOutcomeLabel =
+  @Ok(v) => "Ok(" + show(v) + ")"
+  <| @Err(e) => "Err(" + show(e) + ")"
+
+tests: List(Test)
+tests = [
+  suite(
+    "cir/oracle",
+    [
+      test(
+        "inventory counts and classification",
+        () =>
+          expectAll([
+            expectEq(natToInt(length(pureOracleIds)), 163),
+            expectEq(natToInt(length(effectOracleIds)), 38),
+            expectEq(natToInt(length(concurrencyOracleIds)), 7),
+            expectTrue(isPureOracle("std:addInt")),
+            expectTrue(isPureOracle("std:seedNext")),
+            expectTrue(isEffectOracle("std:osPrintLine")),
+            expectTrue(isEffectOracle("std:spawn")),
+            expectTrue(isConcurrencyOracle("std:spawn")),
+            expectTrue(isConcurrencyOracle("std:channelRecv")),
+            expectTrue(!isConcurrencyOracle("std:osPrintLine"))
+          ])
+      ),
+      test(
+        "makeCtorVal normalizes Nat, Fin, Bool, and generic constructors",
+        () =>
+          let @Ok(n0) = makeCtorVal(
+            UnitTag,
+            Some("Z"),
+            Some("std:Nat:ctor:Z"),
+            []
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(n1) = makeCtorVal(
+            UnitTag,
+            Some("S"),
+            Some("std:Nat:ctor:S"),
+            [n0]
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(n2) = makeCtorVal(
+            UnitTag,
+            Some("S"),
+            Some("std:Nat:ctor:S"),
+            [n1]
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(f0) = makeCtorVal(
+            UnitTag,
+            Some("FZ"),
+            Some("std:Fin:ctor:FZ"),
+            []
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(f1) = makeCtorVal(
+            UnitTag,
+            Some("FS"),
+            Some("std:Fin:ctor:FS"),
+            [f0]
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(bt) = makeCtorVal(
+            StrTag("std:True"),
+            Some("True"),
+            Some("std:True"),
+            []
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(bf) = makeCtorVal(
+            StrTag("std:False"),
+            Some("False"),
+            Some("std:False"),
+            []
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(btTag) = makeCtorVal(
+            StrTag("std:True"),
+            Some("True"),
+            None,
+            []
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(gen) = makeCtorVal(IntTag(1), Some("Some"), None, [VInt(7)])
+            else! @Err(e) => expectEq(show(e), "ok") in
+          expectAll([
+            expectEq(show(n0), "Nat(0)"),
+            expectEq(show(n2), "Nat(2)"),
+            expectEq(show(f0), "Fin(0)"),
+            expectEq(show(f1), "Fin(1)"),
+            expectEq(show(bt), "True"),
+            expectEq(show(bf), "False"),
+            expectEq(show(btTag), "True"),
+            expectEq(cirValToBool(boolToCirVal(True)), Some(True)),
+            expectEq(cirValToBool(boolToCirVal(False)), Some(False)),
+            expectEq(cirValToBool(n0), None),
+            expectEq(show(gen), "Some(7)")
+          ])
+      ),
+      test(
+        "ADT helper tags match impl/cl",
+        () =>
+          expectAll([
+            expectEq(show(maybeToCirVal(None)), "None"),
+            expectEq(show(maybeToCirVal(Some(VInt(5)))), "Some(5)"),
+            expectEq(show(resultToCirVal(Err(VString("bad")))), "Err(\"bad\")"),
+            expectEq(show(resultToCirVal(Ok(VUnit))), "Ok(())"),
+            expectEq(
+              show(ioErrorToCirVal(InvalidPath("x"))),
+              "InvalidPath(\"x\")"
+            ),
+            expectEq(show(ioErrorToCirVal(IoFailure("x"))), "IoFailure(\"x\")"),
+            expectEq(show(ioErrorToCirVal(NotFound("x"))), "NotFound(\"x\")"),
+            expectEq(
+              show(ioErrorToCirVal(PermissionDenied("x"))),
+              "PermissionDenied(\"x\")"
+            ),
+            expectEq(show(readLineToCirVal(Eof)), "Eof"),
+            expectEq(
+              show(readLineToCirVal(Failed(NotFound("a")))),
+              "Failed(NotFound(\"a\"))"
+            ),
+            expectEq(show(readLineToCirVal(Line("hi"))), "Line(\"hi\")")
+          ])
+      ),
+      test(
+        "Int pure oracles including div/mod by zero, parse, show, and measure",
+        () =>
+          expectAll([
+            expectPureOk("std:addInt", [VInt(2), VInt(3)], "5"),
+            expectPureOk("std:mulInt", [VInt(-4), VInt(5)], "-20"),
+            expectPureOk("std:negInt", [VInt(9)], "-9"),
+            expectPureOk("std:divInt", [VInt(7), VInt(2)], "3"),
+            expectPureOk("std:modInt", [VInt(7), VInt(2)], "1"),
+            expectPureOk("std:eqInt", [VInt(4), VInt(4)], "True"),
+            expectPureOk("std:ltInt", [VInt(4), VInt(3)], "False"),
+            expectPureOk("std:showInt", [VInt(-42)], "\"-42\""),
+            expectPureOk("std:intParse", [VString("123")], "Some(123)"),
+            expectPureOk("std:intParse", [VString("nope")], "None"),
+            expectPureOk("std:decPositive", [VInt(5)], "Yes(())"),
+            expectPureOk("std:decPositive", [VInt(0)], "No(())"),
+            expectPureOk("std:intMeasure", [VInt(-3)], "Nat(0)"),
+            expectPureOk("std:intMeasure", [VInt(8)], "Nat(8)"),
+            expectPureOk("std:intMeasureStep", [VInt(8)], "()"),
+            expectPureErr(
+              "std:divInt",
+              [VInt(1), VInt(0)],
+              "division by zero in std:divInt"
+            ),
+            expectPureErr(
+              "std:modInt",
+              [VInt(1), VInt(0)],
+              "division by zero in std:modInt"
+            )
+          ])
+      ),
+      test(
+        "fixed-width integer wrap-around and div-by-zero",
+        () =>
+          expectAll([
+            expectPureOk("std:intToInt8", [VInt(128)], "-128"),
+            expectPureOk("std:addInt8", [VInt(120), VInt(10)], "-126"),
+            expectPureOk("std:int8ToInt", [VInt(-1)], "-1"),
+            expectPureOk("std:showInt8", [VInt(255)], "\"-1\""),
+            expectPureOk("std:intToUInt8", [VInt(-1)], "255"),
+            expectPureOk("std:addUInt8", [VInt(250), VInt(10)], "4"),
+            expectPureOk("std:ltUInt8", [VInt(200), VInt(10)], "False"),
+            expectPureOk("std:intToInt16", [VInt(32768)], "-32768"),
+            expectPureOk("std:intToUInt16", [VInt(-1)], "65535"),
+            expectPureOk("std:intToInt32", [VInt(2147483648)], "-2147483648"),
+            expectPureOk("std:intToUInt32", [VInt(-1)], "4294967295"),
+            expectPureOk("std:addInt64", [VInt(10), VInt(20)], "30"),
+            expectPureOk("std:intToUInt64", [VInt(-1)], "18446744073709551615"),
+            expectPureErr(
+              "std:divInt8",
+              [VInt(5), VInt(256)],
+              "division by zero in std:divInt8"
+            ),
+            expectPureErr(
+              "std:modUInt8",
+              [VInt(5), VInt(0)],
+              "division by zero in std:modUInt8"
+            )
+          ])
+      ),
+      test(
+        "Float, Float32, and floatToBits/bitsToFloat round-trip",
+        () =>
+          let bits = Floats.toBits(3.5) in
+          let inf = Floats.fromBits(9218868437227405312) in
+          expectAll([
+            expectPureOk("std:addFloat", [VFloat(1.5), VFloat(2.0)], "3.5"),
+            expectPureOk("std:mulFloat", [VFloat(2.5), VFloat(4.0)], "10.0"),
+            expectPureOk("std:negFloat", [VFloat(1.25)], "-1.25"),
+            expectPureOk("std:divFloat", [VFloat(7.0), VFloat(2.0)], "3.5"),
+            expectPureOk("std:eqFloat", [VFloat(2.0), VFloat(2.0)], "True"),
+            expectPureOk("std:ltFloat", [VFloat(1.0), VFloat(2.0)], "True"),
+            expectPureOk("std:floatFromInt", [VInt(7)], "7.0"),
+            expectPureOk("std:floatFloor", [VFloat(2.9)], "2"),
+            expectPureOk("std:floatCeil", [VFloat(2.1)], "3"),
+            expectPureOk("std:floatRound", [VFloat(2.5)], "2"),
+            expectPureOk("std:floatParse", [VString("1.5")], "Some(1.5)"),
+            expectPureOk("std:floatParse", [VString("xyz")], "None"),
+            expectPureOk("std:floatToBits", [VFloat(3.5)], show(bits)),
+            expectPureOk("std:bitsToFloat", [VInt(bits)], "3.5"),
+            expectPureErr(
+              "std:bitsToFloat",
+              [VInt(-1)],
+              "invalid argument in std:bitsToFloat: bitsToFloat requires an integer in [0, 2^64 - 1]"
+            ),
+            expectPureErr(
+              "std:floatFloor",
+              [VFloat(inf)],
+              "invalid argument in std:floatFloor: floatFloor requires a finite Float"
+            ),
+            expectPureOk(
+              "std:formatFloatFixed",
+              [VFloat(3.14159), VNat(2)],
+              "\"3.14\""
+            ),
+            expectPureOk("std:addFloat32", [VFloat(1.5), VFloat(2.5)], "4.0"),
+            expectPureOk("std:float32FromInt", [VInt(3)], "3.0"),
+            expectPureOk("std:floatToFloat32", [VFloat(1.5)], "1.5"),
+            expectPureOk("std:float32ToFloat", [VFloat(1.5)], "1.5")
+          ])
+      ),
+      test(
+        "Char and String pure oracles",
+        () =>
+          expectAll([
+            expectPureOk("std:eqChar", [VChar('a'), VChar('a')], "True"),
+            expectPureOk("std:ltChar", [VChar('a'), VChar('b')], "True"),
+            expectPureOk("std:showChar", [VChar('x')], "\"x\""),
+            expectPureOk("std:charIsDigit", [VChar('7')], "True"),
+            expectPureOk("std:charIsAlpha", [VChar('Z')], "True"),
+            expectPureOk("std:charIsSpace", [VChar(' ')], "True"),
+            expectPureOk("std:charToUpper", [VChar('a')], "'A'"),
+            expectPureOk("std:charToLower", [VChar('A')], "'a'"),
+            expectPureOk("std:charToInt", [VChar('A')], "65"),
+            expectPureOk("std:charFromInt", [VInt(65)], "Some('A')"),
+            expectPureOk("std:charFromInt", [VInt(-1)], "None"),
+            expectPureOk(
+              "std:eqString",
+              [VString("hi"), VString("hi")],
+              "True"
+            ),
+            expectPureOk("std:ltString", [VString("a"), VString("b")], "True"),
+            expectPureOk(
+              "std:concatString",
+              [VString("foo"), VString("bar")],
+              "\"foobar\""
+            ),
+            expectPureOk("std:stringLength", [VString("hello")], "Nat(5)"),
+            expectPureOk(
+              "std:stringCharAt",
+              [VString("abc"), VNat(1)],
+              "Some('b')"
+            ),
+            expectPureOk("std:stringCharAt", [VString("abc"), VNat(9)], "None"),
+            expectPureOk(
+              "std:stringToChars",
+              [VString("ab")],
+              "Cons('a', Cons('b', Nil))"
+            ),
+            expectPureOk(
+              "std:stringFromChars",
+              [mkCharList(['h', 'i'])],
+              "\"hi\""
+            ),
+            expectPureOk(
+              "std:stringSubstring",
+              [VString("abcdef"), VNat(2), VNat(3)],
+              "\"cde\""
+            ),
+            expectPureOk(
+              "std:stringSubstring",
+              [VString("abc"), VNat(10), VNat(5)],
+              "\"\""
+            ),
+            expectPureOk(
+              "std:stringLines",
+              [VString("a\nb")],
+              "Cons(\"a\", Cons(\"b\", Nil))"
+            ),
+            expectPureOk(
+              "std:stringWords",
+              [VString("  hi  there ")],
+              "Cons(\"hi\", Cons(\"there\", Nil))"
+            ),
+            expectPureOk(
+              "std:stringSplit",
+              [VString("a,b,c"), VString(",")],
+              "Cons(\"a\", Cons(\"b\", Cons(\"c\", Nil)))"
+            ),
+            expectPureOk(
+              "std:stringJoin",
+              [stringListToCirVal(["a", "b", "c"]), VString("-")],
+              "\"a-b-c\""
+            ),
+            expectPureOk("std:stringTrim", [VString("  ok  ")], "\"ok\""),
+            expectPureOk(
+              "std:stringStartsWith",
+              [VString("castam"), VString("cas")],
+              "True"
+            ),
+            expectPureOk(
+              "std:stringEndsWith",
+              [VString("castam"), VString("tam")],
+              "True"
+            ),
+            expectPureOk("std:stringToUpper", [VString("ab")], "\"AB\""),
+            expectPureOk("std:stringToLower", [VString("AB")], "\"ab\""),
+            expectPureOk(
+              "std:stringContains",
+              [VString("castam"), VString("sta")],
+              "True"
+            )
+          ])
+      ),
+      test(
+        "Nat, Fin, Array, and Seed pure oracles",
+        () =>
+          let arr = VArray([VInt(10), VInt(20), VInt(30)]) in
+          let vect = mkVect([VInt(10), VInt(20)]) in
+          let @Ok(seedVal) = evalPureOracle("std:seedFromInt", [VInt(42)])
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(seedStep) = evalPureOracle("std:seedNext", [seedVal])
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let seedOk = match (seedStep) {
+            @VRecord(@[@VInt(_), @VSeed(_)]) => True,
+            _ => False
+          } in
+          expectAll([
+            expectPureOk("std:plus", [VNat(2), VNat(5)], "Nat(7)"),
+            expectPureOk("std:mulNat", [VNat(3), VNat(4)], "Nat(12)"),
+            expectPureOk("std:eqNat", [VNat(4), VNat(4)], "True"),
+            expectPureOk("std:lessNat", [VNat(2), VNat(5)], "True"),
+            expectPureOk("std:natSub", [VNat(2), VNat(5)], "Nat(0)"),
+            expectPureOk("std:natSub", [VNat(5), VNat(2)], "Nat(3)"),
+            expectPureOk("std:natToInt", [VNat(9)], "9"),
+            expectPureOk("std:finToInt", [VNat(4), VFin(2)], "2"),
+            expectPureOk("std:finToInt", [VNat(0), VFin(0)], "0"),
+            expectPureOk(
+              "std:integerToFin",
+              [VInt(2), VNat(4)],
+              "Some(Fin(2))"
+            ),
+            expectPureOk("std:integerToFin", [VInt(4), VNat(4)], "None"),
+            expectPureOk("std:half", [VNat(7)], "Nat(3)"),
+            expectPureOk("std:isOdd", [VNat(7)], "True"),
+            expectPureOk("std:pred", [VNat(0)], "None"),
+            expectPureOk("std:pred", [VNat(3)], "Some(Nat(2))"),
+            expectPureOk("std:arrayFromVect", [vect], "[10, 20]"),
+            expectPureOk(
+              "std:arrayToVect",
+              [arr],
+              "Cons(10, Cons(20, Cons(30, Nil)))"
+            ),
+            expectPureOk("std:arrayAt", [arr, VFin(1)], "20"),
+            expectPureErr(
+              "std:arrayAt",
+              [arr, VFin(9)],
+              "index out of bounds in std:arrayAt: 9"
+            ),
+            expectPureOk(
+              "std:arrayModify",
+              [arr, VFin(1), VInt(99)],
+              "[10, 99, 30]"
+            ),
+            expectPureOk(
+              "std:arraySlice",
+              [VNat(3), arr, VFin(1), VNat(2)],
+              "Some([20, 30])"
+            ),
+            expectPureOk(
+              "std:arraySlice",
+              [VNat(3), arr, VFin(2), VNat(2)],
+              "None"
+            ),
+            expectTrue(seedOk)
+          ])
+      ),
+      test(
+        "virtual IO console, env, time, random, and exit",
+        () =>
+          let io0 = withTimeAndRand(
+            withEnv(
+              emptyVirtualIo(["arg1", "arg2"], ["line1"]),
+              "HOME",
+              "/tmp"
+            ),
+            12345,
+            7
+          ) in
+          let @Ok(@MkVirtualOracleRes(startVal, io1)) = evalEffectOracleVirtual(
+            "std:osStart",
+            [VHandle(HOSWorldReady)],
+            io0
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(_, io2)) = evalEffectOracleVirtual(
+            "std:osPrint",
+            [VString("a"), VHandle(HIO)],
+            io1
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(_, io3)) = evalEffectOracleVirtual(
+            "std:osPrintLine",
+            [VString("b"), VHandle(HIO)],
+            io2
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(_, io4)) = evalEffectOracleVirtual(
+            "std:osPrintErr",
+            [VString("e"), VHandle(HIO)],
+            io3
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(_, io5)) = evalEffectOracleVirtual(
+            "std:osPrintLineErr",
+            [VString("f"), VHandle(HIO)],
+            io4
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(read1, io6)) = evalEffectOracleVirtual(
+            "std:osReadLine",
+            [VHandle(HIO)],
+            io5
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(read2, io7)) = evalEffectOracleVirtual(
+            "std:osReadLine",
+            [VHandle(HIO)],
+            io6
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(envHit, io8)) = evalEffectOracleVirtual(
+            "std:osGetEnv",
+            [VString("HOME"), VHandle(HIO)],
+            io7
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(timeVal, io9)) = evalEffectOracleVirtual(
+            "std:osCurrentTimeMillis",
+            [VHandle(HIO)],
+            io8
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(randVal, io10)) = evalEffectOracleVirtual(
+            "std:osRandomInt",
+            [VInt(10), VInt(14), VHandle(HIO)],
+            io9
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(doneVal, io11)) = evalEffectOracleVirtual(
+            "std:osExitWithCode",
+            [VHandle(HOSWorldRunning), VInt(3), VHandle(HIO)],
+            io10
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(_, ioExit0)) = evalEffectOracleVirtual(
+            "std:osExit",
+            [VHandle(HOSWorldRunning), VHandle(HIO)],
+            io10
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(_, ioExitFail)) = evalEffectOracleVirtual(
+            "std:osExitFailure",
+            [VHandle(HOSWorldRunning), VInt(2), VHandle(HIO)],
+            io10
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          expectAll([
+            expectEq(
+              show(startVal),
+              "{<handle OSWorld(Running)>, <handle IO>, Cons(\"arg1\", Cons(\"arg2\", Nil))}"
+            ),
+            expectEq(io11.stdout, ["a", "b\n"]),
+            expectEq(io11.stderr, ["e", "f\n"]),
+            expectEq(show(read1), "{Line(\"line1\"), <handle IO>}"),
+            expectEq(show(read2), "{Eof, <handle IO>}"),
+            expectEq(show(envHit), "{Some(\"/tmp\"), <handle IO>}"),
+            expectEq(show(timeVal), "{12345, <handle IO>}"),
+            expectEq(show(randVal), "{12, <handle IO>}"),
+            expectEq(show(doneVal), "<handle OSWorld(Done)>"),
+            expectEq(io11.exitCode, Some(3)),
+            expectEq(ioExit0.exitCode, Some(0)),
+            expectEq(ioExitFail.exitCode, Some(2))
+          ])
+      ),
+      test(
+        "virtual reader/writer handles and UseAfterRelease",
+        () =>
+          let io0 = emptyVirtualIo([], []) in
+          let rReg = registerVirtualReader(["first", "second"], io0) in
+          let wReg = registerVirtualWriter(rReg.io) in
+          let @Ok(@MkVirtualOracleRes(rLine, io1)) = evalEffectOracleVirtual(
+            "std:readerReadLine",
+            [rReg.handle, VHandle(HIO)],
+            wReg.io
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(rAll, io2)) = evalEffectOracleVirtual(
+            "std:readerReadAll",
+            [rReg.handle, VHandle(HIO)],
+            io1
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(_, io3)) = evalEffectOracleVirtual(
+            "std:writerWriteString",
+            [wReg.handle, VString("hi "), VHandle(HIO)],
+            io2
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(_, io4)) = evalEffectOracleVirtual(
+            "std:writerWriteLine",
+            [wReg.handle, VString("there"), VHandle(HIO)],
+            io3
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(@MkVirtualOracleRes(_, io5)) = evalEffectOracleVirtual(
+            "std:writerFlush",
+            [wReg.handle, VHandle(HIO)],
+            io4
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(io6) = releaseHandleVirtual(rReg.handle, io5)
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(io7) = releaseHandleVirtual(wReg.handle, io6)
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let readerErr = match (
+            evalEffectOracleVirtual(
+              "std:readerReadLine",
+              [rReg.handle, VHandle(HIO)],
+              io7
+            )
+          ) {
+            @Err(e) => show(e),
+            @Ok(_) => "unexpected ok"
+          } in
+          let writerErr = match (
+            evalEffectOracleVirtual(
+              "std:writerWriteLine",
+              [wReg.handle, VString("x"), VHandle(HIO)],
+              io7
+            )
+          ) {
+            @Err(e) => show(e),
+            @Ok(_) => "unexpected ok"
+          } in
+          let doubleReleaseErr = match (
+            releaseHandleVirtual(rReg.handle, io7)
+          ) {
+            @Err(e) => show(e),
+            @Ok(_) => "unexpected ok"
+          } in
+          let expectedChunks = Some(["hi ", "there\n"]) in
+          expectAll([
+            expectEq(
+              show(rLine),
+              "{Line(\"first\"), <handle Reader("
+                + show(rReg.id)
+                + ")>, <handle IO>}"
+            ),
+            expectEq(
+              show(rAll),
+              "{Ok(\"second\"), <handle Reader("
+                + show(rReg.id)
+                + ")>, <handle IO>}"
+            ),
+            expectEq(Maps.lookup(io5.virtualWriters, wReg.id), expectedChunks),
+            expectTrue(Sets.member(io7.closedHandles, rReg.id)),
+            expectTrue(Sets.member(io7.closedHandles, wReg.id)),
+            expectEq(readerErr, "use after release of handle " + show(rReg.id)),
+            expectEq(writerErr, "use after release of handle " + show(wReg.id)),
+            expectEq(
+              doubleReleaseErr,
+              "use after release of handle " + show(rReg.id)
+            )
+          ])
+      ),
+      test(
+        "concurrency oracles return UnsupportedConcurrencyOracle",
+        () =>
+          let io0 = emptyVirtualIo([], []) in
+          let pureErr = match (evalPureOracle("std:spawn", [])) {
+            @Err(e) => show(e),
+            @Ok(_) => "unexpected ok"
+          } in
+          let virtErr = match (
+            evalEffectOracleVirtual("std:channel", [], io0)
+          ) {
+            @Err(e) => show(e),
+            @Ok(_) => "unexpected ok"
+          } in
+          let unknownErr = match (evalPureOracle("std:noSuchOracle", [])) {
+            @Err(e) => show(e),
+            @Ok(_) => "unexpected ok"
+          } in
+          expectAll([
+            expectEq(pureErr, "unsupported concurrency oracle: std:spawn"),
+            expectEq(virtErr, "unsupported concurrency oracle: std:channel"),
+            expectEq(unknownErr, "unknown oracle: std:noSuchOracle")
+          ])
+      ),
+      testIO(
+        "real IO mode threads handles, rejects concurrency, records exit code",
+        io =>
+          let st0 = makeRealIoState(io, ["hello"]) in
+          let @MkRealOracleRes(startOut, st1) = evalEffectOracleReal(
+            "std:osStart",
+            [VHandle(HOSWorldReady)],
+            st0
+          ) in
+          let @MkRealOracleRes(concOut, st2) = evalEffectOracleReal(
+            "std:spawn",
+            [],
+            st1
+          ) in
+          let @MkRealOracleRes(stdinOut, st3) = evalEffectOracleReal(
+            "std:osStdin",
+            [VHandle(HIO)],
+            st2
+          ) in
+          let @MkRealOracleRes(relOut, st4) = releaseHandleReal(
+            VHandle(HReader(1)),
+            st3
+          ) in
+          let @MkRealOracleRes(uafOut, st5) = evalEffectOracleReal(
+            "std:readerReadLine",
+            [VHandle(HReader(1)), VHandle(HIO)],
+            st4
+          ) in
+          let @MkRealOracleRes(exitOut, st6) = evalEffectOracleReal(
+            "std:osExitWithCode",
+            [VHandle(HOSWorldRunning), VInt(7), VHandle(HIO)],
+            st5
+          ) in
+          let @MkRealExitRes(exitCode, st7) = realIoExitCode(st6) in
+          let ioFinal = unwrapRealIo(st7) in
+          let res = expectAll([
+            expectEq(
+              realOutcomeLabel(startOut),
+              "Ok({<handle OSWorld(Running)>, <handle IO>, Cons(\"hello\", Nil)})"
+            ),
+            expectEq(
+              realOutcomeLabel(concOut),
+              "Err(unsupported concurrency oracle: std:spawn)"
+            ),
+            expectEq(
+              realOutcomeLabel(stdinOut),
+              "Ok({<handle Reader(1)>, <handle IO>})"
+            ),
+            expectEq(realOutcomeLabel(relOut), "Ok(())"),
+            expectEq(
+              realOutcomeLabel(uafOut),
+              "Err(use after release of handle 1)"
+            ),
+            expectEq(realOutcomeLabel(exitOut), "Ok(<handle OSWorld(Done)>)"),
+            expectEq(exitCode, Some(7))
+          ]) in
+          { result = res, io = ioFinal }
+      )
+    ]
+  )
+]
+
+export { tests }
