@@ -1,0 +1,1030 @@
+Strings = import("std:string")
+Chars = import("std:char")
+Maps = import("std:map")
+Sets = import("std:set")
+@{ CtorTag, EntryKind } = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  JpId,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirGlobalInit,
+  CirProgram
+} = import("cir/ast")
+@{ pureOracleIds, effectOracleIds } = import("cir/oracle")
+
+// Emitter state and linear-time chunk buffer
+
+JpKind = choice { LoopJp(carriers: List(String)), LocalFnJp }
+
+LetBinding = { param: CirParam, expr: CirExpr }
+
+LetChain = { bindings: List(LetBinding), tail: CirBlock }
+
+EmitCtx = {
+  fnSym: String,
+  fnArities: Maps.Map(FnId, Int),
+  jpMap: Maps.Map(JpId, JpKind),
+  inTagbody: Bool
+}
+
+ChunkBuf = List(String)
+
+pushChunk: (ChunkBuf, String) -> ChunkBuf
+pushChunk = (buf, s) => [s, ...buf]
+
+pushChunks: (ChunkBuf, List(String)) -> ChunkBuf
+pushChunks <- (buf, chunks) =>
+  match (chunks) {
+    @[] => buf,
+    @[c, ...rest] => pushChunks([c, ...buf], rest)
+  }
+
+pushSpaceSep: (ChunkBuf, List(String), Bool) -> ChunkBuf
+pushSpaceSep <- (buf, items, needSpace) =>
+  match (items) {
+    @[] => buf,
+    @[h, ...t] =>
+      let next = if needSpace then
+        pushChunks(buf, [" ", h])
+      else
+        pushChunk(buf, h) in
+      pushSpaceSep(next, t, True)
+  }
+
+pushIndent: (ChunkBuf, Int) -> ChunkBuf
+pushIndent <- (buf, depth) =>
+  if depth <= 0 then buf else pushIndent(pushChunk(buf, "  "), depth - 1)
+
+pushNewlineIndent: (ChunkBuf, Int) -> ChunkBuf
+pushNewlineIndent = (buf, depth) => pushIndent(pushChunk(buf, "\n"), depth)
+
+pushIgnorable: (ChunkBuf, List(String)) -> ChunkBuf
+pushIgnorable = (buf, names) =>
+  match (names) {
+    @[] => buf,
+    _ =>
+      buf
+        |> `pushChunk(_, "(declare (ignorable ")`
+        |> `pushSpaceSep(_, names, False)`
+        |> `pushChunk(_, "))")`
+  }
+
+pushOptionalIgnorable: (ChunkBuf, Int, List(String)) -> ChunkBuf
+pushOptionalIgnorable = (buf, indent, names) =>
+  match (names) {
+    @[] => buf,
+    _ => buf |> `pushNewlineIndent(_, indent)` |> `pushIgnorable(_, names)`
+  }
+
+listLenInt: <A: Type>(List(A)) -> Int
+listLenInt = xs => natToInt(lengthList(xs))
+
+withTagbody: (EmitCtx, Bool) -> EmitCtx
+withTagbody = (ctx, inTagbody) => {
+  fnSym = ctx.fnSym,
+  fnArities = ctx.fnArities,
+  jpMap = ctx.jpMap,
+  inTagbody = inTagbody
+}
+
+withJp: (EmitCtx, JpId, JpKind) -> EmitCtx
+withJp = (ctx, jpId, kind) => {
+  fnSym = ctx.fnSym,
+  fnArities = ctx.fnArities,
+  jpMap = Maps.insert(ctx.jpMap, jpId, kind),
+  inTagbody = ctx.inTagbody
+}
+
+// Oracle mapping synchronized with cir/oracle inventories
+
+knownOracleIds: Sets.Set(String)
+knownOracleIds = Sets.union(
+  Sets.fromList(pureOracleIds),
+  Sets.fromList(effectOracleIds)
+)
+
+oracleToClOp: String -> Maybe(String)
+oracleToClOp = id =>
+  if Sets.member(knownOracleIds, id) && Strings.startsWith(id, "std:") then
+    let suffixLen = natSub(Strings.length(id), 4) in
+    Some("cir-rt:op-" + Strings.substring(id, 4, suffixLen))
+  else
+    None
+
+// Pure-ASCII symbol, string, char, and atom formatting
+
+escapeWithSpecialAcc: (List(Char), Char, List(Char)) -> List(Char)
+escapeWithSpecialAcc <- (chars, special, revAcc) =>
+  match (chars) {
+    @[] => reverse(revAcc),
+    @[c, ...rest] =>
+      if c == '\\' || c == special then
+        escapeWithSpecialAcc(rest, special, [c, '\\', ...revAcc])
+      else
+        escapeWithSpecialAcc(rest, special, [c, ...revAcc])
+  }
+
+escapeClSymbol: String -> String
+escapeClSymbol = s =>
+  Strings.fromChars(escapeWithSpecialAcc(Strings.toChars(s), '|', []))
+
+fnSym: FnId -> String
+fnSym = id => "|fn:" + escapeClSymbol(id) + "|"
+
+globalSym: String -> String
+globalSym = id => "|g:" + escapeClSymbol(id) + "|"
+
+varName: VarId -> String
+varName = id => "v" + show(id)
+
+paramVarNames: List(CirParam) -> List(String)
+paramVarNames = params => map(params, p => varName(p.id))
+
+isPrintableAsciiChar: Char -> Bool
+isPrintableAsciiChar = c =>
+  let code = Chars.toInt(c) in
+  code >= 32 && code <= 126
+
+allPrintableAsciiChars: List(Char) -> Bool
+allPrintableAsciiChars <-
+  @[] => True
+  <| @[c, ...rest] => isPrintableAsciiChar(c) && allPrintableAsciiChars(rest)
+
+charCodeStringsAcc: (List(Char), List(String)) -> List(String)
+charCodeStringsAcc <- (chars, revAcc) =>
+  match (chars) {
+    @[] => reverse(revAcc),
+    @[c, ...rest] => charCodeStringsAcc(rest, [show(Chars.toInt(c)), ...revAcc])
+  }
+
+emitClString: String -> String
+emitClString = s =>
+  let chars = Strings.toChars(s) in
+  if allPrintableAsciiChars(chars) then
+    "\"" + Strings.fromChars(escapeWithSpecialAcc(chars, '"', [])) + "\""
+  else
+    "(load-time-value (cir-rt:codes->string '("
+      + Strings.join(charCodeStringsAcc(chars, []), " ")
+      + ")) t)"
+
+emitClChar: Char -> String
+emitClChar = c =>
+  let code = Chars.toInt(c) in
+  if code == 32 then
+    "#\\Space"
+  else if code == 10 then
+    "#\\Newline"
+  else if code == 9 then
+    "#\\Tab"
+  else if code == 13 then
+    "#\\Return"
+  else if code >= 33 && code <= 126 then
+    "#\\" + Strings.fromChars([c])
+  else
+    "#.(code-char " + show(code) + ")"
+
+emitTag: CtorTag -> String
+emitTag =
+  @IntTag(n) => show(n)
+  <| @StrTag(s) => emitClString(s)
+  <| @UnitTag => "nil"
+
+emitMaybeStr: Maybe(String) -> String
+emitMaybeStr = @Some(s) => emitClString(s) <| @None => "nil"
+
+emitAtom: CirAtom -> String
+emitAtom =
+  @AVar(id) => varName(id)
+  <| @ALit(@LitUnit) => "cir-rt:+unit+"
+  <| @ALit(@LitBool(@True)) => "t"
+  <| @ALit(@LitBool(@False)) => "nil"
+  <| @ALit(@LitChar(c)) => emitClChar(c)
+  <| @ALit(@LitInt(n)) => show(n)
+  <| @ALit(@LitNat(n)) => show(n)
+  <| @ALit(@LitFin(n)) => show(n)
+  <| @ALit(@LitFloatBits(bits)) =>
+    "(load-time-value (cir-rt:bits->float " + show(bits) + ") t)"
+  <| @ALit(@LitString(s)) => emitClString(s)
+
+pushAtoms: (ChunkBuf, List(CirAtom), Bool) -> ChunkBuf
+pushAtoms <- (buf, atoms, needSpace) =>
+  match (atoms) {
+    @[] => buf,
+    @[a, ...rest] =>
+      let next = if needSpace then
+        pushChunks(buf, [" ", emitAtom(a)])
+      else
+        pushChunk(buf, emitAtom(a)) in
+      pushAtoms(next, rest, True)
+  }
+
+// Expression emission
+
+isStrTag: (CtorTag, String) -> Bool
+isStrTag = (tag, expected) =>
+  match (tag) {
+    @StrTag(s) => s == expected,
+    _ => False
+  }
+
+isCtorIdent: (CtorTag, Maybe(String), String) -> Bool
+isCtorIdent = (tag, uniqueId, target) =>
+  uniqueId == Some(target) || isStrTag(tag, target)
+
+makeClosureParamsAcc: (Int, Int, List(String)) -> List(String)
+makeClosureParamsAcc <- (idx, count, revAcc) =>
+  if idx >= count then
+    reverse(revAcc)
+  else
+    makeClosureParamsAcc(idx + 1, count, ["c" + show(idx), ...revAcc])
+
+emitDirectCallToBuf: (ChunkBuf, FnId, List(CirAtom)) -> ChunkBuf
+emitDirectCallToBuf = (buf, fnId, args) =>
+  buf
+    |> `pushChunks(_, ["(", fnSym(fnId)])`
+    |> `pushAtoms(_, args, True)`
+    |> `pushChunk(_, ")")`
+
+emitIndirectCallToBuf: (ChunkBuf, CirAtom, List(CirAtom)) -> ChunkBuf
+emitIndirectCallToBuf = (buf, callee, args) =>
+  buf
+    |> `pushChunks(_, ["(funcall ", emitAtom(callee)])`
+    |> `pushAtoms(_, args, True)`
+    |> `pushChunk(_, ")")`
+
+isEmpty: <A: Type>(List(A)) -> Bool
+isEmpty = @[] => True <| _ => False
+
+pushCtorSlots: (ChunkBuf, List(CirAtom)) -> ChunkBuf
+pushCtorSlots = (buf, args) =>
+  match (args) {
+    @[] => pushChunk(buf, "cir-rt:+empty-slots+"),
+    _ =>
+      buf
+        |> `pushChunk(_, "(vector ")`
+        |> `pushAtoms(_, args, False)`
+        |> `pushChunk(_, ")")`
+  }
+
+pushOracleArgList: (ChunkBuf, List(CirAtom)) -> ChunkBuf
+pushOracleArgList = (buf, args) =>
+  match (args) {
+    @[] => pushChunk(buf, " nil"),
+    _ =>
+      buf
+        |> `pushChunk(_, " (list ")`
+        |> `pushAtoms(_, args, False)`
+        |> `pushChunk(_, ")")`
+  }
+
+emitBoxedCtorToBuf: (
+  ChunkBuf,
+  CtorTag,
+  Maybe(String),
+  Maybe(String),
+  List(CirAtom)
+) -> ChunkBuf
+emitBoxedCtorToBuf = (buf, tag, name, uniqueId, args) =>
+  buf
+    |> `pushChunks(
+      _,
+      [
+        "(cir-rt:make-ctor ",
+        emitTag(tag),
+        " ",
+        emitMaybeStr(name),
+        " ",
+        emitMaybeStr(uniqueId),
+        " "
+      ]
+    )`
+    |> `pushCtorSlots(_, args)`
+    |> `pushChunk(_, ")")`
+
+emitMakeCtorToBuf: (
+  ChunkBuf,
+  CtorTag,
+  Maybe(String),
+  Maybe(String),
+  List(CirAtom)
+) -> ChunkBuf
+emitMakeCtorToBuf = (buf, tag, name, uniqueId, args) =>
+  if isCtorIdent(tag, uniqueId, "std:True") && isEmpty(args) then
+    pushChunk(buf, "t")
+  else if isCtorIdent(tag, uniqueId, "std:False") && isEmpty(args) then
+    pushChunk(buf, "nil")
+  else if (uniqueId == Some("std:Nat:ctor:Z")
+    || uniqueId == Some("std:Fin:ctor:FZ"))
+    && isEmpty(args) then
+    pushChunk(buf, "0")
+  else if uniqueId == Some("std:Nat:ctor:S")
+    || uniqueId == Some("std:Fin:ctor:FS") then
+    match (args) {
+      @[x] => pushChunks(buf, ["(1+ ", emitAtom(x), ")"]),
+      _ => emitBoxedCtorToBuf(buf, tag, name, uniqueId, args)
+    }
+  else
+    emitBoxedCtorToBuf(buf, tag, name, uniqueId, args)
+
+emitExprToBuf: (ChunkBuf, EmitCtx, CirExpr) -> ChunkBuf
+emitExprToBuf = (buf, ctx, expr) =>
+  match (expr) {
+    @EAtom(atom) => pushChunk(buf, emitAtom(atom)),
+    @EMakeCtor(tag, name, uniqueId, args) =>
+      emitMakeCtorToBuf(buf, tag, name, uniqueId, args),
+    @EMakeRecord(@[]) => pushChunk(buf, "cir-rt:+unit+"),
+    @EMakeRecord(args) =>
+      buf
+        |> `pushChunk(_, "(vector ")`
+        |> `pushAtoms(_, args, False)`
+        |> `pushChunk(_, ")")`,
+    @EProj(obj, slot, _) =>
+      pushChunks(buf, ["(svref ", emitAtom(obj), " ", show(slot), ")"]),
+    @EMakeClosure(fnId, env) =>
+      let envLen = listLenInt(env) in
+      let totalArity = match (Maps.lookup(ctx.fnArities, fnId)) {
+        @Some(arity) => arity,
+        @None => envLen
+      } in
+      let rem = if totalArity > envLen then totalArity - envLen else 0 in
+      let closureParams = makeClosureParamsAcc(0, rem, []) in
+      buf
+        |> `pushChunk(_, "(lambda (")`
+        |> `pushSpaceSep(_, closureParams, False)`
+        |> `pushChunks(_, [") (", fnSym(fnId)])`
+        |> `pushAtoms(_, env, True)`
+        |> `pushSpaceSep(_, closureParams, True)`
+        |> `pushChunk(_, "))")`,
+    @ECallDirect(fnId, args) => emitDirectCallToBuf(buf, fnId, args),
+    @ECallIndirect(callee, args) => emitIndirectCallToBuf(buf, callee, args),
+    @EOracleCall(oracleId, args) =>
+      match (oracleToClOp(oracleId)) {
+        @Some(opSym) =>
+          buf
+            |> `pushChunks(_, ["(", opSym])`
+            |> `pushAtoms(_, args, True)`
+            |> `pushChunk(_, ")")`,
+        @None =>
+          buf
+            |> `pushChunks(_, ["(cir-rt:call-oracle ", emitClString(oracleId)])`
+            |> `pushOracleArgList(_, args)`
+            |> `pushChunk(_, ")")`
+      },
+    @EForeignCall(ffiId, _) =>
+      pushChunks(
+        buf,
+        ["(cir-rt:unsupported-foreign ", emitClString(ffiId), ")"]
+      ),
+    @EGlobalGet(globalId) =>
+      pushChunks(buf, ["(cir-rt:force-global ", globalSym(globalId), ")"])
+  }
+
+// Block and case emission
+
+collectLets: (CirBlock, List(LetBinding)) -> LetChain
+collectLets <- (blk, revBindings) =>
+  match (blk) {
+    @BLet(param, expr, next) =>
+      collectLets(next, [{ param = param, expr = expr }, ...revBindings]),
+    _ => { bindings = reverse(revBindings), tail = blk }
+  }
+
+makeLoopCarriersAcc: (JpId, Int, List(CirParam), List(String)) -> List(String)
+makeLoopCarriersAcc <- (jpId, idx, params, revAcc) =>
+  match (params) {
+    @[] => reverse(revAcc),
+    @[_, ...rest] =>
+      let name = "lc" + show(jpId) + "_" + show(idx) in
+      makeLoopCarriersAcc(jpId, idx + 1, rest, [name, ...revAcc])
+  }
+
+pushPsetqPairs: (ChunkBuf, List(String), List(CirAtom), Bool) -> ChunkBuf
+pushPsetqPairs <- (buf, carriers, args, needSpace) =>
+  match (carriers) {
+    @[] => buf,
+    @[c, ...cRest] =>
+      match (args) {
+        @[] => buf,
+        @[a, ...aRest] =>
+          let next = if needSpace then
+            pushChunks(buf, [" ", c, " ", emitAtom(a)])
+          else
+            pushChunks(buf, [c, " ", emitAtom(a)]) in
+          pushPsetqPairs(next, cRest, aRest, True)
+      }
+  }
+
+pushNilBindings: (ChunkBuf, List(String), Bool) -> ChunkBuf
+pushNilBindings <- (buf, names, needSpace) =>
+  match (names) {
+    @[] => buf,
+    @[n, ...rest] =>
+      let next = if needSpace then
+        pushChunks(buf, [" (", n, " nil)"])
+      else
+        pushChunks(buf, ["(", n, " nil)"]) in
+      pushNilBindings(next, rest, True)
+  }
+
+pushCarrierBindings: (ChunkBuf, List(CirParam), List(String), Bool) -> ChunkBuf
+pushCarrierBindings <- (buf, params, carriers, needSpace) =>
+  match (params) {
+    @[] => buf,
+    @[p, ...pRest] =>
+      match (carriers) {
+        @[] => buf,
+        @[c, ...cRest] =>
+          let next = if needSpace then
+            pushChunks(buf, [" (", varName(p.id), " ", c, ")"])
+          else
+            pushChunks(buf, ["(", varName(p.id), " ", c, ")"]) in
+          pushCarrierBindings(next, pRest, cRest, True)
+      }
+  }
+
+pushSlotBindings: (ChunkBuf, Int, List(CirParam), Int) -> ChunkBuf
+pushSlotBindings <- (buf, idx, binders, indent) =>
+  match (binders) {
+    @[] => buf,
+    @[b, ...rest] =>
+      buf
+        |> `pushNewlineIndent(_, indent)`
+        |> `pushChunks(_, ["(", varName(b.id), " (svref cs ", show(idx), "))"])`
+        |> `pushSlotBindings(_, idx + 1, rest, indent)`
+  }
+
+pushLetBindings: (ChunkBuf, EmitCtx, List(LetBinding), Int, Bool) -> ChunkBuf
+pushLetBindings <- (buf, ctx, bindings, indent, isFirst) =>
+  match (bindings) {
+    @[] => buf,
+    @[entry, ...rest] =>
+      let aligned = if isFirst then buf else pushNewlineIndent(buf, indent) in
+      aligned
+        |> `pushChunks(_, ["(", varName(entry.param.id), " "])`
+        |> `emitExprToBuf(_, ctx, entry.expr)`
+        |> `pushChunk(_, ")")`
+        |> `pushLetBindings(_, ctx, rest, indent, False)`
+  }
+
+findAltMatching: (List(CirAlt), CirAlt -> Bool) -> Maybe(CirAlt)
+findAltMatching <- (alts, pred) =>
+  match (alts) {
+    @[] => None,
+    @[alt, ...rest] =>
+      if pred(alt) then Some(alt) else findAltMatching(rest, pred)
+  }
+
+anyAltMatching: (List(CirAlt), CirAlt -> Bool) -> Bool
+anyAltMatching <- (alts, pred) =>
+  match (alts) {
+    @[] => False,
+    @[alt, ...rest] => pred(alt) || anyAltMatching(rest, pred)
+  }
+
+allIntTagAlts: List(CirAlt) -> Bool
+allIntTagAlts <-
+  @[] => True
+  <| @[alt, ...rest] =>
+    match (alt.tag) {
+      @IntTag(_) => allIntTagAlts(rest),
+      _ => False
+    }
+
+allIntTagAltsNonEmpty: List(CirAlt) -> Bool
+allIntTagAltsNonEmpty = @[] => False <| alts => allIntTagAlts(alts)
+
+altIsCtor: (CirAlt, String) -> Bool
+altIsCtor = (alt, target) => isCtorIdent(alt.tag, alt.uniqueId, target)
+
+emitReturnWrap: (ChunkBuf, EmitCtx, ChunkBuf -> ChunkBuf) -> ChunkBuf
+emitReturnWrap = (buf, ctx, emitValue) =>
+  if ctx.inTagbody then
+    buf
+      |> `pushChunks(_, ["(return-from ", ctx.fnSym, " "])`
+      |> emitValue
+      |> `pushChunk(_, ")")`
+  else
+    emitValue(buf)
+
+mutual {
+  emitFallbackToBuf: (ChunkBuf, EmitCtx, Int, Maybe(CirBlock)) -> ChunkBuf
+  emitFallbackToBuf <- (buf, ctx, indent, default) =>
+    match (default) {
+      @Some(defBlk) => emitBlockToBuf(buf, ctx, indent, defBlk),
+      @None => pushChunk(buf, "(cir-rt:match-failure)")
+    }
+
+  emitAltOrFallback: (ChunkBuf, EmitCtx, Int, Maybe(CirAlt), Maybe(CirBlock)) ->
+    ChunkBuf
+  emitAltOrFallback <- (buf, ctx, indent, altOpt, default) =>
+    match (altOpt) {
+      @Some(alt) => emitBlockToBuf(buf, ctx, indent, alt.body),
+      @None => emitFallbackToBuf(buf, ctx, indent, default)
+    }
+
+  emitSuccAlt: (
+    ChunkBuf,
+    EmitCtx,
+    Int,
+    String,
+    Maybe(CirAlt),
+    Maybe(CirBlock)
+  ) -> ChunkBuf
+  emitSuccAlt <- (buf, ctx, indent, scrut, succAlt, default) =>
+    match (succAlt) {
+      @Some(alt) =>
+        match (alt.binders) {
+          @[binder] =>
+            let bv = varName(binder.id) in
+            buf
+              |> `pushChunks(
+                _,
+                [
+                  "(let ((",
+                  bv,
+                  " (1- ",
+                  scrut,
+                  "))) (declare (ignorable ",
+                  bv,
+                  ")) "
+                ]
+              )`
+              |> `emitBlockToBuf(_, ctx, indent, alt.body)`
+              |> `pushChunk(_, ")")`,
+          _ => emitBlockToBuf(buf, ctx, indent, alt.body)
+        },
+      @None => emitFallbackToBuf(buf, ctx, indent, default)
+    }
+
+  emitAltWithSlots: (ChunkBuf, EmitCtx, Int, String, CirAlt) -> ChunkBuf
+  emitAltWithSlots <- (buf, ctx, indent, scrut, alt) =>
+    match (alt.binders) {
+      @[] => emitBlockToBuf(buf, ctx, indent, alt.body),
+      binders =>
+        let names = paramVarNames(binders) in
+        buf
+          |> `pushChunks(_, ["(let* ((cs (cir-rt:ctor-slots ", scrut, "))"])`
+          |> `pushSlotBindings(_, 0, binders, indent + 4)`
+          |> `pushChunk(_, ")")`
+          |> `pushNewlineIndent(_, indent + 1)`
+          |> `pushIgnorable(_, names)`
+          |> `pushNewlineIndent(_, indent + 1)`
+          |> `emitBlockToBuf(_, ctx, indent + 1, alt.body)`
+          |> `pushChunk(_, ")")`
+    }
+
+  emitIntTagClauses: (ChunkBuf, EmitCtx, Int, String, List(CirAlt)) -> ChunkBuf
+  emitIntTagClauses <- (buf, ctx, indent, scrut, alts) =>
+    match (alts) {
+      @[] => buf,
+      @[alt, ...rest] =>
+        let key = match (alt.tag) {
+          @IntTag(n) => show(n),
+          _ => "nil"
+        } in
+        buf
+          |> `pushNewlineIndent(_, indent)`
+          |> `pushChunks(_, ["(", key, " "])`
+          |> `emitAltWithSlots(_, ctx, indent + 1, scrut, alt)`
+          |> `pushChunk(_, ")")`
+          |> `emitIntTagClauses(_, ctx, indent, scrut, rest)`
+    }
+
+  emitCondClauses: (ChunkBuf, EmitCtx, Int, String, List(CirAlt)) -> ChunkBuf
+  emitCondClauses <- (buf, ctx, indent, scrut, alts) =>
+    match (alts) {
+      @[] => buf,
+      @[alt, ...rest] =>
+        buf
+          |> `pushNewlineIndent(_, indent)`
+          |> `pushChunks(
+            _,
+            [
+              "((cir-rt:ctor-matches-p ",
+              scrut,
+              " ",
+              emitTag(alt.tag),
+              " ",
+              emitMaybeStr(alt.ctorName),
+              " ",
+              emitMaybeStr(alt.uniqueId),
+              ")"
+            ]
+          )`
+          |> `pushNewlineIndent(_, indent + 1)`
+          |> `emitAltWithSlots(_, ctx, indent + 1, scrut, alt)`
+          |> `pushChunk(_, ")")`
+          |> `emitCondClauses(_, ctx, indent, scrut, rest)`
+    }
+
+  emitNatOrFinCase: (
+    ChunkBuf,
+    EmitCtx,
+    Int,
+    String,
+    List(CirAlt),
+    Maybe(CirBlock),
+    String,
+    String
+  ) -> ChunkBuf
+  emitNatOrFinCase <- (buf, ctx, indent, scrut, alts, default, zId, sId) =>
+    let zeroAlt = findAltMatching(alts, alt => altIsCtor(alt, zId)) in
+    let succAlt = findAltMatching(alts, alt => altIsCtor(alt, sId)) in
+    buf
+      |> `pushChunks(_, ["(if (eql ", scrut, " 0) "])`
+      |> `emitAltOrFallback(_, ctx, indent + 1, zeroAlt, default)`
+      |> `pushChunk(_, " ")`
+      |> `emitSuccAlt(_, ctx, indent + 1, scrut, succAlt, default)`
+      |> `pushChunk(_, ")")`
+
+  emitCaseToBuf: (
+    ChunkBuf,
+    EmitCtx,
+    Int,
+    CirAtom,
+    List(CirAlt),
+    Maybe(CirBlock)
+  ) -> ChunkBuf
+  emitCaseToBuf <- (buf, ctx, indent, scrutinee, alts, default) =>
+    let scrut = emitAtom(scrutinee) in
+    if anyAltMatching(
+      alts,
+      alt => altIsCtor(alt, "std:True") || altIsCtor(alt, "std:False")
+    ) then
+      let trueAlt = findAltMatching(alts, alt => altIsCtor(alt, "std:True")) in
+      let falseAlt = findAltMatching(
+        alts,
+        alt => altIsCtor(alt, "std:False")
+      ) in
+      buf
+        |> `pushChunks(_, ["(if ", scrut, " "])`
+        |> `emitAltOrFallback(_, ctx, indent + 1, trueAlt, default)`
+        |> `pushChunk(_, " ")`
+        |> `emitAltOrFallback(_, ctx, indent + 1, falseAlt, default)`
+        |> `pushChunk(_, ")")`
+    else if anyAltMatching(
+      alts,
+      alt =>
+        altIsCtor(alt, "std:Nat:ctor:Z") || altIsCtor(alt, "std:Nat:ctor:S")
+    ) then
+      emitNatOrFinCase(
+        buf,
+        ctx,
+        indent,
+        scrut,
+        alts,
+        default,
+        "std:Nat:ctor:Z",
+        "std:Nat:ctor:S"
+      )
+    else if anyAltMatching(
+      alts,
+      alt =>
+        altIsCtor(alt, "std:Fin:ctor:FZ") || altIsCtor(alt, "std:Fin:ctor:FS")
+    ) then
+      emitNatOrFinCase(
+        buf,
+        ctx,
+        indent,
+        scrut,
+        alts,
+        default,
+        "std:Fin:ctor:FZ",
+        "std:Fin:ctor:FS"
+      )
+    else if allIntTagAltsNonEmpty(alts) then
+      buf
+        |> `pushChunks(_, ["(case (cir-rt:ctor-tag ", scrut, ")"])`
+        |> `emitIntTagClauses(_, ctx, indent + 1, scrut, alts)`
+        |> `pushNewlineIndent(_, indent + 1)`
+        |> `pushChunk(_, "(otherwise ")`
+        |> `emitFallbackToBuf(_, ctx, indent + 2, default)`
+        |> `pushChunk(_, "))")`
+    else
+      buf
+        |> `pushChunk(_, "(cond")`
+        |> `emitCondClauses(_, ctx, indent + 1, scrut, alts)`
+        |> `pushNewlineIndent(_, indent + 1)`
+        |> `pushChunk(_, "(t ")`
+        |> `emitFallbackToBuf(_, ctx, indent + 2, default)`
+        |> `pushChunk(_, "))")`
+
+  emitLoopBody: (
+    ChunkBuf,
+    EmitCtx,
+    Int,
+    List(CirParam),
+    List(String),
+    CirBlock
+  ) -> ChunkBuf
+  emitLoopBody <- (buf, loopCtx, indent, params, carriers, jpBody) =>
+    match (params) {
+      @[] => emitBlockToBuf(buf, loopCtx, indent, jpBody),
+      _ =>
+        let pNames = paramVarNames(params) in
+        buf
+          |> `pushChunk(_, "(let (")`
+          |> `pushCarrierBindings(_, params, carriers, False)`
+          |> `pushChunk(_, ")")`
+          |> `pushNewlineIndent(_, indent + 1)`
+          |> `pushIgnorable(_, pNames)`
+          |> `pushNewlineIndent(_, indent + 1)`
+          |> `emitBlockToBuf(_, loopCtx, indent + 1, jpBody)`
+          |> `pushChunk(_, ")")`
+    }
+
+  emitLoopTagbody: (
+    ChunkBuf,
+    EmitCtx,
+    Int,
+    String,
+    List(CirParam),
+    List(String),
+    CirBlock,
+    CirBlock
+  ) -> ChunkBuf
+  emitLoopTagbody <- (
+    tbBuf,
+    loopCtx,
+    tbIndent,
+    jpIdStr,
+    params,
+    carriers,
+    jpBody,
+    next
+  ) =>
+    tbBuf
+      |> `pushChunk(_, "(tagbody")`
+      |> `pushNewlineIndent(_, tbIndent + 1)`
+      |> `pushChunks(_, ["(go init", jpIdStr, ")"])`
+      |> `pushNewlineIndent(_, tbIndent)`
+      |> `pushChunks(_, ["loop", jpIdStr])`
+      |> `pushNewlineIndent(_, tbIndent + 1)`
+      |> `emitLoopBody(_, loopCtx, tbIndent + 1, params, carriers, jpBody)`
+      |> `pushNewlineIndent(_, tbIndent)`
+      |> `pushChunks(_, ["init", jpIdStr])`
+      |> `pushNewlineIndent(_, tbIndent + 1)`
+      |> `emitBlockToBuf(_, loopCtx, tbIndent + 1, next)`
+      |> `pushChunk(_, ")")`
+
+  emitBlockToBuf: (ChunkBuf, EmitCtx, Int, CirBlock) -> ChunkBuf
+  emitBlockToBuf <- (buf, ctx, indent, block) =>
+    match (block) {
+      @BReturn(atom) =>
+        emitReturnWrap(buf, ctx, b => pushChunk(b, emitAtom(atom))),
+      @BTailCallDirect(fnId, args) =>
+        emitReturnWrap(buf, ctx, b => emitDirectCallToBuf(b, fnId, args)),
+      @BTailCallIndirect(callee, args) =>
+        emitReturnWrap(buf, ctx, b => emitIndirectCallToBuf(b, callee, args)),
+      @BLet(_, _, _) =>
+        let chain = collectLets(block, []) in
+        let names = map(chain.bindings, entry => varName(entry.param.id)) in
+        buf
+          |> `pushChunk(_, "(let* (")`
+          |> `pushLetBindings(_, ctx, chain.bindings, indent + 4, True)`
+          |> `pushChunk(_, ")")`
+          |> `pushNewlineIndent(_, indent + 1)`
+          |> `pushIgnorable(_, names)`
+          |> `pushNewlineIndent(_, indent + 1)`
+          |> `emitBlockToBuf(_, ctx, indent + 1, chain.tail)`
+          |> `pushChunk(_, ")")`,
+      @BRelease(varId, next) =>
+        buf
+          |> `pushChunks(_, ["(progn (cir-rt:release ", varName(varId), ") "])`
+          |> `emitBlockToBuf(_, ctx, indent + 1, next)`
+          |> `pushChunk(_, ")")`,
+      @BJoinDecl(jpId, @True, params, jpBody, next) =>
+        let jpIdStr = show(jpId) in
+        let carriers = makeLoopCarriersAcc(jpId, 0, params, []) in
+        let loopCtx = withTagbody(withJp(ctx, jpId, LoopJp(carriers)), True) in
+        match (carriers) {
+          @[] =>
+            emitLoopTagbody(
+              buf,
+              loopCtx,
+              indent,
+              jpIdStr,
+              params,
+              carriers,
+              jpBody,
+              next
+            ),
+          _ =>
+            // Fresh per-iteration lexical bindings isolate closures from psetq mutations
+            buf
+              |> `pushChunk(_, "(let (")`
+              |> `pushNilBindings(_, carriers, False)`
+              |> `pushChunk(_, ")")`
+              |> `pushNewlineIndent(_, indent + 1)`
+              |> `pushIgnorable(_, carriers)`
+              |> `pushNewlineIndent(_, indent + 1)`
+              |> `emitLoopTagbody(
+                _,
+                loopCtx,
+                indent + 1,
+                jpIdStr,
+                params,
+                carriers,
+                jpBody,
+                next
+              )`
+              |> `pushChunk(_, ")")`
+        },
+      @BJoinDecl(jpId, @False, params, jpBody, next) =>
+        let innerCtx = withJp(ctx, jpId, LocalFnJp) in
+        let bodyCtx = withTagbody(innerCtx, False) in
+        let pNames = paramVarNames(params) in
+        buf
+          |> `pushChunks(_, ["(labels ((jp", show(jpId), " ("])`
+          |> `pushSpaceSep(_, pNames, False)`
+          |> `pushChunk(_, ")")`
+          |> `pushOptionalIgnorable(_, indent + 2, pNames)`
+          |> `pushNewlineIndent(_, indent + 2)`
+          |> `emitBlockToBuf(_, bodyCtx, indent + 2, jpBody)`
+          |> `pushChunk(_, "))")`
+          |> `pushNewlineIndent(_, indent + 1)`
+          |> `emitBlockToBuf(_, innerCtx, indent + 1, next)`
+          |> `pushChunk(_, ")")`,
+      @BJump(jpId, args) =>
+        match (Maps.lookup(ctx.jpMap, jpId)) {
+          @Some(@LoopJp(@[])) => pushChunks(buf, ["(go loop", show(jpId), ")"]),
+          @Some(@LoopJp(carriers)) =>
+            if listLenInt(carriers) != listLenInt(args) then
+              pushChunks(
+                buf,
+                [
+                  "(cir-rt:runtime-error \"jump arity mismatch for join point ",
+                  show(jpId),
+                  "\")"
+                ]
+              )
+            else
+              buf
+                |> `pushChunk(_, "(progn (psetq ")`
+                |> `pushPsetqPairs(_, carriers, args, False)`
+                |> `pushChunks(_, [") (go loop", show(jpId), "))"])`,
+          @Some(@LocalFnJp) =>
+            emitReturnWrap(
+              buf,
+              ctx,
+              b =>
+                b
+                  |> `pushChunks(_, ["(jp", show(jpId)])`
+                  |> `pushAtoms(_, args, True)`
+                  |> `pushChunk(_, ")")`
+            ),
+          @None =>
+            pushChunks(
+              buf,
+              ["(cir-rt:runtime-error \"unbound join point ", show(jpId), "\")"]
+            )
+        },
+      @BCase(scrutinee, alts, default) =>
+        emitCaseToBuf(buf, ctx, indent, scrutinee, alts, default)
+    }
+}
+
+// Top-level program emission
+
+buildFnArities: (List(CirFn), Maps.Map(FnId, Int)) -> Maps.Map(FnId, Int)
+buildFnArities <- (fns, acc) =>
+  match (fns) {
+    @[] => acc,
+    @[fn, ...rest] =>
+      buildFnArities(rest, Maps.insert(acc, fn.id, listLenInt(fn.params)))
+  }
+
+emitFtypeDeclaim: (ChunkBuf, List(CirFn)) -> ChunkBuf
+emitFtypeDeclaim = (buf, fns) =>
+  match (fns) {
+    @[] => buf,
+    _ =>
+      buf
+        |> `pushChunk(_, "(declaim (ftype function ")`
+        |> `pushSpaceSep(_, map(fns, fn => fnSym(fn.id)), False)`
+        |> `pushChunk(_, "))\n\n")`
+  }
+
+emitGlobalDecls: (ChunkBuf, List(CirGlobalInit)) -> ChunkBuf
+emitGlobalDecls <- (buf, globals) =>
+  match (globals) {
+    @[] => buf,
+    @[g, ...rest] =>
+      buf
+        |> `pushChunks(_, ["(defparameter ", globalSym(g.id), " nil)\n"])`
+        |> `emitGlobalDecls(_, rest)`
+  }
+
+emitGlobalInits: (ChunkBuf, List(CirGlobalInit)) -> ChunkBuf
+emitGlobalInits <- (buf, globals) =>
+  match (globals) {
+    @[] => buf,
+    @[g, ...rest] =>
+      buf
+        |> `pushChunks(
+          _,
+          [
+            "(setf ",
+            globalSym(g.id),
+            " (cir-rt:make-global-cell ",
+            emitClString(g.id),
+            " #'",
+            fnSym(g.initFnId),
+            "))\n"
+          ]
+        )`
+        |> `emitGlobalInits(_, rest)`
+  }
+
+emitGlobalSection: (
+  ChunkBuf,
+  List(CirGlobalInit),
+  (ChunkBuf, List(CirGlobalInit)) -> ChunkBuf
+) -> ChunkBuf
+emitGlobalSection = (buf, globals, emitFn) =>
+  match (globals) {
+    @[] => buf,
+    _ => emitFn(buf, globals) |> `pushChunk(_, "\n")`
+  }
+
+pushFnIgnorable: (ChunkBuf, List(String)) -> ChunkBuf
+pushFnIgnorable = (buf, names) =>
+  match (names) {
+    @[] => buf,
+    _ => buf |> `pushChunk(_, "\n  ")` |> `pushIgnorable(_, names)`
+  }
+
+emitFnDef: (ChunkBuf, Maps.Map(FnId, Int), CirFn) -> ChunkBuf
+emitFnDef = (buf, fnArities, fn) =>
+  let sym = fnSym(fn.id) in
+  let pNames = paramVarNames(fn.params) in
+  let ctx = {
+    fnSym = sym,
+    fnArities = fnArities,
+    jpMap = Maps.empty(),
+    inTagbody = False
+  } in
+  buf
+    |> `pushChunks(_, ["(defun ", sym, " ("])`
+    |> `pushSpaceSep(_, pNames, False)`
+    |> `pushChunk(_, ")")`
+    |> `pushFnIgnorable(_, pNames)`
+    |> `pushChunk(_, "\n  ")`
+    |> `emitBlockToBuf(_, ctx, 1, fn.body)`
+    |> `pushChunk(_, ")\n\n")`
+
+emitFnDefs: (ChunkBuf, Maps.Map(FnId, Int), List(CirFn)) -> ChunkBuf
+emitFnDefs <- (buf, fnArities, fns) =>
+  match (fns) {
+    @[] => buf,
+    @[fn, ...rest] => emitFnDefs(emitFnDef(buf, fnArities, fn), fnArities, rest)
+  }
+
+emitEntryKind: Maybe(EntryKind) -> String
+emitEntryKind =
+  @Some(@EntryOSWorld) => ":osworld"
+  <| @Some(@EntryZero) => ":zero"
+  <| @None => "nil"
+
+emitEntryWrapper: (ChunkBuf, Maybe(FnId), Maybe(EntryKind)) -> ChunkBuf
+emitEntryWrapper = (buf, entry, entryKind) =>
+  match (entry) {
+    @Some(entryId) =>
+      pushChunks(
+        buf,
+        [
+          "(defun cir-main (&optional (args (cir-rt:default-cli-args)))\n  (cir-rt:run-entry #'",
+          fnSym(entryId),
+          " ",
+          emitEntryKind(entryKind),
+          " args))\n"
+        ]
+      ),
+    @None =>
+      pushChunk(
+        buf,
+        "(defun cir-main (&optional args)\n  (declare (ignore args))\n  (cir-rt:runtime-error \"program has no entry point\"))\n"
+      )
+  }
+
+emitClProgram: CirProgram -> String
+emitClProgram = prog =>
+  let fnArities = buildFnArities(prog.fns, Maps.empty()) in
+  let chunks = [
+    ";; Generated by castam-cir (CL backend)\n(in-package #:cir-prog)\n(declaim (optimize (speed 3) (debug 1) (safety 1)))\n\n"
+  ]
+    |> `emitFtypeDeclaim(_, prog.fns)`
+    |> `emitGlobalSection(_, prog.globals, emitGlobalDecls)`
+    |> `emitFnDefs(_, fnArities, prog.fns)`
+    |> `emitGlobalSection(_, prog.globals, emitGlobalInits)`
+    |> `emitEntryWrapper(_, prog.entry, prog.entryKind)` in
+  Strings.join(reverse(chunks), "")
+
+export { oracleToClOp, emitClProgram }
