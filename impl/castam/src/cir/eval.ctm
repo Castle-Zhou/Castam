@@ -1,0 +1,1294 @@
+Floats = import("std:float")
+Maps = import("std:map")
+Sets = import("std:set")
+Strings = import("std:string")
+@{ CtorTag, EntryKind } = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  JpId,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirGlobalInit,
+  CirProgram
+} = import("cir/ast")
+@{
+  HandleKind,
+  CirVal,
+  EvalError,
+  VirtualIoState,
+  VirtualOracleRes,
+  RealIoState,
+  RealOracleRes,
+  RealExitRes,
+  makeCtorVal,
+  isEffectOracle,
+  evalPureOracle,
+  emptyVirtualIo,
+  evalEffectOracleVirtual,
+  releaseHandleVirtual,
+  makeRealIoState,
+  evalEffectOracleReal,
+  releaseHandleReal,
+  realIoExitCode,
+  unwrapRealIo
+} = import("cir/oracle")
+
+// Shared interpreter state and result types
+
+FnMap = Maps.Map(FnId, CirFn)
+
+GlobalInitMap = Maps.Map(String, FnId)
+
+EvalCtx = { fns: FnMap, globalInits: GlobalInitMap }
+
+GlobalState = {
+  cache: Maps.Map(String, CirVal),
+  evaluating: Sets.Set(String),
+  initCount: Int
+}
+
+LocalEnv <- choice { EnvNil, EnvCons(id: VarId, val: CirVal, rest: LocalEnv) }
+
+lookupLocal: (LocalEnv, VarId) -> Maybe(CirVal)
+lookupLocal <- (env, targetId) =>
+  match (env) {
+    @EnvNil => None,
+    @EnvCons(id, val, rest) =>
+      if id == targetId then Some(val) else lookupLocal(rest, targetId)
+  }
+
+mutual {
+  JpBinding <- choice {
+    MkJpBinding(
+      jpId: JpId,
+      isLoop: Bool,
+      params: List(CirParam),
+      body: CirBlock,
+      env: LocalEnv,
+      jps: List(JpBinding)
+    )
+  }
+}
+
+JpEnv = List(JpBinding)
+
+lookupJp: (JpEnv, JpId) -> Maybe(JpBinding)
+lookupJp <- (jps, targetId) =>
+  match (jps) {
+    @[] => None,
+    @[entry, ...rest] =>
+      let @MkJpBinding(jpId, _, _, _, _, _) = entry in
+      if jpId == targetId then Some(entry) else lookupJp(rest, targetId)
+  }
+
+VirtualEvalResult = { value: CirVal, io: VirtualIoState }
+
+VirtualExprRes = choice {
+  MkVirtualExprRes(
+    outcome: Result(CirVal, EvalError),
+    globals: GlobalState,
+    io: VirtualIoState
+  )
+}
+
+VirtualStep = choice {
+  VSDone(
+    outcome: Result(CirVal, EvalError),
+    globals: GlobalState,
+    io: VirtualIoState
+  ),
+  VSJump(
+    jpId: JpId,
+    args: List(CirVal),
+    jps: JpEnv,
+    globals: GlobalState,
+    io: VirtualIoState
+  ),
+  VSTailCall(
+    fnId: FnId,
+    args: List(CirVal),
+    globals: GlobalState,
+    io: VirtualIoState
+  )
+}
+
+RealEvalResult = choice {
+  MkRealEvalResult(
+    outcome: Result(CirVal, EvalError),
+    exitCode: Maybe(Int),
+    io: affine IO
+  )
+}
+
+RealExprRes = choice {
+  MkRealExprRes(
+    outcome: Result(CirVal, EvalError),
+    globals: GlobalState,
+    state: affine RealIoState
+  )
+}
+
+RealStep = choice {
+  RSDone(
+    outcome: Result(CirVal, EvalError),
+    globals: GlobalState,
+    state: affine RealIoState
+  ),
+  RSJump(
+    jpId: JpId,
+    args: List(CirVal),
+    jps: JpEnv,
+    globals: GlobalState,
+    state: affine RealIoState
+  ),
+  RSTailCall(
+    fnId: FnId,
+    args: List(CirVal),
+    globals: GlobalState,
+    state: affine RealIoState
+  )
+}
+
+// Value formatting matching impl/cl cl-format-value
+
+formatCtorTag: CtorTag -> String
+formatCtorTag = @IntTag(n) => show(n) <| @StrTag(s) => s <| @UnitTag => "unit"
+
+extractListElements: (CirVal, List(CirVal), Int) -> Maybe(List(CirVal))
+extractListElements <- (val, revAcc, count) =>
+  match (val) {
+    @VCtor(_, @Some("Nil"), _, @[]) => Some(reverse(revAcc)),
+    @VCtor(_, @Some("Cons"), _, @[hd, tl]) =>
+      if count >= 100000 then
+        None
+      else
+        extractListElements(tl, [hd, ...revAcc], count + 1),
+    _ => None
+  }
+
+formatCirVal: CirVal -> String
+formatCirVal <-
+  @VInt(n) | @VNat(n) | @VFin(n) => show(n)
+  <| @VFloat(f) => show(f)
+  <| @VString(s) => show(s)
+  <| @VChar(c) => show(c)
+  <| @VBool(@True) => "True"
+  <| @VBool(@False) => "False"
+  <| @VUnit => "{}"
+  <| @VRecord(slots) => "{" + Strings.join(map(slots, formatCirVal), ", ") + "}"
+  <| @VArray(elems) => "[" + Strings.join(map(elems, formatCirVal), ", ") + "]"
+  <| @VCtor(tag, name, uniqueId, slots) =>
+    if uniqueId == Some("std:True") then
+      "True"
+    else if uniqueId == Some("std:False") then
+      "False"
+    else
+      match (extractListElements(VCtor(tag, name, uniqueId, slots), [], 0)) {
+        @Some(elems) =>
+          "[" + Strings.join(map(elems, formatCirVal), ", ") + "]",
+        @None =>
+          let label = match (name) {
+            @Some(n) => n,
+            @None => formatCtorTag(tag)
+          } in
+          match (slots) {
+            @[] => label,
+            _ =>
+              label + "(" + Strings.join(map(slots, formatCirVal), ", ") + ")"
+          }
+      }
+  <| @VClosure(_, _) => "#<function>"
+  <| @VSeed(_) => "#<seed>"
+  <| @VHandle(@HIO) => "#<io>"
+  <| @VHandle(@HReader(_)) => "#<reader>"
+  <| @VHandle(@HWriter(_)) => "#<writer>"
+  <| @VHandle(@HOSWorldReady | @HOSWorldRunning | @HOSWorldDone) => "#<handle>"
+
+// Shared helpers for context construction, atoms, environments, and cases
+
+listLenAcc: <A: Type>(List(A), Int) -> Int
+listLenAcc <- (xs, acc) =>
+  match (xs) {
+    @[] => acc,
+    @[_, ...rest] => listLenAcc(rest, acc + 1)
+  }
+
+listLenInt: <A: Type>(List(A)) -> Int
+listLenInt = xs => listLenAcc(xs, 0)
+
+buildFnMap: (List(CirFn), FnMap) -> FnMap
+buildFnMap <- (fns, acc) =>
+  match (fns) {
+    @[] => acc,
+    @[fn, ...rest] => buildFnMap(rest, Maps.insert(acc, fn.id, fn))
+  }
+
+buildGlobalInitMap: (List(CirGlobalInit), GlobalInitMap) -> GlobalInitMap
+buildGlobalInitMap <- (globals, acc) =>
+  match (globals) {
+    @[] => acc,
+    @[g, ...rest] =>
+      buildGlobalInitMap(rest, Maps.insert(acc, g.id, g.initFnId))
+  }
+
+buildCtx: CirProgram -> EvalCtx
+buildCtx = prog => {
+  fns = buildFnMap(prog.fns, Maps.empty()),
+  globalInits = buildGlobalInitMap(prog.globals, Maps.empty())
+}
+
+emptyGlobalState: GlobalState
+emptyGlobalState = {
+  cache = Maps.empty(),
+  evaluating = Sets.empty(),
+  initCount = 0
+}
+
+bindParams: (List(CirParam), List(CirVal), LocalEnv, String) ->
+  Result(LocalEnv, EvalError)
+bindParams <- (params, vals, env, label) =>
+  match (params, vals) {
+    (@[], @[]) => Ok(env),
+    (@[p, ...pRest], @[v, ...vRest]) =>
+      bindParams(pRest, vRest, EnvCons(p.id, v, env), label),
+    _ => Err(RuntimeTrap("arity mismatch binding " + label))
+  }
+
+evalLit: CirLit -> CirVal
+evalLit =
+  @LitUnit => VUnit
+  <| @LitBool(b) => VBool(b)
+  <| @LitChar(c) => VChar(c)
+  <| @LitInt(n) => VInt(n)
+  <| @LitFloatBits(bits) => VFloat(Floats.fromBits(bits))
+  <| @LitString(s) => VString(s)
+  <| @LitNat(n) => VNat(n)
+  <| @LitFin(n) => VFin(n)
+
+evalAtom: (CirAtom, LocalEnv) -> Result(CirVal, EvalError)
+evalAtom = (atom, env) =>
+  match (atom) {
+    @AVar(id) =>
+      let @Some(val) = lookupLocal(env, id)
+        else Err(RuntimeTrap("unbound var " + show(id))) in
+      Ok(val),
+    @ALit(lit) => Ok(evalLit(lit))
+  }
+
+evalAtomsAcc: (List(CirAtom), LocalEnv, List(CirVal)) ->
+  Result(List(CirVal), EvalError)
+evalAtomsAcc <- (atoms, env, revAcc) =>
+  match (atoms) {
+    @[] => Ok(reverse(revAcc)),
+    @[a, ...rest] =>
+      let @Ok(val) = evalAtom(a, env) else! @Err(e) => Err(e) in
+      evalAtomsAcc(rest, env, [val, ...revAcc])
+  }
+
+evalAtoms: (List(CirAtom), LocalEnv) -> Result(List(CirVal), EvalError)
+evalAtoms = (atoms, env) =>
+  match (atoms) {
+    @[] => Ok([]),
+    @[a] =>
+      let @Ok(va) = evalAtom(a, env) else! @Err(e) => Err(e) in
+      Ok([va]),
+    @[a, b] =>
+      let @Ok(va) = evalAtom(a, env) else! @Err(e) => Err(e) in
+      let @Ok(vb) = evalAtom(b, env) else! @Err(e) => Err(e) in
+      Ok([va, vb]),
+    _ => evalAtomsAcc(atoms, env, [])
+  }
+
+tryFastPureOracle: (String, List(CirVal)) -> Maybe(Result(CirVal, EvalError))
+tryFastPureOracle = (oracleId, argVals) =>
+  match (oracleId, argVals) {
+    ("std:addInt", @[@VInt(a), @VInt(b)]) => Some(Ok(VInt(a + b))),
+    ("std:eqInt", @[@VInt(a), @VInt(b)]) => Some(Ok(VBool(a == b))),
+    ("std:ltInt", @[@VInt(a), @VInt(b)]) => Some(Ok(VBool(a < b))),
+    ("std:mulInt", @[@VInt(a), @VInt(b)]) => Some(Ok(VInt(a * b))),
+    ("std:negInt", @[@VInt(a)]) => Some(Ok(VInt(-a))),
+    _ => None
+  }
+
+recordSlotAt: (List(CirVal), Int) -> Maybe(CirVal)
+recordSlotAt <- (slots, idx) =>
+  match (slots) {
+    @[] => None,
+    @[hd, ...rest] => if idx == 0 then Some(hd) else recordSlotAt(rest, idx - 1)
+  }
+
+eqCtorTag: (CtorTag, CtorTag) -> Bool
+eqCtorTag = (a, b) =>
+  match (a, b) {
+    (@IntTag(x), @IntTag(y)) => x == y,
+    (@StrTag(x), @StrTag(y)) => x == y,
+    (@UnitTag, @UnitTag) => True,
+    _ => False
+  }
+
+altMatchesPrimCtor: (CirAlt, String, String) -> Bool
+altMatchesPrimCtor = (alt, expectedUid, expectedName) =>
+  alt.uniqueId == Some(expectedUid)
+    || eqCtorTag(alt.tag, StrTag(expectedUid))
+    || alt.ctorName == Some(expectedName)
+
+findPrimAlt: (List(CirAlt), String, String) -> Maybe(CirAlt)
+findPrimAlt <- (alts, expectedUid, expectedName) =>
+  match (alts) {
+    @[] => None,
+    @[alt, ...rest] =>
+      if altMatchesPrimCtor(alt, expectedUid, expectedName) then
+        Some(alt)
+      else
+        findPrimAlt(rest, expectedUid, expectedName)
+  }
+
+altMatchesCtor: (CirAlt, CtorTag, Maybe(String), Maybe(String)) -> Bool
+altMatchesCtor = (alt, tag, name, uniqueId) =>
+  let uidMatch = match (alt.uniqueId, uniqueId) {
+    (@Some(a), @Some(b)) => a == b,
+    _ => False
+  } in
+  let nameMatch = match (alt.ctorName, name) {
+    (@Some(a), @Some(b)) => a == b,
+    _ => True
+  } in
+  uidMatch || eqCtorTag(alt.tag, tag) && nameMatch
+
+findCtorAlt: (List(CirAlt), CtorTag, Maybe(String), Maybe(String)) ->
+  Maybe(CirAlt)
+findCtorAlt <- (alts, tag, name, uniqueId) =>
+  match (alts) {
+    @[] => None,
+    @[alt, ...rest] =>
+      if altMatchesCtor(alt, tag, name, uniqueId) then
+        Some(alt)
+      else
+        findCtorAlt(rest, tag, name, uniqueId)
+  }
+
+CaseMatch = choice { MkCaseMatch(alt: CirAlt, payload: List(CirVal)) }
+
+selectCaseAlt: (CirVal, List(CirAlt)) -> Result(Maybe(CaseMatch), EvalError)
+selectCaseAlt = (scrut, alts) =>
+  match (scrut) {
+    @VNat(n) =>
+      if n < 0 then
+        Err(RuntimeTrap("negative Nat in case"))
+      else if n == 0 then
+        match (findPrimAlt(alts, "std:Nat:ctor:Z", "Z")) {
+          @Some(alt) => Ok(Some(MkCaseMatch(alt, []))),
+          @None => Ok(None)
+        }
+      else
+        match (findPrimAlt(alts, "std:Nat:ctor:S", "S")) {
+          @Some(alt) => Ok(Some(MkCaseMatch(alt, [VNat(n - 1)]))),
+          @None => Ok(None)
+        },
+    @VFin(n) =>
+      if n < 0 then
+        Err(RuntimeTrap("negative Fin in case"))
+      else if n == 0 then
+        match (findPrimAlt(alts, "std:Fin:ctor:FZ", "FZ")) {
+          @Some(alt) => Ok(Some(MkCaseMatch(alt, []))),
+          @None => Ok(None)
+        }
+      else
+        match (findPrimAlt(alts, "std:Fin:ctor:FS", "FS")) {
+          @Some(alt) => Ok(Some(MkCaseMatch(alt, [VFin(n - 1)]))),
+          @None => Ok(None)
+        },
+    @VBool(b) =>
+      let uid = if b then "std:True" else "std:False" in
+      let cname = if b then "True" else "False" in
+      match (findPrimAlt(alts, uid, cname)) {
+        @Some(alt) => Ok(Some(MkCaseMatch(alt, []))),
+        @None => Ok(None)
+      },
+    @VCtor(tag, name, uniqueId, slots) =>
+      match (findCtorAlt(alts, tag, name, uniqueId)) {
+        @Some(alt) => Ok(Some(MkCaseMatch(alt, slots))),
+        @None => Ok(None)
+      },
+    _ => Ok(None)
+  }
+
+resolveEntry: (EvalCtx, CirProgram) ->
+  Result({ fn: CirFn, args: List(CirVal) }, EvalError)
+resolveEntry = (ctx, prog) =>
+  let @Some(entryId) = prog.entry
+    else Err(RuntimeTrap("program has no entry point")) in
+  let @Some(entryFn) = Maps.lookup(ctx.fns, entryId)
+    else Err(RuntimeTrap("missing entry fn: " + entryId)) in
+  let entryArgs: List(CirVal) = match (prog.entryKind) {
+    @Some(@EntryOSWorld) => [VHandle(HOSWorldReady)],
+    _ => []
+  } in
+  let expected = listLenInt(entryFn.params) in
+  let actual = listLenInt(entryArgs) in
+  if expected == actual then
+    Ok({ fn = entryFn, args = entryArgs })
+  else
+    Err(
+      RuntimeTrap(
+        "entry fn arity mismatch for "
+          + entryId
+          + ": expected "
+          + show(expected)
+          + ", got "
+          + show(actual)
+      )
+    )
+
+// Pure and virtual-IO evaluation
+
+mutual {
+  releaseValVirtual: (CirVal, VirtualIoState) ->
+    Result(VirtualIoState, EvalError)
+  releaseValVirtual <- (val, io) =>
+    match (val) {
+      @VHandle(@HReader(_)) | @VHandle(@HWriter(_)) =>
+        releaseHandleVirtual(val, io),
+      @VRecord(slots) | @VCtor(_, _, _, slots) | @VArray(slots) =>
+        releaseValsVirtual(slots, io),
+      _ => Ok(io)
+    }
+
+  releaseValsVirtual: (List(CirVal), VirtualIoState) ->
+    Result(VirtualIoState, EvalError)
+  releaseValsVirtual <- (vals, io) =>
+    match (vals) {
+      @[] => Ok(io),
+      @[v, ...rest] =>
+        let @Ok(io1) = releaseValVirtual(v, io) else! @Err(e) => Err(e) in
+        releaseValsVirtual(rest, io1)
+    }
+}
+
+evalOracleVirtual: (String, List(CirVal), GlobalState, VirtualIoState) ->
+  VirtualExprRes
+evalOracleVirtual = (oracleId, argVals, globals, io) =>
+  match (tryFastPureOracle(oracleId, argVals)) {
+    @Some(res) => MkVirtualExprRes(res, globals, io),
+    @None =>
+      match (evalPureOracle(oracleId, argVals)) {
+        @Err(@UnknownOracle(_)) =>
+          if isEffectOracle(oracleId) then
+            match (evalEffectOracleVirtual(oracleId, argVals, io)) {
+              @Ok(@MkVirtualOracleRes(val, io1)) =>
+                MkVirtualExprRes(Ok(val), globals, io1),
+              @Err(e) => MkVirtualExprRes(Err(e), globals, io)
+            }
+          else
+            MkVirtualExprRes(Err(UnknownOracle(oracleId)), globals, io),
+        res => MkVirtualExprRes(res, globals, io)
+      }
+  }
+
+mutual {
+  evalExprVirtual: (EvalCtx, CirExpr, LocalEnv, GlobalState, VirtualIoState) ->
+    VirtualExprRes
+  evalExprVirtual <- (ctx, expr, env, globals, io) =>
+    match (expr) {
+      @EAtom(atom) => MkVirtualExprRes(evalAtom(atom, env), globals, io),
+      @EMakeCtor(tag, name, uniqueId, args) =>
+        let @Ok(vals) = evalAtoms(args, env)
+          else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
+        MkVirtualExprRes(makeCtorVal(tag, name, uniqueId, vals), globals, io),
+      @EMakeRecord(args) =>
+        let @Ok(vals) = evalAtoms(args, env)
+          else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
+        MkVirtualExprRes(Ok(VRecord(vals)), globals, io),
+      @EProj(obj, slot, _) =>
+        let @Ok(val) = evalAtom(obj, env)
+          else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
+        match (val) {
+          @VRecord(slots) =>
+            match (recordSlotAt(slots, slot)) {
+              @Some(fieldVal) => MkVirtualExprRes(Ok(fieldVal), globals, io),
+              @None =>
+                MkVirtualExprRes(
+                  Err(
+                    RuntimeTrap(
+                      "record projection out of bounds: " + show(slot)
+                    )
+                  ),
+                  globals,
+                  io
+                )
+            },
+          _ =>
+            MkVirtualExprRes(
+              Err(RuntimeTrap("projection on non-record value")),
+              globals,
+              io
+            )
+        },
+      @EMakeClosure(fnId, envAtoms) =>
+        let @Some(_) = Maps.lookup(ctx.fns, fnId)
+          else MkVirtualExprRes(
+            Err(RuntimeTrap("unknown closure target fn: " + fnId)),
+            globals,
+            io
+          ) in
+        let @Ok(envVals) = evalAtoms(envAtoms, env)
+          else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
+        MkVirtualExprRes(Ok(VClosure(fnId, envVals)), globals, io),
+      @ECallDirect(fnId, args) =>
+        let @Some(fn) = Maps.lookup(ctx.fns, fnId)
+          else MkVirtualExprRes(
+            Err(RuntimeTrap("unknown fn: " + fnId)),
+            globals,
+            io
+          ) in
+        let @Ok(argVals) = evalAtoms(args, env)
+          else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
+        runFnVirtual(ctx, fn, argVals, globals, io),
+      @ECallIndirect(callee, args) =>
+        let @Ok(calleeVal) = evalAtom(callee, env)
+          else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
+        let @Ok(argVals) = evalAtoms(args, env)
+          else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
+        let @VClosure(fnId, envVals) = calleeVal
+          else MkVirtualExprRes(
+            Err(RuntimeTrap("indirect call on non-closure value")),
+            globals,
+            io
+          ) in
+        let @Some(fn) = Maps.lookup(ctx.fns, fnId)
+          else MkVirtualExprRes(
+            Err(RuntimeTrap("unknown closure fn: " + fnId)),
+            globals,
+            io
+          ) in
+        let fullArgs = append(envVals, argVals) in
+        let expected = listLenInt(fn.params) in
+        let actual = listLenInt(fullArgs) in
+        if actual == expected then
+          runFnVirtual(ctx, fn, fullArgs, globals, io)
+        else if actual < expected then
+          MkVirtualExprRes(Ok(VClosure(fnId, fullArgs)), globals, io)
+        else
+          MkVirtualExprRes(
+            Err(
+              RuntimeTrap(
+                "closure arity mismatch for "
+                  + fnId
+                  + ": expected "
+                  + show(expected)
+                  + ", got "
+                  + show(actual)
+              )
+            ),
+            globals,
+            io
+          ),
+      @EOracleCall(oracleId, args) =>
+        let @Ok(argVals) = evalAtoms(args, env)
+          else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
+        evalOracleVirtual(oracleId, argVals, globals, io),
+      @EForeignCall(ffiId, _) =>
+        MkVirtualExprRes(
+          Err(RuntimeTrap("unsupported foreign call: " + ffiId)),
+          globals,
+          io
+        ),
+      @EGlobalGet(globalId) =>
+        match (Maps.lookup(globals.cache, globalId)) {
+          @Some(cached) => MkVirtualExprRes(Ok(cached), globals, io),
+          @None =>
+            if Sets.member(globals.evaluating, globalId) then
+              MkVirtualExprRes(
+                Err(RuntimeTrap("cyclic global initialization: " + globalId)),
+                globals,
+                io
+              )
+            else
+              let @Some(initFnId) = Maps.lookup(ctx.globalInits, globalId)
+                else MkVirtualExprRes(
+                  Err(RuntimeTrap("unknown global: " + globalId)),
+                  globals,
+                  io
+                ) in
+              let @Some(initFn) = Maps.lookup(ctx.fns, initFnId)
+                else MkVirtualExprRes(
+                  Err(RuntimeTrap("missing global init fn: " + initFnId)),
+                  globals,
+                  io
+                ) in
+              if listLenInt(initFn.params) == 0 then
+                let g1 = {
+                  cache = globals.cache,
+                  evaluating = Sets.insert(globals.evaluating, globalId),
+                  initCount = globals.initCount + 1
+                } in
+                match (runFnVirtual(ctx, initFn, [], g1, io)) {
+                  @MkVirtualExprRes(@Ok(val), g2, io1) =>
+                    let g3 = {
+                      cache = Maps.insert(g2.cache, globalId, val),
+                      evaluating = Sets.delete(g2.evaluating, globalId),
+                      initCount = g2.initCount
+                    } in
+                    MkVirtualExprRes(Ok(val), g3, io1),
+                  @MkVirtualExprRes(@Err(e), g2, io1) =>
+                    MkVirtualExprRes(Err(e), g2, io1)
+                }
+              else
+                MkVirtualExprRes(
+                  Err(
+                    RuntimeTrap("global init fn must take 0 args: " + initFnId)
+                  ),
+                  globals,
+                  io
+                )
+        }
+    }
+
+  stepBlockVirtual: (
+    EvalCtx,
+    CirBlock,
+    LocalEnv,
+    JpEnv,
+    GlobalState,
+    VirtualIoState
+  ) -> VirtualStep
+  stepBlockVirtual <- (ctx, block, env, jps, globals, io) =>
+    match (block) {
+      @BLet(param, expr, next) =>
+        match (evalExprVirtual(ctx, expr, env, globals, io)) {
+          @MkVirtualExprRes(@Ok(val), g1, io1) =>
+            stepBlockVirtual(
+              ctx,
+              next,
+              EnvCons(param.id, val, env),
+              jps,
+              g1,
+              io1
+            ),
+          @MkVirtualExprRes(@Err(e), g1, io1) => VSDone(Err(e), g1, io1)
+        },
+      @BRelease(varId, next) =>
+        let @Some(val) = lookupLocal(env, varId)
+          else VSDone(
+            Err(RuntimeTrap("unbound var " + show(varId))),
+            globals,
+            io
+          ) in
+        match (releaseValVirtual(val, io)) {
+          @Ok(io1) => stepBlockVirtual(ctx, next, env, jps, globals, io1),
+          @Err(e) => VSDone(Err(e), globals, io)
+        },
+      @BJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        let entry = MkJpBinding(jpId, isLoop, params, jpBody, env, jps) in
+        stepBlockVirtual(ctx, next, env, [entry, ...jps], globals, io),
+      @BCase(scrutinee, alts, default) =>
+        let @Ok(scrutVal) = evalAtom(scrutinee, env)
+          else! @Err(e) => VSDone(Err(e), globals, io) in
+        match (selectCaseAlt(scrutVal, alts)) {
+          @Err(e) => VSDone(Err(e), globals, io),
+          @Ok(@Some(@MkCaseMatch(alt, payload))) =>
+            match (bindParams(alt.binders, payload, env, "case binders")) {
+              @Ok(altEnv) =>
+                stepBlockVirtual(ctx, alt.body, altEnv, jps, globals, io),
+              @Err(e) => VSDone(Err(e), globals, io)
+            },
+          @Ok(@None) =>
+            match (default) {
+              @Some(defBlk) =>
+                stepBlockVirtual(ctx, defBlk, env, jps, globals, io),
+              @None =>
+                VSDone(
+                  Err(RuntimeTrap("non-exhaustive case match")),
+                  globals,
+                  io
+                )
+            }
+        },
+      @BJump(jpId, args) =>
+        let @Ok(argVals) = evalAtoms(args, env)
+          else! @Err(e) => VSDone(Err(e), globals, io) in
+        VSJump(jpId, argVals, jps, globals, io),
+      @BTailCallDirect(fnId, args) =>
+        let @Ok(argVals) = evalAtoms(args, env)
+          else! @Err(e) => VSDone(Err(e), globals, io) in
+        VSTailCall(fnId, argVals, globals, io),
+      @BTailCallIndirect(callee, args) =>
+        let @Ok(calleeVal) = evalAtom(callee, env)
+          else! @Err(e) => VSDone(Err(e), globals, io) in
+        let @Ok(argVals) = evalAtoms(args, env)
+          else! @Err(e) => VSDone(Err(e), globals, io) in
+        let @VClosure(fnId, envVals) = calleeVal
+          else VSDone(
+            Err(RuntimeTrap("indirect tail call on non-closure value")),
+            globals,
+            io
+          ) in
+        let @Some(fn) = Maps.lookup(ctx.fns, fnId)
+          else VSDone(
+            Err(RuntimeTrap("unknown closure fn: " + fnId)),
+            globals,
+            io
+          ) in
+        let fullArgs = append(envVals, argVals) in
+        let expected = listLenInt(fn.params) in
+        let actual = listLenInt(fullArgs) in
+        if actual == expected then
+          VSTailCall(fnId, fullArgs, globals, io)
+        else if actual < expected then
+          VSDone(Ok(VClosure(fnId, fullArgs)), globals, io)
+        else
+          VSDone(
+            Err(
+              RuntimeTrap(
+                "closure arity mismatch for "
+                  + fnId
+                  + ": expected "
+                  + show(expected)
+                  + ", got "
+                  + show(actual)
+              )
+            ),
+            globals,
+            io
+          ),
+      @BReturn(atom) => VSDone(evalAtom(atom, env), globals, io)
+    }
+
+  runTrampolineVirtual: (EvalCtx, VirtualStep) -> VirtualExprRes
+  runTrampolineVirtual <- (ctx, step) =>
+    match (step) {
+      @VSDone(outcome, globals, io) => MkVirtualExprRes(outcome, globals, io),
+      @VSJump(jpId, argVals, activeJps, globals, io) =>
+        let @Some(entry) = lookupJp(activeJps, jpId)
+          else MkVirtualExprRes(
+            Err(RuntimeTrap("unbound join point " + show(jpId))),
+            globals,
+            io
+          ) in
+        let @MkJpBinding(_, isLoop, params, body, capEnv, capJps) = entry in
+        let @Ok(nextEnv) = bindParams(
+          params,
+          argVals,
+          capEnv,
+          "join point " + show(jpId)
+        )
+          else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
+        let nextJps = if isLoop then [entry, ...capJps] else capJps in
+        runTrampolineVirtual(
+          ctx,
+          stepBlockVirtual(ctx, body, nextEnv, nextJps, globals, io)
+        ),
+      @VSTailCall(fnId, argVals, globals, io) =>
+        let @Some(fn) = Maps.lookup(ctx.fns, fnId)
+          else MkVirtualExprRes(
+            Err(RuntimeTrap("unknown fn: " + fnId)),
+            globals,
+            io
+          ) in
+        let @Ok(fnEnv) = bindParams(fn.params, argVals, EnvNil, fn.id)
+          else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
+        runTrampolineVirtual(
+          ctx,
+          stepBlockVirtual(ctx, fn.body, fnEnv, [], globals, io)
+        )
+    }
+
+  runFnVirtual: (EvalCtx, CirFn, List(CirVal), GlobalState, VirtualIoState) ->
+    VirtualExprRes
+  runFnVirtual <- (ctx, fn, argVals, globals, io) =>
+    let @Ok(fnEnv) = bindParams(fn.params, argVals, EnvNil, fn.id)
+      else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
+    runTrampolineVirtual(
+      ctx,
+      stepBlockVirtual(ctx, fn.body, fnEnv, [], globals, io)
+    )
+}
+
+evalProgramVirtualWithStats: (CirProgram, VirtualIoState) ->
+  Result({ value: CirVal, io: VirtualIoState, globalInitCount: Int }, EvalError)
+evalProgramVirtualWithStats = (prog, io0) =>
+  let ctx = buildCtx(prog) in
+  let @Ok(entry) = resolveEntry(ctx, prog) else! @Err(e) => Err(e) in
+  match (runFnVirtual(ctx, entry.fn, entry.args, emptyGlobalState, io0)) {
+    @MkVirtualExprRes(@Ok(val), g1, io1) =>
+      Ok({ value = val, io = io1, globalInitCount = g1.initCount }),
+    @MkVirtualExprRes(@Err(e), _, _) => Err(e)
+  }
+
+evalProgramVirtual: (CirProgram, VirtualIoState) ->
+  Result(VirtualEvalResult, EvalError)
+evalProgramVirtual = (prog, io0) =>
+  let @Ok(res) = evalProgramVirtualWithStats(prog, io0)
+    else! @Err(e) => Err(e) in
+  Ok({ value = res.value, io = res.io })
+
+evalProgramPure: (CirProgram, List(String), List(String)) ->
+  Result(VirtualEvalResult, EvalError)
+evalProgramPure = (prog, cliArgs, stdinLines) =>
+  evalProgramVirtual(prog, emptyVirtualIo(cliArgs, stdinLines))
+
+// Real host IO evaluation
+
+mutual {
+  releaseValReal: (CirVal, affine RealIoState) -> RealOracleRes
+  releaseValReal <- (val, state) =>
+    match (val) {
+      @VHandle(@HReader(_)) | @VHandle(@HWriter(_)) =>
+        releaseHandleReal(val, state),
+      @VRecord(slots) | @VCtor(_, _, _, slots) | @VArray(slots) =>
+        releaseValsReal(slots, state),
+      _ => MkRealOracleRes(Ok(VUnit), state)
+    }
+
+  releaseValsReal: (List(CirVal), affine RealIoState) -> RealOracleRes
+  releaseValsReal <- (vals, state) =>
+    match (vals) {
+      @[] => MkRealOracleRes(Ok(VUnit), state),
+      @[v, ...rest] =>
+        let @MkRealOracleRes(outcome, state1) = releaseValReal(v, state) in
+        match (outcome) {
+          @Ok(_) => releaseValsReal(rest, state1),
+          @Err(e) => MkRealOracleRes(Err(e), state1)
+        }
+    }
+}
+
+evalOracleReal: (String, List(CirVal), GlobalState, affine RealIoState) ->
+  RealExprRes
+evalOracleReal = (oracleId, argVals, globals, state) =>
+  match (tryFastPureOracle(oracleId, argVals)) {
+    @Some(res) => MkRealExprRes(res, globals, state),
+    @None =>
+      match (evalPureOracle(oracleId, argVals)) {
+        @Err(@UnknownOracle(_)) =>
+          if isEffectOracle(oracleId) then
+            let @MkRealOracleRes(outcome, state1) = evalEffectOracleReal(
+              oracleId,
+              argVals,
+              state
+            ) in
+            MkRealExprRes(outcome, globals, state1)
+          else
+            MkRealExprRes(Err(UnknownOracle(oracleId)), globals, state),
+        res => MkRealExprRes(res, globals, state)
+      }
+  }
+
+mutual {
+  evalExprReal: (EvalCtx, CirExpr, LocalEnv, GlobalState, affine RealIoState) ->
+    RealExprRes
+  evalExprReal <- (ctx, expr, env, globals, state) =>
+    match (expr) {
+      @EAtom(atom) => MkRealExprRes(evalAtom(atom, env), globals, state),
+      @EMakeCtor(tag, name, uniqueId, args) =>
+        match (evalAtoms(args, env)) {
+          @Ok(vals) =>
+            MkRealExprRes(
+              makeCtorVal(tag, name, uniqueId, vals),
+              globals,
+              state
+            ),
+          @Err(e) => MkRealExprRes(Err(e), globals, state)
+        },
+      @EMakeRecord(args) =>
+        match (evalAtoms(args, env)) {
+          @Ok(vals) => MkRealExprRes(Ok(VRecord(vals)), globals, state),
+          @Err(e) => MkRealExprRes(Err(e), globals, state)
+        },
+      @EProj(obj, slot, _) =>
+        match (evalAtom(obj, env)) {
+          @Err(e) => MkRealExprRes(Err(e), globals, state),
+          @Ok(@VRecord(slots)) =>
+            match (recordSlotAt(slots, slot)) {
+              @Some(fieldVal) => MkRealExprRes(Ok(fieldVal), globals, state),
+              @None =>
+                MkRealExprRes(
+                  Err(
+                    RuntimeTrap(
+                      "record projection out of bounds: " + show(slot)
+                    )
+                  ),
+                  globals,
+                  state
+                )
+            },
+          @Ok(_) =>
+            MkRealExprRes(
+              Err(RuntimeTrap("projection on non-record value")),
+              globals,
+              state
+            )
+        },
+      @EMakeClosure(fnId, envAtoms) =>
+        match (Maps.lookup(ctx.fns, fnId)) {
+          @None =>
+            MkRealExprRes(
+              Err(RuntimeTrap("unknown closure target fn: " + fnId)),
+              globals,
+              state
+            ),
+          @Some(_) =>
+            match (evalAtoms(envAtoms, env)) {
+              @Ok(envVals) =>
+                MkRealExprRes(Ok(VClosure(fnId, envVals)), globals, state),
+              @Err(e) => MkRealExprRes(Err(e), globals, state)
+            }
+        },
+      @ECallDirect(fnId, args) =>
+        match (Maps.lookup(ctx.fns, fnId)) {
+          @None =>
+            MkRealExprRes(
+              Err(RuntimeTrap("unknown fn: " + fnId)),
+              globals,
+              state
+            ),
+          @Some(fn) =>
+            match (evalAtoms(args, env)) {
+              @Ok(argVals) => runFnReal(ctx, fn, argVals, globals, state),
+              @Err(e) => MkRealExprRes(Err(e), globals, state)
+            }
+        },
+      @ECallIndirect(callee, args) =>
+        match (evalAtom(callee, env)) {
+          @Err(e) => MkRealExprRes(Err(e), globals, state),
+          @Ok(@VClosure(fnId, envVals)) =>
+            match (evalAtoms(args, env)) {
+              @Err(e) => MkRealExprRes(Err(e), globals, state),
+              @Ok(argVals) =>
+                match (Maps.lookup(ctx.fns, fnId)) {
+                  @None =>
+                    MkRealExprRes(
+                      Err(RuntimeTrap("unknown closure fn: " + fnId)),
+                      globals,
+                      state
+                    ),
+                  @Some(fn) =>
+                    let fullArgs = append(envVals, argVals) in
+                    let expected = listLenInt(fn.params) in
+                    let actual = listLenInt(fullArgs) in
+                    if actual == expected then
+                      runFnReal(ctx, fn, fullArgs, globals, state)
+                    else if actual < expected then
+                      MkRealExprRes(
+                        Ok(VClosure(fnId, fullArgs)),
+                        globals,
+                        state
+                      )
+                    else
+                      MkRealExprRes(
+                        Err(
+                          RuntimeTrap(
+                            "closure arity mismatch for "
+                              + fnId
+                              + ": expected "
+                              + show(expected)
+                              + ", got "
+                              + show(actual)
+                          )
+                        ),
+                        globals,
+                        state
+                      )
+                }
+            },
+          @Ok(_) =>
+            MkRealExprRes(
+              Err(RuntimeTrap("indirect call on non-closure value")),
+              globals,
+              state
+            )
+        },
+      @EOracleCall(oracleId, args) =>
+        match (evalAtoms(args, env)) {
+          @Ok(argVals) => evalOracleReal(oracleId, argVals, globals, state),
+          @Err(e) => MkRealExprRes(Err(e), globals, state)
+        },
+      @EForeignCall(ffiId, _) =>
+        MkRealExprRes(
+          Err(RuntimeTrap("unsupported foreign call: " + ffiId)),
+          globals,
+          state
+        ),
+      @EGlobalGet(globalId) =>
+        match (Maps.lookup(globals.cache, globalId)) {
+          @Some(cached) => MkRealExprRes(Ok(cached), globals, state),
+          @None =>
+            if Sets.member(globals.evaluating, globalId) then
+              MkRealExprRes(
+                Err(RuntimeTrap("cyclic global initialization: " + globalId)),
+                globals,
+                state
+              )
+            else
+              match (Maps.lookup(ctx.globalInits, globalId)) {
+                @None =>
+                  MkRealExprRes(
+                    Err(RuntimeTrap("unknown global: " + globalId)),
+                    globals,
+                    state
+                  ),
+                @Some(initFnId) =>
+                  match (Maps.lookup(ctx.fns, initFnId)) {
+                    @None =>
+                      MkRealExprRes(
+                        Err(RuntimeTrap("missing global init fn: " + initFnId)),
+                        globals,
+                        state
+                      ),
+                    @Some(initFn) =>
+                      if listLenInt(initFn.params) == 0 then
+                        let g1 = {
+                          cache = globals.cache,
+                          evaluating = Sets.insert(
+                            globals.evaluating,
+                            globalId
+                          ),
+                          initCount = globals.initCount + 1
+                        } in
+                        match (runFnReal(ctx, initFn, [], g1, state)) {
+                          @MkRealExprRes(@Ok(val), g2, state1) =>
+                            let g3 = {
+                              cache = Maps.insert(g2.cache, globalId, val),
+                              evaluating = Sets.delete(g2.evaluating, globalId),
+                              initCount = g2.initCount
+                            } in
+                            MkRealExprRes(Ok(val), g3, state1),
+                          @MkRealExprRes(@Err(e), g2, state1) =>
+                            MkRealExprRes(Err(e), g2, state1)
+                        }
+                      else
+                        MkRealExprRes(
+                          Err(
+                            RuntimeTrap(
+                              "global init fn must take 0 args: " + initFnId
+                            )
+                          ),
+                          globals,
+                          state
+                        )
+                  }
+              }
+        }
+    }
+
+  stepBlockReal: (
+    EvalCtx,
+    CirBlock,
+    LocalEnv,
+    JpEnv,
+    GlobalState,
+    affine RealIoState
+  ) -> RealStep
+  stepBlockReal <- (ctx, block, env, jps, globals, state) =>
+    match (block) {
+      @BLet(param, expr, next) =>
+        match (evalExprReal(ctx, expr, env, globals, state)) {
+          @MkRealExprRes(@Ok(val), g1, state1) =>
+            stepBlockReal(
+              ctx,
+              next,
+              EnvCons(param.id, val, env),
+              jps,
+              g1,
+              state1
+            ),
+          @MkRealExprRes(@Err(e), g1, state1) => RSDone(Err(e), g1, state1)
+        },
+      @BRelease(varId, next) =>
+        match (lookupLocal(env, varId)) {
+          @None =>
+            RSDone(
+              Err(RuntimeTrap("unbound var " + show(varId))),
+              globals,
+              state
+            ),
+          @Some(val) =>
+            let @MkRealOracleRes(outcome, state1) = releaseValReal(
+              val,
+              state
+            ) in
+            match (outcome) {
+              @Ok(_) => stepBlockReal(ctx, next, env, jps, globals, state1),
+              @Err(e) => RSDone(Err(e), globals, state1)
+            }
+        },
+      @BJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        let entry = MkJpBinding(jpId, isLoop, params, jpBody, env, jps) in
+        stepBlockReal(ctx, next, env, [entry, ...jps], globals, state),
+      @BCase(scrutinee, alts, default) =>
+        match (evalAtom(scrutinee, env)) {
+          @Err(e) => RSDone(Err(e), globals, state),
+          @Ok(scrutVal) =>
+            match (selectCaseAlt(scrutVal, alts)) {
+              @Err(e) => RSDone(Err(e), globals, state),
+              @Ok(@Some(@MkCaseMatch(alt, payload))) =>
+                match (bindParams(alt.binders, payload, env, "case binders")) {
+                  @Ok(altEnv) =>
+                    stepBlockReal(ctx, alt.body, altEnv, jps, globals, state),
+                  @Err(e) => RSDone(Err(e), globals, state)
+                },
+              @Ok(@None) =>
+                match (default) {
+                  @Some(defBlk) =>
+                    stepBlockReal(ctx, defBlk, env, jps, globals, state),
+                  @None =>
+                    RSDone(
+                      Err(RuntimeTrap("non-exhaustive case match")),
+                      globals,
+                      state
+                    )
+                }
+            }
+        },
+      @BJump(jpId, args) =>
+        match (evalAtoms(args, env)) {
+          @Ok(argVals) => RSJump(jpId, argVals, jps, globals, state),
+          @Err(e) => RSDone(Err(e), globals, state)
+        },
+      @BTailCallDirect(fnId, args) =>
+        match (evalAtoms(args, env)) {
+          @Ok(argVals) => RSTailCall(fnId, argVals, globals, state),
+          @Err(e) => RSDone(Err(e), globals, state)
+        },
+      @BTailCallIndirect(callee, args) =>
+        match (evalAtom(callee, env)) {
+          @Err(e) => RSDone(Err(e), globals, state),
+          @Ok(@VClosure(fnId, envVals)) =>
+            match (evalAtoms(args, env)) {
+              @Err(e) => RSDone(Err(e), globals, state),
+              @Ok(argVals) =>
+                match (Maps.lookup(ctx.fns, fnId)) {
+                  @None =>
+                    RSDone(
+                      Err(RuntimeTrap("unknown closure fn: " + fnId)),
+                      globals,
+                      state
+                    ),
+                  @Some(fn) =>
+                    let fullArgs = append(envVals, argVals) in
+                    let expected = listLenInt(fn.params) in
+                    let actual = listLenInt(fullArgs) in
+                    if actual == expected then
+                      RSTailCall(fnId, fullArgs, globals, state)
+                    else if actual < expected then
+                      RSDone(Ok(VClosure(fnId, fullArgs)), globals, state)
+                    else
+                      RSDone(
+                        Err(
+                          RuntimeTrap(
+                            "closure arity mismatch for "
+                              + fnId
+                              + ": expected "
+                              + show(expected)
+                              + ", got "
+                              + show(actual)
+                          )
+                        ),
+                        globals,
+                        state
+                      )
+                }
+            },
+          @Ok(_) =>
+            RSDone(
+              Err(RuntimeTrap("indirect tail call on non-closure value")),
+              globals,
+              state
+            )
+        },
+      @BReturn(atom) => RSDone(evalAtom(atom, env), globals, state)
+    }
+
+  runTrampolineReal: (EvalCtx, RealStep) -> RealExprRes
+  runTrampolineReal <- (ctx, step) =>
+    match (step) {
+      @RSDone(outcome, globals, state) =>
+        MkRealExprRes(outcome, globals, state),
+      @RSJump(jpId, argVals, activeJps, globals, state) =>
+        match (lookupJp(activeJps, jpId)) {
+          @None =>
+            MkRealExprRes(
+              Err(RuntimeTrap("unbound join point " + show(jpId))),
+              globals,
+              state
+            ),
+          @Some(entry) =>
+            let @MkJpBinding(_, isLoop, params, body, capEnv, capJps) = entry in
+            match (
+              bindParams(params, argVals, capEnv, "join point " + show(jpId))
+            ) {
+              @Err(e) => MkRealExprRes(Err(e), globals, state),
+              @Ok(nextEnv) =>
+                let nextJps = if isLoop then [entry, ...capJps] else capJps in
+                runTrampolineReal(
+                  ctx,
+                  stepBlockReal(ctx, body, nextEnv, nextJps, globals, state)
+                )
+            }
+        },
+      @RSTailCall(fnId, argVals, globals, state) =>
+        match (Maps.lookup(ctx.fns, fnId)) {
+          @None =>
+            MkRealExprRes(
+              Err(RuntimeTrap("unknown fn: " + fnId)),
+              globals,
+              state
+            ),
+          @Some(fn) =>
+            match (bindParams(fn.params, argVals, EnvNil, fn.id)) {
+              @Err(e) => MkRealExprRes(Err(e), globals, state),
+              @Ok(fnEnv) =>
+                runTrampolineReal(
+                  ctx,
+                  stepBlockReal(ctx, fn.body, fnEnv, [], globals, state)
+                )
+            }
+        }
+    }
+
+  runFnReal: (EvalCtx, CirFn, List(CirVal), GlobalState, affine RealIoState) ->
+    RealExprRes
+  runFnReal <- (ctx, fn, argVals, globals, state) =>
+    match (bindParams(fn.params, argVals, EnvNil, fn.id)) {
+      @Err(e) => MkRealExprRes(Err(e), globals, state),
+      @Ok(fnEnv) =>
+        runTrampolineReal(
+          ctx,
+          stepBlockReal(ctx, fn.body, fnEnv, [], globals, state)
+        )
+    }
+}
+
+evalProgramReal: (CirProgram, List(String), affine IO) -> RealEvalResult
+evalProgramReal = (prog, cliArgs, io0) =>
+  let ctx = buildCtx(prog) in
+  match (resolveEntry(ctx, prog)) {
+    @Err(e) => MkRealEvalResult(Err(e), None, io0),
+    @Ok(entry) =>
+      let state0 = makeRealIoState(io0, cliArgs) in
+      let @MkRealExprRes(outcome, _, state1) = runFnReal(
+        ctx,
+        entry.fn,
+        entry.args,
+        emptyGlobalState,
+        state0
+      ) in
+      let @MkRealExitRes(exitCode, state2) = realIoExitCode(state1) in
+      MkRealEvalResult(outcome, exitCode, unwrapRealIo(state2))
+  }
+
+export {
+  VirtualEvalResult,
+  RealEvalResult,
+  formatCirVal,
+  evalProgramPure,
+  evalProgramVirtual,
+  evalProgramVirtualWithStats,
+  evalProgramReal
+}

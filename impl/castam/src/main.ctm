@@ -1,7 +1,100 @@
+Strings = import("std:string")
+import("utils/sexpr")
+import impl "utils/sexpr"
+@{ EntryKind } = import("erased/ast")
+@{ decodeErasedSource } = import("erased/decode")
+import impl "erased/decode"
+@{ CirProgram } = import("cir/ast")
+import impl "cir/ast"
+@{ lowerProgram } = import("cir/lower")
+import impl "cir/lower"
+@{ optimizeTailRec } = import("cir/tro")
+@{ validateCir } = import("cir/validate")
+import impl "cir/validate"
+import impl "cir/oracle"
+@{ RealEvalResult, formatCirVal, evalProgramReal } = import("cir/eval")
+
+usageMessage: String
+usageMessage = "Usage: castam-cir eval <path.sexp> [-- args...] | dump-cir <path.sexp>"
+
+compileCir: String -> Result(CirProgram, String)
+compileCir = source =>
+  let @Ok(erased) = decodeErasedSource(source)
+    else! @Err(e) => Err("decode error: " + show(e)) in
+  let @Ok(cir0) = lowerProgram(erased)
+    else! @Err(e) => Err("lower error: " + show(e)) in
+  let cir = optimizeTailRec(cir0) in
+  let @Ok(_) = validateCir(cir)
+    else! @Err(errs) =>
+      Err("validate error: " + Strings.join(map(errs, show), "; ")) in
+  Ok(cir)
+
+stripDashDash: List(String) -> List(String)
+stripDashDash = @["--", ...rest] => rest <| args => args
+
+failWith: (affine OSWorld(Running), String, affine IO) -> affine OSWorld(Done)
+failWith = (world, msg, io) =>
+  let r = os.printlnErr(msg, io) in
+  os.exitWithCode(world, 1, r.io)
+
+runEvalCmd: (affine OSWorld(Running), String, List(String), affine IO) ->
+  affine OSWorld(Done)
+runEvalCmd = (world, path, childArgs, io) =>
+  let readRes = os.readFile(path, io) in
+  match (readRes.result) {
+    @Err(ioErr) => failWith(world, "read error: " + show(ioErr), readRes.io),
+    @Ok(source) =>
+      match (compileCir(source)) {
+        @Err(msg) => failWith(world, msg, readRes.io),
+        @Ok(cir) =>
+          let @MkRealEvalResult(outcome, exitCode, io2) = evalProgramReal(
+            cir,
+            childArgs,
+            readRes.io
+          ) in
+          match (outcome) {
+            @Err(evalErr) =>
+              failWith(world, "eval error: " + show(evalErr), io2),
+            @Ok(val) =>
+              match (cir.entryKind) {
+                @Some(@EntryOSWorld) =>
+                  let code = match (exitCode) {
+                    @Some(c) => c,
+                    @None => 0
+                  } in
+                  if code == 0 then
+                    os.exit(world, io2)
+                  else
+                    os.exitWithCode(world, code, io2),
+                _ =>
+                  let r = os.println(formatCirVal(val), io2) in
+                  os.exit(world, r.io)
+              }
+          }
+      }
+  }
+
+runDumpCirCmd: (affine OSWorld(Running), String, affine IO) ->
+  affine OSWorld(Done)
+runDumpCirCmd = (world, path, io) =>
+  let readRes = os.readFile(path, io) in
+  match (readRes.result) {
+    @Err(ioErr) => failWith(world, "read error: " + show(ioErr), readRes.io),
+    @Ok(source) =>
+      match (compileCir(source)) {
+        @Err(msg) => failWith(world, msg, readRes.io),
+        @Ok(cir) =>
+          let r = os.println(show(toSexpr(cir)), readRes.io) in
+          os.exit(world, r.io)
+      }
+  }
+
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w =>
-  let @{ io, world, _ = args } = os.start(w) in
-  do (io, world) {
-    let! _ = os.println("Hello, Castam!", io) in
-    os.exit(world, io)
+  let @{ io, world, args } = os.start(w) in
+  match (args) {
+    @["eval", path, ...rest] =>
+      runEvalCmd(world, path, stripDashDash(rest), io),
+    @["dump-cir", path] => runDumpCirCmd(world, path, io),
+    _ => failWith(world, usageMessage, io)
   }

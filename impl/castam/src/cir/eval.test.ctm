@@ -1,0 +1,1159 @@
+@{ Test, TestResult, suite, test, expectEq, expectAll } = import("std:test")
+Floats = import("std:float")
+Seeds = import("std:seed")
+Strings = import("std:string")
+@{ CtorTag, EntryKind } = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  Mult,
+  CirType,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirGlobalInit,
+  CirProgram
+} = import("cir/ast")
+import impl "cir/ast"
+@{ validateCir } = import("cir/validate")
+import impl "cir/validate"
+@{ optimizeTailRec } = import("cir/tro")
+@{ HandleKind, CirVal, EvalError, emptyVirtualIo } = import("cir/oracle")
+import impl "cir/oracle"
+@{
+  formatCirVal,
+  evalProgramPure,
+  evalProgramVirtual,
+  evalProgramVirtualWithStats
+} = import("cir/eval")
+
+mkParam: (VarId, String, CirType) -> CirParam
+mkParam = (id, name, ty) => {
+  id = id,
+  name = Some(name),
+  ty = ty,
+  mult = Unrestricted
+}
+
+mkIntParam: (VarId, String) -> CirParam
+mkIntParam = (id, name) => mkParam(id, name, TyInt)
+
+mkProg: (List(CirFn), List(CirGlobalInit), Maybe(FnId), Maybe(EntryKind)) ->
+  CirProgram
+mkProg = (fns, globals, entry, entryKind) => {
+  layouts = [],
+  oracles = [],
+  ffi = [],
+  globals = globals,
+  fns = fns,
+  entry = entry,
+  entryKind = entryKind
+}
+
+findFn: (List(CirFn), FnId) -> Maybe(CirFn)
+findFn <- (fns, target) =>
+  match (fns) {
+    @[] => None,
+    @[f, ...rest] => if f.id == target then Some(f) else findFn(rest, target)
+  }
+
+mkListVal: List(CirVal) -> CirVal
+mkListVal <-
+  @[] => VCtor(IntTag(1), Some("Nil"), None, [])
+  <| @[h, ...t] => VCtor(IntTag(0), Some("Cons"), None, [h, mkListVal(t)])
+
+expectEvalVal: (CirProgram, String) -> TestResult
+expectEvalVal = (prog, expected) =>
+  match (evalProgramPure(prog, [], [])) {
+    @Ok(res) => expectEq(formatCirVal(res.value), expected),
+    @Err(err) => expectEq("Err(" + show(err) + ")", expected)
+  }
+
+expectEvalErr: (CirProgram, String) -> TestResult
+expectEvalErr = (prog, expected) =>
+  match (evalProgramPure(prog, [], [])) {
+    @Ok(res) => expectEq("Ok(" + formatCirVal(res.value) + ")", expected),
+    @Err(err) => expectEq(show(err), expected)
+  }
+
+tests: List(Test)
+tests = [
+  suite(
+    "cir/eval",
+    [
+      test(
+        "pure arithmetic, records, and projections",
+        () =>
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = BLet(
+              mkIntParam(0, "a"),
+              EOracleCall("std:addInt", [ALit(LitInt(20)), ALit(LitInt(1))]),
+              BLet(
+                mkIntParam(1, "b"),
+                EOracleCall("std:mulInt", [AVar(0), ALit(LitInt(2))]),
+                BLet(
+                  mkParam(2, "rec", TyRecord(None)),
+                  EMakeRecord([AVar(0), AVar(1)]),
+                  BLet(
+                    mkIntParam(3, "p0"),
+                    EProj(AVar(2), 0, Some("first")),
+                    BLet(
+                      mkIntParam(4, "p1"),
+                      EProj(AVar(2), 1, Some("second")),
+                      BLet(
+                        mkIntParam(5, "out"),
+                        EOracleCall("std:addInt", [AVar(3), AVar(4)]),
+                        BReturn(AVar(5))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          expectEvalVal(
+            mkProg([mainFn], [], Some("main"), Some(EntryZero)),
+            "63"
+          )
+      ),
+      test(
+        "nested closures capture outer environments and support partial application",
+        () =>
+          let add3Fn = {
+            id = "add3",
+            name = Some("add3"),
+            params = [
+              mkIntParam(0, "x"),
+              mkIntParam(1, "y"),
+              mkIntParam(2, "z")
+            ],
+            retType = TyInt,
+            body = BLet(
+              mkIntParam(3, "xy"),
+              EOracleCall("std:addInt", [AVar(0), AVar(1)]),
+              BLet(
+                mkIntParam(4, "xyz"),
+                EOracleCall("std:addInt", [AVar(3), AVar(2)]),
+                BReturn(AVar(4))
+              )
+            )
+          } in
+          let makeAdderFn = {
+            id = "makeAdder",
+            name = Some("makeAdder"),
+            params = [mkIntParam(0, "x")],
+            retType = TyFn,
+            body = BLet(
+              mkParam(1, "cl", TyFn),
+              EMakeClosure("add3", [AVar(0)]),
+              BReturn(AVar(1))
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = BLet(
+              mkParam(0, "f1", TyFn),
+              ECallDirect("makeAdder", [ALit(LitInt(10))]),
+              BLet(
+                mkParam(1, "f2", TyFn),
+                ECallIndirect(AVar(0), [ALit(LitInt(20))]),
+                BTailCallIndirect(AVar(1), [ALit(LitInt(12))])
+              )
+            )
+          } in
+          expectEvalVal(
+            mkProg(
+              [add3Fn, makeAdderFn, mainFn],
+              [],
+              Some("main"),
+              Some(EntryZero)
+            ),
+            "42"
+          )
+      ),
+      test(
+        "mutual recursion isEven and isOdd",
+        () =>
+          let isEvenFn: CirFn = {
+            id = "isEven",
+            name = Some("isEven"),
+            params = [mkIntParam(0, "n")],
+            retType = TyBool,
+            body = BLet(
+              mkParam(1, "z", TyBool),
+              EOracleCall("std:eqInt", [AVar(0), ALit(LitInt(0))]),
+              BCase(
+                AVar(1),
+                [
+                  {
+                    tag = StrTag("std:True"),
+                    ctorName = Some("True"),
+                    uniqueId = Some("std:True"),
+                    binders = [],
+                    body = BReturn(ALit(LitBool(True)))
+                  },
+                  {
+                    tag = StrTag("std:False"),
+                    ctorName = Some("False"),
+                    uniqueId = Some("std:False"),
+                    binders = [],
+                    body = BLet(
+                      mkIntParam(2, "neg1"),
+                      EOracleCall("std:negInt", [ALit(LitInt(1))]),
+                      BLet(
+                        mkIntParam(3, "m"),
+                        EOracleCall("std:addInt", [AVar(0), AVar(2)]),
+                        BTailCallDirect("isOdd", [AVar(3)])
+                      )
+                    )
+                  }
+                ],
+                None
+              )
+            )
+          } in
+          let isOddFn: CirFn = {
+            id = "isOdd",
+            name = Some("isOdd"),
+            params = [mkIntParam(0, "n")],
+            retType = TyBool,
+            body = BLet(
+              mkParam(1, "z", TyBool),
+              EOracleCall("std:eqInt", [AVar(0), ALit(LitInt(0))]),
+              BCase(
+                AVar(1),
+                [
+                  {
+                    tag = StrTag("std:True"),
+                    ctorName = Some("True"),
+                    uniqueId = Some("std:True"),
+                    binders = [],
+                    body = BReturn(ALit(LitBool(False)))
+                  },
+                  {
+                    tag = StrTag("std:False"),
+                    ctorName = Some("False"),
+                    uniqueId = Some("std:False"),
+                    binders = [],
+                    body = BLet(
+                      mkIntParam(2, "neg1"),
+                      EOracleCall("std:negInt", [ALit(LitInt(1))]),
+                      BLet(
+                        mkIntParam(3, "m"),
+                        EOracleCall("std:addInt", [AVar(0), AVar(2)]),
+                        BTailCallDirect("isEven", [AVar(3)])
+                      )
+                    )
+                  }
+                ],
+                None
+              )
+            )
+          } in
+          let mainEven: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyBool,
+            body = BTailCallDirect("isEven", [ALit(LitInt(10))])
+          } in
+          let mainOdd: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyBool,
+            body = BTailCallDirect("isOdd", [ALit(LitInt(10))])
+          } in
+          expectAll([
+            expectEvalVal(
+              mkProg(
+                [isEvenFn, isOddFn, mainEven],
+                [],
+                Some("main"),
+                Some(EntryZero)
+              ),
+              "True"
+            ),
+            expectEvalVal(
+              mkProg(
+                [isEvenFn, isOddFn, mainOdd],
+                [],
+                Some("main"),
+                Some(EntryZero)
+              ),
+              "False"
+            )
+          ])
+      ),
+      test(
+        "wfRec fast path and dynamic fixpoint fallback",
+        () =>
+          let wfFast: CirFn = {
+            id = "sumFast$wf",
+            name = Some("sumFast"),
+            params = [mkIntParam(0, "n")],
+            retType = TyInt,
+            body = BLet(
+              mkParam(1, "done", TyBool),
+              EOracleCall("std:eqInt", [AVar(0), ALit(LitInt(0))]),
+              BCase(
+                AVar(1),
+                [
+                  {
+                    tag = StrTag("std:True"),
+                    ctorName = Some("True"),
+                    uniqueId = Some("std:True"),
+                    binders = [],
+                    body = BReturn(ALit(LitInt(0)))
+                  },
+                  {
+                    tag = StrTag("std:False"),
+                    ctorName = Some("False"),
+                    uniqueId = Some("std:False"),
+                    binders = [],
+                    body = BLet(
+                      mkIntParam(2, "m"),
+                      EOracleCall("std:addInt", [AVar(0), ALit(LitInt(-1))]),
+                      BLet(
+                        mkIntParam(3, "rest"),
+                        ECallDirect("sumFast$wf", [AVar(2)]),
+                        BLet(
+                          mkIntParam(4, "out"),
+                          EOracleCall("std:addInt", [AVar(0), AVar(3)]),
+                          BReturn(AVar(4))
+                        )
+                      )
+                    )
+                  }
+                ],
+                None
+              )
+            )
+          } in
+          let stepFn: CirFn = {
+            id = "sumStep",
+            name = Some("sumStep"),
+            params = [mkIntParam(0, "n"), mkParam(1, "rec", TyFn)],
+            retType = TyInt,
+            body = BLet(
+              mkParam(2, "done", TyBool),
+              EOracleCall("std:eqInt", [AVar(0), ALit(LitInt(0))]),
+              BCase(
+                AVar(2),
+                [
+                  {
+                    tag = StrTag("std:True"),
+                    ctorName = Some("True"),
+                    uniqueId = Some("std:True"),
+                    binders = [],
+                    body = BReturn(ALit(LitInt(0)))
+                  },
+                  {
+                    tag = StrTag("std:False"),
+                    ctorName = Some("False"),
+                    uniqueId = Some("std:False"),
+                    binders = [],
+                    body = BLet(
+                      mkIntParam(3, "m"),
+                      EOracleCall("std:addInt", [AVar(0), ALit(LitInt(-1))]),
+                      BLet(
+                        mkIntParam(4, "rest"),
+                        ECallIndirect(AVar(1), [AVar(3)]),
+                        BLet(
+                          mkIntParam(5, "out"),
+                          EOracleCall("std:addInt", [AVar(0), AVar(4)]),
+                          BReturn(AVar(5))
+                        )
+                      )
+                    )
+                  }
+                ],
+                None
+              )
+            )
+          } in
+          let wfFixFn: CirFn = {
+            id = "wfFix1",
+            name = Some("wfFix1"),
+            params = [mkParam(0, "step", TyFn), mkIntParam(1, "n")],
+            retType = TyInt,
+            body = BLet(
+              mkParam(2, "self", TyFn),
+              EMakeClosure("wfFix1", [AVar(0)]),
+              BTailCallIndirect(AVar(0), [AVar(1), AVar(2)])
+            )
+          } in
+          let mainFast: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = BTailCallDirect("sumFast$wf", [ALit(LitInt(6))])
+          } in
+          let mainDyn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = BLet(
+              mkParam(0, "stepCl", TyFn),
+              EMakeClosure("sumStep", []),
+              BTailCallDirect("wfFix1", [AVar(0), ALit(LitInt(6))])
+            )
+          } in
+          expectAll([
+            expectEvalVal(
+              mkProg([wfFast, mainFast], [], Some("main"), Some(EntryZero)),
+              "21"
+            ),
+            expectEvalVal(
+              mkProg(
+                [stepFn, wfFixFn, mainDyn],
+                [],
+                Some("main"),
+                Some(EntryZero)
+              ),
+              "21"
+            )
+          ])
+      ),
+      test(
+        "lazy memoized EGlobalGet caches across callers and detects cycles",
+        () =>
+          let cycInit: CirFn = {
+            id = "cyc$init",
+            name = Some("cyc"),
+            params = [],
+            retType = TyInt,
+            body = BLet(
+              mkIntParam(0, "self"),
+              EGlobalGet("cyc"),
+              BReturn(AVar(0))
+            )
+          } in
+          let cycMain: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = BLet(mkIntParam(0, "v"), EGlobalGet("cyc"), BReturn(AVar(0)))
+          } in
+          let cachedInit: CirFn = {
+            id = "answer$init",
+            name = Some("answer"),
+            params = [],
+            retType = TyInt,
+            body = BLet(
+              mkIntParam(0, "x"),
+              EOracleCall("std:mulInt", [ALit(LitInt(6)), ALit(LitInt(7))]),
+              BReturn(AVar(0))
+            )
+          } in
+          let readAnswer: CirFn = {
+            id = "readAnswer",
+            name = Some("readAnswer"),
+            params = [],
+            retType = TyInt,
+            body = BLet(
+              mkIntParam(0, "x"),
+              EGlobalGet("answer"),
+              BReturn(AVar(0))
+            )
+          } in
+          let cachedMain: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = BLet(
+              mkIntParam(0, "a"),
+              EGlobalGet("answer"),
+              BLet(
+                mkIntParam(1, "b"),
+                ECallDirect("readAnswer", []),
+                BLet(
+                  mkIntParam(2, "sum"),
+                  EOracleCall("std:addInt", [AVar(0), AVar(1)]),
+                  BReturn(AVar(2))
+                )
+              )
+            )
+          } in
+          let cachedProg = mkProg(
+            [cachedInit, readAnswer, cachedMain],
+            [{ id = "answer", initFnId = "answer$init" }],
+            Some("main"),
+            Some(EntryZero)
+          ) in
+          let cycProg = mkProg(
+            [cycInit, cycMain],
+            [{ id = "cyc", initFnId = "cyc$init" }],
+            Some("main"),
+            Some(EntryZero)
+          ) in
+          let cachedRes = evalProgramVirtualWithStats(
+            cachedProg,
+            emptyVirtualIo([], [])
+          ) in
+          expectAll([
+            match (cachedRes) {
+              @Ok(res) =>
+                expectAll([
+                  expectEq(formatCirVal(res.value), "84"),
+                  expectEq(res.globalInitCount, 1)
+                ]),
+              @Err(err) => expectEq("Err(" + show(err) + ")", "84")
+            },
+            expectEvalErr(
+              cycProg,
+              "runtime trap: cyclic global initialization: cyc"
+            )
+          ])
+      ),
+      test(
+        "first-class builtin oracle passed to higher-order function",
+        () =>
+          let addStub = {
+            id = "std:addInt$stub",
+            name = Some("std:addInt"),
+            params = [mkIntParam(0, "a"), mkIntParam(1, "b")],
+            retType = TyInt,
+            body = BLet(
+              mkIntParam(2, "r"),
+              EOracleCall("std:addInt", [AVar(0), AVar(1)]),
+              BReturn(AVar(2))
+            )
+          } in
+          let apply2 = {
+            id = "apply2",
+            name = Some("apply2"),
+            params = [
+              mkParam(0, "f", TyFn),
+              mkIntParam(1, "x"),
+              mkIntParam(2, "y")
+            ],
+            retType = TyInt,
+            body = BTailCallIndirect(AVar(0), [AVar(1), AVar(2)])
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = BLet(
+              mkParam(0, "fnVal", TyFn),
+              EMakeClosure("std:addInt$stub", []),
+              BTailCallDirect(
+                "apply2",
+                [AVar(0), ALit(LitInt(19)), ALit(LitInt(23))]
+              )
+            )
+          } in
+          expectEvalVal(
+            mkProg(
+              [addStub, apply2, mainFn],
+              [],
+              Some("main"),
+              Some(EntryZero)
+            ),
+            "42"
+          )
+      ),
+      test(
+        "Nat and Fin normalization, BCase matching, and LitFloatBits arithmetic",
+        () =>
+          let natProg = mkProg(
+            [
+              {
+                id = "main",
+                name = Some("main"),
+                params = [],
+                retType = TyNatPrim,
+                body = BLet(
+                  mkParam(0, "z", TyNatPrim),
+                  EMakeCtor(UnitTag, Some("Z"), Some("std:Nat:ctor:Z"), []),
+                  BLet(
+                    mkParam(1, "one", TyNatPrim),
+                    EMakeCtor(
+                      UnitTag,
+                      Some("S"),
+                      Some("std:Nat:ctor:S"),
+                      [AVar(0)]
+                    ),
+                    BLet(
+                      mkParam(2, "two", TyNatPrim),
+                      EMakeCtor(
+                        UnitTag,
+                        Some("S"),
+                        Some("std:Nat:ctor:S"),
+                        [AVar(1)]
+                      ),
+                      BCase(
+                        AVar(2),
+                        [
+                          {
+                            tag = StrTag("std:Nat:ctor:Z"),
+                            ctorName = Some("Z"),
+                            uniqueId = Some("std:Nat:ctor:Z"),
+                            binders = [],
+                            body = BReturn(ALit(LitInt(-1)))
+                          },
+                          {
+                            tag = StrTag("std:Nat:ctor:S"),
+                            ctorName = Some("S"),
+                            uniqueId = Some("std:Nat:ctor:S"),
+                            binders = [mkParam(3, "pred", TyNatPrim)],
+                            body = BLet(
+                              mkIntParam(4, "n"),
+                              EOracleCall("std:natToInt", [AVar(3)]),
+                              BReturn(AVar(4))
+                            )
+                          }
+                        ],
+                        None
+                      )
+                    )
+                  )
+                )
+              }
+            ],
+            [],
+            Some("main"),
+            Some(EntryZero)
+          ) in
+          let finProg = mkProg(
+            [
+              {
+                id = "main",
+                name = Some("main"),
+                params = [],
+                retType = TyInt,
+                body = BLet(
+                  mkParam(0, "fz", TyFinPrim),
+                  EMakeCtor(UnitTag, Some("FZ"), Some("std:Fin:ctor:FZ"), []),
+                  BLet(
+                    mkParam(1, "f1", TyFinPrim),
+                    EMakeCtor(
+                      UnitTag,
+                      Some("FS"),
+                      Some("std:Fin:ctor:FS"),
+                      [AVar(0)]
+                    ),
+                    BCase(
+                      AVar(1),
+                      [
+                        {
+                          tag = StrTag("std:Fin:ctor:FZ"),
+                          ctorName = Some("FZ"),
+                          uniqueId = Some("std:Fin:ctor:FZ"),
+                          binders = [],
+                          body = BReturn(ALit(LitInt(-1)))
+                        },
+                        {
+                          tag = StrTag("std:Fin:ctor:FS"),
+                          ctorName = Some("FS"),
+                          uniqueId = Some("std:Fin:ctor:FS"),
+                          binders = [mkParam(2, "pred", TyFinPrim)],
+                          body = BLet(
+                            mkIntParam(3, "k"),
+                            EOracleCall(
+                              "std:finToInt",
+                              [ALit(LitNat(2)), AVar(2)]
+                            ),
+                            BReturn(AVar(3))
+                          )
+                        }
+                      ],
+                      None
+                    )
+                  )
+                )
+              }
+            ],
+            [],
+            Some("main"),
+            Some(EntryZero)
+          ) in
+          let bitsOneHalf = Floats.toBits(1.5) in
+          let bitsTwoHalf = Floats.toBits(2.5) in
+          let floatProg = mkProg(
+            [
+              {
+                id = "main",
+                name = Some("main"),
+                params = [],
+                retType = TyScalar(SFloat64),
+                body = BLet(
+                  mkParam(0, "sum", TyScalar(SFloat64)),
+                  EOracleCall(
+                    "std:addFloat",
+                    [
+                      ALit(LitFloatBits(bitsOneHalf)),
+                      ALit(LitFloatBits(bitsTwoHalf))
+                    ]
+                  ),
+                  BReturn(AVar(0))
+                )
+              }
+            ],
+            [],
+            Some("main"),
+            Some(EntryZero)
+          ) in
+          expectAll([
+            expectEvalVal(natProg, "1"),
+            expectEvalVal(finProg, "0"),
+            expectEvalVal(floatProg, show(4.0))
+          ])
+      ),
+      test(
+        "BRelease allows reads before release and traps with UseAfterRelease after",
+        () =>
+          let readThenRelease = {
+            id = "main",
+            name = Some("main"),
+            params = [mkParam(0, "w", TyUnknown)],
+            retType = TyUnknown,
+            body = BLet(
+              mkParam(1, "started", TyRecord(None)),
+              EOracleCall("std:osStart", [AVar(0)]),
+              BLet(
+                mkParam(2, "io0", TyUnknown),
+                EProj(AVar(1), 1, Some("io")),
+                BLet(
+                  mkParam(3, "st", TyRecord(None)),
+                  EOracleCall("std:osStdin", [AVar(2)]),
+                  BLet(
+                    mkParam(4, "reader", TyUnknown),
+                    EProj(AVar(3), 0, Some("reader")),
+                    BLet(
+                      mkParam(5, "io1", TyUnknown),
+                      EProj(AVar(3), 1, Some("io")),
+                      BLet(
+                        mkParam(6, "rd", TyRecord(None)),
+                        EOracleCall("std:readerReadLine", [AVar(4), AVar(5)]),
+                        BLet(
+                          mkParam(7, "line", TyUnknown),
+                          EProj(AVar(6), 0, Some("result")),
+                          BRelease(4, BReturn(AVar(7)))
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let readAfterRelease = {
+            id = "main",
+            name = Some("main"),
+            params = [mkParam(0, "w", TyUnknown)],
+            retType = TyUnknown,
+            body = BLet(
+              mkParam(1, "started", TyRecord(None)),
+              EOracleCall("std:osStart", [AVar(0)]),
+              BLet(
+                mkParam(2, "io0", TyUnknown),
+                EProj(AVar(1), 1, Some("io")),
+                BLet(
+                  mkParam(3, "st", TyRecord(None)),
+                  EOracleCall("std:osStdin", [AVar(2)]),
+                  BLet(
+                    mkParam(4, "reader", TyUnknown),
+                    EProj(AVar(3), 0, Some("reader")),
+                    BLet(
+                      mkParam(5, "io1", TyUnknown),
+                      EProj(AVar(3), 1, Some("io")),
+                      BRelease(
+                        4,
+                        BLet(
+                          mkParam(6, "rd", TyRecord(None)),
+                          EOracleCall("std:readerReadLine", [AVar(4), AVar(5)]),
+                          BReturn(AVar(6))
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let okRes = evalProgramPure(
+            mkProg([readThenRelease], [], Some("main"), Some(EntryOSWorld)),
+            [],
+            ["first-line"]
+          ) in
+          let errRes = evalProgramPure(
+            mkProg([readAfterRelease], [], Some("main"), Some(EntryOSWorld)),
+            [],
+            ["first-line"]
+          ) in
+          expectAll([
+            match (okRes) {
+              @Ok(r) => expectEq(formatCirVal(r.value), "Line(\"first-line\")"),
+              @Err(e) =>
+                expectEq("Err(" + show(e) + ")", "Line(\"first-line\")")
+            },
+            match (errRes) {
+              @Err(@UseAfterRelease(id)) => expectEq(id, 1),
+              @Err(e) => expectEq(show(e), "UseAfterRelease(1)"),
+              @Ok(r) =>
+                expectEq(
+                  "Ok(" + formatCirVal(r.value) + ")",
+                  "UseAfterRelease(1)"
+                )
+            }
+          ])
+      ),
+      test(
+        "formatCirVal matches cl-format-value output conventions",
+        () =>
+          let listVal = mkListVal([VInt(0), VInt(1), VInt(2)]) in
+          let okVal = VCtor(IntTag(1), Some("Ok"), None, [VInt(2)]) in
+          let unitCtor = VCtor(IntTag(0), Some("Empty"), None, []) in
+          let improper = VCtor(
+            IntTag(0),
+            Some("Cons"),
+            None,
+            [VInt(1), VInt(2)]
+          ) in
+          let seed = Seeds.fromInt(7) in
+          expectAll([
+            expectEq(formatCirVal(listVal), "[0, 1, 2]"),
+            expectEq(formatCirVal(VString("A-B-C")), "\"A-B-C\""),
+            expectEq(formatCirVal(okVal), "Ok(2)"),
+            expectEq(formatCirVal(unitCtor), "Empty"),
+            expectEq(formatCirVal(improper), "Cons(1, 2)"),
+            expectEq(formatCirVal(VInt(42)), "42"),
+            expectEq(formatCirVal(VNat(5)), "5"),
+            expectEq(formatCirVal(VFin(3)), "3"),
+            expectEq(formatCirVal(VChar('x')), "'x'"),
+            expectEq(formatCirVal(VBool(True)), "True"),
+            expectEq(formatCirVal(VBool(False)), "False"),
+            expectEq(formatCirVal(VUnit), "{}"),
+            expectEq(formatCirVal(VRecord([])), "{}"),
+            expectEq(
+              formatCirVal(VRecord([VInt(1), VBool(True)])),
+              "{1, True}"
+            ),
+            expectEq(formatCirVal(VArray([VInt(1), VInt(2)])), "[1, 2]"),
+            expectEq(formatCirVal(VClosure("f", [])), "#<function>"),
+            expectEq(formatCirVal(VSeed(seed)), "#<seed>"),
+            expectEq(formatCirVal(VHandle(HIO)), "#<io>"),
+            expectEq(formatCirVal(VHandle(HReader(1))), "#<reader>"),
+            expectEq(formatCirVal(VHandle(HWriter(2))), "#<writer>"),
+            expectEq(formatCirVal(VHandle(HOSWorldReady)), "#<handle>"),
+            expectEq(formatCirVal(VHandle(HOSWorldRunning)), "#<handle>"),
+            expectEq(formatCirVal(VHandle(HOSWorldDone)), "#<handle>")
+          ])
+      ),
+      test(
+        "virtual OSWorld captures stdout, stderr, cli args, stdin, and exit codes",
+        () =>
+          let ioProg = {
+            id = "main",
+            name = Some("main"),
+            params = [mkParam(0, "w", TyUnknown)],
+            retType = TyUnknown,
+            body = BLet(
+              mkParam(1, "started", TyRecord(None)),
+              EOracleCall("std:osStart", [AVar(0)]),
+              BLet(
+                mkParam(2, "w1", TyUnknown),
+                EProj(AVar(1), 0, Some("world")),
+                BLet(
+                  mkParam(3, "io0", TyUnknown),
+                  EProj(AVar(1), 1, Some("io")),
+                  BLet(
+                    mkParam(4, "args", TyUnknown),
+                    EProj(AVar(1), 2, Some("args")),
+                    BLet(
+                      mkParam(5, "rd", TyRecord(None)),
+                      EOracleCall("std:osReadLine", [AVar(3)]),
+                      BLet(
+                        mkParam(6, "line", TyUnknown),
+                        EProj(AVar(5), 0, Some("result")),
+                        BLet(
+                          mkParam(7, "io1", TyUnknown),
+                          EProj(AVar(5), 1, Some("io")),
+                          BCase(
+                            AVar(4),
+                            [
+                              {
+                                tag = IntTag(0),
+                                ctorName = Some("Cons"),
+                                uniqueId = None,
+                                binders = [
+                                  mkParam(8, "arg0", TyString),
+                                  mkParam(9, "rest", TyUnknown)
+                                ],
+                                body = BLet(
+                                  mkParam(10, "p1", TyRecord(None)),
+                                  EOracleCall(
+                                    "std:osPrintLine",
+                                    [AVar(8), AVar(7)]
+                                  ),
+                                  BLet(
+                                    mkParam(11, "io2", TyUnknown),
+                                    EProj(AVar(10), 1, Some("io")),
+                                    BLet(
+                                      mkParam(12, "p2", TyRecord(None)),
+                                      EOracleCall(
+                                        "std:osPrintLineErr",
+                                        [ALit(LitString("warn")), AVar(11)]
+                                      ),
+                                      BLet(
+                                        mkParam(13, "io3", TyUnknown),
+                                        EProj(AVar(12), 1, Some("io")),
+                                        BCase(
+                                          AVar(6),
+                                          [
+                                            {
+                                              tag = IntTag(2),
+                                              ctorName = Some("Line"),
+                                              uniqueId = None,
+                                              binders = [
+                                                mkParam(14, "inLine", TyString)
+                                              ],
+                                              body = BLet(
+                                                mkParam(
+                                                  15,
+                                                  "p3",
+                                                  TyRecord(None)
+                                                ),
+                                                EOracleCall(
+                                                  "std:osPrintLine",
+                                                  [AVar(14), AVar(13)]
+                                                ),
+                                                BLet(
+                                                  mkParam(16, "io4", TyUnknown),
+                                                  EProj(
+                                                    AVar(15),
+                                                    1,
+                                                    Some("io")
+                                                  ),
+                                                  BLet(
+                                                    mkParam(
+                                                      17,
+                                                      "done",
+                                                      TyUnknown
+                                                    ),
+                                                    EOracleCall(
+                                                      "std:osExitWithCode",
+                                                      [
+                                                        AVar(2),
+                                                        ALit(LitInt(7)),
+                                                        AVar(16)
+                                                      ]
+                                                    ),
+                                                    BReturn(AVar(17))
+                                                  )
+                                                )
+                                              )
+                                            }
+                                          ],
+                                          Some(
+                                            BLet(
+                                              mkParam(18, "done", TyUnknown),
+                                              EOracleCall(
+                                                "std:osExit",
+                                                [AVar(2), AVar(13)]
+                                              ),
+                                              BReturn(AVar(18))
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              }
+                            ],
+                            Some(
+                              BLet(
+                                mkParam(19, "done", TyUnknown),
+                                EOracleCall("std:osExit", [AVar(2), AVar(7)]),
+                                BReturn(AVar(19))
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let exitZeroProg = {
+            id = "main",
+            name = Some("main"),
+            params = [mkParam(0, "w", TyUnknown)],
+            retType = TyUnknown,
+            body = BLet(
+              mkParam(1, "started", TyRecord(None)),
+              EOracleCall("std:osStart", [AVar(0)]),
+              BLet(
+                mkParam(2, "w1", TyUnknown),
+                EProj(AVar(1), 0, Some("world")),
+                BLet(
+                  mkParam(3, "io0", TyUnknown),
+                  EProj(AVar(1), 1, Some("io")),
+                  BLet(
+                    mkParam(4, "done", TyUnknown),
+                    EOracleCall("std:osExit", [AVar(2), AVar(3)]),
+                    BReturn(AVar(4))
+                  )
+                )
+              )
+            )
+          } in
+          let exitFailProg = {
+            id = "main",
+            name = Some("main"),
+            params = [mkParam(0, "w", TyUnknown)],
+            retType = TyUnknown,
+            body = BLet(
+              mkParam(1, "started", TyRecord(None)),
+              EOracleCall("std:osStart", [AVar(0)]),
+              BLet(
+                mkParam(2, "w1", TyUnknown),
+                EProj(AVar(1), 0, Some("world")),
+                BLet(
+                  mkParam(3, "io0", TyUnknown),
+                  EProj(AVar(1), 1, Some("io")),
+                  BLet(
+                    mkParam(4, "done", TyUnknown),
+                    EOracleCall(
+                      "std:osExitFailure",
+                      [AVar(2), ALit(LitInt(3)), AVar(3)]
+                    ),
+                    BReturn(AVar(4))
+                  )
+                )
+              )
+            )
+          } in
+          let res1 = evalProgramPure(
+            mkProg([ioProg], [], Some("main"), Some(EntryOSWorld)),
+            ["hello-arg"],
+            ["hello-stdin"]
+          ) in
+          let res0 = evalProgramVirtual(
+            mkProg([exitZeroProg], [], Some("main"), Some(EntryOSWorld)),
+            emptyVirtualIo([], [])
+          ) in
+          let resFail = evalProgramPure(
+            mkProg([exitFailProg], [], Some("main"), Some(EntryOSWorld)),
+            [],
+            []
+          ) in
+          expectAll([
+            match (res1) {
+              @Ok(r) =>
+                expectAll([
+                  expectEq(formatCirVal(r.value), "#<handle>"),
+                  expectEq(
+                    Strings.concat(r.io.stdout),
+                    "hello-arg\nhello-stdin\n"
+                  ),
+                  expectEq(Strings.concat(r.io.stderr), "warn\n"),
+                  expectEq(show(r.io.exitCode), "Some(7)")
+                ]),
+              @Err(e) => expectEq("Err(" + show(e) + ")", "ok")
+            },
+            match (res0) {
+              @Ok(r) => expectEq(show(r.io.exitCode), "Some(0)"),
+              @Err(e) => expectEq("Err(" + show(e) + ")", "Some(0)")
+            },
+            match (resFail) {
+              @Ok(r) => expectEq(show(r.io.exitCode), "Some(3)"),
+              @Err(e) => expectEq("Err(" + show(e) + ")", "Some(3)")
+            }
+          ])
+      ),
+      test(
+        "1,000,000-step self-tail-recursive sum via optimizeTailRec trampoline",
+        () =>
+          let sumLoop = {
+            id = "sumLoop",
+            name = Some("sumLoop"),
+            params = [mkIntParam(0, "n"), mkIntParam(1, "acc")],
+            retType = TyInt,
+            body = BLet(
+              mkParam(2, "done", TyBool),
+              EOracleCall("std:eqInt", [AVar(0), ALit(LitInt(0))]),
+              BCase(
+                AVar(2),
+                [
+                  {
+                    tag = StrTag("std:True"),
+                    ctorName = Some("True"),
+                    uniqueId = Some("std:True"),
+                    binders = [],
+                    body = BReturn(AVar(1))
+                  },
+                  {
+                    tag = StrTag("std:False"),
+                    ctorName = Some("False"),
+                    uniqueId = Some("std:False"),
+                    binders = [],
+                    body = BLet(
+                      mkIntParam(3, "nextAcc"),
+                      EOracleCall("std:addInt", [AVar(1), AVar(0)]),
+                      BLet(
+                        mkIntParam(4, "nextN"),
+                        EOracleCall("std:addInt", [AVar(0), ALit(LitInt(-1))]),
+                        BTailCallDirect("sumLoop", [AVar(4), AVar(3)])
+                      )
+                    )
+                  }
+                ],
+                None
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = BTailCallDirect(
+              "sumLoop",
+              [ALit(LitInt(1000000)), ALit(LitInt(0))]
+            )
+          } in
+          let optProg = optimizeTailRec(
+            mkProg([sumLoop, mainFn], [], Some("main"), Some(EntryZero))
+          ) in
+          let validRes = validateCir(optProg) in
+          let loopBodyCheck = match (findFn(optProg.fns, "sumLoop")) {
+            @Some(f) =>
+              match (f.body) {
+                @BJoinDecl(_, @True, _, _, _) => expectEq("loop", "loop"),
+                other => expectEq(show(other), "BJoinDecl(_, True, _, _, _)")
+              },
+            @None => expectEq("missing sumLoop", "sumLoop")
+          } in
+          match (validRes) {
+            @Err(errs) => expectEq(show(map(errs, show)), "[]"),
+            @Ok(_) =>
+              expectAll([loopBodyCheck, expectEvalVal(optProg, "500000500000")])
+          }
+      )
+    ]
+  )
+]
+
+export { tests }
