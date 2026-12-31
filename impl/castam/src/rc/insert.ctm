@@ -805,7 +805,10 @@ emitTailCall = (
     ctx.varEnv,
     extraBorrowedRoots
   ) in
-  let ownedArgs = collectOwnedAtomsByModes(args, modes) in
+  let ownedArgs = match (target) {
+    @DirectTail(_) => collectOwnedAtomsByModes(args, modes),
+    @IndirectTail(calleeAtom) => [calleeAtom, ...args]
+  } in
   let @MkOwnedScanRes(incCounts, moved) = planOwnedAtoms(
     ownedArgs,
     borrowedRoots,
@@ -1202,13 +1205,12 @@ mutual {
           nextVar
         ),
       @LTailCallIndirect(liveIn, callee, args) =>
-        let calleeRoots = addBorrowedRoot(callee, ctx.varEnv, Sets.empty()) in
         emitTailCall(
           ctx,
           liveIn,
           args,
           [],
-          calleeRoots,
+          Sets.empty(),
           IndirectTail(callee),
           nextVar
         ),

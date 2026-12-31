@@ -585,7 +585,7 @@ testMixedOwnedBorrowedAliasing = test(
 // Tail-call demotion when post-call decs exist vs true tail call when none exist
 testTailCallDemotionAndPreservation: Test
 testTailCallDemotionAndPreservation = test(
-  "tail calls with borrowed dead Owned args or Owned callee demote; clean consuming tail calls stay RTailCallDirect",
+  "direct tail calls with borrowed dead Owned args demote; consuming direct and indirect tail calls stay true tail calls",
   () =>
     let readOnlyFn = mkFn(
       "readOnly",
@@ -605,11 +605,21 @@ testTailCallDemotionAndPreservation = test(
       TyInt,
       BTailCallDirect("readOnly", [AVar(0)])
     ) in
-    let demoteIndirectFn = mkFn(
+    let tailIndirectFn = mkFn(
       "tailIndirect",
       [mkParam(0, "f", TyFn), mkIntParam(1, "arg")],
       TyInt,
       BTailCallIndirect(AVar(0), [AVar(1)])
+    ) in
+    let tailIndirectBorrowedFn = mkFn(
+      "tailIndirectBorrowed",
+      [mkRecordParam(0, "rec"), mkIntParam(1, "arg")],
+      TyInt,
+      BLet(
+        mkParam(2, "f", TyFn),
+        EProj(AVar(0), 0, Some("fn")),
+        BTailCallIndirect(AVar(2), [AVar(1)])
+      )
     ) in
     let keepTailFn = mkFn(
       "tailConsume",
@@ -619,28 +629,45 @@ testTailCallDemotionAndPreservation = test(
     ) in
     let prog = mkProgram(
       [],
-      [readOnlyFn, consumingFn, demoteDirectFn, demoteIndirectFn, keepTailFn],
+      [readOnlyFn, consumingFn, demoteDirectFn, tailIndirectFn, keepTailFn],
       Some("tailReadOnly")
     ) in
-    // Make tailIndirect entry in a second program so f is Owned
-    let progInd = mkProgram([], [demoteIndirectFn], Some("tailIndirect")) in
+    // Make tailIndirect entry so f is Owned and moved directly into RTailCallIndirect
+    let progInd = mkProgram([], [tailIndirectFn], Some("tailIndirect")) in
+    // Projected closure from Owned record must RInc(f, 1), RDec(rec), then stay RTailCallIndirect
+    let progIndBorrowed = mkProgram(
+      [],
+      [tailIndirectBorrowedFn],
+      Some("tailIndirectBorrowed")
+    ) in
     let rcProg = lowerToCirRc(prog) in
     let rcProgInd = lowerToCirRc(progInd) in
+    let rcProgIndBorrowed = lowerToCirRc(progIndBorrowed) in
     let @Some(fDemDirect) = findRcFn(rcProg.fns, "tailReadOnly")
       else expectEq("missing", "tailReadOnly") in
-    let @Some(fDemInd) = findRcFn(rcProgInd.fns, "tailIndirect")
+    let @Some(fTailInd) = findRcFn(rcProgInd.fns, "tailIndirect")
       else expectEq("missing", "tailIndirect") in
+    let @Some(fTailIndBorrowed) = findRcFn(
+      rcProgIndBorrowed.fns,
+      "tailIndirectBorrowed"
+    )
+      else expectEq("missing", "tailIndirectBorrowed") in
     let @Some(fKeep) = findRcFn(rcProg.fns, "tailConsume")
       else expectEq("missing", "tailConsume") in
     expectAll([
       expectValidRc(rcProg),
       expectValidRc(rcProgInd),
+      expectValidRc(rcProgIndBorrowed),
       expectEq(countBlock(fDemDirect.body, isTailCallDirect("readOnly")), 0),
       expectEq(countBlock(fDemDirect.body, isDirectCallLet("readOnly")), 1),
       expectEq(countBlock(fDemDirect.body, hasDemotedTailCallWithDec(0)), 1),
-      expectEq(countBlock(fDemInd.body, isTailCallIndirect), 0),
-      expectEq(countBlock(fDemInd.body, isIndirectCallLet), 1),
-      expectEq(countBlock(fDemInd.body, hasDemotedTailCallWithDec(0)), 1),
+      expectEq(countBlock(fTailInd.body, isTailCallIndirect), 1),
+      expectEq(countBlock(fTailInd.body, isIndirectCallLet), 0),
+      expectEq(countBlock(fTailInd.body, isAnyDec), 0),
+      expectEq(countBlock(fTailIndBorrowed.body, isTailCallIndirect), 1),
+      expectEq(countBlock(fTailIndBorrowed.body, isIndirectCallLet), 0),
+      expectEq(countBlock(fTailIndBorrowed.body, isIncVar(2)), 1),
+      expectEq(countBlock(fTailIndBorrowed.body, isDecVar(0)), 1),
       expectEq(countBlock(fKeep.body, isTailCallDirect("consume")), 1),
       expectEq(countBlock(fKeep.body, isAnyDec), 0)
     ])

@@ -405,7 +405,8 @@ mutual {
           listLenInt(args)
         ) in
         markAtomsByModes(args, calleeModes, aliases, owned),
-      @BTailCallIndirect(_, args) => markAtomsOwned(args, aliases, owned),
+      @BTailCallIndirect(callee, args) =>
+        markAtomOwned(callee, aliases, markAtomsOwned(args, aliases, owned)),
       @BReturn(atom) => markAtomOwned(atom, aliases, owned)
     }
 }

@@ -27,7 +27,7 @@ tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/castam-build-cl.XXXXXX")
 trap 'rm -rf "$tmp_dir"' EXIT
 
 set +e
-sbcl --noinform --disable-debugger --non-interactive \
+sbcl --dynamic-space-size "${CL_HEAP_MB:-4096}" --noinform --disable-debugger --non-interactive \
   --eval '(let* ((argv (rest sb-ext:*posix-argv*))
                  (pr-src (nth 0 argv))
                  (rt-src (nth 1 argv))

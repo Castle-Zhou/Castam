@@ -578,6 +578,17 @@ static ctm_val_t sum70_apply(const ctm_val_t* argv) {
   return ctm_make_small_int(acc);
 }
 
+static ctm_val_t indirect_countdown_apply(const ctm_val_t* argv) {
+  int64_t n = ctm_small_int_val(argv[0]);
+  int64_t acc = ctm_small_int_val(argv[1]);
+  if (n <= 0) {
+    return ctm_make_small_int(acc);
+  }
+  ctm_val_t next_cl = ctm_alloc_closure(indirect_countdown_apply, 2, 0, NULL);
+  ctm_val_t args[2] = { ctm_make_small_int(n - 1), ctm_make_small_int(acc + n) };
+  return ctm_tail_call_indirect(next_cl, 2, args);
+}
+
 static ctm_val_t nested_resolve_apply(const ctm_val_t* argv) {
   int64_t n = ctm_small_int_val(argv[0]);
   ctm_val_t inner_arg = ctm_make_small_int(200);
@@ -621,6 +632,23 @@ static void test_closures_trampoline_globals(void) {
   ctm_val_t over_res = ctm_call_indirect(maker, 3, over_args);
   assert(ctm_small_int_val(over_res) == 123);
   ctm_dec(maker);
+
+  /* Tail indirect calls consume callee (0-arg under-sat, partial, over-sat, and 200k loop). */
+  int64_t live_before_tail_ind = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  ctm_val_t tf0 = ctm_alloc_closure(add3_apply, 3, 0, NULL);
+  ctm_val_t tf0_same = ctm_resolve(ctm_tail_call_indirect(tf0, 0, NULL));
+  assert(tf0_same == tf0);
+  ctm_val_t tf1 = ctm_resolve(ctm_tail_call_indirect(tf0_same, 1, &a1));
+  ctm_val_t tf_res = ctm_resolve(ctm_tail_call_indirect(tf1, 2, rest));
+  assert(ctm_small_int_val(tf_res) == 42);
+  ctm_val_t tmaker = ctm_alloc_closure(make_adder_apply, 1, 0, NULL);
+  ctm_val_t tover_res = ctm_resolve(ctm_tail_call_indirect(tmaker, 3, over_args));
+  assert(ctm_small_int_val(tover_res) == 123);
+  ctm_val_t ind_loop_cl = ctm_alloc_closure(indirect_countdown_apply, 2, 0, NULL);
+  ctm_val_t ind_loop_args[2] = { ctm_make_small_int(200000), ctm_make_small_int(0) };
+  ctm_val_t ind_loop_res = ctm_resolve(ctm_tail_call_indirect(ind_loop_cl, 2, ind_loop_args));
+  assert(ctm_small_int_val(ind_loop_res) == (int64_t)200000 * 200001 / 2);
+  assert(atomic_load_explicit(&ctm_live_objects, memory_order_relaxed) == live_before_tail_ind);
 
   /* 1,000,000 mutual tail-call bounces. */
   ctm_val_t million = ctm_make_small_int(1000000);

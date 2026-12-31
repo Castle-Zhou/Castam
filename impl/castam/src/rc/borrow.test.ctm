@@ -240,15 +240,35 @@ testConsumingPositions = test(
         BJump(0, [AVar(0)])
       )
     ) in
-    let indirectFn = mkFn(
+    let indirectTailFn = mkFn(
       "applyFn",
       [mkParam(0, "f", TyFn), mkIntParam(1, "x")],
       TyInt,
       BTailCallIndirect(AVar(0), [AVar(1)])
     ) in
+    let indirectNonTailFn = mkFn(
+      "applyNonTail",
+      [mkParam(0, "f", TyFn), mkIntParam(1, "x")],
+      TyInt,
+      BLet(
+        mkIntParam(2, "r"),
+        ECallIndirect(AVar(0), [AVar(1)]),
+        BReturn(AVar(2))
+      )
+    ) in
     let prog = mkProgram(
       [],
-      [retFn, aliasRetFn, ctorFn, recFn, targetFn, closFn, jumpFn, indirectFn],
+      [
+        retFn,
+        aliasRetFn,
+        ctorFn,
+        recFn,
+        targetFn,
+        closFn,
+        jumpFn,
+        indirectTailFn,
+        indirectNonTailFn
+      ],
       None
     ) in
     let info = inferBorrows(prog) in
@@ -259,7 +279,8 @@ testConsumingPositions = test(
       expectModes(fnParamOwnerships(info, "wrapRec", 1), [Owned]),
       expectModes(fnParamOwnerships(info, "mkClos", 1), [Owned]),
       expectModes(fnParamOwnerships(info, "jumpParam", 1), [Owned]),
-      expectModes(fnParamOwnerships(info, "applyFn", 2), [Borrowed, Owned])
+      expectModes(fnParamOwnerships(info, "applyFn", 2), [Owned, Owned]),
+      expectModes(fnParamOwnerships(info, "applyNonTail", 2), [Borrowed, Owned])
     ])
 )
 

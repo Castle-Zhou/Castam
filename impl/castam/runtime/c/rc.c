@@ -565,6 +565,104 @@ static ctm_closure_t* ctm_expect_closure(ctm_val_t callee) {
   return (ctm_closure_t*)obj;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+#define CTM_NOINLINE __attribute__((noinline))
+#else
+#define CTM_NOINLINE
+#endif
+
+static ctm_val_t ctm_call_indirect_impl(ctm_val_t callee, uint32_t argc,
+                                        const ctm_val_t* args, bool is_tail);
+
+static CTM_NOINLINE ctm_val_t ctm_call_indirect_exact_heap(
+    ctm_val_t callee, ctm_closure_t* cl, uint32_t env_len, uint32_t argc,
+    const ctm_val_t* args, uint32_t actual, bool is_tail) {
+  ctm_val_t* buf = (ctm_val_t*)malloc((size_t)actual * sizeof(ctm_val_t));
+  if (buf == NULL) {
+    ctm_trap("out of memory in indirect call");
+  }
+  if (env_len > 0) {
+    memcpy(buf, cl->env, (size_t)env_len * sizeof(ctm_val_t));
+  }
+  if (argc > 0) {
+    memcpy(buf + env_len, args, (size_t)argc * sizeof(ctm_val_t));
+  }
+  ctm_apply_fn_t fn = cl->apply_fn;
+  if (is_tail) {
+    ctm_dec(callee);
+  }
+  ctm_val_t res;
+  if (is_tail) {
+    if (ctm_tail_budget > 0) {
+      ctm_tail_budget--;
+      res = fn(buf);
+    } else {
+      res = ctm_bounce_v(fn, actual, buf);
+    }
+  } else {
+    res = fn(buf);
+  }
+  free(buf);
+  return is_tail ? res : ctm_resolve(res);
+}
+
+static CTM_NOINLINE ctm_val_t ctm_call_indirect_oversat(
+    ctm_val_t callee, ctm_closure_t* cl, uint32_t expected, uint32_t env_len,
+    uint32_t argc, const ctm_val_t* args, bool is_tail) {
+  /* Over-saturated call: copy remaining args locally before evaluating first step. */
+  uint32_t need = expected - env_len;
+  uint32_t rem_argc = argc - need;
+  ctm_val_t rem_inline[8];
+  ctm_val_t* rem_buf = rem_inline;
+  if (rem_argc > 8) {
+    rem_buf = (ctm_val_t*)malloc((size_t)rem_argc * sizeof(ctm_val_t));
+    if (rem_buf == NULL) {
+      ctm_trap("out of memory in over-saturated indirect call");
+    }
+  }
+  memcpy(rem_buf, args + need, (size_t)rem_argc * sizeof(ctm_val_t));
+
+  for (uint32_t i = 0; i < env_len; i++) {
+    ctm_inc(cl->env[i], 1);
+  }
+  ctm_val_t step_inline[8];
+  ctm_val_t* step_buf = step_inline;
+  if (expected > 8) {
+    step_buf = (ctm_val_t*)malloc((size_t)expected * sizeof(ctm_val_t));
+    if (step_buf == NULL) {
+      if (rem_buf != rem_inline) {
+        free(rem_buf);
+      }
+      ctm_trap("out of memory in over-saturated indirect call");
+    }
+  }
+  if (env_len > 0) {
+    memcpy(step_buf, cl->env, (size_t)env_len * sizeof(ctm_val_t));
+  }
+  if (need > 0) {
+    memcpy(step_buf + env_len, args, (size_t)need * sizeof(ctm_val_t));
+  }
+
+  ctm_apply_fn_t fn = cl->apply_fn;
+  if (is_tail) {
+    ctm_dec(callee);
+  }
+  ctm_val_t mid = fn(step_buf);
+  if (step_buf != step_inline) {
+    free(step_buf);
+  }
+  mid = ctm_resolve(mid);
+
+  ctm_val_t res = ctm_call_indirect_impl(mid, rem_argc, rem_buf, is_tail);
+  if (rem_buf != rem_inline) {
+    free(rem_buf);
+  }
+  if (!is_tail) {
+    ctm_dec(mid);
+  }
+  return res;
+}
+
 static ctm_val_t ctm_call_indirect_impl(ctm_val_t callee, uint32_t argc,
                                         const ctm_val_t* args, bool is_tail) {
   ctm_closure_t* cl = ctm_expect_closure(callee);
@@ -581,7 +679,9 @@ static ctm_val_t ctm_call_indirect_impl(ctm_val_t callee, uint32_t argc,
 
   if (actual < expected) {
     if (argc == 0) {
-      ctm_inc(callee, 1);
+      if (!is_tail) {
+        ctm_inc(callee, 1);
+      }
       return callee;
     }
     for (uint32_t i = 0; i < env_len; i++) {
@@ -595,92 +695,49 @@ static ctm_val_t ctm_call_indirect_impl(ctm_val_t callee, uint32_t argc,
       memcpy(next_cl->env, cl->env, (size_t)env_len * sizeof(ctm_val_t));
     }
     memcpy(next_cl->env + env_len, args, (size_t)argc * sizeof(ctm_val_t));
+    if (is_tail) {
+      ctm_dec(callee);
+    }
     return ctm_from_ptr(next_cl);
   }
 
   if (actual == expected) {
+    if (env_len == 0) {
+      ctm_apply_fn_t fn = cl->apply_fn;
+      if (is_tail) {
+        ctm_dec(callee);
+        if (ctm_tail_budget > 0) {
+          ctm_tail_budget--;
+          return fn(args);
+        }
+        return ctm_bounce_v(fn, argc, args);
+      }
+      return ctm_resolve(fn(args));
+    }
     for (uint32_t i = 0; i < env_len; i++) {
       ctm_inc(cl->env[i], 1);
     }
-    ctm_val_t inline_buf[64];
-    ctm_val_t* buf = inline_buf;
-    if (actual > 64) {
-      buf = (ctm_val_t*)malloc((size_t)actual * sizeof(ctm_val_t));
-      if (buf == NULL) {
-        ctm_trap("out of memory in indirect call");
-      }
+    if (actual > 8) {
+      return ctm_call_indirect_exact_heap(callee, cl, env_len, argc, args, actual, is_tail);
     }
-    if (env_len > 0) {
-      memcpy(buf, cl->env, (size_t)env_len * sizeof(ctm_val_t));
-    }
+    ctm_val_t small_buf[8];
+    memcpy(small_buf, cl->env, (size_t)env_len * sizeof(ctm_val_t));
     if (argc > 0) {
-      memcpy(buf + env_len, args, (size_t)argc * sizeof(ctm_val_t));
+      memcpy(small_buf + env_len, args, (size_t)argc * sizeof(ctm_val_t));
     }
-
     ctm_apply_fn_t fn = cl->apply_fn;
-    ctm_val_t res;
     if (is_tail) {
+      ctm_dec(callee);
       if (ctm_tail_budget > 0) {
         ctm_tail_budget--;
-        res = fn(buf);
-      } else {
-        res = ctm_bounce_v(fn, actual, buf);
+        return fn(small_buf);
       }
-    } else {
-      res = fn(buf);
+      return ctm_bounce_v(fn, actual, small_buf);
     }
-    if (buf != inline_buf) {
-      free(buf);
-    }
-    return is_tail ? res : ctm_resolve(res);
+    return ctm_resolve(fn(small_buf));
   }
 
-  /* Over-saturated call: copy remaining args locally before evaluating first step. */
-  uint32_t need = expected - env_len;
-  uint32_t rem_argc = argc - need;
-  ctm_val_t rem_inline[64];
-  ctm_val_t* rem_buf = rem_inline;
-  if (rem_argc > 64) {
-    rem_buf = (ctm_val_t*)malloc((size_t)rem_argc * sizeof(ctm_val_t));
-    if (rem_buf == NULL) {
-      ctm_trap("out of memory in over-saturated indirect call");
-    }
-  }
-  memcpy(rem_buf, args + need, (size_t)rem_argc * sizeof(ctm_val_t));
-
-  for (uint32_t i = 0; i < env_len; i++) {
-    ctm_inc(cl->env[i], 1);
-  }
-  ctm_val_t step_inline[64];
-  ctm_val_t* step_buf = step_inline;
-  if (expected > 64) {
-    step_buf = (ctm_val_t*)malloc((size_t)expected * sizeof(ctm_val_t));
-    if (step_buf == NULL) {
-      if (rem_buf != rem_inline) {
-        free(rem_buf);
-      }
-      ctm_trap("out of memory in over-saturated indirect call");
-    }
-  }
-  if (env_len > 0) {
-    memcpy(step_buf, cl->env, (size_t)env_len * sizeof(ctm_val_t));
-  }
-  if (need > 0) {
-    memcpy(step_buf + env_len, args, (size_t)need * sizeof(ctm_val_t));
-  }
-
-  ctm_val_t mid = cl->apply_fn(step_buf);
-  if (step_buf != step_inline) {
-    free(step_buf);
-  }
-  mid = ctm_resolve(mid);
-
-  ctm_val_t res = ctm_call_indirect_impl(mid, rem_argc, rem_buf, false);
-  if (rem_buf != rem_inline) {
-    free(rem_buf);
-  }
-  ctm_dec(mid);
-  return res;
+  return ctm_call_indirect_oversat(callee, cl, expected, env_len, argc, args, is_tail);
 }
 
 ctm_val_t ctm_call_indirect(ctm_val_t callee, uint32_t argc, const ctm_val_t* args) {

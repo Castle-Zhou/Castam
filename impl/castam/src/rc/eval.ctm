@@ -2160,17 +2160,19 @@ mutual {
         if actual == expected then
           let @Ok(h1) = heapIncList(ar.heap, envVals)
             else! @Err(e) => RVSDone(Err(e), globals, ar.heap, io) in
-          RVSTailCall(fnId, append(envVals, ar.vals), globals, h1, io)
+          let @Ok(h2) = heapDec(h1, cr.val)
+            else! @Err(e) => RVSDone(Err(e), globals, h1, io) in
+          RVSTailCall(fnId, append(envVals, ar.vals), globals, h2, io)
         else if actual < expected then
           if argLen == 0 then
-            let @Ok(h1) = heapInc(ar.heap, cr.val, 1)
-              else! @Err(e) => RVSDone(Err(e), globals, ar.heap, io) in
-            RVSDone(Ok(cr.val), globals, h1, io)
+            RVSDone(Ok(cr.val), globals, ar.heap, io)
           else
             let @Ok(h1) = heapIncList(ar.heap, envVals)
               else! @Err(e) => RVSDone(Err(e), globals, ar.heap, io) in
             let r = heapAlloc(h1, HClosure(fnId, append(envVals, ar.vals))) in
-            RVSDone(Ok(r.val), globals, r.heap, io)
+            let @Ok(h2) = heapDec(r.heap, cr.val)
+              else! @Err(e) => RVSDone(Err(e), globals, r.heap, io) in
+            RVSDone(Ok(r.val), globals, h2, io)
         else
           RVSDone(
             Err(
@@ -3031,22 +3033,22 @@ mutual {
                                     @Err(e) =>
                                       RRSDone(Err(e), globals, ar.heap, state),
                                     @Ok(h1) =>
-                                      RRSTailCall(
-                                        fnId,
-                                        append(envVals, ar.vals),
-                                        globals,
-                                        h1,
-                                        state
-                                      )
+                                      match (heapDec(h1, cr.val)) {
+                                        @Err(e) =>
+                                          RRSDone(Err(e), globals, h1, state),
+                                        @Ok(h2) =>
+                                          RRSTailCall(
+                                            fnId,
+                                            append(envVals, ar.vals),
+                                            globals,
+                                            h2,
+                                            state
+                                          )
+                                      }
                                   }
                                 else if actual < expected then
                                   if argLen == 0 then
-                                    match (heapInc(ar.heap, cr.val, 1)) {
-                                      @Err(e) =>
-                                        RRSDone(Err(e), globals, ar.heap, state),
-                                      @Ok(h1) =>
-                                        RRSDone(Ok(cr.val), globals, h1, state)
-                                    }
+                                    RRSDone(Ok(cr.val), globals, ar.heap, state)
                                   else
                                     match (heapIncList(ar.heap, envVals)) {
                                       @Err(e) =>
@@ -3059,12 +3061,22 @@ mutual {
                                             append(envVals, ar.vals)
                                           )
                                         ) in
-                                        RRSDone(
-                                          Ok(r.val),
-                                          globals,
-                                          r.heap,
-                                          state
-                                        )
+                                        match (heapDec(r.heap, cr.val)) {
+                                          @Err(e) =>
+                                            RRSDone(
+                                              Err(e),
+                                              globals,
+                                              r.heap,
+                                              state
+                                            ),
+                                          @Ok(h2) =>
+                                            RRSDone(
+                                              Ok(r.val),
+                                              globals,
+                                              h2,
+                                              state
+                                            )
+                                        }
                                     }
                                 else
                                   RRSDone(
