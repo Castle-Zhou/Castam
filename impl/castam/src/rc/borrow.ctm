@@ -1,0 +1,572 @@
+Maps = import("std:map")
+Sets = import("std:set")
+@{ CtorTag, LayoutDef } = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  CirType,
+  CirParam,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirProgram
+} = import("cir/ast")
+@{ RcOwnership } = import("rc/ast")
+
+BorrowInfo = { fnParamModes: Maps.Map(FnId, List(RcOwnership)) }
+
+ModesUpdate = choice {
+  MkModesUpdate(modes: List(RcOwnership), changed: Bool)
+}
+
+StepResult = choice {
+  MkStepResult(fnParamModes: Maps.Map(FnId, List(RcOwnership)), changed: Bool)
+}
+
+maxInt: (Int, Int) -> Int
+maxInt = (a, b) => if a > b then a else b
+
+listLenInt: <A: Type>(List(A)) -> Int
+listLenInt = xs => natToInt(lengthList(xs))
+
+repeatOwnership: (RcOwnership, Int) -> List(RcOwnership)
+repeatOwnership <- (mode, n) =>
+  if n <= 0 then [] else [mode, ...repeatOwnership(mode, n - 1)]
+
+alignModes: (List(RcOwnership), Int, RcOwnership) -> List(RcOwnership)
+alignModes <- (modes, arity, fill) =>
+  if arity <= 0 then
+    []
+  else
+    match (modes) {
+      @[] => repeatOwnership(fill, arity),
+      @[m, ...rest] => [m, ...alignModes(rest, arity - 1, fill)]
+    }
+
+// Static borrow signatures for runtime oracles; pure and sequential IO oracles borrow all args
+oracleParamModes: (String, Int) -> List(RcOwnership)
+oracleParamModes = (oracleId, arity) =>
+  let base = match (oracleId) {
+    "std:arrayModify" => [Borrowed, Borrowed, Owned],
+    "std:spawn" => [Owned, Owned, Borrowed],
+    "std:actorSend" => [Borrowed, Owned, Borrowed],
+    "std:channelSend" => [Borrowed, Owned, Borrowed],
+    _ => []
+  } in
+  alignModes(base, arity, Borrowed)
+
+fnParamOwnerships: (BorrowInfo, FnId, Int) -> List(RcOwnership)
+fnParamOwnerships = (info, fnId, arity) =>
+  let @Some(modes) = Maps.lookup(info.fnParamModes, fnId)
+    else repeatOwnership(Owned, arity) in
+  alignModes(modes, arity, Owned)
+
+isPrimUid: String -> Bool
+isPrimUid = uid =>
+  uid == "std:True"
+    || uid == "std:False"
+    || uid == "std:Nat:ctor:Z"
+    || uid == "std:Nat:ctor:S"
+    || uid == "std:Fin:ctor:FZ"
+    || uid == "std:Fin:ctor:FS"
+
+isPrimitiveCtor: (CtorTag, Maybe(String)) -> Bool
+isPrimitiveCtor = (tag, uniqueId) =>
+  let uidPrim = match (uniqueId) {
+    @Some(uid) => isPrimUid(uid),
+    @None => False
+  } in
+  let tagPrim = match (tag) {
+    @StrTag(s) => isPrimUid(s),
+    _ => False
+  } in
+  uidPrim || tagPrim
+
+isPrimitiveScrutType: CirType -> Bool
+isPrimitiveScrutType =
+  @TyBool | @TyNatPrim | @TyFinPrim => True
+  <| _ => False
+
+collectRecordArities: (List(LayoutDef), Maps.Map(String, Int)) ->
+  Maps.Map(String, Int)
+collectRecordArities <- (layouts, acc) =>
+  match (layouts) {
+    @[] => acc,
+    @[layout, ...rest] =>
+      let nextAcc = match (layout) {
+        @RecordLayout(id, fields) => Maps.insert(acc, id, listLenInt(fields)),
+        _ => acc
+      } in
+      collectRecordArities(rest, nextAcc)
+  }
+
+// Collect functions captured in closures or designated as entry points
+
+mutual {
+  collectEscapedAlts: (List(CirAlt), Sets.Set(FnId)) -> Sets.Set(FnId)
+  collectEscapedAlts <- (alts, acc) =>
+    match (alts) {
+      @[] => acc,
+      @[alt, ...rest] =>
+        collectEscapedAlts(rest, collectEscapedBlock(alt.body, acc))
+    }
+
+  collectEscapedBlock: (CirBlock, Sets.Set(FnId)) -> Sets.Set(FnId)
+  collectEscapedBlock <- (block, acc) =>
+    match (block) {
+      @BLet(_, expr, next) =>
+        let acc1 = match (expr) {
+          @EMakeClosure(fnId, _) => Sets.insert(acc, fnId),
+          _ => acc
+        } in
+        collectEscapedBlock(next, acc1),
+      @BRelease(_, next) => collectEscapedBlock(next, acc),
+      @BJoinDecl(_, _, _, jpBody, next) =>
+        collectEscapedBlock(next, collectEscapedBlock(jpBody, acc)),
+      @BCase(_, alts, default) =>
+        let acc1 = collectEscapedAlts(alts, acc) in
+        let @Some(defBlock) = default else acc1 in
+        collectEscapedBlock(defBlock, acc1),
+      @BJump(
+        _,
+        _
+      ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) => acc
+    }
+}
+
+collectEscapedFns: (List(CirFn), Sets.Set(FnId)) -> Sets.Set(FnId)
+collectEscapedFns <- (fns, acc) =>
+  match (fns) {
+    @[] => acc,
+    @[fn, ...rest] =>
+      collectEscapedFns(rest, collectEscapedBlock(fn.body, acc))
+  }
+
+initFnModes: (
+  List(CirFn),
+  Sets.Set(FnId),
+  Maps.Map(FnId, List(RcOwnership))
+) -> Maps.Map(FnId, List(RcOwnership))
+initFnModes <- (fns, escaped, acc) =>
+  match (fns) {
+    @[] => acc,
+    @[fn, ...rest] =>
+      let defaultMode = if Sets.member(escaped, fn.id) then
+        Owned
+      else
+        Borrowed in
+      let modes = repeatOwnership(defaultMode, listLenInt(fn.params)) in
+      initFnModes(rest, escaped, Maps.insert(acc, fn.id, modes))
+  }
+
+// Check whether a join-free region contains a matching non-primitive MakeCtor
+
+mutual {
+  hasMatchingCtorInAlts: (List(CirAlt), Int) -> Bool
+  hasMatchingCtorInAlts <- (alts, expectedSlots) =>
+    match (alts) {
+      @[] => False,
+      @[alt, ...rest] =>
+        hasMatchingCtorInRegion(alt.body, expectedSlots)
+          || hasMatchingCtorInAlts(rest, expectedSlots)
+    }
+
+  hasMatchingCtorInRegion: (CirBlock, Int) -> Bool
+  hasMatchingCtorInRegion <- (block, expectedSlots) =>
+    match (block) {
+      @BLet(_, expr, next) =>
+        let matched = match (expr) {
+          @EMakeCtor(tag, _, uniqueId, args) =>
+            !isPrimitiveCtor(tag, uniqueId) && listLenInt(args) == expectedSlots,
+          _ => False
+        } in
+        matched || hasMatchingCtorInRegion(next, expectedSlots),
+      @BRelease(_, next) => hasMatchingCtorInRegion(next, expectedSlots),
+      @BJoinDecl(_, _, _, _, _) => False,
+      @BCase(_, alts, default) =>
+        hasMatchingCtorInAlts(alts, expectedSlots)
+          || match (default) {
+            @None => False,
+            @Some(defBlock) => hasMatchingCtorInRegion(defBlock, expectedSlots)
+          },
+      @BJump(
+        _,
+        _
+      ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) =>
+        False
+    }
+}
+
+hasFbipCtorCandidate: (List(CirAlt)) -> Bool
+hasFbipCtorCandidate <- alts =>
+  match (alts) {
+    @[] => False,
+    @[alt, ...rest] =>
+      let k = listLenInt(alt.binders) in
+      let matched = k > 0
+        && !isPrimitiveCtor(alt.tag, alt.uniqueId)
+        && hasMatchingCtorInRegion(alt.body, k) in
+      matched || hasFbipCtorCandidate(rest)
+  }
+
+recordSlotCompatible: (
+  VarId,
+  Int,
+  Int,
+  Maps.Map(VarId, CirType),
+  Maps.Map(String, Int)
+) -> Bool
+recordSlotCompatible = (rootParam, maxSlot, ctorSlots, paramTypes, recordArities) =>
+  if ctorSlots <= 0 then
+    False
+  else
+    let known = match (Maps.lookup(paramTypes, rootParam)) {
+      @Some(@TyRecord(@Some(layoutId))) => Maps.lookup(recordArities, layoutId),
+      _ => None
+    } in
+    match (known) {
+      @Some(layoutSlots) => layoutSlots == ctorSlots,
+      @None => ctorSlots > maxSlot
+    }
+
+markAtomOwned: (CirAtom, Maps.Map(VarId, VarId), Sets.Set(VarId)) ->
+  Sets.Set(VarId)
+markAtomOwned = (atom, aliases, owned) =>
+  let @AVar(varId) = atom else owned in
+  let @Some(rootParam) = Maps.lookup(aliases, varId) else owned in
+  Sets.insert(owned, rootParam)
+
+markAtomsOwned: (List(CirAtom), Maps.Map(VarId, VarId), Sets.Set(VarId)) ->
+  Sets.Set(VarId)
+markAtomsOwned <- (atoms, aliases, owned) =>
+  match (atoms) {
+    @[] => owned,
+    @[a, ...rest] =>
+      markAtomsOwned(rest, aliases, markAtomOwned(a, aliases, owned))
+  }
+
+markAtomsByModes: (
+  List(CirAtom),
+  List(RcOwnership),
+  Maps.Map(VarId, VarId),
+  Sets.Set(VarId)
+) -> Sets.Set(VarId)
+markAtomsByModes <- (atoms, paramModes, aliases, owned) =>
+  match (atoms, paramModes) {
+    (@[], _) => owned,
+    (@[a, ...restA], @[@Owned, ...restM]) =>
+      markAtomsByModes(restA, restM, aliases, markAtomOwned(a, aliases, owned)),
+    (@[_, ...restA], @[@Borrowed, ...restM]) =>
+      markAtomsByModes(restA, restM, aliases, owned),
+    (@[a, ...restA], @[]) =>
+      markAtomsByModes(restA, [], aliases, markAtomOwned(a, aliases, owned))
+  }
+
+markProjectedRecordsOwned: (
+  Maps.Map(VarId, Int),
+  Int,
+  Maps.Map(VarId, CirType),
+  Maps.Map(String, Int),
+  Sets.Set(VarId)
+) -> Sets.Set(VarId)
+markProjectedRecordsOwned = (
+  projected,
+  recSlots,
+  paramTypes,
+  recordArities,
+  owned
+) =>
+  Maps.foldEntries(
+    projected,
+    owned,
+    (acc, entry) =>
+      if recordSlotCompatible(
+        entry.first,
+        entry.second,
+        recSlots,
+        paramTypes,
+        recordArities
+      ) then
+        Sets.insert(acc, entry.first)
+      else
+        acc
+  )
+
+AnalyzeCtx = {
+  modes: Maps.Map(FnId, List(RcOwnership)),
+  recordArities: Maps.Map(String, Int),
+  paramTypes: Maps.Map(VarId, CirType)
+}
+
+mutual {
+  collectOwnedAlts: (
+    AnalyzeCtx,
+    List(CirAlt),
+    Maps.Map(VarId, VarId),
+    Maps.Map(VarId, Int),
+    Bool,
+    Sets.Set(VarId)
+  ) -> Sets.Set(VarId)
+  collectOwnedAlts <- (ctx, alts, aliases, projected, inLoop, owned) =>
+    match (alts) {
+      @[] => owned,
+      @[alt, ...rest] =>
+        let owned1 = collectOwnedBlock(
+          ctx,
+          alt.body,
+          aliases,
+          projected,
+          inLoop,
+          owned
+        ) in
+        collectOwnedAlts(ctx, rest, aliases, projected, inLoop, owned1)
+    }
+
+  collectOwnedBlock: (
+    AnalyzeCtx,
+    CirBlock,
+    Maps.Map(VarId, VarId),
+    Maps.Map(VarId, Int),
+    Bool,
+    Sets.Set(VarId)
+  ) -> Sets.Set(VarId)
+  collectOwnedBlock <- (ctx, block, aliases, projected, inLoop, owned) =>
+    match (block) {
+      @BLet(param, expr, next) =>
+        let nextAliases = match (expr) {
+          @EAtom(@AVar(src)) =>
+            match (Maps.lookup(aliases, src)) {
+              @Some(rootParam) => Maps.insert(aliases, param.id, rootParam),
+              @None => aliases
+            },
+          _ => aliases
+        } in
+        let nextProjected = match (expr) {
+          @EProj(@AVar(obj), slot, _) =>
+            if inLoop then
+              projected
+            else
+              match (Maps.lookup(aliases, obj)) {
+                @Some(rootParam) =>
+                  let prev = match (Maps.lookup(projected, rootParam)) {
+                    @Some(p) => p,
+                    @None => -1
+                  } in
+                  Maps.insert(projected, rootParam, maxInt(prev, slot)),
+                @None => projected
+              },
+          _ => projected
+        } in
+        let owned1 = match (expr) {
+          @EAtom(_) | @EProj(_, _, _) | @EForeignCall(_, _) | @EGlobalGet(_) =>
+            owned,
+          @EMakeCtor(_, _, _, args) => markAtomsOwned(args, aliases, owned),
+          @EMakeRecord(args) =>
+            let o1 = markAtomsOwned(args, aliases, owned) in
+            if inLoop then
+              o1
+            else
+              markProjectedRecordsOwned(
+                projected,
+                listLenInt(args),
+                ctx.paramTypes,
+                ctx.recordArities,
+                o1
+              ),
+          @EMakeClosure(_, env) => markAtomsOwned(env, aliases, owned),
+          @ECallDirect(targetFnId, args) =>
+            let calleeModes = fnParamOwnerships(
+              { fnParamModes = ctx.modes },
+              targetFnId,
+              listLenInt(args)
+            ) in
+            markAtomsByModes(args, calleeModes, aliases, owned),
+          @ECallIndirect(_, args) => markAtomsOwned(args, aliases, owned),
+          @EOracleCall(oracleId, args) =>
+            let omodes = oracleParamModes(oracleId, listLenInt(args)) in
+            markAtomsByModes(args, omodes, aliases, owned)
+        } in
+        collectOwnedBlock(ctx, next, nextAliases, nextProjected, inLoop, owned1),
+      @BRelease(_, next) =>
+        collectOwnedBlock(ctx, next, aliases, projected, inLoop, owned),
+      @BJoinDecl(_, isLoop, _, jpBody, next) =>
+        let owned1 = collectOwnedBlock(
+          ctx,
+          jpBody,
+          aliases,
+          Maps.empty(),
+          inLoop || isLoop,
+          owned
+        ) in
+        collectOwnedBlock(ctx, next, aliases, Maps.empty(), inLoop, owned1),
+      @BCase(scrutinee, alts, default) =>
+        let owned1 = if inLoop then
+          owned
+        else
+          match (scrutinee) {
+            @AVar(scrutId) =>
+              match (Maps.lookup(aliases, scrutId)) {
+                @Some(rootParam) =>
+                  let primType = match (Maps.lookup(ctx.paramTypes, rootParam)) {
+                    @Some(ty) => isPrimitiveScrutType(ty),
+                    @None => False
+                  } in
+                  if !primType && hasFbipCtorCandidate(alts) then
+                    Sets.insert(owned, rootParam)
+                  else
+                    owned,
+                @None => owned
+              },
+            @ALit(_) => owned
+          } in
+        let owned2 = collectOwnedAlts(
+          ctx,
+          alts,
+          aliases,
+          projected,
+          inLoop,
+          owned1
+        ) in
+        let @Some(defBlock) = default else owned2 in
+        collectOwnedBlock(ctx, defBlock, aliases, projected, inLoop, owned2),
+      @BJump(_, args) => markAtomsOwned(args, aliases, owned),
+      @BTailCallDirect(targetFnId, args) =>
+        let calleeModes = fnParamOwnerships(
+          { fnParamModes = ctx.modes },
+          targetFnId,
+          listLenInt(args)
+        ) in
+        markAtomsByModes(args, calleeModes, aliases, owned),
+      @BTailCallIndirect(_, args) => markAtomsOwned(args, aliases, owned),
+      @BReturn(atom) => markAtomOwned(atom, aliases, owned)
+    }
+}
+
+buildParamAliases: (List(CirParam), Maps.Map(VarId, VarId)) ->
+  Maps.Map(VarId, VarId)
+buildParamAliases <- (params, acc) =>
+  match (params) {
+    @[] => acc,
+    @[p, ...rest] => buildParamAliases(rest, Maps.insert(acc, p.id, p.id))
+  }
+
+buildParamTypes: (List(CirParam), Maps.Map(VarId, CirType)) ->
+  Maps.Map(VarId, CirType)
+buildParamTypes <- (params, acc) =>
+  match (params) {
+    @[] => acc,
+    @[p, ...rest] => buildParamTypes(rest, Maps.insert(acc, p.id, p.ty))
+  }
+
+mergeModes: (List(CirParam), List(RcOwnership), Sets.Set(VarId)) -> ModesUpdate
+mergeModes <- (params, curModes, newlyOwned) =>
+  match (params, curModes) {
+    (@[], _) => MkModesUpdate([], False),
+    (@[p, ...restP], @[m, ...restM]) =>
+      let @MkModesUpdate(tailModes, tailChanged) = mergeModes(
+        restP,
+        restM,
+        newlyOwned
+      ) in
+      match (m) {
+        @Owned => MkModesUpdate([Owned, ...tailModes], tailChanged),
+        @Borrowed =>
+          if Sets.member(newlyOwned, p.id) then
+            MkModesUpdate([Owned, ...tailModes], True)
+          else
+            MkModesUpdate([Borrowed, ...tailModes], tailChanged)
+      },
+    (@[_, ...restP], @[]) =>
+      let @MkModesUpdate(tailModes, tailChanged) = mergeModes(
+        restP,
+        [],
+        newlyOwned
+      ) in
+      MkModesUpdate([Owned, ...tailModes], tailChanged)
+  }
+
+stepFns: (
+  List(CirFn),
+  Sets.Set(FnId),
+  Maps.Map(String, Int),
+  Maps.Map(FnId, List(RcOwnership)),
+  Bool
+) -> StepResult
+stepFns <- (fns, escaped, recordArities, modes, changed) =>
+  match (fns) {
+    @[] => MkStepResult(modes, changed),
+    @[fn, ...rest] =>
+      if Sets.member(escaped, fn.id) then
+        stepFns(rest, escaped, recordArities, modes, changed)
+      else
+        let aliases = buildParamAliases(fn.params, Maps.empty()) in
+        let paramTypes = buildParamTypes(fn.params, Maps.empty()) in
+        let ctx: AnalyzeCtx = {
+          modes = modes,
+          recordArities = recordArities,
+          paramTypes = paramTypes
+        } in
+        let newlyOwned = collectOwnedBlock(
+          ctx,
+          fn.body,
+          aliases,
+          Maps.empty(),
+          False,
+          Sets.empty()
+        ) in
+        let curModes = fnParamOwnerships(
+          { fnParamModes = modes },
+          fn.id,
+          listLenInt(fn.params)
+        ) in
+        let @MkModesUpdate(nextModes, fnChanged) = mergeModes(
+          fn.params,
+          curModes,
+          newlyOwned
+        ) in
+        let updatedModes = if fnChanged then
+          Maps.insert(modes, fn.id, nextModes)
+        else
+          modes in
+        stepFns(
+          rest,
+          escaped,
+          recordArities,
+          updatedModes,
+          changed || fnChanged
+        )
+  }
+
+fixpointInfer: (
+  List(CirFn),
+  Sets.Set(FnId),
+  Maps.Map(String, Int),
+  Maps.Map(FnId, List(RcOwnership))
+) -> BorrowInfo
+fixpointInfer <- (fns, escaped, recordArities, modes) =>
+  let @MkStepResult(nextModes, changed) = stepFns(
+    fns,
+    escaped,
+    recordArities,
+    modes,
+    False
+  ) in
+  if changed then
+    fixpointInfer(fns, escaped, recordArities, nextModes)
+  else
+    { fnParamModes = nextModes }
+
+inferBorrows: CirProgram -> BorrowInfo
+inferBorrows = prog =>
+  let initEscaped = match (prog.entry) {
+    @Some(entryId) => Sets.insert(Sets.empty(), entryId),
+    @None => Sets.empty()
+  } in
+  let escaped = collectEscapedFns(prog.fns, initEscaped) in
+  let recordArities = collectRecordArities(prog.layouts, Maps.empty()) in
+  let initModes = initFnModes(prog.fns, escaped, Maps.empty()) in
+  fixpointInfer(prog.fns, escaped, recordArities, initModes)
+
+export { BorrowInfo, oracleParamModes, fnParamOwnerships, inferBorrows }

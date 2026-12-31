@@ -1,0 +1,1016 @@
+Maps = import("std:map")
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectAll
+} = import("std:test")
+@{ CtorTag, MultHint, ReprHint, LayoutDef } = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  Mult,
+  CirType,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirProgram
+} = import("cir/ast")
+@{
+  RcOwnership,
+  RcParam,
+  RcExpr,
+  RcAlt,
+  RcBlock,
+  RcFn,
+  CirRcProgram
+} = import("rc/ast")
+import impl "rc/ast"
+@{ validateCirRc } = import("rc/validate")
+import impl "rc/validate"
+@{ inferBorrows } = import("rc/borrow")
+@{ insertReuse } = import("rc/reuse")
+
+mkParam: (VarId, String, CirType) -> CirParam
+mkParam = (id, name, ty) => {
+  id = id,
+  name = Some(name),
+  ty = ty,
+  mult = Unrestricted
+}
+
+mkIntParam: (VarId, String) -> CirParam
+mkIntParam = (id, name) => mkParam(id, name, TyInt)
+
+mkChoiceParam: (VarId, String) -> CirParam
+mkChoiceParam = (id, name) => mkParam(id, name, TyChoice(None))
+
+mkRecordParam: (VarId, String) -> CirParam
+mkRecordParam = (id, name) => mkParam(id, name, TyRecord(None))
+
+mkProgram: (List(LayoutDef), List(CirFn), Maybe(FnId)) -> CirProgram
+mkProgram = (layouts, fns, entry) => {
+  layouts = layouts,
+  oracles = [],
+  ffi = [],
+  globals = [],
+  fns = fns,
+  entry = entry,
+  entryKind = None
+}
+
+mkFn: (FnId, List(CirParam), CirType, CirBlock) -> CirFn
+mkFn = (id, params, retType, body) => {
+  id = id,
+  name = Some(id),
+  params = params,
+  retType = retType,
+  body = body
+}
+
+expectValidRc: CirRcProgram -> TestResult
+expectValidRc = prog =>
+  let @Ok(_) = validateCirRc(prog)
+    else! @Err(errs) => expectEq(show(map(errs, show)), "[]") in
+  expectTrue(True)
+
+findRcFn: (List(RcFn), FnId) -> Maybe(RcFn)
+findRcFn <- (fns, target) =>
+  match (fns) {
+    @[] => None,
+    @[f, ...rest] => if f.id == target then Some(f) else findRcFn(rest, target)
+  }
+
+// Expression counter helpers for structural assertions on emitted CIR-RC
+
+mutual {
+  countExprAlts: (List(RcAlt), RcExpr -> Bool) -> Int
+  countExprAlts <- (alts, pred) =>
+    match (alts) {
+      @[] => 0,
+      @[alt, ...rest] =>
+        countExprBlock(alt.body, pred) + countExprAlts(rest, pred)
+    }
+
+  countExprBlock: (RcBlock, RcExpr -> Bool) -> Int
+  countExprBlock <- (block, pred) =>
+    match (block) {
+      @RLet(_, expr, next) =>
+        (if pred(expr) then 1 else 0) + countExprBlock(next, pred),
+      @RInc(
+        _,
+        _,
+        next
+      ) | @RDec(_, next) | @RMarkShared(_, next) | @RRelease(_, next) =>
+        countExprBlock(next, pred),
+      @RJoinDecl(_, _, _, jpBody, next) =>
+        countExprBlock(jpBody, pred) + countExprBlock(next, pred),
+      @RCase(_, alts, default) =>
+        countExprAlts(alts, pred)
+          + match (default) {
+            @None => 0,
+            @Some(defBlock) => countExprBlock(defBlock, pred)
+          },
+      @RJump(
+        _,
+        _
+      ) | @RTailCallDirect(_, _) | @RTailCallIndirect(_, _) | @RReturn(_) => 0
+    }
+}
+
+isResetExpr: RcExpr -> Bool
+isResetExpr = @RReset(_, _) => True <| _ => False
+
+isReuseExpr: RcExpr -> Bool
+isReuseExpr = @RReuse(_, _, _, _, _) => True <| _ => False
+
+isMakeCtorExpr: RcExpr -> Bool
+isMakeCtorExpr = @RMakeCtor(_, _, _, _) => True <| _ => False
+
+isResetRecordExpr: RcExpr -> Bool
+isResetRecordExpr = @RResetRecord(_, _) => True <| _ => False
+
+isReuseRecordExpr: RcExpr -> Bool
+isReuseRecordExpr = @RReuseRecord(_, _) => True <| _ => False
+
+isMakeRecordExpr: RcExpr -> Bool
+isMakeRecordExpr = @RMakeRecord(_) => True <| _ => False
+
+hasResetFor: (VarId, Int) -> RcExpr -> Bool
+hasResetFor = (varId, slots) => expr =>
+  match (expr) {
+    @RReset(v, k) => v == varId && k == slots,
+    _ => False
+  }
+
+hasResetRecordFor: (VarId, Int) -> RcExpr -> Bool
+hasResetRecordFor = (varId, slots) => expr =>
+  match (expr) {
+    @RResetRecord(v, k) => v == varId && k == slots,
+    _ => False
+  }
+
+isOwnedParam: RcParam -> Bool
+isOwnedParam = p =>
+  match (p.ownership) {
+    @Owned => True,
+    @Borrowed => False
+  }
+
+isBorrowedParam: RcParam -> Bool
+isBorrowedParam = p => !isOwnedParam(p)
+
+runReuse: CirProgram -> CirRcProgram
+runReuse = prog => insertReuse(prog, inferBorrows(prog))
+
+// Force all fn parameters Owned so negative guard tests verify Pass 2 guards directly
+runReuseAllOwned: CirProgram -> CirRcProgram
+runReuseAllOwned = prog => insertReuse(prog, { fnParamModes = Maps.empty() })
+
+firstParamOwned: RcFn -> Bool
+firstParamOwned = fn =>
+  match (fn.params) {
+    @[p, ..._] => isOwnedParam(p),
+    @[] => False
+  }
+
+testListMapCtorReuse: Test
+testListMapCtorReuse = test(
+  "List.map emits RReset and RReuse for Owned Cons and passes validateCirRc",
+  () =>
+    let mapListFn = mkFn(
+      "mapList",
+      [mkParam(0, "f", TyFn), mkChoiceParam(1, "xs")],
+      TyChoice(None),
+      BCase(
+        AVar(1),
+        [
+          {
+            tag = IntTag(1),
+            ctorName = Some("Nil"),
+            uniqueId = Some("std:List:Nil"),
+            binders = [],
+            body = BLet(
+              mkChoiceParam(2, "nil"),
+              EMakeCtor(IntTag(1), Some("Nil"), Some("std:List:Nil"), []),
+              BReturn(AVar(2))
+            )
+          },
+          {
+            tag = IntTag(0),
+            ctorName = Some("Cons"),
+            uniqueId = Some("std:List:Cons"),
+            binders = [mkIntParam(3, "h"), mkChoiceParam(4, "t")],
+            body = BLet(
+              mkIntParam(5, "h2"),
+              ECallIndirect(AVar(0), [AVar(3)]),
+              BLet(
+                mkChoiceParam(6, "t2"),
+                ECallDirect("mapList", [AVar(0), AVar(4)]),
+                BLet(
+                  mkChoiceParam(7, "res"),
+                  EMakeCtor(
+                    IntTag(0),
+                    Some("Cons"),
+                    Some("std:List:Cons"),
+                    [AVar(5), AVar(6)]
+                  ),
+                  BReturn(AVar(7))
+                )
+              )
+            )
+          }
+        ],
+        None
+      )
+    ) in
+    let rcProg = runReuse(mkProgram([], [mapListFn], None)) in
+    let @Some(rcFn) = findRcFn(rcProg.fns, "mapList")
+      else expectEq("missing", "mapList") in
+    let @[fParam, xsParam] = rcFn.params else expectEq("arity", "2") in
+    let bindersOk = match (rcFn.body) {
+      @RCase(_, @[_, consAlt], _) =>
+        match (consAlt.binders) {
+          @[hb, tb] => isBorrowedParam(hb) && isBorrowedParam(tb),
+          _ => False
+        },
+      _ => False
+    } in
+    expectAll([
+      expectValidRc(rcProg),
+      expectTrue(isBorrowedParam(fParam)),
+      expectTrue(isOwnedParam(xsParam)),
+      expectTrue(bindersOk),
+      expectEq(countExprBlock(rcFn.body, hasResetFor(1, 2)), 1),
+      expectEq(countExprBlock(rcFn.body, isReuseExpr), 1),
+      expectEq(countExprBlock(rcFn.body, isMakeCtorExpr), 1)
+    ])
+)
+
+testRecordSpreadReuse: Test
+testRecordSpreadReuse = test(
+  "record spread update emits RResetRecord and RReuseRecord and passes validateCirRc",
+  () =>
+    let updateFn = mkFn(
+      "updateRec",
+      [mkRecordParam(0, "r")],
+      TyRecord(None),
+      BLet(
+        mkIntParam(1, "v0"),
+        EProj(AVar(0), 0, Some("x")),
+        BLet(
+          mkIntParam(2, "v1"),
+          EProj(AVar(0), 1, Some("y")),
+          BLet(
+            mkIntParam(3, "v0Next"),
+            EOracleCall("std:addInt", [AVar(1), ALit(LitInt(1))]),
+            BLet(
+              mkRecordParam(4, "r2"),
+              EMakeRecord([AVar(3), AVar(2)]),
+              BReturn(AVar(4))
+            )
+          )
+        )
+      )
+    ) in
+    let rcProg = runReuse(mkProgram([], [updateFn], None)) in
+    let @Some(rcFn) = findRcFn(rcProg.fns, "updateRec")
+      else expectEq("missing", "updateRec") in
+    let projOwnershipOk = match (rcFn.body) {
+      @RLet(p1, @RProj(_, _, _), @RLet(p2, @RProj(_, _, _), @RLet(slotP, @RResetRecord(0, 2), _))) =>
+        isBorrowedParam(p1) && isBorrowedParam(p2) && isOwnedParam(slotP),
+      _ => False
+    } in
+    expectAll([
+      expectValidRc(rcProg),
+      expectTrue(projOwnershipOk),
+      expectEq(countExprBlock(rcFn.body, hasResetRecordFor(0, 2)), 1),
+      expectEq(countExprBlock(rcFn.body, isReuseRecordExpr), 1),
+      expectEq(countExprBlock(rcFn.body, isMakeRecordExpr), 0)
+    ])
+)
+
+testRecordGuardExclusions: Test
+testRecordGuardExclusions = test(
+  "record still used in MakeRecord args, BRelease, or reachable BJoinDecl free var is not reset",
+  () =>
+    let usedInArgsFn = mkFn(
+      "keepInRecord",
+      [mkRecordParam(0, "r")],
+      TyRecord(None),
+      BLet(
+        mkIntParam(1, "x"),
+        EProj(AVar(0), 0, Some("x")),
+        BLet(
+          mkRecordParam(2, "r2"),
+          EMakeRecord([AVar(0), AVar(1)]),
+          BReturn(AVar(2))
+        )
+      )
+    ) in
+    let usedInReleaseFn = mkFn(
+      "releaseAfterProj",
+      [mkRecordParam(0, "r")],
+      TyRecord(None),
+      BLet(
+        mkIntParam(1, "x"),
+        EProj(AVar(0), 0, Some("x")),
+        BLet(
+          mkIntParam(2, "y"),
+          EProj(AVar(0), 1, Some("y")),
+          BRelease(
+            0,
+            BLet(
+              mkRecordParam(3, "r2"),
+              EMakeRecord([AVar(1), AVar(2)]),
+              BReturn(AVar(3))
+            )
+          )
+        )
+      )
+    ) in
+    let usedInOuterJoinFn = mkFn(
+      "outerJoinUsesRecord",
+      [mkRecordParam(0, "r")],
+      TyInt,
+      BJoinDecl(
+        0,
+        False,
+        [mkRecordParam(1, "built")],
+        BLet(
+          mkIntParam(2, "after"),
+          EProj(AVar(0), 0, Some("x")),
+          BReturn(AVar(2))
+        ),
+        BLet(
+          mkIntParam(3, "x"),
+          EProj(AVar(0), 0, Some("x")),
+          BLet(
+            mkIntParam(4, "y"),
+            EProj(AVar(0), 1, Some("y")),
+            BLet(
+              mkRecordParam(5, "r2"),
+              EMakeRecord([AVar(3), AVar(4)]),
+              BJump(0, [AVar(5)])
+            )
+          )
+        )
+      )
+    ) in
+    let usedInInnerJoinFn = mkFn(
+      "innerJoinUsesRecord",
+      [mkRecordParam(0, "r")],
+      TyInt,
+      BLet(
+        mkIntParam(1, "x"),
+        EProj(AVar(0), 0, Some("x")),
+        BLet(
+          mkIntParam(2, "y"),
+          EProj(AVar(0), 1, Some("y")),
+          BLet(
+            mkRecordParam(3, "r2"),
+            EMakeRecord([AVar(1), AVar(2)]),
+            BJoinDecl(
+              0,
+              False,
+              [mkRecordParam(4, "built")],
+              BLet(
+                mkIntParam(5, "after"),
+                EProj(AVar(0), 0, Some("x")),
+                BReturn(AVar(5))
+              ),
+              BJump(0, [AVar(3)])
+            )
+          )
+        )
+      )
+    ) in
+    let prog = mkProgram(
+      [],
+      [usedInArgsFn, usedInReleaseFn, usedInOuterJoinFn, usedInInnerJoinFn],
+      Some("outerJoinUsesRecord")
+    ) in
+    let rcProg = runReuseAllOwned(prog) in
+    let @Some(f1) = findRcFn(rcProg.fns, "keepInRecord")
+      else expectEq("missing", "keepInRecord") in
+    let @Some(f2) = findRcFn(rcProg.fns, "releaseAfterProj")
+      else expectEq("missing", "releaseAfterProj") in
+    let @Some(f3) = findRcFn(rcProg.fns, "outerJoinUsesRecord")
+      else expectEq("missing", "outerJoinUsesRecord") in
+    let @Some(f4) = findRcFn(rcProg.fns, "innerJoinUsesRecord")
+      else expectEq("missing", "innerJoinUsesRecord") in
+    expectAll([
+      expectValidRc(rcProg),
+      expectTrue(firstParamOwned(f1)),
+      expectTrue(firstParamOwned(f2)),
+      expectTrue(firstParamOwned(f3)),
+      expectTrue(firstParamOwned(f4)),
+      expectEq(countExprBlock(f1.body, isResetRecordExpr), 0),
+      expectEq(countExprBlock(f1.body, isReuseRecordExpr), 0),
+      expectEq(countExprBlock(f2.body, isResetRecordExpr), 0),
+      expectEq(countExprBlock(f2.body, isReuseRecordExpr), 0),
+      expectEq(countExprBlock(f3.body, isResetRecordExpr), 0),
+      expectEq(countExprBlock(f3.body, isReuseRecordExpr), 0),
+      expectEq(countExprBlock(f4.body, isResetRecordExpr), 0),
+      expectEq(countExprBlock(f4.body, isReuseRecordExpr), 0)
+    ])
+)
+
+testLoopOuterVarNotReset: Test
+testLoopOuterVarNotReset = test(
+  "BCase and EProj inside loop on outer variable never reset, while loop-owned param can reset",
+  () =>
+    let loopOuterCtorFn = mkFn(
+      "loopOuterCtor",
+      [mkChoiceParam(0, "outerXs"), mkIntParam(1, "n")],
+      TyChoice(None),
+      BJoinDecl(
+        0,
+        True,
+        [mkIntParam(2, "i")],
+        BCase(
+          AVar(0),
+          [
+            {
+              tag = IntTag(0),
+              ctorName = Some("Cons"),
+              uniqueId = Some("std:List:Cons"),
+              binders = [mkIntParam(3, "h"), mkChoiceParam(4, "t")],
+              body = BLet(
+                mkChoiceParam(5, "c"),
+                EMakeCtor(
+                  IntTag(0),
+                  Some("Cons"),
+                  Some("std:List:Cons"),
+                  [AVar(3), AVar(4)]
+                ),
+                BLet(
+                  mkParam(6, "done", TyBool),
+                  EOracleCall("std:eqInt", [AVar(2), ALit(LitInt(0))]),
+                  BCase(
+                    AVar(6),
+                    [
+                      {
+                        tag = StrTag("std:True"),
+                        ctorName = Some("True"),
+                        uniqueId = Some("std:True"),
+                        binders = [],
+                        body = BReturn(AVar(5))
+                      },
+                      {
+                        tag = StrTag("std:False"),
+                        ctorName = Some("False"),
+                        uniqueId = Some("std:False"),
+                        binders = [],
+                        body = BLet(
+                          mkIntParam(7, "iNext"),
+                          EOracleCall("std:subInt", [AVar(2), ALit(LitInt(1))]),
+                          BJump(0, [AVar(7)])
+                        )
+                      }
+                    ],
+                    None
+                  )
+                )
+              )
+            }
+          ],
+          None
+        ),
+        BJump(0, [AVar(1)])
+      )
+    ) in
+    let loopOuterRecFn = mkFn(
+      "loopOuterRec",
+      [mkRecordParam(0, "outerRec"), mkIntParam(1, "n")],
+      TyRecord(None),
+      BJoinDecl(
+        0,
+        True,
+        [mkIntParam(2, "i")],
+        BLet(
+          mkIntParam(3, "x"),
+          EProj(AVar(0), 0, Some("x")),
+          BLet(
+            mkIntParam(4, "y"),
+            EProj(AVar(0), 1, Some("y")),
+            BLet(
+              mkRecordParam(5, "r2"),
+              EMakeRecord([AVar(3), AVar(4)]),
+              BLet(
+                mkParam(6, "done", TyBool),
+                EOracleCall("std:eqInt", [AVar(2), ALit(LitInt(0))]),
+                BCase(
+                  AVar(6),
+                  [
+                    {
+                      tag = StrTag("std:True"),
+                      ctorName = Some("True"),
+                      uniqueId = Some("std:True"),
+                      binders = [],
+                      body = BReturn(AVar(5))
+                    },
+                    {
+                      tag = StrTag("std:False"),
+                      ctorName = Some("False"),
+                      uniqueId = Some("std:False"),
+                      binders = [],
+                      body = BLet(
+                        mkIntParam(7, "iNext"),
+                        EOracleCall("std:subInt", [AVar(2), ALit(LitInt(1))]),
+                        BJump(0, [AVar(7)])
+                      )
+                    }
+                  ],
+                  None
+                )
+              )
+            )
+          )
+        ),
+        BJump(0, [AVar(1)])
+      )
+    ) in
+    let loopOwnedCtorFn = mkFn(
+      "loopOwnedCtor",
+      [mkChoiceParam(0, "xs"), mkChoiceParam(1, "acc")],
+      TyChoice(None),
+      BJoinDecl(
+        0,
+        True,
+        [mkChoiceParam(2, "cur"), mkChoiceParam(3, "a")],
+        BCase(
+          AVar(2),
+          [
+            {
+              tag = IntTag(1),
+              ctorName = Some("Nil"),
+              uniqueId = Some("std:List:Nil"),
+              binders = [],
+              body = BReturn(AVar(3))
+            },
+            {
+              tag = IntTag(0),
+              ctorName = Some("Cons"),
+              uniqueId = Some("std:List:Cons"),
+              binders = [mkIntParam(4, "h"), mkChoiceParam(5, "t")],
+              body = BLet(
+                mkChoiceParam(6, "nextAcc"),
+                EMakeCtor(
+                  IntTag(0),
+                  Some("Cons"),
+                  Some("std:List:Cons"),
+                  [AVar(4), AVar(3)]
+                ),
+                BJump(0, [AVar(5), AVar(6)])
+              )
+            }
+          ],
+          None
+        ),
+        BJump(0, [AVar(0), AVar(1)])
+      )
+    ) in
+    let prog = mkProgram(
+      [],
+      [loopOuterCtorFn, loopOuterRecFn, loopOwnedCtorFn],
+      Some("loopOuterCtor")
+    ) in
+    let rcProg = runReuseAllOwned(prog) in
+    let @Some(f1) = findRcFn(rcProg.fns, "loopOuterCtor")
+      else expectEq("missing", "loopOuterCtor") in
+    let @Some(f2) = findRcFn(rcProg.fns, "loopOuterRec")
+      else expectEq("missing", "loopOuterRec") in
+    let @Some(f3) = findRcFn(rcProg.fns, "loopOwnedCtor")
+      else expectEq("missing", "loopOwnedCtor") in
+    let loopParamsOwned = match (f3.body) {
+      @RJoinDecl(_, @True, @[p1, p2], _, _) =>
+        isOwnedParam(p1) && isOwnedParam(p2),
+      _ => False
+    } in
+    expectAll([
+      expectValidRc(rcProg),
+      expectTrue(firstParamOwned(f1)),
+      expectTrue(firstParamOwned(f2)),
+      expectEq(countExprBlock(f1.body, isResetExpr), 0),
+      expectEq(countExprBlock(f1.body, isReuseExpr), 0),
+      expectEq(countExprBlock(f2.body, isResetRecordExpr), 0),
+      expectEq(countExprBlock(f2.body, isReuseRecordExpr), 0),
+      expectTrue(loopParamsOwned),
+      expectEq(countExprBlock(f3.body, hasResetFor(2, 2)), 1),
+      expectEq(countExprBlock(f3.body, isReuseExpr), 1)
+    ])
+)
+
+testNoReuseAcrossAnyJoinDecl: Test
+testNoReuseAcrossAnyJoinDecl = test(
+  "EMakeCtor and EMakeRecord inside non-loop or loop BJoinDecl are not rewritten from outer Reset",
+  () =>
+    let ctorNonLoopJoin = mkFn(
+      "ctorNonLoopJoin",
+      [mkChoiceParam(0, "xs")],
+      TyChoice(None),
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = IntTag(0),
+            ctorName = Some("Cons"),
+            uniqueId = Some("std:List:Cons"),
+            binders = [mkIntParam(1, "h"), mkChoiceParam(2, "t")],
+            body = BJoinDecl(
+              0,
+              False,
+              [mkIntParam(3, "v")],
+              BLet(
+                mkChoiceParam(4, "c"),
+                EMakeCtor(
+                  IntTag(0),
+                  Some("Cons"),
+                  Some("std:List:Cons"),
+                  [AVar(3), AVar(2)]
+                ),
+                BReturn(AVar(4))
+              ),
+              BJump(0, [AVar(1)])
+            )
+          }
+        ],
+        None
+      )
+    ) in
+    let ctorLoopJoin = mkFn(
+      "ctorLoopJoin",
+      [mkChoiceParam(0, "xs")],
+      TyChoice(None),
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = IntTag(0),
+            ctorName = Some("Cons"),
+            uniqueId = Some("std:List:Cons"),
+            binders = [mkIntParam(1, "h"), mkChoiceParam(2, "t")],
+            body = BJoinDecl(
+              0,
+              True,
+              [mkIntParam(3, "n")],
+              BLet(
+                mkChoiceParam(4, "c"),
+                EMakeCtor(
+                  IntTag(0),
+                  Some("Cons"),
+                  Some("std:List:Cons"),
+                  [AVar(1), AVar(2)]
+                ),
+                BLet(
+                  mkParam(5, "done", TyBool),
+                  EOracleCall("std:eqInt", [AVar(3), ALit(LitInt(0))]),
+                  BCase(
+                    AVar(5),
+                    [
+                      {
+                        tag = StrTag("std:True"),
+                        ctorName = Some("True"),
+                        uniqueId = Some("std:True"),
+                        binders = [],
+                        body = BReturn(AVar(4))
+                      },
+                      {
+                        tag = StrTag("std:False"),
+                        ctorName = Some("False"),
+                        uniqueId = Some("std:False"),
+                        binders = [],
+                        body = BJump(0, [ALit(LitInt(0))])
+                      }
+                    ],
+                    None
+                  )
+                )
+              ),
+              BJump(0, [AVar(1)])
+            )
+          }
+        ],
+        None
+      )
+    ) in
+    let recNonLoopJoin = mkFn(
+      "recNonLoopJoin",
+      [mkRecordParam(0, "r")],
+      TyRecord(None),
+      BLet(
+        mkIntParam(1, "x"),
+        EProj(AVar(0), 0, Some("x")),
+        BLet(
+          mkIntParam(2, "y"),
+          EProj(AVar(0), 1, Some("y")),
+          BJoinDecl(
+            0,
+            False,
+            [mkIntParam(3, "v")],
+            BLet(
+              mkRecordParam(4, "r2"),
+              EMakeRecord([AVar(3), AVar(2)]),
+              BReturn(AVar(4))
+            ),
+            BJump(0, [AVar(1)])
+          )
+        )
+      )
+    ) in
+    let prog = mkProgram(
+      [],
+      [ctorNonLoopJoin, ctorLoopJoin, recNonLoopJoin],
+      Some("ctorNonLoopJoin")
+    ) in
+    let rcProg = runReuseAllOwned(prog) in
+    let @Some(f1) = findRcFn(rcProg.fns, "ctorNonLoopJoin")
+      else expectEq("missing", "ctorNonLoopJoin") in
+    let @Some(f2) = findRcFn(rcProg.fns, "ctorLoopJoin")
+      else expectEq("missing", "ctorLoopJoin") in
+    let @Some(f3) = findRcFn(rcProg.fns, "recNonLoopJoin")
+      else expectEq("missing", "recNonLoopJoin") in
+    expectAll([
+      expectValidRc(rcProg),
+      expectTrue(firstParamOwned(f1)),
+      expectTrue(firstParamOwned(f2)),
+      expectTrue(firstParamOwned(f3)),
+      expectEq(countExprBlock(f1.body, isResetExpr), 0),
+      expectEq(countExprBlock(f1.body, isReuseExpr), 0),
+      expectEq(countExprBlock(f2.body, isResetExpr), 0),
+      expectEq(countExprBlock(f2.body, isReuseExpr), 0),
+      expectEq(countExprBlock(f3.body, isResetRecordExpr), 0),
+      expectEq(countExprBlock(f3.body, isReuseRecordExpr), 0)
+    ])
+)
+
+testExclusiveBranchesAndSequentialLinearity: Test
+testExclusiveBranchesAndSequentialLinearity = test(
+  "mutually exclusive sub-branches each reuse once; sequential ctors reuse only first",
+  () =>
+    let branchingFn = mkFn(
+      "branchReuse",
+      [mkChoiceParam(0, "xs"), mkParam(1, "flag", TyBool)],
+      TyChoice(None),
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = IntTag(0),
+            ctorName = Some("Cons"),
+            uniqueId = Some("std:List:Cons"),
+            binders = [mkIntParam(2, "h"), mkChoiceParam(3, "t")],
+            body = BCase(
+              AVar(1),
+              [
+                {
+                  tag = StrTag("std:True"),
+                  ctorName = Some("True"),
+                  uniqueId = Some("std:True"),
+                  binders = [],
+                  body = BLet(
+                    mkChoiceParam(4, "c1"),
+                    EMakeCtor(
+                      IntTag(0),
+                      Some("Cons"),
+                      Some("std:List:Cons"),
+                      [ALit(LitInt(1)), AVar(3)]
+                    ),
+                    BReturn(AVar(4))
+                  )
+                },
+                {
+                  tag = StrTag("std:False"),
+                  ctorName = Some("False"),
+                  uniqueId = Some("std:False"),
+                  binders = [],
+                  body = BLet(
+                    mkChoiceParam(5, "c2"),
+                    EMakeCtor(
+                      IntTag(0),
+                      Some("Cons"),
+                      Some("std:List:Cons"),
+                      [AVar(2), AVar(3)]
+                    ),
+                    BReturn(AVar(5))
+                  )
+                }
+              ],
+              None
+            )
+          }
+        ],
+        None
+      )
+    ) in
+    let seqFn = mkFn(
+      "seqReuse",
+      [mkChoiceParam(0, "xs")],
+      TyChoice(None),
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = IntTag(0),
+            ctorName = Some("Cons"),
+            uniqueId = Some("std:List:Cons"),
+            binders = [mkIntParam(1, "h"), mkChoiceParam(2, "t")],
+            body = BLet(
+              mkChoiceParam(3, "first"),
+              EMakeCtor(
+                IntTag(0),
+                Some("Cons"),
+                Some("std:List:Cons"),
+                [AVar(1), AVar(2)]
+              ),
+              BLet(
+                mkChoiceParam(4, "second"),
+                EMakeCtor(
+                  IntTag(0),
+                  Some("Cons"),
+                  Some("std:List:Cons"),
+                  [AVar(1), AVar(3)]
+                ),
+                BReturn(AVar(4))
+              )
+            )
+          }
+        ],
+        None
+      )
+    ) in
+    let rcProg = runReuse(mkProgram([], [branchingFn, seqFn], None)) in
+    let @Some(f1) = findRcFn(rcProg.fns, "branchReuse")
+      else expectEq("missing", "branchReuse") in
+    let @Some(f2) = findRcFn(rcProg.fns, "seqReuse")
+      else expectEq("missing", "seqReuse") in
+    expectAll([
+      expectValidRc(rcProg),
+      expectEq(countExprBlock(f1.body, hasResetFor(0, 2)), 1),
+      expectEq(countExprBlock(f1.body, isReuseExpr), 2),
+      expectEq(countExprBlock(f1.body, isMakeCtorExpr), 0),
+      expectEq(countExprBlock(f2.body, hasResetFor(0, 2)), 1),
+      expectEq(countExprBlock(f2.body, isReuseExpr), 1),
+      expectEq(countExprBlock(f2.body, isMakeCtorExpr), 1)
+    ])
+)
+
+testPrimitiveCasesExcludedAndNatSuccOwned: Test
+testPrimitiveCasesExcludedAndNatSuccOwned = test(
+  "Bool/Nat/Fin cases never emit RReset, primitive targets never reuse, and Nat.S binder is Owned",
+  () =>
+    let natFn = mkFn(
+      "incNat",
+      [mkParam(0, "n", TyNatPrim)],
+      TyChoice(None),
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = StrTag("std:Nat:ctor:S"),
+            ctorName = Some("S"),
+            uniqueId = Some("std:Nat:ctor:S"),
+            binders = [mkParam(1, "pred", TyNatPrim)],
+            body = BLet(
+              mkChoiceParam(2, "box"),
+              EMakeCtor(IntTag(0), Some("Box"), None, [AVar(1)]),
+              BReturn(AVar(2))
+            )
+          }
+        ],
+        None
+      )
+    ) in
+    let boolFn = mkFn(
+      "flipBool",
+      [mkParam(0, "b", TyBool)],
+      TyBool,
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = StrTag("std:True"),
+            ctorName = Some("True"),
+            uniqueId = Some("std:True"),
+            binders = [],
+            body = BLet(
+              mkParam(1, "f", TyBool),
+              EMakeCtor(StrTag("std:False"), Some("False"), Some("std:False"), []),
+              BReturn(AVar(1))
+            )
+          }
+        ],
+        None
+      )
+    ) in
+    let finFn = mkFn(
+      "boxFin",
+      [mkParam(0, "k", TyFinPrim)],
+      TyChoice(None),
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = StrTag("std:Fin:ctor:FS"),
+            ctorName = Some("FS"),
+            uniqueId = Some("std:Fin:ctor:FS"),
+            binders = [mkParam(1, "pred", TyFinPrim)],
+            body = BLet(
+              mkChoiceParam(2, "box"),
+              EMakeCtor(IntTag(0), Some("Box"), None, [AVar(1)]),
+              BReturn(AVar(2))
+            )
+          }
+        ],
+        None
+      )
+    ) in
+    let boxToNatSuccFn = mkFn(
+      "unboxToNatSucc",
+      [mkChoiceParam(0, "box")],
+      TyNatPrim,
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = IntTag(0),
+            ctorName = Some("Box"),
+            uniqueId = Some("test:Box"),
+            binders = [mkParam(1, "n", TyNatPrim)],
+            body = BLet(
+              mkParam(2, "n1", TyNatPrim),
+              EMakeCtor(
+                StrTag("std:Nat:ctor:S"),
+                Some("S"),
+                Some("std:Nat:ctor:S"),
+                [AVar(1)]
+              ),
+              BReturn(AVar(2))
+            )
+          }
+        ],
+        None
+      )
+    ) in
+    let prog = mkProgram(
+      [],
+      [natFn, boolFn, finFn, boxToNatSuccFn],
+      Some("incNat")
+    ) in
+    let rcProg = runReuseAllOwned(prog) in
+    let @Some(fNat) = findRcFn(rcProg.fns, "incNat")
+      else expectEq("missing", "incNat") in
+    let @Some(fBool) = findRcFn(rcProg.fns, "flipBool")
+      else expectEq("missing", "flipBool") in
+    let @Some(fFin) = findRcFn(rcProg.fns, "boxFin")
+      else expectEq("missing", "boxFin") in
+    let @Some(fBox) = findRcFn(rcProg.fns, "unboxToNatSucc")
+      else expectEq("missing", "unboxToNatSucc") in
+    let natBinderOwned = match (fNat.body) {
+      @RCase(_, @[alt], _) =>
+        match (alt.binders) {
+          @[pred] => isOwnedParam(pred),
+          _ => False
+        },
+      _ => False
+    } in
+    expectAll([
+      expectValidRc(rcProg),
+      expectTrue(firstParamOwned(fNat)),
+      expectTrue(firstParamOwned(fBool)),
+      expectTrue(firstParamOwned(fFin)),
+      expectTrue(firstParamOwned(fBox)),
+      expectTrue(natBinderOwned),
+      expectEq(countExprBlock(fNat.body, isResetExpr), 0),
+      expectEq(countExprBlock(fBool.body, isResetExpr), 0),
+      expectEq(countExprBlock(fFin.body, isResetExpr), 0),
+      expectEq(countExprBlock(fBox.body, isResetExpr), 0),
+      expectEq(countExprBlock(fBox.body, isReuseExpr), 0)
+    ])
+)
+
+tests: List(Test)
+tests = [
+  suite(
+    "rc/reuse",
+    [
+      testListMapCtorReuse,
+      testRecordSpreadReuse,
+      testRecordGuardExclusions,
+      testLoopOuterVarNotReset,
+      testNoReuseAcrossAnyJoinDecl,
+      testExclusiveBranchesAndSequentialLinearity,
+      testPrimitiveCasesExcludedAndNatSuccOwned
+    ]
+  )
+]
+
+export { tests }

@@ -1,0 +1,506 @@
+@{ Test, TestResult, suite, test, expectEq, expectAll } = import("std:test")
+@{ CtorTag, MultHint, ReprHint, LayoutDef } = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  Mult,
+  CirType,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirProgram
+} = import("cir/ast")
+@{ RcOwnership } = import("rc/ast")
+import impl "rc/ast"
+@{
+  BorrowInfo,
+  oracleParamModes,
+  fnParamOwnerships,
+  inferBorrows
+} = import("rc/borrow")
+
+mkParam: (VarId, String, CirType) -> CirParam
+mkParam = (id, name, ty) => {
+  id = id,
+  name = Some(name),
+  ty = ty,
+  mult = Unrestricted
+}
+
+mkIntParam: (VarId, String) -> CirParam
+mkIntParam = (id, name) => mkParam(id, name, TyInt)
+
+mkChoiceParam: (VarId, String) -> CirParam
+mkChoiceParam = (id, name) => mkParam(id, name, TyChoice(None))
+
+mkRecordParam: (VarId, String) -> CirParam
+mkRecordParam = (id, name) => mkParam(id, name, TyRecord(None))
+
+mkProgram: (List(LayoutDef), List(CirFn), Maybe(FnId)) -> CirProgram
+mkProgram = (layouts, fns, entry) => {
+  layouts = layouts,
+  oracles = [],
+  ffi = [],
+  globals = [],
+  fns = fns,
+  entry = entry,
+  entryKind = None
+}
+
+mkFn: (FnId, List(CirParam), CirType, CirBlock) -> CirFn
+mkFn = (id, params, retType, body) => {
+  id = id,
+  name = Some(id),
+  params = params,
+  retType = retType,
+  body = body
+}
+
+showModes: List(RcOwnership) -> String
+showModes = modes => show(map(modes, show))
+
+expectModes: (List(RcOwnership), List(RcOwnership)) -> TestResult
+expectModes = (actual, expected) =>
+  expectEq(showModes(actual), showModes(expected))
+
+lengthListFn: CirFn = mkFn(
+  "lengthList",
+  [mkChoiceParam(0, "xs")],
+  TyInt,
+  BCase(
+    AVar(0),
+    [
+      {
+        tag = IntTag(1),
+        ctorName = Some("Nil"),
+        uniqueId = Some("std:List:Nil"),
+        binders = [],
+        body = BReturn(ALit(LitInt(0)))
+      },
+      {
+        tag = IntTag(0),
+        ctorName = Some("Cons"),
+        uniqueId = Some("std:List:Cons"),
+        binders = [mkIntParam(1, "h"), mkChoiceParam(2, "t")],
+        body = BLet(
+          mkIntParam(3, "n"),
+          ECallDirect("lengthList", [AVar(2)]),
+          BLet(
+            mkIntParam(4, "res"),
+            EOracleCall("std:addInt", [AVar(3), ALit(LitInt(1))]),
+            BReturn(AVar(4))
+          )
+        )
+      }
+    ],
+    None
+  )
+)
+
+lookupFn: CirFn = mkFn(
+  "lookup",
+  [mkIntParam(0, "k"), mkChoiceParam(1, "xs")],
+  TyChoice(None),
+  BCase(
+    AVar(1),
+    [
+      {
+        tag = IntTag(1),
+        ctorName = Some("Nil"),
+        uniqueId = Some("std:List:Nil"),
+        binders = [],
+        body = BLet(
+          mkChoiceParam(2, "none"),
+          EMakeCtor(IntTag(0), Some("None"), Some("std:Maybe:None"), []),
+          BReturn(AVar(2))
+        )
+      },
+      {
+        tag = IntTag(0),
+        ctorName = Some("Cons"),
+        uniqueId = Some("std:List:Cons"),
+        binders = [mkRecordParam(3, "pair"), mkChoiceParam(4, "t")],
+        body = BLet(
+          mkIntParam(5, "pk"),
+          EProj(AVar(3), 0, Some("key")),
+          BLet(
+            mkParam(6, "eq", TyBool),
+            EOracleCall("std:eqInt", [AVar(0), AVar(5)]),
+            BCase(
+              AVar(6),
+              [
+                {
+                  tag = StrTag("std:True"),
+                  ctorName = Some("True"),
+                  uniqueId = Some("std:True"),
+                  binders = [],
+                  body = BLet(
+                    mkIntParam(7, "pv"),
+                    EProj(AVar(3), 1, Some("val")),
+                    BLet(
+                      mkChoiceParam(8, "some"),
+                      EMakeCtor(
+                        IntTag(1),
+                        Some("Some"),
+                        Some("std:Maybe:Some"),
+                        [AVar(7)]
+                      ),
+                      BReturn(AVar(8))
+                    )
+                  )
+                },
+                {
+                  tag = StrTag("std:False"),
+                  ctorName = Some("False"),
+                  uniqueId = Some("std:False"),
+                  binders = [],
+                  body = BTailCallDirect("lookup", [AVar(0), AVar(4)])
+                }
+              ],
+              None
+            )
+          )
+        )
+      }
+    ],
+    None
+  )
+)
+
+testReadOnlyBorrows: Test
+testReadOnlyBorrows = test("read-only lengthList and lookup infer Borrowed", () =>
+  let prog = mkProgram([], [lengthListFn, lookupFn], None) in
+  let info = inferBorrows(prog) in
+  expectAll([
+    expectModes(fnParamOwnerships(info, "lengthList", 1), [Borrowed]),
+    expectModes(fnParamOwnerships(info, "lookup", 2), [Borrowed, Borrowed])
+  ])
+)
+
+testConsumingPositions: Test
+testConsumingPositions = test(
+  "return, alias return, make-ctor, make-record, make-closure, jump, indirect call infer Owned",
+  () =>
+    let retFn = mkFn("retId", [mkIntParam(0, "x")], TyInt, BReturn(AVar(0))) in
+    let aliasRetFn = mkFn(
+      "aliasRet",
+      [mkIntParam(0, "x")],
+      TyInt,
+      BLet(mkIntParam(1, "y"), EAtom(AVar(0)), BReturn(AVar(1)))
+    ) in
+    let ctorFn = mkFn(
+      "boxCtor",
+      [mkIntParam(0, "x")],
+      TyChoice(None),
+      BLet(
+        mkChoiceParam(1, "b"),
+        EMakeCtor(IntTag(0), Some("Box"), None, [AVar(0)]),
+        BReturn(AVar(1))
+      )
+    ) in
+    let recFn = mkFn(
+      "wrapRec",
+      [mkIntParam(0, "x")],
+      TyRecord(None),
+      BLet(
+        mkRecordParam(1, "r"),
+        EMakeRecord([AVar(0), ALit(LitInt(1))]),
+        BReturn(AVar(1))
+      )
+    ) in
+    let targetFn = mkFn(
+      "closureTarget",
+      [mkIntParam(0, "env0"), mkIntParam(1, "arg")],
+      TyInt,
+      BReturn(ALit(LitInt(0)))
+    ) in
+    let closFn = mkFn(
+      "mkClos",
+      [mkIntParam(0, "x")],
+      TyFn,
+      BLet(
+        mkParam(1, "c", TyFn),
+        EMakeClosure("closureTarget", [AVar(0)]),
+        BReturn(AVar(1))
+      )
+    ) in
+    let jumpFn = mkFn(
+      "jumpParam",
+      [mkIntParam(0, "x")],
+      TyInt,
+      BJoinDecl(
+        0,
+        False,
+        [mkIntParam(1, "a")],
+        BReturn(ALit(LitInt(7))),
+        BJump(0, [AVar(0)])
+      )
+    ) in
+    let indirectFn = mkFn(
+      "applyFn",
+      [mkParam(0, "f", TyFn), mkIntParam(1, "x")],
+      TyInt,
+      BTailCallIndirect(AVar(0), [AVar(1)])
+    ) in
+    let prog = mkProgram(
+      [],
+      [retFn, aliasRetFn, ctorFn, recFn, targetFn, closFn, jumpFn, indirectFn],
+      None
+    ) in
+    let info = inferBorrows(prog) in
+    expectAll([
+      expectModes(fnParamOwnerships(info, "retId", 1), [Owned]),
+      expectModes(fnParamOwnerships(info, "aliasRet", 1), [Owned]),
+      expectModes(fnParamOwnerships(info, "boxCtor", 1), [Owned]),
+      expectModes(fnParamOwnerships(info, "wrapRec", 1), [Owned]),
+      expectModes(fnParamOwnerships(info, "mkClos", 1), [Owned]),
+      expectModes(fnParamOwnerships(info, "jumpParam", 1), [Owned]),
+      expectModes(fnParamOwnerships(info, "applyFn", 2), [Borrowed, Owned])
+    ])
+)
+
+testEscapedAndEntryForceOwned: Test
+testEscapedAndEntryForceOwned = test(
+  "closure-captured functions and program entry force all params Owned",
+  () =>
+    let readOnlyCaptured = mkFn(
+      "capturedFn",
+      [mkIntParam(0, "a"), mkIntParam(1, "b")],
+      TyInt,
+      BReturn(ALit(LitInt(1)))
+    ) in
+    let readOnlyEntry = mkFn(
+      "main",
+      [mkIntParam(0, "arg")],
+      TyInt,
+      BLet(
+        mkParam(1, "c", TyFn),
+        EMakeClosure("capturedFn", []),
+        BReturn(ALit(LitInt(0)))
+      )
+    ) in
+    let prog = mkProgram([], [readOnlyCaptured, readOnlyEntry], Some("main")) in
+    let info = inferBorrows(prog) in
+    expectAll([
+      expectModes(fnParamOwnerships(info, "capturedFn", 2), [Owned, Owned]),
+      expectModes(fnParamOwnerships(info, "main", 1), [Owned])
+    ])
+)
+
+testTransitivePropagation: Test
+testTransitivePropagation = test(
+  "transitive direct calls propagate Owned across call chain",
+  () =>
+    let leaf = mkFn(
+      "leaf",
+      [mkIntParam(0, "keep"), mkIntParam(1, "consume")],
+      TyInt,
+      BReturn(AVar(1))
+    ) in
+    let mid = mkFn(
+      "mid",
+      [mkIntParam(0, "a"), mkIntParam(1, "b")],
+      TyInt,
+      BTailCallDirect("leaf", [AVar(0), AVar(1)])
+    ) in
+    let caller = mkFn(
+      "caller",
+      [mkIntParam(0, "x"), mkIntParam(1, "y")],
+      TyInt,
+      BLet(
+        mkIntParam(2, "r"),
+        ECallDirect("mid", [AVar(0), AVar(1)]),
+        BReturn(AVar(2))
+      )
+    ) in
+    let prog = mkProgram([], [caller, mid, leaf], None) in
+    let info = inferBorrows(prog) in
+    expectAll([
+      expectModes(fnParamOwnerships(info, "leaf", 2), [Borrowed, Owned]),
+      expectModes(fnParamOwnerships(info, "mid", 2), [Borrowed, Owned]),
+      expectModes(fnParamOwnerships(info, "caller", 2), [Borrowed, Owned])
+    ])
+)
+
+testFbipHeuristics: Test
+testFbipHeuristics = test(
+  "FBIP heuristics upgrade mapList ctor param and matching record update param to Owned",
+  () =>
+    let mapListFn = mkFn(
+      "mapList",
+      [mkParam(0, "f", TyFn), mkChoiceParam(1, "xs")],
+      TyChoice(None),
+      BCase(
+        AVar(1),
+        [
+          {
+            tag = IntTag(1),
+            ctorName = Some("Nil"),
+            uniqueId = Some("std:List:Nil"),
+            binders = [],
+            body = BLet(
+              mkChoiceParam(2, "nil"),
+              EMakeCtor(IntTag(1), Some("Nil"), Some("std:List:Nil"), []),
+              BReturn(AVar(2))
+            )
+          },
+          {
+            tag = IntTag(0),
+            ctorName = Some("Cons"),
+            uniqueId = Some("std:List:Cons"),
+            binders = [mkIntParam(3, "h"), mkChoiceParam(4, "t")],
+            body = BLet(
+              mkIntParam(5, "h2"),
+              ECallIndirect(AVar(0), [AVar(3)]),
+              BLet(
+                mkChoiceParam(6, "t2"),
+                ECallDirect("mapList", [AVar(0), AVar(4)]),
+                BLet(
+                  mkChoiceParam(7, "res"),
+                  EMakeCtor(
+                    IntTag(0),
+                    Some("Cons"),
+                    Some("std:List:Cons"),
+                    [AVar(5), AVar(6)]
+                  ),
+                  BReturn(AVar(7))
+                )
+              )
+            )
+          }
+        ],
+        None
+      )
+    ) in
+    let recLayout: LayoutDef = RecordLayout(
+      "PairRec",
+      [
+        { slot = 0, name = "x", mult = MultDefault, repr = ReprInt },
+        { slot = 1, name = "y", mult = MultDefault, repr = ReprInt }
+      ]
+    ) in
+    let updateRecFn = mkFn(
+      "updateRec",
+      [mkParam(0, "r", TyRecord(Some("PairRec")))],
+      TyRecord(Some("PairRec")),
+      BLet(
+        mkIntParam(1, "x"),
+        EProj(AVar(0), 0, Some("x")),
+        BLet(
+          mkIntParam(2, "y"),
+          EProj(AVar(0), 1, Some("y")),
+          BLet(
+            mkIntParam(3, "x2"),
+            EOracleCall("std:addInt", [AVar(1), ALit(LitInt(1))]),
+            BLet(
+              mkRecordParam(4, "r2"),
+              EMakeRecord([AVar(3), AVar(2)]),
+              BReturn(AVar(4))
+            )
+          )
+        )
+      )
+    ) in
+    let mismatchedRecFn = mkFn(
+      "mismatchedRec",
+      [mkParam(0, "r", TyRecord(Some("PairRec")))],
+      TyRecord(None),
+      BLet(
+        mkIntParam(1, "x"),
+        EProj(AVar(0), 0, Some("x")),
+        BLet(
+          mkRecordParam(2, "r3"),
+          EMakeRecord([AVar(1), ALit(LitInt(2)), ALit(LitInt(3))]),
+          BReturn(AVar(2))
+        )
+      )
+    ) in
+    let prog = mkProgram(
+      [recLayout],
+      [mapListFn, updateRecFn, mismatchedRecFn],
+      None
+    ) in
+    let info = inferBorrows(prog) in
+    expectAll([
+      expectModes(fnParamOwnerships(info, "mapList", 2), [Borrowed, Owned]),
+      expectModes(fnParamOwnerships(info, "updateRec", 1), [Owned]),
+      expectModes(fnParamOwnerships(info, "mismatchedRec", 1), [Borrowed])
+    ])
+)
+
+testReleaseDoesNotUpgrade: Test
+testReleaseDoesNotUpgrade = test(
+  "BRelease alone does not upgrade parameter to Owned",
+  () =>
+    let relFn = mkFn(
+      "releaseOnly",
+      [mkRecordParam(0, "h")],
+      TyInt,
+      BRelease(0, BReturn(ALit(LitInt(0))))
+    ) in
+    let prog = mkProgram([], [relFn], None) in
+    let info = inferBorrows(prog) in
+    expectModes(fnParamOwnerships(info, "releaseOnly", 1), [Borrowed])
+)
+
+testOracleParamModes: Test
+testOracleParamModes = test(
+  "oracleParamModes matches arrayModify, concurrency oracles, and pure/IO defaults",
+  () =>
+    let arrModCaller = mkFn(
+      "setAt",
+      [mkParam(0, "arr", TyArray), mkIntParam(1, "i"), mkIntParam(2, "v")],
+      TyArray,
+      BLet(
+        mkParam(3, "out", TyArray),
+        EOracleCall("std:arrayModify", [AVar(0), AVar(1), AVar(2)]),
+        BReturn(AVar(3))
+      )
+    ) in
+    let info = inferBorrows(mkProgram([], [arrModCaller], None)) in
+    expectAll([
+      expectModes(
+        oracleParamModes("std:arrayModify", 3),
+        [Borrowed, Borrowed, Owned]
+      ),
+      expectModes(oracleParamModes("std:spawn", 3), [Owned, Owned, Borrowed]),
+      expectModes(
+        oracleParamModes("std:actorSend", 3),
+        [Borrowed, Owned, Borrowed]
+      ),
+      expectModes(
+        oracleParamModes("std:channelSend", 3),
+        [Borrowed, Owned, Borrowed]
+      ),
+      expectModes(oracleParamModes("std:addInt", 2), [Borrowed, Borrowed]),
+      expectModes(oracleParamModes("std:arrayAt", 2), [Borrowed, Borrowed]),
+      expectModes(oracleParamModes("std:ioPrint", 2), [Borrowed, Borrowed]),
+      expectModes(
+        fnParamOwnerships(info, "setAt", 3),
+        [Borrowed, Borrowed, Owned]
+      ),
+      expectModes(fnParamOwnerships(info, "unknown_fn", 2), [Owned, Owned])
+    ])
+)
+
+tests: List(Test)
+tests = [
+  suite(
+    "rc/borrow",
+    [
+      testReadOnlyBorrows,
+      testConsumingPositions,
+      testEscapedAndEntryForceOwned,
+      testTransitivePropagation,
+      testFbipHeuristics,
+      testReleaseDoesNotUpgrade,
+      testOracleParamModes
+    ]
+  )
+]
+
+export { tests }
