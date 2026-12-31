@@ -192,7 +192,16 @@ tests: List(Test) = [
                   )
                 )
               } as CirFn in
-              let prog = mkEmptyProgram([fn], Some("misc")) in
+              let initG = mkConstFn("init_g", BReturn(ALit(LitInt(0)))) in
+              let prog = {
+                layouts = Nil,
+                oracles = Nil,
+                ffi = Nil,
+                globals = [{ id = "g", initFnId = "init_g" }],
+                fns = [fn, initG],
+                entry = Some("misc"),
+                entryKind = None
+              } as CirProgram in
               let printed = show(toSexpr(fn)) in
               expectAll([
                 expectOkCir(prog),
@@ -258,6 +267,43 @@ tests: List(Test) = [
                   @MissingGlobalInitFn("g1", "no_such") => True
                   <| _ => False,
                   @NonZeroArityGlobalInitFn("g2", "takes_one", 1) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects duplicate global id and undeclared EGlobalGet",
+            () =>
+              let prog = {
+                layouts = Nil,
+                oracles = Nil,
+                ffi = Nil,
+                globals = [
+                  { id = "dup_g", initFnId = "init_a" },
+                  { id = "dup_g", initFnId = "init_b" }
+                ],
+                fns = [
+                  mkConstFn("init_a", BReturn(ALit(LitInt(1)))),
+                  mkConstFn("init_b", BReturn(ALit(LitInt(2)))),
+                  mkConstFn(
+                    "reader",
+                    BLet(
+                      mkIntParam(0, "x"),
+                      EGlobalGet("missing_g"),
+                      BReturn(AVar(0))
+                    )
+                  )
+                ],
+                entry = Some("reader"),
+                entryKind = None
+              } as CirProgram in
+              expectErrCount(
+                prog,
+                2,
+                [
+                  @DuplicateGlobalId("dup_g") => True
+                  <| _ => False,
+                  @UndeclaredGlobal("reader", "missing_g") => True
                   <| _ => False
                 ]
               )
