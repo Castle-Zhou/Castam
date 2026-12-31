@@ -1302,3 +1302,62 @@ main = w0 =>
         (is (not (null plus-def)))
         (is (eq :sig-hint (first sig-hint)))
         (is (not (null params)))))))
+
+(test export-erased-signature-hint-erasure-and-currying
+  (let* ((checked
+           (elab-ok "polyAff: (A: erase Type, x: affine A) -> affine A
+polyAff = (A, x) => x
+hkId: (F: Type -> Type, x: F(Int)) -> F(Int)
+hkId = (F, x) => x
+impAff: <A: Type>(x: affine A) -> affine A
+impAff = x => x
+curried: (x: Int) -> (y: Int) -> Int
+curried = x => y => x + y
+add1: (x: Int) -> Int = x => x + 1
+fnVal: (x: Int) -> Int = add1
+constErased: (A: erase Type) -> Int
+constErased = A => 42
+main: () -> Int = () => curried(fnVal(1))(constErased(Int))"))
+         (sexpr (castam::erased-program->sexpr checked :entry "main:main"))
+         (defs (second (assoc :definitions (rest sexpr)))))
+    (flet ((def-sig-hint (id)
+             (let ((entry (find id defs :key #'second :test #'equal)))
+               (is (not (null entry)))
+               (fourth entry))))
+      (is (equal '(:sig-hint
+                   (:params (:param "x" :affine :poly))
+                   (:result :poly))
+                 (def-sig-hint "main:polyAff")))
+      (is (equal '(:sig-hint
+                   (:params (:param "x" :default :unknown))
+                   (:result :unknown))
+                 (def-sig-hint "main:hkId")))
+      (is (equal '(:sig-hint
+                   (:params)
+                   (:result :fn))
+                 (def-sig-hint "main:impAff")))
+      (is (equal '(:sig-hint
+                   (:params (:param "x" :default :int))
+                   (:result :fn))
+                 (def-sig-hint "main:curried")))
+      (is (equal '(:sig-hint
+                   (:params)
+                   (:result :fn))
+                 (def-sig-hint "main:fnVal")))
+      (is (equal '(:sig-hint
+                   (:params)
+                   (:result :int))
+                 (def-sig-hint "main:constErased")))))
+  (let* ((osw-checked
+           (elab-ok "main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ w1 = world, io0 = io, _ = args } = os.start(w0) in
+  os.exit(w1, io0)"))
+         (osw-sexpr (castam::erased-program->sexpr
+                     osw-checked :entry "main:main"))
+         (osw-defs (second (assoc :definitions (rest osw-sexpr))))
+         (main-def (find "main:main" osw-defs :key #'second :test #'equal)))
+    (is (equal '(:sig-hint
+                 (:params (:param nil :affine (:ref "std:OSWorld")))
+                 (:result (:ref "std:OSWorld")))
+               (fourth main-def)))))

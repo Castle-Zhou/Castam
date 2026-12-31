@@ -391,6 +391,29 @@ tests: List(Test) = [
               )
           ),
           test(
+            "preserves affine param and fn retType for curried lambda and fn-valued global",
+            () =>
+              let defs = "(:def \"curried\" (:mult :default) (:sig-hint (:params (:param \"x\" :affine :int)) (:result :fn)) (:lam \"curried\" (\"x\") nil nil (:lam \"inner\" (\"y\") nil nil (:var 0)))) (:def \"fnAlias\" (:mult :default) (:sig-hint (:params) (:result :fn)) (:global \"curried\"))" in
+              let src = wrapProg("\"curried\"", ":zero", "", defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(cf) = findFn(cir.fns, "curried")
+                    else expectEq("missing", "curried") in
+                  let @[cp0] = cf.params else expectEq("param count", "1") in
+                  let @Some(aliasInit) = findFn(cir.fns, "fnAlias$init")
+                    else expectEq("missing", "fnAlias$init") in
+                  expectAll([
+                    expectEq(cp0.name, Some("x")),
+                    expectEq(show(cp0.ty), show(TyInt)),
+                    expectEq(show(cp0.mult), show(Affine)),
+                    expectEq(show(cf.retType), show(TyFn)),
+                    expectEq(length(aliasInit.params), 0),
+                    expectEq(show(aliasInit.retType), show(TyFn))
+                  ])
+              )
+          ),
+          test(
             "non-lambda entry alias emits EntryZero wrapper",
             () =>
               let defs = "(:def \"helper\" (:mult :default) (:sig-hint (:params) (:result :int)) (:lam \"helper\" () nil nil (:literal :integer (:scalar 7)))) (:def \"main\" (:mult :default) (:sig-hint (:params) (:result :fn)) (:global \"helper\"))" in

@@ -59,20 +59,72 @@
     ((core-var-p term) :poly)
     (t :unknown)))
 
-(defun export-erased-signature-hint (signature)
-  (let ((params nil)
-        (current signature))
+(defun export-erased-eval-signature (signature global-env)
+  (when (and signature global-env)
+    (handler-case
+        (force-semantic-value (eval-core signature nil global-env))
+      (core-eval-error () nil))))
+
+(defun export-erased-step-pi-layer (current sem-current depth)
+  (let ((runtime-hints nil)
+        (prior-values nil)
+        (cur-depth depth)
+        (sem-pi (and sem-current
+                     (let ((forced (force-semantic-value sem-current)))
+                       (when (sem-pi-group-p forced) forced)))))
+    (dolist (binder (core-pi-group-binders current))
+      (let* ((domain (when sem-pi
+                       (instantiate-pi-domain sem-pi prior-values)))
+             (erased-p (core-binder-erased-p binder domain)))
+        (unless erased-p
+          (push (list :param
+                      (or (core-binder-name binder) nil)
+                      (or (core-binder-multiplicity binder) :default)
+                      (export-erased-term-repr (core-binder-type binder)))
+                runtime-hints))
+        (when sem-pi
+          (setf prior-values
+                (append prior-values (list (make-sem-neutral-var cur-depth)))))
+        (incf cur-depth)))
+    (values (nreverse runtime-hints)
+            (core-pi-group-result current)
+            (when sem-pi
+              (instantiate-pi-result sem-pi prior-values))
+            cur-depth)))
+
+(defun export-erased-signature-hint (signature &optional body global-env)
+  (let ((runtime-arity (if (erased-lam-p body)
+                           (length (erased-lam-params body))
+                           0))
+        (params nil)
+        (collected 0)
+        (current signature)
+        (sem-current (export-erased-eval-signature signature global-env))
+        (depth 0))
+    (loop while (and (core-pi-group-p current)
+                     (< collected runtime-arity))
+          do (multiple-value-bind (layer-params next-cur next-sem next-depth)
+                 (export-erased-step-pi-layer current sem-current depth)
+               (dolist (param layer-params)
+                 (push param params)
+                 (incf collected))
+               (setf current next-cur
+                     sem-current next-sem
+                     depth next-depth)))
+    ;; Peel erased-only Pi layers so wrapper-only arrows do not report :fn
     (loop while (core-pi-group-p current)
-          do (dolist (binder (core-pi-group-binders current))
-               (push (list :param
-                           (or (core-binder-name binder) nil)
-                           (or (core-binder-multiplicity binder) :default)
-                           (export-erased-term-repr (core-binder-type binder)))
-                     params))
-             (setf current (core-pi-group-result current)))
+          do (multiple-value-bind (layer-params next-cur next-sem next-depth)
+                 (export-erased-step-pi-layer current sem-current depth)
+               (when layer-params
+                 (return))
+               (setf current next-cur
+                     sem-current next-sem
+                     depth next-depth)))
     (list :sig-hint
           (cons :params (nreverse params))
-          (list :result (export-erased-term-repr current)))))
+          (list :result (if (core-pi-group-p current)
+                            :fn
+                            (export-erased-term-repr current))))))
 
 (defun export-erased-nat-choice-p (id choice)
   (or (and (stringp id) (string= id "std:Nat"))
@@ -417,7 +469,9 @@
                                            :default))
                                  (sig-hint (if cdef
                                                (export-erased-signature-hint
-                                                (core-definition-signature cdef))
+                                                (core-definition-signature cdef)
+                                                (erased-definition-body edef)
+                                                global-env)
                                                (list :sig-hint
                                                      (list :params)
                                                      (list :result :unknown)))))
