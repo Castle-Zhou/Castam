@@ -232,10 +232,10 @@ lexLoop <- (st0, acc) =>
   match (st.chars) {
     @[] => Ok({ tokens = reverse(acc), endLine = st.line, endCol = st.col }),
     @['(', ...rest] =>
-      let tok = { kind = LBracket, line = st.line, col = st.col } as Token in
+      let tok = { kind = LBracket, line = st.line, col = st.col } in
       lexLoop(lexerAdvance('(', { ...st, chars = rest }), [tok, ...acc]),
     @[')', ...rest] =>
-      let tok = { kind = RBracket, line = st.line, col = st.col } as Token in
+      let tok = { kind = RBracket, line = st.line, col = st.col } in
       lexLoop(lexerAdvance(')', { ...st, chars = rest }), [tok, ...acc]),
     @['"', ...rest] =>
       let startLine = st.line in
@@ -248,11 +248,7 @@ lexLoop <- (st0, acc) =>
         startCol
       )
         else! @Err(e) => Err(e) in
-      let tok = {
-        kind = StringTok(value),
-        line = startLine,
-        col = startCol
-      } as Token in
+      let tok = { kind = StringTok(value), line = startLine, col = startCol } in
       lexLoop(next, [tok, ...acc]),
     @['#', '\\', ...rest] =>
       let startLine = st.line in
@@ -267,21 +263,17 @@ lexLoop <- (st0, acc) =>
         startCol
       )
         else! @Err(e) => Err(e) in
-      let tok = {
-        kind = CharTok(value),
-        line = startLine,
-        col = startCol
-      } as Token in
+      let tok = { kind = CharTok(value), line = startLine, col = startCol } in
       lexLoop(next, [tok, ...acc]),
     _ =>
       let startLine = st.line in
       let startCol = st.col in
       let @{ text, next = state } = lexAtom(st, []) in
       let kind = match (parseInt(text)) {
-        @Some(n) => IntTok(n) as TokenKind,
-        @None => SymTok(text) as TokenKind
+        @Some(n) => IntTok(n),
+        @None => SymTok(text)
       } in
-      let tok = { kind = kind, line = startLine, col = startCol } as Token in
+      let tok = { kind = kind, line = startLine, col = startCol } in
       lexLoop(next, [tok, ...acc])
   }
 
@@ -354,10 +346,10 @@ parseSexpr = source =>
     else! @Err(e) => Err(mkParseErr(Lex(e.payload), e.line, e.col)) in
   let @Ok(@{ value, rest }) = parseOneToken(tokens, endLine, endCol)
     else! @Err(e) => Err(e) in
-  match (rest) {
-    @[] => Ok(value),
-    @[tok, ..._] => Err(mkParseErr(UnexpectedTrailingToken, tok.line, tok.col))
-  }
+  let @[] = rest
+    else! @[tok, ..._] =>
+      Err(mkParseErr(UnexpectedTrailingToken, tok.line, tok.col)) in
+  Ok(value)
 
 export {
   Sexpr,

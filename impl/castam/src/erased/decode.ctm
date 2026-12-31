@@ -55,7 +55,7 @@ impl Show(DecodeErr) = {
 expectList: (String, Sexpr) -> Result(List(Sexpr), DecodeErr)
 expectList = (path, sexpr) =>
   match (sexpr) {
-    @Sym("nil") => Ok(Nil),
+    @Sym("nil") => Ok([]),
     @SList(xs) => Ok(xs),
     other => Err(UnexpectedForm(path, "list or nil", other))
   }
@@ -130,12 +130,12 @@ decodeListLoop <- (items, fn, acc) =>
     @[] => Ok(reverse(acc)),
     @[x, ...rest] =>
       let @Ok(v) = fn(x) else! @Err(e) => Err(e) in
-      decodeListLoop(rest, fn, Cons(v, acc))
+      decodeListLoop(rest, fn, [v, ...acc])
   }
 
 decodeList: <A: Type>(List(Sexpr), Sexpr -> Result(A, DecodeErr)) ->
   Result(List(A), DecodeErr)
-decodeList = (items, fn) => decodeListLoop(items, fn, Nil)
+decodeList = (items, fn) => decodeListLoop(items, fn, [])
 
 decodeOptStringList: (String, Sexpr) -> Result(List(Maybe(String)), DecodeErr)
 decodeOptStringList = (path, sexpr) =>
@@ -482,7 +482,7 @@ mutual {
       @[] => Ok(reverse(acc)),
       @[x, ...rest] =>
         let @Ok(term) = decodeErasedTerm(x) else! @Err(e) => Err(e) in
-        decodeTermListLoop(rest, Cons(term, acc))
+        decodeTermListLoop(rest, [term, ...acc])
     }
 
   decodeAltListLoop: (List(Sexpr), List(ErasedAlt)) ->
@@ -492,7 +492,7 @@ mutual {
       @[] => Ok(reverse(acc)),
       @[x, ...rest] =>
         let @Ok(alt) = decodeAlt(x) else! @Err(e) => Err(e) in
-        decodeAltListLoop(rest, Cons(alt, acc))
+        decodeAltListLoop(rest, [alt, ...acc])
     }
 
   decodeRecEntryListLoop: (List(Sexpr), List(ErasedRecEntry)) ->
@@ -502,7 +502,7 @@ mutual {
       @[] => Ok(reverse(acc)),
       @[x, ...rest] =>
         let @Ok(entry) = decodeRecEntry(x) else! @Err(e) => Err(e) in
-        decodeRecEntryListLoop(rest, Cons(entry, acc))
+        decodeRecEntryListLoop(rest, [entry, ...acc])
     }
 
   decodeAlt: Sexpr -> Result(ErasedAlt, DecodeErr)
@@ -598,13 +598,13 @@ mutual {
         let @Ok(fn) = decodeErasedTerm(fnSexpr) else! @Err(e) => Err(e) in
         let @Ok(argItems) = expectList("term.app.args", argsSexpr)
           else! @Err(e) => Err(e) in
-        let @Ok(args) = decodeTermListLoop(argItems, Nil)
+        let @Ok(args) = decodeTermListLoop(argItems, [])
           else! @Err(e) => Err(e) in
         Ok(EApp(fn, args)),
       @SList(@[@Sym(":record"), entriesSexpr]) =>
         let @Ok(entryItems) = expectList("term.record.entries", entriesSexpr)
           else! @Err(e) => Err(e) in
-        let @Ok(entries) = decodeTermListLoop(entryItems, Nil)
+        let @Ok(entries) = decodeTermListLoop(entryItems, [])
           else! @Err(e) => Err(e) in
         Ok(ERecord(entries)),
       @SList(@[@Sym(":proj"), objSexpr, slotSexpr, keySexpr]) =>
@@ -636,20 +636,20 @@ mutual {
           else! @Err(e) => Err(e) in
         let @Ok(argItems) = expectList("term.ctor.args", argsSexpr)
           else! @Err(e) => Err(e) in
-        let @Ok(args) = decodeTermListLoop(argItems, Nil)
+        let @Ok(args) = decodeTermListLoop(argItems, [])
           else! @Err(e) => Err(e) in
         Ok(ECtor(tag, name, uid, args)),
       @SList(@[@Sym(":case"), scrutSexpr, altsSexpr]) =>
         let @Ok(scrut) = decodeErasedTerm(scrutSexpr) else! @Err(e) => Err(e) in
         let @Ok(altItems) = expectList("term.case.alts", altsSexpr)
           else! @Err(e) => Err(e) in
-        let @Ok(alts) = decodeAltListLoop(altItems, Nil)
+        let @Ok(alts) = decodeAltListLoop(altItems, [])
           else! @Err(e) => Err(e) in
         Ok(ECase(scrut, alts)),
       @SList(@[@Sym(":rec-group"), entriesSexpr]) =>
         let @Ok(entryItems) = expectList("term.rec-group.entries", entriesSexpr)
           else! @Err(e) => Err(e) in
-        let @Ok(entries) = decodeRecEntryListLoop(entryItems, Nil)
+        let @Ok(entries) = decodeRecEntryListLoop(entryItems, [])
           else! @Err(e) => Err(e) in
         Ok(ERecGroup(entries)),
       @SList(@[@Sym(":wf-rec"), nameSexpr, stepSexpr, indicesSexpr]) =>
@@ -658,7 +658,7 @@ mutual {
         let @Ok(step) = decodeErasedTerm(stepSexpr) else! @Err(e) => Err(e) in
         let @Ok(indexItems) = expectList("term.wf-rec.indices", indicesSexpr)
           else! @Err(e) => Err(e) in
-        let @Ok(indices) = decodeTermListLoop(indexItems, Nil)
+        let @Ok(indices) = decodeTermListLoop(indexItems, [])
           else! @Err(e) => Err(e) in
         Ok(EWfRec(name, step, indices)),
       @SList(@[@Sym(tag), ..._]) =>

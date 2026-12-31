@@ -152,7 +152,7 @@ countNonLoopJoins <- blk =>
       let here = if isLoop then 0 else 1 in
       here + countNonLoopJoins(jpBody) + countNonLoopJoins(next),
     @BCase(_, alts, def) =>
-      let altSum = foldl<CirAlt, Int>(
+      let altSum = foldl(
         alts,
         0,
         (acc, alt) => acc + countNonLoopJoins(alt.body)
@@ -375,20 +375,14 @@ tests: List(Test) = [
                     ),
                     expectEq(length(initFn.params), 0),
                     expectEq(tp0.name, Some("x")),
-                    expectEq(show(tp0.ty), show(TyInt as CirType)),
-                    expectEq(show(tp0.mult), show(Linear as Mult)),
-                    expectEq(
-                      show(tp1.ty),
-                      show(TyRecord(Some("Pair")) as CirType)
-                    ),
-                    expectEq(show(tp1.mult), show(Affine as Mult)),
-                    expectEq(show(tf.retType), show(TyNatPrim as CirType)),
-                    expectEq(show(mp0.ty), show(TyUnknown as CirType)),
-                    expectEq(show(mp0.mult), show(Unrestricted as Mult)),
-                    expectEq(
-                      show(mf.retType),
-                      show(TyNewtype("Wrap") as CirType)
-                    ),
+                    expectEq(show(tp0.ty), show(TyInt)),
+                    expectEq(show(tp0.mult), show(Linear)),
+                    expectEq(show(tp1.ty), show(TyRecord(Some("Pair")))),
+                    expectEq(show(tp1.mult), show(Affine)),
+                    expectEq(show(tf.retType), show(TyNatPrim)),
+                    expectEq(show(mp0.ty), show(TyUnknown)),
+                    expectEq(show(mp0.mult), show(Unrestricted)),
+                    expectEq(show(mf.retType), show(TyNewtype("Wrap"))),
                     expectTrue(hasGet),
                     expectTrue(hasDirect),
                     expectEq(length(cir.ffi), 1),
@@ -448,7 +442,7 @@ tests: List(Test) = [
                     ) =>
                       expectAll([
                         expectEq(entryId, "main$entry"),
-                        expectEq(show(wp.mult), show(Affine as Mult)),
+                        expectEq(show(wp.mult), show(Affine)),
                         expectEq(fv, fp.id),
                         expectEq(wv, wp.id)
                       ]),
@@ -714,7 +708,7 @@ tests: List(Test) = [
                   let @Some(mainFn) = findFn(cir.fns, "makeAdder")
                     else expectEq("missing", "makeAdder") in
                   let stubCount = length(
-                    filter<CirFn>(cir.fns, f => f.id == "$oracle$std:addInt")
+                    filter(cir.fns, f => f.id == "$oracle$std:addInt")
                   ) in
                   let hasLamClosure = exprAny(
                     mainFn.body,

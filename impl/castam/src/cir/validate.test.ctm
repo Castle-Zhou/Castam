@@ -60,8 +60,8 @@ mkConstFn = (id, body) => {
 hasErrPred: (List(CirValidateErr), CirValidateErr -> Bool) -> Bool
 hasErrPred <- (errs, pred) =>
   match (errs) {
-    @Nil => False,
-    @Cons(e, rest) => if pred(e) then True else hasErrPred(rest, pred)
+    @[] => False,
+    @[e, ...rest] => if pred(e) then True else hasErrPred(rest, pred)
   }
 
 expectOkCir: CirProgram -> TestResult
@@ -73,12 +73,10 @@ expectOkCir = prog =>
 expectErrCount: (CirProgram, Nat, List(CirValidateErr -> Bool)) -> TestResult
 expectErrCount = (prog, expectedCount, preds) =>
   let @Err(errs) = validateCir(prog) else! @Ok(_) => expectEq("Ok", "Err") in
-  expectAll(
-    Cons(
-      expectEq(length(errs), expectedCount),
-      map(preds, pred => expectTrue(hasErrPred(errs, pred)))
-    )
-  )
+  expectAll([
+    expectEq(length(errs), expectedCount),
+    ...map(preds, pred => expectTrue(hasErrPred(errs, pred)))
+  ])
 
 validFullProgram: CirProgram = let helperFn = {
   id = "helper",

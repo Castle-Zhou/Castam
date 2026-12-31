@@ -12,9 +12,6 @@ Maps = import("std:map")
   CirProgram
 } = import("cir/ast")
 
-// Single-constructor choice types hold internal pass state and results
-// to avoid the impl/cl kernel NbE not-a-record quirk and allow flat bindings.
-
 IdBounds = choice { MkIdBounds(maxVar: VarId, maxJp: JpId) }
 
 LoopParamAlloc = choice {
@@ -25,7 +22,7 @@ maxInt: (Int, Int) -> Int
 maxInt = (a, b) => if a > b then a else b
 
 listLenInt: <A: Type>(List(A)) -> Int
-listLenInt = <A: Type>(xs) => natToInt(lengthList<A>(xs))
+listLenInt = xs => natToInt(lengthList(xs))
 
 mutual {
   hasSelfTailCallAlts: (FnId, Int, List(CirAlt)) -> Bool
@@ -52,7 +49,7 @@ mutual {
             @Some(defBlock) => hasSelfTailCallBlock(fnId, paramCount, defBlock)
           },
       @BTailCallDirect(targetId, args) =>
-        targetId == fnId && listLenInt<CirAtom>(args) == paramCount,
+        targetId == fnId && listLenInt(args) == paramCount,
       @BJump(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) => False
     }
 }
@@ -86,7 +83,7 @@ mutual {
       @BRelease(_, next) => scanBlock(next, bounds),
       @BJoinDecl(jpId, _, params, jpBody, next) =>
         let @MkIdBounds(maxVar, maxJp) = bounds in
-        let b1 = MkIdBounds(maxVar, maxInt(maxJp, jpId)) as IdBounds in
+        let b1 = MkIdBounds(maxVar, maxInt(maxJp, jpId)) in
         let b2 = scanParams(params, b1) in
         let b3 = scanBlock(jpBody, b2) in
         scanBlock(next, b3),
@@ -117,18 +114,18 @@ allocLoopParamsLoop <- (params, nextVar, revAcc, subst) =>
         name = p.name,
         ty = p.ty,
         mult = p.mult
-      } as CirParam in
+      } in
       allocLoopParamsLoop(
         rest,
         nextVar + 1,
-        Cons(loopParam, revAcc),
-        Maps.insert<VarId, VarId>(subst, p.id, nextVar)
+        [loopParam, ...revAcc],
+        Maps.insert(subst, p.id, nextVar)
       )
   }
 
 substVar: (Maps.Map(VarId, VarId), VarId) -> VarId
 substVar = (subst, varId) =>
-  let @Some(mapped) = Maps.lookup<VarId, VarId>(subst, varId) else varId in
+  let @Some(mapped) = Maps.lookup(subst, varId) else varId in
   mapped
 
 substAtom: (Maps.Map(VarId, VarId), CirAtom) -> CirAtom
@@ -164,7 +161,7 @@ mutual {
     List(CirAlt)
   rewriteAlts <- (fnId, paramCount, loopJpId, subst, alts) =>
     match (alts) {
-      @[] => Nil,
+      @[] => [],
       @[alt, ...rest] =>
         let rewrittenAlt = {
           tag = alt.tag,
@@ -172,8 +169,8 @@ mutual {
           uniqueId = alt.uniqueId,
           binders = alt.binders,
           body = rewriteBlock(fnId, paramCount, loopJpId, subst, alt.body)
-        } as CirAlt in
-        Cons(rewrittenAlt, rewriteAlts(fnId, paramCount, loopJpId, subst, rest))
+        } in
+        [rewrittenAlt, ...rewriteAlts(fnId, paramCount, loopJpId, subst, rest)]
     }
 
   rewriteBlock: (FnId, Int, JpId, Maps.Map(VarId, VarId), CirBlock) -> CirBlock
@@ -211,7 +208,7 @@ mutual {
       @BJump(jpId, args) => BJump(jpId, substAtoms(subst, args)),
       @BTailCallDirect(targetId, args) =>
         let rewrittenArgs = substAtoms(subst, args) in
-        if targetId == fnId && listLenInt<CirAtom>(args) == paramCount then
+        if targetId == fnId && listLenInt(args) == paramCount then
           BJump(loopJpId, rewrittenArgs)
         else
           BTailCallDirect(targetId, rewrittenArgs),
@@ -223,9 +220,9 @@ mutual {
 
 optimizeTailRecFn: CirFn -> CirFn
 optimizeTailRecFn = fn =>
-  let paramCount = listLenInt<CirParam>(fn.params) in
+  let paramCount = listLenInt(fn.params) in
   let @True = hasSelfTailCallBlock(fn.id, paramCount, fn.body) else fn in
-  let initBounds = MkIdBounds(-1, -1) as IdBounds in
+  let initBounds = MkIdBounds(-1, -1) in
   let @MkIdBounds(maxVar, maxJp) = scanBlock(
     fn.body,
     scanParams(fn.params, initBounds)
@@ -234,8 +231,8 @@ optimizeTailRecFn = fn =>
   let @MkLoopParamAlloc(loopParams, subst) = allocLoopParamsLoop(
     fn.params,
     maxVar + 1,
-    Nil,
-    Maps.empty<VarId, VarId>()
+    [],
+    Maps.empty()
   ) in
   let rewrittenBody = rewriteBlock(
     fn.id,
