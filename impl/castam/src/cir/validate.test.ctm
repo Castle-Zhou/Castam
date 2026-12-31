@@ -1,0 +1,593 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectAll
+} = import("std:test")
+import("utils/sexpr")
+import impl "utils/sexpr"
+@{ CtorTag, EntryKind, ReprHint, LayoutDef, OracleDesc } = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  JpId,
+  Mult,
+  ScalarKind,
+  CirType,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirGlobalInit,
+  CirProgram
+} = import("cir/ast")
+import impl "cir/ast"
+@{ CirValidateErr, validateCir } = import("cir/validate")
+import impl "cir/validate"
+
+mkParam: (VarId, Maybe(String), CirType, Mult) -> CirParam
+mkParam = (id, name, ty, mult) => { id = id, name = name, ty = ty, mult = mult }
+
+mkIntParam: (VarId, String) -> CirParam
+mkIntParam = (id, name) => mkParam(id, Some(name), TyInt, Unrestricted)
+
+mkEmptyProgram: (List(CirFn), Maybe(FnId)) -> CirProgram
+mkEmptyProgram = (fns, entry) => {
+  layouts = Nil,
+  oracles = Nil,
+  ffi = Nil,
+  globals = Nil,
+  fns = fns,
+  entry = entry,
+  entryKind = None
+}
+
+mkConstFn: (FnId, CirBlock) -> CirFn
+mkConstFn = (id, body) => {
+  id = id,
+  name = Some(id),
+  params = Nil,
+  retType = TyInt,
+  body = body
+}
+
+hasErrPred: (List(CirValidateErr), CirValidateErr -> Bool) -> Bool
+hasErrPred <- (errs, pred) =>
+  match (errs) {
+    @Nil => False,
+    @Cons(e, rest) => if pred(e) then True else hasErrPred(rest, pred)
+  }
+
+expectOkCir: CirProgram -> TestResult
+expectOkCir = prog =>
+  let @Ok(_) = validateCir(prog)
+    else! @Err(errs) => expectEq(show(map(errs, show)), "[]") in
+  expectTrue(True)
+
+expectErrCount: (CirProgram, Nat, List(CirValidateErr -> Bool)) -> TestResult
+expectErrCount = (prog, expectedCount, preds) =>
+  let @Err(errs) = validateCir(prog) else! @Ok(_) => expectEq("Ok", "Err") in
+  expectAll(
+    Cons(
+      expectEq(length(errs), expectedCount),
+      map(preds, pred => expectTrue(hasErrPred(errs, pred)))
+    )
+  )
+
+validFullProgram: CirProgram = let helperFn = {
+  id = "helper",
+  name = Some("helper"),
+  params = [mkParam(10, Some("a"), TyNatPrim, Affine)],
+  retType = TyNatPrim,
+  body = BReturn(AVar(10))
+} as CirFn in
+let initFn = mkConstFn("init_g", BReturn(ALit(LitFin(0)))) in
+let mainFn = {
+  id = "main",
+  name = Some("main"),
+  params = [mkParam(0, Some("x"), TyInt, Linear)],
+  retType = TyInt,
+  body = BJoinDecl(
+    1,
+    False,
+    [mkIntParam(1, "done")],
+    BReturn(AVar(1)),
+    BJoinDecl(
+      2,
+      True,
+      [mkIntParam(2, "acc")],
+      BCase(
+        AVar(2),
+        [
+          {
+            tag = IntTag(0),
+            ctorName = Some("Z"),
+            uniqueId = None,
+            binders = Nil,
+            body = BJump(1, [AVar(2)])
+          },
+          {
+            tag = IntTag(1),
+            ctorName = Some("S"),
+            uniqueId = Some("nat:S"),
+            binders = [mkIntParam(3, "n")],
+            body = BLet(
+              mkParam(4, Some("h"), TyNatPrim, Unrestricted),
+              ECallDirect("helper", [ALit(LitNat(1))]),
+              BLet(
+                mkParam(5, Some("cl"), TyFn, Unrestricted),
+                EMakeClosure("helper", [AVar(4)]),
+                BRelease(3, BRelease(5, BJump(2, [AVar(4)])))
+              )
+            )
+          }
+        ],
+        Some(BTailCallDirect("helper", [AVar(2)]))
+      ),
+      BJump(2, [AVar(0)])
+    )
+  )
+} as CirFn in
+{
+  layouts = [NewtypeLayout("Wrap", ReprNat)],
+  oracles = [{ id = "io:read", arity = Some(1), domain = Some("io") }],
+  ffi = [SList([Sym("ffi"), Sym("noop")])],
+  globals = [{ id = "g0", initFnId = "init_g" }],
+  fns = [helperFn, initFn, mainFn],
+  entry = Some("main"),
+  entryKind = Some(EntryZero)
+}
+
+tests: List(Test) = [
+  suite(
+    "cir validate",
+    [
+      suite(
+        "valid programs and sexpr",
+        [
+          test(
+            "valid program with let, release, loop, join, case, direct call, closure",
+            () =>
+              let expectedSexpr = "(cir-program (entry \"main\") (entry-kind :zero) (layouts ((newtype-layout \"Wrap\" :nat))) (oracles ((oracle \"io:read\" 1 \"io\"))) (ffi ((ffi noop))) (globals ((global \"g0\" \"init_g\"))) (fns ((fn \"helper\" \"helper\" ((param 10 \"a\" nat affine)) nat (return (var 10))) (fn \"init_g\" \"init_g\" () int (return (fin 0))) (fn \"main\" \"main\" ((param 0 \"x\" int linear)) int (join 1 ((param 1 \"done\" int unrestricted)) (return (var 1)) (loop 2 ((param 2 \"acc\" int unrestricted)) (case (var 2) ((alt (int-tag 0) \"Z\" nil () (jump 1 ((var 2)))) (alt (int-tag 1) \"S\" \"nat:S\" ((param 3 \"n\" int unrestricted)) (let (param 4 \"h\" nat unrestricted) (call-direct \"helper\" ((nat 1))) (let (param 5 \"cl\" fn unrestricted) (make-closure \"helper\" ((var 4))) (release 3 (release 5 (jump 2 ((var 4))))))))) (tail-call-direct \"helper\" ((var 2)))) (jump 2 ((var 0)))))))))" in
+              expectAll([
+                expectOkCir(validFullProgram),
+                expectEq(show(toSexpr(validFullProgram)), expectedSexpr)
+              ])
+          ),
+          test(
+            "prints tail-call-indirect and remaining expr forms",
+            () =>
+              let fn = {
+                id = "misc",
+                name = None,
+                params = [mkParam(0, None, TyScalar(SInt64), Unrestricted)],
+                retType = TyRecord(Some("Pair")),
+                body = BLet(
+                  mkParam(1, None, TyChoice(None), Unrestricted),
+                  EMakeCtor(StrTag("Pair"), Some("Mk"), None, [AVar(0)]),
+                  BLet(
+                    mkParam(2, None, TyRecord(None), Unrestricted),
+                    EMakeRecord([AVar(0), AVar(1)]),
+                    BLet(
+                      mkParam(3, None, TyUnknown, Unrestricted),
+                      EProj(AVar(2), 0, Some("fst")),
+                      BLet(
+                        mkParam(4, None, TyErased, Unrestricted),
+                        EOracleCall("o", [AVar(3)]),
+                        BLet(
+                          mkParam(5, None, TyPoly, Unrestricted),
+                          EForeignCall("f", [AVar(4)]),
+                          BLet(
+                            mkParam(6, None, TyNewtype("N"), Unrestricted),
+                            EGlobalGet("g"),
+                            BTailCallIndirect(AVar(6), [AVar(5)])
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              } as CirFn in
+              let prog = mkEmptyProgram([fn], Some("misc")) in
+              let printed = show(toSexpr(fn)) in
+              expectAll([
+                expectOkCir(prog),
+                expectEq(
+                  printed,
+                  "(fn \"misc\" nil ((param 0 nil (scalar i64) unrestricted)) (record \"Pair\") (let (param 1 nil (choice nil) unrestricted) (make-ctor (str-tag \"Pair\") \"Mk\" nil ((var 0))) (let (param 2 nil (record nil) unrestricted) (make-record ((var 0) (var 1))) (let (param 3 nil unknown unrestricted) (proj (var 2) 0 \"fst\") (let (param 4 nil erased unrestricted) (oracle-call \"o\" ((var 3))) (let (param 5 nil poly unrestricted) (foreign-call \"f\" ((var 4))) (let (param 6 nil (newtype \"N\") unrestricted) (global-get \"g\") (tail-call-indirect (var 6) ((var 5))))))))))"
+                )
+              ])
+          )
+        ]
+      ),
+      suite(
+        "invariant 1: top-level fn ids, entry, globals",
+        [
+          test(
+            "rejects duplicate fn id and missing entry",
+            () =>
+              let prog = mkEmptyProgram(
+                [
+                  mkConstFn("dup", BReturn(ALit(LitInt(1)))),
+                  mkConstFn("dup", BReturn(ALit(LitInt(2))))
+                ],
+                Some("missing")
+              ) in
+              expectErrCount(
+                prog,
+                2,
+                [
+                  @DuplicateFnId("dup") => True
+                  <| _ => False,
+                  @MissingEntryFn("missing") => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects missing and non-zero-arity global init fn",
+            () =>
+              let prog = {
+                layouts = Nil,
+                oracles = Nil,
+                ffi = Nil,
+                globals = [
+                  { id = "g1", initFnId = "no_such" },
+                  { id = "g2", initFnId = "takes_one" }
+                ],
+                fns = [
+                  {
+                    id = "takes_one",
+                    name = None,
+                    params = [mkIntParam(0, "x")],
+                    retType = TyInt,
+                    body = BReturn(AVar(0))
+                  }
+                ],
+                entry = None,
+                entryKind = None
+              } as CirProgram in
+              expectErrCount(
+                prog,
+                2,
+                [
+                  @MissingGlobalInitFn("g1", "no_such") => True
+                  <| _ => False,
+                  @NonZeroArityGlobalInitFn("g2", "takes_one", 1) => True
+                  <| _ => False
+                ]
+              )
+          )
+        ]
+      ),
+      suite(
+        "invariant 2: unique var and jp ids inside fn",
+        [
+          test(
+            "rejects duplicate var ids across params, let, and sibling case alts",
+            () =>
+              let fn = {
+                id = "f",
+                name = None,
+                params = [mkIntParam(1, "p1"), mkIntParam(1, "p2")],
+                retType = TyInt,
+                body = BCase(
+                  AVar(1),
+                  [
+                    {
+                      tag = IntTag(0),
+                      ctorName = None,
+                      uniqueId = None,
+                      binders = [mkIntParam(2, "a")],
+                      body = BReturn(AVar(2))
+                    },
+                    {
+                      tag = IntTag(1),
+                      ctorName = None,
+                      uniqueId = None,
+                      binders = [mkIntParam(2, "b")],
+                      body = BLet(
+                        mkIntParam(1, "shadow"),
+                        EAtom(ALit(LitInt(0))),
+                        BReturn(AVar(1))
+                      )
+                    }
+                  ],
+                  None
+                )
+              } as CirFn in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                3,
+                [
+                  @DuplicateVarId("f", 1) => True
+                  <| _ => False,
+                  @DuplicateVarId("f", 2) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects duplicate jp ids inside fn",
+            () =>
+              let fn = mkConstFn(
+                "f",
+                BJoinDecl(
+                  10,
+                  False,
+                  Nil,
+                  BReturn(ALit(LitInt(0))),
+                  BJoinDecl(
+                    10,
+                    False,
+                    Nil,
+                    BReturn(ALit(LitInt(1))),
+                    BJump(10, Nil)
+                  )
+                )
+              ) in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                1,
+                [
+                  @DuplicateJpId("f", 10) => True
+                  <| _ => False
+                ]
+              )
+          )
+        ]
+      ),
+      suite(
+        "invariant 3: lexical var scope",
+        [
+          test(
+            "rejects out-of-scope AVar and BRelease including sibling leak",
+            () =>
+              let fn = mkConstFn(
+                "f",
+                BJoinDecl(
+                  1,
+                  False,
+                  [mkIntParam(7, "jpArg")],
+                  BReturn(AVar(7)),
+                  BRelease(
+                    99,
+                    BLet(
+                      mkIntParam(2, "selfRef"),
+                      EAtom(AVar(2)),
+                      BRelease(7, BReturn(AVar(2)))
+                    )
+                  )
+                )
+              ) in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                3,
+                [
+                  @UnboundVar("f", 99) => True
+                  <| _ => False,
+                  @UnboundVar("f", 2) => True
+                  <| _ => False,
+                  @UnboundVar("f", 7) => True
+                  <| _ => False
+                ]
+              )
+          )
+        ]
+      ),
+      suite(
+        "invariant 4: join point scope and arity",
+        [
+          test(
+            "rejects jump to undefined jp and jump with wrong arg count",
+            () =>
+              let fn = mkConstFn(
+                "f",
+                BJoinDecl(
+                  5,
+                  False,
+                  [mkIntParam(0, "a"), mkIntParam(1, "b")],
+                  BCase(
+                    AVar(0),
+                    [
+                      {
+                        tag = UnitTag,
+                        ctorName = None,
+                        uniqueId = None,
+                        binders = Nil,
+                        body = BJump(999, Nil)
+                      }
+                    ],
+                    None
+                  ),
+                  BJump(5, [ALit(LitInt(42))])
+                )
+              ) in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                2,
+                [
+                  @UnboundJp("f", 999) => True
+                  <| _ => False,
+                  @JumpArityMismatch("f", 5, 2, 1) => True
+                  <| _ => False
+                ]
+              )
+          )
+        ]
+      ),
+      suite(
+        "invariant 5: direct calls and closure env bounds",
+        [
+          test(
+            "rejects missing target, wrong arity, and oversized closure env",
+            () =>
+              let target = {
+                id = "t",
+                name = None,
+                params = [mkIntParam(0, "x")],
+                retType = TyInt,
+                body = BReturn(AVar(0))
+              } as CirFn in
+              let caller = mkConstFn(
+                "caller",
+                BLet(
+                  mkIntParam(1, "c1"),
+                  ECallDirect("missing_call", Nil),
+                  BLet(
+                    mkIntParam(2, "c2"),
+                    ECallDirect("t", [ALit(LitInt(1)), ALit(LitInt(2))]),
+                    BLet(
+                      mkIntParam(3, "cl"),
+                      EMakeClosure("t", [AVar(1), AVar(2)]),
+                      BLet(
+                        mkIntParam(4, "cl_missing"),
+                        EMakeClosure("missing_cl", Nil),
+                        BCase(
+                          AVar(1),
+                          [
+                            {
+                              tag = IntTag(0),
+                              ctorName = None,
+                              uniqueId = None,
+                              binders = Nil,
+                              body = BTailCallDirect("missing_tail", Nil)
+                            }
+                          ],
+                          Some(BTailCallDirect("t", Nil))
+                        )
+                      )
+                    )
+                  )
+                )
+              ) in
+              expectErrCount(
+                mkEmptyProgram([target, caller], Some("caller")),
+                6,
+                [
+                  @UnknownFn("caller", "missing_call") => True
+                  <| _ => False,
+                  @CallArityMismatch("caller", "t", 1, 2) => True
+                  <| _ => False,
+                  @ClosureEnvTooLarge("caller", "t", 1, 2) => True
+                  <| _ => False,
+                  @UnknownFn("caller", "missing_cl") => True
+                  <| _ => False,
+                  @UnknownFn("caller", "missing_tail") => True
+                  <| _ => False,
+                  @CallArityMismatch("caller", "t", 1, 0) => True
+                  <| _ => False
+                ]
+              )
+          )
+        ]
+      ),
+      suite(
+        "invariant 6: loop vs join self-jump rules",
+        [
+          test(
+            "rejects isLoop=True with no self-jump in jpBody (jump in next does not count)",
+            () =>
+              let fn = mkConstFn(
+                "f",
+                BJoinDecl(
+                  1,
+                  True,
+                  [mkIntParam(0, "x")],
+                  BReturn(AVar(0)),
+                  BJump(1, [ALit(LitInt(0))])
+                )
+              ) in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                1,
+                [
+                  @LoopWithoutSelfJump("f", 1) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects isLoop=False with a self-jump in jpBody",
+            () =>
+              let fn = mkConstFn(
+                "f",
+                BJoinDecl(
+                  2,
+                  False,
+                  [mkIntParam(0, "x")],
+                  BCase(
+                    AVar(0),
+                    [
+                      {
+                        tag = IntTag(0),
+                        ctorName = None,
+                        uniqueId = None,
+                        binders = Nil,
+                        body = BJump(2, [AVar(0)])
+                      }
+                    ],
+                    None
+                  ),
+                  BJump(2, [ALit(LitInt(0))])
+                )
+              ) in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                1,
+                [
+                  @NonLoopSelfJump("f", 2) => True
+                  <| _ => False
+                ]
+              )
+          )
+        ]
+      ),
+      suite(
+        "error accumulation",
+        [
+          test(
+            "accumulates errors across multiple invariants without short-circuiting",
+            () =>
+              let fn = mkConstFn(
+                "f",
+                BJoinDecl(
+                  1,
+                  True,
+                  Nil,
+                  BLet(
+                    mkIntParam(10, "a"),
+                    ECallDirect("nope", [AVar(42)]),
+                    BReturn(AVar(10))
+                  ),
+                  BReturn(ALit(LitInt(0)))
+                )
+              ) in
+              expectErrCount(
+                mkEmptyProgram([fn], Some("absent")),
+                4,
+                [
+                  @MissingEntryFn("absent") => True
+                  <| _ => False,
+                  @UnboundVar("f", 42) => True
+                  <| _ => False,
+                  @UnknownFn("f", "nope") => True
+                  <| _ => False,
+                  @LoopWithoutSelfJump("f", 1) => True
+                  <| _ => False
+                ]
+              )
+          )
+        ]
+      )
+    ]
+  )
+]
+
+export { tests }

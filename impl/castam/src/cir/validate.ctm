@@ -1,0 +1,498 @@
+Maps = import("std:map")
+Sets = import("std:set")
+@{
+  VarId,
+  FnId,
+  JpId,
+  CirParam,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirGlobalInit,
+  CirProgram
+} = import("cir/ast")
+
+CirValidateErr = choice {
+  DuplicateFnId(fnId: FnId),
+  MissingEntryFn(fnId: FnId),
+  MissingGlobalInitFn(globalId: String, initFnId: FnId),
+  NonZeroArityGlobalInitFn(globalId: String, initFnId: FnId, arity: Int),
+  DuplicateVarId(fnId: FnId, varId: VarId),
+  DuplicateJpId(fnId: FnId, jpId: JpId),
+  UnboundVar(fnId: FnId, varId: VarId),
+  UnboundJp(fnId: FnId, jpId: JpId),
+  JumpArityMismatch(fnId: FnId, jpId: JpId, expected: Int, actual: Int),
+  UnknownFn(fnId: FnId, targetFnId: FnId),
+  CallArityMismatch(fnId: FnId, targetFnId: FnId, expected: Int, actual: Int),
+  ClosureEnvTooLarge(fnId: FnId, targetFnId: FnId, maxEnv: Int, actual: Int),
+  LoopWithoutSelfJump(fnId: FnId, jpId: JpId),
+  NonLoopSelfJump(fnId: FnId, jpId: JpId)
+}
+
+showCirValidateErr: CirValidateErr -> String
+showCirValidateErr =
+  @DuplicateFnId(fnId) => "duplicate fn id: " + fnId
+  <| @MissingEntryFn(fnId) => "missing entry fn: " + fnId
+  <| @MissingGlobalInitFn(globalId, initFnId) =>
+    "global " + globalId + " references missing init fn: " + initFnId
+  <| @NonZeroArityGlobalInitFn(globalId, initFnId, arity) =>
+    "global "
+      + globalId
+      + " init fn "
+      + initFnId
+      + " must take 0 params, got "
+      + show(arity)
+  <| @DuplicateVarId(fnId, varId) =>
+    "fn " + fnId + ": duplicate var id " + show(varId)
+  <| @DuplicateJpId(fnId, jpId) =>
+    "fn " + fnId + ": duplicate join point id " + show(jpId)
+  <| @UnboundVar(fnId, varId) =>
+    "fn " + fnId + ": unbound var id " + show(varId)
+  <| @UnboundJp(fnId, jpId) =>
+    "fn " + fnId + ": jump to unbound join point id " + show(jpId)
+  <| @JumpArityMismatch(fnId, jpId, expected, actual) =>
+    "fn "
+      + fnId
+      + ": jump to join point "
+      + show(jpId)
+      + " expects "
+      + show(expected)
+      + " args, got "
+      + show(actual)
+  <| @UnknownFn(fnId, targetFnId) =>
+    "fn " + fnId + ": unknown target fn " + targetFnId
+  <| @CallArityMismatch(fnId, targetFnId, expected, actual) =>
+    "fn "
+      + fnId
+      + ": call to "
+      + targetFnId
+      + " expects "
+      + show(expected)
+      + " args, got "
+      + show(actual)
+  <| @ClosureEnvTooLarge(fnId, targetFnId, maxEnv, actual) =>
+    "fn "
+      + fnId
+      + ": closure for "
+      + targetFnId
+      + " captures "
+      + show(actual)
+      + " values, exceeds param count "
+      + show(maxEnv)
+  <| @LoopWithoutSelfJump(fnId, jpId) =>
+    "fn "
+      + fnId
+      + ": loop join point "
+      + show(jpId)
+      + " has no self-jump in body"
+  <| @NonLoopSelfJump(fnId, jpId) =>
+    "fn "
+      + fnId
+      + ": non-loop join point "
+      + show(jpId)
+      + " must not jump to itself in body"
+
+impl Show(CirValidateErr) = {
+  show = showCirValidateErr
+}
+
+// Per-function validation state: seenVars and seenJps are monotonically
+// threaded across sibling branches to enforce uniqueness, while lexical
+// scopes (varScope, jpScope, nonLoopJps) are passed down without leaking.
+// Internal result tuples use choice constructors so kernel NbE evaluation
+// never trips on nested record-update/projection patterns.
+ArityRes = choice { MkArityRes(Maps.Map(FnId, Int), List(CirValidateErr)) }
+
+FnState = choice {
+  MkFnState(Sets.Set(VarId), Sets.Set(JpId), List(CirValidateErr))
+}
+
+BindRes = choice { MkBindRes(Sets.Set(VarId), FnState) }
+
+BlockRes = choice { MkBlockRes(FnState, Sets.Set(JpId)) }
+
+addErr: (List(CirValidateErr), CirValidateErr) -> List(CirValidateErr)
+addErr = (errs, err) => Cons(err, errs)
+
+addFnErr: (FnState, CirValidateErr) -> FnState
+addFnErr = (st, err) =>
+  let @MkFnState(sv, sj, errs) = st in
+  MkFnState(sv, sj, Cons(err, errs))
+
+fnStateErrs: FnState -> List(CirValidateErr)
+fnStateErrs = @MkFnState(_, _, errs) => errs
+
+markSeenVar: (FnId, VarId, FnState) -> FnState
+markSeenVar = (fnId, varId, st) =>
+  let @MkFnState(sv, sj, errs) = st in
+  if Sets.member<VarId>(sv, varId) then
+    MkFnState(sv, sj, Cons(DuplicateVarId(fnId, varId), errs))
+  else
+    MkFnState(Sets.insert<VarId>(sv, varId), sj, errs)
+
+markSeenJp: (FnId, JpId, FnState) -> FnState
+markSeenJp = (fnId, jpId, st) =>
+  let @MkFnState(sv, sj, errs) = st in
+  if Sets.member<JpId>(sj, jpId) then
+    MkFnState(sv, sj, Cons(DuplicateJpId(fnId, jpId), errs))
+  else
+    MkFnState(sv, Sets.insert<JpId>(sj, jpId), errs)
+
+listLenInt: <A: Type>(List(A)) -> Int
+listLenInt = <A: Type>(xs) => natToInt(lengthList<A>(xs))
+
+collectFnArities: (List(CirFn), Maps.Map(FnId, Int), List(CirValidateErr)) ->
+  ArityRes
+collectFnArities <- (fns, arities, errs) =>
+  match (fns) {
+    @Nil => MkArityRes(arities, errs),
+    @Cons(f, rest) =>
+      if Maps.member<FnId, Int>(arities, f.id) then
+        collectFnArities(rest, arities, addErr(errs, DuplicateFnId(f.id)))
+      else
+        collectFnArities(
+          rest,
+          Maps.insert<FnId, Int>(arities, f.id, listLenInt<CirParam>(f.params)),
+          errs
+        )
+  }
+
+checkGlobals: (
+  List(CirGlobalInit),
+  Maps.Map(FnId, Int),
+  List(CirValidateErr)
+) -> List(CirValidateErr)
+checkGlobals <- (globals, arities, errs) =>
+  match (globals) {
+    @Nil => errs,
+    @Cons(g, rest) =>
+      let nextErrs = match (Maps.lookup<FnId, Int>(arities, g.initFnId)) {
+        @None => addErr(errs, MissingGlobalInitFn(g.id, g.initFnId)),
+        @Some(arity) =>
+          if arity == 0 then
+            errs
+          else
+            addErr(errs, NonZeroArityGlobalInitFn(g.id, g.initFnId, arity))
+      } in
+      checkGlobals(rest, arities, nextErrs)
+  }
+
+bindParams: (FnId, List(CirParam), Sets.Set(VarId), FnState) -> BindRes
+bindParams <- (fnId, params, varScope, st) =>
+  match (params) {
+    @Nil => MkBindRes(varScope, st),
+    @Cons(p, rest) =>
+      bindParams(
+        fnId,
+        rest,
+        Sets.insert<VarId>(varScope, p.id),
+        markSeenVar(fnId, p.id, st)
+      )
+  }
+
+checkAtom: (FnId, CirAtom, Sets.Set(VarId), FnState) -> FnState
+checkAtom = (fnId, atom, varScope, st) =>
+  match (atom) {
+    @AVar(varId) =>
+      if Sets.member<VarId>(varScope, varId) then
+        st
+      else
+        addFnErr(st, UnboundVar(fnId, varId)),
+    @ALit(_) => st
+  }
+
+checkAtoms: (FnId, List(CirAtom), Sets.Set(VarId), FnState) -> FnState
+checkAtoms <- (fnId, atoms, varScope, st) =>
+  match (atoms) {
+    @Nil => st,
+    @Cons(a, rest) =>
+      checkAtoms(fnId, rest, varScope, checkAtom(fnId, a, varScope, st))
+  }
+
+checkDirectCall: (FnId, FnId, List(CirAtom), Maps.Map(FnId, Int), FnState) ->
+  FnState
+checkDirectCall = (fnId, targetFnId, args, arities, st) =>
+  match (Maps.lookup<FnId, Int>(arities, targetFnId)) {
+    @None => addFnErr(st, UnknownFn(fnId, targetFnId)),
+    @Some(expected) =>
+      let actual = listLenInt<CirAtom>(args) in
+      if actual == expected then
+        st
+      else
+        addFnErr(st, CallArityMismatch(fnId, targetFnId, expected, actual))
+  }
+
+checkExpr: (FnId, CirExpr, Maps.Map(FnId, Int), Sets.Set(VarId), FnState) ->
+  FnState
+checkExpr = (fnId, expr, arities, varScope, st) =>
+  match (expr) {
+    @EAtom(atom) => checkAtom(fnId, atom, varScope, st),
+    @EMakeCtor(_, _, _, args) => checkAtoms(fnId, args, varScope, st),
+    @EMakeRecord(args) => checkAtoms(fnId, args, varScope, st),
+    @EProj(obj, _, _) => checkAtom(fnId, obj, varScope, st),
+    @EMakeClosure(targetFnId, env) =>
+      let st1 = checkAtoms(fnId, env, varScope, st) in
+      match (Maps.lookup<FnId, Int>(arities, targetFnId)) {
+        @None => addFnErr(st1, UnknownFn(fnId, targetFnId)),
+        @Some(maxEnv) =>
+          let actual = listLenInt<CirAtom>(env) in
+          if actual <= maxEnv then
+            st1
+          else
+            addFnErr(st1, ClosureEnvTooLarge(fnId, targetFnId, maxEnv, actual))
+      },
+    @ECallDirect(targetFnId, args) =>
+      let st1 = checkAtoms(fnId, args, varScope, st) in
+      checkDirectCall(fnId, targetFnId, args, arities, st1),
+    @ECallIndirect(callee, args) =>
+      checkAtoms(fnId, args, varScope, checkAtom(fnId, callee, varScope, st)),
+    @EOracleCall(_, args) => checkAtoms(fnId, args, varScope, st),
+    @EForeignCall(_, args) => checkAtoms(fnId, args, varScope, st),
+    @EGlobalGet(_) => st
+  }
+
+mutual {
+  checkAlts: (
+    FnId,
+    List(CirAlt),
+    Maps.Map(FnId, Int),
+    Sets.Set(VarId),
+    Maps.Map(JpId, Int),
+    Maps.Map(JpId, Int),
+    FnState,
+    Sets.Set(JpId)
+  ) -> BlockRes
+  checkAlts <- (
+    fnId,
+    alts,
+    arities,
+    varScope,
+    jpScope,
+    nonLoopJps,
+    st,
+    jumped
+  ) =>
+    match (alts) {
+      @Nil => MkBlockRes(st, jumped),
+      @Cons(alt, rest) =>
+        let @MkBindRes(altVarScope, st1) = bindParams(
+          fnId,
+          alt.binders,
+          varScope,
+          st
+        ) in
+        let @MkBlockRes(altSt, altJumped) = checkBlock(
+          fnId,
+          alt.body,
+          arities,
+          altVarScope,
+          jpScope,
+          nonLoopJps,
+          st1
+        ) in
+        checkAlts(
+          fnId,
+          rest,
+          arities,
+          varScope,
+          jpScope,
+          nonLoopJps,
+          altSt,
+          Sets.union<JpId>(jumped, altJumped)
+        )
+    }
+
+  checkBlock: (
+    FnId,
+    CirBlock,
+    Maps.Map(FnId, Int),
+    Sets.Set(VarId),
+    Maps.Map(JpId, Int),
+    Maps.Map(JpId, Int),
+    FnState
+  ) -> BlockRes
+  checkBlock <- (fnId, block, arities, varScope, jpScope, nonLoopJps, st) =>
+    match (block) {
+      @BLet(param, expr, next) =>
+        let st1 = checkExpr(fnId, expr, arities, varScope, st) in
+        let st2 = markSeenVar(fnId, param.id, st1) in
+        let nextVarScope = Sets.insert<VarId>(varScope, param.id) in
+        checkBlock(fnId, next, arities, nextVarScope, jpScope, nonLoopJps, st2),
+      @BRelease(varId, next) =>
+        let st1 = if Sets.member<VarId>(varScope, varId) then
+          st
+        else
+          addFnErr(st, UnboundVar(fnId, varId)) in
+        checkBlock(fnId, next, arities, varScope, jpScope, nonLoopJps, st1),
+      @BJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        let st1 = markSeenJp(fnId, jpId, st) in
+        let @MkBindRes(jpVarScope, st2) = bindParams(
+          fnId,
+          params,
+          varScope,
+          st1
+        ) in
+        let arity = listLenInt<CirParam>(params) in
+        let bodyJpScope = if isLoop then
+          Maps.insert<JpId, Int>(jpScope, jpId, arity)
+        else
+          Maps.delete<JpId, Int>(jpScope, jpId) in
+        let bodyNonLoopJps = if isLoop then
+          Maps.delete<JpId, Int>(nonLoopJps, jpId)
+        else
+          Maps.insert<JpId, Int>(nonLoopJps, jpId, arity) in
+        let @MkBlockRes(bodySt, bodyJumped) = checkBlock(
+          fnId,
+          jpBody,
+          arities,
+          jpVarScope,
+          bodyJpScope,
+          bodyNonLoopJps,
+          st2
+        ) in
+        let st3 = if isLoop then
+          if Sets.member<JpId>(bodyJumped, jpId) then
+            bodySt
+          else
+            addFnErr(bodySt, LoopWithoutSelfJump(fnId, jpId))
+        else
+          bodySt in
+        let nextJpScope = Maps.insert<JpId, Int>(jpScope, jpId, arity) in
+        let nextNonLoopJps = Maps.delete<JpId, Int>(nonLoopJps, jpId) in
+        let @MkBlockRes(nextSt, nextJumped) = checkBlock(
+          fnId,
+          next,
+          arities,
+          varScope,
+          nextJpScope,
+          nextNonLoopJps,
+          st3
+        ) in
+        MkBlockRes(
+          nextSt,
+          Sets.union<JpId>(
+            Sets.delete<JpId>(bodyJumped, jpId),
+            Sets.delete<JpId>(nextJumped, jpId)
+          )
+        ),
+      @BCase(scrutinee, alts, default) =>
+        let st1 = checkAtom(fnId, scrutinee, varScope, st) in
+        let @MkBlockRes(altsSt, altsJumped) = checkAlts(
+          fnId,
+          alts,
+          arities,
+          varScope,
+          jpScope,
+          nonLoopJps,
+          st1,
+          Sets.empty<JpId>()
+        ) in
+        let @Some(defBlock) = default else MkBlockRes(altsSt, altsJumped) in
+        let @MkBlockRes(defSt, defJumped) = checkBlock(
+          fnId,
+          defBlock,
+          arities,
+          varScope,
+          jpScope,
+          nonLoopJps,
+          altsSt
+        ) in
+        MkBlockRes(defSt, Sets.union<JpId>(altsJumped, defJumped)),
+      @BJump(jpId, args) =>
+        let st1 = checkAtoms(fnId, args, varScope, st) in
+        let actual = listLenInt<CirAtom>(args) in
+        let @None = Maps.lookup<JpId, Int>(nonLoopJps, jpId)
+          else! @Some(expected) =>
+            let st2 = addFnErr(st1, NonLoopSelfJump(fnId, jpId)) in
+            let st3 = if actual == expected then
+              st2
+            else
+              addFnErr(st2, JumpArityMismatch(fnId, jpId, expected, actual)) in
+            MkBlockRes(st3, Sets.empty<JpId>()) in
+        let @Some(expected) = Maps.lookup<JpId, Int>(jpScope, jpId)
+          else MkBlockRes(
+            addFnErr(st1, UnboundJp(fnId, jpId)),
+            Sets.empty<JpId>()
+          ) in
+        let st2 = if actual == expected then
+          st1
+        else
+          addFnErr(st1, JumpArityMismatch(fnId, jpId, expected, actual)) in
+        MkBlockRes(st2, Sets.insert<JpId>(Sets.empty<JpId>(), jpId)),
+      @BTailCallDirect(targetFnId, args) =>
+        let st1 = checkAtoms(fnId, args, varScope, st) in
+        MkBlockRes(
+          checkDirectCall(fnId, targetFnId, args, arities, st1),
+          Sets.empty<JpId>()
+        ),
+      @BTailCallIndirect(callee, args) =>
+        let st1 = checkAtoms(
+          fnId,
+          args,
+          varScope,
+          checkAtom(fnId, callee, varScope, st)
+        ) in
+        MkBlockRes(st1, Sets.empty<JpId>()),
+      @BReturn(atom) =>
+        MkBlockRes(checkAtom(fnId, atom, varScope, st), Sets.empty<JpId>())
+    }
+}
+
+checkFn: (CirFn, Maps.Map(FnId, Int), List(CirValidateErr)) ->
+  List(CirValidateErr)
+checkFn = (f, arities, errs) =>
+  let initState = MkFnState(
+    Sets.empty<VarId>(),
+    Sets.empty<JpId>(),
+    errs
+  ) as FnState in
+  let @MkBindRes(varScope, st1) = bindParams(
+    f.id,
+    f.params,
+    Sets.empty<VarId>(),
+    initState
+  ) in
+  let @MkBlockRes(endSt, _) = checkBlock(
+    f.id,
+    f.body,
+    arities,
+    varScope,
+    Maps.empty<JpId, Int>(),
+    Maps.empty<JpId, Int>(),
+    st1
+  ) in
+  fnStateErrs(endSt)
+
+checkFns: (List(CirFn), Maps.Map(FnId, Int), List(CirValidateErr)) ->
+  List(CirValidateErr)
+checkFns <- (fns, arities, errs) =>
+  match (fns) {
+    @Nil => errs,
+    @Cons(f, rest) => checkFns(rest, arities, checkFn(f, arities, errs))
+  }
+
+validateCir: CirProgram -> Result(Unit, List(CirValidateErr))
+validateCir = prog =>
+  let @MkArityRes(arities, errs1) = collectFnArities(
+    prog.fns,
+    Maps.empty<FnId, Int>(),
+    Nil
+  ) in
+  let errs2 = match (prog.entry) {
+    @None => errs1,
+    @Some(entryId) =>
+      if Maps.member<FnId, Int>(arities, entryId) then
+        errs1
+      else
+        addErr(errs1, MissingEntryFn(entryId))
+  } in
+  let errs3 = checkGlobals(prog.globals, arities, errs2) in
+  let errs4 = checkFns(prog.fns, arities, errs3) in
+  match (errs4) {
+    @Nil => Ok({}),
+    _ => Err(reverse(errs4))
+  }
+
+export { CirValidateErr, validateCir }

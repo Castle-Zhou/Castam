@@ -1,0 +1,498 @@
+import("utils/sexpr")
+import impl "utils/sexpr"
+@{
+  CtorTag,
+  EntryKind,
+  MultHint,
+  ReprHint,
+  ChoicePrimKind,
+  SlotLayout,
+  CtorLayout,
+  FieldLayout,
+  LayoutDef,
+  OracleDesc
+} = import("erased/ast")
+
+VarId = Int
+
+FnId = String
+
+JpId = Int
+
+Mult = choice {
+  Unrestricted,
+  Affine,
+  Linear
+}
+
+ScalarKind = choice {
+  SInt8,
+  SInt16,
+  SInt32,
+  SInt64,
+  SUInt8,
+  SUInt16,
+  SUInt32,
+  SUInt64,
+  SFloat32,
+  SFloat64
+}
+
+CirType = choice {
+  TyUnit,
+  TyBool,
+  TyChar,
+  TyString,
+  TyInt,
+  TyScalar(ScalarKind),
+  TyNatPrim,
+  TyFinPrim,
+  TyArray,
+  TyMutArray,
+  TyFn,
+  TyRecord(layoutId: Maybe(String)),
+  TyChoice(layoutId: Maybe(String)),
+  TyNewtype(layoutId: String),
+  TyPoly,
+  TyErased,
+  TyUnknown
+}
+
+CirParam = { id: VarId, name: Maybe(String), ty: CirType, mult: Mult }
+
+CirLit = choice {
+  LitUnit,
+  LitBool(Bool),
+  LitChar(Char),
+  LitInt(Int),
+  LitFloatBits(Int),
+  LitString(String),
+  LitNat(Int),
+  LitFin(Int)
+}
+
+CirAtom = choice { AVar(VarId), ALit(CirLit) }
+
+CirExpr = choice {
+  EAtom(CirAtom),
+  EMakeCtor(
+    tag: CtorTag,
+    name: Maybe(String),
+    uniqueId: Maybe(String),
+    args: List(CirAtom)
+  ),
+  EMakeRecord(args: List(CirAtom)),
+  EProj(obj: CirAtom, slot: Int, key: Maybe(String)),
+  EMakeClosure(fnId: FnId, env: List(CirAtom)),
+  ECallDirect(fnId: FnId, args: List(CirAtom)),
+  ECallIndirect(callee: CirAtom, args: List(CirAtom)),
+  EOracleCall(oracleId: String, args: List(CirAtom)),
+  EForeignCall(ffiId: String, args: List(CirAtom)),
+  EGlobalGet(globalId: String)
+}
+
+mutual {
+  CirAlt = {
+    tag: CtorTag,
+    ctorName: Maybe(String),
+    uniqueId: Maybe(String),
+    binders: List(CirParam),
+    body: CirBlock
+  }
+
+  CirBlock <- choice {
+    BLet(var: CirParam, expr: CirExpr, next: CirBlock),
+    BRelease(varId: VarId, next: CirBlock),
+    BJoinDecl(
+      jpId: JpId,
+      isLoop: Bool,
+      params: List(CirParam),
+      jpBody: CirBlock,
+      next: CirBlock
+    ),
+    BCase(scrutinee: CirAtom, alts: List(CirAlt), default: Maybe(CirBlock)),
+    BJump(jpId: JpId, args: List(CirAtom)),
+    BTailCallDirect(fnId: FnId, args: List(CirAtom)),
+    BTailCallIndirect(callee: CirAtom, args: List(CirAtom)),
+    BReturn(CirAtom)
+  }
+}
+
+CirFn = {
+  id: FnId,
+  name: Maybe(String),
+  params: List(CirParam),
+  retType: CirType,
+  body: CirBlock
+}
+
+CirGlobalInit = { id: String, initFnId: FnId }
+
+CirProgram = {
+  layouts: List(LayoutDef),
+  oracles: List(OracleDesc),
+  ffi: List(Sexpr),
+  globals: List(CirGlobalInit),
+  fns: List(CirFn),
+  entry: Maybe(FnId),
+  entryKind: Maybe(EntryKind)
+}
+
+// Helpers for reused erased/ast types to avoid orphan ToSexpr instances.
+
+entryKindToSexpr: Maybe(EntryKind) -> Sexpr
+entryKindToSexpr =
+  @None => Sym("nil")
+  <| @Some(@EntryZero) => Sym(":zero")
+  <| @Some(@EntryOSWorld) => Sym(":osworld")
+
+multHintToSexpr: MultHint -> Sexpr
+multHintToSexpr =
+  @MultDefault => Sym(":default")
+  <| @MultAffine => Sym(":affine")
+  <| @MultLinear => Sym(":linear")
+  <| @MultErased => Sym(":erased")
+
+reprHintToSexpr: ReprHint -> Sexpr
+reprHintToSexpr =
+  @ReprInt => Sym(":int")
+  <| @ReprInt8 => Sym(":int8")
+  <| @ReprInt16 => Sym(":int16")
+  <| @ReprInt32 => Sym(":int32")
+  <| @ReprInt64 => Sym(":int64")
+  <| @ReprUInt8 => Sym(":uint8")
+  <| @ReprUInt16 => Sym(":uint16")
+  <| @ReprUInt32 => Sym(":uint32")
+  <| @ReprUInt64 => Sym(":uint64")
+  <| @ReprFloat32 => Sym(":float32")
+  <| @ReprFloat64 => Sym(":float64")
+  <| @ReprScalar => Sym(":scalar")
+  <| @ReprBool => Sym(":bool")
+  <| @ReprChar => Sym(":char")
+  <| @ReprString => Sym(":string")
+  <| @ReprUnit => Sym(":unit")
+  <| @ReprNat => Sym(":nat")
+  <| @ReprFin => Sym(":fin")
+  <| @ReprArray => Sym(":array")
+  <| @ReprMutArray => Sym(":mut-array")
+  <| @ReprFn => Sym(":fn")
+  <| @ReprRecord => Sym(":record")
+  <| @ReprChoice => Sym(":choice")
+  <| @ReprNewtype => Sym(":newtype")
+  <| @ReprErased => Sym(":erased")
+  <| @ReprPoly => Sym(":poly")
+  <| @ReprUnknown => Sym(":unknown")
+  <| @ReprRef(id) => SList([Sym("ref"), toSexpr(id)])
+
+ctorTagToSexpr: CtorTag -> Sexpr
+ctorTagToSexpr =
+  @IntTag(n) => SList([Sym("int-tag"), toSexpr(n)])
+  <| @StrTag(s) => SList([Sym("str-tag"), toSexpr(s)])
+  <| @UnitTag => Sym("unit-tag")
+
+choicePrimKindToSexpr: ChoicePrimKind -> Sexpr
+choicePrimKindToSexpr =
+  @PrimNat => Sym(":nat")
+  <| @PrimFin => Sym(":fin")
+  <| @PrimChoice => Sym(":choice")
+
+slotLayoutToSexpr: SlotLayout -> Sexpr
+slotLayoutToSexpr = s =>
+  SList([
+    Sym("slot"),
+    toSexpr(s.index),
+    multHintToSexpr(s.mult),
+    reprHintToSexpr(s.repr)
+  ])
+
+ctorLayoutToSexpr: CtorLayout -> Sexpr
+ctorLayoutToSexpr = c =>
+  SList([
+    Sym("ctor"),
+    ctorTagToSexpr(c.tag),
+    toSexpr(c.name),
+    toSexpr(c.uniqueId),
+    SList(map(c.payloads, slotLayoutToSexpr))
+  ])
+
+fieldLayoutToSexpr: FieldLayout -> Sexpr
+fieldLayoutToSexpr = f =>
+  SList([
+    Sym("field"),
+    toSexpr(f.slot),
+    toSexpr(f.name),
+    multHintToSexpr(f.mult),
+    reprHintToSexpr(f.repr)
+  ])
+
+layoutDefToSexpr: LayoutDef -> Sexpr
+layoutDefToSexpr =
+  @ScalarLayout(id, kind, bits, signed, ffiDescriptor) =>
+    SList([
+      Sym("scalar-layout"),
+      toSexpr(id),
+      toSexpr(kind),
+      toSexpr(bits),
+      toSexpr(signed),
+      toSexpr(ffiDescriptor)
+    ])
+  <| @ChoiceLayout(id, primKind, ctors) =>
+    SList([
+      Sym("choice-layout"),
+      toSexpr(id),
+      choicePrimKindToSexpr(primKind),
+      SList(map(ctors, ctorLayoutToSexpr))
+    ])
+  <| @NewtypeLayout(id, repr) =>
+    SList([Sym("newtype-layout"), toSexpr(id), reprHintToSexpr(repr)])
+  <| @RecordLayout(id, fields) =>
+    SList([
+      Sym("record-layout"),
+      toSexpr(id),
+      SList(map(fields, fieldLayoutToSexpr))
+    ])
+
+oracleDescToSexpr: OracleDesc -> Sexpr
+oracleDescToSexpr = o =>
+  SList([Sym("oracle"), toSexpr(o.id), toSexpr(o.arity), toSexpr(o.domain)])
+
+// ToSexpr instances for CIR nodes
+
+impl ToSexpr(Mult) = {
+  toSexpr =
+    @Unrestricted => Sym("unrestricted")
+    <| @Affine => Sym("affine")
+    <| @Linear => Sym("linear")
+}
+
+impl ToSexpr(ScalarKind) = {
+  toSexpr =
+    @SInt8 => Sym("i8")
+    <| @SInt16 => Sym("i16")
+    <| @SInt32 => Sym("i32")
+    <| @SInt64 => Sym("i64")
+    <| @SUInt8 => Sym("u8")
+    <| @SUInt16 => Sym("u16")
+    <| @SUInt32 => Sym("u32")
+    <| @SUInt64 => Sym("u64")
+    <| @SFloat32 => Sym("f32")
+    <| @SFloat64 => Sym("f64")
+}
+
+impl ToSexpr(CirType) = {
+  toSexpr =
+    @TyUnit => Sym("unit")
+    <| @TyBool => Sym("bool")
+    <| @TyChar => Sym("char")
+    <| @TyString => Sym("string")
+    <| @TyInt => Sym("int")
+    <| @TyScalar(kind) => SList([Sym("scalar"), toSexpr(kind)])
+    <| @TyNatPrim => Sym("nat")
+    <| @TyFinPrim => Sym("fin")
+    <| @TyArray => Sym("array")
+    <| @TyMutArray => Sym("mut-array")
+    <| @TyFn => Sym("fn")
+    <| @TyRecord(layoutId) => SList([Sym("record"), toSexpr(layoutId)])
+    <| @TyChoice(layoutId) => SList([Sym("choice"), toSexpr(layoutId)])
+    <| @TyNewtype(layoutId) => SList([Sym("newtype"), toSexpr(layoutId)])
+    <| @TyPoly => Sym("poly")
+    <| @TyErased => Sym("erased")
+    <| @TyUnknown => Sym("unknown")
+}
+
+impl ToSexpr(CirParam) = {
+  toSexpr = p =>
+    SList([
+      Sym("param"),
+      toSexpr(p.id),
+      toSexpr(p.name),
+      toSexpr(p.ty),
+      toSexpr(p.mult)
+    ])
+}
+
+impl ToSexpr(CirLit) = {
+  toSexpr =
+    @LitUnit => SList([Sym("unit")])
+    <| @LitBool(b) => SList([Sym("bool"), toSexpr(b)])
+    <| @LitChar(c) => SList([Sym("char"), toSexpr(c)])
+    <| @LitInt(n) => SList([Sym("int"), toSexpr(n)])
+    <| @LitFloatBits(bits) => SList([Sym("float-bits"), toSexpr(bits)])
+    <| @LitString(s) => SList([Sym("string"), toSexpr(s)])
+    <| @LitNat(n) => SList([Sym("nat"), toSexpr(n)])
+    <| @LitFin(n) => SList([Sym("fin"), toSexpr(n)])
+}
+
+impl ToSexpr(CirAtom) = {
+  toSexpr =
+    @AVar(id) => SList([Sym("var"), toSexpr(id)])
+    <| @ALit(lit) => toSexpr(lit)
+}
+
+impl ToSexpr(CirExpr) = {
+  toSexpr =
+    @EAtom(atom) => toSexpr(atom)
+    <| @EMakeCtor(tag, name, uniqueId, args) =>
+      SList([
+        Sym("make-ctor"),
+        ctorTagToSexpr(tag),
+        toSexpr(name),
+        toSexpr(uniqueId),
+        toSexpr(args)
+      ])
+    <| @EMakeRecord(args) => SList([Sym("make-record"), toSexpr(args)])
+    <| @EProj(obj, slot, key) =>
+      SList([Sym("proj"), toSexpr(obj), toSexpr(slot), toSexpr(key)])
+    <| @EMakeClosure(fnId, env) =>
+      SList([Sym("make-closure"), toSexpr(fnId), toSexpr(env)])
+    <| @ECallDirect(fnId, args) =>
+      SList([Sym("call-direct"), toSexpr(fnId), toSexpr(args)])
+    <| @ECallIndirect(callee, args) =>
+      SList([Sym("call-indirect"), toSexpr(callee), toSexpr(args)])
+    <| @EOracleCall(oracleId, args) =>
+      SList([Sym("oracle-call"), toSexpr(oracleId), toSexpr(args)])
+    <| @EForeignCall(ffiId, args) =>
+      SList([Sym("foreign-call"), toSexpr(ffiId), toSexpr(args)])
+    <| @EGlobalGet(globalId) => SList([Sym("global-get"), toSexpr(globalId)])
+}
+
+mutual {
+  impl ToSexpr(CirAlt) = {
+    toSexpr = alt =>
+      SList([
+        Sym("alt"),
+        ctorTagToSexpr(alt.tag),
+        toSexpr(alt.ctorName),
+        toSexpr(alt.uniqueId),
+        toSexpr(alt.binders),
+        toSexpr(alt.body)
+      ])
+  }
+
+  impl ToSexpr(CirBlock) = {
+    toSexpr =
+      @BLet(param, expr, next) =>
+        SList([Sym("let"), toSexpr(param), toSexpr(expr), toSexpr(next)])
+      <| @BRelease(varId, next) =>
+        SList([Sym("release"), toSexpr(varId), toSexpr(next)])
+      <| @BJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        let tag = if isLoop then "loop" else "join" in
+        SList([
+          Sym(tag),
+          toSexpr(jpId),
+          toSexpr(params),
+          toSexpr(jpBody),
+          toSexpr(next)
+        ])
+      <| @BCase(scrutinee, alts, default) =>
+        SList([
+          Sym("case"),
+          toSexpr(scrutinee),
+          toSexpr(alts),
+          toSexpr(default)
+        ])
+      <| @BJump(jpId, args) =>
+        SList([Sym("jump"), toSexpr(jpId), toSexpr(args)])
+      <| @BTailCallDirect(fnId, args) =>
+        SList([Sym("tail-call-direct"), toSexpr(fnId), toSexpr(args)])
+      <| @BTailCallIndirect(callee, args) =>
+        SList([Sym("tail-call-indirect"), toSexpr(callee), toSexpr(args)])
+      <| @BReturn(atom) => SList([Sym("return"), toSexpr(atom)])
+  }
+}
+
+impl ToSexpr(CirFn) = {
+  toSexpr = fn =>
+    SList([
+      Sym("fn"),
+      toSexpr(fn.id),
+      toSexpr(fn.name),
+      toSexpr(fn.params),
+      toSexpr(fn.retType),
+      toSexpr(fn.body)
+    ])
+}
+
+impl ToSexpr(CirGlobalInit) = {
+  toSexpr = g => SList([Sym("global"), toSexpr(g.id), toSexpr(g.initFnId)])
+}
+
+impl ToSexpr(CirProgram) = {
+  toSexpr = prog =>
+    SList([
+      Sym("cir-program"),
+      SList([Sym("entry"), toSexpr(prog.entry)]),
+      SList([Sym("entry-kind"), entryKindToSexpr(prog.entryKind)]),
+      SList([Sym("layouts"), SList(map(prog.layouts, layoutDefToSexpr))]),
+      SList([Sym("oracles"), SList(map(prog.oracles, oracleDescToSexpr))]),
+      SList([Sym("ffi"), toSexpr(prog.ffi)]),
+      SList([Sym("globals"), toSexpr(prog.globals)]),
+      SList([Sym("fns"), toSexpr(prog.fns)])
+    ])
+}
+
+impl Show(Mult) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(ScalarKind) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(CirType) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(CirParam) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(CirLit) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(CirAtom) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(CirExpr) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(CirAlt) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(CirBlock) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(CirFn) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(CirGlobalInit) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(CirProgram) = {
+  show = x => show(toSexpr(x))
+}
+
+export {
+  VarId,
+  FnId,
+  JpId,
+  Mult,
+  ScalarKind,
+  CirType,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirGlobalInit,
+  CirProgram
+}
