@@ -16,6 +16,7 @@
              #:float-to-bits
              #:bits-to-float
              #:numeric-op
+             #:bitwise-op
              #:conversion-op
              #:seed-from-int
              #:seed-next
@@ -319,6 +320,59 @@
        (if (eq kind :integer)
            (values (format nil "~D" value) nil)
            (values (format-float value params) nil))))))
+
+(defun bitwise-op (op args bits signed)
+  (let* ((mask (1- (ash 1 bits)))
+         (low-a (logand (first args) mask)))
+    (ecase op
+      (:bit-and
+       (wrap-fixed-integer (logand low-a (logand (second args) mask)) bits signed))
+      (:bit-or
+       (wrap-fixed-integer (logior low-a (logand (second args) mask)) bits signed))
+      (:bit-xor
+       (wrap-fixed-integer (logxor low-a (logand (second args) mask)) bits signed))
+      (:bit-not
+       (wrap-fixed-integer (logand (lognot low-a) mask) bits signed))
+      (:shl
+       (let ((k (logand (second args) #xFFFFFFFF)))
+         (if (>= k bits)
+             0
+             (wrap-fixed-integer (logand (ash low-a k) mask) bits signed))))
+      (:shr
+       (let ((k (logand (second args) #xFFFFFFFF)))
+         (if (>= k bits)
+             0
+             (wrap-fixed-integer (ash low-a (- k)) bits signed))))
+      (:sar
+       (let ((sx (wrap-fixed-integer (first args) bits t))
+             (k (logand (second args) #xFFFFFFFF)))
+         (if (>= k bits)
+             (if (minusp sx) -1 0)
+             (ash sx (- k)))))
+      (:rotl
+       (let ((r (mod (logand (second args) #xFFFFFFFF) bits)))
+         (if (zerop r)
+             (wrap-fixed-integer low-a bits signed)
+             (wrap-fixed-integer
+              (logand (logior (ash low-a r) (ash low-a (- r bits))) mask)
+              bits signed))))
+      (:rotr
+       (let ((r (mod (logand (second args) #xFFFFFFFF) bits)))
+         (if (zerop r)
+             (wrap-fixed-integer low-a bits signed)
+             (wrap-fixed-integer
+              (logand (logior (ash low-a (- r)) (ash low-a (- bits r))) mask)
+              bits signed))))
+      (:popcount
+       (logcount low-a))
+      (:clz
+       (if (zerop low-a)
+           bits
+           (- bits (integer-length low-a))))
+      (:ctz
+       (if (zerop low-a)
+           bits
+           (1- (integer-length (logand low-a (- low-a)))))))))
 
 (defun conversion-op (op value source-bits target-bits target-signed)
   (ecase op
@@ -844,6 +898,42 @@
                  (if err
                      (values nil err)
                      (values (wrap-fixed-integer result bits signed) nil)))))))))
+    (let ((bit-ops '((:bit-and "bitAnd" 2)
+                     (:bit-or "bitOr" 2)
+                     (:bit-xor "bitXor" 2)
+                     (:bit-not "bitNot" 1)
+                     (:shl "shl" 2)
+                     (:shr "shr" 2)
+                     (:rotl "rotl" 2)
+                     (:rotr "rotr" 2)
+                     (:popcount "popcount" 1)
+                     (:clz "clz" 1)
+                     (:ctz "ctz" 1))))
+      (dolist (type *pr-numeric-types*)
+        (let ((kind (getf type :kind))
+              (bits (getf type :bits))
+              (signed (getf type :signed))
+              (suffix (getf type :suffix)))
+          (when (and (eq kind :integer) bits)
+            (dolist (spec bit-ops)
+              (destructuring-bind (op label arity) spec
+                (let ((id (format nil "std:~A~A" label suffix))
+                      (op-copy op)
+                      (b bits)
+                      (s signed))
+                  (pr-register-op
+                   table id arity :bits
+                   (lambda (args params)
+                     (declare (ignore params))
+                     (values (bitwise-op op-copy args b s) nil))))))
+            (when signed
+              (let ((id (format nil "std:sar~A" suffix))
+                    (b bits))
+                (pr-register-op
+                 table id 2 :bits
+                 (lambda (args params)
+                   (declare (ignore params))
+                   (values (bitwise-op :sar args b t) nil)))))))))
     (pr-register-op table "std:floatFromInt" 1 nil
                     (lambda (args params)
                       (declare (ignore params))
@@ -1050,6 +1140,25 @@
                       (multiple-value-bind (slice ok)
                           (vec-slice (first args) (second args) (third args) (fourth args))
                         (values (if ok (list :some slice) '(:none)) nil))))
+    (pr-register-op table "std:uint64ToFin" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (let ((u (logand (first args) #xFFFFFFFFFFFFFFFF))
+                            (bound (second args)))
+                        (values (if (< u bound) (list :some u) '(:none)) nil))))
+    (pr-register-op table "std:natToFin" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (let ((idx (first args))
+                            (bound (second args)))
+                        (values (if (and (>= idx 0) (< idx bound))
+                                    (list :some idx)
+                                    '(:none))
+                                nil))))
+    (pr-register-op table "std:prefetchArray" 2 nil
+                    (lambda (args params)
+                      (declare (ignore args params))
+                      (values nil nil)))
     (pr-register-op table "std:intMeasure" 1 nil
                     (lambda (args params)
                       (declare (ignore params))

@@ -439,7 +439,7 @@ float ctm_bigint_to_float32(ctm_val_t v);
 ctm_val_t ctm_format_value(ctm_val_t v);
 void ctm_print_value(ctm_val_t v);
 
-/* Pure oracles (163) */
+/* Pure oracles (258) */
 
 ctm_val_t ctm_op_eqInt(ctm_val_t a, ctm_val_t b);
 ctm_val_t ctm_op_ltInt(ctm_val_t a, ctm_val_t b);
@@ -581,6 +581,7 @@ ctm_val_t ctm_op_arrayToVect(ctm_val_t arr);
 ctm_val_t ctm_op_arrayAt(ctm_val_t arr, ctm_val_t idx);
 ctm_val_t ctm_op_arrayModify(ctm_val_t arr, ctm_val_t idx, ctm_val_t val);
 ctm_val_t ctm_op_arraySlice(ctm_val_t bound, ctm_val_t arr, ctm_val_t start, ctm_val_t count);
+ctm_val_t ctm_op_prefetchArray(ctm_val_t arr, ctm_val_t idx);
 
 ctm_val_t ctm_op_stringLength(ctm_val_t s);
 ctm_val_t ctm_op_stringCharAt(ctm_val_t s, ctm_val_t idx);
@@ -617,9 +618,38 @@ ctm_val_t ctm_op_natSub(ctm_val_t a, ctm_val_t b);
 ctm_val_t ctm_op_natToInt(ctm_val_t n);
 ctm_val_t ctm_op_finToInt(ctm_val_t bound, ctm_val_t fi);
 ctm_val_t ctm_op_integerToFin(ctm_val_t idx, ctm_val_t bound);
+ctm_val_t ctm_op_uint64ToFin(ctm_val_t idx, ctm_val_t bound);
+ctm_val_t ctm_op_natToFin(ctm_val_t idx, ctm_val_t bound);
 ctm_val_t ctm_op_half(ctm_val_t n);
 ctm_val_t ctm_op_isOdd(ctm_val_t n);
 ctm_val_t ctm_op_pred(ctm_val_t n);
+
+#define CTM_DECL_BITS_FAMILY(NAME) \
+  ctm_val_t ctm_op_bitAnd##NAME(ctm_val_t a, ctm_val_t b); \
+  ctm_val_t ctm_op_bitOr##NAME(ctm_val_t a, ctm_val_t b); \
+  ctm_val_t ctm_op_bitXor##NAME(ctm_val_t a, ctm_val_t b); \
+  ctm_val_t ctm_op_bitNot##NAME(ctm_val_t a); \
+  ctm_val_t ctm_op_shl##NAME(ctm_val_t a, ctm_val_t k); \
+  ctm_val_t ctm_op_shr##NAME(ctm_val_t a, ctm_val_t k); \
+  ctm_val_t ctm_op_rotl##NAME(ctm_val_t a, ctm_val_t k); \
+  ctm_val_t ctm_op_rotr##NAME(ctm_val_t a, ctm_val_t k); \
+  ctm_val_t ctm_op_popcount##NAME(ctm_val_t a); \
+  ctm_val_t ctm_op_clz##NAME(ctm_val_t a); \
+  ctm_val_t ctm_op_ctz##NAME(ctm_val_t a)
+
+CTM_DECL_BITS_FAMILY(Int8);
+ctm_val_t ctm_op_sarInt8(ctm_val_t a, ctm_val_t k);
+CTM_DECL_BITS_FAMILY(Int16);
+ctm_val_t ctm_op_sarInt16(ctm_val_t a, ctm_val_t k);
+CTM_DECL_BITS_FAMILY(Int32);
+ctm_val_t ctm_op_sarInt32(ctm_val_t a, ctm_val_t k);
+CTM_DECL_BITS_FAMILY(Int64);
+ctm_val_t ctm_op_sarInt64(ctm_val_t a, ctm_val_t k);
+CTM_DECL_BITS_FAMILY(UInt8);
+CTM_DECL_BITS_FAMILY(UInt16);
+CTM_DECL_BITS_FAMILY(UInt32);
+CTM_DECL_BITS_FAMILY(UInt64);
+#undef CTM_DECL_BITS_FAMILY
 
 /* Sequential effect oracles (31) */
 

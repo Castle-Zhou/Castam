@@ -192,6 +192,12 @@ arrayModify: <A: Type, n: erase Nat>(Array(n, A), Fin(n), A) ->
 arraySlice: <A: Type, n: Nat>(arr: Array(n, A), start: Fin(n), len: Nat) ->
   Maybe(Array(len, A)) = oracle
 
+uint64ToFin: total ((UInt64, n: Nat) -> Maybe(Fin(n))) = oracle
+
+natToFin: total ((Nat, n: Nat) -> Maybe(Fin(n))) = oracle
+
+prefetchArray: <A: Type, n: erase Nat>(Array(n, A), Fin(n)) -> Unit = oracle
+
 intParse: String -> Maybe(Int) = oracle
 
 floatParse: String -> Maybe(Float) = oracle

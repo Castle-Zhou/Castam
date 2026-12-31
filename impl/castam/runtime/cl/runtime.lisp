@@ -74,7 +74,32 @@
    #:run-entry
    #:call-oracle
    #:make-oracle-closure
-   ;; Pure oracles (163)
+   ;; Pure oracles (258)
+   #:op-bitAndInt8 #:op-bitOrInt8 #:op-bitXorInt8 #:op-bitNotInt8
+   #:op-shlInt8 #:op-shrInt8 #:op-sarInt8 #:op-rotlInt8 #:op-rotrInt8
+   #:op-popcountInt8 #:op-clzInt8 #:op-ctzInt8
+   #:op-bitAndInt16 #:op-bitOrInt16 #:op-bitXorInt16 #:op-bitNotInt16
+   #:op-shlInt16 #:op-shrInt16 #:op-sarInt16 #:op-rotlInt16 #:op-rotrInt16
+   #:op-popcountInt16 #:op-clzInt16 #:op-ctzInt16
+   #:op-bitAndInt32 #:op-bitOrInt32 #:op-bitXorInt32 #:op-bitNotInt32
+   #:op-shlInt32 #:op-shrInt32 #:op-sarInt32 #:op-rotlInt32 #:op-rotrInt32
+   #:op-popcountInt32 #:op-clzInt32 #:op-ctzInt32
+   #:op-bitAndInt64 #:op-bitOrInt64 #:op-bitXorInt64 #:op-bitNotInt64
+   #:op-shlInt64 #:op-shrInt64 #:op-sarInt64 #:op-rotlInt64 #:op-rotrInt64
+   #:op-popcountInt64 #:op-clzInt64 #:op-ctzInt64
+   #:op-bitAndUInt8 #:op-bitOrUInt8 #:op-bitXorUInt8 #:op-bitNotUInt8
+   #:op-shlUInt8 #:op-shrUInt8 #:op-rotlUInt8 #:op-rotrUInt8
+   #:op-popcountUInt8 #:op-clzUInt8 #:op-ctzUInt8
+   #:op-bitAndUInt16 #:op-bitOrUInt16 #:op-bitXorUInt16 #:op-bitNotUInt16
+   #:op-shlUInt16 #:op-shrUInt16 #:op-rotlUInt16 #:op-rotrUInt16
+   #:op-popcountUInt16 #:op-clzUInt16 #:op-ctzUInt16
+   #:op-bitAndUInt32 #:op-bitOrUInt32 #:op-bitXorUInt32 #:op-bitNotUInt32
+   #:op-shlUInt32 #:op-shrUInt32 #:op-rotlUInt32 #:op-rotrUInt32
+   #:op-popcountUInt32 #:op-clzUInt32 #:op-ctzUInt32
+   #:op-bitAndUInt64 #:op-bitOrUInt64 #:op-bitXorUInt64 #:op-bitNotUInt64
+   #:op-shlUInt64 #:op-shrUInt64 #:op-rotlUInt64 #:op-rotrUInt64
+   #:op-popcountUInt64 #:op-clzUInt64 #:op-ctzUInt64
+   #:op-uint64ToFin #:op-natToFin #:op-prefetchArray
    #:op-eqInt
    #:op-ltInt
    #:op-addInt
@@ -328,7 +353,14 @@
    (cons :io-random
          (list :version :effect-random-v1
                :interval :closed
-               :relation-to-seed :independent-effect))))
+               :relation-to-seed :independent-effect))
+   (cons :bits
+         (list :version :bits-v1
+               :shift-oob :zero
+               :sar-oob :sign-extend
+               :rotate-mod-width t
+               :clz-zero :width
+               :ctz-zero :width))))
 
 (defparameter *string-semantics* (cdr (assoc :string *semantics-versions* :test #'eq)))
 (defparameter *float-semantics* (cdr (assoc :float *semantics-versions* :test #'eq)))
@@ -854,7 +886,7 @@
 (define-float-family "Float")
 (define-float-family "Float32")
 
-(defmacro define-fixed-int-family (suffix)
+(defmacro define-fixed-int-family (suffix &key signed)
   (let ((upper (string-upcase suffix))
         (lower (string-downcase suffix)))
     `(progn
@@ -877,12 +909,37 @@
        (define-pr-op ,(intern (format nil "OP-~ATOINT" upper) :cir-rt)
            ,(format nil "std:~AToInt" lower) (a))
        (define-pr-op ,(intern (format nil "OP-INTTO~A" upper) :cir-rt)
-           ,(format nil "std:intTo~A" suffix) (a)))))
+           ,(format nil "std:intTo~A" suffix) (a))
+       (define-pr-op ,(intern (format nil "OP-BITAND~A" upper) :cir-rt)
+           ,(format nil "std:bitAnd~A" suffix) (a b))
+       (define-pr-op ,(intern (format nil "OP-BITOR~A" upper) :cir-rt)
+           ,(format nil "std:bitOr~A" suffix) (a b))
+       (define-pr-op ,(intern (format nil "OP-BITXOR~A" upper) :cir-rt)
+           ,(format nil "std:bitXor~A" suffix) (a b))
+       (define-pr-op ,(intern (format nil "OP-BITNOT~A" upper) :cir-rt)
+           ,(format nil "std:bitNot~A" suffix) (a))
+       (define-pr-op ,(intern (format nil "OP-SHL~A" upper) :cir-rt)
+           ,(format nil "std:shl~A" suffix) (a k))
+       (define-pr-op ,(intern (format nil "OP-SHR~A" upper) :cir-rt)
+           ,(format nil "std:shr~A" suffix) (a k))
+       (define-pr-op ,(intern (format nil "OP-ROTL~A" upper) :cir-rt)
+           ,(format nil "std:rotl~A" suffix) (a k))
+       (define-pr-op ,(intern (format nil "OP-ROTR~A" upper) :cir-rt)
+           ,(format nil "std:rotr~A" suffix) (a k))
+       (define-pr-op ,(intern (format nil "OP-POPCOUNT~A" upper) :cir-rt)
+           ,(format nil "std:popcount~A" suffix) (a))
+       (define-pr-op ,(intern (format nil "OP-CLZ~A" upper) :cir-rt)
+           ,(format nil "std:clz~A" suffix) (a))
+       (define-pr-op ,(intern (format nil "OP-CTZ~A" upper) :cir-rt)
+           ,(format nil "std:ctz~A" suffix) (a))
+       ,@(when signed
+           `((define-pr-op ,(intern (format nil "OP-SAR~A" upper) :cir-rt)
+                 ,(format nil "std:sar~A" suffix) (a k)))))))
 
-(define-fixed-int-family "Int8")
-(define-fixed-int-family "Int16")
-(define-fixed-int-family "Int32")
-(define-fixed-int-family "Int64")
+(define-fixed-int-family "Int8" :signed t)
+(define-fixed-int-family "Int16" :signed t)
+(define-fixed-int-family "Int32" :signed t)
+(define-fixed-int-family "Int64" :signed t)
 (define-fixed-int-family "UInt8")
 (define-fixed-int-family "UInt16")
 (define-fixed-int-family "UInt32")
@@ -972,6 +1029,24 @@
       (rt-some idx)
       +none+))
 (register-oracle "std:integerToFin" op-integerToFin)
+
+(defun op-uint64ToFin (idx bound)
+  (let ((u (logand idx #xFFFFFFFFFFFFFFFF)))
+    (if (< u bound)
+        (rt-some u)
+        +none+)))
+(register-oracle "std:uint64ToFin" op-uint64ToFin)
+
+(defun op-natToFin (idx bound)
+  (if (and (>= idx 0) (< idx bound))
+      (rt-some idx)
+      +none+))
+(register-oracle "std:natToFin" op-natToFin)
+
+(defun op-prefetchArray (arr idx)
+  (declare (ignore arr idx))
+  +unit+)
+(register-oracle "std:prefetchArray" op-prefetchArray)
 
 (defun op-pred (n)
   (if (zerop n)

@@ -1,0 +1,354 @@
+Prim = import("std:primitive")
+
+Bits = interface (A: Type) => {
+  bitAnd: (A, A) -> A,
+  bitOr: (A, A) -> A,
+  bitXor: (A, A) -> A,
+  bitNot: A -> A,
+  shl: (A, UInt32) -> A,
+  shr: (A, UInt32) -> A,
+  rotl: (A, UInt32) -> A,
+  rotr: (A, UInt32) -> A,
+  popcount: A -> UInt32,
+  clz: A -> UInt32,
+  ctz: A -> UInt32
+}
+
+impl Bits(UInt8) = {
+  bitAnd = Prim.bitAndUInt8,
+  bitOr = Prim.bitOrUInt8,
+  bitXor = Prim.bitXorUInt8,
+  bitNot = Prim.bitNotUInt8,
+  shl = Prim.shlUInt8,
+  shr = Prim.shrUInt8,
+  rotl = Prim.rotlUInt8,
+  rotr = Prim.rotrUInt8,
+  popcount = Prim.popcountUInt8,
+  clz = Prim.clzUInt8,
+  ctz = Prim.ctzUInt8
+}
+
+impl Bits(UInt16) = {
+  bitAnd = Prim.bitAndUInt16,
+  bitOr = Prim.bitOrUInt16,
+  bitXor = Prim.bitXorUInt16,
+  bitNot = Prim.bitNotUInt16,
+  shl = Prim.shlUInt16,
+  shr = Prim.shrUInt16,
+  rotl = Prim.rotlUInt16,
+  rotr = Prim.rotrUInt16,
+  popcount = Prim.popcountUInt16,
+  clz = Prim.clzUInt16,
+  ctz = Prim.ctzUInt16
+}
+
+impl Bits(UInt32) = {
+  bitAnd = Prim.bitAndUInt32,
+  bitOr = Prim.bitOrUInt32,
+  bitXor = Prim.bitXorUInt32,
+  bitNot = Prim.bitNotUInt32,
+  shl = Prim.shlUInt32,
+  shr = Prim.shrUInt32,
+  rotl = Prim.rotlUInt32,
+  rotr = Prim.rotrUInt32,
+  popcount = Prim.popcountUInt32,
+  clz = Prim.clzUInt32,
+  ctz = Prim.ctzUInt32
+}
+
+impl Bits(UInt64) = {
+  bitAnd = Prim.bitAndUInt64,
+  bitOr = Prim.bitOrUInt64,
+  bitXor = Prim.bitXorUInt64,
+  bitNot = Prim.bitNotUInt64,
+  shl = Prim.shlUInt64,
+  shr = Prim.shrUInt64,
+  rotl = Prim.rotlUInt64,
+  rotr = Prim.rotrUInt64,
+  popcount = Prim.popcountUInt64,
+  clz = Prim.clzUInt64,
+  ctz = Prim.ctzUInt64
+}
+
+impl Bits(Int8) = {
+  bitAnd = Prim.bitAndInt8,
+  bitOr = Prim.bitOrInt8,
+  bitXor = Prim.bitXorInt8,
+  bitNot = Prim.bitNotInt8,
+  shl = Prim.shlInt8,
+  shr = Prim.shrInt8,
+  rotl = Prim.rotlInt8,
+  rotr = Prim.rotrInt8,
+  popcount = Prim.popcountInt8,
+  clz = Prim.clzInt8,
+  ctz = Prim.ctzInt8
+}
+
+impl Bits(Int16) = {
+  bitAnd = Prim.bitAndInt16,
+  bitOr = Prim.bitOrInt16,
+  bitXor = Prim.bitXorInt16,
+  bitNot = Prim.bitNotInt16,
+  shl = Prim.shlInt16,
+  shr = Prim.shrInt16,
+  rotl = Prim.rotlInt16,
+  rotr = Prim.rotrInt16,
+  popcount = Prim.popcountInt16,
+  clz = Prim.clzInt16,
+  ctz = Prim.ctzInt16
+}
+
+impl Bits(Int32) = {
+  bitAnd = Prim.bitAndInt32,
+  bitOr = Prim.bitOrInt32,
+  bitXor = Prim.bitXorInt32,
+  bitNot = Prim.bitNotInt32,
+  shl = Prim.shlInt32,
+  shr = Prim.shrInt32,
+  rotl = Prim.rotlInt32,
+  rotr = Prim.rotrInt32,
+  popcount = Prim.popcountInt32,
+  clz = Prim.clzInt32,
+  ctz = Prim.ctzInt32
+}
+
+impl Bits(Int64) = {
+  bitAnd = Prim.bitAndInt64,
+  bitOr = Prim.bitOrInt64,
+  bitXor = Prim.bitXorInt64,
+  bitNot = Prim.bitNotInt64,
+  shl = Prim.shlInt64,
+  shr = Prim.shrInt64,
+  rotl = Prim.rotlInt64,
+  rotr = Prim.rotrInt64,
+  popcount = Prim.popcountInt64,
+  clz = Prim.clzInt64,
+  ctz = Prim.ctzInt64
+}
+
+u8And: (UInt8, UInt8) -> UInt8 = Prim.bitAndUInt8
+u8Or: (UInt8, UInt8) -> UInt8 = Prim.bitOrUInt8
+u8Xor: (UInt8, UInt8) -> UInt8 = Prim.bitXorUInt8
+u8Not: UInt8 -> UInt8 = Prim.bitNotUInt8
+u8Shl: (UInt8, UInt32) -> UInt8 = Prim.shlUInt8
+u8Shr: (UInt8, UInt32) -> UInt8 = Prim.shrUInt8
+u8Rotl: (UInt8, UInt32) -> UInt8 = Prim.rotlUInt8
+u8Rotr: (UInt8, UInt32) -> UInt8 = Prim.rotrUInt8
+u8Popcount: UInt8 -> UInt32 = Prim.popcountUInt8
+u8Clz: UInt8 -> UInt32 = Prim.clzUInt8
+u8Ctz: UInt8 -> UInt32 = Prim.ctzUInt8
+
+u16And: (UInt16, UInt16) -> UInt16 = Prim.bitAndUInt16
+u16Or: (UInt16, UInt16) -> UInt16 = Prim.bitOrUInt16
+u16Xor: (UInt16, UInt16) -> UInt16 = Prim.bitXorUInt16
+u16Not: UInt16 -> UInt16 = Prim.bitNotUInt16
+u16Shl: (UInt16, UInt32) -> UInt16 = Prim.shlUInt16
+u16Shr: (UInt16, UInt32) -> UInt16 = Prim.shrUInt16
+u16Rotl: (UInt16, UInt32) -> UInt16 = Prim.rotlUInt16
+u16Rotr: (UInt16, UInt32) -> UInt16 = Prim.rotrUInt16
+u16Popcount: UInt16 -> UInt32 = Prim.popcountUInt16
+u16Clz: UInt16 -> UInt32 = Prim.clzUInt16
+u16Ctz: UInt16 -> UInt32 = Prim.ctzUInt16
+
+u32And: (UInt32, UInt32) -> UInt32 = Prim.bitAndUInt32
+u32Or: (UInt32, UInt32) -> UInt32 = Prim.bitOrUInt32
+u32Xor: (UInt32, UInt32) -> UInt32 = Prim.bitXorUInt32
+u32Not: UInt32 -> UInt32 = Prim.bitNotUInt32
+u32Shl: (UInt32, UInt32) -> UInt32 = Prim.shlUInt32
+u32Shr: (UInt32, UInt32) -> UInt32 = Prim.shrUInt32
+u32Rotl: (UInt32, UInt32) -> UInt32 = Prim.rotlUInt32
+u32Rotr: (UInt32, UInt32) -> UInt32 = Prim.rotrUInt32
+u32Popcount: UInt32 -> UInt32 = Prim.popcountUInt32
+u32Clz: UInt32 -> UInt32 = Prim.clzUInt32
+u32Ctz: UInt32 -> UInt32 = Prim.ctzUInt32
+
+u64And: (UInt64, UInt64) -> UInt64 = Prim.bitAndUInt64
+u64Or: (UInt64, UInt64) -> UInt64 = Prim.bitOrUInt64
+u64Xor: (UInt64, UInt64) -> UInt64 = Prim.bitXorUInt64
+u64Not: UInt64 -> UInt64 = Prim.bitNotUInt64
+u64Shl: (UInt64, UInt32) -> UInt64 = Prim.shlUInt64
+u64Shr: (UInt64, UInt32) -> UInt64 = Prim.shrUInt64
+u64Rotl: (UInt64, UInt32) -> UInt64 = Prim.rotlUInt64
+u64Rotr: (UInt64, UInt32) -> UInt64 = Prim.rotrUInt64
+u64Popcount: UInt64 -> UInt32 = Prim.popcountUInt64
+u64Clz: UInt64 -> UInt32 = Prim.clzUInt64
+u64Ctz: UInt64 -> UInt32 = Prim.ctzUInt64
+
+i8And: (Int8, Int8) -> Int8 = Prim.bitAndInt8
+i8Or: (Int8, Int8) -> Int8 = Prim.bitOrInt8
+i8Xor: (Int8, Int8) -> Int8 = Prim.bitXorInt8
+i8Not: Int8 -> Int8 = Prim.bitNotInt8
+i8Shl: (Int8, UInt32) -> Int8 = Prim.shlInt8
+i8Shr: (Int8, UInt32) -> Int8 = Prim.shrInt8
+sarInt8: (Int8, UInt32) -> Int8 = Prim.sarInt8
+i8Sar: (Int8, UInt32) -> Int8 = Prim.sarInt8
+i8Rotl: (Int8, UInt32) -> Int8 = Prim.rotlInt8
+i8Rotr: (Int8, UInt32) -> Int8 = Prim.rotrInt8
+i8Popcount: Int8 -> UInt32 = Prim.popcountInt8
+i8Clz: Int8 -> UInt32 = Prim.clzInt8
+i8Ctz: Int8 -> UInt32 = Prim.ctzInt8
+
+i16And: (Int16, Int16) -> Int16 = Prim.bitAndInt16
+i16Or: (Int16, Int16) -> Int16 = Prim.bitOrInt16
+i16Xor: (Int16, Int16) -> Int16 = Prim.bitXorInt16
+i16Not: Int16 -> Int16 = Prim.bitNotInt16
+i16Shl: (Int16, UInt32) -> Int16 = Prim.shlInt16
+i16Shr: (Int16, UInt32) -> Int16 = Prim.shrInt16
+sarInt16: (Int16, UInt32) -> Int16 = Prim.sarInt16
+i16Sar: (Int16, UInt32) -> Int16 = Prim.sarInt16
+i16Rotl: (Int16, UInt32) -> Int16 = Prim.rotlInt16
+i16Rotr: (Int16, UInt32) -> Int16 = Prim.rotrInt16
+i16Popcount: Int16 -> UInt32 = Prim.popcountInt16
+i16Clz: Int16 -> UInt32 = Prim.clzInt16
+i16Ctz: Int16 -> UInt32 = Prim.ctzInt16
+
+i32And: (Int32, Int32) -> Int32 = Prim.bitAndInt32
+i32Or: (Int32, Int32) -> Int32 = Prim.bitOrInt32
+i32Xor: (Int32, Int32) -> Int32 = Prim.bitXorInt32
+i32Not: Int32 -> Int32 = Prim.bitNotInt32
+i32Shl: (Int32, UInt32) -> Int32 = Prim.shlInt32
+i32Shr: (Int32, UInt32) -> Int32 = Prim.shrInt32
+sarInt32: (Int32, UInt32) -> Int32 = Prim.sarInt32
+i32Sar: (Int32, UInt32) -> Int32 = Prim.sarInt32
+i32Rotl: (Int32, UInt32) -> Int32 = Prim.rotlInt32
+i32Rotr: (Int32, UInt32) -> Int32 = Prim.rotrInt32
+i32Popcount: Int32 -> UInt32 = Prim.popcountInt32
+i32Clz: Int32 -> UInt32 = Prim.clzInt32
+i32Ctz: Int32 -> UInt32 = Prim.ctzInt32
+
+i64And: (Int64, Int64) -> Int64 = Prim.bitAndInt64
+i64Or: (Int64, Int64) -> Int64 = Prim.bitOrInt64
+i64Xor: (Int64, Int64) -> Int64 = Prim.bitXorInt64
+i64Not: Int64 -> Int64 = Prim.bitNotInt64
+i64Shl: (Int64, UInt32) -> Int64 = Prim.shlInt64
+i64Shr: (Int64, UInt32) -> Int64 = Prim.shrInt64
+sarInt64: (Int64, UInt32) -> Int64 = Prim.sarInt64
+i64Sar: (Int64, UInt32) -> Int64 = Prim.sarInt64
+i64Rotl: (Int64, UInt32) -> Int64 = Prim.rotlInt64
+i64Rotr: (Int64, UInt32) -> Int64 = Prim.rotrInt64
+i64Popcount: Int64 -> UInt32 = Prim.popcountInt64
+i64Clz: Int64 -> UInt32 = Prim.clzInt64
+i64Ctz: Int64 -> UInt32 = Prim.ctzInt64
+
+uint64ToFin: total ((UInt64, n: Nat) -> Maybe(Fin(n)))
+uint64ToFin = Prim.uint64ToFin
+
+natToFin: total ((Nat, n: Nat) -> Maybe(Fin(n)))
+natToFin = Prim.natToFin
+
+prefetchArray: <A: Type, n: erase Nat>(Array(n, A), Fin(n)) -> Unit
+prefetchArray = Prim.prefetchArray
+
+CachePadded = (A: Type) => { value: A }
+
+pack: <A: Type>(A) -> CachePadded(A)
+pack = <A: Type>(x) => { value = x }
+
+unpack: <A: Type>(CachePadded(A)) -> A
+unpack = <A: Type>(p) => p.value
+
+export {
+  Bits,
+  u8And,
+  u8Or,
+  u8Xor,
+  u8Not,
+  u8Shl,
+  u8Shr,
+  u8Rotl,
+  u8Rotr,
+  u8Popcount,
+  u8Clz,
+  u8Ctz,
+  u16And,
+  u16Or,
+  u16Xor,
+  u16Not,
+  u16Shl,
+  u16Shr,
+  u16Rotl,
+  u16Rotr,
+  u16Popcount,
+  u16Clz,
+  u16Ctz,
+  u32And,
+  u32Or,
+  u32Xor,
+  u32Not,
+  u32Shl,
+  u32Shr,
+  u32Rotl,
+  u32Rotr,
+  u32Popcount,
+  u32Clz,
+  u32Ctz,
+  u64And,
+  u64Or,
+  u64Xor,
+  u64Not,
+  u64Shl,
+  u64Shr,
+  u64Rotl,
+  u64Rotr,
+  u64Popcount,
+  u64Clz,
+  u64Ctz,
+  i8And,
+  i8Or,
+  i8Xor,
+  i8Not,
+  i8Shl,
+  i8Shr,
+  sarInt8,
+  i8Sar,
+  i8Rotl,
+  i8Rotr,
+  i8Popcount,
+  i8Clz,
+  i8Ctz,
+  i16And,
+  i16Or,
+  i16Xor,
+  i16Not,
+  i16Shl,
+  i16Shr,
+  sarInt16,
+  i16Sar,
+  i16Rotl,
+  i16Rotr,
+  i16Popcount,
+  i16Clz,
+  i16Ctz,
+  i32And,
+  i32Or,
+  i32Xor,
+  i32Not,
+  i32Shl,
+  i32Shr,
+  sarInt32,
+  i32Sar,
+  i32Rotl,
+  i32Rotr,
+  i32Popcount,
+  i32Clz,
+  i32Ctz,
+  i64And,
+  i64Or,
+  i64Xor,
+  i64Not,
+  i64Shl,
+  i64Shr,
+  sarInt64,
+  i64Sar,
+  i64Rotl,
+  i64Rotr,
+  i64Popcount,
+  i64Clz,
+  i64Ctz,
+  uint64ToFin,
+  natToFin,
+  prefetchArray,
+  CachePadded,
+  pack,
+  unpack
+}

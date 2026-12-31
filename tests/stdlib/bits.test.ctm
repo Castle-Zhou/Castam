@@ -1,0 +1,369 @@
+import("std:test")
+import("std:bits")
+import impl "std:bits"
+BitsMod = import("std:bits")
+Arr = import("std:array")
+
+polyRotateRoundTrip: <T: Type | Bits(T) & Eq(T)>(T, UInt32) -> Bool
+polyRotateRoundTrip = <T: Type>(x, k) => rotr(rotl(x, k), k) == x
+
+polyBitStats: <T: Type | Bits(T)>(T) -> { pop: UInt32, lz: UInt32, tz: UInt32 }
+polyBitStats = <T: Type>(x) => {
+  pop = popcount(x),
+  lz = clz(x),
+  tz = ctz(x)
+}
+
+polyXorSelfZero: <T: Type | Bits(T) & Eq(T)>(T, T) -> Bool
+polyXorSelfZero = <T: Type>(x, zero) => bitXor(x, x) == zero
+
+u32: Int -> UInt32
+u32 = n => cast<Int, UInt32>(n)
+
+u64: Int -> UInt64
+u64 = n => cast<Int, UInt64>(n)
+
+u16: Int -> UInt16
+u16 = n => cast<Int, UInt16>(n)
+
+u8: Int -> UInt8
+u8 = n => cast<Int, UInt8>(n)
+
+i8: Int -> Int8
+i8 = n => cast<Int, Int8>(n)
+
+i16: Int -> Int16
+i16 = n => cast<Int, Int16>(n)
+
+i32: Int -> Int32
+i32 = n => cast<Int, Int32>(n)
+
+i64: Int -> Int64
+i64 = n => cast<Int, Int64>(n)
+
+tests: List(Test) = [
+  suite(
+    "std:bits",
+    [
+      test(
+        "UInt8 bitwise, shifts, rotates, and bit counts",
+        () =>
+          expectAll([
+            expectEq(BitsMod.u8And(u8(240), u8(170)), u8(160)),
+            expectEq(BitsMod.u8Or(u8(240), u8(15)), u8(255)),
+            expectEq(BitsMod.u8Xor(u8(240), u8(170)), u8(90)),
+            expectEq(BitsMod.u8Not(u8(0)), u8(255)),
+            expectEq(BitsMod.u8Not(u8(170)), u8(85)),
+            expectEq(BitsMod.u8Shl(u8(1), u32(0)), u8(1)),
+            expectEq(BitsMod.u8Shl(u8(1), u32(7)), u8(128)),
+            expectEq(BitsMod.u8Shl(u8(1), u32(8)), u8(0)),
+            expectEq(BitsMod.u8Shl(u8(255), u32(100)), u8(0)),
+            expectEq(BitsMod.u8Shr(u8(128), u32(0)), u8(128)),
+            expectEq(BitsMod.u8Shr(u8(128), u32(7)), u8(1)),
+            expectEq(BitsMod.u8Shr(u8(255), u32(8)), u8(0)),
+            expectEq(BitsMod.u8Shr(u8(255), u32(100)), u8(0)),
+            expectEq(BitsMod.u8Rotl(u8(129), u32(0)), u8(129)),
+            expectEq(BitsMod.u8Rotl(u8(129), u32(1)), u8(3)),
+            expectEq(BitsMod.u8Rotl(u8(129), u32(8)), u8(129)),
+            expectEq(BitsMod.u8Rotl(u8(129), u32(9)), u8(3)),
+            expectEq(BitsMod.u8Rotr(u8(129), u32(0)), u8(129)),
+            expectEq(BitsMod.u8Rotr(u8(129), u32(1)), u8(192)),
+            expectEq(BitsMod.u8Rotr(u8(129), u32(100)), u8(24)),
+            expectEq(BitsMod.u8Popcount(u8(0)), u32(0)),
+            expectEq(BitsMod.u8Popcount(u8(255)), u32(8)),
+            expectEq(BitsMod.u8Popcount(u8(170)), u32(4)),
+            expectEq(BitsMod.u8Clz(u8(0)), u32(8)),
+            expectEq(BitsMod.u8Clz(u8(1)), u32(7)),
+            expectEq(BitsMod.u8Clz(u8(128)), u32(0)),
+            expectEq(BitsMod.u8Clz(u8(255)), u32(0)),
+            expectEq(BitsMod.u8Ctz(u8(0)), u32(8)),
+            expectEq(BitsMod.u8Ctz(u8(1)), u32(0)),
+            expectEq(BitsMod.u8Ctz(u8(128)), u32(7)),
+            expectEq(BitsMod.u8Ctz(u8(24)), u32(3))
+          ])
+      ),
+      test(
+        "UInt16 bitwise, shifts, rotates, and bit counts",
+        () =>
+          expectAll([
+            expectEq(BitsMod.u16And(u16(65280), u16(4080)), u16(3840)),
+            expectEq(BitsMod.u16Or(u16(65280), u16(255)), u16(65535)),
+            expectEq(BitsMod.u16Xor(u16(65535), u16(255)), u16(65280)),
+            expectEq(BitsMod.u16Not(u16(0)), u16(65535)),
+            expectEq(BitsMod.u16Shl(u16(1), u32(0)), u16(1)),
+            expectEq(BitsMod.u16Shl(u16(1), u32(15)), u16(32768)),
+            expectEq(BitsMod.u16Shl(u16(1), u32(16)), u16(0)),
+            expectEq(BitsMod.u16Shl(u16(65535), u32(100)), u16(0)),
+            expectEq(BitsMod.u16Shr(u16(32768), u32(15)), u16(1)),
+            expectEq(BitsMod.u16Shr(u16(65535), u32(16)), u16(0)),
+            expectEq(BitsMod.u16Shr(u16(65535), u32(100)), u16(0)),
+            expectEq(BitsMod.u16Rotl(u16(32769), u32(1)), u16(3)),
+            expectEq(BitsMod.u16Rotl(u16(32769), u32(16)), u16(32769)),
+            expectEq(BitsMod.u16Rotr(u16(3), u32(1)), u16(32769)),
+            expectEq(BitsMod.u16Popcount(u16(65535)), u32(16)),
+            expectEq(BitsMod.u16Clz(u16(0)), u32(16)),
+            expectEq(BitsMod.u16Clz(u16(1)), u32(15)),
+            expectEq(BitsMod.u16Clz(u16(32768)), u32(0)),
+            expectEq(BitsMod.u16Ctz(u16(0)), u32(16)),
+            expectEq(BitsMod.u16Ctz(u16(32768)), u32(15))
+          ])
+      ),
+      test(
+        "UInt32 bitwise, shifts, rotates, and bit counts",
+        () =>
+          expectAll([
+            expectEq(BitsMod.u32And(u32(4294901760), u32(16776960)), u32(16711680)),
+            expectEq(BitsMod.u32Or(u32(65535), u32(4294901760)), u32(4294967295)),
+            expectEq(BitsMod.u32Xor(u32(4294967295), u32(65535)), u32(4294901760)),
+            expectEq(BitsMod.u32Not(u32(0)), u32(4294967295)),
+            expectEq(BitsMod.u32Shl(u32(1), u32(0)), u32(1)),
+            expectEq(BitsMod.u32Shl(u32(1), u32(31)), u32(2147483648)),
+            expectEq(BitsMod.u32Shl(u32(1), u32(32)), u32(0)),
+            expectEq(BitsMod.u32Shl(u32(4294967295), u32(100)), u32(0)),
+            expectEq(BitsMod.u32Shr(u32(2147483648), u32(31)), u32(1)),
+            expectEq(BitsMod.u32Shr(u32(4294967295), u32(32)), u32(0)),
+            expectEq(BitsMod.u32Shr(u32(4294967295), u32(100)), u32(0)),
+            expectEq(BitsMod.u32Rotl(u32(2147483649), u32(1)), u32(3)),
+            expectEq(BitsMod.u32Rotl(u32(2147483649), u32(32)), u32(2147483649)),
+            expectEq(BitsMod.u32Rotr(u32(3), u32(1)), u32(2147483649)),
+            expectEq(BitsMod.u32Popcount(u32(4294967295)), u32(32)),
+            expectEq(BitsMod.u32Clz(u32(0)), u32(32)),
+            expectEq(BitsMod.u32Clz(u32(1)), u32(31)),
+            expectEq(BitsMod.u32Clz(u32(2147483648)), u32(0)),
+            expectEq(BitsMod.u32Ctz(u32(0)), u32(32)),
+            expectEq(BitsMod.u32Ctz(u32(2147483648)), u32(31))
+          ])
+      ),
+      test(
+        "UInt64 bitwise, shifts, rotates, and bit counts",
+        () =>
+          let max64 = BitsMod.u64Not(u64(0)) in
+          let msb64 = BitsMod.u64Shl(u64(1), u32(63)) in
+          expectAll([
+            expectEq(BitsMod.u64And(max64, u64(255)), u64(255)),
+            expectEq(BitsMod.u64Or(msb64, u64(1)), u64(9223372036854775809)),
+            expectEq(BitsMod.u64Xor(max64, max64), u64(0)),
+            expectEq(BitsMod.u64Not(max64), u64(0)),
+            expectEq(BitsMod.u64Shl(u64(1), u32(0)), u64(1)),
+            expectEq(msb64, u64(9223372036854775808)),
+            expectEq(BitsMod.u64Shl(u64(1), u32(64)), u64(0)),
+            expectEq(BitsMod.u64Shl(max64, u32(100)), u64(0)),
+            expectEq(BitsMod.u64Shr(msb64, u32(63)), u64(1)),
+            expectEq(BitsMod.u64Shr(max64, u32(64)), u64(0)),
+            expectEq(BitsMod.u64Shr(max64, u32(100)), u64(0)),
+            expectEq(BitsMod.u64Rotl(BitsMod.u64Or(msb64, u64(1)), u32(1)), u64(3)),
+            expectEq(BitsMod.u64Rotl(msb64, u32(64)), msb64),
+            expectEq(BitsMod.u64Rotr(u64(3), u32(1)), BitsMod.u64Or(msb64, u64(1))),
+            expectEq(BitsMod.u64Rotr(u64(1), u32(100)), BitsMod.u64Shl(u64(1), u32(28))),
+            expectEq(BitsMod.u64Popcount(u64(0)), u32(0)),
+            expectEq(BitsMod.u64Popcount(max64), u32(64)),
+            expectEq(BitsMod.u64Clz(u64(0)), u32(64)),
+            expectEq(BitsMod.u64Clz(u64(1)), u32(63)),
+            expectEq(BitsMod.u64Clz(msb64), u32(0)),
+            expectEq(BitsMod.u64Clz(max64), u32(0)),
+            expectEq(BitsMod.u64Ctz(u64(0)), u32(64)),
+            expectEq(BitsMod.u64Ctz(u64(1)), u32(0)),
+            expectEq(BitsMod.u64Ctz(msb64), u32(63))
+          ])
+      ),
+      test(
+        "Int8 signed bitwise, logical shr, arithmetic sar, rotates, and counts",
+        () =>
+          expectAll([
+            expectEq(BitsMod.i8And(i8(-1), i8(15)), i8(15)),
+            expectEq(BitsMod.i8Or(i8(-128), i8(1)), i8(-127)),
+            expectEq(BitsMod.i8Xor(i8(-1), i8(127)), i8(-128)),
+            expectEq(BitsMod.i8Not(i8(0)), i8(-1)),
+            expectEq(BitsMod.i8Not(i8(-1)), i8(0)),
+            expectEq(BitsMod.i8Shl(i8(1), u32(0)), i8(1)),
+            expectEq(BitsMod.i8Shl(i8(1), u32(7)), i8(-128)),
+            expectEq(BitsMod.i8Shl(i8(1), u32(8)), i8(0)),
+            expectEq(BitsMod.i8Shl(i8(-1), u32(100)), i8(0)),
+            expectEq(BitsMod.i8Shr(i8(-1), u32(0)), i8(-1)),
+            expectEq(BitsMod.i8Shr(i8(-1), u32(1)), i8(127)),
+            expectEq(BitsMod.i8Shr(i8(-128), u32(7)), i8(1)),
+            expectEq(BitsMod.i8Shr(i8(-1), u32(8)), i8(0)),
+            expectEq(BitsMod.i8Shr(i8(-1), u32(100)), i8(0)),
+            expectEq(BitsMod.sarInt8(i8(-128), u32(0)), i8(-128)),
+            expectEq(BitsMod.sarInt8(i8(-128), u32(1)), i8(-64)),
+            expectEq(BitsMod.sarInt8(i8(-128), u32(7)), i8(-1)),
+            expectEq(BitsMod.sarInt8(i8(-128), u32(8)), i8(-1)),
+            expectEq(BitsMod.sarInt8(i8(-128), u32(100)), i8(-1)),
+            expectEq(BitsMod.sarInt8(i8(-3), u32(1)), i8(-2)),
+            expectEq(BitsMod.sarInt8(i8(127), u32(1)), i8(63)),
+            expectEq(BitsMod.sarInt8(i8(127), u32(8)), i8(0)),
+            expectEq(BitsMod.sarInt8(i8(127), u32(100)), i8(0)),
+            expectEq(BitsMod.i8Rotl(i8(-128), u32(1)), i8(1)),
+            expectEq(BitsMod.i8Rotl(i8(-128), u32(8)), i8(-128)),
+            expectEq(BitsMod.i8Rotr(i8(1), u32(1)), i8(-128)),
+            expectEq(BitsMod.i8Popcount(i8(-1)), u32(8)),
+            expectEq(BitsMod.i8Popcount(i8(-128)), u32(1)),
+            expectEq(BitsMod.i8Clz(i8(0)), u32(8)),
+            expectEq(BitsMod.i8Clz(i8(-1)), u32(0)),
+            expectEq(BitsMod.i8Clz(i8(-128)), u32(0)),
+            expectEq(BitsMod.i8Clz(i8(1)), u32(7)),
+            expectEq(BitsMod.i8Ctz(i8(0)), u32(8)),
+            expectEq(BitsMod.i8Ctz(i8(-1)), u32(0)),
+            expectEq(BitsMod.i8Ctz(i8(-128)), u32(7))
+          ])
+      ),
+      test(
+        "Int16, Int32, Int64 signed bitwise, shr, sar, rotates, and counts",
+        () =>
+          expectAll([
+            expectEq(BitsMod.i16And(i16(-1), i16(255)), i16(255)),
+            expectEq(BitsMod.i16Or(i16(-32768), i16(1)), i16(-32767)),
+            expectEq(BitsMod.i16Xor(i16(-1), i16(32767)), i16(-32768)),
+            expectEq(BitsMod.i16Not(i16(-1)), i16(0)),
+            expectEq(BitsMod.i16Shl(i16(1), u32(15)), i16(-32768)),
+            expectEq(BitsMod.i16Shl(i16(-1), u32(16)), i16(0)),
+            expectEq(BitsMod.i16Shr(i16(-1), u32(1)), i16(32767)),
+            expectEq(BitsMod.i16Shr(i16(-1), u32(16)), i16(0)),
+            expectEq(BitsMod.sarInt16(i16(-32768), u32(1)), i16(-16384)),
+            expectEq(BitsMod.sarInt16(i16(-32768), u32(16)), i16(-1)),
+            expectEq(BitsMod.sarInt16(i16(100), u32(16)), i16(0)),
+            expectEq(BitsMod.i16Rotl(i16(-32768), u32(1)), i16(1)),
+            expectEq(BitsMod.i16Rotr(i16(1), u32(1)), i16(-32768)),
+            expectEq(BitsMod.i16Popcount(i16(-1)), u32(16)),
+            expectEq(BitsMod.i16Clz(i16(0)), u32(16)),
+            expectEq(BitsMod.i16Ctz(i16(0)), u32(16)),
+            expectEq(BitsMod.i16Ctz(i16(-32768)), u32(15)),
+            expectEq(BitsMod.i32And(i32(-1), i32(65535)), i32(65535)),
+            expectEq(BitsMod.i32Or(i32(-2147483648), i32(1)), i32(-2147483647)),
+            expectEq(BitsMod.i32Xor(i32(-1), i32(2147483647)), i32(-2147483648)),
+            expectEq(BitsMod.i32Not(i32(-1)), i32(0)),
+            expectEq(BitsMod.i32Shl(i32(1), u32(31)), i32(-2147483648)),
+            expectEq(BitsMod.i32Shl(i32(-1), u32(32)), i32(0)),
+            expectEq(BitsMod.i32Shr(i32(-1), u32(1)), i32(2147483647)),
+            expectEq(BitsMod.i32Shr(i32(-1), u32(32)), i32(0)),
+            expectEq(BitsMod.sarInt32(i32(-2147483648), u32(1)), i32(-1073741824)),
+            expectEq(BitsMod.sarInt32(i32(-2147483648), u32(32)), i32(-1)),
+            expectEq(BitsMod.sarInt32(i32(100), u32(100)), i32(0)),
+            expectEq(BitsMod.i32Rotl(i32(-2147483648), u32(1)), i32(1)),
+            expectEq(BitsMod.i32Rotr(i32(1), u32(1)), i32(-2147483648)),
+            expectEq(BitsMod.i32Popcount(i32(-1)), u32(32)),
+            expectEq(BitsMod.i32Clz(i32(0)), u32(32)),
+            expectEq(BitsMod.i32Ctz(i32(0)), u32(32)),
+            expectEq(BitsMod.i32Ctz(i32(-2147483648)), u32(31)),
+            expectEq(BitsMod.i64And(i64(-1), i64(255)), i64(255)),
+            expectEq(BitsMod.i64Or(BitsMod.i64Shl(i64(1), u32(63)), i64(1)), i64(-9223372036854775807)),
+            expectEq(BitsMod.i64Xor(i64(-1), i64(-1)), i64(0)),
+            expectEq(BitsMod.i64Not(i64(-1)), i64(0)),
+            expectEq(BitsMod.i64Shl(i64(1), u32(63)), i64(-9223372036854775808)),
+            expectEq(BitsMod.i64Shl(i64(-1), u32(64)), i64(0)),
+            expectEq(BitsMod.i64Shr(i64(-1), u32(1)), i64(9223372036854775807)),
+            expectEq(BitsMod.i64Shr(i64(-1), u32(64)), i64(0)),
+            expectEq(BitsMod.sarInt64(i64(-9223372036854775808), u32(1)), i64(-4611686018427387904)),
+            expectEq(BitsMod.sarInt64(i64(-9223372036854775808), u32(63)), i64(-1)),
+            expectEq(BitsMod.sarInt64(i64(-9223372036854775808), u32(64)), i64(-1)),
+            expectEq(BitsMod.sarInt64(i64(-9223372036854775808), u32(100)), i64(-1)),
+            expectEq(BitsMod.sarInt64(i64(9223372036854775807), u32(64)), i64(0)),
+            expectEq(BitsMod.i64Rotl(i64(-9223372036854775808), u32(1)), i64(1)),
+            expectEq(BitsMod.i64Rotr(i64(1), u32(1)), i64(-9223372036854775808)),
+            expectEq(BitsMod.i64Popcount(i64(-1)), u32(64)),
+            expectEq(BitsMod.i64Clz(i64(0)), u32(64)),
+            expectEq(BitsMod.i64Clz(i64(-1)), u32(0)),
+            expectEq(BitsMod.i64Ctz(i64(0)), u32(64)),
+            expectEq(BitsMod.i64Ctz(i64(-9223372036854775808)), u32(63))
+          ])
+      ),
+      test(
+        "Bits interface polymorphism across all 8 fixed-width types",
+        () =>
+          let sU8 = polyBitStats(u8(0)) in
+          let sU16 = polyBitStats(u16(0)) in
+          let sU32 = polyBitStats(u32(0)) in
+          let sU64 = polyBitStats(u64(0)) in
+          let sI8 = polyBitStats(i8(-1)) in
+          let sI16 = polyBitStats(i16(-1)) in
+          let sI32 = polyBitStats(i32(-1)) in
+          let sI64 = polyBitStats(i64(-1)) in
+          expectAll([
+            expectTrue(polyRotateRoundTrip(u8(181), u32(3))),
+            expectTrue(polyRotateRoundTrip(u16(43691), u32(5))),
+            expectTrue(polyRotateRoundTrip(u32(305419896), u32(13))),
+            expectTrue(polyRotateRoundTrip(u64(9223372036854775813), u32(27))),
+            expectTrue(polyRotateRoundTrip(i8(-42), u32(11))),
+            expectTrue(polyRotateRoundTrip(i16(-12345), u32(19))),
+            expectTrue(polyRotateRoundTrip(i32(-987654321), u32(37))),
+            expectTrue(polyRotateRoundTrip(i64(-123456789012345), u32(71))),
+            expectTrue(polyXorSelfZero(u8(77), u8(0))),
+            expectTrue(polyXorSelfZero(u16(777), u16(0))),
+            expectTrue(polyXorSelfZero(u32(7777), u32(0))),
+            expectTrue(polyXorSelfZero(u64(77777), u64(0))),
+            expectTrue(polyXorSelfZero(i8(-7), i8(0))),
+            expectTrue(polyXorSelfZero(i16(-77), i16(0))),
+            expectTrue(polyXorSelfZero(i32(-777), i32(0))),
+            expectTrue(polyXorSelfZero(i64(-7777), i64(0))),
+            expectEq(sU8.lz, u32(8)),
+            expectEq(sU8.tz, u32(8)),
+            expectEq(sU16.lz, u32(16)),
+            expectEq(sU32.lz, u32(32)),
+            expectEq(sU64.lz, u32(64)),
+            expectEq(sI8.pop, u32(8)),
+            expectEq(sI16.pop, u32(16)),
+            expectEq(sI32.pop, u32(32)),
+            expectEq(sI64.pop, u32(64))
+          ])
+      ),
+      test(
+        "uint64ToFin and natToFin in-bounds, out-of-bounds, and large UInt64",
+        () =>
+          let finMaybeToInt: (n: Nat, Maybe(Fin(n))) -> Maybe(Int) = (n, m) =>
+            match (m) {
+              @Some(f) => Some(finToInt(n, f)),
+              @None => None
+            } in
+          let n5 = 5 as Nat in
+          let n0 = 0 as Nat in
+          let bigBound = intMeasure(36893488147419103232) in
+          let u64Max = BitsMod.u64Not(u64(0)) in
+          let u64High = BitsMod.u64Shl(u64(1), u32(62)) in
+          let bigIdx = intMeasure(18446744073709551616) in
+          expectAll([
+            expectEq(finMaybeToInt(n5, BitsMod.uint64ToFin(u64(0), n5)), Some(0)),
+            expectEq(finMaybeToInt(n5, BitsMod.uint64ToFin(u64(4), n5)), Some(4)),
+            expectEq(finMaybeToInt(n5, BitsMod.uint64ToFin(u64(5), n5)), None),
+            expectEq(finMaybeToInt(n0, BitsMod.uint64ToFin(u64(0), n0)), None),
+            expectEq(finMaybeToInt(n5, BitsMod.uint64ToFin(u64Max, n5)), None),
+            expectEq(
+              finMaybeToInt(bigBound, BitsMod.uint64ToFin(u64Max, bigBound)),
+              Some(18446744073709551615)
+            ),
+            expectEq(
+              finMaybeToInt(bigBound, BitsMod.uint64ToFin(u64High, bigBound)),
+              Some(4611686018427387904)
+            ),
+            expectEq(finMaybeToInt(n5, BitsMod.natToFin(0 as Nat, n5)), Some(0)),
+            expectEq(finMaybeToInt(n5, BitsMod.natToFin(4 as Nat, n5)), Some(4)),
+            expectEq(finMaybeToInt(n5, BitsMod.natToFin(5 as Nat, n5)), None),
+            expectEq(finMaybeToInt(n0, BitsMod.natToFin(0 as Nat, n0)), None),
+            expectEq(
+              finMaybeToInt(bigBound, BitsMod.natToFin(bigIdx, bigBound)),
+              Some(18446744073709551616)
+            )
+          ])
+      ),
+      test(
+        "prefetchArray and CachePadded pack/unpack",
+        () =>
+          let v: Vect(3 as Nat, Int) = Cons(10, Cons(20, Cons(30, Nil))) in
+          let arr = Arr.fromVect(v) in
+          let @Some(f1) = BitsMod.uint64ToFin(u64(1), 3 as Nat)
+            else expectTrue(False) in
+          let _ = BitsMod.prefetchArray(arr, f1) in
+          let pInt = BitsMod.pack(42) in
+          let pStr = BitsMod.pack("cache-line") in
+          let pU64 = BitsMod.pack(u64(999)) in
+          expectAll([
+            expectEq(Arr.at(arr, f1), 20),
+            expectEq(BitsMod.unpack(pInt), 42),
+            expectEq(BitsMod.unpack(pStr), "cache-line"),
+            expectEq(BitsMod.unpack(pU64), u64(999))
+          ])
+      )
+    ]
+  )
+]
+
+export { tests }

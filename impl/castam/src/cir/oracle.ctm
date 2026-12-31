@@ -6,6 +6,8 @@ Chars = import("std:char")
 Seeds = import("std:seed")
 Maps = import("std:map")
 Sets = import("std:set")
+import("std:bits")
+import impl "std:bits"
 @{ CtorTag } = import("erased/ast")
 @{ FnId } = import("cir/ast")
 
@@ -424,172 +426,214 @@ effectOracleIds = [
   "std:channelRecv"
 ]
 
-pureOracleIds: List(String)
-pureOracleIds = [
-  "std:eqInt",
-  "std:ltInt",
-  "std:addInt",
-  "std:mulInt",
-  "std:negInt",
-  "std:divInt",
-  "std:modInt",
-  "std:showInt",
-  "std:eqFloat",
-  "std:ltFloat",
-  "std:addFloat",
-  "std:mulFloat",
-  "std:negFloat",
-  "std:divFloat",
-  "std:showFloat",
-  "std:eqFloat32",
-  "std:ltFloat32",
-  "std:addFloat32",
-  "std:mulFloat32",
-  "std:negFloat32",
-  "std:divFloat32",
-  "std:showFloat32",
-  "std:eqInt8",
-  "std:ltInt8",
-  "std:addInt8",
-  "std:mulInt8",
-  "std:negInt8",
-  "std:divInt8",
-  "std:modInt8",
-  "std:showInt8",
-  "std:eqInt16",
-  "std:ltInt16",
-  "std:addInt16",
-  "std:mulInt16",
-  "std:negInt16",
-  "std:divInt16",
-  "std:modInt16",
-  "std:showInt16",
-  "std:eqInt32",
-  "std:ltInt32",
-  "std:addInt32",
-  "std:mulInt32",
-  "std:negInt32",
-  "std:divInt32",
-  "std:modInt32",
-  "std:showInt32",
-  "std:eqInt64",
-  "std:ltInt64",
-  "std:addInt64",
-  "std:mulInt64",
-  "std:negInt64",
-  "std:divInt64",
-  "std:modInt64",
-  "std:showInt64",
-  "std:eqUInt8",
-  "std:ltUInt8",
-  "std:addUInt8",
-  "std:mulUInt8",
-  "std:negUInt8",
-  "std:divUInt8",
-  "std:modUInt8",
-  "std:showUInt8",
-  "std:eqUInt16",
-  "std:ltUInt16",
-  "std:addUInt16",
-  "std:mulUInt16",
-  "std:negUInt16",
-  "std:divUInt16",
-  "std:modUInt16",
-  "std:showUInt16",
-  "std:eqUInt32",
-  "std:ltUInt32",
-  "std:addUInt32",
-  "std:mulUInt32",
-  "std:negUInt32",
-  "std:divUInt32",
-  "std:modUInt32",
-  "std:showUInt32",
-  "std:eqUInt64",
-  "std:ltUInt64",
-  "std:addUInt64",
-  "std:mulUInt64",
-  "std:negUInt64",
-  "std:divUInt64",
-  "std:modUInt64",
-  "std:showUInt64",
-  "std:floatFromInt",
-  "std:float32FromInt",
-  "std:float32ToFloat",
-  "std:floatToFloat32",
-  "std:int8ToInt",
-  "std:intToInt8",
-  "std:int16ToInt",
-  "std:intToInt16",
-  "std:int32ToInt",
-  "std:intToInt32",
-  "std:int64ToInt",
-  "std:intToInt64",
-  "std:uint8ToInt",
-  "std:intToUInt8",
-  "std:uint16ToInt",
-  "std:intToUInt16",
-  "std:uint32ToInt",
-  "std:intToUInt32",
-  "std:uint64ToInt",
-  "std:intToUInt64",
-  "std:eqString",
-  "std:ltString",
-  "std:concatString",
-  "std:formatFloatFixed",
-  "std:eqChar",
-  "std:ltChar",
-  "std:showChar",
-  "std:intParse",
-  "std:floatParse",
-  "std:floatFloor",
-  "std:floatCeil",
-  "std:floatRound",
-  "std:floatToBits",
-  "std:bitsToFloat",
-  "std:seedFromInt",
-  "std:seedNext",
-  "std:arrayFromVect",
-  "std:arrayToVect",
-  "std:arrayAt",
-  "std:arrayModify",
-  "std:arraySlice",
-  "std:stringLength",
-  "std:stringCharAt",
-  "std:stringToChars",
-  "std:stringFromChars",
-  "std:stringSubstring",
-  "std:stringLines",
-  "std:stringWords",
-  "std:stringSplit",
-  "std:stringJoin",
-  "std:stringTrim",
-  "std:stringStartsWith",
-  "std:stringEndsWith",
-  "std:stringToUpper",
-  "std:stringToLower",
-  "std:stringContains",
-  "std:charIsDigit",
-  "std:charIsAlpha",
-  "std:charIsSpace",
-  "std:charToUpper",
-  "std:charToLower",
-  "std:charToInt",
-  "std:charFromInt",
-  "std:decPositive",
-  "std:intMeasure",
-  "std:intMeasureStep",
-  "std:plus",
-  "std:mulNat",
-  "std:eqNat",
-  "std:lessNat",
-  "std:natSub",
-  "std:natToInt",
-  "std:finToInt",
-  "std:integerToFin",
-  "std:half",
-  "std:isOdd",
-  "std:pred"
+fixedBitSuffixes: List(String)
+fixedBitSuffixes = [
+  "Int8",
+  "Int16",
+  "Int32",
+  "Int64",
+  "UInt8",
+  "UInt16",
+  "UInt32",
+  "UInt64"
 ]
+
+fixedBitPrefixes: List(String)
+fixedBitPrefixes = [
+  "std:bitAnd",
+  "std:bitOr",
+  "std:bitXor",
+  "std:bitNot",
+  "std:shl",
+  "std:shr",
+  "std:rotl",
+  "std:rotr",
+  "std:popcount",
+  "std:clz",
+  "std:ctz"
+]
+
+fixedBitIdsForSuffix: String -> List(String)
+fixedBitIdsForSuffix = suf => map(fixedBitPrefixes, pref => pref + suf)
+
+fixedBitOracleIds: List(String)
+fixedBitOracleIds = append(
+  concat(map(fixedBitSuffixes, fixedBitIdsForSuffix)),
+  ["std:sarInt8", "std:sarInt16", "std:sarInt32", "std:sarInt64"]
+)
+
+pureOracleIds: List(String)
+pureOracleIds = append(
+  [
+    "std:eqInt",
+    "std:ltInt",
+    "std:addInt",
+    "std:mulInt",
+    "std:negInt",
+    "std:divInt",
+    "std:modInt",
+    "std:showInt",
+    "std:eqFloat",
+    "std:ltFloat",
+    "std:addFloat",
+    "std:mulFloat",
+    "std:negFloat",
+    "std:divFloat",
+    "std:showFloat",
+    "std:eqFloat32",
+    "std:ltFloat32",
+    "std:addFloat32",
+    "std:mulFloat32",
+    "std:negFloat32",
+    "std:divFloat32",
+    "std:showFloat32",
+    "std:eqInt8",
+    "std:ltInt8",
+    "std:addInt8",
+    "std:mulInt8",
+    "std:negInt8",
+    "std:divInt8",
+    "std:modInt8",
+    "std:showInt8",
+    "std:eqInt16",
+    "std:ltInt16",
+    "std:addInt16",
+    "std:mulInt16",
+    "std:negInt16",
+    "std:divInt16",
+    "std:modInt16",
+    "std:showInt16",
+    "std:eqInt32",
+    "std:ltInt32",
+    "std:addInt32",
+    "std:mulInt32",
+    "std:negInt32",
+    "std:divInt32",
+    "std:modInt32",
+    "std:showInt32",
+    "std:eqInt64",
+    "std:ltInt64",
+    "std:addInt64",
+    "std:mulInt64",
+    "std:negInt64",
+    "std:divInt64",
+    "std:modInt64",
+    "std:showInt64",
+    "std:eqUInt8",
+    "std:ltUInt8",
+    "std:addUInt8",
+    "std:mulUInt8",
+    "std:negUInt8",
+    "std:divUInt8",
+    "std:modUInt8",
+    "std:showUInt8",
+    "std:eqUInt16",
+    "std:ltUInt16",
+    "std:addUInt16",
+    "std:mulUInt16",
+    "std:negUInt16",
+    "std:divUInt16",
+    "std:modUInt16",
+    "std:showUInt16",
+    "std:eqUInt32",
+    "std:ltUInt32",
+    "std:addUInt32",
+    "std:mulUInt32",
+    "std:negUInt32",
+    "std:divUInt32",
+    "std:modUInt32",
+    "std:showUInt32",
+    "std:eqUInt64",
+    "std:ltUInt64",
+    "std:addUInt64",
+    "std:mulUInt64",
+    "std:negUInt64",
+    "std:divUInt64",
+    "std:modUInt64",
+    "std:showUInt64",
+    "std:floatFromInt",
+    "std:float32FromInt",
+    "std:float32ToFloat",
+    "std:floatToFloat32",
+    "std:int8ToInt",
+    "std:intToInt8",
+    "std:int16ToInt",
+    "std:intToInt16",
+    "std:int32ToInt",
+    "std:intToInt32",
+    "std:int64ToInt",
+    "std:intToInt64",
+    "std:uint8ToInt",
+    "std:intToUInt8",
+    "std:uint16ToInt",
+    "std:intToUInt16",
+    "std:uint32ToInt",
+    "std:intToUInt32",
+    "std:uint64ToInt",
+    "std:intToUInt64",
+    "std:eqString",
+    "std:ltString",
+    "std:concatString",
+    "std:formatFloatFixed",
+    "std:eqChar",
+    "std:ltChar",
+    "std:showChar",
+    "std:intParse",
+    "std:floatParse",
+    "std:floatFloor",
+    "std:floatCeil",
+    "std:floatRound",
+    "std:floatToBits",
+    "std:bitsToFloat",
+    "std:seedFromInt",
+    "std:seedNext",
+    "std:arrayFromVect",
+    "std:arrayToVect",
+    "std:arrayAt",
+    "std:arrayModify",
+    "std:arraySlice",
+    "std:uint64ToFin",
+    "std:natToFin",
+    "std:prefetchArray",
+    "std:stringLength",
+    "std:stringCharAt",
+    "std:stringToChars",
+    "std:stringFromChars",
+    "std:stringSubstring",
+    "std:stringLines",
+    "std:stringWords",
+    "std:stringSplit",
+    "std:stringJoin",
+    "std:stringTrim",
+    "std:stringStartsWith",
+    "std:stringEndsWith",
+    "std:stringToUpper",
+    "std:stringToLower",
+    "std:stringContains",
+    "std:charIsDigit",
+    "std:charIsAlpha",
+    "std:charIsSpace",
+    "std:charToUpper",
+    "std:charToLower",
+    "std:charToInt",
+    "std:charFromInt",
+    "std:decPositive",
+    "std:intMeasure",
+    "std:intMeasureStep",
+    "std:plus",
+    "std:mulNat",
+    "std:eqNat",
+    "std:lessNat",
+    "std:natSub",
+    "std:natToInt",
+    "std:finToInt",
+    "std:integerToFin",
+    "std:half",
+    "std:isOdd",
+    "std:pred"
+  ],
+  fixedBitOracleIds
+)
 
 containsString: (List(String), String) -> Bool
 containsString <- (xs, target) =>
@@ -1158,6 +1202,134 @@ evalFixedIntOracle = (id, args) =>
     _ => None
   }
 
+FixedBitOps = {
+  bAnd: (Int, Int) -> Int,
+  bOr: (Int, Int) -> Int,
+  bXor: (Int, Int) -> Int,
+  bNot: Int -> Int,
+  bShl: (Int, Int) -> Int,
+  bShr: (Int, Int) -> Int,
+  bRotl: (Int, Int) -> Int,
+  bRotr: (Int, Int) -> Int,
+  bPopcount: Int -> Int,
+  bClz: Int -> Int,
+  bCtz: Int -> Int
+}
+
+makeFixedBitOps: <T: Type | Bits(T) & Cast(Int, T) & Cast(T, Int)>() ->
+  FixedBitOps
+makeFixedBitOps = <T: Type>() => {
+  bAnd = (a, b) => cast<T, Int>(bitAnd(cast<Int, T>(a), cast<Int, T>(b))),
+  bOr = (a, b) => cast<T, Int>(bitOr(cast<Int, T>(a), cast<Int, T>(b))),
+  bXor = (a, b) => cast<T, Int>(bitXor(cast<Int, T>(a), cast<Int, T>(b))),
+  bNot = a => cast<T, Int>(bitNot(cast<Int, T>(a))),
+  bShl = (a, k) => cast<T, Int>(shl(cast<Int, T>(a), cast<Int, UInt32>(k))),
+  bShr = (a, k) => cast<T, Int>(shr(cast<Int, T>(a), cast<Int, UInt32>(k))),
+  bRotl = (a, k) => cast<T, Int>(rotl(cast<Int, T>(a), cast<Int, UInt32>(k))),
+  bRotr = (a, k) => cast<T, Int>(rotr(cast<Int, T>(a), cast<Int, UInt32>(k))),
+  bPopcount = a => cast<UInt32, Int>(popcount(cast<Int, T>(a))),
+  bClz = a => cast<UInt32, Int>(clz(cast<Int, T>(a))),
+  bCtz = a => cast<UInt32, Int>(ctz(cast<Int, T>(a)))
+}
+
+fixedInt8BitOps: FixedBitOps = makeFixedBitOps<Int8>()
+
+fixedInt16BitOps: FixedBitOps = makeFixedBitOps<Int16>()
+
+fixedInt32BitOps: FixedBitOps = makeFixedBitOps<Int32>()
+
+fixedInt64BitOps: FixedBitOps = makeFixedBitOps<Int64>()
+
+fixedUInt8BitOps: FixedBitOps = makeFixedBitOps<UInt8>()
+
+fixedUInt16BitOps: FixedBitOps = makeFixedBitOps<UInt16>()
+
+fixedUInt32BitOps: FixedBitOps = makeFixedBitOps<UInt32>()
+
+fixedUInt64BitOps: FixedBitOps = makeFixedBitOps<UInt64>()
+
+evalFixedBitByPrefix: (String, String, FixedBitOps, List(CirVal)) ->
+  Maybe(Result(CirVal, EvalError))
+evalFixedBitByPrefix = (id, prefix, ops, args) =>
+  match (prefix) {
+    "std:bitAnd" => Some(int2Op(id, args, (a, b) => Ok(VInt(ops.bAnd(a, b))))),
+    "std:bitOr" => Some(int2Op(id, args, (a, b) => Ok(VInt(ops.bOr(a, b))))),
+    "std:bitXor" => Some(int2Op(id, args, (a, b) => Ok(VInt(ops.bXor(a, b))))),
+    "std:bitNot" => Some(int1Op(id, args, a => Ok(VInt(ops.bNot(a))))),
+    "std:shl" => Some(int2Op(id, args, (a, k) => Ok(VInt(ops.bShl(a, k))))),
+    "std:shr" => Some(int2Op(id, args, (a, k) => Ok(VInt(ops.bShr(a, k))))),
+    "std:rotl" => Some(int2Op(id, args, (a, k) => Ok(VInt(ops.bRotl(a, k))))),
+    "std:rotr" => Some(int2Op(id, args, (a, k) => Ok(VInt(ops.bRotr(a, k))))),
+    "std:popcount" => Some(int1Op(id, args, a => Ok(VInt(ops.bPopcount(a))))),
+    "std:clz" => Some(int1Op(id, args, a => Ok(VInt(ops.bClz(a))))),
+    "std:ctz" => Some(int1Op(id, args, a => Ok(VInt(ops.bCtz(a))))),
+    _ => None
+  }
+
+stripSuffix: (String, String) -> String
+stripSuffix = (s, suf) =>
+  Strings.substring(s, 0, natSub(Strings.length(s), Strings.length(suf)))
+
+evalFixedBitOracle: (String, List(CirVal)) -> Maybe(Result(CirVal, EvalError))
+evalFixedBitOracle = (id, args) =>
+  match (id) {
+    "std:sarInt8" =>
+      Some(
+        int2Op(
+          id,
+          args,
+          (a, k) =>
+            Ok(VInt(cast<Int8, Int>(sarInt8(cast<Int, Int8>(a), cast<Int, UInt32>(k)))))
+        )
+      ),
+    "std:sarInt16" =>
+      Some(
+        int2Op(
+          id,
+          args,
+          (a, k) =>
+            Ok(VInt(cast<Int16, Int>(sarInt16(cast<Int, Int16>(a), cast<Int, UInt32>(k)))))
+        )
+      ),
+    "std:sarInt32" =>
+      Some(
+        int2Op(
+          id,
+          args,
+          (a, k) =>
+            Ok(VInt(cast<Int32, Int>(sarInt32(cast<Int, Int32>(a), cast<Int, UInt32>(k)))))
+        )
+      ),
+    "std:sarInt64" =>
+      Some(
+        int2Op(
+          id,
+          args,
+          (a, k) =>
+            Ok(VInt(cast<Int64, Int>(sarInt64(cast<Int, Int64>(a), cast<Int, UInt32>(k)))))
+        )
+      ),
+    _ =>
+      if Strings.endsWith(id, "UInt64") then
+        evalFixedBitByPrefix(id, stripSuffix(id, "UInt64"), fixedUInt64BitOps, args)
+      else if Strings.endsWith(id, "UInt32") then
+        evalFixedBitByPrefix(id, stripSuffix(id, "UInt32"), fixedUInt32BitOps, args)
+      else if Strings.endsWith(id, "UInt16") then
+        evalFixedBitByPrefix(id, stripSuffix(id, "UInt16"), fixedUInt16BitOps, args)
+      else if Strings.endsWith(id, "UInt8") then
+        evalFixedBitByPrefix(id, stripSuffix(id, "UInt8"), fixedUInt8BitOps, args)
+      else if Strings.endsWith(id, "Int64") then
+        evalFixedBitByPrefix(id, stripSuffix(id, "Int64"), fixedInt64BitOps, args)
+      else if Strings.endsWith(id, "Int32") then
+        evalFixedBitByPrefix(id, stripSuffix(id, "Int32"), fixedInt32BitOps, args)
+      else if Strings.endsWith(id, "Int16") then
+        evalFixedBitByPrefix(id, stripSuffix(id, "Int16"), fixedInt16BitOps, args)
+      else if Strings.endsWith(id, "Int8") then
+        evalFixedBitByPrefix(id, stripSuffix(id, "Int8"), fixedInt8BitOps, args)
+      else
+        None
+  }
+
 // Pure oracle category dispatchers
 
 toF32: Float -> Float32
@@ -1469,6 +1641,34 @@ evalNatArraySeedOracle = (id, args) =>
         else
           Ok(maybeToCirVal(None))
       ),
+    "std:uint64ToFin" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(rawIdx) = expectInt(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(bound) = expectNat(id, p.b) else! @Err(e) => Err(e) in
+        let idx = cast<UInt64, Int>(cast<Int, UInt64>(rawIdx)) in
+        if idx < bound then
+          Ok(maybeToCirVal(Some(VFin(idx))))
+        else
+          Ok(maybeToCirVal(None))
+      ),
+    "std:natToFin" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(idx) = expectNat(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(bound) = expectNat(id, p.b) else! @Err(e) => Err(e) in
+        if idx < bound then
+          Ok(maybeToCirVal(Some(VFin(idx))))
+        else
+          Ok(maybeToCirVal(None))
+      ),
+    "std:prefetchArray" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectArray(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectFin(id, p.b) else! @Err(e) => Err(e) in
+        Ok(VUnit)
+      ),
     "std:half" => Some(nat1Op(id, args, n => Ok(VNat(n / 2)))),
     "std:isOdd" => Some(nat1Op(id, args, n => Ok(VBool(n % 2 == 1)))),
     "std:pred" =>
@@ -1552,12 +1752,16 @@ evalPureOracle = (id, args) =>
         match (evalFixedIntOracle(id, args)) {
           @Some(res) => res,
           @None =>
-            match (evalCharAndStringOracle(id, args)) {
+            match (evalFixedBitOracle(id, args)) {
               @Some(res) => res,
               @None =>
-                match (evalNatArraySeedOracle(id, args)) {
+                match (evalCharAndStringOracle(id, args)) {
                   @Some(res) => res,
-                  @None => Err(UnknownOracle(id))
+                  @None =>
+                    match (evalNatArraySeedOracle(id, args)) {
+                      @Some(res) => res,
+                      @None => Err(UnknownOracle(id))
+                    }
                 }
             }
         }

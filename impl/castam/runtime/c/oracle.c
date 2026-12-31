@@ -374,6 +374,17 @@ ctm_val_t ctm_op_arraySlice(ctm_val_t bound_val, ctm_val_t arr_val,
   return ctm_make_some(ctm_from_ptr(out));
 }
 
+ctm_val_t ctm_op_prefetchArray(ctm_val_t arr_val, ctm_val_t idx_val) {
+  const ctm_array_t* arr = ctm_as_array(arr_val, "std:prefetchArray");
+  uint64_t idx = 0ULL;
+  if (ctm_fin_to_u64_checked(idx_val, &idx) && idx < (uint64_t)arr->hdr.size) {
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(&arr->elems[idx], 0, 3);
+#endif
+  }
+  return CTM_UNIT;
+}
+
 /* Value formatting matching impl/castam/runtime/cl/runtime.lisp format-value */
 
 typedef struct {

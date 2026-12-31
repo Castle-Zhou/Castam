@@ -107,6 +107,11 @@
 (defparameter *builtin-type-aliases*
   '(("Float64" . "std:Float")))
 
+(defparameter *builtin-bitwise-ops*
+  '(:bit-and :bit-or :bit-xor :bit-not
+    :shl :shr :sar :rotl :rotr
+    :popcount :clz :ctz))
+
 ;; Signatures for these seven native prelude operators live solely in
 ;; stdlib/prelude.ctm oracle declarations; only the runtime dispatch tag is
 ;; recorded here.
@@ -263,10 +268,84 @@
                   :arg-types (list "std:Int")
                   :result-type id))))))
 
+(defun builtin-numeric-bitwise-operator-descriptors (descriptor)
+  (when (and (eq (getf descriptor :kind) :integer)
+             (getf descriptor :bits))
+    (let* ((type-id (getf descriptor :id))
+           (suffix (getf descriptor :suffix))
+           (signed (getf descriptor :signed))
+           (u32-id "std:UInt32"))
+      (append
+       (list
+        (list :id (format nil "std:bitAnd~A" suffix)
+              :name (format nil "bitAnd~A" suffix)
+              :op :bit-and :type-id type-id
+              :arg-types (list type-id type-id)
+              :result-type type-id)
+        (list :id (format nil "std:bitOr~A" suffix)
+              :name (format nil "bitOr~A" suffix)
+              :op :bit-or :type-id type-id
+              :arg-types (list type-id type-id)
+              :result-type type-id)
+        (list :id (format nil "std:bitXor~A" suffix)
+              :name (format nil "bitXor~A" suffix)
+              :op :bit-xor :type-id type-id
+              :arg-types (list type-id type-id)
+              :result-type type-id)
+        (list :id (format nil "std:bitNot~A" suffix)
+              :name (format nil "bitNot~A" suffix)
+              :op :bit-not :type-id type-id
+              :arg-types (list type-id)
+              :result-type type-id)
+        (list :id (format nil "std:shl~A" suffix)
+              :name (format nil "shl~A" suffix)
+              :op :shl :type-id type-id
+              :arg-types (list type-id u32-id)
+              :result-type type-id)
+        (list :id (format nil "std:shr~A" suffix)
+              :name (format nil "shr~A" suffix)
+              :op :shr :type-id type-id
+              :arg-types (list type-id u32-id)
+              :result-type type-id)
+        (list :id (format nil "std:rotl~A" suffix)
+              :name (format nil "rotl~A" suffix)
+              :op :rotl :type-id type-id
+              :arg-types (list type-id u32-id)
+              :result-type type-id)
+        (list :id (format nil "std:rotr~A" suffix)
+              :name (format nil "rotr~A" suffix)
+              :op :rotr :type-id type-id
+              :arg-types (list type-id u32-id)
+              :result-type type-id)
+        (list :id (format nil "std:popcount~A" suffix)
+              :name (format nil "popcount~A" suffix)
+              :op :popcount :type-id type-id
+              :arg-types (list type-id)
+              :result-type u32-id)
+        (list :id (format nil "std:clz~A" suffix)
+              :name (format nil "clz~A" suffix)
+              :op :clz :type-id type-id
+              :arg-types (list type-id)
+              :result-type u32-id)
+        (list :id (format nil "std:ctz~A" suffix)
+              :name (format nil "ctz~A" suffix)
+              :op :ctz :type-id type-id
+              :arg-types (list type-id)
+              :result-type u32-id))
+       (when signed
+         (list
+          (list :id (format nil "std:sar~A" suffix)
+                :name (format nil "sar~A" suffix)
+                :op :sar :type-id type-id
+                :arg-types (list type-id u32-id)
+                :result-type type-id)))))))
+
 (defun builtin-core-operator-descriptors ()
   (append
    (loop for descriptor in *builtin-numeric-types*
          append (builtin-numeric-standard-operator-descriptors descriptor))
+   (loop for descriptor in *builtin-numeric-types*
+         append (builtin-numeric-bitwise-operator-descriptors descriptor))
    (builtin-numeric-conversion-descriptors)))
 
 (defun builtin-operator-name-alist ()

@@ -286,10 +286,10 @@ tests = [
           ])
       ),
       test(
-        "oracleToCOp covers all 163 pure and 38 effect oracles and rejects unknown IDs",
+        "oracleToCOp covers all 258 pure and 38 effect oracles and rejects unknown IDs",
         () =>
           expectAll([
-            expectEq(listLenInt(pureOracleIds), 163),
+            expectEq(listLenInt(pureOracleIds), 258),
             expectEq(listLenInt(effectOracleIds), 38),
             expectEq(oracleToCOp("std:addInt"), Some("ctm_op_addInt")),
             expectEq(oracleToCOp("std:osStart"), Some("ctm_op_osStart")),

@@ -736,7 +736,12 @@
       :slots (list (make-rt-integer :value (first value))
                    (make-rt-seed :state (second value)))))
     (:array (make-rt-array :elements value))
+    (:unit (make-rt-record :slots nil))
     (:raw value)
+    (:maybe-fin
+     (if (eq (first value) :some)
+         (oracle-rt-maybe-some (make-rt-fin-value (second value)))
+         (oracle-rt-maybe-none)))
     (:maybe-int
      (if (eq (first value) :some)
          (oracle-rt-maybe-some (make-rt-integer :value (second value)))
@@ -806,6 +811,9 @@
     ("std:arrayAt" (:array-elements :fin) :raw)
     ("std:arrayModify" (:array-elements :fin :raw) :array)
     ("std:arraySlice" (:nat :array-elements :fin :nat) :maybe-array)
+    ("std:uint64ToFin" (:int :nat) :maybe-fin)
+    ("std:natToFin" (:nat :nat) :maybe-fin)
+    ("std:prefetchArray" (:array-elements :fin) :unit)
     ("std:intMeasure" (:int) :nat)))
 
 (defun builtin-numeric-operator-handler (id type-descriptor op)
@@ -823,6 +831,12 @@
            (if (eq kind :float)
                (make-rt-float :value value)
                (make-rt-integer :value value))))))))
+
+(defun builtin-bitwise-operator-handler (descriptor)
+  (let* ((id (getf descriptor :id))
+         (arg-specs (make-list (length (getf descriptor :arg-types))
+                               :initial-element :int)))
+    (oracle-primitive-bridge-handler id arg-specs :int)))
 
 (defun builtin-conversion-handler (descriptor)
   (let* ((id (getf descriptor :id))
@@ -848,9 +862,13 @@
                   (builtin-numeric-type-descriptor-by-id
                    (getf descriptor :type-id))))
            (handler
-             (if (member op '(:eq :lt :add :mul :neg :div :mod :show) :test #'eq)
-                 (builtin-numeric-operator-handler id type-descriptor op)
-                 (builtin-conversion-handler descriptor))))
+             (cond
+               ((member op '(:eq :lt :add :mul :neg :div :mod :show) :test #'eq)
+                (builtin-numeric-operator-handler id type-descriptor op))
+               ((member op *builtin-bitwise-ops* :test #'eq)
+                (builtin-bitwise-operator-handler descriptor))
+               (t
+                (builtin-conversion-handler descriptor)))))
       (setf (gethash id *oracle-runtime-handlers*)
             (make-oracle-handler
              :arity nil

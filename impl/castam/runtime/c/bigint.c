@@ -1162,6 +1162,190 @@ CTM_DEF_UNSIGNED_FIXED(UInt16, uint16, uint16_t, "%llu")
 CTM_DEF_UNSIGNED_FIXED(UInt32, uint32, uint32_t, "%llu")
 CTM_DEF_UNSIGNED_FIXED(UInt64, uint64, uint64_t, "%llu")
 
+/* Fixed-width bitwise oracles (:bits-v1, zero UB across all widths) */
+
+static inline uint32_t ctm_popcount_u64(uint64_t x) {
+#if defined(__GNUC__) || defined(__clang__)
+  return (uint32_t)__builtin_popcountll(x);
+#else
+  uint32_t c = 0;
+  while (x != 0ULL) {
+    x &= (x - 1ULL);
+    c++;
+  }
+  return c;
+#endif
+}
+
+static inline uint32_t ctm_clz_u64(uint64_t x, uint32_t width) {
+  if (x == 0ULL) {
+    return width;
+  }
+#if defined(__GNUC__) || defined(__clang__)
+  return (uint32_t)__builtin_clzll(x) - (64U - width);
+#else
+  uint32_t n = 0;
+  uint64_t bit = UINT64_C(1) << (width - 1U);
+  while ((x & bit) == 0ULL) {
+    bit >>= 1;
+    n++;
+  }
+  return n;
+#endif
+}
+
+static inline uint32_t ctm_ctz_u64(uint64_t x, uint32_t width) {
+  if (x == 0ULL) {
+    return width;
+  }
+#if defined(__GNUC__) || defined(__clang__)
+  return (uint32_t)__builtin_ctzll(x);
+#else
+  uint32_t n = 0;
+  while ((x & 1ULL) == 0ULL) {
+    x >>= 1;
+    n++;
+  }
+  return n;
+#endif
+}
+
+#define CTM_DEF_BITS_SIGNED(NAME, LOWER, STYPE, UTYPE, WIDTH) \
+  ctm_val_t ctm_op_bitAnd##NAME(ctm_val_t a, ctm_val_t b) { \
+    UTYPE r = (UTYPE)((UTYPE)ctm_wrap_##LOWER(a) & (UTYPE)ctm_wrap_##LOWER(b)); \
+    return ctm_int_from_i64((int64_t)(STYPE)r); \
+  } \
+  ctm_val_t ctm_op_bitOr##NAME(ctm_val_t a, ctm_val_t b) { \
+    UTYPE r = (UTYPE)((UTYPE)ctm_wrap_##LOWER(a) | (UTYPE)ctm_wrap_##LOWER(b)); \
+    return ctm_int_from_i64((int64_t)(STYPE)r); \
+  } \
+  ctm_val_t ctm_op_bitXor##NAME(ctm_val_t a, ctm_val_t b) { \
+    UTYPE r = (UTYPE)((UTYPE)ctm_wrap_##LOWER(a) ^ (UTYPE)ctm_wrap_##LOWER(b)); \
+    return ctm_int_from_i64((int64_t)(STYPE)r); \
+  } \
+  ctm_val_t ctm_op_bitNot##NAME(ctm_val_t a) { \
+    UTYPE r = (UTYPE)(~(uint64_t)(UTYPE)ctm_wrap_##LOWER(a)); \
+    return ctm_int_from_i64((int64_t)(STYPE)r); \
+  } \
+  ctm_val_t ctm_op_shl##NAME(ctm_val_t a, ctm_val_t shift) { \
+    uint32_t k = (uint32_t)ctm_int_to_u64_mod(shift); \
+    if (k >= (WIDTH)) { return ctm_make_small_int(0); } \
+    uint64_t ua = (uint64_t)(UTYPE)ctm_wrap_##LOWER(a); \
+    UTYPE r = (UTYPE)(ua << k); \
+    return ctm_int_from_i64((int64_t)(STYPE)r); \
+  } \
+  ctm_val_t ctm_op_shr##NAME(ctm_val_t a, ctm_val_t shift) { \
+    uint32_t k = (uint32_t)ctm_int_to_u64_mod(shift); \
+    if (k >= (WIDTH)) { return ctm_make_small_int(0); } \
+    uint64_t ua = (uint64_t)(UTYPE)ctm_wrap_##LOWER(a); \
+    UTYPE r = (UTYPE)(ua >> k); \
+    return ctm_int_from_i64((int64_t)(STYPE)r); \
+  } \
+  ctm_val_t ctm_op_sar##NAME(ctm_val_t a, ctm_val_t shift) { \
+    STYPE sa = ctm_wrap_##LOWER(a); \
+    uint32_t k = (uint32_t)ctm_int_to_u64_mod(shift); \
+    if (k >= (WIDTH)) { return ctm_make_small_int(sa < 0 ? -1 : 0); } \
+    uint64_t ua = (uint64_t)(UTYPE)sa; \
+    UTYPE r; \
+    if (sa >= 0) { \
+      r = (UTYPE)(ua >> k); \
+    } else { \
+      uint64_t inv = (uint64_t)(UTYPE)(~ua); \
+      r = (UTYPE)(~(inv >> k)); \
+    } \
+    return ctm_int_from_i64((int64_t)(STYPE)r); \
+  } \
+  ctm_val_t ctm_op_rotl##NAME(ctm_val_t a, ctm_val_t shift) { \
+    uint64_t ua = (uint64_t)(UTYPE)ctm_wrap_##LOWER(a); \
+    uint32_t rot = (uint32_t)ctm_int_to_u64_mod(shift) % (WIDTH); \
+    UTYPE r = (rot == 0U) ? (UTYPE)ua : (UTYPE)((ua << rot) | (ua >> ((WIDTH) - rot))); \
+    return ctm_int_from_i64((int64_t)(STYPE)r); \
+  } \
+  ctm_val_t ctm_op_rotr##NAME(ctm_val_t a, ctm_val_t shift) { \
+    uint64_t ua = (uint64_t)(UTYPE)ctm_wrap_##LOWER(a); \
+    uint32_t rot = (uint32_t)ctm_int_to_u64_mod(shift) % (WIDTH); \
+    UTYPE r = (rot == 0U) ? (UTYPE)ua : (UTYPE)((ua >> rot) | (ua << ((WIDTH) - rot))); \
+    return ctm_int_from_i64((int64_t)(STYPE)r); \
+  } \
+  ctm_val_t ctm_op_popcount##NAME(ctm_val_t a) { \
+    uint64_t ua = (uint64_t)(UTYPE)ctm_wrap_##LOWER(a); \
+    return ctm_make_small_int((int64_t)ctm_popcount_u64(ua)); \
+  } \
+  ctm_val_t ctm_op_clz##NAME(ctm_val_t a) { \
+    uint64_t ua = (uint64_t)(UTYPE)ctm_wrap_##LOWER(a); \
+    return ctm_make_small_int((int64_t)ctm_clz_u64(ua, (WIDTH))); \
+  } \
+  ctm_val_t ctm_op_ctz##NAME(ctm_val_t a) { \
+    uint64_t ua = (uint64_t)(UTYPE)ctm_wrap_##LOWER(a); \
+    return ctm_make_small_int((int64_t)ctm_ctz_u64(ua, (WIDTH))); \
+  }
+
+#define CTM_DEF_BITS_UNSIGNED(NAME, LOWER, UTYPE, WIDTH) \
+  ctm_val_t ctm_op_bitAnd##NAME(ctm_val_t a, ctm_val_t b) { \
+    UTYPE r = (UTYPE)(ctm_wrap_##LOWER(a) & ctm_wrap_##LOWER(b)); \
+    return ctm_int_from_u64((uint64_t)r); \
+  } \
+  ctm_val_t ctm_op_bitOr##NAME(ctm_val_t a, ctm_val_t b) { \
+    UTYPE r = (UTYPE)(ctm_wrap_##LOWER(a) | ctm_wrap_##LOWER(b)); \
+    return ctm_int_from_u64((uint64_t)r); \
+  } \
+  ctm_val_t ctm_op_bitXor##NAME(ctm_val_t a, ctm_val_t b) { \
+    UTYPE r = (UTYPE)(ctm_wrap_##LOWER(a) ^ ctm_wrap_##LOWER(b)); \
+    return ctm_int_from_u64((uint64_t)r); \
+  } \
+  ctm_val_t ctm_op_bitNot##NAME(ctm_val_t a) { \
+    UTYPE r = (UTYPE)(~(uint64_t)ctm_wrap_##LOWER(a)); \
+    return ctm_int_from_u64((uint64_t)r); \
+  } \
+  ctm_val_t ctm_op_shl##NAME(ctm_val_t a, ctm_val_t shift) { \
+    uint32_t k = (uint32_t)ctm_int_to_u64_mod(shift); \
+    if (k >= (WIDTH)) { return ctm_make_small_int(0); } \
+    uint64_t ua = (uint64_t)ctm_wrap_##LOWER(a); \
+    UTYPE r = (UTYPE)(ua << k); \
+    return ctm_int_from_u64((uint64_t)r); \
+  } \
+  ctm_val_t ctm_op_shr##NAME(ctm_val_t a, ctm_val_t shift) { \
+    uint32_t k = (uint32_t)ctm_int_to_u64_mod(shift); \
+    if (k >= (WIDTH)) { return ctm_make_small_int(0); } \
+    uint64_t ua = (uint64_t)ctm_wrap_##LOWER(a); \
+    UTYPE r = (UTYPE)(ua >> k); \
+    return ctm_int_from_u64((uint64_t)r); \
+  } \
+  ctm_val_t ctm_op_rotl##NAME(ctm_val_t a, ctm_val_t shift) { \
+    uint64_t ua = (uint64_t)ctm_wrap_##LOWER(a); \
+    uint32_t rot = (uint32_t)ctm_int_to_u64_mod(shift) % (WIDTH); \
+    UTYPE r = (rot == 0U) ? (UTYPE)ua : (UTYPE)((ua << rot) | (ua >> ((WIDTH) - rot))); \
+    return ctm_int_from_u64((uint64_t)r); \
+  } \
+  ctm_val_t ctm_op_rotr##NAME(ctm_val_t a, ctm_val_t shift) { \
+    uint64_t ua = (uint64_t)ctm_wrap_##LOWER(a); \
+    uint32_t rot = (uint32_t)ctm_int_to_u64_mod(shift) % (WIDTH); \
+    UTYPE r = (rot == 0U) ? (UTYPE)ua : (UTYPE)((ua >> rot) | (ua << ((WIDTH) - rot))); \
+    return ctm_int_from_u64((uint64_t)r); \
+  } \
+  ctm_val_t ctm_op_popcount##NAME(ctm_val_t a) { \
+    uint64_t ua = (uint64_t)ctm_wrap_##LOWER(a); \
+    return ctm_make_small_int((int64_t)ctm_popcount_u64(ua)); \
+  } \
+  ctm_val_t ctm_op_clz##NAME(ctm_val_t a) { \
+    uint64_t ua = (uint64_t)ctm_wrap_##LOWER(a); \
+    return ctm_make_small_int((int64_t)ctm_clz_u64(ua, (WIDTH))); \
+  } \
+  ctm_val_t ctm_op_ctz##NAME(ctm_val_t a) { \
+    uint64_t ua = (uint64_t)ctm_wrap_##LOWER(a); \
+    return ctm_make_small_int((int64_t)ctm_ctz_u64(ua, (WIDTH))); \
+  }
+
+CTM_DEF_BITS_SIGNED(Int8, int8, int8_t, uint8_t, 8U)
+CTM_DEF_BITS_SIGNED(Int16, int16, int16_t, uint16_t, 16U)
+CTM_DEF_BITS_SIGNED(Int32, int32, int32_t, uint32_t, 32U)
+CTM_DEF_BITS_SIGNED(Int64, int64, int64_t, uint64_t, 64U)
+
+CTM_DEF_BITS_UNSIGNED(UInt8, uint8, uint8_t, 8U)
+CTM_DEF_BITS_UNSIGNED(UInt16, uint16, uint16_t, 16U)
+CTM_DEF_BITS_UNSIGNED(UInt32, uint32, uint32_t, 32U)
+CTM_DEF_BITS_UNSIGNED(UInt64, uint64, uint64_t, 64U)
+
 /* Nat, Fin, and termination measure oracles */
 
 ctm_val_t ctm_op_decPositive(ctm_val_t n) {
@@ -1330,6 +1514,41 @@ ctm_val_t ctm_op_integerToFin(ctm_val_t idx, ctm_val_t bound) {
     out = ctm_make_none();
   }
   ubig_free(&si.mag);
+  ubig_free(&ub);
+  return out;
+}
+
+ctm_val_t ctm_op_uint64ToFin(ctm_val_t idx, ctm_val_t bound) {
+  uint64_t u = ctm_int_to_u64_mod(idx);
+  uint64_t nb = 0ULL;
+  if (!ctm_nat_to_u64_checked(bound, &nb)) {
+    return ctm_make_some(ctm_make_fin(u));
+  }
+  if (u < nb) {
+    return ctm_make_some(ctm_make_fin(u));
+  }
+  return ctm_make_none();
+}
+
+ctm_val_t ctm_op_natToFin(ctm_val_t idx, ctm_val_t bound) {
+  if (ctm_is_small_nat(idx) && ctm_is_small_nat(bound)) {
+    uint64_t ni = ctm_small_nat_val(idx);
+    uint64_t nb = ctm_small_nat_val(bound);
+    if (ni < nb) {
+      return ctm_make_some(ctm_make_fin(ni));
+    }
+    return ctm_make_none();
+  }
+  ubig_t ui, ub;
+  ubig_from_nat_val(&ui, idx, "std:natToFin");
+  ubig_from_nat_val(&ub, bound, "std:natToFin");
+  ctm_val_t out;
+  if (ubig_cmp(&ui, &ub) < 0) {
+    out = ctm_make_some(ubig_to_fin_val(&ui));
+  } else {
+    out = ctm_make_none();
+  }
+  ubig_free(&ui);
   ubig_free(&ub);
   return out;
 }

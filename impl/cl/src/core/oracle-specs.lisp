@@ -56,7 +56,14 @@
    (cons :io-random
          (list :version :effect-random-v1
                :interval :closed
-               :relation-to-seed :independent-effect))))
+               :relation-to-seed :independent-effect))
+   (cons :bits
+         (list :version :bits-v1
+               :shift-oob :zero
+               :sar-oob :sign-extend
+               :rotate-mod-width t
+               :clz-zero :width
+               :ctz-zero :width))))
 
 (defun oracle-semantics-entry (domain)
   (cdr (assoc domain *oracle-semantics-versions* :test #'eq)))
@@ -98,6 +105,7 @@
     "floatToBits" "bitsToFloat"
     "seedFromInt" "seedNext"
     "arrayFromVect" "arrayToVect" "arrayAt" "arrayModify" "arraySlice"
+    "uint64ToFin" "natToFin" "prefetchArray"
     "stringLength" "stringCharAt" "stringToChars" "stringFromChars"
     "stringSubstring" "stringLines" "stringWords" "stringSplit"
     "stringJoin" "stringTrim" "stringStartsWith" "stringEndsWith"
@@ -174,7 +182,12 @@
                      (let ((td (and (getf descriptor :type-id)
                                     (builtin-numeric-type-descriptor-by-id
                                      (getf descriptor :type-id)))))
-                       (if (and td (eq (getf td :kind) :float)) :float nil))))
+                       (cond
+                         ((and td (eq (getf td :kind) :float)) :float)
+                         ((member (getf descriptor :op) *builtin-bitwise-ops*
+                                  :test #'eq)
+                          :bits)
+                         (t nil)))))
                   (builtin-core-operator-descriptors))))
     (append prelude-specs numeric-specs)))
 

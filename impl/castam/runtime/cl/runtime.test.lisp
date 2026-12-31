@@ -95,50 +95,58 @@
           (ignore-errors (delete-file fasl-path)))))))
 
 (defparameter *pure-oracle-ids*
-  '("std:eqInt" "std:ltInt" "std:addInt" "std:mulInt" "std:negInt"
-    "std:divInt" "std:modInt" "std:showInt"
-    "std:eqFloat" "std:ltFloat" "std:addFloat" "std:mulFloat" "std:negFloat"
-    "std:divFloat" "std:showFloat"
-    "std:eqFloat32" "std:ltFloat32" "std:addFloat32" "std:mulFloat32"
-    "std:negFloat32" "std:divFloat32" "std:showFloat32"
-    "std:eqInt8" "std:ltInt8" "std:addInt8" "std:mulInt8" "std:negInt8"
-    "std:divInt8" "std:modInt8" "std:showInt8"
-    "std:eqInt16" "std:ltInt16" "std:addInt16" "std:mulInt16" "std:negInt16"
-    "std:divInt16" "std:modInt16" "std:showInt16"
-    "std:eqInt32" "std:ltInt32" "std:addInt32" "std:mulInt32" "std:negInt32"
-    "std:divInt32" "std:modInt32" "std:showInt32"
-    "std:eqInt64" "std:ltInt64" "std:addInt64" "std:mulInt64" "std:negInt64"
-    "std:divInt64" "std:modInt64" "std:showInt64"
-    "std:eqUInt8" "std:ltUInt8" "std:addUInt8" "std:mulUInt8" "std:negUInt8"
-    "std:divUInt8" "std:modUInt8" "std:showUInt8"
-    "std:eqUInt16" "std:ltUInt16" "std:addUInt16" "std:mulUInt16" "std:negUInt16"
-    "std:divUInt16" "std:modUInt16" "std:showUInt16"
-    "std:eqUInt32" "std:ltUInt32" "std:addUInt32" "std:mulUInt32" "std:negUInt32"
-    "std:divUInt32" "std:modUInt32" "std:showUInt32"
-    "std:eqUInt64" "std:ltUInt64" "std:addUInt64" "std:mulUInt64" "std:negUInt64"
-    "std:divUInt64" "std:modUInt64" "std:showUInt64"
-    "std:floatFromInt" "std:float32FromInt" "std:float32ToFloat" "std:floatToFloat32"
-    "std:int8ToInt" "std:intToInt8" "std:int16ToInt" "std:intToInt16"
-    "std:int32ToInt" "std:intToInt32" "std:int64ToInt" "std:intToInt64"
-    "std:uint8ToInt" "std:intToUInt8" "std:uint16ToInt" "std:intToUInt16"
-    "std:uint32ToInt" "std:intToUInt32" "std:uint64ToInt" "std:intToUInt64"
-    "std:eqString" "std:ltString" "std:concatString" "std:formatFloatFixed"
-    "std:eqChar" "std:ltChar" "std:showChar"
-    "std:intParse" "std:floatParse" "std:floatFloor" "std:floatCeil"
-    "std:floatRound" "std:floatToBits" "std:bitsToFloat"
-    "std:seedFromInt" "std:seedNext"
-    "std:arrayFromVect" "std:arrayToVect" "std:arrayAt" "std:arrayModify"
-    "std:arraySlice"
-    "std:stringLength" "std:stringCharAt" "std:stringToChars" "std:stringFromChars"
-    "std:stringSubstring" "std:stringLines" "std:stringWords" "std:stringSplit"
-    "std:stringJoin" "std:stringTrim" "std:stringStartsWith" "std:stringEndsWith"
-    "std:stringToUpper" "std:stringToLower" "std:stringContains"
-    "std:charIsDigit" "std:charIsAlpha" "std:charIsSpace"
-    "std:charToUpper" "std:charToLower" "std:charToInt" "std:charFromInt"
-    "std:decPositive" "std:intMeasure" "std:intMeasureStep"
-    "std:plus" "std:mulNat" "std:eqNat" "std:lessNat" "std:natSub"
-    "std:natToInt" "std:finToInt" "std:integerToFin"
-    "std:half" "std:isOdd" "std:pred"))
+  (append
+   '("std:eqInt" "std:ltInt" "std:addInt" "std:mulInt" "std:negInt"
+     "std:divInt" "std:modInt" "std:showInt"
+     "std:eqFloat" "std:ltFloat" "std:addFloat" "std:mulFloat" "std:negFloat"
+     "std:divFloat" "std:showFloat"
+     "std:eqFloat32" "std:ltFloat32" "std:addFloat32" "std:mulFloat32"
+     "std:negFloat32" "std:divFloat32" "std:showFloat32"
+     "std:eqInt8" "std:ltInt8" "std:addInt8" "std:mulInt8" "std:negInt8"
+     "std:divInt8" "std:modInt8" "std:showInt8"
+     "std:eqInt16" "std:ltInt16" "std:addInt16" "std:mulInt16" "std:negInt16"
+     "std:divInt16" "std:modInt16" "std:showInt16"
+     "std:eqInt32" "std:ltInt32" "std:addInt32" "std:mulInt32" "std:negInt32"
+     "std:divInt32" "std:modInt32" "std:showInt32"
+     "std:eqInt64" "std:ltInt64" "std:addInt64" "std:mulInt64" "std:negInt64"
+     "std:divInt64" "std:modInt64" "std:showInt64"
+     "std:eqUInt8" "std:ltUInt8" "std:addUInt8" "std:mulUInt8" "std:negUInt8"
+     "std:divUInt8" "std:modUInt8" "std:showUInt8"
+     "std:eqUInt16" "std:ltUInt16" "std:addUInt16" "std:mulUInt16" "std:negUInt16"
+     "std:divUInt16" "std:modUInt16" "std:showUInt16"
+     "std:eqUInt32" "std:ltUInt32" "std:addUInt32" "std:mulUInt32" "std:negUInt32"
+     "std:divUInt32" "std:modUInt32" "std:showUInt32"
+     "std:eqUInt64" "std:ltUInt64" "std:addUInt64" "std:mulUInt64" "std:negUInt64"
+     "std:divUInt64" "std:modUInt64" "std:showUInt64"
+     "std:floatFromInt" "std:float32FromInt" "std:float32ToFloat" "std:floatToFloat32"
+     "std:int8ToInt" "std:intToInt8" "std:int16ToInt" "std:intToInt16"
+     "std:int32ToInt" "std:intToInt32" "std:int64ToInt" "std:intToInt64"
+     "std:uint8ToInt" "std:intToUInt8" "std:uint16ToInt" "std:intToUInt16"
+     "std:uint32ToInt" "std:intToUInt32" "std:uint64ToInt" "std:intToUInt64"
+     "std:eqString" "std:ltString" "std:concatString" "std:formatFloatFixed"
+     "std:eqChar" "std:ltChar" "std:showChar"
+     "std:intParse" "std:floatParse" "std:floatFloor" "std:floatCeil"
+     "std:floatRound" "std:floatToBits" "std:bitsToFloat"
+     "std:seedFromInt" "std:seedNext"
+     "std:arrayFromVect" "std:arrayToVect" "std:arrayAt" "std:arrayModify"
+     "std:arraySlice" "std:uint64ToFin" "std:natToFin" "std:prefetchArray"
+     "std:stringLength" "std:stringCharAt" "std:stringToChars" "std:stringFromChars"
+     "std:stringSubstring" "std:stringLines" "std:stringWords" "std:stringSplit"
+     "std:stringJoin" "std:stringTrim" "std:stringStartsWith" "std:stringEndsWith"
+     "std:stringToUpper" "std:stringToLower" "std:stringContains"
+     "std:charIsDigit" "std:charIsAlpha" "std:charIsSpace"
+     "std:charToUpper" "std:charToLower" "std:charToInt" "std:charFromInt"
+     "std:decPositive" "std:intMeasure" "std:intMeasureStep"
+     "std:plus" "std:mulNat" "std:eqNat" "std:lessNat" "std:natSub"
+     "std:natToInt" "std:finToInt" "std:integerToFin"
+     "std:half" "std:isOdd" "std:pred")
+   (loop for suffix in '("Int8" "Int16" "Int32" "Int64"
+                         "UInt8" "UInt16" "UInt32" "UInt64")
+         append (loop for prefix in '("bitAnd" "bitOr" "bitXor" "bitNot"
+                                      "shl" "shr" "rotl" "rotr"
+                                      "popcount" "clz" "ctz")
+                      collect (format nil "std:~A~A" prefix suffix)))
+   '("std:sarInt8" "std:sarInt16" "std:sarInt32" "std:sarInt64")))
 
 (defparameter *effect-oracle-ids*
   '("std:osStart" "std:osPrint" "std:osPrintLine" "std:osPrintErr"
@@ -186,12 +194,12 @@
 (defun test-packages-and-oracle-coverage ()
   (check "cir-prog package exists" (not (null (find-package :cir-prog))))
   (check "cir-rt package exists" (not (null (find-package :cir-rt))))
-  (check-equal "pure oracle inventory count" 163 (length *pure-oracle-ids*))
+  (check-equal "pure oracle inventory count" 258 (length *pure-oracle-ids*))
   (check-equal "effect oracle inventory count" 38 (length *effect-oracle-ids*))
   (let ((all-ids (append *pure-oracle-ids* *effect-oracle-ids*))
         (table (symbol-value (rt-sym "*ORACLE-DISPATCH-TABLE*"))))
-    (check-equal "total oracle inventory count" 201 (length all-ids))
-    (check-equal "dispatch table exact count" 201 (hash-table-count table))
+    (check-equal "total oracle inventory count" 296 (length all-ids))
+    (check-equal "dispatch table exact count" 296 (hash-table-count table))
     (dolist (id all-ids)
       (let* ((suffix (subseq id 4))
              (sym-name (string-upcase (concatenate 'string "OP-" suffix))))
@@ -416,6 +424,29 @@
   (check-equal "finToInt" 2 (rt-call "OP-FINTOINT" 5 2))
   (check-equal "integerToFin Some" 2 (aref (rt-call "CTOR-SLOTS" (rt-call "OP-INTEGERTOFIN" 2 5)) 0))
   (check-equal "integerToFin None" 0 (rt-call "CTOR-TAG" (rt-call "OP-INTEGERTOFIN" 5 5)))
+  (check-equal "uint64ToFin Some" 2 (aref (rt-call "CTOR-SLOTS" (rt-call "OP-UINT64TOFIN" 2 5)) 0))
+  (check-equal "uint64ToFin None" 0 (rt-call "CTOR-TAG" (rt-call "OP-UINT64TOFIN" 5 5)))
+  (check-equal "uint64ToFin big bound" (1- (ash 1 64))
+               (aref (rt-call "CTOR-SLOTS" (rt-call "OP-UINT64TOFIN" (1- (ash 1 64)) (ash 1 65))) 0))
+  (check-equal "natToFin Some" 3 (aref (rt-call "CTOR-SLOTS" (rt-call "OP-NATTOFIN" 3 5)) 0))
+  (check-equal "natToFin None" 0 (rt-call "CTOR-TAG" (rt-call "OP-NATTOFIN" 5 5)))
+  (check-equal "bitAndUInt8" #xA0 (rt-call "OP-BITANDUINT8" #xF0 #xAA))
+  (check-equal "bitNotInt8" -1 (rt-call "OP-BITNOTINT8" 0))
+  (check-equal "shlUInt8 OOB" 0 (rt-call "OP-SHLUINT8" 1 8))
+  (check-equal "shrInt8 logical" 127 (rt-call "OP-SHRINT8" -1 1))
+  (check-equal "sarInt8 neg" -64 (rt-call "OP-SARINT8" -128 1))
+  (check-equal "sarInt8 OOB neg" -1 (rt-call "OP-SARINT8" -128 8))
+  (check-equal "sarInt8 OOB pos" 0 (rt-call "OP-SARINT8" 127 100))
+  (check-equal "rotlUInt8" 3 (rt-call "OP-ROTLUINT8" #x81 1))
+  (check-equal "rotrUInt8" #xC0 (rt-call "OP-ROTRUINT8" #x81 1))
+  (check-equal "popcountInt8 -1" 8 (rt-call "OP-POPCOUNTINT8" -1))
+  (check-equal "clzUInt8 0" 8 (rt-call "OP-CLZUINT8" 0))
+  (check-equal "ctzUInt8 0" 8 (rt-call "OP-CTZUINT8" 0))
+  (check-equal "clzUInt64 0" 64 (rt-call "OP-CLZUINT64" 0))
+  (check-equal "ctzUInt64 0" 64 (rt-call "OP-CTZUINT64" 0))
+  (check "prefetchArray unit"
+         (eq (rt-val "+UNIT+")
+             (rt-call "OP-PREFETCHARRAY" (rt-call "MAKE-CIR-ARRAY" :data (vector 1 2)) 1)))
   (check-equal "half" 3 (rt-call "OP-HALF" 7))
   (check-equal "isOdd t" t (rt-call "OP-ISODD" 7))
   (check-equal "isOdd nil" nil (rt-call "OP-ISODD" 8))
