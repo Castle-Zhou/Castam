@@ -1,0 +1,1230 @@
+(defpackage #:cir-prog
+  (:use #:cl))
+
+(defpackage #:cir-rt
+  (:use #:cl)
+  (:export
+   ;; Constants and dynamic state
+   #:+unit+
+   #:+empty-slots+
+   #:+io+
+   #:+none+
+   #:+nil+
+   #:*semantics-versions*
+   #:*string-semantics*
+   #:*float-semantics*
+   #:*seed-semantics*
+   #:*cli-args*
+   #:*override-cli-args*
+   #:*exit-code*
+   #:*in-test-mode*
+   #:*oracle-dispatch-table*
+   ;; Error condition
+   #:cir-runtime-error
+   #:cir-runtime-error-message
+   ;; Core runtime structs and accessors
+   #:cir-array
+   #:make-cir-array
+   #:cir-array-p
+   #:cir-array-data
+   #:cir-ctor
+   #:make-ctor
+   #:cir-ctor-p
+   #:ctor-tag
+   #:ctor-name
+   #:ctor-unique-id
+   #:ctor-slots
+   #:cir-seed
+   #:make-cir-seed
+   #:cir-seed-p
+   #:cir-seed-state
+   #:cir-world
+   #:make-cir-world
+   #:cir-world-p
+   #:cir-world-state
+   #:cir-io
+   #:make-cir-io
+   #:cir-io-p
+   #:cir-reader
+   #:make-cir-reader
+   #:cir-reader-p
+   #:cir-reader-stream
+   #:cir-reader-standard-p
+   #:cir-reader-closed-p
+   #:cir-writer
+   #:make-cir-writer
+   #:cir-writer-p
+   #:cir-writer-stream
+   #:cir-writer-standard-p
+   #:cir-writer-closed-p
+   #:cir-global-cell
+   #:make-global-cell
+   #:cir-global-cell-p
+   #:force-global
+   ;; Runtime helpers
+   #:bits->float
+   #:codes->string
+   #:ctor-matches-p
+   #:release
+   #:match-failure
+   #:runtime-error
+   #:unsupported-foreign
+   #:format-value
+   #:default-cli-args
+   #:run-entry
+   #:call-oracle
+   ;; Pure oracles (163)
+   #:op-eqInt
+   #:op-ltInt
+   #:op-addInt
+   #:op-mulInt
+   #:op-negInt
+   #:op-divInt
+   #:op-modInt
+   #:op-showInt
+   #:op-eqFloat
+   #:op-ltFloat
+   #:op-addFloat
+   #:op-mulFloat
+   #:op-negFloat
+   #:op-divFloat
+   #:op-showFloat
+   #:op-eqFloat32
+   #:op-ltFloat32
+   #:op-addFloat32
+   #:op-mulFloat32
+   #:op-negFloat32
+   #:op-divFloat32
+   #:op-showFloat32
+   #:op-eqInt8
+   #:op-ltInt8
+   #:op-addInt8
+   #:op-mulInt8
+   #:op-negInt8
+   #:op-divInt8
+   #:op-modInt8
+   #:op-showInt8
+   #:op-eqInt16
+   #:op-ltInt16
+   #:op-addInt16
+   #:op-mulInt16
+   #:op-negInt16
+   #:op-divInt16
+   #:op-modInt16
+   #:op-showInt16
+   #:op-eqInt32
+   #:op-ltInt32
+   #:op-addInt32
+   #:op-mulInt32
+   #:op-negInt32
+   #:op-divInt32
+   #:op-modInt32
+   #:op-showInt32
+   #:op-eqInt64
+   #:op-ltInt64
+   #:op-addInt64
+   #:op-mulInt64
+   #:op-negInt64
+   #:op-divInt64
+   #:op-modInt64
+   #:op-showInt64
+   #:op-eqUInt8
+   #:op-ltUInt8
+   #:op-addUInt8
+   #:op-mulUInt8
+   #:op-negUInt8
+   #:op-divUInt8
+   #:op-modUInt8
+   #:op-showUInt8
+   #:op-eqUInt16
+   #:op-ltUInt16
+   #:op-addUInt16
+   #:op-mulUInt16
+   #:op-negUInt16
+   #:op-divUInt16
+   #:op-modUInt16
+   #:op-showUInt16
+   #:op-eqUInt32
+   #:op-ltUInt32
+   #:op-addUInt32
+   #:op-mulUInt32
+   #:op-negUInt32
+   #:op-divUInt32
+   #:op-modUInt32
+   #:op-showUInt32
+   #:op-eqUInt64
+   #:op-ltUInt64
+   #:op-addUInt64
+   #:op-mulUInt64
+   #:op-negUInt64
+   #:op-divUInt64
+   #:op-modUInt64
+   #:op-showUInt64
+   #:op-floatFromInt
+   #:op-float32FromInt
+   #:op-float32ToFloat
+   #:op-floatToFloat32
+   #:op-int8ToInt
+   #:op-intToInt8
+   #:op-int16ToInt
+   #:op-intToInt16
+   #:op-int32ToInt
+   #:op-intToInt32
+   #:op-int64ToInt
+   #:op-intToInt64
+   #:op-uint8ToInt
+   #:op-intToUInt8
+   #:op-uint16ToInt
+   #:op-intToUInt16
+   #:op-uint32ToInt
+   #:op-intToUInt32
+   #:op-uint64ToInt
+   #:op-intToUInt64
+   #:op-eqString
+   #:op-ltString
+   #:op-concatString
+   #:op-formatFloatFixed
+   #:op-eqChar
+   #:op-ltChar
+   #:op-showChar
+   #:op-intParse
+   #:op-floatParse
+   #:op-floatFloor
+   #:op-floatCeil
+   #:op-floatRound
+   #:op-floatToBits
+   #:op-bitsToFloat
+   #:op-seedFromInt
+   #:op-seedNext
+   #:op-arrayFromVect
+   #:op-arrayToVect
+   #:op-arrayAt
+   #:op-arrayModify
+   #:op-arraySlice
+   #:op-stringLength
+   #:op-stringCharAt
+   #:op-stringToChars
+   #:op-stringFromChars
+   #:op-stringSubstring
+   #:op-stringLines
+   #:op-stringWords
+   #:op-stringSplit
+   #:op-stringJoin
+   #:op-stringTrim
+   #:op-stringStartsWith
+   #:op-stringEndsWith
+   #:op-stringToUpper
+   #:op-stringToLower
+   #:op-stringContains
+   #:op-charIsDigit
+   #:op-charIsAlpha
+   #:op-charIsSpace
+   #:op-charToUpper
+   #:op-charToLower
+   #:op-charToInt
+   #:op-charFromInt
+   #:op-decPositive
+   #:op-intMeasure
+   #:op-intMeasureStep
+   #:op-plus
+   #:op-mulNat
+   #:op-eqNat
+   #:op-lessNat
+   #:op-natSub
+   #:op-natToInt
+   #:op-finToInt
+   #:op-integerToFin
+   #:op-half
+   #:op-isOdd
+   #:op-pred
+   ;; Sequential effect oracles (31)
+   #:op-osStart
+   #:op-osPrint
+   #:op-osPrintLine
+   #:op-osPrintErr
+   #:op-osPrintLineErr
+   #:op-osReadLine
+   #:op-osRandomInt
+   #:op-osExit
+   #:op-osExitWithCode
+   #:op-osExitFailure
+   #:op-osStdin
+   #:op-osStdout
+   #:op-osStderr
+   #:op-osOpenRead
+   #:op-osOpenWrite
+   #:op-osOpenAppend
+   #:op-osReadFile
+   #:op-osWriteFile
+   #:op-osAppendFile
+   #:op-osExists
+   #:op-osListDir
+   #:op-osGetEnv
+   #:op-osCurrentTimeMillis
+   #:op-readerReadLine
+   #:op-readerReadAll
+   #:op-readerReadAllLines
+   #:op-readerClose
+   #:op-writerWriteString
+   #:op-writerWriteLine
+   #:op-writerFlush
+   #:op-writerClose
+   ;; Concurrency oracles (7)
+   #:op-spawn
+   #:op-actorSend
+   #:op-actorStop
+   #:op-actorJoin
+   #:op-channel
+   #:op-channelSend
+   #:op-channelRecv))
+
+(in-package #:cir-rt)
+
+(define-condition cir-runtime-error (error)
+  ((message :initarg :message :reader cir-runtime-error-message))
+  (:report (lambda (condition stream)
+             (write-string (cir-runtime-error-message condition) stream))))
+
+(defun runtime-error (message)
+  (error 'cir-runtime-error :message message))
+
+(defun match-failure ()
+  (runtime-error "non-exhaustive case match"))
+
+(defun unsupported-foreign (ffi-id)
+  (runtime-error (concatenate 'string "unsupported foreign call: " ffi-id)))
+
+;; Versioned semantics parameters matching impl/cl/src/core/oracle-specs.lisp
+(defparameter *semantics-versions*
+  (list
+   (cons :string
+         (list :version :string-code-point-v1
+               :index-unit :code-point
+               :whitespace-char-codes (list 32 9 10 13)
+               :line-separator-code 10
+               :lines-strip-cr nil))
+   (cons :float
+         (list :version :ieee-binary64-v1
+               :display-nan "NaN"
+               :display-pos-inf "Infinity"
+               :display-neg-inf "-Infinity"
+               :fixed-format-control "~F"
+               :format-kind :round-trip-fixed
+               :parse-kind :exact-rational-round-nearest-even
+               :parse-overflow :none
+               :parse-underflow :subnormal-or-signed-zero
+               :non-finite-round-error :invalid-argument))
+   (cons :seed-prng
+         (list :version :splitmix64-v1
+               :mask #xFFFFFFFFFFFFFFFF
+               :gamma #x9E3779B97F4A7C15
+               :mult1 #xBF58476D1CE4E5B9
+               :mult2 #x94D049BB133111EB
+               :shift1 30
+               :shift2 27
+               :shift3 31
+               :result-mode :unsigned64))
+   (cons :io-random
+         (list :version :effect-random-v1
+               :interval :closed
+               :relation-to-seed :independent-effect))))
+
+(defparameter *string-semantics* (cdr (assoc :string *semantics-versions* :test #'eq)))
+(defparameter *float-semantics* (cdr (assoc :float *semantics-versions* :test #'eq)))
+(defparameter *seed-semantics* (cdr (assoc :seed-prng *semantics-versions* :test #'eq)))
+
+(defvar *cli-args* nil)
+(defvar *override-cli-args* :unbound)
+(defvar *exit-code* 0)
+(defvar *in-test-mode* nil)
+(defvar *rt-random-state* (make-random-state t))
+(defvar *oracle-dispatch-table* (make-hash-table :test #'equal))
+
+(defmacro define-rt-constant (name value-form)
+  `(defvar ,name ,value-form))
+
+(define-rt-constant +empty-slots+ (make-array 0))
+(define-rt-constant +unit+ +empty-slots+)
+
+(defstruct cir-array
+  (data +empty-slots+ :type simple-vector))
+
+(defstruct (cir-ctor
+            (:constructor make-ctor (tag name unique-id slots))
+            (:conc-name ctor-)
+            (:predicate cir-ctor-p))
+  tag
+  name
+  unique-id
+  (slots +empty-slots+ :type simple-vector))
+
+(declaim (inline make-ctor ctor-tag ctor-slots))
+
+(defstruct cir-seed
+  (state 0 :type integer))
+
+(defstruct cir-world
+  (state :ready :type keyword))
+
+(defstruct cir-io)
+
+(defstruct cir-reader
+  stream
+  (standard-p nil)
+  (closed-p nil))
+
+(defstruct cir-writer
+  stream
+  (standard-p nil)
+  (closed-p nil))
+
+(defstruct (cir-global-cell
+            (:constructor make-global-cell (name init-fn))
+            (:conc-name global-cell-)
+            (:predicate cir-global-cell-p))
+  name
+  init-fn
+  (state :uninitialized :type keyword)
+  (value nil))
+
+(defun force-global-slow (cell)
+  (ecase (global-cell-state cell)
+    (:ready (global-cell-value cell))
+    (:evaluating
+     (runtime-error (format nil "cyclic global initialization: ~A"
+                            (global-cell-name cell))))
+    (:uninitialized
+     (setf (global-cell-state cell) :evaluating)
+     (let ((completed nil))
+       (unwind-protect
+            (let ((result (funcall (global-cell-init-fn cell))))
+              (setf (global-cell-value cell) result
+                    (global-cell-state cell) :ready
+                    completed t)
+              result)
+         (unless completed
+           (setf (global-cell-state cell) :uninitialized)))))))
+
+(declaim (inline force-global))
+(defun force-global (cell)
+  (if (eq (global-cell-state cell) :ready)
+      (global-cell-value cell)
+      (force-global-slow cell)))
+
+(define-rt-constant +io+ (make-cir-io))
+(define-rt-constant +none+ (make-ctor 0 "None" nil +empty-slots+))
+(define-rt-constant +nil+ (make-ctor 1 "Nil" nil +empty-slots+))
+(define-rt-constant +eof+ (make-ctor 0 "Eof" nil +empty-slots+))
+(define-rt-constant +vect-nil+ (make-ctor nil "Nil" nil +empty-slots+))
+(define-rt-constant +yes-dec+ (make-ctor 1 "Yes" nil (vector +unit+)))
+(define-rt-constant +no-dec+ (make-ctor 0 "No" nil (vector +unit+)))
+
+;; Internal ADT constructors and converters
+
+(defun rt-some (value)
+  (make-ctor 1 "Some" nil (vector value)))
+
+(defun rt-ok (value)
+  (make-ctor 1 "Ok" nil (vector value)))
+
+(defun rt-err (err)
+  (make-ctor 0 "Err" nil (vector err)))
+
+(defun rt-cons (head tail)
+  (make-ctor 0 "Cons" nil (vector head tail)))
+
+(defun rt-list-from-cl (items)
+  (let ((acc +nil+))
+    (dolist (item (reverse items) acc)
+      (setf acc (rt-cons item acc)))))
+
+(defun cl-list-from-rt (value op-id)
+  (let ((items nil)
+        (current value))
+    (loop
+      (unless (cir-ctor-p current)
+        (runtime-error (format nil "expected List argument in ~A" op-id)))
+      (let ((tag (ctor-tag current))
+            (name (ctor-name current))
+            (slots (ctor-slots current)))
+        (cond
+          ((or (and name (string= name "Nil")) (equal tag 1))
+           (unless (zerop (length slots))
+             (runtime-error (format nil "malformed List Nil in ~A" op-id)))
+           (return (nreverse items)))
+          ((or (and name (string= name "Cons")) (equal tag 0))
+           (unless (= 2 (length slots))
+             (runtime-error (format nil "malformed List Cons in ~A" op-id)))
+           (push (svref slots 0) items)
+           (setf current (svref slots 1)))
+          (t
+           (runtime-error (format nil "expected List argument in ~A" op-id))))))))
+
+(defun rt-vect-from-vector (vec)
+  (let ((tail +vect-nil+))
+    (loop for index from (1- (length vec)) downto 0
+          do (setf tail (make-ctor nil "Cons" nil (vector (svref vec index) tail))))
+    tail))
+
+(defun vector-from-rt-vect (value)
+  (let ((items nil)
+        (current value))
+    (loop
+      (unless (cir-ctor-p current)
+        (runtime-error "expected Vect value"))
+      (let ((name (ctor-name current))
+            (slots (ctor-slots current)))
+        (cond
+          ((and name (string= name "Nil"))
+           (unless (zerop (length slots))
+             (runtime-error "malformed Vect Nil"))
+           (return (coerce (nreverse items) 'simple-vector)))
+          ((and name (string= name "Cons"))
+           (unless (= 2 (length slots))
+             (runtime-error "malformed Vect Cons"))
+           (push (svref slots 0) items)
+           (setf current (svref slots 1)))
+          (t
+           (runtime-error "expected Vect value")))))))
+
+(defun rt-io-error (io-name message)
+  (let ((tag (position io-name
+                       '("InvalidPath" "IoFailure" "NotFound" "PermissionDenied")
+                       :test #'string=)))
+    (unless tag
+      (runtime-error (format nil "unknown IOError constructor: ~A" io-name)))
+    (make-ctor tag io-name nil (vector message))))
+
+(defun rt-io-error-from-pr (err)
+  (rt-io-error (getf err :io-name) (getf err :message)))
+
+(defun rt-unit-result (err)
+  (if err
+      (rt-err (rt-io-error-from-pr err))
+      (rt-ok +unit+)))
+
+(defun rt-readline-from-stream (stream)
+  (multiple-value-bind (value err) (pr:read-line-from stream)
+    (cond
+      (err (make-ctor 1 "Failed" nil (vector (rt-io-error-from-pr err))))
+      ((eq value :eof) +eof+)
+      (t (make-ctor 2 "Line" nil (vector value))))))
+
+;; Literal, matching, release, and formatting helpers
+
+(defun bits->float (bits)
+  (multiple-value-bind (value err) (pr:bits-to-float bits)
+    (when err
+      (runtime-error (or (getf err :message) "bitsToFloat failed")))
+    value))
+
+(defun codes->string (codes)
+  (let* ((len (length codes))
+         (str (make-string len :element-type 'character)))
+    (loop for code in codes
+          for index from 0
+          do (setf (schar str index) (code-char code)))
+    str))
+
+(defun ctor-matches-p (scrutinee tag name unique-id)
+  (when (cir-ctor-p scrutinee)
+    (let ((scrutinee-uid (ctor-unique-id scrutinee)))
+      (or (and unique-id scrutinee-uid (equal unique-id scrutinee-uid))
+          (and (equal tag (ctor-tag scrutinee))
+               (or (null name)
+                   (null (ctor-name scrutinee))
+                   (string= name (ctor-name scrutinee))))))))
+
+(defun release (value)
+  (cond
+    ((cir-reader-p value)
+     (when (and (not (cir-reader-standard-p value))
+                (not (cir-reader-closed-p value)))
+       (ignore-errors (close (cir-reader-stream value)))
+       (setf (cir-reader-closed-p value) t))
+     nil)
+    ((cir-writer-p value)
+     (when (and (not (cir-writer-standard-p value))
+                (not (cir-writer-closed-p value)))
+       (ignore-errors (finish-output (cir-writer-stream value)))
+       (ignore-errors (close (cir-writer-stream value)))
+       (setf (cir-writer-closed-p value) t))
+     nil)
+    ((simple-vector-p value)
+     (loop for slot across value do (release slot))
+     nil)
+    ((cir-ctor-p value)
+     (loop for slot across (ctor-slots value) do (release slot))
+     nil)
+    ((cir-array-p value)
+     (loop for element across (cir-array-data value) do (release element))
+     nil)
+    (t nil)))
+
+(defun format-escaped-string (string)
+  (with-output-to-string (stream)
+    (write-char #\" stream)
+    (loop for character across string
+          do (case character
+               (#\" (write-string "\\\"" stream))
+               (#\\ (write-string "\\\\" stream))
+               (#\NewLine (write-string "\\n" stream))
+               (#\Return (write-string "\\r" stream))
+               (#\Tab (write-string "\\t" stream))
+               (#\Null (write-string "\\0" stream))
+               (otherwise (write-char character stream))))
+    (write-char #\" stream)))
+
+(defun format-escaped-char (character)
+  (with-output-to-string (stream)
+    (write-char #\' stream)
+    (case character
+      (#\' (write-string "\\'" stream))
+      (#\\ (write-string "\\\\" stream))
+      (#\NewLine (write-string "\\n" stream))
+      (#\Return (write-string "\\r" stream))
+      (#\Tab (write-string "\\t" stream))
+      (#\Null (write-string "\\0" stream))
+      (otherwise (write-char character stream)))
+    (write-char #\' stream)))
+
+(defun extract-list-elements (value)
+  (let ((current value)
+        (elements nil)
+        (count 0))
+    (loop
+      (unless (cir-ctor-p current)
+        (return (values nil nil)))
+      (let ((name (ctor-name current))
+            (slots (ctor-slots current)))
+        (cond
+          ((and name (string= name "Nil") (zerop (length slots)))
+           (return (values (nreverse elements) t)))
+          ((and name (string= name "Cons") (= 2 (length slots)))
+           ;; Cap matches impl/cl/src/runtime/oracle.lisp list formatting guard
+           (when (>= count 100000)
+             (return (values nil nil)))
+           (incf count)
+           (push (svref slots 0) elements)
+           (setf current (svref slots 1)))
+          (t
+           (return (values nil nil))))))))
+
+(defun format-value (value)
+  (typecase value
+    (integer (format nil "~D" value))
+    (float (pr:format-float value *float-semantics*))
+    (string (format-escaped-string value))
+    (character (format-escaped-char value))
+    (null "False")
+    ((eql t) "True")
+    (simple-vector
+     (format nil "{~{~A~^, ~}}" (map 'list #'format-value value)))
+    (cir-array
+     (format nil "[~{~A~^, ~}]"
+             (map 'list #'format-value (cir-array-data value))))
+    (cir-ctor
+     (let ((unique-id (ctor-unique-id value))
+           (name (ctor-name value))
+           (slots (ctor-slots value)))
+       (cond
+         ((equal unique-id "std:True") "True")
+         ((equal unique-id "std:False") "False")
+         (t
+          (multiple-value-bind (elements ok) (extract-list-elements value)
+            (cond
+              (ok (format nil "[~{~A~^, ~}]" (mapcar #'format-value elements)))
+              ((zerop (length slots)) (or name (princ-to-string (ctor-tag value))))
+              (t (format nil "~A(~{~A~^, ~})"
+                         (or name (ctor-tag value))
+                         (map 'list #'format-value slots)))))))))
+    (cir-seed (format nil "#<seed ~D>" (cir-seed-state value)))
+    (cir-io "#<io>")
+    (cir-reader "#<reader>")
+    (cir-writer "#<writer>")
+    (cir-world "#<handle>")
+    (function "#<function>")
+    (t (runtime-error (format nil "cannot format unknown runtime value: ~S" value)))))
+
+;; Entry point and dynamic oracle dispatch
+
+(defun default-cli-args ()
+  (if (eq *override-cli-args* :unbound)
+      (rest sb-ext:*posix-argv*)
+      *override-cli-args*))
+
+(defun run-entry (entry-fn entry-kind args)
+  (let ((exit-code 0))
+    (handler-case
+        (ecase entry-kind
+          (:osworld
+           (let ((*cli-args* args)
+                 (*exit-code* 0))
+             (funcall entry-fn (make-cir-world :state :ready))
+             (finish-output *standard-output*)
+             (finish-output *error-output*)
+             (setf exit-code *exit-code*)))
+          ((:zero nil)
+           (let ((result (funcall entry-fn)))
+             (write-string (format-value result) *standard-output*)
+             (terpri *standard-output*)
+             (finish-output *standard-output*)
+             (finish-output *error-output*)
+             (setf exit-code 0))))
+      (cir-runtime-error (condition)
+        (when *in-test-mode*
+          (error condition))
+        (format *error-output* "~A~%" (cir-runtime-error-message condition))
+        (finish-output *error-output*)
+        (setf exit-code 1))
+      (error (condition)
+        (when *in-test-mode*
+          (error condition))
+        (format *error-output* "~A~%" condition)
+        (finish-output *error-output*)
+        (setf exit-code 1)))
+    (if *in-test-mode*
+        exit-code
+        (sb-ext:exit :code exit-code))))
+
+(defun call-oracle (id args)
+  (let ((fn (gethash id *oracle-dispatch-table*)))
+    (unless fn
+      (runtime-error (format nil "unknown oracle: ~A" id)))
+    (apply fn args)))
+
+;; Primitive-runtime bridge helpers (table lookup happens once at load time)
+
+(defun fetch-pr-fn (id)
+  (let ((entry (gethash id pr:*primitive-runtime-ops*)))
+    (unless entry
+      (error "missing primitive-runtime op: ~A" id))
+    (pr:primitive-op-fn entry)))
+
+(defun check-pr-err (err id)
+  (when err
+    (runtime-error (or (getf err :message)
+                       (format nil "primitive error in ~A" id)))))
+
+(defun wrap-pr-maybe (value)
+  (if (eq (first value) :some)
+      (rt-some (second value))
+      +none+))
+
+(defun wrap-pr-maybe-array (value)
+  (if (eq (first value) :some)
+      (rt-some (make-cir-array :data (second value)))
+      +none+))
+
+(defmacro register-oracle (id fn-name)
+  `(setf (gethash ,id *oracle-dispatch-table*) #',fn-name))
+
+(defmacro define-pr-op (fn-name id (&rest params)
+                        &key domain check-err (wrap :none) arg-forms)
+  (let* ((fn-var (intern (format nil "*PR-~A*" (symbol-name fn-name)) :cir-rt))
+         (sem-form (ecase domain
+                     (:float '*float-semantics*)
+                     (:string '*string-semantics*)
+                     (:seed-prng '*seed-semantics*)
+                     ((nil) nil)))
+         (call-args (or arg-forms params))
+         (result-form (ecase wrap
+                        (:none 'val)
+                        (:bool '(not (null val)))
+                        (:maybe '(wrap-pr-maybe val))
+                        (:char-list '(rt-list-from-cl val))
+                        (:string-list '(rt-list-from-cl val))
+                        (:seed '(make-cir-seed :state val))
+                        (:seed-next '(vector (first val)
+                                      (make-cir-seed :state (second val))))
+                        (:array '(make-cir-array :data val))
+                        (:maybe-array '(wrap-pr-maybe-array val)))))
+    `(progn
+       (defvar ,fn-var (fetch-pr-fn ,id))
+       (defun ,fn-name ,params
+         (multiple-value-bind (val err)
+             (funcall (the function ,fn-var) (list ,@call-args) ,sem-form)
+           ,(if check-err
+                `(check-pr-err err ,id)
+                `(declare (ignore err)))
+           ,result-form))
+       (register-oracle ,id ,fn-name))))
+
+;; Hot-path inline pure oracles
+
+(declaim (inline op-addInt op-mulInt op-negInt op-eqInt op-ltInt
+                 op-plus op-mulNat op-natSub op-eqNat op-lessNat
+                 op-natToInt op-finToInt op-half op-isOdd op-intMeasure
+                 op-eqChar op-ltChar op-eqString op-ltString
+                 op-concatString op-stringLength))
+
+(defun op-addInt (a b) (+ a b))
+(defun op-mulInt (a b) (* a b))
+(defun op-negInt (a) (- a))
+(defun op-eqInt (a b) (not (null (= a b))))
+(defun op-ltInt (a b) (not (null (< a b))))
+(defun op-plus (a b) (+ a b))
+(defun op-mulNat (a b) (* a b))
+(defun op-natSub (a b) (let ((diff (- a b))) (if (> diff 0) diff 0)))
+(defun op-eqNat (a b) (not (null (= a b))))
+(defun op-lessNat (a b) (not (null (< a b))))
+(defun op-natToInt (n) n)
+(defun op-finToInt (bound fi) (if (zerop bound) 0 fi))
+(defun op-half (n) (truncate n 2))
+(defun op-isOdd (n) (oddp n))
+(defun op-intMeasure (n) (if (> n 0) n 0))
+(defun op-eqChar (a b) (not (null (char= a b))))
+(defun op-ltChar (a b) (not (null (char< a b))))
+(defun op-eqString (a b) (not (null (string= a b))))
+(defun op-ltString (a b) (not (null (string< a b))))
+(defun op-concatString (a b) (concatenate 'string a b))
+(defun op-stringLength (s) (length s))
+
+(register-oracle "std:addInt" op-addInt)
+(register-oracle "std:mulInt" op-mulInt)
+(register-oracle "std:negInt" op-negInt)
+(register-oracle "std:eqInt" op-eqInt)
+(register-oracle "std:ltInt" op-ltInt)
+(register-oracle "std:plus" op-plus)
+(register-oracle "std:mulNat" op-mulNat)
+(register-oracle "std:natSub" op-natSub)
+(register-oracle "std:eqNat" op-eqNat)
+(register-oracle "std:lessNat" op-lessNat)
+(register-oracle "std:natToInt" op-natToInt)
+(register-oracle "std:finToInt" op-finToInt)
+(register-oracle "std:half" op-half)
+(register-oracle "std:isOdd" op-isOdd)
+(register-oracle "std:intMeasure" op-intMeasure)
+(register-oracle "std:eqChar" op-eqChar)
+(register-oracle "std:ltChar" op-ltChar)
+(register-oracle "std:eqString" op-eqString)
+(register-oracle "std:ltString" op-ltString)
+(register-oracle "std:concatString" op-concatString)
+(register-oracle "std:stringLength" op-stringLength)
+
+;; Remaining integer, float, and fixed-width numeric oracles
+
+(define-pr-op op-divInt "std:divInt" (a b) :check-err t)
+(define-pr-op op-modInt "std:modInt" (a b) :check-err t)
+(define-pr-op op-showInt "std:showInt" (a))
+
+(defmacro define-float-family (suffix)
+  (let ((op-eq (intern (format nil "OP-EQ~A" (string-upcase suffix)) :cir-rt))
+        (op-lt (intern (format nil "OP-LT~A" (string-upcase suffix)) :cir-rt))
+        (op-add (intern (format nil "OP-ADD~A" (string-upcase suffix)) :cir-rt))
+        (op-mul (intern (format nil "OP-MUL~A" (string-upcase suffix)) :cir-rt))
+        (op-neg (intern (format nil "OP-NEG~A" (string-upcase suffix)) :cir-rt))
+        (op-div (intern (format nil "OP-DIV~A" (string-upcase suffix)) :cir-rt))
+        (op-show (intern (format nil "OP-SHOW~A" (string-upcase suffix)) :cir-rt)))
+    `(progn
+       (define-pr-op ,op-eq ,(format nil "std:eq~A" suffix) (a b) :domain :float :wrap :bool)
+       (define-pr-op ,op-lt ,(format nil "std:lt~A" suffix) (a b) :domain :float :wrap :bool)
+       (define-pr-op ,op-add ,(format nil "std:add~A" suffix) (a b) :domain :float)
+       (define-pr-op ,op-mul ,(format nil "std:mul~A" suffix) (a b) :domain :float)
+       (define-pr-op ,op-neg ,(format nil "std:neg~A" suffix) (a) :domain :float)
+       (define-pr-op ,op-div ,(format nil "std:div~A" suffix) (a b) :domain :float)
+       (define-pr-op ,op-show ,(format nil "std:show~A" suffix) (a) :domain :float))))
+
+(define-float-family "Float")
+(define-float-family "Float32")
+
+(defmacro define-fixed-int-family (suffix)
+  (let ((upper (string-upcase suffix))
+        (lower (string-downcase suffix)))
+    `(progn
+       (define-pr-op ,(intern (format nil "OP-EQ~A" upper) :cir-rt)
+           ,(format nil "std:eq~A" suffix) (a b) :wrap :bool)
+       (define-pr-op ,(intern (format nil "OP-LT~A" upper) :cir-rt)
+           ,(format nil "std:lt~A" suffix) (a b) :wrap :bool)
+       (define-pr-op ,(intern (format nil "OP-ADD~A" upper) :cir-rt)
+           ,(format nil "std:add~A" suffix) (a b))
+       (define-pr-op ,(intern (format nil "OP-MUL~A" upper) :cir-rt)
+           ,(format nil "std:mul~A" suffix) (a b))
+       (define-pr-op ,(intern (format nil "OP-NEG~A" upper) :cir-rt)
+           ,(format nil "std:neg~A" suffix) (a))
+       (define-pr-op ,(intern (format nil "OP-DIV~A" upper) :cir-rt)
+           ,(format nil "std:div~A" suffix) (a b) :check-err t)
+       (define-pr-op ,(intern (format nil "OP-MOD~A" upper) :cir-rt)
+           ,(format nil "std:mod~A" suffix) (a b) :check-err t)
+       (define-pr-op ,(intern (format nil "OP-SHOW~A" upper) :cir-rt)
+           ,(format nil "std:show~A" suffix) (a))
+       (define-pr-op ,(intern (format nil "OP-~ATOINT" upper) :cir-rt)
+           ,(format nil "std:~AToInt" lower) (a))
+       (define-pr-op ,(intern (format nil "OP-INTTO~A" upper) :cir-rt)
+           ,(format nil "std:intTo~A" suffix) (a)))))
+
+(define-fixed-int-family "Int8")
+(define-fixed-int-family "Int16")
+(define-fixed-int-family "Int32")
+(define-fixed-int-family "Int64")
+(define-fixed-int-family "UInt8")
+(define-fixed-int-family "UInt16")
+(define-fixed-int-family "UInt32")
+(define-fixed-int-family "UInt64")
+
+(define-pr-op op-floatFromInt "std:floatFromInt" (a))
+(define-pr-op op-float32FromInt "std:float32FromInt" (a))
+(define-pr-op op-float32ToFloat "std:float32ToFloat" (a))
+(define-pr-op op-floatToFloat32 "std:floatToFloat32" (a))
+
+;; Parsing, rounding, formatting, bitcasts, char, string, array, and seed oracles
+
+(define-pr-op op-formatFloatFixed "std:formatFloatFixed" (f digits) :domain :float)
+(define-pr-op op-showChar "std:showChar" (c))
+(define-pr-op op-intParse "std:intParse" (s) :wrap :maybe)
+(define-pr-op op-floatParse "std:floatParse" (s) :domain :float :wrap :maybe)
+(define-pr-op op-floatFloor "std:floatFloor" (f) :domain :float :check-err t)
+(define-pr-op op-floatCeil "std:floatCeil" (f) :domain :float :check-err t)
+(define-pr-op op-floatRound "std:floatRound" (f) :domain :float :check-err t)
+(define-pr-op op-floatToBits "std:floatToBits" (f) :domain :float :check-err t)
+
+(defun op-bitsToFloat (bits)
+  (bits->float bits))
+(register-oracle "std:bitsToFloat" op-bitsToFloat)
+
+(define-pr-op op-seedFromInt "std:seedFromInt" (n) :domain :seed-prng :wrap :seed)
+(define-pr-op op-seedNext "std:seedNext" (seed)
+  :domain :seed-prng
+  :wrap :seed-next
+  :arg-forms ((cir-seed-state seed)))
+
+(defun op-arrayFromVect (vect)
+  (make-cir-array :data (vector-from-rt-vect vect)))
+(register-oracle "std:arrayFromVect" op-arrayFromVect)
+
+(defun op-arrayToVect (arr)
+  (rt-vect-from-vector (cir-array-data arr)))
+(register-oracle "std:arrayToVect" op-arrayToVect)
+
+(define-pr-op op-arrayAt "std:arrayAt" (arr idx)
+  :check-err t
+  :arg-forms ((cir-array-data arr) idx))
+(define-pr-op op-arrayModify "std:arrayModify" (arr idx val)
+  :check-err t
+  :wrap :array
+  :arg-forms ((cir-array-data arr) idx val))
+(define-pr-op op-arraySlice "std:arraySlice" (bound arr start count)
+  :wrap :maybe-array
+  :arg-forms (bound (cir-array-data arr) start count))
+
+(define-pr-op op-stringCharAt "std:stringCharAt" (s idx) :wrap :maybe)
+(define-pr-op op-stringToChars "std:stringToChars" (s) :wrap :char-list)
+(define-pr-op op-stringFromChars "std:stringFromChars" (chars)
+  :arg-forms ((cl-list-from-rt chars "std:stringFromChars")))
+(define-pr-op op-stringSubstring "std:stringSubstring" (s start count))
+(define-pr-op op-stringLines "std:stringLines" (s) :domain :string :wrap :string-list)
+(define-pr-op op-stringWords "std:stringWords" (s) :domain :string :wrap :string-list)
+(define-pr-op op-stringSplit "std:stringSplit" (s sep) :wrap :string-list)
+(define-pr-op op-stringJoin "std:stringJoin" (parts sep)
+  :arg-forms ((cl-list-from-rt parts "std:stringJoin") sep))
+(define-pr-op op-stringTrim "std:stringTrim" (s) :domain :string)
+(define-pr-op op-stringStartsWith "std:stringStartsWith" (s prefix) :wrap :bool)
+(define-pr-op op-stringEndsWith "std:stringEndsWith" (s suffix) :wrap :bool)
+(define-pr-op op-stringToUpper "std:stringToUpper" (s))
+(define-pr-op op-stringToLower "std:stringToLower" (s))
+(define-pr-op op-stringContains "std:stringContains" (s needle) :wrap :bool)
+
+(define-pr-op op-charIsDigit "std:charIsDigit" (c) :wrap :bool)
+(define-pr-op op-charIsAlpha "std:charIsAlpha" (c) :wrap :bool)
+(define-pr-op op-charIsSpace "std:charIsSpace" (c) :domain :string :wrap :bool)
+(define-pr-op op-charToUpper "std:charToUpper" (c))
+(define-pr-op op-charToLower "std:charToLower" (c))
+(define-pr-op op-charToInt "std:charToInt" (c))
+(define-pr-op op-charFromInt "std:charFromInt" (code) :wrap :maybe)
+
+(defun op-decPositive (n)
+  (if (plusp n) +yes-dec+ +no-dec+))
+(register-oracle "std:decPositive" op-decPositive)
+
+(defun op-intMeasureStep (n)
+  (declare (ignore n))
+  +unit+)
+(register-oracle "std:intMeasureStep" op-intMeasureStep)
+
+(defun op-integerToFin (idx bound)
+  (if (and (>= idx 0) (< idx bound))
+      (rt-some idx)
+      +none+))
+(register-oracle "std:integerToFin" op-integerToFin)
+
+(defun op-pred (n)
+  (if (zerop n)
+      +none+
+      (rt-some (1- n))))
+(register-oracle "std:pred" op-pred)
+
+;; Effect validation helpers
+
+(defun require-io (value)
+  (unless (cir-io-p value)
+    (runtime-error "expected IO token"))
+  value)
+
+(defun require-world (value expected-state)
+  (unless (and (cir-world-p value)
+               (eq (cir-world-state value) expected-state))
+    (runtime-error (format nil "expected OSWorld in state ~S" expected-state)))
+  value)
+
+(defun require-open-reader (value)
+  (unless (cir-reader-p value)
+    (runtime-error "expected Reader handle"))
+  (when (cir-reader-closed-p value)
+    (runtime-error "use after release"))
+  value)
+
+(defun require-open-writer (value)
+  (unless (cir-writer-p value)
+    (runtime-error "expected Writer handle"))
+  (when (cir-writer-closed-p value)
+    (runtime-error "use after release"))
+  value)
+
+;; Sequential effect oracles (31)
+
+(defun op-osStart (world)
+  (require-world world :ready)
+  (vector (make-cir-world :state :running)
+          +io+
+          (rt-list-from-cl *cli-args*)))
+(register-oracle "std:osStart" op-osStart)
+
+(defun op-osPrint (text io)
+  (require-io io)
+  (pr:write-and-flush text *standard-output* nil)
+  (vector +unit+ io))
+(register-oracle "std:osPrint" op-osPrint)
+
+(defun op-osPrintLine (text io)
+  (require-io io)
+  (pr:write-and-flush text *standard-output* t)
+  (vector +unit+ io))
+(register-oracle "std:osPrintLine" op-osPrintLine)
+
+(defun op-osPrintErr (text io)
+  (require-io io)
+  (pr:write-and-flush text *error-output* nil)
+  (vector +unit+ io))
+(register-oracle "std:osPrintErr" op-osPrintErr)
+
+(defun op-osPrintLineErr (text io)
+  (require-io io)
+  (pr:write-and-flush text *error-output* t)
+  (vector +unit+ io))
+(register-oracle "std:osPrintLineErr" op-osPrintLineErr)
+
+(defun op-osReadLine (io)
+  (require-io io)
+  (vector (rt-readline-from-stream *standard-input*) io))
+(register-oracle "std:osReadLine" op-osReadLine)
+
+(defun op-osRandomInt (lo hi io)
+  (require-io io)
+  (multiple-value-bind (value err) (pr:random-int-in-range lo hi *rt-random-state*)
+    (check-pr-err err "std:osRandomInt")
+    (vector value io)))
+(register-oracle "std:osRandomInt" op-osRandomInt)
+
+(defun op-osExit (world io)
+  (require-world world :running)
+  (require-io io)
+  (setf *exit-code* 0)
+  (make-cir-world :state :done))
+(register-oracle "std:osExit" op-osExit)
+
+(defun op-osExitWithCode (world code io)
+  (require-world world :running)
+  (require-io io)
+  (check-pr-err (pr:exit-code-error :exit code) "std:osExitWithCode")
+  (setf *exit-code* code)
+  (make-cir-world :state :done))
+(register-oracle "std:osExitWithCode" op-osExitWithCode)
+
+(defun op-osExitFailure (world code io)
+  (require-world world :running)
+  (require-io io)
+  (check-pr-err (pr:exit-code-error :exit-failure code) "std:osExitFailure")
+  (setf *exit-code* code)
+  (make-cir-world :state :done))
+(register-oracle "std:osExitFailure" op-osExitFailure)
+
+(defun op-osStdin (io)
+  (require-io io)
+  (vector (make-cir-reader :stream *standard-input* :standard-p t :closed-p nil) io))
+(register-oracle "std:osStdin" op-osStdin)
+
+(defun op-osStdout (io)
+  (require-io io)
+  (vector (make-cir-writer :stream *standard-output* :standard-p t :closed-p nil) io))
+(register-oracle "std:osStdout" op-osStdout)
+
+(defun op-osStderr (io)
+  (require-io io)
+  (vector (make-cir-writer :stream *error-output* :standard-p t :closed-p nil) io))
+(register-oracle "std:osStderr" op-osStderr)
+
+(defun op-osOpenRead (path io)
+  (require-io io)
+  (multiple-value-bind (stream err) (pr:open-reader path)
+    (vector (if err
+                (make-ctor 0 "OpenReaderFailed" nil (vector (rt-io-error-from-pr err)))
+                (make-ctor 1 "OpenedReader" nil
+                           (vector (make-cir-reader :stream stream))))
+            io)))
+(register-oracle "std:osOpenRead" op-osOpenRead)
+
+(defun op-osOpenWrite (path io)
+  (require-io io)
+  (multiple-value-bind (stream err) (pr:open-writer path nil)
+    (vector (if err
+                (make-ctor 0 "OpenWriterFailed" nil (vector (rt-io-error-from-pr err)))
+                (make-ctor 1 "OpenedWriter" nil
+                           (vector (make-cir-writer :stream stream))))
+            io)))
+(register-oracle "std:osOpenWrite" op-osOpenWrite)
+
+(defun op-osOpenAppend (path io)
+  (require-io io)
+  (multiple-value-bind (stream err) (pr:open-writer path t)
+    (vector (if err
+                (make-ctor 0 "OpenWriterFailed" nil (vector (rt-io-error-from-pr err)))
+                (make-ctor 1 "OpenedWriter" nil
+                           (vector (make-cir-writer :stream stream))))
+            io)))
+(register-oracle "std:osOpenAppend" op-osOpenAppend)
+
+(defun op-osReadFile (path io)
+  (require-io io)
+  (multiple-value-bind (text err) (pr:read-file-string path)
+    (vector (if err (rt-err (rt-io-error-from-pr err)) (rt-ok text)) io)))
+(register-oracle "std:osReadFile" op-osReadFile)
+
+(defun op-osWriteFile (path content io)
+  (require-io io)
+  (multiple-value-bind (value err) (pr:write-file-string path content nil)
+    (declare (ignore value))
+    (vector (rt-unit-result err) io)))
+(register-oracle "std:osWriteFile" op-osWriteFile)
+
+(defun op-osAppendFile (path content io)
+  (require-io io)
+  (multiple-value-bind (value err) (pr:write-file-string path content t)
+    (declare (ignore value))
+    (vector (rt-unit-result err) io)))
+(register-oracle "std:osAppendFile" op-osAppendFile)
+
+(defun op-osExists (path io)
+  (require-io io)
+  (multiple-value-bind (exists err) (pr:path-exists-p path)
+    (vector (if err (rt-err (rt-io-error-from-pr err)) (rt-ok exists)) io)))
+(register-oracle "std:osExists" op-osExists)
+
+(defun op-osListDir (path io)
+  (require-io io)
+  (multiple-value-bind (names err) (pr:list-directory-names path)
+    (vector (if err
+                (rt-err (rt-io-error-from-pr err))
+                (rt-ok (rt-list-from-cl names)))
+            io)))
+(register-oracle "std:osListDir" op-osListDir)
+
+(defun op-osGetEnv (name io)
+  (require-io io)
+  (multiple-value-bind (value ok) (pr:get-env name)
+    (vector (if ok (rt-some value) +none+) io)))
+(register-oracle "std:osGetEnv" op-osGetEnv)
+
+(defun op-osCurrentTimeMillis (io)
+  (require-io io)
+  (vector (pr:current-time-millis) io))
+(register-oracle "std:osCurrentTimeMillis" op-osCurrentTimeMillis)
+
+(defun op-readerReadLine (reader io)
+  (require-open-reader reader)
+  (require-io io)
+  (vector (rt-readline-from-stream (cir-reader-stream reader)) reader io))
+(register-oracle "std:readerReadLine" op-readerReadLine)
+
+(defun op-readerReadAll (reader io)
+  (require-open-reader reader)
+  (require-io io)
+  (multiple-value-bind (text err) (pr:read-all-from (cir-reader-stream reader))
+    (vector (if err (rt-err (rt-io-error-from-pr err)) (rt-ok text)) reader io)))
+(register-oracle "std:readerReadAll" op-readerReadAll)
+
+(defun op-readerReadAllLines (reader io)
+  (require-open-reader reader)
+  (require-io io)
+  (multiple-value-bind (lines err)
+      (pr:read-all-lines-from (cir-reader-stream reader))
+    (vector (if err
+                (rt-err (rt-io-error-from-pr err))
+                (rt-ok (rt-list-from-cl lines)))
+            reader io)))
+(register-oracle "std:readerReadAllLines" op-readerReadAllLines)
+
+(defun op-readerClose (reader io)
+  (require-open-reader reader)
+  (require-io io)
+  (multiple-value-bind (closed err)
+      (pr:close-reader-stream (cir-reader-stream reader)
+                              (cir-reader-standard-p reader)
+                              (cir-reader-closed-p reader))
+    (setf (cir-reader-closed-p reader) closed)
+    (vector (rt-unit-result err) io)))
+(register-oracle "std:readerClose" op-readerClose)
+
+(defun op-writerWriteString (writer text io)
+  (require-open-writer writer)
+  (require-io io)
+  (multiple-value-bind (value err)
+      (pr:write-string-to text (cir-writer-stream writer) nil)
+    (declare (ignore value))
+    (vector (rt-unit-result err) writer io)))
+(register-oracle "std:writerWriteString" op-writerWriteString)
+
+(defun op-writerWriteLine (writer text io)
+  (require-open-writer writer)
+  (require-io io)
+  (multiple-value-bind (value err)
+      (pr:write-string-to text (cir-writer-stream writer) t)
+    (declare (ignore value))
+    (vector (rt-unit-result err) writer io)))
+(register-oracle "std:writerWriteLine" op-writerWriteLine)
+
+(defun op-writerFlush (writer io)
+  (require-open-writer writer)
+  (require-io io)
+  (multiple-value-bind (value err)
+      (pr:flush-stream (cir-writer-stream writer))
+    (declare (ignore value))
+    (vector (rt-unit-result err) writer io)))
+(register-oracle "std:writerFlush" op-writerFlush)
+
+(defun op-writerClose (writer io)
+  (require-open-writer writer)
+  (require-io io)
+  (multiple-value-bind (closed err)
+      (pr:close-writer-stream (cir-writer-stream writer)
+                              (cir-writer-standard-p writer)
+                              (cir-writer-closed-p writer))
+    (setf (cir-writer-closed-p writer) closed)
+    (vector (rt-unit-result err) io)))
+(register-oracle "std:writerClose" op-writerClose)
+
+;; Concurrency oracles (7, intentionally unsupported in the sequential runtime)
+
+(defmacro define-unsupported-concurrency-oracle (fn-name id)
+  `(progn
+     (defun ,fn-name (&rest args)
+       (declare (ignore args))
+       (runtime-error ,(concatenate 'string "unsupported concurrency oracle: " id)))
+     (register-oracle ,id ,fn-name)))
+
+(define-unsupported-concurrency-oracle op-spawn "std:spawn")
+(define-unsupported-concurrency-oracle op-actorSend "std:actorSend")
+(define-unsupported-concurrency-oracle op-actorStop "std:actorStop")
+(define-unsupported-concurrency-oracle op-actorJoin "std:actorJoin")
+(define-unsupported-concurrency-oracle op-channel "std:channel")
+(define-unsupported-concurrency-oracle op-channelSend "std:channelSend")
+(define-unsupported-concurrency-oracle op-channelRecv "std:channelRecv")
