@@ -327,12 +327,66 @@
      (dolist (idx (erased-wf-rec-indices term))
        (export-erased-collect-oracle-ids-from-term idx ops record-fn)))))
 
-(defun export-erased-collect-oracles (erased-program &optional global-env)
+(defun export-erased-ffi-entry-p (entry)
+  (and (consp entry)
+       (stringp (car entry))
+       (consp (cdr entry))
+       (stringp (getf (cdr entry) :symbol))))
+
+(defun export-erased-ffi-descriptor->sexpr (descriptor)
+  (declare (notinline ffi-object-p))
+  (cond
+    ((stringp descriptor) descriptor)
+    ((and (consp descriptor)
+          (eq (first descriptor) :handle)
+          (stringp (second descriptor)))
+     (list :handle (second descriptor)))
+    ((ffi-object-p descriptor)
+     (let ((handle (ffi-object-get descriptor "handle")))
+       (if (stringp handle)
+           (list :handle handle)
+           (princ-to-string descriptor))))
+    (t (princ-to-string descriptor))))
+
+(defun export-erased-collect-ffi (erased-program)
+  (let ((seen (make-hash-table :test #'equal))
+        (result nil))
+    (dolist (entry (erased-program-oracles erased-program))
+      (when (export-erased-ffi-entry-p entry)
+        (let* ((id (car entry))
+               (binding (cdr entry)))
+          (unless (gethash id seen)
+            (setf (gethash id seen) t)
+            (let ((lib-name (or (getf binding :library-name)
+                                (getf binding :library)
+                                ""))
+                  (symbol (or (getf binding :symbol) ""))
+                  (abi (or (getf binding :abi) ""))
+                  (purity (or (getf binding :purity) ""))
+                  (args (mapcar #'export-erased-ffi-descriptor->sexpr
+                                (getf binding :args)))
+                  (res (export-erased-ffi-descriptor->sexpr
+                        (getf binding :result)))
+                  (failure (or (getf binding :failure) "")))
+              (push (list :ffi-oracle
+                          id
+                          lib-name
+                          symbol
+                          abi
+                          purity
+                          args
+                          res
+                          failure)
+                    result))))))
+    (values (nreverse result) seen)))
+
+(defun export-erased-collect-oracles (erased-program &optional global-env exclude-ids)
   (let ((ops castam-primitive-runtime:*primitive-runtime-ops*)
         (seen (make-hash-table :test #'equal))
         (result nil))
     (flet ((record (id)
-             (unless (gethash id seen)
+             (unless (or (and exclude-ids (gethash id exclude-ids))
+                         (gethash id seen))
                (setf (gethash id seen) t)
                (let ((op (export-erased-lookup-primitive-op ops id))
                      (spec (export-erased-lookup-builtin-oracle-spec id)))
@@ -452,36 +506,38 @@
                (id (core-definition-id def)))
           (unless (gethash id def-table)
             (setf (gethash id def-table) def)))))
-    (list :erased-program
-          (list :version *erased-export-schema-version*)
-          (list :entry entry)
-          (list :entry-kind (export-erased-entry-kind checked-program entry))
-          (list :oracles (export-erased-collect-oracles erased global-env))
-          (list :ffi nil)
-          (list :layouts (export-erased-collect-layouts checked-program))
-          (list :definitions
-                (mapcar (lambda (edef)
-                          (let* ((id (erased-definition-id edef))
-                                 (cdef (gethash id def-table))
-                                 (mult (if cdef
-                                           (or (core-definition-value-multiplicity cdef)
-                                               :default)
-                                           :default))
-                                 (sig-hint (if cdef
-                                               (export-erased-signature-hint
-                                                (core-definition-signature cdef)
-                                                (erased-definition-body edef)
-                                                global-env)
-                                               (list :sig-hint
-                                                     (list :params)
-                                                     (list :result :unknown)))))
-                            (list :def
-                                  id
-                                  (list :mult mult)
-                                  sig-hint
-                                  (erased-term->sexpr
-                                   (erased-definition-body edef)))))
-                        (erased-program-definitions erased))))))
+    (multiple-value-bind (ffi-entries ffi-ids)
+        (export-erased-collect-ffi erased)
+      (list :erased-program
+            (list :version *erased-export-schema-version*)
+            (list :entry entry)
+            (list :entry-kind (export-erased-entry-kind checked-program entry))
+            (list :oracles (export-erased-collect-oracles erased global-env ffi-ids))
+            (list :ffi ffi-entries)
+            (list :layouts (export-erased-collect-layouts checked-program))
+            (list :definitions
+                  (mapcar (lambda (edef)
+                            (let* ((id (erased-definition-id edef))
+                                   (cdef (gethash id def-table))
+                                   (mult (if cdef
+                                             (or (core-definition-value-multiplicity cdef)
+                                                 :default)
+                                             :default))
+                                   (sig-hint (if cdef
+                                                 (export-erased-signature-hint
+                                                  (core-definition-signature cdef)
+                                                  (erased-definition-body edef)
+                                                  global-env)
+                                                 (list :sig-hint
+                                                       (list :params)
+                                                       (list :result :unknown)))))
+                              (list :def
+                                    id
+                                    (list :mult mult)
+                                    sig-hint
+                                    (erased-term->sexpr
+                                     (erased-definition-body edef)))))
+                          (erased-program-definitions erased)))))))
 
 (defun write-erased-sexpr-string (string stream)
   (write-char #\" stream)

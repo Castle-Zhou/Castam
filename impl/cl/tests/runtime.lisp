@@ -1361,3 +1361,45 @@ main = w0 =>
                  (:params (:param nil :affine (:ref "std:OSWorld")))
                  (:result (:ref "std:OSWorld")))
                (fourth main-def)))))
+
+(test export-erased-program-ffi-oracles
+  (let* ((repo-root
+           (truename (merge-pathnames "../../"
+                                      (asdf:system-source-directory :castam))))
+         (math-root (merge-pathnames "examples/ffi/math/" repo-root))
+         (checked (castam::check-project-internal math-root "main" nil)))
+    (is (castam::checked-program-p checked))
+    (let* ((sexpr (castam::erased-program->sexpr checked :entry "main:main"))
+           (oracles (second (assoc :oracles (rest sexpr))))
+           (ffi (second (assoc :ffi (rest sexpr))))
+           (text (castam::export-erased-program-to-string
+                  checked :entry "main:main")))
+      (is (equal '((:ffi-oracle "math:cSqrt" "m" "sqrt" "c" "pure"
+                                ("f64") "f64" "none"))
+                 ffi))
+      (is (null (find "math:cSqrt" oracles :key #'second :test #'equal)))
+      (is (search "(:ffi-oracle \"math:cSqrt\" \"m\" \"sqrt\" \"c\" \"pure\" (\"f64\") \"f64\" \"none\")"
+                  text))))
+  (let* ((handle-obj (castam::make-ffi-object
+                      :entries (list (cons "handle" "Device"))))
+         (erased (castam::make-erased-program
+                  :definitions nil
+                  :oracles
+                  (list
+                   (cons "dev:open"
+                         (list :library "devlib"
+                               :library-name "device"
+                               :symbol "device_open"
+                               :abi "c"
+                               :purity "effect"
+                               :args (list "utf8-string" handle-obj)
+                               :result (list :handle "Device")
+                               :failure "runtime-error"))))))
+    (multiple-value-bind (ffi-entries ffi-ids)
+        (castam::export-erased-collect-ffi erased)
+      (is (equal '((:ffi-oracle "dev:open" "device" "device_open" "c" "effect"
+                                ("utf8-string" (:handle "Device"))
+                                (:handle "Device")
+                                "runtime-error"))
+                 ffi-entries))
+      (is (null (castam::export-erased-collect-oracles erased nil ffi-ids))))))

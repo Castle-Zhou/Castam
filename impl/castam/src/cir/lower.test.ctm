@@ -40,6 +40,9 @@ import impl "cir/ast"
 import impl "cir/validate"
 @{ LowerErr, lowerProgram } = import("cir/lower")
 import impl "cir/lower"
+@{ lowerToCirRc } = import("rc/lower")
+@{ validateCirRc } = import("rc/validate")
+import impl "rc/validate"
 
 lowerSource: String -> Result(CirProgram, String)
 lowerSource = src =>
@@ -197,9 +200,23 @@ wrapProgWithLayouts = (entry, entryKind, oracles, layouts, defs) =>
     + entryKind
     + ") (:oracles ("
     + oracles
-    + ")) (:ffi ((ffi-desc \"noop\"))) (:layouts ("
+    + ")) (:ffi ((:ffi-oracle \"noop:fn\" \"m\" \"noop\" \"c\" \"pure\" () \"unit\" \"none\"))) (:layouts ("
     + layouts
     + ")) (:definitions ("
+    + defs
+    + ")))"
+
+wrapProgWithFfi: (String, String, String, String, String) -> String
+wrapProgWithFfi = (entry, entryKind, oracles, ffi, defs) =>
+  "(:erased-program (:version 1) (:entry "
+    + entry
+    + ") (:entry-kind "
+    + entryKind
+    + ") (:oracles ("
+    + oracles
+    + ")) (:ffi ("
+    + ffi
+    + ")) (:layouts ()) (:definitions ("
     + defs
     + ")))"
 
@@ -832,6 +849,149 @@ tests: List(Test) = [
                       }
                   ) in
                   expectAll([expectTrue(makesCl), expectTrue(tailInd)])
+              )
+          )
+        ]
+      ),
+      suite(
+        "foreign calls (FFI)",
+        [
+          test(
+            "saturated direct FFI call lowers to EForeignCall and validates through CIR-RC",
+            () =>
+              let ffi = "(:ffi-oracle \"math:cSqrt\" \"m\" \"sqrt\" \"c\" \"pure\" (\"f64\") \"f64\" \"none\")" in
+              let defs = "(:def \"math:sqrt\" (:mult :default) (:sig-hint (:params (:param \"x\" :default :float64)) (:result :float64)) (:lam \"math:sqrt\" (\"x\") nil nil (:app (:global \"math:cSqrt\") ((:var 0)))))" in
+              let src = wrapProgWithFfi(
+                "\"math:sqrt\"",
+                ":zero",
+                "",
+                ffi,
+                defs
+              ) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(f) = findFn(cir.fns, "math:sqrt")
+                    else expectEq("missing", "math:sqrt") in
+                  let @[p0] = f.params
+                    else expectEq(show(length(f.params)), "1") in
+                  let rc = lowerToCirRc(cir) in
+                  let rcValid = match (validateCirRc(rc)) {
+                    @Ok(_) => True,
+                    @Err(_) => False
+                  } in
+                  match (f.body) {
+                    @BLet(
+                      res,
+                      @EForeignCall("math:cSqrt", @[@AVar(argId)]),
+                      @BReturn(@AVar(retId))
+                    ) =>
+                      expectAll([
+                        expectEq(argId, p0.id),
+                        expectEq(retId, res.id),
+                        expectEq(length(cir.ffi), 1),
+                        expectTrue(rcValid)
+                      ]),
+                    other => expectEq(show(other), "foreign-call math:cSqrt(x)")
+                  }
+              )
+          ),
+          test(
+            "first-class FFI value deduplicates $ffi$ stub and validates through CIR-RC",
+            () =>
+              let ffi = "(:ffi-oracle \"math:cSqrt\" \"m\" \"sqrt\" \"c\" \"pure\" (\"f64\") \"f64\" \"none\")" in
+              let defs = "(:def \"pairFfi\" (:mult :default) (:sig-hint (:params) (:result :unknown)) (:lam \"pairFfi\" () nil nil (:record ((:global \"math:cSqrt\") (:global \"math:cSqrt\")))))" in
+              let src = wrapProgWithFfi(
+                "\"pairFfi\"",
+                ":zero",
+                "",
+                ffi,
+                defs
+              ) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(stub) = findFn(cir.fns, "$ffi$math:cSqrt")
+                    else expectEq("missing", "$ffi$math:cSqrt") in
+                  let @Some(mainFn) = findFn(cir.fns, "pairFfi")
+                    else expectEq("missing", "pairFfi") in
+                  let stubCount = length(
+                    filter(cir.fns, f => f.id == "$ffi$math:cSqrt")
+                  ) in
+                  let stubBodyOk = match (stub.body) {
+                    @BLet(
+                      res,
+                      @EForeignCall("math:cSqrt", @[@AVar(0)]),
+                      @BReturn(@AVar(retId))
+                    ) =>
+                      res.id == retId,
+                    _ => False
+                  } in
+                  let hasStubClosure = exprAny(
+                    mainFn.body,
+                    e =>
+                      match (e) {
+                        @EMakeClosure("$ffi$math:cSqrt", @[]) => True,
+                        _ => False
+                      }
+                  ) in
+                  let rc = lowerToCirRc(cir) in
+                  let rcValid = match (validateCirRc(rc)) {
+                    @Ok(_) => True,
+                    @Err(_) => False
+                  } in
+                  expectAll([
+                    expectEq(length(stub.params), 1),
+                    expectEq(stubCount, 1),
+                    expectTrue(stubBodyOk),
+                    expectTrue(hasStubClosure),
+                    expectTrue(rcValid)
+                  ])
+              )
+          ),
+          test(
+            "under-saturated pure FFI uses $ffi$ stub and effect FFI adds token arity",
+            () =>
+              let ffi = "(:ffi-oracle \"math:cPow\" \"m\" \"pow\" \"c\" \"pure\" (\"f64\" \"f64\") \"f64\" \"none\") (:ffi-oracle \"dev:open\" \"device\" \"device_open\" \"c\" \"effect\" (\"utf8-string\") (:handle \"Device\") \"runtime-error\")" in
+              let defs = "(:def \"partialPow\" (:mult :default) (:sig-hint (:params (:param \"x\" :default :float64)) (:result :fn)) (:lam \"partialPow\" (\"x\") nil nil (:app (:global \"math:cPow\") ((:var 0))))) (:def \"openIt\" (:mult :default) (:sig-hint (:params (:param \"p\" :default :string) (:param \"io\" :affine :unknown)) (:result :unknown)) (:lam \"openIt\" (\"p\" \"io\") nil nil (:app (:global \"dev:open\") ((:var 1) (:var 0)))))" in
+              let src = wrapProgWithFfi(
+                "\"partialPow\"",
+                ":zero",
+                "",
+                ffi,
+                defs
+              ) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(powStub) = findFn(cir.fns, "$ffi$math:cPow")
+                    else expectEq("missing", "$ffi$math:cPow") in
+                  let @Some(partialFn) = findFn(cir.fns, "partialPow")
+                    else expectEq("missing", "partialPow") in
+                  let @Some(openFn) = findFn(cir.fns, "openIt")
+                    else expectEq("missing", "openIt") in
+                  let partialUsesStub = exprAny(
+                    partialFn.body,
+                    e =>
+                      match (e) {
+                        @EMakeClosure("$ffi$math:cPow", @[]) => True,
+                        _ => False
+                      }
+                  ) in
+                  let openCallsForeign = exprAny(
+                    openFn.body,
+                    e =>
+                      match (e) {
+                        @EForeignCall("dev:open", @[@AVar(_), @AVar(_)]) =>
+                          True,
+                        _ => False
+                      }
+                  ) in
+                  expectAll([
+                    expectEq(length(powStub.params), 2),
+                    expectTrue(partialUsesStub),
+                    expectTrue(openCallsForeign)
+                  ])
               )
           )
         ]

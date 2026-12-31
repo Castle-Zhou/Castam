@@ -78,6 +78,22 @@ LayoutDef = choice {
 
 OracleDesc = { id: String, arity: Maybe(Int), domain: Maybe(String) }
 
+FfiDescriptor = choice {
+  FfiScalarDesc(name: String),
+  FfiHandleDesc(handle: String)
+}
+
+FfiOracleDesc = {
+  id: String,
+  library: String,
+  symbol: String,
+  abi: String,
+  purity: String,
+  args: List(FfiDescriptor),
+  result: FfiDescriptor,
+  failure: String
+}
+
 ParamHint = { name: Maybe(String), mult: MultHint, repr: ReprHint }
 
 SigHint = { params: List(ParamHint), result: ReprHint }
@@ -158,6 +174,8 @@ export {
   FieldLayout,
   LayoutDef,
   OracleDesc,
+  FfiDescriptor,
+  FfiOracleDesc,
   ParamHint,
   SigHint,
   ErasedLitVal,

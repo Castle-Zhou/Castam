@@ -7,6 +7,7 @@ Sets = import("std:set")
   ChoicePrimKind,
   LayoutDef,
   OracleDesc,
+  FfiOracleDesc,
   ParamHint,
   ErasedLitVal,
   ErasedAlt,
@@ -15,6 +16,8 @@ Sets = import("std:set")
   ErasedDef,
   ErasedProgram
 } = import("erased/ast")
+@{ decodeFfiOracles } = import("erased/decode")
+import impl "erased/decode"
 @{
   VarId,
   FnId,
@@ -64,6 +67,7 @@ ProgInfo = choice {
     globalConstIds: Sets.Set(String),
     globalInitFnIds: Maps.Map(String, FnId),
     oracleArities: Maps.Map(String, Int),
+    ffiArities: Maps.Map(String, Int),
     layoutTypes: Maps.Map(String, CirType)
   )
 }
@@ -74,6 +78,7 @@ ModState = choice {
     nextFnNum: Int,
     revFns: List(CirFn),
     oracleStubs: Maps.Map(String, FnId),
+    ffiStubs: Maps.Map(String, FnId),
     wfFixFns: Maps.Map(Int, FnId)
   )
 }
@@ -266,27 +271,34 @@ findUnusedSuffix <- (used, base, n) =>
 
 allocFnId: (ModState, String) -> FnIdAlloc
 allocFnId = (modSt, base) =>
-  let @MkModState(used, nextNum, revFns, stubs, wfFix) = modSt in
+  let @MkModState(used, nextNum, revFns, stubs, ffiStubs, wfFix) = modSt in
   let chosen = if Sets.member(used, base) then
     findUnusedSuffix(used, base, 0)
   else
     base in
   MkFnIdAlloc(
     chosen,
-    MkModState(Sets.insert(used, chosen), nextNum, revFns, stubs, wfFix)
+    MkModState(
+      Sets.insert(used, chosen),
+      nextNum,
+      revFns,
+      stubs,
+      ffiStubs,
+      wfFix
+    )
   )
 
 allocGenFnId: (ModState, String) -> FnIdAlloc
 allocGenFnId = (modSt, prefix) =>
-  let @MkModState(used, nextNum, revFns, stubs, wfFix) = modSt in
+  let @MkModState(used, nextNum, revFns, stubs, ffiStubs, wfFix) = modSt in
   let base = prefix + show(nextNum) in
-  let bumped = MkModState(used, nextNum + 1, revFns, stubs, wfFix) in
+  let bumped = MkModState(used, nextNum + 1, revFns, stubs, ffiStubs, wfFix) in
   allocFnId(bumped, base)
 
 emitFn: (ModState, CirFn) -> ModState
 emitFn = (modSt, fn) =>
-  let @MkModState(used, nextNum, revFns, stubs, wfFix) = modSt in
-  MkModState(used, nextNum, [fn, ...revFns], stubs, wfFix)
+  let @MkModState(used, nextNum, revFns, stubs, ffiStubs, wfFix) = modSt in
+  MkModState(used, nextNum, [fn, ...revFns], stubs, ffiStubs, wfFix)
 
 mkParam: (VarId, Maybe(String), CirType, Mult) -> CirParam
 mkParam = (id, name, ty, mult) => { id = id, name = name, ty = ty, mult = mult }
@@ -563,7 +575,7 @@ varIdsSeq <- (cur, count, revAcc) =>
 
 ensureOracleStub: (String, Int, ModState) -> FnIdAlloc
 ensureOracleStub = (oracleId, arity, modSt) =>
-  let @MkModState(_, _, _, stubs, _) = modSt in
+  let @MkModState(_, _, _, stubs, _, _) = modSt in
   let @Some(existing) = Maps.lookup(stubs, oracleId)
     else let @MkFnIdAlloc(stubId, modSt1) = allocFnId(
       modSt,
@@ -583,7 +595,7 @@ ensureOracleStub = (oracleId, arity, modSt) =>
       retType = TyUnknown,
       body = stubBody
     } in
-    let @MkModState(used, nextNum, revFns, stubs1, wfFix) = emitFn(
+    let @MkModState(used, nextNum, revFns, stubs1, ffiStubs1, wfFix) = emitFn(
       modSt1,
       stubFn
     ) in
@@ -594,6 +606,43 @@ ensureOracleStub = (oracleId, arity, modSt) =>
         nextNum,
         revFns,
         Maps.insert(stubs1, oracleId, stubId),
+        ffiStubs1,
+        wfFix
+      )
+    ) in
+  MkFnIdAlloc(existing, modSt)
+
+ensureFfiStub: (String, Int, ModState) -> FnIdAlloc
+ensureFfiStub = (ffiId, arity, modSt) =>
+  let @MkModState(_, _, _, _, ffiStubs, _) = modSt in
+  let @Some(existing) = Maps.lookup(ffiStubs, ffiId)
+    else let @MkFnIdAlloc(stubId, modSt1) = allocFnId(modSt, "$ffi$" + ffiId) in
+    let params = varIdsSeq(0, arity, []) in
+    let resParam = mkParam(arity, None, TyUnknown, Unrestricted) in
+    let stubBody = BLet(
+      resParam,
+      EForeignCall(ffiId, paramsToAtoms(params)),
+      BReturn(AVar(resParam.id))
+    ) in
+    let stubFn = {
+      id = stubId,
+      name = Some(ffiId),
+      params = params,
+      retType = TyUnknown,
+      body = stubBody
+    } in
+    let @MkModState(used, nextNum, revFns, stubs1, ffiStubs1, wfFix) = emitFn(
+      modSt1,
+      stubFn
+    ) in
+    MkFnIdAlloc(
+      stubId,
+      MkModState(
+        used,
+        nextNum,
+        revFns,
+        stubs1,
+        Maps.insert(ffiStubs1, ffiId, stubId),
         wfFix
       )
     ) in
@@ -601,7 +650,7 @@ ensureOracleStub = (oracleId, arity, modSt) =>
 
 ensureWfFixFn: (Int, ModState) -> FnIdAlloc
 ensureWfFixFn = (arity, modSt) =>
-  let @MkModState(_, _, _, _, wfFix) = modSt in
+  let @MkModState(_, _, _, _, _, wfFix) = modSt in
   let @Some(existing) = Maps.lookup(wfFix, arity)
     else let @MkFnIdAlloc(fixId, modSt1) = allocFnId(
       modSt,
@@ -625,7 +674,7 @@ ensureWfFixFn = (arity, modSt) =>
       retType = TyUnknown,
       body = fixBody
     } in
-    let @MkModState(used, nextNum, revFns, stubs, wfFix1) = emitFn(
+    let @MkModState(used, nextNum, revFns, stubs, ffiStubs, wfFix1) = emitFn(
       modSt1,
       fixFn
     ) in
@@ -636,6 +685,7 @@ ensureWfFixFn = (arity, modSt) =>
         nextNum,
         revFns,
         stubs,
+        ffiStubs,
         Maps.insert(wfFix1, arity, fixId)
       )
     ) in
@@ -1572,16 +1622,33 @@ mutual {
   lowerGlobalValue: (ProgInfo, String, Cont, FnState, ModState) ->
     Result(BlockRes, LowerErr)
   lowerGlobalValue <- (info, id, cont, fnSt, modSt) =>
-    let @MkProgInfo(topFnArities, globalConstIds, _, oracleArities, _) = info in
+    let @MkProgInfo(
+      topFnArities,
+      globalConstIds,
+      _,
+      oracleArities,
+      ffiArities,
+      _
+    ) = info in
     if Maps.member(topFnArities, id) then
       emitExpr(EMakeClosure(id, []), cont, fnSt, modSt)
     else if Sets.member(globalConstIds, id) then
       emitExpr(EGlobalGet(id), cont, fnSt, modSt)
     else
-      let @Some(arity) = Maps.lookup(oracleArities, id)
-        else Err(UnknownGlobal(id)) in
-      let @MkFnIdAlloc(stubId, modSt1) = ensureOracleStub(id, arity, modSt) in
-      emitExpr(EMakeClosure(stubId, []), cont, fnSt, modSt1)
+      match (Maps.lookup(oracleArities, id)) {
+        @Some(arity) =>
+          let @MkFnIdAlloc(stubId, modSt1) = ensureOracleStub(
+            id,
+            arity,
+            modSt
+          ) in
+          emitExpr(EMakeClosure(stubId, []), cont, fnSt, modSt1),
+        @None =>
+          let @Some(arity) = Maps.lookup(ffiArities, id)
+            else Err(UnknownGlobal(id)) in
+          let @MkFnIdAlloc(stubId, modSt1) = ensureFfiStub(id, arity, modSt) in
+          emitExpr(EMakeClosure(stubId, []), cont, fnSt, modSt1)
+      }
 
   lowerIndirectGlobalApp: (
     ProgInfo,
@@ -1623,7 +1690,14 @@ mutual {
     ModState
   ) -> Result(BlockRes, LowerErr)
   lowerGlobalApp <- (info, id, args, env, cont, fnSt, modSt) =>
-    let @MkProgInfo(topFnArities, globalConstIds, _, oracleArities, _) = info in
+    let @MkProgInfo(
+      topFnArities,
+      globalConstIds,
+      _,
+      oracleArities,
+      ffiArities,
+      _
+    ) = info in
     let argCount = listLenInt(args) in
     let @None = Maps.lookup(topFnArities, id)
       else! @Some(arity) =>
@@ -1643,21 +1717,46 @@ mutual {
     if Sets.member(globalConstIds, id) then
       lowerIndirectGlobalApp(info, id, args, env, cont, fnSt, modSt)
     else
-      let @Some(arity) = Maps.lookup(oracleArities, id)
-        else lowerIndirectGlobalApp(info, id, args, env, cont, fnSt, modSt) in
-      if argCount == arity then
-        lowerTerms(
-          info,
-          args,
-          env,
-          [],
-          (argAtoms, fnSt1, modSt1) =>
-            emitExpr(EOracleCall(id, argAtoms), cont, fnSt1, modSt1),
-          fnSt,
-          modSt
-        )
-      else
-        lowerIndirectGlobalApp(info, id, args, env, cont, fnSt, modSt)
+      match (Maps.lookup(oracleArities, id)) {
+        @Some(arity) =>
+          if argCount == arity then
+            lowerTerms(
+              info,
+              args,
+              env,
+              [],
+              (argAtoms, fnSt1, modSt1) =>
+                emitExpr(EOracleCall(id, argAtoms), cont, fnSt1, modSt1),
+              fnSt,
+              modSt
+            )
+          else
+            lowerIndirectGlobalApp(info, id, args, env, cont, fnSt, modSt),
+        @None =>
+          let @Some(arity) = Maps.lookup(ffiArities, id)
+            else lowerIndirectGlobalApp(
+              info,
+              id,
+              args,
+              env,
+              cont,
+              fnSt,
+              modSt
+            ) in
+          if argCount == arity then
+            lowerTerms(
+              info,
+              args,
+              env,
+              [],
+              (argAtoms, fnSt1, modSt1) =>
+                emitExpr(EForeignCall(id, argAtoms), cont, fnSt1, modSt1),
+              fnSt,
+              modSt
+            )
+          else
+            lowerIndirectGlobalApp(info, id, args, env, cont, fnSt, modSt)
+      }
 
   lowerApp: (
     ProgInfo,
@@ -2243,6 +2342,20 @@ collectOracleArities <- (oracles, acc) =>
       collectOracleArities(rest, nextAcc)
   }
 
+ffiOracleArity: FfiOracleDesc -> Int
+ffiOracleArity = desc =>
+  let base = listLenInt(desc.args) in
+  if desc.purity == "effect" then base + 1 else base
+
+collectFfiArities: (List(FfiOracleDesc), Maps.Map(String, Int)) ->
+  Maps.Map(String, Int)
+collectFfiArities <- (descs, acc) =>
+  match (descs) {
+    @[] => acc,
+    @[d, ...rest] =>
+      collectFfiArities(rest, Maps.insert(acc, d.id, ffiOracleArity(d)))
+  }
+
 // Standard Nat/Fin definitions intercepted as O(1) fast-fns by impl/cl
 // (*runtime-std-fast-fns* in impl/cl/src/runtime/scheduler.lisp). Lowering
 // them directly to EOracleCall avoids Peano recursion in CIR and compiled code.
@@ -2269,7 +2382,7 @@ lowerTopDefs <- (info, defs, modSt) =>
   match (defs) {
     @[] => Ok(modSt),
     @[def, ...rest] =>
-      let @MkProgInfo(_, _, globalInitFnIds, _, layoutTypes) = info in
+      let @MkProgInfo(_, _, globalInitFnIds, _, _, layoutTypes) = info in
       let retType = reprHintToCirType(def.sigHint.result, layoutTypes) in
       match (def.body) {
         @ELam(lamName, params, _, _, body) =>
@@ -2356,7 +2469,14 @@ resolveEntry: (ProgInfo, Maybe(String), Maybe(EntryKind), ModState) ->
   Result(EntryRes, LowerErr)
 resolveEntry = (info, entry, entryKind, modSt) =>
   let @Some(entryId) = entry else Ok(MkEntryRes(None, modSt)) in
-  let @MkProgInfo(topFnArities, globalConstIds, globalInitFnIds, _, _) = info in
+  let @MkProgInfo(
+    topFnArities,
+    globalConstIds,
+    globalInitFnIds,
+    _,
+    _,
+    _
+  ) = info in
   if Maps.member(topFnArities, entryId) then
     Ok(MkEntryRes(Some(entryId), modSt))
   else if Sets.member(globalConstIds, entryId) then
@@ -2412,7 +2532,17 @@ lowerProgram: ErasedProgram -> Result(CirProgram, LowerErr)
 lowerProgram = prog =>
   let @Ok(reservedIds) = reserveDefIds(prog.definitions, Sets.empty())
     else! @Err(e) => Err(e) in
-  let modSt0 = MkModState(reservedIds, 0, [], Maps.empty(), Maps.empty()) in
+  let @Ok(ffiDescs) = decodeFfiOracles(prog.ffi)
+    else! @Err(e) =>
+      Err(InternalInvariant("invalid ffi metadata: " + show(e))) in
+  let modSt0 = MkModState(
+    reservedIds,
+    0,
+    [],
+    Maps.empty(),
+    Maps.empty(),
+    Maps.empty()
+  ) in
   let @MkDefClassRes(
     topFnArities,
     globalConstIds,
@@ -2428,12 +2558,14 @@ lowerProgram = prog =>
     modSt0
   ) in
   let oracleArities = collectOracleArities(prog.oracles, Maps.empty()) in
+  let ffiArities = collectFfiArities(ffiDescs, Maps.empty()) in
   let layoutTypes = collectLayoutTypes(prog.layouts, Maps.empty()) in
   let info = MkProgInfo(
     topFnArities,
     globalConstIds,
     globalInitFnIds,
     oracleArities,
+    ffiArities,
     layoutTypes
   ) in
   let @Ok(modSt2) = lowerTopDefs(info, prog.definitions, modSt1)
@@ -2445,7 +2577,7 @@ lowerProgram = prog =>
     modSt2
   )
     else! @Err(e) => Err(e) in
-  let @MkModState(_, _, revFns, _, _) = modSt3 in
+  let @MkModState(_, _, revFns, _, _, _) = modSt3 in
   Ok({
     layouts = prog.layouts,
     oracles = prog.oracles,

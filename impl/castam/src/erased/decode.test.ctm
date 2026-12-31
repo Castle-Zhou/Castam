@@ -12,6 +12,8 @@ import impl "utils/sexpr"
   FieldLayout,
   LayoutDef,
   OracleDesc,
+  FfiDescriptor,
+  FfiOracleDesc,
   ParamHint,
   SigHint,
   ErasedLitVal,
@@ -23,6 +25,8 @@ import impl "utils/sexpr"
 } = import("erased/ast")
 @{
   DecodeErr,
+  decodeFfiOracleDesc,
+  decodeFfiOracles,
   decodeErasedProgram,
   decodeErasedSource
 } = import("erased/decode")
@@ -112,6 +116,11 @@ litValTag =
   <| @LitScalarStr(s) => "str:" + s
   <| @LitScalarUnit => "unit"
   <| @LitFloatBits(bits) => "float-bits:" + show(bits)
+
+ffiDescTag: FfiDescriptor -> String
+ffiDescTag =
+  @FfiScalarDesc(name) => "scalar:" + name
+  <| @FfiHandleDesc(handle) => "handle:" + handle
 
 withSingleDef: (String, ErasedTerm -> TestResult) -> TestResult
 withSingleDef = (body, check) =>
@@ -301,6 +310,42 @@ tests: List(Test) = [
                       expectEq(multTag(f1.mult), "erased"),
                       expectEq(reprTag(f1.repr), "string")
                     ])
+                  ])
+              )
+          ),
+          test(
+            "ffi oracles decode scalar and handle descriptors",
+            () =>
+              let src = "(:erased-program (:version 1) (:entry nil) (:entry-kind nil) (:oracles nil) (:ffi ((:ffi-oracle \"math:cSqrt\" \"m\" \"sqrt\" \"c\" \"pure\" (\"f64\") \"f64\" \"none\") (:ffi-oracle \"dev:open\" \"device\" \"device_open\" \"c\" \"effect\" (\"utf8-string\" (:handle \"Device\")) (:handle \"Device\") \"runtime-error\") (:ffi-oracle \"sys:ticks\" \"rt\" \"get_ticks\" \"c\" \"pure\" nil \"u64\" \"none\"))) (:layouts nil) (:definitions nil))" in
+              expectOkProgram(
+                src,
+                p =>
+                  let @Ok(descs) = decodeFfiOracles(p.ffi)
+                    else! @Err(e) => fail("ffi decode failed: " + show(e)) in
+                  let @[f0, f1, f2] = descs
+                    else fail("expected 3 ffi oracles") in
+                  let @[a0] = f0.args else fail("expected 1 arg for cSqrt") in
+                  let @[b0, b1] = f1.args
+                    else fail("expected 2 args for dev:open") in
+                  expectAll([
+                    expectEq(f0.id, "math:cSqrt"),
+                    expectEq(f0.library, "m"),
+                    expectEq(f0.symbol, "sqrt"),
+                    expectEq(f0.abi, "c"),
+                    expectEq(f0.purity, "pure"),
+                    expectEq(ffiDescTag(a0), "scalar:f64"),
+                    expectEq(ffiDescTag(f0.result), "scalar:f64"),
+                    expectEq(f0.failure, "none"),
+                    expectEq(f1.id, "dev:open"),
+                    expectEq(f1.library, "device"),
+                    expectEq(f1.purity, "effect"),
+                    expectEq(ffiDescTag(b0), "scalar:utf8-string"),
+                    expectEq(ffiDescTag(b1), "handle:Device"),
+                    expectEq(ffiDescTag(f1.result), "handle:Device"),
+                    expectEq(f1.failure, "runtime-error"),
+                    expectEq(f2.id, "sys:ticks"),
+                    expectEq(length(f2.args), 0),
+                    expectEq(ffiDescTag(f2.result), "scalar:u64")
                   ])
               )
           ),
@@ -627,6 +672,39 @@ tests: List(Test) = [
                 @UnexpectedForm(_, _, _) => True
                 <| _ => False
               )
+          ),
+          test(
+            "rejects malformed ffi-oracle entries",
+            () =>
+              expectAll([
+                expectErrDecode(
+                  "(:erased-program (:version 1) (:entry nil) (:entry-kind nil) (:oracles nil) (:ffi ((:wrong-tag \"math:cSqrt\"))) (:layouts nil) (:definitions nil))",
+                  @UnknownTag(_, tag) => tag == ":wrong-tag"
+                  <| _ => False
+                ),
+                expectErrDecode(
+                  "(:erased-program (:version 1) (:entry nil) (:entry-kind nil) (:oracles nil) (:ffi ((:ffi-oracle \"math:cSqrt\" \"m\" \"sqrt\"))) (:layouts nil) (:definitions nil))",
+                  @UnexpectedForm(_, _, _) => True
+                  <| _ => False
+                ),
+                expectErrDecode(
+                  "(:erased-program (:version 1) (:entry nil) (:entry-kind nil) (:oracles nil) (:ffi ((:ffi-oracle \"math:cSqrt\" \"m\" \"sqrt\" \"c\" \"impure\" (\"f64\") \"f64\" \"none\"))) (:layouts nil) (:definitions nil))",
+                  @UnexpectedForm(_, _, _) => True
+                  <| _ => False
+                ),
+                expectErrDecode(
+                  "(:erased-program (:version 1) (:entry nil) (:entry-kind nil) (:oracles nil) (:ffi ((:ffi-oracle \"math:cSqrt\" \"m\" \"sqrt\" \"c\" \"pure\" (123) \"f64\" \"none\"))) (:layouts nil) (:definitions nil))",
+                  @UnexpectedForm(_, _, _) => True
+                  <| _ => False
+                ),
+                let @Ok(sexpr) = parseSexpr(
+                  "(:ffi-oracle \"m:f\" \"m\" \"f\" \"c\" \"pure\" () (:handle 42) \"none\")"
+                )
+                  else! @Err(e) => fail("parse failed: " + show(e)) in
+                let @Err(@UnexpectedForm(_, _, _)) = decodeFfiOracleDesc(sexpr)
+                  else fail("expected UnexpectedForm for bad handle") in
+                expectEq(True, True)
+              ])
           )
         ]
       )

@@ -724,6 +724,7 @@
 (defun module-oracle-bindings (module-name declarations manifest)
   (when manifest
     (let ((entries (ffi-manifest-oracles manifest))
+          (libraries (ffi-manifest-libraries manifest))
           (result nil))
       (dolist (declaration declarations)
         (when (surface-oracle-p declaration)
@@ -732,14 +733,23 @@
             (when (and binding
                        (not (surface-oracle-annotation-ends-in-universe-p
                              (surface-oracle-annotation declaration))))
-              (let* ((args (ffi-object-get binding "args"))
+              (let* ((library-id (ffi-object-get binding "library"))
+                     (library-entry (ffi-find-library libraries library-id))
+                     (raw-lib-name (and library-entry
+                                        (ffi-object-get library-entry "name")))
+                     (library-name (if (and (stringp raw-lib-name)
+                                            (plusp (length raw-lib-name)))
+                                       raw-lib-name
+                                       library-id))
+                     (args (ffi-object-get binding "args"))
                      (result-value (ffi-object-get binding "result"))
                      (layout
                        (ffi-surface-signature-layout
                         (surface-oracle-annotation declaration))))
                 (push
                  (cons (format nil "~A:~A" module-name name)
-                       (list :library (ffi-object-get binding "library")
+                       (list :library library-id
+                             :library-name library-name
                              :symbol (ffi-object-get binding "symbol")
                              :abi (ffi-object-get binding "abi")
                              :purity (ffi-object-get binding "purity")

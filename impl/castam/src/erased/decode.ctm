@@ -11,6 +11,8 @@ import impl "utils/sexpr"
   FieldLayout,
   LayoutDef,
   OracleDesc,
+  FfiDescriptor,
+  FfiOracleDesc,
   ParamHint,
   SigHint,
   ErasedLitVal,
@@ -370,6 +372,75 @@ decodeOracle = sexpr =>
   let @Ok(domain) = expectOptSym("oracle.domain", domainSexpr)
     else! @Err(e) => Err(e) in
   Ok({ id = id, arity = arity, domain = domain })
+
+decodeFfiDescriptor: (String, Sexpr) -> Result(FfiDescriptor, DecodeErr)
+decodeFfiDescriptor = (path, sexpr) =>
+  match (sexpr) {
+    @Str(name) => Ok(FfiScalarDesc(name)),
+    @SList(@[@Sym(":handle"), nameSexpr]) =>
+      let @Ok(handle) = expectString(path + ".handle", nameSexpr)
+        else! @Err(e) => Err(e) in
+      Ok(FfiHandleDesc(handle)),
+    other =>
+      Err(UnexpectedForm(path, "descriptor string or (:handle name)", other))
+  }
+
+decodeFfiOracleDesc: Sexpr -> Result(FfiOracleDesc, DecodeErr)
+decodeFfiOracleDesc = sexpr =>
+  let @Ok(args) = expectTaggedArgs("ffi", ":ffi-oracle", sexpr)
+    else! @Err(e) => Err(e) in
+  let @[
+    idSexpr,
+    libSexpr,
+    symSexpr,
+    abiSexpr,
+    puritySexpr,
+    argListSexpr,
+    resSexpr,
+    failSexpr
+  ] = args
+    else Err(
+      UnexpectedForm(
+        "ffi",
+        "(:ffi-oracle id library symbol abi purity args result failure)",
+        sexpr
+      )
+    ) in
+  let @Ok(id) = expectString("ffi.id", idSexpr) else! @Err(e) => Err(e) in
+  let @Ok(library) = expectString("ffi.library", libSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(symbol) = expectString("ffi.symbol", symSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(abi) = expectString("ffi.abi", abiSexpr) else! @Err(e) => Err(e) in
+  let @Ok(purity) = expectString("ffi.purity", puritySexpr)
+    else! @Err(e) => Err(e) in
+  if purity != "pure" && purity != "effect" then
+    Err(UnexpectedForm("ffi.purity", "\"pure\" or \"effect\"", puritySexpr))
+  else
+    let @Ok(argItems) = expectList("ffi.args", argListSexpr)
+      else! @Err(e) => Err(e) in
+    let @Ok(argDescs) = decodeList(
+      argItems,
+      x => decodeFfiDescriptor("ffi.args", x)
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(result) = decodeFfiDescriptor("ffi.result", resSexpr)
+      else! @Err(e) => Err(e) in
+    let @Ok(failure) = expectString("ffi.failure", failSexpr)
+      else! @Err(e) => Err(e) in
+    Ok({
+      id = id,
+      library = library,
+      symbol = symbol,
+      abi = abi,
+      purity = purity,
+      args = argDescs,
+      result = result,
+      failure = failure
+    })
+
+decodeFfiOracles: List(Sexpr) -> Result(List(FfiOracleDesc), DecodeErr)
+decodeFfiOracles = items => decodeList(items, decodeFfiOracleDesc)
 
 decodeParamHint: Sexpr -> Result(ParamHint, DecodeErr)
 decodeParamHint = sexpr =>
@@ -752,6 +823,7 @@ decodeErasedProgram = sexpr =>
     let @Ok(ffiSexpr) = requireField(fields, ":ffi") else! @Err(e) => Err(e) in
     let @Ok(ffi) = expectList("program.ffi", ffiSexpr)
       else! @Err(e) => Err(e) in
+    let @Ok(_) = decodeFfiOracles(ffi) else! @Err(e) => Err(e) in
     let @Ok(layoutsSexpr) = requireField(fields, ":layouts")
       else! @Err(e) => Err(e) in
     let @Ok(layoutItems) = expectList("program.layouts", layoutsSexpr)
@@ -781,4 +853,11 @@ decodeErasedSource = source =>
     else! @Err(decErr) => Err(show(decErr)) in
   Ok(program)
 
-export { DecodeErr, decodeErasedProgram, decodeErasedSource }
+export {
+  DecodeErr,
+  decodeFfiDescriptor,
+  decodeFfiOracleDesc,
+  decodeFfiOracles,
+  decodeErasedProgram,
+  decodeErasedSource
+}
