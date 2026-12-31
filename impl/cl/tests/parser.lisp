@@ -1109,3 +1109,27 @@ Point = {
  */
 x = 1"))))
     (is (search "  - nested item" doc))))
+
+(test parse-let-type-annotation
+  (let* ((node (expr "let x: Maybe(Int) = None in x"))
+         (sexpr (castam::surface-ast->s-expression node)))
+    (is (castam::surface-let-p node))
+    (is (not (null (castam::surface-let-type-annotation node))))
+    (is (eq :let (first sexpr)))
+    (is (eq :annotation (first (third sexpr)))))
+  (let* ((node (expr "let @Some(n): Maybe(Int) = Some(1) else 0 in n"))
+         (sexpr (castam::surface-ast->s-expression node)))
+    (is (castam::surface-let-p node))
+    (is (not (null (castam::surface-let-type-annotation node))))
+    (is (not (null (castam::surface-let-else-branch node))))
+    (is (eq :annotation (first (third sexpr)))))
+  (let* ((node (expr "let! line: ReadLine = os.readLine(io) in line"))
+         (sexpr (castam::surface-ast->s-expression node)))
+    (is (castam::surface-let-threaded-p node))
+    (is (not (null (castam::surface-let-type-annotation node))))
+    (is (eq :let! (first sexpr)))
+    (is (eq :annotation (first (third sexpr)))))
+  ;; Unannotated let keeps the exact 5-element s-expression shape
+  (let ((sexpr (castam::surface-ast->s-expression (expr "let x = 1 in x"))))
+    (is (= 5 (length sexpr)))
+    (is (eq :let (first sexpr)))))

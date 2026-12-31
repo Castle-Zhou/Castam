@@ -351,3 +351,44 @@ main: () -> Bool = () => not(False)")
     (is (equal "std:True"
                (castam::rt-constructor-unique-id
                 (castam:run-source source))))))
+
+(test end-to-end-qol-let-constructors-and-else-handler
+  ;; let pat: Type = expr in body
+  (is (= 42
+         (castam::rt-integer-value
+          (castam:run-source
+           "main: () -> Int = () =>
+  let @Some(n): Maybe(Int) = Some(41) else 0 in
+  n + 1"))))
+  ;; Lexical-scope unambiguous constructor inference
+  (is (= -2
+         (castam::rt-integer-value
+          (castam:run-source
+           "IdBounds = choice { MkIdBounds(Int, Int) }
+main: () -> Int = () =>
+  let b = MkIdBounds(-1, -1) in
+  match (b) { (@MkIdBounds(lo, hi)) => lo + hi }"))))
+  (is (= 42
+         (castam::rt-integer-value
+          (castam:run-source
+           "main: () -> Int = () =>
+  let xs = Cons(10, Cons(32, Nil)) in
+  match (xs) {
+    (@Cons(a, @Cons(b, @Nil))) => a + b,
+    _ => 0
+  }"))))
+  ;; else! section handler `_`
+  (let ((ok-res
+          (castam:run-source
+           "f: Result(Int, String) -> Result(Int, String)
+f = r => let @Ok(n) = r else! `_` in Ok(n + 1)
+main: () -> Int = () =>
+  match (f(Ok(41))) { (@Ok(n)) => n, (@Err(_)) => 0 }"))
+        (err-res
+          (castam:run-source
+           "f: Result(Int, String) -> Result(Int, String)
+f = r => let @Ok(n) = r else! `_` in Ok(n + 1)
+main: () -> String = () =>
+  match (f(Err(\"oops\"))) { (@Ok(_)) => \"ok\", (@Err(e)) => e }")))
+    (is (= 42 (castam::rt-integer-value ok-res)))
+    (is (equal "oops" (castam::rt-string-value err-res)))))

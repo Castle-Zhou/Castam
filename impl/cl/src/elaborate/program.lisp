@@ -171,6 +171,8 @@
                           (elaboration-state-definitions state)
                           (cons checked-definition
                                 (elaboration-state-definitions state)))
+                    (register-definition-lexical-constructors
+                     state checked-definition :source-kind :local)
                     (when has-signature
                       (pushnew id (elaboration-state-explicit-signature-ids state)
                                :test #'string=))
@@ -286,6 +288,8 @@
                       (elaboration-state-definitions state)
                       (cons checked-definition
                             (elaboration-state-definitions state)))
+                (register-definition-lexical-constructors
+                 state checked-definition :source-kind :local)
                 (when has-signature
                   (pushnew id (elaboration-state-explicit-signature-ids state)
                            :test #'string=))
@@ -1180,6 +1184,19 @@ definitions and builtin numeric operators."
                                      :allow-oracles-p nil
                                      :initial-state initial-state)
         (declare (ignore pending diagnostics))
+        (let* ((exported-prelude-ids
+                 (mapcar #'cdr (elaboration-state-names state)))
+               (prelude-lexical-constructors
+                 (loop for entry in (elaboration-state-lexical-constructors state)
+                       when (member (lexical-constructor-entry-choice-id entry)
+                                    exported-prelude-ids
+                                    :test #'string=)
+                         collect (make-lexical-constructor-entry
+                                  :name (lexical-constructor-entry-name entry)
+                                  :choice-id (lexical-constructor-entry-choice-id entry)
+                                  :source-kind :prelude))))
+          (setf (elaboration-state-lexical-constructors state)
+                prelude-lexical-constructors))
         (let* ((semantic-info
                  (make-semantic-info
                   :module-name "std"
@@ -1525,6 +1542,9 @@ definitions and builtin numeric operators."
                               :unique-constructors
                               (module-interface-unique-constructors-for
                                state module-name (mapcar #'cdr export-names))
+                              :lexical-constructors
+                              (module-interface-lexical-constructors-for
+                               state (mapcar #'cdr export-names))
                               :ensures-contracts
                               (module-interface-ensures-contracts-for
                                state (mapcar #'cdr export-names))

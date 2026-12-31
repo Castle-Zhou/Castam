@@ -976,7 +976,7 @@ red: Color = Red"))
           (elab-ok "Box = newtype choice { newtype Wrap(Int) }
 make = Wrap(41)")))
     (is (not (null (elab-definition program "main:make")))))
-  (is (eq :unknown-name (elab-code "x = Some(1)")))
+  (elab-ok "x = Some(1)")
   (is (eq :duplicate-constructor
           (elab-code "C = choice { A, A }")))
   (is (eq :duplicate-constructor
@@ -988,7 +988,7 @@ x: M = Some(1, 2)")))
   (is (eq :unknown-name
           (elab-code "M = choice { Some(Int), None }
 x: M = Other(1)")))
-  (is (eq :unknown-name
+  (is (eq :type-mismatch
           (elab-code "x: Int = Some(1)"))))
 
 (test elaborate-recursive-and-mutual-definitions
@@ -2342,3 +2342,101 @@ f = (n, xs) =>
     ;; 7. LSP analysis (`analyze-source` / `surface-ast->s-expression`) succeeds with zero diagnostics
     (let ((analysis (castam:analyze-source src)))
       (is (null (castam::analysis-result-diagnostics analysis))))))
+
+(test elaborate-let-type-annotations
+  (elab-ok "f: (x: Nat, Equal(x, S(S(Z)))) -> Equal(x, S(S(Z)))
+f = (x, p) => let eq: Equal(x, S(S(Z))) = p in eq")
+  (elab-ok "x = let m: Maybe(Int) = None in m")
+  (elab-ok "IdBounds = choice { MkIdBounds(Int, Int) }
+main: () -> IdBounds = () => let b: IdBounds = MkIdBounds(-1, -1) in b")
+  (elab-ok "f: (A: Type) -> affine (A -> A)
+f = A => let g: affine (A -> A) = x => x in g")
+  (elab-ok "main: () -> Int = () => let @Some(n): Maybe(Int) = Some(1) else 0 in n")
+  (elab-ok "main: affine IO -> { result: Unit, io: affine IO } = io =>
+  do (io) {
+    let! line: ReadLine = os.readLine(io) in
+    match (line) {
+      (@Line(text)) => os.print(text, io),
+      (@Eof) => os.print(\"eof\", io),
+      (@Failed(_)) => os.print(\"err\", io)
+    }
+  }")
+  (elab-ok "main: affine IO -> { result: Unit, io: affine IO } = io =>
+  do (io) {
+    let! @Line(text): ReadLine = os.readLine(io) else! _ => os.print(\"eof\", io) in
+    os.print(text, io)
+  }")
+  (is (eq :type-mismatch
+          (elab-code "main: () -> Int = () => let x: Int = \"bad\" in x")))
+  (is (eq :not-a-type
+          (elab-code "main: () -> Int = () => let x: 123 = 1 in x")))
+  (is (eq :type-mismatch
+          (elab-code "main: affine IO -> { result: Unit, io: affine IO } = io =>
+  do (io) {
+    let! x: Int = os.readLine(io) in
+    os.print(\"x\", io)
+  }")))
+  (is (eq :type-mismatch
+          (elab-code "main: affine IO -> { result: Unit, io: affine IO } = io =>
+  do (io) {
+    let! @Some(n): Maybe(Int) = os.randomInt(1, 10, io) else os.print(\"no\", io) in
+    os.print(\"x\", io)
+  }")))
+  ;; Dependent proof let annotation
+  (elab-ok "lemma: (n: Nat) -> Equal(plus(Z, n), n)
+lemma = n => let eq: Equal(plus(Z, n), n) = Refl in eq"))
+
+(test elaborate-lexical-constructor-inference
+  ;; Prelude parameterized constructors
+  (elab-ok "f: Int -> Maybe(Int) = n => let x = Some(n) in x")
+  (elab-ok "f: () -> Maybe(Int) = () => let x = None in x")
+  (elab-ok "f: () -> List(Int) = () => let xs = Cons(1, Nil) in xs")
+  (elab-ok "f: () -> Result(Int, String) = () => let r = Ok(1) in r")
+  (elab-ok "f: () -> Maybe(Int) = () => let mk = Some in mk(1)")
+  ;; Current module non-unique choice constructors (unique-id stays nil!)
+  (let* ((program
+           (elab-ok "IdBounds = choice { MkIdBounds(Int, Int) }
+main: () -> IdBounds = () => let b = MkIdBounds(-1, -1) in b"))
+         (main-def (elab-definition program "main:main"))
+         (let-node (castam::core-lam-group-body
+                    (castam::core-definition-body main-def)))
+         (ctor (castam::core-let-value let-node)))
+    (is (castam::core-constructor-p ctor))
+    (is (null (castam::core-constructor-unique-id ctor))))
+  ;; Local choice shadows prelude constructor names in unqualified inference
+  (elab-ok "LocalMaybe = choice { Some(Int), None }
+main: () -> LocalMaybe = () => let x = Some(7) in x")
+  (elab-ok "LocalMaybe = choice { Some(Int), None }
+main: () -> LocalMaybe = () => let x = None in x")
+  ;; Ambiguous local constructors: error without expected type, ok with annotation/as/expected-type
+  (is (eq :ambiguous-constructor
+          (elab-code "Expr = choice { Var(String) }
+Pat = choice { Var(String) }
+main: () -> Expr = () => let v = Var(\"a\") in v")))
+  (elab-ok "Expr = choice { Var(String) }
+Pat = choice { Var(String) }
+main: () -> Expr = () => let v: Expr = Var(\"a\") in v")
+  (elab-ok "Expr = choice { Var(String) }
+Pat = choice { Var(String) }
+main: () -> Pat = () => let v = (Var(\"a\") as Pat) in v")
+  (elab-ok "Expr = choice { Var(String) }
+Pat = choice { Var(String) }
+takeExpr: Expr -> String = (@Var(s)) => s
+main: () -> String = () => takeExpr(Var(\"a\"))")
+  ;; Normal lexical binding always shadows constructors
+  (elab-ok "main: Int -> Int = Some => let x = Some in x")
+  ;; Mutual block choice constructor available inside the same mutual block
+  (elab-ok "mutual {
+  Tree <- choice { Leaf(Int), Node(Tree, Tree) }
+  mkLeaf: Int -> Tree = n => let t = Leaf(n) in t
+}"))
+
+(test elaborate-else-handler-function-check
+  (elab-ok "f: Result(Int, String) -> Result(Int, String)
+f = r => let @Ok(n) = r else! `_` in Ok(n + 1)")
+  (is (eq :type-mismatch
+          (elab-code "g: Result(Int, String) -> Result(Bool, String)
+g = r => let @Ok(n) = r else! `_` in Ok(n == 0)")))
+  (elab-ok "handleErr: Result(Int, String) -> Result(Int, String) = r => r
+f: Result(Int, String) -> Result(Int, String)
+f = r => let @Ok(n) = r else! handleErr in Ok(n + 1)"))

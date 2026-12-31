@@ -798,6 +798,7 @@
                          (surface-referenced-variable-names
                           (surface-let-body surface)))))
        (append
+        (surface-referenced-variable-names (surface-let-type-annotation surface))
         (surface-referenced-variable-names (surface-let-value surface))
         (surface-referenced-variable-names (surface-let-else-branch surface))
         body-refs)))
@@ -1426,7 +1427,13 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
       (unless (find (unique-constructor-entry-name entry)
                     (elaboration-state-unique-constructors state)
                     :key #'unique-constructor-entry-name :test #'string=)
-        (push entry (elaboration-state-unique-constructors state)))))
+        (push entry (elaboration-state-unique-constructors state))))
+    (dolist (entry (module-interface-lexical-constructors interface))
+      (register-lexical-constructor
+       state
+       (lexical-constructor-entry-name entry)
+       (lexical-constructor-entry-choice-id entry)
+       :source-kind :import)))
   (when instances-p
     (dolist (entry (module-interface-instances interface))
       (unless (find (instance-info-id entry)
@@ -1502,6 +1509,33 @@ HEAD-ARG-CORES/HEAD-ARG-PATTERNS belongs to MODULE-NAME's package."
        (and (module-prefix-p choice-id module-name)
             (member choice-id exported-ids :test #'string=))))
    (elaboration-state-unique-constructors state)))
+
+(defun module-interface-lexical-constructors-for (state exported-ids)
+  (let ((global-env (elaboration-state-global-env state))
+        (result nil)
+        (seen (make-hash-table :test #'equal)))
+    (dolist (id exported-ids (nreverse result))
+      (let* ((canonical-id (resolve-canonical-global-id global-env id))
+             (def (and canonical-id
+                       (lookup-core-definition global-env canonical-id))))
+        (when (and def
+                   (not (eq (core-definition-kind def) :oracle))
+                   (core-choice-type-expression-p (core-definition-body def)))
+          (let ((body (core-definition-body def)))
+            (loop while (core-lam-group-p body)
+                  do (setf body (core-lam-group-body body)))
+            (when (core-choice-p body)
+              (dolist (spec (core-choice-constructors body))
+                (when (null (core-constructor-spec-unique-id spec))
+                  (let* ((cname (core-constructor-spec-name spec))
+                         (key (cons cname canonical-id)))
+                    (unless (gethash key seen)
+                      (setf (gethash key seen) t)
+                      (push (make-lexical-constructor-entry
+                             :name cname
+                             :choice-id canonical-id
+                             :source-kind :import)
+                            result))))))))))))
 
 ;;; Instance solver
 

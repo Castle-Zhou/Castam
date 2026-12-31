@@ -908,6 +908,13 @@
             (fmt-branch-block-doc branches)))))
     (surface-let
      (let* ((pattern (fmt-node (surface-let-pattern node) 0))
+            (annotation-node (surface-let-type-annotation node))
+            (pattern-doc
+              (if annotation-node
+                  (fconcat pattern
+                           (ftext ": ")
+                           (fmt-node annotation-node 0))
+                  pattern))
             (value-node (surface-let-value node))
             (value (fmt-node value-node 0))
             (else-branch (surface-let-else-branch node))
@@ -916,7 +923,7 @@
               (fgroup
                (fconcat
                 (ftext (if (surface-let-threaded-p node) "let! " "let "))
-                pattern
+                pattern-doc
                 (ftext " = ")
                 value
                 (when else-branch

@@ -58,6 +58,14 @@
            :type type
            :context context)
           (return-from elaborate-variable-infer (values core type)))))
+    (multiple-value-bind (lexical ambiguous-ids)
+        (lookup-lexical-constructor state name)
+      (when ambiguous-ids
+        (fail-ambiguous-constructor name ambiguous-ids node span))
+      (when lexical
+        (return-from elaborate-variable-infer
+          (elaborate-lexical-constructor-term
+           state context lexical nil span node))))
     (let ((type-id (cdr (assoc name *builtin-type-names* :test #'string=))))
       (cond
         (type-id
@@ -2327,15 +2335,27 @@
          (arguments (surface-application-arguments node)))
     (when (surface-variable-p function-surface)
       (let ((name (surface-variable-name function-surface)))
-        (when (and (not (surface-name-bound-in-value-position-p
-                         state context name))
-                   (lookup-unique-constructor state name))
-          (multiple-value-bind (core type)
-              (elaborate-unique-constructor-term
-               state context name arguments (surface-span node) node
-               (surface-span function-surface))
-            (return-from elaborate-application-infer
-              (values core type))))))
+        (unless (surface-name-bound-in-value-position-p
+                 state context name)
+          (when (lookup-unique-constructor state name)
+            (multiple-value-bind (core type)
+                (elaborate-unique-constructor-term
+                 state context name arguments (surface-span node) node
+                 (surface-span function-surface))
+              (return-from elaborate-application-infer
+                (values core type))))
+          (multiple-value-bind (lexical ambiguous-ids)
+              (lookup-lexical-constructor state name)
+            (when ambiguous-ids
+              (fail-ambiguous-constructor
+               name ambiguous-ids node (surface-span function-surface)))
+            (when lexical
+              (multiple-value-bind (core type)
+                  (elaborate-lexical-constructor-term
+                   state context lexical arguments (surface-span node) node
+                   (surface-span function-surface))
+                (return-from elaborate-application-infer
+                  (values core type))))))))
     (let ((occurrences-before
             (elaboration-state-semantic-occurrences state)))
       (multiple-value-bind (core-function function-type)

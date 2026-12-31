@@ -850,3 +850,17 @@ proof inc = {
                formatted))
     (is (equal formatted (format-ok formatted)))
     (is (format-source-ast-equal-p source))))
+
+(test format-let-type-annotation
+  (let* ((source "f = () => let x: Maybe(Int) = None in x
+")
+         (formatted (format-ok source)))
+    (is (search "let x: Maybe(Int) = None in" formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source)))
+  (let* ((source "g = io => do (io) { let! @Line(text): ReadLine = os.readLine(io) else! _ => os.print(\"eof\", io) in os.print(text, io) }
+")
+         (formatted (format-ok source)))
+    (is (search "let! @Line(text): ReadLine = os.readLine(io)" formatted))
+    (is (equal formatted (format-ok formatted)))
+    (is (format-source-ast-equal-p source))))

@@ -87,6 +87,56 @@ main: () -> String = () => describe(Red)"))
     (is (equal "red" (castam::rt-string-value result)))
     (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
 
+(test modules-lexical-constructor-import-scope
+  (let* ((root
+           (modules-make-project
+            "alpha"
+            "Alpha = choice { Tag(Int) }
+AlphaDup = choice { Tag(Int) }
+export { Alpha, AlphaDup }"
+            "beta"
+            "Beta = choice { Tag(Int) }
+export { Beta }"
+            "open_ok"
+            "import(\"beta\")
+main: () -> Int = () =>
+  let x = Tag(42) in
+  match (x) { (@Tag(n)) => n }"
+            "selective_ok"
+            "@{ Alpha } = import(\"alpha\")
+main: () -> Int = () =>
+  let x = Tag(7) in
+  match (x) { (@Tag(n)) => n }"
+            "qualified_no_leak"
+            "B = import(\"beta\")
+main: () -> B.Beta = () =>
+  let x = Tag(1) in x"
+            "ambiguous_imports"
+            "import(\"alpha\")
+import(\"beta\")
+main: () -> Beta = () =>
+  let x = Tag(1) in x"
+            "ambiguous_disambiguated"
+            "@{ Alpha } = import(\"alpha\")
+@{ Beta } = import(\"beta\")
+main: () -> Int = () =>
+  let a: Alpha = Tag(10) in
+  let b = (Tag(32) as Beta) in
+  match (a, b) { (@Tag(x), @Tag(y)) => x + y }")))
+    (is (= 42 (castam::rt-integer-value
+               (castam:run-project root :module "open_ok"))))
+    (is (= 7 (castam::rt-integer-value
+              (castam:run-project root :module "selective_ok"))))
+    (is (eq :unknown-name
+            (modules-diagnostic-code
+             (castam:check-project root :module "qualified_no_leak"))))
+    (is (eq :ambiguous-constructor
+            (modules-diagnostic-code
+             (castam:check-project root :module "ambiguous_imports"))))
+    (is (= 42 (castam::rt-integer-value
+               (castam:run-project root :module "ambiguous_disambiguated"))))
+    (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+
 (test modules-module-privacy
   (let* ((root
            (modules-make-project

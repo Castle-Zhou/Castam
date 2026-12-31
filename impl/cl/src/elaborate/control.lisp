@@ -114,32 +114,58 @@
             state context pattern handler-surface subject-type span)
            (values core expected-type))))
       (t
-       (multiple-value-bind (handler-core handler-type)
-           (elaborate-infer state context handler-surface)
-         (let ((forced (force-semantic-value handler-type)))
-           (unless (sem-pi-group-p forced)
-             (elaborate-fail
-              :not-a-function
-              "else! handler must be a function"
-              handler-surface
-               :actual handler-type))
-            (let ((binders
-                    (core-pi-group-binders (sem-pi-group-term forced))))
-              (unless (= 1 (length binders))
-                (elaborate-fail
-                 :arity-mismatch
-                 "else! handler must take one argument"
-                 handler-surface
-                 :details (list :expected 1
-                                :actual (length binders)))))
-            (let ((core
-                    (make-core-app-group
-                     :function handler-core
-                     :arguments (list subject-core)
-                     :span span)))
-              (values
-               core
-               (instantiate-pi-result forced (list subject-value))))))))))
+       (if expected-type
+           (let* ((depth (kernel-context-depth context))
+                  (handler-pi-term
+                    (make-core-pi-group
+                     :binders (list (make-core-binder
+                                     :name "$else-arg"
+                                     :type (readback-value subject-type depth)
+                                     :multiplicity :default
+                                     :visibility :explicit
+                                     :span span))
+                     :result (readback-value expected-type (1+ depth))
+                     :total-p nil
+                     :span span))
+                  (expected-handler-type
+                    (kernel-evaluate-type
+                     (elaboration-state-global-env state)
+                     context handler-pi-term))
+                  (handler-core
+                    (elaborate-check
+                     state context handler-surface expected-handler-type)))
+             (values
+              (make-core-app-group
+               :function handler-core
+               :arguments (list subject-core)
+               :span span)
+              expected-type))
+           (multiple-value-bind (handler-core handler-type)
+               (elaborate-infer state context handler-surface)
+             (let ((forced (force-semantic-value handler-type)))
+               (unless (sem-pi-group-p forced)
+                 (elaborate-fail
+                  :not-a-function
+                  "else! handler must be a function"
+                  handler-surface
+                  :actual handler-type))
+               (let ((binders
+                       (core-pi-group-binders (sem-pi-group-term forced))))
+                 (unless (= 1 (length binders))
+                   (elaborate-fail
+                    :arity-mismatch
+                    "else! handler must take one argument"
+                    handler-surface
+                    :details (list :expected 1
+                                   :actual (length binders)))))
+               (let ((core
+                       (make-core-app-group
+                        :function handler-core
+                        :arguments (list subject-core)
+                        :span span)))
+                 (values
+                  core
+                  (instantiate-pi-result forced (list subject-value)))))))))))
 
 (defun elaborate-let-else-branches-core
     (state context pattern body-surface else-surface
@@ -173,10 +199,32 @@
          state context pattern else-surface subject-type span)
         (values core expected-type)))))
 
+(defun elaborate-let-value (state context node)
+  (let ((value-surface (surface-let-value node))
+        (annotation (surface-let-type-annotation node)))
+    (if annotation
+        (multiple-value-bind (type-core type-semantic multiplicity erased-p)
+            (elaborate-surface-type-annotation state context annotation)
+          (declare (ignore erased-p))
+          (let* ((adjusted (annotation-multiplicity-core type-core multiplicity))
+                 (effective-type
+                   (if (eq adjusted type-core)
+                       type-semantic
+                       (kernel-evaluate-type
+                        (elaboration-state-global-env state)
+                        context adjusted)))
+                 (core-value
+                   (let ((*expected-multiplicity* multiplicity))
+                     (elaborate-check
+                      state context value-surface effective-type))))
+            (values core-value effective-type multiplicity)))
+        (multiple-value-bind (core-value value-type)
+            (elaborate-infer state context value-surface)
+          (values core-value value-type :default)))))
+
 (defun elaborate-let-constructor-infer (state context node &key threaded-body-p)
   (let* ((base-depth (kernel-context-depth context))
          (pattern (surface-let-pattern node))
-         (value-surface (surface-let-value node))
          (else-surface (surface-let-else-branch node))
          (else-handler-p (surface-let-else-handler-p node))
          (body-surface (surface-let-body node))
@@ -186,8 +234,8 @@
            (when (and else-surface else-handler-p)
              (fresh-elaboration-type-meta
               state context span :let-else-result))))
-    (multiple-value-bind (rhs-core rhs-type)
-        (elaborate-infer state context value-surface)
+    (multiple-value-bind (rhs-core rhs-type ann-mult)
+        (elaborate-let-value state context node)
       (unless (or else-surface
                   (pattern-exhaustive-p state context pattern rhs-type))
         (elaborate-fail
@@ -199,8 +247,10 @@
                         (missing-pattern-strings-for-pattern
                          state context pattern rhs-type))))
       (let* ((rhs-mult
-               (core-expression-known-multiplicity
-                state context rhs-core))
+               (if (not (eq ann-mult :default))
+                   ann-mult
+                   (core-expression-known-multiplicity
+                    state context rhs-core)))
              (subject-context
                (kernel-context-extend
                 context
@@ -282,13 +332,12 @@
                                         &key threaded-body-p)
   (let* ((base-depth (kernel-context-depth context))
          (pattern (surface-let-pattern node))
-         (value-surface (surface-let-value node))
          (else-surface (surface-let-else-branch node))
          (else-handler-p (surface-let-else-handler-p node))
          (body-surface (surface-let-body node))
          (span (surface-span node)))
-    (multiple-value-bind (rhs-core rhs-type)
-        (elaborate-infer state context value-surface)
+    (multiple-value-bind (rhs-core rhs-type ann-mult)
+        (elaborate-let-value state context node)
       (unless (or else-surface
                   (pattern-exhaustive-p state context pattern rhs-type))
         (elaborate-fail
@@ -300,8 +349,10 @@
                         (missing-pattern-strings-for-pattern
                          state context pattern rhs-type))))
       (let* ((rhs-mult
-               (core-expression-known-multiplicity
-                state context rhs-core))
+               (if (not (eq ann-mult :default))
+                   ann-mult
+                   (core-expression-known-multiplicity
+                    state context rhs-core)))
              (subject-context
                (kernel-context-extend
                 context
@@ -392,11 +443,13 @@
          (else-surface (surface-let-else-branch node))
          (else-handler-p (surface-let-else-handler-p node))
          (body-surface (surface-let-body node)))
-    (multiple-value-bind (core-value value-type)
-        (elaborate-infer state context (surface-let-value node))
+    (multiple-value-bind (core-value value-type ann-mult)
+        (elaborate-let-value state context node)
       (let* ((rhs-mult
-               (core-expression-known-multiplicity
-                state context core-value))
+               (if (not (eq ann-mult :default))
+                   ann-mult
+                   (core-expression-known-multiplicity
+                    state context core-value)))
              (plan (elaborate-pattern
                     state context pattern value-type rhs-mult)))
         (record-pattern-plan-bindings state plan pattern context)
@@ -724,6 +777,27 @@
                  result)))))
     (nreverse result)))
 
+(defun check-threaded-let-type-annotation
+    (state context body-context node result-type span)
+  (let ((annotation (surface-let-type-annotation node)))
+    (if annotation
+        (multiple-value-bind (type-core type-semantic multiplicity erased-p)
+            (elaborate-surface-type-annotation state context annotation)
+          (declare (ignore erased-p))
+          (let* ((adjusted (annotation-multiplicity-core type-core multiplicity))
+                 (effective-type
+                   (if (eq adjusted type-core)
+                       type-semantic
+                       (kernel-evaluate-type
+                        (elaboration-state-global-env state)
+                        context adjusted))))
+            (ensure-elaborate-type-compatible
+             state result-type effective-type
+             body-context (kernel-context-depth body-context)
+             span node :code :type-mismatch)
+            (values effective-type multiplicity)))
+        (values result-type :default))))
+
 (defun elaborate-threaded-let-result-infer
     (state context node rhs-core rhs-type record-type)
   (let* ((pattern (surface-let-pattern node))
@@ -772,134 +846,139 @@
              (result-projection
                (make-core-projection
                 :object subject-core :key "result" :span span))
-             (result-type
+             (raw-result-type
                (progn
                  (resolve-ready-constraints state)
                  (infer-core-term
-                  global-env body-context result-projection)))
-             (result-mult
-               (core-expression-known-multiplicity
-                state body-context result-projection))
-             (effective-result-mult
-               (if (or (eq result-mult :erased)
-                       (sem-universe-p result-type))
-                   :erased
-                   result-mult))
-             (body-depth (kernel-context-depth body-context))
-             (result-binder
-               (make-core-binder
-                :name *pattern-subject-temp-name*
-                :type (readback-value result-type body-depth)
-                :multiplicity effective-result-mult
-                :visibility :explicit
-                :span span))
-             (result-context
-               (kernel-context-extend
-                body-context
-                *pattern-subject-temp-name*
-                result-type
-                :multiplicity effective-result-mult
-                :span span))
-             (result-var (make-core-var :index 0 :span span))
-             (result-neutral (make-sem-neutral-var body-depth))
-             (result-type-meta
-               (when (and else-surface else-handler-p)
-                 (fresh-elaboration-type-meta
-                  state context span :threaded-let-result))))
-        (unless (or else-surface
-                    (pattern-exhaustive-p
-                     state result-context pattern result-type))
-          (elaborate-fail
-           :non-exhaustive-pattern
-           "refutable pattern binding requires an else branch"
-           node
-           :details (list :pattern pattern
-                          :missing-patterns
-                          (missing-pattern-strings-for-pattern
-                           state result-context pattern result-type))))
-        (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens))
-          (when (and else-surface else-handler-p
-                     (handler-surface-branches else-surface))
-            (multiple-value-bind (match-core match-type)
-                (elaborate-let-else-branches-core
-                 state result-context pattern body-surface else-surface
-                 result-var result-type result-type-meta span
-                 :threaded-body-p t)
-              (let* ((result-let
-                       (make-core-let
-                        :binder result-binder
-                        :value result-projection
-                        :body match-core
-                        :span span))
-                     (wrapped
-                       (wrap-let-pattern-bindings
-                        result-let token-plan base-depth))
-                     (full-core
-                       (make-pattern-subject-let
-                        rhs-core rhs-type wrapped base-depth
-                        span rhs-mult)))
-                (return-from elaborate-threaded-let-result-infer
-                  (values full-core match-type)))))
-          (multiple-value-bind (fallback-core fallback-type)
-              (cond
-                ((null else-surface)
-                 (values nil nil))
-                (else-handler-p
-                 (elaborate-else-handler-core
-                  state result-context pattern else-surface
-                  result-var result-type result-neutral
-                  result-type-meta span))
-                (t
-                 (elaborate-threaded-body-infer
-                  state body-context else-surface)))
-            (let ((fail-depth
-                    (if else-handler-p
-                        (kernel-context-depth result-context)
-                        body-depth))
-                  (success-fn
-                    (lambda (leaf-context bindings refinements
-                             refined-result-type)
-                      (declare (ignore refinements refined-result-type))
-                      (let* ((success-context
-                               (extend-match-context
-                                state leaf-context bindings))
-                             (raw-body
-                               (elaborate-threaded-body-infer
-                                state success-context body-surface))
-                             (wrapped-body
-                               (wrap-match-bindings
-                                raw-body bindings
-                                (kernel-context-depth leaf-context)))
-                             (body-type
-                               (infer-core-term
-                                global-env leaf-context wrapped-body)))
-                        (values wrapped-body body-type)))))
-              (multiple-value-bind (match-core match-type)
-                  (compile-pattern-items
-                   state result-context
-                   (list (list pattern result-var result-type
-                               result-neutral result-mult))
-                   nil
-                   fallback-core fallback-type fail-depth
-                   nil nil success-fn)
-                (when fallback-type
-                  (ensure-elaborate-type-compatible
-                   state match-type fallback-type context base-depth
-                   span node :code :branch-type-mismatch))
-                (let* ((result-let
-                         (make-core-let
-                          :binder result-binder
-                          :value result-projection
-                          :body match-core
-                          :span span))
-                       (wrapped
-                         (wrap-let-pattern-bindings
-                          result-let token-plan base-depth))
-                       (full-core
-                         (make-pattern-subject-let
-                          rhs-core rhs-type wrapped base-depth
-                          span rhs-mult)))
-                  (values full-core match-type))))))))))
+                  global-env body-context result-projection))))
+        (multiple-value-bind (result-type ann-mult)
+            (check-threaded-let-type-annotation
+             state context body-context node raw-result-type span)
+          (let* ((result-mult
+                   (if (not (eq ann-mult :default))
+                       ann-mult
+                       (core-expression-known-multiplicity
+                        state body-context result-projection)))
+                 (effective-result-mult
+                   (if (or (eq result-mult :erased)
+                           (sem-universe-p result-type))
+                       :erased
+                       result-mult))
+                 (body-depth (kernel-context-depth body-context))
+                 (result-binder
+                   (make-core-binder
+                    :name *pattern-subject-temp-name*
+                    :type (readback-value result-type body-depth)
+                    :multiplicity effective-result-mult
+                    :visibility :explicit
+                    :span span))
+                 (result-context
+                   (kernel-context-extend
+                    body-context
+                    *pattern-subject-temp-name*
+                    result-type
+                    :multiplicity effective-result-mult
+                    :span span))
+                 (result-var (make-core-var :index 0 :span span))
+                 (result-neutral (make-sem-neutral-var body-depth))
+                 (result-type-meta
+                   (when (and else-surface else-handler-p)
+                     (fresh-elaboration-type-meta
+                      state context span :threaded-let-result))))
+            (unless (or else-surface
+                        (pattern-exhaustive-p
+                         state result-context pattern result-type))
+              (elaborate-fail
+               :non-exhaustive-pattern
+               "refutable pattern binding requires an else branch"
+               node
+               :details (list :pattern pattern
+                              :missing-patterns
+                              (missing-pattern-strings-for-pattern
+                               state result-context pattern result-type))))
+            (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens))
+              (when (and else-surface else-handler-p
+                         (handler-surface-branches else-surface))
+                (multiple-value-bind (match-core match-type)
+                    (elaborate-let-else-branches-core
+                     state result-context pattern body-surface else-surface
+                     result-var result-type result-type-meta span
+                     :threaded-body-p t)
+                  (let* ((result-let
+                           (make-core-let
+                            :binder result-binder
+                            :value result-projection
+                            :body match-core
+                            :span span))
+                         (wrapped
+                           (wrap-let-pattern-bindings
+                            result-let token-plan base-depth))
+                         (full-core
+                           (make-pattern-subject-let
+                            rhs-core rhs-type wrapped base-depth
+                            span rhs-mult)))
+                    (return-from elaborate-threaded-let-result-infer
+                      (values full-core match-type)))))
+              (multiple-value-bind (fallback-core fallback-type)
+                  (cond
+                    ((null else-surface)
+                     (values nil nil))
+                    (else-handler-p
+                     (elaborate-else-handler-core
+                      state result-context pattern else-surface
+                      result-var result-type result-neutral
+                      result-type-meta span))
+                    (t
+                     (elaborate-threaded-body-infer
+                      state body-context else-surface)))
+                (let ((fail-depth
+                        (if else-handler-p
+                            (kernel-context-depth result-context)
+                            body-depth))
+                      (success-fn
+                        (lambda (leaf-context bindings refinements
+                                 refined-result-type)
+                          (declare (ignore refinements refined-result-type))
+                          (let* ((success-context
+                                   (extend-match-context
+                                    state leaf-context bindings))
+                                 (raw-body
+                                   (elaborate-threaded-body-infer
+                                    state success-context body-surface))
+                                 (wrapped-body
+                                   (wrap-match-bindings
+                                    raw-body bindings
+                                    (kernel-context-depth leaf-context)))
+                                 (body-type
+                                   (infer-core-term
+                                    global-env leaf-context wrapped-body)))
+                            (values wrapped-body body-type)))))
+                  (multiple-value-bind (match-core match-type)
+                      (compile-pattern-items
+                       state result-context
+                       (list (list pattern result-var result-type
+                                   result-neutral result-mult))
+                       nil
+                       fallback-core fallback-type fail-depth
+                       nil nil success-fn)
+                    (when fallback-type
+                      (ensure-elaborate-type-compatible
+                       state match-type fallback-type context base-depth
+                       span node :code :branch-type-mismatch))
+                    (let* ((result-let
+                             (make-core-let
+                              :binder result-binder
+                              :value result-projection
+                              :body match-core
+                              :span span))
+                           (wrapped
+                             (wrap-let-pattern-bindings
+                              result-let token-plan base-depth))
+                           (full-core
+                             (make-pattern-subject-let
+                              rhs-core rhs-type wrapped base-depth
+                              span rhs-mult)))
+                      (values full-core match-type))))))))))))
 
 (defun elaborate-threaded-let-result-check
     (state context node expected-type rhs-core rhs-type record-type)
@@ -950,129 +1029,134 @@
              (result-projection
                (make-core-projection
                 :object subject-core :key "result" :span span))
-             (result-type
+             (raw-result-type
                (progn
                  (resolve-ready-constraints state)
                  (infer-core-term
                   (elaboration-state-global-env state)
-                  body-context result-projection)))
-             (result-mult
-               (core-expression-known-multiplicity
-                state body-context result-projection))
-             (effective-result-mult
-               (if (or (eq result-mult :erased)
-                       (sem-universe-p result-type))
-                   :erased
-                   result-mult))
-             (body-depth (kernel-context-depth body-context))
-             (result-binder
-               (make-core-binder
-                :name *pattern-subject-temp-name*
-                :type (readback-value result-type body-depth)
-                :multiplicity effective-result-mult
-                :visibility :explicit
-                :span span))
-             (result-context
-               (kernel-context-extend
-                body-context
-                *pattern-subject-temp-name*
-                result-type
-                :multiplicity effective-result-mult
-                :span span))
-             (result-var (make-core-var :index 0 :span span))
-             (result-neutral (make-sem-neutral-var body-depth)))
-        (unless (or else-surface
-                    (pattern-exhaustive-p
-                     state result-context pattern result-type))
-          (elaborate-fail
-           :non-exhaustive-pattern
-           "refutable pattern binding requires an else branch"
-           node
-           :details (list :pattern pattern
-                          :missing-patterns
-                          (missing-pattern-strings-for-pattern
-                           state result-context pattern result-type))))
-        (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens))
-          (when (and else-surface else-handler-p
-                     (handler-surface-branches else-surface))
-            (let* ((match-core
-                     (elaborate-let-else-branches-core
-                      state result-context pattern body-surface else-surface
-                      result-var result-type expected-type span
-                      :threaded-body-p t))
-                   (result-let
-                     (make-core-let
-                      :binder result-binder
-                      :value result-projection
-                      :body match-core
-                      :span span))
-                   (wrapped
-                     (wrap-let-pattern-bindings
-                      result-let token-plan base-depth)))
-              (return-from elaborate-threaded-let-result-check
-                (make-pattern-subject-let
-                 rhs-core rhs-type wrapped base-depth span rhs-mult))))
-          (let* ((fallback-core
-                   (cond
-                     ((null else-surface) nil)
-                     (else-handler-p
-                      (elaborate-else-handler-core
-                       state result-context pattern else-surface
-                       result-var result-type result-neutral
-                       expected-type span))
-                     (t
-                      (elaborate-threaded-body-check
-                       state body-context else-surface expected-type))))
-                 (fail-depth
-                   (if else-handler-p
-                       (kernel-context-depth result-context)
-                       body-depth))
-                 (result-type-term
-                   (readback-value
-                    expected-type
-                    (kernel-context-depth result-context)))
-                 (success-fn
-                   (lambda (leaf-context bindings refinements
-                            refined-result-type)
-                     (declare (ignore refinements))
-                     (let* ((body-type
-                              (or refined-result-type expected-type))
-                            (success-context
-                              (extend-match-context
-                               state leaf-context bindings))
-                            (raw-body
-                              (elaborate-threaded-body-check
-                               state success-context body-surface
-                               body-type))
-                            (wrapped-body
-                              (wrap-match-bindings
-                               raw-body bindings
-                               (kernel-context-depth leaf-context))))
-                       (values wrapped-body body-type)))))
-            (multiple-value-bind (match-core match-type)
-                (compile-pattern-items
-                 state result-context
-                 (list (list pattern result-var result-type
-                             result-neutral result-mult))
-                 nil
-                 fallback-core
-                 (when fallback-core expected-type)
-                 fail-depth
-                 expected-type
-                 result-type-term
-                 success-fn)
-              (declare (ignore match-type))
-              (let* ((result-let
-                       (make-core-let
-                        :binder result-binder
-                        :value result-projection
-                        :body match-core
-                        :span span))
-                     (wrapped
-                       (wrap-let-pattern-bindings
-                        result-let token-plan base-depth)))
-                (make-pattern-subject-let
-                 rhs-core rhs-type wrapped base-depth span rhs-mult)))))))))
+                  body-context result-projection))))
+        (multiple-value-bind (result-type ann-mult)
+            (check-threaded-let-type-annotation
+             state context body-context node raw-result-type span)
+          (let* ((result-mult
+                   (if (not (eq ann-mult :default))
+                       ann-mult
+                       (core-expression-known-multiplicity
+                        state body-context result-projection)))
+                 (effective-result-mult
+                   (if (or (eq result-mult :erased)
+                           (sem-universe-p result-type))
+                       :erased
+                       result-mult))
+                 (body-depth (kernel-context-depth body-context))
+                 (result-binder
+                   (make-core-binder
+                    :name *pattern-subject-temp-name*
+                    :type (readback-value result-type body-depth)
+                    :multiplicity effective-result-mult
+                    :visibility :explicit
+                    :span span))
+                 (result-context
+                   (kernel-context-extend
+                    body-context
+                    *pattern-subject-temp-name*
+                    result-type
+                    :multiplicity effective-result-mult
+                    :span span))
+                 (result-var (make-core-var :index 0 :span span))
+                 (result-neutral (make-sem-neutral-var body-depth)))
+            (unless (or else-surface
+                        (pattern-exhaustive-p
+                         state result-context pattern result-type))
+              (elaborate-fail
+               :non-exhaustive-pattern
+               "refutable pattern binding requires an else branch"
+               node
+               :details (list :pattern pattern
+                              :missing-patterns
+                              (missing-pattern-strings-for-pattern
+                               state result-context pattern result-type))))
+            (with-elaboration-state-slots state ((elaboration-state-threaded-token-scope new-tokens))
+              (when (and else-surface else-handler-p
+                         (handler-surface-branches else-surface))
+                (let* ((match-core
+                         (elaborate-let-else-branches-core
+                          state result-context pattern body-surface else-surface
+                          result-var result-type expected-type span
+                          :threaded-body-p t))
+                       (result-let
+                         (make-core-let
+                          :binder result-binder
+                          :value result-projection
+                          :body match-core
+                          :span span))
+                       (wrapped
+                         (wrap-let-pattern-bindings
+                          result-let token-plan base-depth)))
+                  (return-from elaborate-threaded-let-result-check
+                    (make-pattern-subject-let
+                     rhs-core rhs-type wrapped base-depth span rhs-mult))))
+              (let* ((fallback-core
+                       (cond
+                         ((null else-surface) nil)
+                         (else-handler-p
+                          (elaborate-else-handler-core
+                           state result-context pattern else-surface
+                           result-var result-type result-neutral
+                           expected-type span))
+                         (t
+                          (elaborate-threaded-body-check
+                           state body-context else-surface expected-type))))
+                     (fail-depth
+                       (if else-handler-p
+                           (kernel-context-depth result-context)
+                           body-depth))
+                     (result-type-term
+                       (readback-value
+                        expected-type
+                        (kernel-context-depth result-context)))
+                     (success-fn
+                       (lambda (leaf-context bindings refinements
+                                refined-result-type)
+                         (declare (ignore refinements))
+                         (let* ((body-type
+                                  (or refined-result-type expected-type))
+                                (success-context
+                                  (extend-match-context
+                                   state leaf-context bindings))
+                                (raw-body
+                                  (elaborate-threaded-body-check
+                                   state success-context body-surface
+                                   body-type))
+                                (wrapped-body
+                                  (wrap-match-bindings
+                                   raw-body bindings
+                                   (kernel-context-depth leaf-context))))
+                           (values wrapped-body body-type)))))
+                (multiple-value-bind (match-core match-type)
+                    (compile-pattern-items
+                     state result-context
+                     (list (list pattern result-var result-type
+                                 result-neutral result-mult))
+                     nil
+                     fallback-core
+                     (when fallback-core expected-type)
+                     fail-depth
+                     expected-type
+                     result-type-term
+                     success-fn)
+                  (declare (ignore match-type))
+                  (let* ((result-let
+                           (make-core-let
+                            :binder result-binder
+                            :value result-projection
+                            :body match-core
+                            :span span))
+                         (wrapped
+                           (wrap-let-pattern-bindings
+                            result-let token-plan base-depth)))
+                    (make-pattern-subject-let
+                     rhs-core rhs-type wrapped base-depth span rhs-mult)))))))))))
 
 (defun elaborate-threaded-let-record-infer
     (state context node rhs-core rhs-type record-type)
@@ -1159,6 +1243,7 @@
     (let ((normalized (threaded-normalize-result-type rhs-type)))
       (if (sem-record-type-p normalized)
           (if (or (surface-let-else-branch node)
+                  (surface-let-type-annotation node)
                   (not (pattern-irrefutable-p
                         (surface-let-pattern node))))
               (elaborate-threaded-let-result-infer
@@ -1177,6 +1262,7 @@
     (let ((normalized (threaded-normalize-result-type rhs-type)))
       (if (sem-record-type-p normalized)
           (if (or (surface-let-else-branch node)
+                  (surface-let-type-annotation node)
                   (not (pattern-irrefutable-p
                         (surface-let-pattern node))))
               (elaborate-threaded-let-result-check

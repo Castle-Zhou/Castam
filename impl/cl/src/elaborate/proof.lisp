@@ -208,6 +208,23 @@
           (setf (elaboration-state-global-env state) new-global-env
                 (elaboration-state-definitions state) new-definitions
                 (elaboration-state-names state) new-names)
+          (dolist (binding (pattern-plan-bindings plan))
+            (let* ((name (pattern-binding-name binding))
+                   (id (format nil "~A:~A"
+                               (elaboration-state-module-name state)
+                               name))
+                   (canonical-id (resolve-canonical-global-id new-global-env id))
+                   (target-def (and canonical-id
+                                    (lookup-core-definition
+                                     new-global-env canonical-id))))
+              (when target-def
+                (register-definition-lexical-constructors
+                 state target-def
+                 :source-kind (if (module-prefix-p
+                                   canonical-id
+                                   (elaboration-state-module-name state))
+                                  :local
+                                  :import)))))
           (values pending nil))))))
 
 (defun extract-proof-target-signature-groups (signature)
@@ -569,7 +586,8 @@
                (surface-function-type-parameters node))
          (surface-mentions-name-p (surface-function-type-result node) name)))
     ((surface-let-p node)
-     (or (surface-mentions-name-p (surface-let-value node) name)
+     (or (surface-mentions-name-p (surface-let-type-annotation node) name)
+         (surface-mentions-name-p (surface-let-value node) name)
          (surface-mentions-name-p (surface-let-else-branch node) name)
          (surface-mentions-name-p (surface-let-body node) name)))
     ((surface-where-p node)

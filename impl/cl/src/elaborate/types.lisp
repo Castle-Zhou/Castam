@@ -420,31 +420,74 @@
         (resolve-ready-constraints state)
         (nreverse proof-cores)))))
 
-(defun elaborate-unique-constructor-term
-    (state context name arguments span node &optional name-span)
-  (let* ((entry (lookup-unique-constructor state name)))
-    (unless entry
-      (return-from elaborate-unique-constructor-term nil))
-    (let* ((global-env (elaboration-state-global-env state))
-           (owner (make-core-global
-                   :id (unique-constructor-entry-choice-id entry)
-                   :span span))
-           (owner-type
-             (kernel-resolve-choice-value
-              global-env
-              (kernel-evaluate-type global-env context owner))))
-      (unless owner-type
-        (elaborate-fail :not-a-choice
-                        "unique constructor owner is not a choice"
-                        node))
+(defun instantiate-choice-owner-core (state context choice-id span node)
+  (let* ((global-env (elaboration-state-global-env state))
+         (base-owner (make-core-global :id choice-id :span span))
+         (base-def (lookup-core-definition global-env choice-id))
+         (applied-core base-owner)
+         (cur-val (kernel-evaluate-type global-env context base-owner))
+         (choice-type (kernel-resolve-choice-value global-env cur-val)))
+    (when choice-type
+      (return-from instantiate-choice-owner-core
+        (values applied-core choice-type)))
+    (unless base-def
+      (elaborate-fail :not-a-choice
+                      "constructor owner is not a choice"
+                      node))
+    (let ((sig-val (force-semantic-value
+                    (eval-core (core-definition-signature base-def)
+                               nil global-env))))
+      (loop while (sem-pi-group-p sig-val)
+            do (let* ((pi-term (sem-pi-group-term sig-val))
+                      (binders (core-pi-group-binders pi-term))
+                      (param-env (sem-pi-group-env sig-val))
+                      (param-cores nil)
+                      (param-values nil))
+                 (dolist (binder binders)
+                   (let* ((domain (force-semantic-value
+                                   (eval-core (core-binder-type binder)
+                                              param-env global-env)))
+                          (meta-core
+                            (fresh-elab-meta
+                             state domain context span
+                             :constructor-type-param))
+                          (meta-val
+                            (meta-semantic-value
+                             (core-meta-cell meta-core) span)))
+                     (push meta-core param-cores)
+                     (push meta-val param-values)
+                     (setf param-env
+                           (semantic-env-extend param-env (list meta-val)))))
+                 (setf param-cores (nreverse param-cores)
+                       param-values (nreverse param-values)
+                       applied-core (make-core-app-group
+                                     :function applied-core
+                                     :arguments param-cores
+                                     :span span)
+                       sig-val (force-semantic-value
+                                (instantiate-pi-result sig-val param-values)))))
+      (let ((resolved (kernel-resolve-choice-value
+                       global-env
+                       (kernel-evaluate-type
+                        global-env context applied-core))))
+        (unless resolved
+          (elaborate-fail :not-a-choice
+                          "constructor owner is not a choice"
+                          node))
+        (values applied-core resolved)))))
+
+(defun elaborate-inferred-constructor-term
+    (state context name choice-id unique-id arguments span node &optional name-span)
+  (let ((global-env (elaboration-state-global-env state)))
+    (multiple-value-bind (owner owner-type)
+        (instantiate-choice-owner-core state context choice-id span node)
       (let* ((spec (find-choice-constructor-spec-by-key
-                    owner-type name
-                    (unique-constructor-entry-unique-id entry)))
+                    owner-type name unique-id))
              (payload-types (when spec
                               (eval-choice-payload-types owner-type spec))))
         (unless spec
           (elaborate-fail :unknown-constructor
-                          (format nil "unknown unique constructor ~S" name)
+                          (format nil "unknown constructor ~S" name)
                           node
                           :details (list :name name)))
         (when (and (null arguments)
@@ -490,11 +533,11 @@
                                  owner
                                  (core-shift owner payload-count 0))
                       :name name
-                      :unique-id (unique-constructor-entry-unique-id entry)
+                      :unique-id unique-id
                       :arguments (append runtime-vars proof-cores)
                       :span span)))
               (if (zerop payload-count)
-                  (return-from elaborate-unique-constructor-term
+                  (return-from elaborate-inferred-constructor-term
                     (values constructor-core owner-type))
                   (let ((lambda-core
                           (make-core-lam-group
@@ -508,7 +551,7 @@
                                                    (+ depth payload-count))
                            :total-p nil
                            :span span)))
-                    (return-from elaborate-unique-constructor-term
+                    (return-from elaborate-inferred-constructor-term
                       (values lambda-core
                               (kernel-evaluate-type global-env context pi-term))))))))
         (unless (= (length payload-types) (length arguments))
@@ -536,7 +579,7 @@
           (record-semantic-occurrence
            state :name name :span (or name-span span)
            :target-kind :constructor
-           :target-id (unique-constructor-entry-unique-id entry)
+           :target-id unique-id
            :type (constructor-callable-type
                   state context owner-type spec payload-types)
            :context context)
@@ -544,10 +587,30 @@
            (make-core-constructor
             :owner owner
             :name name
-            :unique-id (unique-constructor-entry-unique-id entry)
+            :unique-id unique-id
             :arguments (append runtime-cores proof-cores)
             :span span)
            owner-type))))))
+
+(defun elaborate-unique-constructor-term
+    (state context name arguments span node &optional name-span)
+  (let ((entry (lookup-unique-constructor state name)))
+    (unless entry
+      (return-from elaborate-unique-constructor-term nil))
+    (elaborate-inferred-constructor-term
+     state context name
+     (unique-constructor-entry-choice-id entry)
+     (unique-constructor-entry-unique-id entry)
+     arguments span node name-span)))
+
+(defun elaborate-lexical-constructor-term
+    (state context entry arguments span node &optional name-span)
+  (elaborate-inferred-constructor-term
+   state context
+   (lexical-constructor-entry-name entry)
+   (lexical-constructor-entry-choice-id entry)
+   nil
+   arguments span node name-span))
 
 (defun surface-constructor-call (surface)
   (cond

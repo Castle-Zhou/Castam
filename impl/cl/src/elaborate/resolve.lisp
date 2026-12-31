@@ -710,6 +710,11 @@
   choice-id
   unique-id)
 
+(defstruct lexical-constructor-entry
+  name
+  choice-id
+  (source-kind :local))
+
 (defun initial-unique-constructors ()
   (list (make-unique-constructor-entry
          :name *true-constructor-name*
@@ -739,6 +744,7 @@
   (interfaces nil)
   (instances nil)
   (unique-constructors nil)
+  (lexical-constructors nil)
   (ensures-contracts nil)
   (ffi-manifest nil))
 
@@ -826,6 +832,7 @@
   (impl-imports nil)
   (instance-counter 0)
   (unique-constructors (initial-unique-constructors))
+  (lexical-constructors nil)
   (poisoned-names nil)
   (semantic-occurrences nil)
   (semantic-definitions nil)
@@ -863,6 +870,7 @@
   impl-imports
   instance-counter
   unique-constructors
+  lexical-constructors
   poisoned-names
   semantic-occurrences
   semantic-definitions
@@ -892,6 +900,7 @@
    :impl-imports (elaboration-state-impl-imports state)
    :instance-counter (elaboration-state-instance-counter state)
    :unique-constructors (elaboration-state-unique-constructors state)
+   :lexical-constructors (elaboration-state-lexical-constructors state)
    :poisoned-names (elaboration-state-poisoned-names state)
    :semantic-occurrences (elaboration-state-semantic-occurrences state)
    :semantic-definitions (elaboration-state-semantic-definitions state)
@@ -945,6 +954,8 @@
         (elaboration-state-snapshot-instance-counter snapshot)
         (elaboration-state-unique-constructors state)
         (elaboration-state-snapshot-unique-constructors snapshot)
+        (elaboration-state-lexical-constructors state)
+        (elaboration-state-snapshot-lexical-constructors snapshot)
         (elaboration-state-poisoned-names state)
         (elaboration-state-snapshot-poisoned-names snapshot)
         (elaboration-state-semantic-occurrences state)
@@ -996,6 +1007,91 @@
   (find name (elaboration-state-unique-constructors state)
         :key #'unique-constructor-entry-name
         :test #'string=))
+
+(defun lexical-constructor-source-priority (source-kind)
+  (ecase source-kind
+    (:local 2)
+    (:import 1)
+    (:prelude 0)))
+
+(defun register-lexical-constructor (state name choice-id &key (source-kind :local))
+  (when (and name choice-id)
+    (let ((existing
+            (find-if (lambda (entry)
+                       (and (string= (lexical-constructor-entry-name entry) name)
+                            (string= (lexical-constructor-entry-choice-id entry)
+                                     choice-id)
+                            (eq (lexical-constructor-entry-source-kind entry)
+                                source-kind)))
+                     (elaboration-state-lexical-constructors state))))
+      (or existing
+          (let ((entry (make-lexical-constructor-entry
+                        :name name
+                        :choice-id choice-id
+                        :source-kind source-kind)))
+            (push entry (elaboration-state-lexical-constructors state))
+            entry)))))
+
+(defun register-definition-lexical-constructors (state definition &key (source-kind :local))
+  "Register non-unique constructors of a top-level choice definition in STATE."
+  (when (and definition
+             (not (eq (core-definition-kind definition) :oracle))
+             (core-choice-type-expression-p (core-definition-body definition)))
+    (let ((choice-id (core-definition-id definition))
+          (body (core-definition-body definition)))
+      (loop while (core-lam-group-p body)
+            do (setf body (core-lam-group-body body)))
+      (when (core-choice-p body)
+        (dolist (spec (core-choice-constructors body))
+          (when (null (core-constructor-spec-unique-id spec))
+            (register-lexical-constructor
+             state
+             (core-constructor-spec-name spec)
+             choice-id
+             :source-kind source-kind)))))))
+
+(defun lookup-lexical-constructor (state name)
+  "Return (values entry ambiguous-choice-ids) for NAME in lexical constructor scope."
+  (let ((best-priority -1)
+        (candidates nil))
+    (dolist (entry (elaboration-state-lexical-constructors state))
+      (when (string= (lexical-constructor-entry-name entry) name)
+        (let ((priority (lexical-constructor-source-priority
+                         (lexical-constructor-entry-source-kind entry))))
+          (cond
+            ((> priority best-priority)
+             (setf best-priority priority
+                   candidates (list entry)))
+            ((= priority best-priority)
+             (unless (find (lexical-constructor-entry-choice-id entry)
+                           candidates
+                           :key #'lexical-constructor-entry-choice-id
+                           :test #'string=)
+               (push entry candidates)))))))
+    (cond
+      ((null candidates) (values nil nil))
+      ((null (rest candidates)) (values (first candidates) nil))
+      (t (values nil
+                 (sort (mapcar #'lexical-constructor-entry-choice-id
+                               candidates)
+                       #'string<))))))
+
+(defun format-choice-type-display-name (choice-id)
+  (let ((colon (position #\: choice-id :from-end t)))
+    (if colon
+        (subseq choice-id (1+ colon))
+        choice-id)))
+
+(defun fail-ambiguous-constructor (name choice-ids node span)
+  (let ((display-names (mapcar #'format-choice-type-display-name choice-ids)))
+    (elaborate-fail
+     :ambiguous-constructor
+     (format nil
+             "ambiguous constructor ~S (candidates: ~{~A~^, ~}); annotate with `as <Type>` or `let x: <Type> = ...`"
+             name display-names)
+     node
+     :span span
+     :details (list :name name :candidates choice-ids))))
 
 (defun name-edit-distance (left right)
   (let* ((left-length (length left))
@@ -1075,7 +1171,11 @@
           (dolist (method (funcall 'interface-info-methods interface))
             (add-candidate (funcall 'interface-method-name method) 1)))
         (dolist (entry (elaboration-state-unique-constructors state))
-          (add-candidate (unique-constructor-entry-name entry) 2)))
+          (add-candidate (unique-constructor-entry-name entry) 2))
+        (dolist (entry (elaboration-state-lexical-constructors state))
+          (let ((ctor-name (lexical-constructor-entry-name entry)))
+            (when (lookup-lexical-constructor state ctor-name)
+              (add-candidate ctor-name 2)))))
       (let* ((distance-limit (name-suggestion-distance-limit name))
              (scored
                (loop for (candidate . rank) in candidates

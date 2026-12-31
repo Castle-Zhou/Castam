@@ -1499,44 +1499,46 @@
                       (token-immediately-follows-p
                        start-token (parser-peek parser)))
              (parser-consume parser)
-             t))
-         (pattern (parse-pattern parser :allow-open-p t)))
-    (parser-expect-punctuator parser "=")
-    (let* ((value (let ((*disallow-branches-p* nil))
-                    (parse-expression parser)))
-           (else-token
-             (when (parser-keyword-p parser "else")
-               (parser-consume parser)))
-           (else-handler-p
-             (when (and else-token
-                        (parser-punctuator-p parser "!")
-                        (token-immediately-follows-p
-                         else-token (parser-peek parser)))
-               (parser-consume parser)
-               t))
-           (else-branch
-             (when else-token
-               (if (and else-handler-p
-                        (parser-punctuator-p parser "{"))
-                   (let ((block-start (parser-peek parser)))
-                     (multiple-value-bind (branches end-token)
-                         (parse-branch-block parser block-start)
-                       (make-surface-branches
-                        :branches branches
-                        :span (span-between block-start end-token)
-                        :block-p t)))
-                   (let ((*disallow-branches-p* nil))
-                     (parse-expression parser))))))
-      (parser-expect-keyword parser "in")
-      (let ((body (parse-expression parser (1+ +branches-priority+))))
-        (make-surface-let
-         :pattern pattern
-         :value value
-         :else-branch else-branch
-         :else-handler-p else-handler-p
-         :body body
-         :span (span-between start-token (parser-peek parser -1))
-         :threaded-p threaded-p)))))
+             t)))
+    (multiple-value-bind (pattern type-annotation)
+        (parse-pattern parser :allow-open-p t :allow-annotation-p t)
+      (parser-expect-punctuator parser "=")
+      (let* ((value (let ((*disallow-branches-p* nil))
+                      (parse-expression parser)))
+             (else-token
+               (when (parser-keyword-p parser "else")
+                 (parser-consume parser)))
+             (else-handler-p
+               (when (and else-token
+                          (parser-punctuator-p parser "!")
+                          (token-immediately-follows-p
+                           else-token (parser-peek parser)))
+                 (parser-consume parser)
+                 t))
+             (else-branch
+               (when else-token
+                 (if (and else-handler-p
+                          (parser-punctuator-p parser "{"))
+                     (let ((block-start (parser-peek parser)))
+                       (multiple-value-bind (branches end-token)
+                           (parse-branch-block parser block-start)
+                         (make-surface-branches
+                          :branches branches
+                          :span (span-between block-start end-token)
+                          :block-p t)))
+                     (let ((*disallow-branches-p* nil))
+                       (parse-expression parser))))))
+        (parser-expect-keyword parser "in")
+        (let ((body (parse-expression parser (1+ +branches-priority+))))
+          (make-surface-let
+           :pattern pattern
+           :type-annotation type-annotation
+           :value value
+           :else-branch else-branch
+           :else-handler-p else-handler-p
+           :body body
+           :span (span-between start-token (parser-peek parser -1))
+           :threaded-p threaded-p))))))
 
 (defun parse-rewrite-block (parser)
   "parse a sequential rewrite block after the rewrite keyword"

@@ -286,6 +286,7 @@
 ;; let expression
 (defstruct surface-let
   pattern
+  (type-annotation nil)
   value
   else-branch
   body
@@ -634,17 +635,22 @@
                 (surface-do-tokens node))
        ,(surface-ast->s-expression (surface-do-body node))))
     (surface-let
-     `(,(if (surface-let-threaded-p node) :let! :let)
-       ,(surface-ast->s-expression (surface-let-pattern node))
-       ,(when (surface-let-value node)
-          (surface-ast->s-expression (surface-let-value node)))
-       ,(when (surface-let-else-branch node)
-          (if (surface-let-else-handler-p node)
-              `(:else! ,(surface-ast->s-expression
-                         (surface-let-else-branch node)))
-              (surface-ast->s-expression
-               (surface-let-else-branch node))))
-       ,(surface-ast->s-expression (surface-let-body node))))
+     (let ((tag (if (surface-let-threaded-p node) :let! :let))
+           (pattern (surface-ast->s-expression (surface-let-pattern node)))
+           (annotation (surface-let-type-annotation node))
+           (value (when (surface-let-value node)
+                    (surface-ast->s-expression (surface-let-value node))))
+           (else (when (surface-let-else-branch node)
+                   (if (surface-let-else-handler-p node)
+                       `(:else! ,(surface-ast->s-expression
+                                  (surface-let-else-branch node)))
+                       (surface-ast->s-expression
+                        (surface-let-else-branch node)))))
+           (body (surface-ast->s-expression (surface-let-body node))))
+       (if annotation
+           `(,tag ,pattern (:annotation ,(surface-ast->s-expression annotation))
+                  ,value ,else ,body)
+           `(,tag ,pattern ,value ,else ,body))))
     (surface-where
      `(:where ,(surface-where-kind node)
        ,(surface-ast->s-expression (surface-where-target node))

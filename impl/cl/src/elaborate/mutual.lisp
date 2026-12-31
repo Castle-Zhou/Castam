@@ -396,7 +396,9 @@
                                      :value-multiplicity (getf desc :signature-multiplicity)
                                      :span (surface-span binding))))
                            (setf (getf desc :definition) def)
-                           (set-env-entry def)))))))
+                           (set-env-entry def)
+                           (register-definition-lexical-constructors
+                            state def :source-kind :local)))))))
                ;; Phase 1e (after type bodies are available): register impl instance headers
                (dolist (inst-item instances)
                  (let* ((header (elaborate-instance-binding-header state inst-item))

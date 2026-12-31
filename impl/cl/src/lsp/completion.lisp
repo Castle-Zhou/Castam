@@ -231,10 +231,15 @@
           (surface-rewrite-block-items node)
           env line column type-table))
         ((surface-let-p node)
-         (let ((value (surface-let-value node))
+         (let ((annotation (surface-let-type-annotation node))
+               (value (surface-let-value node))
                (body (surface-let-body node))
                (else-branch (surface-let-else-branch node)))
            (cond
+             ((and annotation
+                   (span-contains-point-p line column (surface-span annotation)))
+              (lsp-local-env-in-node
+               annotation env line column type-table))
              ((and value
                    (span-contains-point-p line column (surface-span value)))
               (lsp-local-env-in-node

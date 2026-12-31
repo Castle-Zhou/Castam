@@ -95,7 +95,8 @@
     ((surface-rewrite-block-p node)
      (surface-rewrite-block-items node))
     ((surface-let-p node)
-     (list (surface-let-value node)
+     (list (surface-let-type-annotation node)
+           (surface-let-value node)
            (surface-let-else-branch node)
            (surface-let-body node)))
     ((surface-where-p node)
@@ -1091,7 +1092,8 @@ preserving multiline formatting, trailing commas, and indentation."
     ((surface-rewrite-block-p node)
      (surface-rewrite-block-items node))
     ((surface-let-p node)
-     (remove nil (list (surface-let-value node)
+     (remove nil (list (surface-let-type-annotation node)
+                       (surface-let-value node)
                        (surface-let-else-branch node)
                        (surface-let-body node))))
     ((surface-where-p node)
@@ -1632,6 +1634,7 @@ preserving multiline formatting, trailing commas, and indentation."
     (dolist (node (lsp-collect-expression-nodes-from-analysis analysis))
       (cond
         ((and (surface-let-p node)
+              (null (surface-let-type-annotation node))
               (null (surface-let-else-branch node))
               (surface-variable-pattern-p (surface-let-pattern node)))
          (let* ((pattern (surface-let-pattern node))
@@ -1924,7 +1927,9 @@ preserving multiline formatting, trailing commas, and indentation."
          (lsp-surface-names-free-in-node-p
           remaining (surface-lambda-body node))))
       ((surface-let-p node)
-       (or (lsp-surface-names-free-in-node-p names (surface-let-value node))
+       (or (lsp-surface-names-free-in-node-p
+            names (surface-let-type-annotation node))
+           (lsp-surface-names-free-in-node-p names (surface-let-value node))
            (lsp-surface-names-free-in-node-p
             names (surface-let-else-branch node))
            (let ((remaining
