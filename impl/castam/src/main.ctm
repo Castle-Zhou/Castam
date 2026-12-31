@@ -14,10 +14,12 @@ import impl "cir/lower"
 import impl "cir/validate"
 import impl "cir/oracle"
 @{ RealEvalResult, formatCirVal, evalProgramReal } = import("cir/eval")
+@{ emitClProgram } = import("backend/cl")
 
 Cmd = choice {
   Eval(path: String, childArgs: List(String)),
-  DumpCir(path: String)
+  DumpCir(path: String),
+  EmitCl(path: String, out: Maybe(String))
 }
 
 evalParser: Cli.Parser(Cmd) = Cli.map2(
@@ -29,6 +31,17 @@ evalParser: Cli.Parser(Cmd) = Cli.map2(
 dumpCirParser: Cli.Parser(Cmd) = Cli.map(
   Cli.arg("path", "Path to erased S-expression file"),
   path => DumpCir(path)
+)
+
+emitClParser: Cli.Parser(Cmd) = Cli.map2(
+  Cli.arg("path", "Path to .sexp file"),
+  Cli.optString(
+    "out",
+    Some('o'),
+    "FILE",
+    "Write generated Common Lisp to file"
+  ),
+  (path, out) => EmitCl(path, out)
 )
 
 cliApp: Cli.App(Cmd) = Cli.subcommands(
@@ -44,6 +57,11 @@ cliApp: Cli.App(Cmd) = Cli.subcommands(
       "dump-cir",
       "Lower and print CIR for an erased S-expression program",
       dumpCirParser
+    ),
+    Cli.subcommand(
+      "emit-cl",
+      "Emit Common Lisp source from lowered CIR",
+      emitClParser
     )
   ]
 )
@@ -117,12 +135,39 @@ runDumpCirCmd = (world, path, io) =>
       }
   }
 
+runEmitClCmd: (affine OSWorld(Running), String, Maybe(String), affine IO) ->
+  affine OSWorld(Done)
+runEmitClCmd = (world, path, out, io) =>
+  let readRes = os.readFile(path, io) in
+  match (readRes.result) {
+    @Err(ioErr) => failWith(world, "read error: " + show(ioErr), readRes.io),
+    @Ok(source) =>
+      match (compileCir(source)) {
+        @Err(msg) => failWith(world, msg, readRes.io),
+        @Ok(cir) =>
+          let clCode = emitClProgram(cir) in
+          match (out) {
+            @Some(outPath) =>
+              let wRes = os.writeFile(outPath, clCode, readRes.io) in
+              match (wRes.result) {
+                @Err(ioErr) =>
+                  failWith(world, "write error: " + show(ioErr), wRes.io),
+                @Ok(_) => os.exit(world, wRes.io)
+              },
+            @None =>
+              let pRes = os.print(clCode, readRes.io) in
+              os.exit(world, pRes.io)
+          }
+      }
+  }
+
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w =>
   let @{ io, world, args } = os.start(w) in
   match (Cli.parse(cliApp, args)) {
     @Parsed(@Eval(path, childArgs)) => runEvalCmd(world, path, childArgs, io),
     @Parsed(@DumpCir(path)) => runDumpCirCmd(world, path, io),
+    @Parsed(@EmitCl(path, out)) => runEmitClCmd(world, path, out, io),
     @ShowHelp(text) =>
       let r = os.println(text, io) in
       os.exit(world, r.io),
