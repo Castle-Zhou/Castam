@@ -857,8 +857,9 @@
                        (when checked
                          (remove-if
                           (lambda (definition)
-                            (module-prefix-p
-                             (core-definition-id definition) "std"))
+                            (let ((id (core-definition-id definition)))
+                              (or (module-prefix-p id "std")
+                                  (module-prefix-p id "std:primitive"))))
                           (checked-program-runtime-definitions checked))))
                      (oracle-bindings
                        (module-oracle-bindings

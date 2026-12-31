@@ -199,3 +199,24 @@ main = w0 =>
                (is (search "(:def \"main:main\"" file-text)))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test cli-export-erased-no-duplicate-primitive-export
+  (let* ((root (cli-temp-directory))
+         (out-path (merge-pathnames "out.sexp" root)))
+    (cli-write-file root "main.ctm"
+                    "Str = import(\"std:string\")
+main: () -> String = () => Str.trim(\" ok \")")
+    (unwind-protect
+         (multiple-value-bind (code output error-output)
+             (cli-run-command (list "export-erased" (namestring root)
+                                    "--out" (namestring out-path)))
+           (is (= 0 code))
+           (is (equal "" output))
+           (is (equal "" error-output))
+           (let* ((text (castam::cli-read-file-string out-path))
+                  (needle "(:def \"std:primitive:$export\"")
+                  (first-pos (search needle text)))
+             (is (not (null first-pos)))
+             (is (null (search needle text :start2 (1+ first-pos))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
