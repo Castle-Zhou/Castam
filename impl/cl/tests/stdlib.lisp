@@ -2023,8 +2023,8 @@ main: () -> Bool = () =>
   Fmt.formatFloat(nan, { ...Fmt.defaultFloat, width = 6, fill = '0', sign = Always }) == \"   NaN\" &&
   Fmt.formatFloat(inf, { ...Fmt.defaultFloat, width = 11, fill = '0', sign = Always }) == \"  +Infinity\" &&
   Fmt.formatFloat(ninf, { ...Fmt.defaultFloat, width = 11, fill = '0' }) == \"  -Infinity\"")))
-  ;; 4. Execute examples/tests/src/format.test.ctm via run-test-target
-  (let* ((test-path (merge-pathnames "examples/tests/src/format.test.ctm"
+  ;; 4. Execute tests/stdlib/format.test.ctm via run-test-target
+  (let* ((test-path (merge-pathnames "tests/stdlib/format.test.ctm"
                                      (truename (merge-pathnames "../../"
                                                                 (asdf:system-source-directory :castam)))))
          (output (make-string-output-stream))
@@ -2038,3 +2038,99 @@ main: () -> Bool = () =>
     (is (search "15 passed, 0 failed, 0 skipped" stdout)
         "Expected zero failures in format.test.ctm:~%~A" stdout)
     (is (equal "" stderr) "Unexpected stderr from format.test.ctm:~%~A" stderr)))
+
+(test stdlib-cli-module
+  ;; 1. Destructuring import of all exact 35 exports (aliasing pure/map to avoid prelude clash)
+  (is (equal "True"
+             (stdlib-format-project
+              "@{
+  FlagSpec,
+  OptionSpec,
+  ArgSpec,
+  CommandSpec,
+  CliError,
+  ParseOutcome,
+  Parser,
+  Subcommand,
+  App,
+  flag,
+  optString,
+  reqString,
+  manyString,
+  optInt,
+  reqInt,
+  optOption,
+  reqOption,
+  manyOption,
+  arg,
+  optArg,
+  argWith,
+  rest,
+  withDefault,
+  cliPure = pure,
+  cliMap = map,
+  apply,
+  map2,
+  map3,
+  map4,
+  app,
+  subcommand,
+  subcommands,
+  parse,
+  renderHelp,
+  renderError
+} = import(\"std:cli\")
+import impl \"std:cli\"
+fSpec: FlagSpec = { long = \"v\", short = Some('v'), help = \"\" }
+oSpec: OptionSpec = { long = \"o\", short = None, valueName = \"X\", multiple = False, required = False, help = \"\" }
+aSpec: ArgSpec = { name = \"a\", required = True, variadic = False, help = \"\" }
+cSpec: CommandSpec = { flags = [fSpec], options = [oSpec], args = [aSpec] }
+errVal: CliError = MissingCommand
+demo: App(Int) = app(\"demo\", \"Demo app\", cliPure(42))
+main: () -> Bool = () =>
+  length(cSpec.flags) == 1 &&
+  errVal == MissingCommand &&
+  (match (parse(demo, [])) {
+     @Parsed(n) => n == 42,
+     _ => False
+   })")))
+  ;; 2. Internal helpers and constructors must not be exported
+  (dolist (private-name '("wrapParser" "unwrapParser" "wrapSubcommand" "unwrapSubcommand"
+                          "wrapApp" "unwrapApp" "emptySpec" "mergeSpecs" "charToString"
+                          "parseIntValue" "parseManyValues" "pureParser" "mapParser"
+                          "showCliError" "eqCliError" "matchesShort" "findFlagByLong"
+                          "findOptionByLong" "findFlagByShort" "findOptionByShort"
+                          "hasShortH" "formatArgToken" "formatShortPrefix"
+                          "formatEntryRows" "helpEntryForSpec" "optionHelpText"
+                          "renderSection" "renderCommandHelp" "renderSubcommandHelp"
+                          "emptyRaw" "recordOption" "recordPositional" "finalizeRaw"
+                          "scanShortChars" "scanLongToken" "scanTokens" "parseCommand"
+                          "SingleApp" "SubcommandApp" "ScanOk" "ScanHelp" "ScanErr"
+                          "ShortContinue" "ShortHelp" "ShortErr"))
+    (is (eq :missing-field
+            (castam::diagnostic-code
+             (stdlib-check-project
+              (format nil "Cli = import(\"std:cli\")~%main: () -> Int = () => (let _ = Cli.~A in 0)"
+                      private-name))))))
+  ;; 3. Internal type aliases must not be exported
+  (dolist (private-type '("RawParsed" "ExtractRes" "ParserImpl" "SubcommandImpl"
+                          "AppImpl" "ScanResult" "ShortResult"))
+    (is (not (null (castam::diagnostic-code
+                    (stdlib-check-project
+                     (format nil "@{ ~A } = import(\"std:cli\")~%main: () -> Int = () => 0"
+                             private-type)))))))
+  ;; 4. Execute tests/stdlib/cli.test.ctm via run-test-target
+  (let* ((test-path (merge-pathnames "tests/stdlib/cli.test.ctm"
+                                     (truename (merge-pathnames "../../"
+                                                                (asdf:system-source-directory :castam)))))
+         (output (make-string-output-stream))
+         (error-output (make-string-output-stream))
+         (code (castam::run-test-target (namestring test-path)
+                                        :output output
+                                        :error-output error-output))
+         (stdout (get-output-stream-string output))
+         (stderr (get-output-stream-string error-output)))
+    (is (= 0 code) "Expected cli.test.ctm exit code 0, got ~D~%STDOUT:~%~A~%STDERR:~%~A" code stdout stderr)
+    (is (search "12 passed, 0 failed, 0 skipped" stdout)
+        "Expected zero failures in cli.test.ctm:~%~A" stdout)
+    (is (equal "" stderr) "Unexpected stderr from cli.test.ctm:~%~A" stderr)))

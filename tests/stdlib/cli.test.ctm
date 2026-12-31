@@ -1,0 +1,792 @@
+import("std:test")
+Cli = import("std:cli")
+import impl "std:cli"
+Ints = import("std:int")
+Strings = import("std:string")
+
+Mode = choice {
+  Fast,
+  Safe,
+  Strict
+}
+
+impl Eq(Mode) = {
+  eq =
+    (@Fast, @Fast) => True
+    <| (@Safe, @Safe) => True
+    <| (@Strict, @Strict) => True
+    <| (_, _) => False
+}
+
+impl Show(Mode) = {
+  show = @Fast => "Fast" <| @Safe => "Safe" <| @Strict => "Strict"
+}
+
+parseMode: String -> Result(Mode, String)
+parseMode =
+  "fast" => Ok(Fast)
+  <| "safe" => Ok(Safe)
+  <| "strict" => Ok(Strict)
+  <| _ => Err("expected fast, safe, or strict")
+
+parsePositiveInt: String -> Result(Int, String)
+parsePositiveInt = raw =>
+  let @Some(n) = Ints.parse(raw) else! @None => Err("expected integer") in
+  if n > 0 then Ok(n) else Err("expected positive integer")
+
+BuildOpts = {
+  verbose: Bool,
+  quiet: Bool,
+  out: Maybe(String),
+  target: String,
+  jobs: Int,
+  offset: Maybe(Int),
+  includes: List(String),
+  input: String,
+  extra: Maybe(String)
+}
+
+impl Eq(BuildOpts) = {
+  eq = (a, b) =>
+    a.verbose == b.verbose
+      && a.quiet == b.quiet
+      && a.out == b.out
+      && a.target == b.target
+      && a.jobs == b.jobs
+      && a.offset == b.offset
+      && a.includes == b.includes
+      && a.input == b.input
+      && a.extra == b.extra
+}
+
+impl Show(BuildOpts) = {
+  show = o =>
+    "{ verbose = "
+      + show(o.verbose)
+      + ", quiet = "
+      + show(o.quiet)
+      + ", out = "
+      + show(o.out)
+      + ", target = "
+      + show(o.target)
+      + ", jobs = "
+      + show(o.jobs)
+      + ", offset = "
+      + show(o.offset)
+      + ", includes = "
+      + show(o.includes)
+      + ", input = "
+      + show(o.input)
+      + ", extra = "
+      + show(o.extra)
+      + " }"
+}
+
+mkBuildOpts: Bool ->
+  Bool ->
+    Maybe(String) ->
+      String ->
+        Int ->
+          Maybe(Int) -> List(String) -> String -> Maybe(String) -> BuildOpts
+mkBuildOpts = verbose =>
+  quiet =>
+    out =>
+      target =>
+        jobs =>
+          offset =>
+            includes =>
+              input =>
+                extra => {
+                  verbose = verbose,
+                  quiet = quiet,
+                  out = out,
+                  target = target,
+                  jobs = jobs,
+                  offset = offset,
+                  includes = includes,
+                  input = input,
+                  extra = extra
+                }
+
+buildParser: Cli.Parser(BuildOpts) = Cli.apply(
+  Cli.apply(
+    Cli.apply(
+      Cli.apply(
+        Cli.apply(
+          Cli.apply(
+            Cli.apply(
+              Cli.apply(
+                Cli.apply(
+                  Cli.pure(mkBuildOpts),
+                  Cli.flag("verbose", Some('v'), "Enable verbose logging")
+                ),
+                Cli.flag("quiet", Some('q'), "Suppress non-error output")
+              ),
+              Cli.optString("out", Some('o'), "FILE", "Output path")
+            ),
+            Cli.reqString("target", Some('t'), "TARGET", "Build target")
+          ),
+          Cli.withDefault(Cli.optInt("jobs", Some('j'), "N", "Worker count"), 1)
+        ),
+        Cli.optInt("offset", None, "N", "Line offset")
+      ),
+      Cli.manyString("include", Some('I'), "DIR", "Include directory")
+    ),
+    Cli.arg("input", "Input source file")
+  ),
+  Cli.optArg("extra", "Optional secondary file")
+)
+
+buildApp: Cli.App(BuildOpts) = Cli.app(
+  "builder",
+  "Compile source files",
+  buildParser
+)
+
+FiveConfig = { a: Bool, b: String, c: Int, d: Mode, e: List(String) }
+
+impl Eq(FiveConfig) = {
+  eq = (x, y) =>
+    x.a == y.a && x.b == y.b && x.c == y.c && x.d == y.d && x.e == y.e
+}
+
+impl Show(FiveConfig) = {
+  show = x =>
+    show(x.a)
+      + ","
+      + show(x.b)
+      + ","
+      + show(x.c)
+      + ","
+      + show(x.d)
+      + ","
+      + show(x.e)
+}
+
+mkFiveConfig: Bool -> String -> Int -> Mode -> List(String) -> FiveConfig
+mkFiveConfig = a => b => c => d => e => { a = a, b = b, c = c, d = d, e = e }
+
+fiveParser: Cli.Parser(FiveConfig) = Cli.pure(mkFiveConfig)
+  |> `Cli.apply(_, Cli.flag("all", Some('a'), "Include all"))`
+  |> `Cli.apply(_, Cli.reqString("name", Some('n'), "NAME", "Config name"))`
+  |> `Cli.apply(_, Cli.reqInt("count", Some('c'), "N", "Item count"))`
+  |> `Cli.apply(
+    _,
+    Cli.reqOption("mode", Some('m'), "MODE", "Execution mode", parseMode)
+  )`
+  |> `Cli.apply(_, Cli.manyString("tag", None, "TAG", "Tags"))`
+
+fiveApp: Cli.App(FiveConfig) = Cli.app(
+  "five",
+  "Five-arg applicative demo",
+  fiveParser
+)
+
+ModeConfig = {
+  mode: Maybe(Mode),
+  reqMode: Mode,
+  weights: List(Int),
+  primary: Mode
+}
+
+impl Eq(ModeConfig) = {
+  eq = (x, y) =>
+    x.mode == y.mode
+      && x.reqMode == y.reqMode
+      && x.weights == y.weights
+      && x.primary == y.primary
+}
+
+impl Show(ModeConfig) = {
+  show = x =>
+    show(x.mode)
+      + ","
+      + show(x.reqMode)
+      + ","
+      + show(x.weights)
+      + ","
+      + show(x.primary)
+}
+
+modeApp: Cli.App(ModeConfig) = Cli.app(
+  "modes",
+  "Typed option and positional parsing",
+  Cli.map4(
+    Cli.optOption("fallback", None, "MODE", "Fallback mode", parseMode),
+    Cli.reqOption("mode", Some('m'), "MODE", "Required mode", parseMode),
+    Cli.manyOption(
+      "weight",
+      Some('w'),
+      "N",
+      "Positive weight",
+      parsePositiveInt
+    ),
+    Cli.argWith("primary", "Primary mode", parseMode),
+    (mode, reqMode, weights, primary) => {
+      mode = mode,
+      reqMode = reqMode,
+      weights = weights,
+      primary = primary
+    }
+  )
+)
+
+Cmd = choice {
+  Eval(path: String, childArgs: List(String)),
+  DumpCir(path: String),
+  EmitCl(path: String, out: Maybe(String))
+}
+
+impl Eq(Cmd) = {
+  eq =
+    (@Eval(p1, a1), @Eval(p2, a2)) => p1 == p2 && a1 == a2
+    <| (@DumpCir(p1), @DumpCir(p2)) => p1 == p2
+    <| (@EmitCl(p1, o1), @EmitCl(p2, o2)) => p1 == p2 && o1 == o2
+    <| (_, _) => False
+}
+
+impl Show(Cmd) = {
+  show =
+    @Eval(p, a) => "Eval(" + show(p) + ", " + show(a) + ")"
+    <| @DumpCir(p) => "DumpCir(" + show(p) + ")"
+    <| @EmitCl(p, o) => "EmitCl(" + show(p) + ", " + show(o) + ")"
+}
+
+subApp: Cli.App(Cmd) = Cli.subcommands(
+  "castam-cir",
+  "Castam CIR toolchain",
+  [
+    Cli.subcommand(
+      "eval",
+      "Evaluate erased program",
+      Cli.map2(
+        Cli.arg("path", "Path to erased S-expression file"),
+        Cli.rest("args", "Arguments forwarded to the program"),
+        (path, childArgs) => Eval(path, childArgs)
+      )
+    ),
+    Cli.subcommand(
+      "dump-cir",
+      "Print CIR",
+      Cli.map(
+        Cli.arg("path", "Path to erased S-expression file"),
+        path => DumpCir(path)
+      )
+    ),
+    Cli.subcommand(
+      "emit-cl",
+      "Emit Common Lisp",
+      Cli.map2(
+        Cli.optString("out", Some('o'), "FILE", "Output Lisp file"),
+        Cli.arg("path", "Path to erased S-expression file"),
+        (out, path) => EmitCl(path, out)
+      )
+    )
+  ]
+)
+
+shortHApp: Cli.App(Bool) = Cli.app(
+  "host-tool",
+  "Custom short -h flag",
+  Cli.flag("host-only", Some('h'), "Print host only")
+)
+
+simpleArgApp: Cli.App(String) = Cli.app(
+  "cat-one",
+  "Read one file",
+  Cli.arg("file", "Input file or - for stdin")
+)
+
+map3App: Cli.App(String) = Cli.app(
+  "tri",
+  "Three-arg combinator",
+  Cli.map3(
+    Cli.arg("first", "First arg"),
+    Cli.arg("second", "Second arg"),
+    Cli.arg("third", "Third arg"),
+    (a, b, c) => a + ":" + b + ":" + c
+  )
+)
+
+expectParsed: <A: Type | Eq(A) & Show(A)>(Cli.ParseOutcome(A), A) -> TestResult
+expectParsed = (outcome, expected) =>
+  match (outcome) {
+    @Parsed(actual) => expectEq(actual, expected),
+    @ShowHelp(text) => fail("expected Parsed, got ShowHelp:\n" + text),
+    @ParseFailed(err, _) =>
+      fail("expected Parsed, got ParseFailed: " + show(err))
+  }
+
+expectFailed: <A: Type | Show(A)>(Cli.ParseOutcome(A), Cli.CliError) ->
+  TestResult
+expectFailed = (outcome, expectedErr) =>
+  match (outcome) {
+    @ParseFailed(actualErr, _) => expectEq(actualErr, expectedErr),
+    @Parsed(val) => fail("expected ParseFailed, got Parsed: " + show(val)),
+    @ShowHelp(text) => fail("expected ParseFailed, got ShowHelp:\n" + text)
+  }
+
+expectHelpContains: <A: Type | Show(A)>(Cli.ParseOutcome(A), List(String)) ->
+  TestResult
+expectHelpContains = (outcome, needles) =>
+  match (outcome) {
+    @ShowHelp(text) =>
+      expectAll(
+        map(
+          needles,
+          needle =>
+            if Strings.contains(text, needle) then
+              Pass
+            else
+              fail("help text missing \"" + needle + "\":\n" + text)
+        )
+      ),
+    @Parsed(val) => fail("expected ShowHelp, got Parsed: " + show(val)),
+    @ParseFailed(err, _) =>
+      fail("expected ShowHelp, got ParseFailed: " + show(err))
+  }
+
+tests: List(Test) = [
+  suite(
+    "cli",
+    [
+      suite(
+        "single-command",
+        [
+          test(
+            "flags, options, defaults, repeated order, and GNU interleaving",
+            () =>
+              expectAll([
+                expectParsed(
+                  Cli.parse(
+                    buildApp,
+                    [
+                      "-vq",
+                      "main.ctm",
+                      "--out=dist/app",
+                      "--target",
+                      "native",
+                      "-I",
+                      "inc1",
+                      "-Iinc2",
+                      "--include=inc3",
+                      "--offset",
+                      "-5",
+                      "extra.ctm"
+                    ]
+                  ),
+                  {
+                    verbose = True,
+                    quiet = True,
+                    out = Some("dist/app"),
+                    target = "native",
+                    jobs = 1,
+                    offset = Some(-5),
+                    includes = ["inc1", "inc2", "inc3"],
+                    input = "main.ctm",
+                    extra = Some("extra.ctm")
+                  }
+                ),
+                expectParsed(
+                  Cli.parse(
+                    buildApp,
+                    [
+                      "-voout.bin",
+                      "-t",
+                      "old",
+                      "--target=new",
+                      "-j",
+                      "2",
+                      "--jobs=8",
+                      "--out",
+                      "first",
+                      "-o",
+                      "last",
+                      "in.ctm"
+                    ]
+                  ),
+                  {
+                    verbose = True,
+                    quiet = False,
+                    out = Some("last"),
+                    target = "new",
+                    jobs = 8,
+                    offset = None,
+                    includes = [],
+                    input = "in.ctm",
+                    extra = None
+                  }
+                ),
+                expectParsed(
+                  Cli.parse(
+                    buildApp,
+                    ["--verbose", "-t", "wasm", "--out=", "in.ctm"]
+                  ),
+                  {
+                    verbose = True,
+                    quiet = False,
+                    out = Some(""),
+                    target = "wasm",
+                    jobs = 1,
+                    offset = None,
+                    includes = [],
+                    input = "in.ctm",
+                    extra = None
+                  }
+                ),
+                expectParsed(
+                  Cli.parse(buildApp, ["-t", "wasm", "--out", "-h", "in.ctm"]),
+                  {
+                    verbose = False,
+                    quiet = False,
+                    out = Some("-h"),
+                    target = "wasm",
+                    jobs = 1,
+                    offset = None,
+                    includes = [],
+                    input = "in.ctm",
+                    extra = None
+                  }
+                ),
+                expectHelpContains(
+                  Cli.parse(buildApp, ["-vh"]),
+                  ["builder", "--verbose", "--help"]
+                )
+              ])
+          ),
+          test(
+            "custom short -h overrides help while --help still shows help",
+            () =>
+              expectAll([
+                expectParsed(Cli.parse(shortHApp, ["-h"]), True),
+                expectHelpContains(
+                  Cli.parse(shortHApp, ["--help"]),
+                  ["host-tool", "--host-only", "--help"]
+                ),
+                expectFalse(
+                  Strings.contains(Cli.renderHelp(shortHApp), "-h, --help")
+                )
+              ])
+          )
+        ]
+      ),
+      suite(
+        "typed-parsing",
+        [
+          test(
+            "optOption, reqOption, manyOption, and argWith parse into user types",
+            () =>
+              expectParsed(
+                Cli.parse(
+                  modeApp,
+                  [
+                    "--fallback=safe",
+                    "-m",
+                    "strict",
+                    "-w",
+                    "1",
+                    "--weight=2",
+                    "-w3",
+                    "fast"
+                  ]
+                ),
+                {
+                  mode = Some(Safe),
+                  reqMode = Strict,
+                  weights = [1, 2, 3],
+                  primary = Fast
+                }
+              )
+          ),
+          test(
+            "invalid typed option, multi-option, int option, and positional errors",
+            () =>
+              expectAll([
+                expectFailed(
+                  Cli.parse(modeApp, ["-m", "turbo", "fast"]),
+                  InvalidOptionValue(
+                    "mode",
+                    "turbo",
+                    "expected fast, safe, or strict"
+                  )
+                ),
+                expectFailed(
+                  Cli.parse(modeApp, ["-m", "fast", "-w", "0", "safe"]),
+                  InvalidOptionValue("weight", "0", "expected positive integer")
+                ),
+                expectFailed(
+                  Cli.parse(modeApp, ["-m", "fast", "bogus"]),
+                  InvalidArgument(
+                    "primary",
+                    "bogus",
+                    "expected fast, safe, or strict"
+                  )
+                ),
+                expectFailed(
+                  Cli.parse(
+                    buildApp,
+                    ["-t", "native", "-j", "abc", "main.ctm"]
+                  ),
+                  InvalidOptionValue("jobs", "abc", "expected integer")
+                ),
+                expectFailed(
+                  Cli.parse(modeApp, ["fast"]),
+                  MissingRequiredOption("mode")
+                ),
+                expectFailed(
+                  Cli.parse(modeApp, ["-m", "fast"]),
+                  MissingArgument("primary")
+                )
+              ])
+          )
+        ]
+      ),
+      suite(
+        "dash-and-separator",
+        [
+          test(
+            "double dash forwards flag-like tokens verbatim",
+            () =>
+              expectAll([
+                expectParsed(
+                  Cli.parse(
+                    subApp,
+                    ["eval", "foo.sexp", "--", "--help", "-v", "--unknown"]
+                  ),
+                  Eval("foo.sexp", ["--help", "-v", "--unknown"])
+                ),
+                expectParsed(
+                  Cli.parse(simpleArgApp, ["--", "-weird.txt"]),
+                  "-weird.txt"
+                ),
+                expectParsed(
+                  Cli.parse(simpleArgApp, ["--", "--help"]),
+                  "--help"
+                )
+              ])
+          ),
+          test(
+            "bare single dash is treated as positional argument",
+            () =>
+              expectAll([
+                expectParsed(Cli.parse(simpleArgApp, ["-"]), "-"),
+                expectParsed(
+                  Cli.parse(subApp, ["emit-cl", "-", "-o", "out.lisp"]),
+                  EmitCl("-", Some("out.lisp"))
+                )
+              ])
+          )
+        ]
+      ),
+      suite(
+        "subcommands-and-help",
+        [
+          test(
+            "dispatches eval, dump-cir, and emit-cl with interleaved options",
+            () =>
+              expectAll([
+                expectParsed(
+                  Cli.parse(subApp, ["eval", "a.sexp", "x", "y"]),
+                  Eval("a.sexp", ["x", "y"])
+                ),
+                expectParsed(
+                  Cli.parse(subApp, ["dump-cir", "a.sexp"]),
+                  DumpCir("a.sexp")
+                ),
+                expectParsed(
+                  Cli.parse(
+                    subApp,
+                    ["emit-cl", "in.sexp", "--out", "out.lisp"]
+                  ),
+                  EmitCl("in.sexp", Some("out.lisp"))
+                ),
+                expectParsed(
+                  Cli.parse(subApp, ["emit-cl", "-oout.lisp", "in.sexp"]),
+                  EmitCl("in.sexp", Some("out.lisp"))
+                )
+              ])
+          ),
+          test(
+            "top-level and subcommand help rendering",
+            () =>
+              expectAll([
+                expectHelpContains(
+                  Cli.parse(subApp, ["--help"]),
+                  ["castam-cir", "eval", "dump-cir", "emit-cl", "--help"]
+                ),
+                expectHelpContains(
+                  Cli.parse(subApp, ["-h"]),
+                  ["Commands:", "eval", "dump-cir", "emit-cl"]
+                ),
+                expectHelpContains(
+                  Cli.parse(subApp, ["emit-cl", "--help"]),
+                  [
+                    "castam-cir emit-cl",
+                    "<path>",
+                    "-o, --out <FILE>",
+                    "-h, --help"
+                  ]
+                ),
+                expectHelpContains(
+                  Cli.parse(subApp, ["emit-cl", "-h"]),
+                  ["castam-cir emit-cl", "Arguments:", "Options:"]
+                ),
+                expectTrue(
+                  Strings.contains(
+                    Cli.renderHelp(buildApp),
+                    "--target <TARGET>"
+                  )
+                    && Strings.contains(Cli.renderHelp(buildApp), "(required)")
+                    && Strings.contains(Cli.renderHelp(buildApp), "[extra]")
+                )
+              ])
+          ),
+          test(
+            "missing, unknown subcommand, and top-level flag errors",
+            () =>
+              expectAll([
+                expectFailed(Cli.parse(subApp, []), MissingCommand),
+                expectFailed(
+                  Cli.parse(subApp, ["bogus"]),
+                  UnknownCommand("bogus")
+                ),
+                expectFailed(Cli.parse(subApp, ["-x"]), UnknownFlag("-x")),
+                expectFailed(
+                  Cli.parse(subApp, ["--nope"]),
+                  UnknownFlag("--nope")
+                ),
+                expectFailed(Cli.parse(subApp, ["-"]), UnknownFlag("-"))
+              ])
+          )
+        ]
+      ),
+      suite(
+        "errors-and-rendering",
+        [
+          test(
+            "unknown flag, missing value, unexpected value, required option, and arity errors",
+            () =>
+              expectAll([
+                expectFailed(
+                  Cli.parse(buildApp, ["-t", "native", "--nope", "a.ctm"]),
+                  UnknownFlag("--nope")
+                ),
+                expectFailed(
+                  Cli.parse(buildApp, ["-t", "native", "-vx", "a.ctm"]),
+                  UnknownFlag("-x")
+                ),
+                expectFailed(
+                  Cli.parse(buildApp, ["-t", "native", "a.ctm", "--out"]),
+                  MissingOptionValue("--out")
+                ),
+                expectFailed(
+                  Cli.parse(buildApp, ["-t", "native", "a.ctm", "-vo"]),
+                  MissingOptionValue("-o")
+                ),
+                expectFailed(
+                  Cli.parse(
+                    buildApp,
+                    ["-t", "native", "--verbose=true", "a.ctm"]
+                  ),
+                  UnexpectedOptionValue("verbose", "true")
+                ),
+                expectFailed(
+                  Cli.parse(buildApp, ["a.ctm"]),
+                  MissingRequiredOption("target")
+                ),
+                expectFailed(
+                  Cli.parse(buildApp, ["-t", "native"]),
+                  MissingArgument("input")
+                ),
+                expectFailed(
+                  Cli.parse(subApp, ["dump-cir", "a.sexp", "extra.sexp"]),
+                  UnexpectedArgument("extra.sexp")
+                ),
+                expectTrue(
+                  Strings.contains(
+                    Cli.renderError(
+                      MissingArgument("path"),
+                      "Usage: demo <path>"
+                    ),
+                    "missing required argument: path"
+                  )
+                    && Strings.contains(
+                      Cli.renderError(
+                        MissingArgument("path"),
+                        "Usage: demo <path>"
+                      ),
+                      "Usage: demo <path>"
+                    )
+                )
+              ])
+          ),
+          test(
+            "CliError Eq and Show instances",
+            () =>
+              let missing: Cli.CliError = MissingCommand in
+              let unkCmd: Cli.CliError = UnknownCommand("x") in
+              let unkFlagA: Cli.CliError = UnknownFlag("-a") in
+              let unkFlagB: Cli.CliError = UnknownFlag("-b") in
+              let badOptA: Cli.CliError = InvalidOptionValue("a", "b", "c") in
+              let badOptB: Cli.CliError = InvalidOptionValue("a", "b", "d") in
+              let unexpOpt: Cli.CliError = UnexpectedOptionValue(
+                "verbose",
+                "true"
+              ) in
+              let missOpt: Cli.CliError = MissingRequiredOption("target") in
+              let unexpArg: Cli.CliError = UnexpectedArgument("extra") in
+              expectAll([
+                expectEq(missing, MissingCommand),
+                expectFalse(missing == unkCmd),
+                expectFalse(unkFlagA == unkFlagB),
+                expectFalse(badOptA == badOptB),
+                expectEq(show(missing), "missing command"),
+                expectEq(show(unkCmd), "unknown command: x"),
+                expectEq(
+                  show(unexpOpt),
+                  "flag --verbose does not accept a value (got true)"
+                ),
+                expectEq(show(missOpt), "missing required option: --target"),
+                expectEq(show(unexpArg), "unexpected argument: extra")
+              ])
+          )
+        ]
+      ),
+      suite(
+        "applicative",
+        [
+          test(
+            "pure, map, map3, and 5-arg apply chain",
+            () =>
+              expectAll([
+                expectParsed(
+                  Cli.parse(
+                    fiveApp,
+                    [
+                      "-a",
+                      "-n",
+                      "demo",
+                      "-c",
+                      "5",
+                      "-m",
+                      "safe",
+                      "--tag",
+                      "x",
+                      "--tag=y"
+                    ]
+                  ),
+                  { a = True, b = "demo", c = 5, d = Safe, e = ["x", "y"] }
+                ),
+                expectParsed(
+                  Cli.parse(map3App, ["one", "two", "three"]),
+                  "one:two:three"
+                )
+              ])
+          )
+        ]
+      )
+    ]
+  )
+]
+
+export { tests }

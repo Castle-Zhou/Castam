@@ -1,0 +1,861 @@
+Ints = import("std:int")
+Maps = import("std:map")
+Sets = import("std:set")
+Strings = import("std:string")
+
+FlagSpec = { long: String, short: Maybe(Char), help: String }
+
+OptionSpec = {
+  long: String,
+  short: Maybe(Char),
+  valueName: String,
+  multiple: Bool,
+  required: Bool,
+  help: String
+}
+
+ArgSpec = { name: String, required: Bool, variadic: Bool, help: String }
+
+CommandSpec = {
+  flags: List(FlagSpec),
+  options: List(OptionSpec),
+  args: List(ArgSpec)
+}
+
+CliError = choice {
+  MissingCommand,
+  UnknownCommand(name: String),
+  UnknownFlag(raw: String),
+  MissingOptionValue(name: String),
+  UnexpectedOptionValue(name: String, value: String),
+  MissingRequiredOption(name: String),
+  InvalidOptionValue(name: String, value: String, detail: String),
+  MissingArgument(name: String),
+  InvalidArgument(name: String, value: String, detail: String),
+  UnexpectedArgument(value: String)
+}
+
+ParseOutcome: (A: Type) -> Type
+ParseOutcome = (A: Type) => choice {
+  Parsed(A),
+  ShowHelp(text: String),
+  ParseFailed(error: CliError, usage: String)
+}
+
+showCliError: CliError -> String
+showCliError =
+  @MissingCommand => "missing command"
+  <| @UnknownCommand(name) => "unknown command: " + name
+  <| @UnknownFlag(raw) => "unknown flag: " + raw
+  <| @MissingOptionValue(name) => "missing value for option: " + name
+  <| @UnexpectedOptionValue(name, value) =>
+    "flag --" + name + " does not accept a value (got " + value + ")"
+  <| @MissingRequiredOption(name) => "missing required option: --" + name
+  <| @InvalidOptionValue(name, value, detail) =>
+    "invalid value for option --" + name + " (" + value + "): " + detail
+  <| @MissingArgument(name) => "missing required argument: " + name
+  <| @InvalidArgument(name, value, detail) =>
+    "invalid value for argument " + name + " (" + value + "): " + detail
+  <| @UnexpectedArgument(value) => "unexpected argument: " + value
+
+eqCliError: (CliError, CliError) -> Bool
+eqCliError =
+  (@MissingCommand, @MissingCommand) => True
+  <| (@UnknownCommand(a), @UnknownCommand(b)) => a == b
+  <| (@UnknownFlag(a), @UnknownFlag(b)) => a == b
+  <| (@MissingOptionValue(a), @MissingOptionValue(b)) => a == b
+  <| (@UnexpectedOptionValue(a1, a2), @UnexpectedOptionValue(b1, b2)) =>
+    a1 == b1 && a2 == b2
+  <| (@MissingRequiredOption(a), @MissingRequiredOption(b)) => a == b
+  <| (@InvalidOptionValue(a1, a2, a3), @InvalidOptionValue(b1, b2, b3)) =>
+    a1 == b1 && a2 == b2 && a3 == b3
+  <| (@MissingArgument(a), @MissingArgument(b)) => a == b
+  <| (@InvalidArgument(a1, a2, a3), @InvalidArgument(b1, b2, b3)) =>
+    a1 == b1 && a2 == b2 && a3 == b3
+  <| (@UnexpectedArgument(a), @UnexpectedArgument(b)) => a == b
+  <| (_, _) => False
+
+impl Show(CliError) = {
+  show = showCliError
+}
+
+impl Eq(CliError) = {
+  eq = eqCliError
+}
+
+RawParsed = {
+  flags: Sets.Set(String),
+  options: Maps.Map(String, List(String)),
+  positionals: List(String)
+}
+
+ExtractRes: (A: Type) -> Type
+ExtractRes = (A: Type) => { value: A, rest: List(String) }
+
+ParserImpl: (A: Type) -> Type
+ParserImpl = (A: Type) => {
+  spec: CommandSpec,
+  extract: (RawParsed, List(String)) -> Result(ExtractRes(A), CliError)
+}
+
+Parser: (A: Type) -> Type
+Parser = (A: Type) => newtype ParserImpl(A)
+
+SubcommandImpl: (A: Type) -> Type
+SubcommandImpl = (A: Type) => {
+  name: String,
+  description: String,
+  parser: Parser(A)
+}
+
+Subcommand: (A: Type) -> Type
+Subcommand = (A: Type) => newtype SubcommandImpl(A)
+
+AppImpl: (A: Type) -> Type
+AppImpl = (A: Type) => choice {
+  SingleApp(name: String, description: String, parser: Parser(A)),
+  SubcommandApp(
+    name: String,
+    description: String,
+    commands: List(Subcommand(A))
+  )
+}
+
+App: (A: Type) -> Type
+App = (A: Type) => newtype AppImpl(A)
+
+wrapParser: <A: Type>(ParserImpl(A)) -> Parser(A)
+wrapParser = p => p as Parser(A)
+
+unwrapParser: <A: Type>(Parser(A)) -> ParserImpl(A)
+unwrapParser = p => p as ParserImpl(A)
+
+wrapSubcommand: <A: Type>(SubcommandImpl(A)) -> Subcommand(A)
+wrapSubcommand = cmd => cmd as Subcommand(A)
+
+unwrapSubcommand: <A: Type>(Subcommand(A)) -> SubcommandImpl(A)
+unwrapSubcommand = cmd => cmd as SubcommandImpl(A)
+
+wrapApp: <A: Type>(AppImpl(A)) -> App(A)
+wrapApp = a => a as App(A)
+
+unwrapApp: <A: Type>(App(A)) -> AppImpl(A)
+unwrapApp = a => a as AppImpl(A)
+
+emptySpec: CommandSpec = { flags = [], options = [], args = [] }
+
+mergeSpecs: (CommandSpec, CommandSpec) -> CommandSpec
+mergeSpecs = (left, right) => {
+  flags = appendList(left.flags, right.flags),
+  options = appendList(left.options, right.options),
+  args = appendList(left.args, right.args)
+}
+
+charToString: Char -> String
+charToString = c => Strings.fromChars([c])
+
+parseIntValue: String -> Result(Int, String)
+parseIntValue = raw =>
+  match (Ints.parse(raw)) {
+    @Some(n) => Ok(n),
+    @None => Err("expected integer")
+  }
+
+parseManyValues: <A: Type>(String, List(String), String -> Result(A, String)) ->
+  Result(List(A), CliError)
+parseManyValues <- (name, rawVals, parseVal) =>
+  match (rawVals) {
+    @[] => Ok([]),
+    @[rawVal, ...more] =>
+      let @Ok(val) = parseVal(rawVal)
+        else! @Err(detail) => Err(InvalidOptionValue(name, rawVal, detail)) in
+      let @Ok(restVals) = parseManyValues(name, more, parseVal)
+        else! @Err(err) => Err(err) in
+      Ok([val, ...restVals])
+  }
+
+flag: (String, Maybe(Char), String) -> Parser(Bool)
+flag = (long, short, help) =>
+  wrapParser({
+    spec = {
+      flags = [{ long = long, short = short, help = help }],
+      options = [],
+      args = []
+    },
+    extract = (raw, pos) =>
+      Ok({ value = Sets.member(raw.flags, long), rest = pos })
+  })
+
+optOption: <A: Type>(
+  String,
+  Maybe(Char),
+  String,
+  String,
+  String -> Result(A, String)
+) -> Parser(Maybe(A))
+optOption = (long, short, valueName, help, parseVal) =>
+  wrapParser({
+    spec = {
+      flags = [],
+      options = [
+        {
+          long = long,
+          short = short,
+          valueName = valueName,
+          multiple = False,
+          required = False,
+          help = help
+        }
+      ],
+      args = []
+    },
+    extract = (raw, pos) =>
+      match (Maps.lookup(raw.options, long)) {
+        @None => Ok({ value = None, rest = pos }),
+        @Some(vals) =>
+          match (lastList(vals)) {
+            @None => Ok({ value = None, rest = pos }),
+            @Some(rawVal) =>
+              match (parseVal(rawVal)) {
+                @Ok(val) => Ok({ value = Some(val), rest = pos }),
+                @Err(detail) => Err(InvalidOptionValue(long, rawVal, detail))
+              }
+          }
+      }
+  })
+
+reqOption: <A: Type>(
+  String,
+  Maybe(Char),
+  String,
+  String,
+  String -> Result(A, String)
+) -> Parser(A)
+reqOption = (long, short, valueName, help, parseVal) =>
+  wrapParser({
+    spec = {
+      flags = [],
+      options = [
+        {
+          long = long,
+          short = short,
+          valueName = valueName,
+          multiple = False,
+          required = True,
+          help = help
+        }
+      ],
+      args = []
+    },
+    extract = (raw, pos) =>
+      match (Maps.lookup(raw.options, long)) {
+        @None => Err(MissingRequiredOption(long)),
+        @Some(vals) =>
+          match (lastList(vals)) {
+            @None => Err(MissingRequiredOption(long)),
+            @Some(rawVal) =>
+              match (parseVal(rawVal)) {
+                @Ok(val) => Ok({ value = val, rest = pos }),
+                @Err(detail) => Err(InvalidOptionValue(long, rawVal, detail))
+              }
+          }
+      }
+  })
+
+manyOption: <A: Type>(
+  String,
+  Maybe(Char),
+  String,
+  String,
+  String -> Result(A, String)
+) -> Parser(List(A))
+manyOption = (long, short, valueName, help, parseVal) =>
+  wrapParser({
+    spec = {
+      flags = [],
+      options = [
+        {
+          long = long,
+          short = short,
+          valueName = valueName,
+          multiple = True,
+          required = False,
+          help = help
+        }
+      ],
+      args = []
+    },
+    extract = (raw, pos) =>
+      match (Maps.lookup(raw.options, long)) {
+        @None => Ok({ value = [], rest = pos }),
+        @Some(vals) =>
+          let @Ok(parsed) = parseManyValues(long, vals, parseVal)
+            else! @Err(err) => Err(err) in
+          Ok({ value = parsed, rest = pos })
+      }
+  })
+
+optString: (String, Maybe(Char), String, String) -> Parser(Maybe(String))
+optString = (long, short, valueName, help) =>
+  optOption(long, short, valueName, help, s => Ok(s))
+
+reqString: (String, Maybe(Char), String, String) -> Parser(String)
+reqString = (long, short, valueName, help) =>
+  reqOption(long, short, valueName, help, s => Ok(s))
+
+manyString: (String, Maybe(Char), String, String) -> Parser(List(String))
+manyString = (long, short, valueName, help) =>
+  manyOption(long, short, valueName, help, s => Ok(s))
+
+optInt: (String, Maybe(Char), String, String) -> Parser(Maybe(Int))
+optInt = (long, short, valueName, help) =>
+  optOption(long, short, valueName, help, parseIntValue)
+
+reqInt: (String, Maybe(Char), String, String) -> Parser(Int)
+reqInt = (long, short, valueName, help) =>
+  reqOption(long, short, valueName, help, parseIntValue)
+
+arg: (String, String) -> Parser(String)
+arg = (name, help) =>
+  wrapParser({
+    spec = {
+      flags = [],
+      options = [],
+      args = [{ name = name, required = True, variadic = False, help = help }]
+    },
+    extract = (_, pos) =>
+      match (pos) {
+        @[] => Err(MissingArgument(name)),
+        @[head, ...tail] => Ok({ value = head, rest = tail })
+      }
+  })
+
+optArg: (String, String) -> Parser(Maybe(String))
+optArg = (name, help) =>
+  wrapParser({
+    spec = {
+      flags = [],
+      options = [],
+      args = [{ name = name, required = False, variadic = False, help = help }]
+    },
+    extract = (_, pos) =>
+      match (pos) {
+        @[] => Ok({ value = None, rest = [] }),
+        @[head, ...tail] => Ok({ value = Some(head), rest = tail })
+      }
+  })
+
+argWith: <A: Type>(String, String, String -> Result(A, String)) -> Parser(A)
+argWith = (name, help, parseVal) =>
+  wrapParser({
+    spec = {
+      flags = [],
+      options = [],
+      args = [{ name = name, required = True, variadic = False, help = help }]
+    },
+    extract = (_, pos) =>
+      match (pos) {
+        @[] => Err(MissingArgument(name)),
+        @[head, ...tail] =>
+          match (parseVal(head)) {
+            @Ok(val) => Ok({ value = val, rest = tail }),
+            @Err(detail) => Err(InvalidArgument(name, head, detail))
+          }
+      }
+  })
+
+rest: (String, String) -> Parser(List(String))
+rest = (name, help) =>
+  wrapParser({
+    spec = {
+      flags = [],
+      options = [],
+      args = [{ name = name, required = False, variadic = True, help = help }]
+    },
+    extract = (_, pos) => Ok({ value = pos, rest = [] })
+  })
+
+pureParser: <A: Type>(A) -> Parser(A)
+pureParser = value =>
+  wrapParser({
+    spec = emptySpec,
+    extract = (_, pos) => Ok({ value = value, rest = pos })
+  })
+
+mapParser: <A: Type, B: Type>(Parser(A), A -> B) -> Parser(B)
+mapParser = (parser, f) =>
+  let p = unwrapParser(parser) in
+  wrapParser({
+    spec = p.spec,
+    extract = (raw, pos) =>
+      let @Ok(r) = p.extract(raw, pos) else! @Err(err) => Err(err) in
+      Ok({ value = f(r.value), rest = r.rest })
+  })
+
+withDefault: <A: Type>(Parser(Maybe(A)), A) -> Parser(A)
+withDefault = (parser, defaultVal) =>
+  mapParser(parser, m => valueOr(m, defaultVal))
+
+apply: <A: Type, B: Type>(Parser(A -> B), Parser(A)) -> Parser(B)
+apply = (pf, pa) =>
+  let fi = unwrapParser(pf) in
+  let ai = unwrapParser(pa) in
+  wrapParser({
+    spec = mergeSpecs(fi.spec, ai.spec),
+    extract = (raw, pos) =>
+      let @Ok(rf) = fi.extract(raw, pos) else! @Err(err) => Err(err) in
+      let @Ok(ra) = ai.extract(raw, rf.rest) else! @Err(err) => Err(err) in
+      Ok({ value = rf.value(ra.value), rest = ra.rest })
+  })
+
+map2: <A: Type, B: Type, C: Type>(Parser(A), Parser(B), (A, B) -> C) ->
+  Parser(C)
+map2 = (pa, pb, f) =>
+  let ai = unwrapParser(pa) in
+  let bi = unwrapParser(pb) in
+  wrapParser({
+    spec = mergeSpecs(ai.spec, bi.spec),
+    extract = (raw, pos) =>
+      let @Ok(ra) = ai.extract(raw, pos) else! @Err(err) => Err(err) in
+      let @Ok(rb) = bi.extract(raw, ra.rest) else! @Err(err) => Err(err) in
+      Ok({ value = f(ra.value, rb.value), rest = rb.rest })
+  })
+
+map3: <A: Type, B: Type, C: Type, D: Type>(
+  Parser(A),
+  Parser(B),
+  Parser(C),
+  (A, B, C) -> D
+) -> Parser(D)
+map3 = (pa, pb, pc, f) =>
+  let ai = unwrapParser(pa) in
+  let bi = unwrapParser(pb) in
+  let ci = unwrapParser(pc) in
+  wrapParser({
+    spec = mergeSpecs(mergeSpecs(ai.spec, bi.spec), ci.spec),
+    extract = (raw, pos) =>
+      let @Ok(ra) = ai.extract(raw, pos) else! @Err(err) => Err(err) in
+      let @Ok(rb) = bi.extract(raw, ra.rest) else! @Err(err) => Err(err) in
+      let @Ok(rc) = ci.extract(raw, rb.rest) else! @Err(err) => Err(err) in
+      Ok({ value = f(ra.value, rb.value, rc.value), rest = rc.rest })
+  })
+
+map4: <A: Type, B: Type, C: Type, D: Type, E: Type>(
+  Parser(A),
+  Parser(B),
+  Parser(C),
+  Parser(D),
+  (A, B, C, D) -> E
+) -> Parser(E)
+map4 = (pa, pb, pc, pd, f) =>
+  let ai = unwrapParser(pa) in
+  let bi = unwrapParser(pb) in
+  let ci = unwrapParser(pc) in
+  let di = unwrapParser(pd) in
+  wrapParser({
+    spec = mergeSpecs(
+      mergeSpecs(mergeSpecs(ai.spec, bi.spec), ci.spec),
+      di.spec
+    ),
+    extract = (raw, pos) =>
+      let @Ok(ra) = ai.extract(raw, pos) else! @Err(err) => Err(err) in
+      let @Ok(rb) = bi.extract(raw, ra.rest) else! @Err(err) => Err(err) in
+      let @Ok(rc) = ci.extract(raw, rb.rest) else! @Err(err) => Err(err) in
+      let @Ok(rd) = di.extract(raw, rc.rest) else! @Err(err) => Err(err) in
+      Ok({ value = f(ra.value, rb.value, rc.value, rd.value), rest = rd.rest })
+  })
+
+app: <A: Type>(String, String, Parser(A)) -> App(A)
+app = (name, description, parser) =>
+  wrapApp(SingleApp(name, description, parser))
+
+subcommand: <A: Type>(String, String, Parser(A)) -> Subcommand(A)
+subcommand = (name, description, parser) =>
+  wrapSubcommand({ name = name, description = description, parser = parser })
+
+subcommands: <A: Type>(String, String, List(Subcommand(A))) -> App(A)
+subcommands = (name, description, cmds) =>
+  wrapApp(SubcommandApp(name, description, cmds))
+
+matchesShort: (Maybe(Char), Char) -> Bool
+matchesShort = (short, target) =>
+  match (short) {
+    @Some(ch) => ch == target,
+    @None => False
+  }
+
+findFlagByLong: (List(FlagSpec), String) -> Maybe(FlagSpec)
+findFlagByLong = (flags, name) => find(flags, f => f.long == name)
+
+findOptionByLong: (List(OptionSpec), String) -> Maybe(OptionSpec)
+findOptionByLong = (options, name) => find(options, o => o.long == name)
+
+findFlagByShort: (List(FlagSpec), Char) -> Maybe(FlagSpec)
+findFlagByShort = (flags, ch) => find(flags, f => matchesShort(f.short, ch))
+
+findOptionByShort: (List(OptionSpec), Char) -> Maybe(OptionSpec)
+findOptionByShort = (options, ch) =>
+  find(options, o => matchesShort(o.short, ch))
+
+hasShortH: CommandSpec -> Bool
+hasShortH = spec =>
+  isSome(findFlagByShort(spec.flags, 'h'))
+    || isSome(findOptionByShort(spec.options, 'h'))
+
+formatArgToken: ArgSpec -> String
+formatArgToken = argSpec =>
+  let suffix = if argSpec.variadic then "..." else "" in
+  if argSpec.required then
+    "<" + argSpec.name + suffix + ">"
+  else
+    "[" + argSpec.name + suffix + "]"
+
+formatShortPrefix: Maybe(Char) -> String
+formatShortPrefix = @Some(c) => "-" + charToString(c) + ", " <| @None => "    "
+
+formatEntryRows: List(Pair(String, String)) -> List(String)
+formatEntryRows = entries =>
+  let maxWidth = foldl(
+    entries,
+    Z,
+    (acc, entry) =>
+      let width = Strings.length(entry.first) in
+      if acc < width then width else acc
+  ) in
+  map(
+    entries,
+    entry =>
+      if entry.second == "" then
+        "  " + entry.first
+      else
+        "  " + Strings.padEnd(entry.first, maxWidth, " ") + "  " + entry.second
+  )
+
+helpEntryForSpec: CommandSpec -> Pair(String, String)
+helpEntryForSpec = spec => {
+  first = if hasShortH(spec) then "    --help" else "-h, --help",
+  second = "Show this help message"
+}
+
+optionHelpText: OptionSpec -> String
+optionHelpText = opt =>
+  if opt.required then
+    if opt.help == "" then "(required)" else opt.help + " (required)"
+  else
+    opt.help
+
+renderSection: (String, List(Pair(String, String))) -> List(String)
+renderSection = (title, entries) =>
+  match (entries) {
+    @[] => [],
+    _ => [title + ":\n" + Strings.join(formatEntryRows(entries), "\n")]
+  }
+
+renderCommandHelp: (String, String, CommandSpec) -> String
+renderCommandHelp = (title, description, spec) =>
+  let argTokens = map(spec.args, formatArgToken) in
+  let usageLine = Strings.join(
+    appendList(["Usage:", title, "[OPTIONS]"], argTokens),
+    " "
+  ) in
+  let headerSections = if description == "" then
+    [usageLine]
+  else
+    [usageLine, description] in
+  let argEntries: List(Pair(String, String)) = map(
+    spec.args,
+    a => { first = formatArgToken(a), second = a.help }
+  ) in
+  let flagEntries: List(Pair(String, String)) = map(
+    spec.flags,
+    f => { first = formatShortPrefix(f.short) + "--" + f.long, second = f.help }
+  ) in
+  let optEntries: List(Pair(String, String)) = map(
+    spec.options,
+    o => {
+      first = formatShortPrefix(o.short)
+        + "--"
+        + o.long
+        + " <"
+        + o.valueName
+        + ">",
+      second = optionHelpText(o)
+    }
+  ) in
+  let allOptEntries = appendList(
+    appendList(flagEntries, optEntries),
+    [helpEntryForSpec(spec)]
+  ) in
+  Strings.join(
+    appendList(
+      appendList(headerSections, renderSection("Arguments", argEntries)),
+      renderSection("Options", allOptEntries)
+    ),
+    "\n\n"
+  )
+
+renderSubcommandHelp: <A: Type>(String, String, List(Subcommand(A))) -> String
+renderSubcommandHelp = (name, description, cmds) =>
+  let usageLine = "Usage: " + name + " <COMMAND> [OPTIONS]" in
+  let headerSections = if description == "" then
+    [usageLine]
+  else
+    [usageLine, description] in
+  let cmdEntries: List(Pair(String, String)) = map(
+    cmds,
+    cmd =>
+      let ci = unwrapSubcommand(cmd) in
+      { first = ci.name, second = ci.description }
+  ) in
+  let optEntries = [
+    { first = "-h, --help", second = "Show this help message" }
+  ] in
+  Strings.join(
+    appendList(
+      appendList(headerSections, renderSection("Commands", cmdEntries)),
+      renderSection("Options", optEntries)
+    ),
+    "\n\n"
+  )
+
+renderHelp: <A: Type>(App(A)) -> String
+renderHelp = targetApp =>
+  match (unwrapApp(targetApp)) {
+    @SingleApp(name, description, parser) =>
+      renderCommandHelp(name, description, unwrapParser(parser).spec),
+    @SubcommandApp(name, description, cmds) =>
+      renderSubcommandHelp(name, description, cmds)
+  }
+
+renderError: (CliError, String) -> String
+renderError = (err, usage) =>
+  if usage == "" then
+    "Error: " + showCliError(err)
+  else
+    "Error: " + showCliError(err) + "\n\n" + usage
+
+emptyRaw: RawParsed = {
+  flags = Sets.empty(),
+  options = Maps.empty(),
+  positionals = []
+}
+
+recordOption: (RawParsed, String, String) -> RawParsed
+recordOption = (raw, name, value) =>
+  let updated = match (Maps.lookup(raw.options, name)) {
+    @Some(vals) => [value, ...vals],
+    @None => [value]
+  } in
+  { ...raw, options = Maps.insert(raw.options, name, updated) }
+
+recordPositional: (RawParsed, String) -> RawParsed
+recordPositional = (raw, value) => {
+  ...raw,
+  positionals = [value, ...raw.positionals]
+}
+
+finalizeRaw: (RawParsed, List(String)) -> RawParsed
+finalizeRaw = (raw, trailing) => {
+  flags = raw.flags,
+  options = Maps.mapValues(raw.options, reverse),
+  positionals = appendList(reverse(raw.positionals), trailing)
+}
+
+ScanResult = choice {
+  ScanOk(RawParsed),
+  ScanHelp,
+  ScanErr(CliError)
+}
+
+ShortResult = choice {
+  ShortContinue(RawParsed, List(String)),
+  ShortHelp,
+  ShortErr(CliError)
+}
+
+scanShortChars: (CommandSpec, List(Char), List(String), RawParsed) ->
+  ShortResult
+scanShortChars <- (spec, chars, restArgs, raw) =>
+  match (chars) {
+    @[] => ShortContinue(raw, restArgs),
+    @[c, ...more] =>
+      match (findFlagByShort(spec.flags, c)) {
+        @Some(f) =>
+          scanShortChars(
+            spec,
+            more,
+            restArgs,
+            { ...raw, flags = Sets.insert(raw.flags, f.long) }
+          ),
+        @None =>
+          match (findOptionByShort(spec.options, c)) {
+            @Some(opt) =>
+              match (more) {
+                @[] =>
+                  match (restArgs) {
+                    @[] => ShortErr(MissingOptionValue("-" + charToString(c))),
+                    @[val, ...after] =>
+                      ShortContinue(recordOption(raw, opt.long, val), after)
+                  },
+                _ =>
+                  ShortContinue(
+                    recordOption(raw, opt.long, Strings.fromChars(more)),
+                    restArgs
+                  )
+              },
+            @None =>
+              if c == 'h' then
+                ShortHelp
+              else
+                ShortErr(UnknownFlag("-" + charToString(c)))
+          }
+      }
+  }
+
+scanLongToken: (CommandSpec, String, List(String), RawParsed) -> ShortResult
+scanLongToken = (spec, tok, restArgs, raw) =>
+  let body = Strings.substring(tok, 2, natSub(Strings.length(tok), 2)) in
+  match (Strings.indexOf(body, "=")) {
+    @Some(eqIdx) =>
+      let name = Strings.substring(body, 0, eqIdx) in
+      let valStart = S(eqIdx) in
+      let val = Strings.substring(
+        body,
+        valStart,
+        natSub(Strings.length(body), valStart)
+      ) in
+      if isSome(findOptionByLong(spec.options, name)) then
+        ShortContinue(recordOption(raw, name, val), restArgs)
+      else if isSome(findFlagByLong(spec.flags, name)) then
+        ShortErr(UnexpectedOptionValue(name, val))
+      else
+        ShortErr(UnknownFlag("--" + name)),
+    @None =>
+      if isSome(findFlagByLong(spec.flags, body)) then
+        ShortContinue(
+          { ...raw, flags = Sets.insert(raw.flags, body) },
+          restArgs
+        )
+      else if isSome(findOptionByLong(spec.options, body)) then
+        match (restArgs) {
+          @[] => ShortErr(MissingOptionValue("--" + body)),
+          @[val, ...after] => ShortContinue(recordOption(raw, body, val), after)
+        }
+      else
+        ShortErr(UnknownFlag("--" + body))
+  }
+
+// Option values and positionals are reversed during scanning and restored once in finalizeRaw
+scanTokens: (CommandSpec, List(String), RawParsed) -> ScanResult
+scanTokens <- (spec, args, raw) =>
+  match (args) {
+    @[] => ScanOk(finalizeRaw(raw, [])),
+    @["--", ...trailing] => ScanOk(finalizeRaw(raw, trailing)),
+    @["-", ...restArgs] =>
+      scanTokens(spec, restArgs, recordPositional(raw, "-")),
+    @["--help", ..._] => ScanHelp,
+    @[tok, ...restArgs] =>
+      if Strings.startsWith(tok, "--") then
+        match (scanLongToken(spec, tok, restArgs, raw)) {
+          @ShortContinue(nextRaw, nextArgs) =>
+            scanTokens(spec, nextArgs, nextRaw),
+          @ShortHelp => ScanHelp,
+          @ShortErr(err) => ScanErr(err)
+        }
+      else if Strings.startsWith(tok, "-") then
+        let shortChars = drop(Strings.toChars(tok), 1) in
+        match (scanShortChars(spec, shortChars, restArgs, raw)) {
+          @ShortContinue(nextRaw, nextArgs) =>
+            scanTokens(spec, nextArgs, nextRaw),
+          @ShortHelp => ScanHelp,
+          @ShortErr(err) => ScanErr(err)
+        }
+      else
+        scanTokens(spec, restArgs, recordPositional(raw, tok))
+  }
+
+parseCommand: <A: Type>(String, String, Parser(A), List(String)) ->
+  ParseOutcome(A)
+parseCommand = (title, description, parser, args) =>
+  let p = unwrapParser(parser) in
+  let helpText = renderCommandHelp(title, description, p.spec) in
+  match (scanTokens(p.spec, args, emptyRaw)) {
+    @ScanHelp => ShowHelp(helpText),
+    @ScanErr(err) => ParseFailed(err, helpText),
+    @ScanOk(raw) =>
+      match (p.extract(raw, raw.positionals)) {
+        @Err(err) => ParseFailed(err, helpText),
+        @Ok(res) =>
+          match (res.rest) {
+            @[] => Parsed(res.value),
+            @[extra, ..._] => ParseFailed(UnexpectedArgument(extra), helpText)
+          }
+      }
+  }
+
+parse: <A: Type>(App(A), List(String)) -> ParseOutcome(A)
+parse = (targetApp, args) =>
+  match (unwrapApp(targetApp)) {
+    @SingleApp(name, description, parser) =>
+      parseCommand(name, description, parser, args),
+    @SubcommandApp(name, description, cmds) =>
+      let topHelp = renderSubcommandHelp(name, description, cmds) in
+      match (args) {
+        @[] => ParseFailed(MissingCommand, topHelp),
+        @["-h", ..._] => ShowHelp(topHelp),
+        @["--help", ..._] => ShowHelp(topHelp),
+        @[tok, ...restArgs] =>
+          if Strings.startsWith(tok, "-") then
+            ParseFailed(UnknownFlag(tok), topHelp)
+          else
+            match (find(cmds, cmd => unwrapSubcommand(cmd).name == tok)) {
+              @None => ParseFailed(UnknownCommand(tok), topHelp),
+              @Some(cmd) =>
+                let ci = unwrapSubcommand(cmd) in
+                parseCommand(
+                  name + " " + ci.name,
+                  ci.description,
+                  ci.parser,
+                  restArgs
+                )
+            }
+      }
+  }
+
+export {
+  FlagSpec,
+  OptionSpec,
+  ArgSpec,
+  CommandSpec,
+  CliError,
+  ParseOutcome,
+  Parser,
+  Subcommand,
+  App,
+  flag,
+  optString,
+  reqString,
+  manyString,
+  optInt,
+  reqInt,
+  optOption,
+  reqOption,
+  manyOption,
+  arg,
+  optArg,
+  argWith,
+  rest,
+  withDefault,
+  pure = pureParser,
+  map = mapParser,
+  apply,
+  map2,
+  map3,
+  map4,
+  app,
+  subcommand,
+  subcommands,
+  parse,
+  renderHelp,
+  renderError
+}
