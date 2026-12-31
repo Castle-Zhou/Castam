@@ -13,6 +13,8 @@
              #:format-float
              #:format-fixed-float
              #:float-round
+             #:float-to-bits
+             #:bits-to-float
              #:numeric-op
              #:conversion-op
              #:seed-from-int
@@ -72,6 +74,7 @@
              #:primitive-op
              #:primitive-op-p
              #:primitive-op-id
+             #:primitive-op-fn
              #:primitive-op-arity
              #:primitive-op-semantics-domain
              #:*primitive-runtime-ops*
@@ -368,7 +371,7 @@
 (defun str-from-chars (characters)
   (coerce characters 'string))
 
-(defun str-substring (start count string)
+(defun str-substring (string start count)
   (let* ((string-length (length string))
          (end (min string-length (+ start count))))
     (if (>= start string-length)
@@ -425,7 +428,7 @@
                   (push (subseq string start (length string)) parts)
                   (return (nreverse parts)))))))))
 
-(defun str-join (separator parts)
+(defun str-join (parts separator)
   (with-output-to-string (output)
     (loop for part in parts
           for first = t then nil
@@ -508,7 +511,7 @@
         (values copy t))
       (values nil nil)))
 
-(defun vec-slice (length-bound start count vector)
+(defun vec-slice (length-bound vector start count)
   (if (and (>= start 0)
            (>= count 0)
            (<= (+ start count) length-bound)
@@ -941,7 +944,7 @@
     (pr-register-op table "std:stringCharAt" 2 nil
                     (lambda (args params)
                       (declare (ignore params))
-                      (multiple-value-bind (char ok) (str-char-at (second args) (first args))
+                      (multiple-value-bind (char ok) (str-char-at (first args) (second args))
                         (values (if ok (list :some char) '(:none)) nil))))
     (pr-register-op table "std:stringToChars" 1 nil
                     (lambda (args params)
@@ -1023,24 +1026,24 @@
     (pr-register-op table "std:arrayAt" 2 nil
                     (lambda (args params)
                       (declare (ignore params))
-                      (multiple-value-bind (element ok) (vec-at (second args) (first args))
+                      (multiple-value-bind (element ok) (vec-at (first args) (second args))
                         (if ok
                             (values element nil)
                             (values nil
                                     (list :code :array-index-out-of-range
                                           :message "array index is out of bounds"
-                                          :value (first args)))))))
+                                          :value (second args)))))))
     (pr-register-op table "std:arrayModify" 3 nil
                     (lambda (args params)
                       (declare (ignore params))
                       (multiple-value-bind (modified ok)
-                          (vec-modify (third args) (first args) (second args))
+                          (vec-modify (first args) (second args) (third args))
                         (if ok
                             (values modified nil)
                             (values nil
                                     (list :code :array-index-out-of-range
                                           :message "array index is out of bounds"
-                                          :value (first args)))))))
+                                          :value (second args)))))))
     (pr-register-op table "std:arraySlice" 4 nil
                     (lambda (args params)
                       (declare (ignore params))
