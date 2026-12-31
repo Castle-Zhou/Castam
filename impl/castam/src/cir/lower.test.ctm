@@ -1,0 +1,997 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectAll
+} = import("std:test")
+Strings = import("std:string")
+import("utils/sexpr")
+import impl "utils/sexpr"
+@{ decodeErasedSource } = import("erased/decode")
+@{
+  CtorTag,
+  EntryKind,
+  LayoutDef,
+  ChoicePrimKind,
+  ReprHint
+} = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  JpId,
+  Mult,
+  ScalarKind,
+  CirType,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirGlobalInit,
+  CirProgram
+} = import("cir/ast")
+import impl "cir/ast"
+@{ validateCir } = import("cir/validate")
+import impl "cir/validate"
+@{ LowerErr, lowerProgram } = import("cir/lower")
+import impl "cir/lower"
+
+lowerSource: String -> Result(CirProgram, String)
+lowerSource = src =>
+  let @Ok(erased) = decodeErasedSource(src) else! @Err(e) => Err(e) in
+  let @Ok(cir) = lowerProgram(erased) else! @Err(e) => Err(show(e)) in
+  Ok(cir)
+
+lowerErrOf: String -> Result(LowerErr, String)
+lowerErrOf = src =>
+  let @Ok(erased) = decodeErasedSource(src) else! @Err(e) => Err(e) in
+  let @Err(e) = lowerProgram(erased)
+    else! @Ok(_) => Err("expected LowerErr, got Ok") in
+  Ok(e)
+
+expectLowerOk: (String, CirProgram -> TestResult) -> TestResult
+expectLowerOk = (src, check) =>
+  let @Ok(cir) = lowerSource(src)
+    else! @Err(e) => expectEq("Err: " + e, "Ok") in
+  let @Ok(_) = validateCir(cir)
+    else! @Err(errs) => expectEq(show(map(errs, show)), "[]") in
+  check(cir)
+
+expectLowerErr: (String, LowerErr -> Bool) -> TestResult
+expectLowerErr = (src, pred) =>
+  let @Ok(err) = lowerErrOf(src) else! @Err(e) => expectEq(e, "LowerErr") in
+  expectTrue(pred(err))
+
+findFn: (List(CirFn), FnId) -> Maybe(CirFn)
+findFn <- (fns, id) =>
+  match (fns) {
+    @[] => None,
+    @[f, ...rest] => if f.id == id then Some(f) else findFn(rest, id)
+  }
+
+findFnByPred: (List(CirFn), CirFn -> Bool) -> Maybe(CirFn)
+findFnByPred <- (fns, pred) =>
+  match (fns) {
+    @[] => None,
+    @[f, ...rest] => if pred(f) then Some(f) else findFnByPred(rest, pred)
+  }
+
+containsStr: (String, String) -> Bool
+containsStr = (haystack, needle) => Strings.contains(haystack, needle)
+
+mutual {
+  blockAny: (CirBlock, CirBlock -> Bool) -> Bool
+  blockAny <- (blk, pred) =>
+    if pred(blk) then
+      True
+    else
+      match (blk) {
+        @BLet(_, _, next) | @BRelease(_, next) => blockAny(next, pred),
+        @BJoinDecl(_, _, _, jpBody, next) =>
+          blockAny(jpBody, pred) || blockAny(next, pred),
+        @BCase(_, alts, def) =>
+          altsAny(alts, pred)
+            || match (def) {
+              @None => False,
+              @Some(d) => blockAny(d, pred)
+            },
+        @BJump(
+          _,
+          _
+        ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) =>
+          False
+      }
+
+  altsAny: (List(CirAlt), CirBlock -> Bool) -> Bool
+  altsAny <- (alts, pred) =>
+    match (alts) {
+      @[] => False,
+      @[alt, ...rest] => blockAny(alt.body, pred) || altsAny(rest, pred)
+    }
+}
+
+mutual {
+  exprAny: (CirBlock, CirExpr -> Bool) -> Bool
+  exprAny <- (blk, pred) =>
+    match (blk) {
+      @BLet(_, expr, next) => pred(expr) || exprAny(next, pred),
+      @BRelease(_, next) => exprAny(next, pred),
+      @BJoinDecl(_, _, _, jpBody, next) =>
+        exprAny(jpBody, pred) || exprAny(next, pred),
+      @BCase(_, alts, def) =>
+        altsExprAny(alts, pred)
+          || match (def) {
+            @None => False,
+            @Some(d) => exprAny(d, pred)
+          },
+      @BJump(
+        _,
+        _
+      ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) =>
+        False
+    }
+
+  altsExprAny: (List(CirAlt), CirExpr -> Bool) -> Bool
+  altsExprAny <- (alts, pred) =>
+    match (alts) {
+      @[] => False,
+      @[alt, ...rest] => exprAny(alt.body, pred) || altsExprAny(rest, pred)
+    }
+}
+
+countNonLoopJoins: CirBlock -> Int
+countNonLoopJoins <- blk =>
+  match (blk) {
+    @BLet(_, _, next) | @BRelease(_, next) => countNonLoopJoins(next),
+    @BJoinDecl(_, isLoop, _, jpBody, next) =>
+      let here = if isLoop then 0 else 1 in
+      here + countNonLoopJoins(jpBody) + countNonLoopJoins(next),
+    @BCase(_, alts, def) =>
+      let altSum = foldl<CirAlt, Int>(
+        alts,
+        0,
+        (acc, alt) => acc + countNonLoopJoins(alt.body)
+      ) in
+      let defSum = match (def) {
+        @None => 0,
+        @Some(d) => countNonLoopJoins(d)
+      } in
+      altSum + defSum,
+    _ => 0
+  }
+
+wrapProg: (String, String, String, String) -> String
+wrapProg = (entry, entryKind, oracles, defs) =>
+  "(:erased-program (:version 1) (:entry "
+    + entry
+    + ") (:entry-kind "
+    + entryKind
+    + ") (:oracles ("
+    + oracles
+    + ")) (:ffi ()) (:layouts ()) (:definitions ("
+    + defs
+    + ")))"
+
+wrapProgWithLayouts: (String, String, String, String, String) -> String
+wrapProgWithLayouts = (entry, entryKind, oracles, layouts, defs) =>
+  "(:erased-program (:version 1) (:entry "
+    + entry
+    + ") (:entry-kind "
+    + entryKind
+    + ") (:oracles ("
+    + oracles
+    + ")) (:ffi ((ffi-desc \"noop\"))) (:layouts ("
+    + layouts
+    + ")) (:definitions ("
+    + defs
+    + ")))"
+
+tests: List(Test) = [
+  suite(
+    "cir lower",
+    [
+      suite(
+        "de bruijn binder ordering",
+        [
+          test(
+            "multi-arg lam maps var 1 to first param and var 0 to second param",
+            () =>
+              let src = wrapProg(
+                "\"sub\"",
+                ":zero",
+                "(:oracle \"std:subInt\" 2 nil)",
+                "(:def \"sub\" (:mult :default) (:sig-hint (:params (:param \"a\" :default :int) (:param \"b\" :default :int)) (:result :int)) (:lam \"sub\" (\"a\" \"b\") nil nil (:app (:global \"std:subInt\") ((:var 1) (:var 0)))))"
+              ) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(f) = findFn(cir.fns, "sub")
+                    else expectEq("missing", "sub") in
+                  let @[p0, p1] = f.params
+                    else expectEq(show(length(f.params)), "2") in
+                  match (f.body) {
+                    @BLet(
+                      res,
+                      @EOracleCall("std:subInt", @[@AVar(v0), @AVar(v1)]),
+                      @BReturn(@AVar(rv))
+                    ) =>
+                      expectAll([
+                        expectEq(p0.name, Some("a")),
+                        expectEq(p1.name, Some("b")),
+                        expectEq(v0, p0.id),
+                        expectEq(v1, p1.id),
+                        expectEq(rv, res.id)
+                      ]),
+                    other => expectEq(show(other), "oracle-call subInt(a, b)")
+                  }
+              )
+          ),
+          test(
+            "case alt binds first field to var 1 and second field to var 0",
+            () =>
+              let src = wrapProg(
+                "\"fst\"",
+                ":zero",
+                "",
+                "(:def \"fst\" (:mult :default) (:sig-hint (:params (:param \"p\" :default :unknown)) (:result :unknown)) (:lam \"fst\" (\"p\") nil nil (:case (:var 0) ((:alt 0 \"Pair\" nil (\"x\" \"y\") (:var 1))))))"
+              ) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(f) = findFn(cir.fns, "fst")
+                    else expectEq("missing", "fst") in
+                  match (f.body) {
+                    @BCase(_, @[alt], @None) =>
+                      let @[b0, b1] = alt.binders
+                        else expectEq(show(length(alt.binders)), "2") in
+                      match (alt.body) {
+                        @BReturn(@AVar(rv)) =>
+                          expectAll([
+                            expectEq(b0.name, Some("x")),
+                            expectEq(b1.name, Some("y")),
+                            expectEq(rv, b0.id)
+                          ]),
+                        other => expectEq(show(other), "return x")
+                      },
+                    other => expectEq(show(other), "case with 1 alt")
+                  }
+              )
+          ),
+          test(
+            "rec-group binds last entry to var 0 and first entry to var n-1",
+            () =>
+              let src = wrapProg(
+                "\"makeParity\"",
+                ":zero",
+                "",
+                "(:def \"makeParity\" (:mult :default) (:sig-hint (:params) (:result :unknown)) (:lam \"makeParity\" () nil nil (:rec-group ((:rec-entry \"isEven\" (:lam \"isEven\" (\"n\") nil nil (:case (:var 0) ((:alt 0 \"Z\" nil () (:literal :bool (:scalar t))) (:alt 1 \"S\" nil (\"m\") (:app (:var 2) ((:var 0)))))))) (:rec-entry \"isOdd\" (:lam \"isOdd\" (\"n\") nil nil (:case (:var 0) ((:alt 0 \"Z\" nil () (:literal :bool (:scalar nil))) (:alt 1 \"S\" nil (\"m\") (:app (:var 3) ((:var 0))))))))))))"
+              ) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(evenFn) = findFnByPred(
+                    cir.fns,
+                    f => f.name == Some("isEven")
+                  )
+                    else expectEq("missing", "isEven") in
+                  let @Some(oddFn) = findFnByPred(
+                    cir.fns,
+                    f => f.name == Some("isOdd")
+                  )
+                    else expectEq("missing", "isOdd") in
+                  let evenCallsOdd = blockAny(
+                    evenFn.body,
+                    b =>
+                      match (b) {
+                        @BTailCallDirect(tid, _) => tid == oddFn.id,
+                        _ => False
+                      }
+                  ) in
+                  let oddCallsEven = blockAny(
+                    oddFn.body,
+                    b =>
+                      match (b) {
+                        @BTailCallDirect(tid, _) => tid == evenFn.id,
+                        _ => False
+                      }
+                  ) in
+                  let makesRec = exprAny(
+                    match (findFn(cir.fns, "makeParity")) {
+                      @Some(mp) => mp.body,
+                      @None => BReturn(ALit(LitUnit))
+                    },
+                    e =>
+                      match (e) {
+                        @EMakeRecord(@[_, _]) => True,
+                        _ => False
+                      }
+                  ) in
+                  expectAll([
+                    expectTrue(evenCallsOdd),
+                    expectTrue(oddCallsEven),
+                    expectTrue(makesRec)
+                  ])
+              )
+          )
+        ]
+      ),
+      suite(
+        "top-level classification and entry",
+        [
+          test(
+            "classifies lambda fn with sig hints, mismatched hint fallback, and global const",
+            () =>
+              let layouts = "(:record-layout \"Pair\" ((:field-layout 0 \"a\" :default :int))) (:choice-layout \"MyNat\" :nat ()) (:newtype-layout \"Wrap\" :int)" in
+              let defs = "(:def \"constVal\" (:mult :default) (:sig-hint (:params) (:result :int)) (:literal :integer (:scalar 42))) (:def \"typedFn\" (:mult :default) (:sig-hint (:params (:param \"x\" :linear :int) (:param \"p\" :affine (:ref \"Pair\"))) (:result (:ref \"MyNat\"))) (:lam \"typedFn\" (nil \"p\") nil nil (:global \"constVal\"))) (:def \"mismatchFn\" (:mult :default) (:sig-hint (:params (:param \"erased\" :erased :erased) (:param \"a\" :linear :int)) (:result (:ref \"Wrap\"))) (:lam \"mismatchFn\" (\"a\") nil nil (:app (:global \"typedFn\") ((:var 0) (:var 0)))))" in
+              let src = wrapProgWithLayouts(
+                "\"typedFn\"",
+                ":zero",
+                "",
+                layouts,
+                defs
+              ) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(tf) = findFn(cir.fns, "typedFn")
+                    else expectEq("missing", "typedFn") in
+                  let @[tp0, tp1] = tf.params
+                    else expectEq("param count", "2") in
+                  let @Some(mf) = findFn(cir.fns, "mismatchFn")
+                    else expectEq("missing", "mismatchFn") in
+                  let @[mp0] = mf.params else expectEq("param count", "1") in
+                  let @Some(initFn) = findFn(cir.fns, "constVal$init")
+                    else expectEq("missing", "constVal$init") in
+                  let hasGet = exprAny(
+                    tf.body,
+                    e =>
+                      match (e) {
+                        @EGlobalGet("constVal") => True,
+                        _ => False
+                      }
+                  ) in
+                  let hasDirect = blockAny(
+                    mf.body,
+                    b =>
+                      match (b) {
+                        @BTailCallDirect("typedFn", _) => True,
+                        _ => False
+                      }
+                  ) in
+                  expectAll([
+                    expectEq(
+                      show(cir.globals),
+                      show([
+                        {
+                          id = "constVal",
+                          initFnId = "constVal$init"
+                        } as CirGlobalInit
+                      ])
+                    ),
+                    expectEq(length(initFn.params), 0),
+                    expectEq(tp0.name, Some("x")),
+                    expectEq(show(tp0.ty), show(TyInt as CirType)),
+                    expectEq(show(tp0.mult), show(Linear as Mult)),
+                    expectEq(
+                      show(tp1.ty),
+                      show(TyRecord(Some("Pair")) as CirType)
+                    ),
+                    expectEq(show(tp1.mult), show(Affine as Mult)),
+                    expectEq(show(tf.retType), show(TyNatPrim as CirType)),
+                    expectEq(show(mp0.ty), show(TyUnknown as CirType)),
+                    expectEq(show(mp0.mult), show(Unrestricted as Mult)),
+                    expectEq(
+                      show(mf.retType),
+                      show(TyNewtype("Wrap") as CirType)
+                    ),
+                    expectTrue(hasGet),
+                    expectTrue(hasDirect),
+                    expectEq(length(cir.ffi), 1),
+                    expectEq(length(cir.layouts), 3)
+                  ])
+              )
+          ),
+          test(
+            "non-lambda entry alias emits EntryZero wrapper",
+            () =>
+              let defs = "(:def \"helper\" (:mult :default) (:sig-hint (:params) (:result :int)) (:lam \"helper\" () nil nil (:literal :integer (:scalar 7)))) (:def \"main\" (:mult :default) (:sig-hint (:params) (:result :fn)) (:global \"helper\"))" in
+              let src = wrapProg("\"main\"", ":zero", "", defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(entryId) = cir.entry
+                    else expectEq("None", "Some") in
+                  let @Some(ef) = findFn(cir.fns, entryId)
+                    else expectEq("missing", entryId) in
+                  match (ef.body) {
+                    @BLet(
+                      fp,
+                      @EGlobalGet("main"),
+                      @BTailCallIndirect(@AVar(fv), @[])
+                    ) =>
+                      expectAll([
+                        expectEq(entryId, "main$entry"),
+                        expectEq(length(ef.params), 0),
+                        expectEq(fv, fp.id)
+                      ]),
+                    other =>
+                      expectEq(
+                        show(other),
+                        "global-get main + tail-call-indirect"
+                      )
+                  }
+              )
+          ),
+          test(
+            "non-lambda entry alias emits EntryOSWorld wrapper",
+            () =>
+              let defs = "(:def \"helper\" (:mult :default) (:sig-hint (:params (:param \"w\" :affine :unknown)) (:result :int)) (:lam \"helper\" (\"w\") nil nil (:literal :integer (:scalar 0)))) (:def \"main\" (:mult :default) (:sig-hint (:params) (:result :fn)) (:global \"helper\"))" in
+              let src = wrapProg("\"main\"", ":osworld", "", defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(entryId) = cir.entry
+                    else expectEq("None", "Some") in
+                  let @Some(ef) = findFn(cir.fns, entryId)
+                    else expectEq("missing", entryId) in
+                  let @[wp] = ef.params else expectEq("param count", "1") in
+                  match (ef.body) {
+                    @BLet(
+                      fp,
+                      @EGlobalGet("main"),
+                      @BTailCallIndirect(@AVar(fv), @[@AVar(wv)])
+                    ) =>
+                      expectAll([
+                        expectEq(entryId, "main$entry"),
+                        expectEq(show(wp.mult), show(Affine as Mult)),
+                        expectEq(fv, fp.id),
+                        expectEq(wv, wp.id)
+                      ]),
+                    other =>
+                      expectEq(
+                        show(other),
+                        "global-get main + tail-call-indirect(w)"
+                      )
+                  }
+              )
+          ),
+          test(
+            "non-lambda entry with entryKind nil points to init fn",
+            () =>
+              let defs = "(:def \"main\" (:mult :default) (:sig-hint (:params) (:result :int)) (:literal :integer (:scalar 9)))" in
+              let src = wrapProg("\"main\"", "nil", "", defs) in
+              expectLowerOk(src, cir => expectEq(cir.entry, Some("main$init")))
+          ),
+          test(
+            "avoids FnId collision when user already defines foo$init",
+            () =>
+              let defs = "(:def \"foo\" (:mult :default) (:sig-hint (:params) (:result :int)) (:literal :integer (:scalar 1))) (:def \"foo$init\" (:mult :default) (:sig-hint (:params) (:result :int)) (:lam \"foo$init\" () nil nil (:literal :integer (:scalar 2))))" in
+              let src = wrapProg("\"foo$init\"", ":zero", "", defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @[g] = cir.globals else expectEq("globals", "1") in
+                  expectTrue(g.initFnId != "foo$init")
+              )
+          )
+        ]
+      ),
+      suite(
+        "wf-rec elimination",
+        [
+          test(
+            "fast path lifts wf-rec capturing outer var with direct self-call and cycle-free escaping rec",
+            () =>
+              let defs = "(:def \"loopWithBias\" (:mult :default) (:sig-hint (:params (:param \"bias\" :default :int) (:param \"n\" :default :nat)) (:result :int)) (:lam \"loopWithBias\" (\"bias\" \"n\") nil nil (:wf-rec \"loop\" (:lam \"step\" (\"k\" \"rec\") t nil (:case (:var 1) ((:alt 0 \"Z\" nil () (:var 3)) (:alt 1 \"S\" nil (\"m\") (:let \"esc\" nil (:var 1) (:app (:var 2) ((:var 1)))))))) ((:var 0)))))" in
+              let src = wrapProg("\"loopWithBias\"", ":zero", "", defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(wfFn) = findFnByPred(
+                    cir.fns,
+                    f => containsStr(f.id, "$wf")
+                  )
+                    else expectEq("missing", "$wf fn") in
+                  let @Some(mainFn) = findFn(cir.fns, "loopWithBias")
+                    else expectEq("missing", "loopWithBias") in
+                  let selfDirect = blockAny(
+                    wfFn.body,
+                    b =>
+                      match (b) {
+                        @BTailCallDirect(tid, @[@AVar(_), @AVar(_)]) =>
+                          tid == wfFn.id,
+                        _ => False
+                      }
+                  ) in
+                  let escClosure = exprAny(
+                    wfFn.body,
+                    e =>
+                      match (e) {
+                        @EMakeClosure(tid, @[@AVar(capId)]) =>
+                          tid == wfFn.id && capId == 0,
+                        _ => False
+                      }
+                  ) in
+                  let callsWf = blockAny(
+                    mainFn.body,
+                    b =>
+                      match (b) {
+                        @BTailCallDirect(tid, @[@AVar(_), @AVar(_)]) =>
+                          tid == wfFn.id,
+                        _ => False
+                      }
+                  ) in
+                  expectAll([
+                    expectEq(length(wfFn.params), 2),
+                    expectTrue(selfDirect),
+                    expectTrue(escClosure),
+                    expectTrue(callsWf)
+                  ])
+              )
+          ),
+          test(
+            "dynamic fallback emits $wf_fix_1 preserving step-before-indices order",
+            () =>
+              let oracles = "(:oracle \"mkStep\" 0 nil) (:oracle \"mkIdx\" 0 nil)" in
+              let defs = "(:def \"dynWf\" (:mult :default) (:sig-hint (:params) (:result :unknown)) (:lam \"dynWf\" () nil nil (:wf-rec \"dynWf\" (:app (:global \"mkStep\") ()) ((:app (:global \"mkIdx\") ())))))" in
+              let src = wrapProg("\"dynWf\"", ":zero", oracles, defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(fixFn) = findFn(cir.fns, "$wf_fix_1")
+                    else expectEq("missing", "$wf_fix_1") in
+                  let @Some(mainFn) = findFn(cir.fns, "dynWf")
+                    else expectEq("missing", "dynWf") in
+                  let orderOk = match (mainFn.body) {
+                    @BLet(
+                      s,
+                      @EOracleCall("mkStep", @[]),
+                      @BLet(
+                        i,
+                        @EOracleCall("mkIdx", @[]),
+                        @BTailCallDirect("$wf_fix_1", @[@AVar(sv), @AVar(iv)])
+                      )
+                    ) =>
+                      sv == s.id && iv == i.id,
+                    _ => False
+                  } in
+                  let fixBodyOk = match (fixFn.body) {
+                    @BLet(
+                      rec,
+                      @EMakeClosure("$wf_fix_1", @[@AVar(fv)]),
+                      @BTailCallIndirect(@AVar(callee), @[@AVar(av), @AVar(rv)])
+                    ) =>
+                      fv == 0 && callee == 0 && av == 1 && rv == rec.id,
+                    _ => False
+                  } in
+                  expectAll([
+                    expectEq(length(fixFn.params), 2),
+                    expectTrue(orderOk),
+                    expectTrue(fixBodyOk)
+                  ])
+              )
+          ),
+          test(
+            "dynamic fallback with 0 indices emits valid $wf_fix_0",
+            () =>
+              let defs = "(:def \"dynWf0\" (:mult :default) (:sig-hint (:params (:param \"step\" :default :fn)) (:result :unknown)) (:lam \"dynWf0\" (\"step\") nil nil (:wf-rec \"dynWf0\" (:var 0) ())))" in
+              let src = wrapProg("\"dynWf0\"", ":zero", "", defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(fixFn) = findFn(cir.fns, "$wf_fix_0")
+                    else expectEq("missing", "$wf_fix_0") in
+                  expectEq(length(fixFn.params), 1)
+              )
+          )
+        ]
+      ),
+      suite(
+        "rec-group cycle elimination",
+        [
+          test(
+            "mutual lambdas capturing outer free var share capture without cycles",
+            () =>
+              let defs = "(:def \"mkMutual\" (:mult :default) (:sig-hint (:params (:param \"bias\" :default :int)) (:result :unknown)) (:lam \"mkMutual\" (\"bias\") nil nil (:rec-group ((:rec-entry \"f\" (:lam \"f\" (\"x\") nil nil (:let \"esc\" nil (:var 1) (:app (:var 2) ((:var 1)))))) (:rec-entry \"g\" (:lam \"g\" (\"y\") nil nil (:var 3)))))))" in
+              let src = wrapProg("\"mkMutual\"", ":zero", "", defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(fnF) = findFnByPred(
+                    cir.fns,
+                    f => f.name == Some("f")
+                  )
+                    else expectEq("missing", "f") in
+                  let @Some(fnG) = findFnByPred(
+                    cir.fns,
+                    f => f.name == Some("g")
+                  )
+                    else expectEq("missing", "g") in
+                  let fCallsGWithCap = blockAny(
+                    fnF.body,
+                    b =>
+                      match (b) {
+                        @BTailCallDirect(tid, @[@AVar(cap), @AVar(_)]) =>
+                          tid == fnG.id && cap == 0,
+                        _ => False
+                      }
+                  ) in
+                  let fEscNoCycle = exprAny(
+                    fnF.body,
+                    e =>
+                      match (e) {
+                        @EMakeClosure(tid, @[@AVar(cap)]) =>
+                          tid == fnG.id && cap == 0,
+                        _ => False
+                      }
+                  ) in
+                  expectAll([
+                    expectEq(length(fnF.params), 2),
+                    expectEq(length(fnG.params), 2),
+                    expectTrue(fCallsGWithCap),
+                    expectTrue(fEscNoCycle)
+                  ])
+              )
+          ),
+          test(
+            "mixed rec-group orders pure lambda before value and dependent lambda after value",
+            () =>
+              let defs = "(:def \"mixed\" (:mult :default) (:sig-hint (:params) (:result :unknown)) (:lam \"mixed\" () nil nil (:rec-group ((:rec-entry \"pureFn\" (:lam \"pureFn\" () nil nil (:literal :integer (:scalar 10)))) (:rec-entry \"val\" (:app (:var 2) ())) (:rec-entry \"depFn\" (:lam \"depFn\" () nil nil (:var 1)))))))" in
+              let src = wrapProg("\"mixed\"", ":zero", "", defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(pureFn) = findFnByPred(
+                    cir.fns,
+                    f => f.name == Some("pureFn")
+                  )
+                    else expectEq("missing", "pureFn") in
+                  let @Some(depFn) = findFnByPred(
+                    cir.fns,
+                    f => f.name == Some("depFn")
+                  )
+                    else expectEq("missing", "depFn") in
+                  expectAll([
+                    expectEq(length(pureFn.params), 0),
+                    expectEq(length(depFn.params), 1)
+                  ])
+              )
+          ),
+          test(
+            "cyclic non-lambda rec-group values return CyclicRecGroupValue",
+            () =>
+              let defs = "(:def \"bad\" (:mult :default) (:sig-hint (:params) (:result :unknown)) (:lam \"bad\" () nil nil (:rec-group ((:rec-entry \"a\" (:var 0)) (:rec-entry \"b\" (:var 1))))))" in
+              let src = wrapProg("\"bad\"", ":zero", "", defs) in
+              expectLowerErr(
+                src,
+                e =>
+                  match (e) {
+                    @CyclicRecGroupValue(_, _) => True,
+                    _ => False
+                  }
+              )
+          ),
+          test(
+            "indirect cycle between value and capturing lambda returns CyclicRecGroupValue",
+            () =>
+              let defs = "(:def \"bad2\" (:mult :default) (:sig-hint (:params) (:result :unknown)) (:lam \"bad2\" () nil nil (:rec-group ((:rec-entry \"f\" (:lam \"f\" () nil nil (:var 0))) (:rec-entry \"v\" (:app (:var 1) ()))))))" in
+              let src = wrapProg("\"bad2\"", ":zero", "", defs) in
+              expectLowerErr(
+                src,
+                e =>
+                  match (e) {
+                    @CyclicRecGroupValue(_, _) => True,
+                    _ => False
+                  }
+              )
+          )
+        ]
+      ),
+      suite(
+        "closures, oracles, and calls",
+        [
+          test(
+            "nested lambda lifts with outer capture and first-class oracle deduplicates stub",
+            () =>
+              let oracles = "(:oracle \"std:addInt\" 2 nil)" in
+              let defs = "(:def \"makeAdder\" (:mult :default) (:sig-hint (:params (:param \"k\" :default :int)) (:result :fn)) (:lam \"makeAdder\" (\"k\") nil nil (:record ((:global \"std:addInt\") (:global \"std:addInt\") (:lam \"add\" (\"x\") nil nil (:app (:global \"std:addInt\") ((:var 1) (:var 0))))))))" in
+              let src = wrapProg("\"makeAdder\"", ":zero", oracles, defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(stub) = findFn(cir.fns, "$oracle$std:addInt")
+                    else expectEq("missing", "$oracle$std:addInt") in
+                  let @Some(lam) = findFnByPred(
+                    cir.fns,
+                    f => containsStr(f.id, "$lam")
+                  )
+                    else expectEq("missing", "$lam") in
+                  let @Some(mainFn) = findFn(cir.fns, "makeAdder")
+                    else expectEq("missing", "makeAdder") in
+                  let stubCount = length(
+                    filter<CirFn>(cir.fns, f => f.id == "$oracle$std:addInt")
+                  ) in
+                  let hasLamClosure = exprAny(
+                    mainFn.body,
+                    e =>
+                      match (e) {
+                        @EMakeClosure(tid, @[@AVar(cap)]) =>
+                          tid == lam.id && cap == 0,
+                        _ => False
+                      }
+                  ) in
+                  let hasStubClosure = exprAny(
+                    mainFn.body,
+                    e =>
+                      match (e) {
+                        @EMakeClosure("$oracle$std:addInt", @[]) => True,
+                        _ => False
+                      }
+                  ) in
+                  expectAll([
+                    expectEq(length(stub.params), 2),
+                    expectEq(stubCount, 1),
+                    expectEq(length(lam.params), 2),
+                    expectTrue(hasLamClosure),
+                    expectTrue(hasStubClosure)
+                  ])
+              )
+          ),
+          test(
+            "nested lambda inside wf-rec calling rec expands captures without cycles",
+            () =>
+              let defs = "(:def \"outerWf\" (:mult :default) (:sig-hint (:params (:param \"k\" :default :int) (:param \"n\" :default :nat)) (:result :fn)) (:lam \"outerWf\" (\"k\" \"n\") nil nil (:wf-rec \"w\" (:lam \"step\" (\"m\" \"rec\") t nil (:lam \"thunk\" () nil nil (:case (:var 1) ((:alt 0 \"Z\" nil () (:var 3)) (:alt 1 \"S\" nil (\"p\") (:app (:var 1) ((:var 0)))))))) ((:var 0)))))" in
+              let src = wrapProg("\"outerWf\"", ":zero", "", defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(wfFn) = findFnByPred(
+                    cir.fns,
+                    f => f.name == Some("w")
+                  )
+                    else expectEq("missing", "w") in
+                  let @Some(thunkFn) = findFnByPred(
+                    cir.fns,
+                    f => f.name == Some("thunk")
+                  )
+                    else expectEq("missing", "thunk") in
+                  let thunkCallsWf = blockAny(
+                    thunkFn.body,
+                    b =>
+                      match (b) {
+                        @BTailCallDirect(tid, @[@AVar(_), @AVar(_)]) =>
+                          tid == wfFn.id,
+                        _ => False
+                      }
+                  ) in
+                  expectAll([
+                    expectEq(length(wfFn.params), 2),
+                    expectEq(length(thunkFn.params), 2),
+                    expectTrue(thunkCallsWf)
+                  ])
+              )
+          ),
+          test(
+            "under-saturated global fn call lowers via closure and indirect call",
+            () =>
+              let defs = "(:def \"pair\" (:mult :default) (:sig-hint (:params (:param \"a\" :default :int) (:param \"b\" :default :int)) (:result :int)) (:lam \"pair\" (\"a\" \"b\") nil nil (:var 1))) (:def \"main\" (:mult :default) (:sig-hint (:params) (:result :unknown)) (:lam \"main\" () nil nil (:app (:global \"pair\") ((:literal :integer (:scalar 1))))))" in
+              let src = wrapProg("\"main\"", ":zero", "", defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(mainFn) = findFn(cir.fns, "main")
+                    else expectEq("missing", "main") in
+                  let makesCl = exprAny(
+                    mainFn.body,
+                    e =>
+                      match (e) {
+                        @EMakeClosure("pair", @[]) => True,
+                        _ => False
+                      }
+                  ) in
+                  let tailInd = blockAny(
+                    mainFn.body,
+                    b =>
+                      match (b) {
+                        @BTailCallIndirect(_, @[@ALit(@LitInt(1))]) => True,
+                        _ => False
+                      }
+                  ) in
+                  expectAll([expectTrue(makesCl), expectTrue(tailInd)])
+              )
+          )
+        ]
+      ),
+      suite(
+        "release ordering and non-tail case join points",
+        [
+          test(
+            "ELet with release=true runs BRelease after non-tail call",
+            () =>
+              let defs = "(:def \"use\" (:mult :default) (:sig-hint (:params (:param \"h\" :default :int)) (:result :int)) (:lam \"use\" (\"h\") nil nil (:var 0))) (:def \"main\" (:mult :default) (:sig-hint (:params) (:result :int)) (:lam \"main\" () nil nil (:let \"h\" t (:literal :integer (:scalar 5)) (:app (:global \"use\") ((:var 0))))))" in
+              let src = wrapProg("\"main\"", ":zero", "", defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(mainFn) = findFn(cir.fns, "main")
+                    else expectEq("missing", "main") in
+                  match (mainFn.body) {
+                    @BLet(
+                      hp,
+                      @EAtom(@ALit(@LitInt(5))),
+                      @BLet(
+                        res,
+                        @ECallDirect("use", @[@AVar(argV)]),
+                        @BRelease(relV, @BReturn(@AVar(rv)))
+                      )
+                    ) =>
+                      expectAll([
+                        expectEq(hp.name, Some("h")),
+                        expectEq(argV, hp.id),
+                        expectEq(relV, hp.id),
+                        expectEq(rv, res.id)
+                      ]),
+                    other =>
+                      expectEq(
+                        show(other),
+                        "let h -> call-direct -> release h -> return"
+                      )
+                  }
+              )
+          ),
+          test(
+            "ERelease runs BRelease after non-tail body call",
+            () =>
+              let defs = "(:def \"use\" (:mult :default) (:sig-hint (:params (:param \"h\" :default :int)) (:result :int)) (:lam \"use\" (\"h\") nil nil (:var 0))) (:def \"main\" (:mult :default) (:sig-hint (:params (:param \"h\" :default :int)) (:result :int)) (:lam \"main\" (\"h\") nil nil (:release 0 (:app (:global \"use\") ((:var 0))))))" in
+              let src = wrapProg("\"main\"", ":zero", "", defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(mainFn) = findFn(cir.fns, "main")
+                    else expectEq("missing", "main") in
+                  match (mainFn.body) {
+                    @BLet(
+                      res,
+                      @ECallDirect("use", @[@AVar(0)]),
+                      @BRelease(0, @BReturn(@AVar(rv)))
+                    ) =>
+                      expectEq(rv, res.id),
+                    other =>
+                      expectEq(
+                        show(other),
+                        "call-direct -> release 0 -> return"
+                      )
+                  }
+              )
+          ),
+          test(
+            "non-tail cases inside expression produce non-loop BJoinDecl and BJump",
+            () =>
+              let oracles = "(:oracle \"std:addInt\" 2 nil)" in
+              let defs = "(:def \"sumCases\" (:mult :default) (:sig-hint (:params (:param \"a\" :default :unknown) (:param \"b\" :default :unknown)) (:result :int)) (:lam \"sumCases\" (\"a\" \"b\") nil nil (:app (:global \"std:addInt\") ((:case (:var 1) ((:alt 0 \"A\" nil () (:literal :integer (:scalar 1))) (:alt 1 \"B\" nil () (:literal :integer (:scalar 2))))) (:case (:var 0) ((:alt 0 \"A\" nil () (:literal :integer (:scalar 3))) (:alt 1 \"B\" nil () (:literal :integer (:scalar 4)))))))))" in
+              let src = wrapProg("\"sumCases\"", ":zero", oracles, defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(f) = findFn(cir.fns, "sumCases")
+                    else expectEq("missing", "sumCases") in
+                  let hasJump = blockAny(
+                    f.body,
+                    b =>
+                      match (b) {
+                        @BJump(_, @[_]) => True,
+                        _ => False
+                      }
+                  ) in
+                  expectAll([
+                    expectEq(countNonLoopJoins(f.body), 2),
+                    expectTrue(hasJump)
+                  ])
+              )
+          )
+        ]
+      ),
+      suite(
+        "literals and errors",
+        [
+          test(
+            "lowers all literal kinds faithfully",
+            () =>
+              let defs = "(:def \"lits\" (:mult :default) (:sig-hint (:params) (:result :unknown)) (:lam \"lits\" () nil nil (:record ((:literal :unit (:scalar nil)) (:literal :bool (:scalar t)) (:literal :char (:scalar #\\a)) (:literal :string (:scalar \"hi\")) (:literal :integer (:scalar 7)) (:literal :nat (:scalar 3)) (:literal :fin (:scalar 2)) (:literal :float64 (:float-val 4607182418800017408))))))" in
+              let src = wrapProg("\"lits\"", ":zero", "", defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(f) = findFn(cir.fns, "lits")
+                    else expectEq("missing", "lits") in
+                  let expected = [
+                    ALit(LitUnit),
+                    ALit(LitBool(True)),
+                    ALit(LitChar('a')),
+                    ALit(LitString("hi")),
+                    ALit(LitInt(7)),
+                    ALit(LitNat(3)),
+                    ALit(LitFin(2)),
+                    ALit(LitFloatBits(4607182418800017408))
+                  ] as List(CirAtom) in
+                  match (f.body) {
+                    @BLet(_, @EMakeRecord(atoms), _) =>
+                      expectEq(show(atoms), show(expected)),
+                    other => expectEq(show(other), "make-record of 8 literals")
+                  }
+              )
+          ),
+          test(
+            "reports UnknownGlobal, UnboundVar, NegativeVarIndex, DuplicateDefId",
+            () =>
+              let unk = wrapProg(
+                "\"m\"",
+                ":zero",
+                "",
+                "(:def \"m\" (:mult :default) (:sig-hint (:params) (:result :unknown)) (:lam \"m\" () nil nil (:global \"nope\")))"
+              ) in
+              let unb = wrapProg(
+                "\"m\"",
+                ":zero",
+                "",
+                "(:def \"m\" (:mult :default) (:sig-hint (:params) (:result :unknown)) (:lam \"m\" () nil nil (:var 0)))"
+              ) in
+              let neg = wrapProg(
+                "\"m\"",
+                ":zero",
+                "",
+                "(:def \"m\" (:mult :default) (:sig-hint (:params) (:result :unknown)) (:lam \"m\" () nil nil (:var -1)))"
+              ) in
+              let dup = wrapProg(
+                "\"m\"",
+                ":zero",
+                "",
+                "(:def \"m\" (:mult :default) (:sig-hint (:params) (:result :int)) (:literal :integer (:scalar 1))) (:def \"m\" (:mult :default) (:sig-hint (:params) (:result :int)) (:literal :integer (:scalar 2)))"
+              ) in
+              expectAll([
+                expectLowerErr(
+                  unk,
+                  e =>
+                    match (e) {
+                      @UnknownGlobal("nope") => True,
+                      _ => False
+                    }
+                ),
+                expectLowerErr(
+                  unb,
+                  e =>
+                    match (e) {
+                      @UnboundVar("m", 0) => True,
+                      _ => False
+                    }
+                ),
+                expectLowerErr(
+                  neg,
+                  e =>
+                    match (e) {
+                      @NegativeVarIndex("m", -1) => True,
+                      _ => False
+                    }
+                ),
+                expectLowerErr(
+                  dup,
+                  e =>
+                    match (e) {
+                      @DuplicateDefId("m") => True,
+                      _ => False
+                    }
+                )
+              ])
+          )
+        ]
+      )
+    ]
+  )
+]
+
+export { tests }

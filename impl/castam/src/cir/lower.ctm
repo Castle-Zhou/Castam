@@ -1,0 +1,2507 @@
+Maps = import("std:map")
+Sets = import("std:set")
+@{
+  EntryKind,
+  MultHint,
+  ReprHint,
+  ChoicePrimKind,
+  LayoutDef,
+  OracleDesc,
+  ParamHint,
+  ErasedLitVal,
+  ErasedAlt,
+  ErasedRecEntry,
+  ErasedTerm,
+  ErasedDef,
+  ErasedProgram
+} = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  JpId,
+  Mult,
+  ScalarKind,
+  CirType,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirGlobalInit,
+  CirProgram
+} = import("cir/ast")
+
+LowerErr = choice {
+  UnboundVar(context: String, index: Int),
+  UnknownGlobal(id: String),
+  NegativeVarIndex(context: String, index: Int),
+  CyclicRecGroupValue(context: String, entryName: String),
+  DuplicateDefId(id: String),
+  InternalInvariant(message: String)
+}
+
+showLowerErr: LowerErr -> String
+showLowerErr =
+  @UnboundVar(context, index) =>
+    context + ": unbound de Bruijn var index " + show(index)
+  <| @UnknownGlobal(id) => "unknown global id: " + id
+  <| @NegativeVarIndex(context, index) =>
+    context + ": negative de Bruijn var index " + show(index)
+  <| @CyclicRecGroupValue(context, entryName) =>
+    context + ": cyclic non-lambda rec-group value " + entryName
+  <| @DuplicateDefId(id) => "duplicate top-level definition id: " + id
+  <| @InternalInvariant(message) => "lower invariant violated: " + message
+
+impl Show(LowerErr) = {
+  show = showLowerErr
+}
+
+// Single-constructor choice types hold internal lowering state and results
+// to avoid the impl/cl kernel NbE not-a-record quirk and allow flat bindings.
+
+ProgInfo = choice {
+  MkProgInfo(
+    topFnArities: Maps.Map(FnId, Int),
+    globalConstIds: Sets.Set(String),
+    globalInitFnIds: Maps.Map(String, FnId),
+    oracleArities: Maps.Map(String, Int),
+    layoutTypes: Maps.Map(String, CirType)
+  )
+}
+
+ModState = choice {
+  MkModState(
+    usedFnIds: Sets.Set(FnId),
+    nextFnNum: Int,
+    revFns: List(CirFn),
+    oracleStubs: Maps.Map(String, FnId),
+    wfFixFns: Maps.Map(Int, FnId)
+  )
+}
+
+FnState = choice {
+  MkFnState(ownerName: String, nextVarId: VarId, nextJpId: JpId)
+}
+
+EnvBinding = choice {
+  VarBinding(varId: VarId, name: Maybe(String)),
+  RecFnBinding(fnId: FnId, captures: List(CirAtom), arity: Int),
+  UncapturedBinding
+}
+
+BlockRes = choice { MkBlockRes(CirBlock, FnState, ModState) }
+
+VarAlloc = choice { MkVarAlloc(CirParam, FnState) }
+
+JpAlloc = choice { MkJpAlloc(JpId, FnState) }
+
+ParamListAlloc = choice { MkParamListAlloc(List(CirParam), FnState) }
+
+FnIdAlloc = choice { MkFnIdAlloc(FnId, ModState) }
+
+FreeVarAcc = choice { MkFreeVarAcc(Sets.Set(Int), List(Int)) }
+
+CapState = choice {
+  MkCapState(
+    capSeen: Sets.Set(VarId),
+    capMap: Maps.Map(VarId, VarId),
+    revParams: List(CirParam),
+    revOuterAtoms: List(CirAtom),
+    nextVarId: VarId
+  )
+}
+
+CapRes = choice {
+  MkCapRes(List(CirParam), List(CirAtom), Maps.Map(VarId, VarId), VarId)
+}
+
+DefClassRes = choice {
+  MkDefClassRes(
+    topFnArities: Maps.Map(FnId, Int),
+    globalConstIds: Sets.Set(String),
+    globalInitFnIds: Maps.Map(String, FnId),
+    revGlobals: List(CirGlobalInit),
+    modState: ModState
+  )
+}
+
+AltListRes = choice { MkAltListRes(List(CirAlt), FnState, ModState) }
+
+EntryRes = choice { MkEntryRes(Maybe(FnId), ModState) }
+
+RecEntryInfo = choice {
+  MkRecEntryInfo(pos: Int, name: String, body: ErasedTerm, isLam: Bool)
+}
+
+RecDeps = choice { MkRecDeps(lamDeps: Sets.Set(Int), valDeps: Sets.Set(Int)) }
+
+LamCapsStep = choice {
+  MkLamCapsStep(caps: Maps.Map(Int, Sets.Set(Int)), changed: Bool)
+}
+
+TopoState = choice {
+  MkTopoState(
+    visiting: Sets.Set(Int),
+    visited: Sets.Set(Int),
+    revOrder: List(Int)
+  )
+}
+
+BatchLamSpec = choice {
+  MkBatchLamSpec(
+    pos: Int,
+    fnId: FnId,
+    name: Maybe(String),
+    params: List(Maybe(String)),
+    body: ErasedTerm
+  )
+}
+
+BatchLiftRes = choice {
+  MkBatchLiftRes(
+    groupEnvMap: Maps.Map(Int, EnvBinding),
+    liftedLams: Sets.Set(Int),
+    lamClosures: Maps.Map(Int, Pair(FnId, List(CirAtom))),
+    modState: ModState
+  )
+}
+
+RecGroupPrep = choice {
+  MkRecGroupPrep(
+    valOrder: List(Int),
+    lamValCaps: Maps.Map(Int, Sets.Set(Int)),
+    infoByPos: Maps.Map(Int, RecEntryInfo)
+  )
+}
+
+Cont <- choice {
+  KReturn,
+  KJump(jpId: JpId),
+  KReleaseThen(varId: VarId, next: Cont),
+  KBind(fn: (CirAtom, FnState, ModState) -> Result(BlockRes, LowerErr))
+}
+
+listLenInt: <A: Type>(List(A)) -> Int
+listLenInt = <A: Type>(xs) => natToInt(lengthList<A>(xs))
+
+multHintToMult: MultHint -> Mult
+multHintToMult =
+  @MultDefault | @MultErased => Unrestricted
+  <| @MultAffine => Affine
+  <| @MultLinear => Linear
+
+collectLayoutTypes: (List(LayoutDef), Maps.Map(String, CirType)) ->
+  Maps.Map(String, CirType)
+collectLayoutTypes <- (layouts, acc) =>
+  match (layouts) {
+    @[] => acc,
+    @[layout, ...rest] =>
+      let nextAcc = match (layout) {
+        @ScalarLayout(id, _, _, _, _) =>
+          Maps.insert<String, CirType>(acc, id, TyUnknown),
+        @ChoiceLayout(id, @PrimNat, _) =>
+          Maps.insert<String, CirType>(acc, id, TyNatPrim),
+        @ChoiceLayout(id, @PrimFin, _) =>
+          Maps.insert<String, CirType>(acc, id, TyFinPrim),
+        @ChoiceLayout(id, @PrimChoice, _) =>
+          Maps.insert<String, CirType>(acc, id, TyChoice(Some(id))),
+        @NewtypeLayout(id, _) =>
+          Maps.insert<String, CirType>(acc, id, TyNewtype(id)),
+        @RecordLayout(id, _) =>
+          Maps.insert<String, CirType>(acc, id, TyRecord(Some(id)))
+      } in
+      collectLayoutTypes(rest, nextAcc)
+  }
+
+reprHintToCirType: (ReprHint, Maps.Map(String, CirType)) -> CirType
+reprHintToCirType = (repr, layoutTypes) =>
+  match (repr) {
+    @ReprInt => TyInt,
+    @ReprInt8 => TyScalar(SInt8),
+    @ReprInt16 => TyScalar(SInt16),
+    @ReprInt32 => TyScalar(SInt32),
+    @ReprInt64 => TyScalar(SInt64),
+    @ReprUInt8 => TyScalar(SUInt8),
+    @ReprUInt16 => TyScalar(SUInt16),
+    @ReprUInt32 => TyScalar(SUInt32),
+    @ReprUInt64 => TyScalar(SUInt64),
+    @ReprFloat32 => TyScalar(SFloat32),
+    @ReprFloat64 => TyScalar(SFloat64),
+    @ReprScalar | @ReprNewtype | @ReprUnknown => TyUnknown,
+    @ReprBool => TyBool,
+    @ReprChar => TyChar,
+    @ReprString => TyString,
+    @ReprUnit => TyUnit,
+    @ReprNat => TyNatPrim,
+    @ReprFin => TyFinPrim,
+    @ReprArray => TyArray,
+    @ReprMutArray => TyMutArray,
+    @ReprFn => TyFn,
+    @ReprRecord => TyRecord(None),
+    @ReprChoice => TyChoice(None),
+    @ReprErased => TyErased,
+    @ReprPoly => TyPoly,
+    @ReprRef(id) =>
+      let @Some(ty) = Maps.lookup<String, CirType>(layoutTypes, id)
+        else TyUnknown in
+      ty
+  }
+
+lowerLit: (String, ErasedLitVal) -> CirLit
+lowerLit = (kind, val) =>
+  match (val) {
+    @LitScalarUnit => LitUnit,
+    @LitScalarBool(b) => LitBool(b),
+    @LitScalarChar(c) => LitChar(c),
+    @LitScalarStr(s) => LitString(s),
+    @LitFloatBits(bits) => LitFloatBits(bits),
+    @LitScalarInt(n) =>
+      match (kind) {
+        ":nat" => LitNat(n),
+        ":fin" => LitFin(n),
+        _ => LitInt(n)
+      }
+  }
+
+findUnusedSuffix: (Sets.Set(FnId), String, Int) -> FnId
+findUnusedSuffix <- (used, base, n) =>
+  let candidate = base + "$" + show(n) in
+  if Sets.member<FnId>(used, candidate) then
+    findUnusedSuffix(used, base, n + 1)
+  else
+    candidate
+
+allocFnId: (ModState, String) -> FnIdAlloc
+allocFnId = (modSt, base) =>
+  let @MkModState(used, nextNum, revFns, stubs, wfFix) = modSt in
+  let chosen = if Sets.member<FnId>(used, base) then
+    findUnusedSuffix(used, base, 0)
+  else
+    base in
+  MkFnIdAlloc(
+    chosen,
+    MkModState(Sets.insert<FnId>(used, chosen), nextNum, revFns, stubs, wfFix)
+  )
+
+allocGenFnId: (ModState, String) -> FnIdAlloc
+allocGenFnId = (modSt, prefix) =>
+  let @MkModState(used, nextNum, revFns, stubs, wfFix) = modSt in
+  let base = prefix + show(nextNum) in
+  let bumped = MkModState(
+    used,
+    nextNum + 1,
+    revFns,
+    stubs,
+    wfFix
+  ) as ModState in
+  allocFnId(bumped, base)
+
+emitFn: (ModState, CirFn) -> ModState
+emitFn = (modSt, fn) =>
+  let @MkModState(used, nextNum, revFns, stubs, wfFix) = modSt in
+  MkModState(used, nextNum, Cons(fn, revFns), stubs, wfFix)
+
+mkParam: (VarId, Maybe(String), CirType, Mult) -> CirParam
+mkParam = (id, name, ty, mult) => { id = id, name = name, ty = ty, mult = mult }
+
+freshVar: (FnState, Maybe(String), CirType, Mult) -> VarAlloc
+freshVar = (fnSt, name, ty, mult) =>
+  let @MkFnState(owner, nextVar, nextJp) = fnSt in
+  MkVarAlloc(
+    mkParam(nextVar, name, ty, mult),
+    MkFnState(owner, nextVar + 1, nextJp)
+  )
+
+freshTemp: FnState -> VarAlloc
+freshTemp = fnSt => freshVar(fnSt, None, TyUnknown, Unrestricted)
+
+freshJp: FnState -> JpAlloc
+freshJp = fnSt =>
+  let @MkFnState(owner, nextVar, nextJp) = fnSt in
+  MkJpAlloc(nextJp, MkFnState(owner, nextVar, nextJp + 1))
+
+allocNamedParamsLoop: (List(Maybe(String)), FnState, List(CirParam)) ->
+  ParamListAlloc
+allocNamedParamsLoop <- (names, fnSt, revAcc) =>
+  match (names) {
+    @[] => MkParamListAlloc(reverse(revAcc), fnSt),
+    @[name, ...rest] =>
+      let @MkVarAlloc(p, fnSt1) = freshVar(
+        fnSt,
+        name,
+        TyUnknown,
+        Unrestricted
+      ) in
+      allocNamedParamsLoop(rest, fnSt1, Cons(p, revAcc))
+  }
+
+allocNamedParams: (List(Maybe(String)), FnState) -> ParamListAlloc
+allocNamedParams = (names, fnSt) => allocNamedParamsLoop(names, fnSt, Nil)
+
+allocZippedParamsLoop: (
+  List(Maybe(String)),
+  List(ParamHint),
+  Maps.Map(String, CirType),
+  FnState,
+  List(CirParam)
+) -> ParamListAlloc
+allocZippedParamsLoop <- (names, hints, layoutTypes, fnSt, revAcc) =>
+  match (names, hints) {
+    (@[name, ...restNames], @[hint, ...restHints]) =>
+      let resolvedName = match (name) {
+        @Some(_) => name,
+        @None => hint.name
+      } in
+      let ty = reprHintToCirType(hint.repr, layoutTypes) in
+      let mult = multHintToMult(hint.mult) in
+      let @MkVarAlloc(p, fnSt1) = freshVar(fnSt, resolvedName, ty, mult) in
+      allocZippedParamsLoop(
+        restNames,
+        restHints,
+        layoutTypes,
+        fnSt1,
+        Cons(p, revAcc)
+      ),
+    _ => MkParamListAlloc(reverse(revAcc), fnSt)
+  }
+
+allocTopParams: (
+  List(Maybe(String)),
+  List(ParamHint),
+  Maps.Map(String, CirType),
+  FnState
+) -> ParamListAlloc
+allocTopParams = (names, hints, layoutTypes, fnSt) =>
+  if listLenInt<Maybe(String)>(names) == listLenInt<ParamHint>(hints) then
+    allocZippedParamsLoop(names, hints, layoutTypes, fnSt, Nil)
+  else
+    allocNamedParams(names, fnSt)
+
+// Lexical environment pushes in forward order so the last parameter/binder
+// ends up at index 0, matching CL runtime (append (reverse xs) env).
+
+pushParamsToEnv: (List(CirParam), List(EnvBinding)) -> List(EnvBinding)
+pushParamsToEnv <- (params, env) =>
+  match (params) {
+    @[] => env,
+    @[p, ...rest] => pushParamsToEnv(rest, Cons(VarBinding(p.id, p.name), env))
+  }
+
+envLookupAt: (List(EnvBinding), Int, String, Int) ->
+  Result(EnvBinding, LowerErr)
+envLookupAt <- (env, remaining, owner, origIdx) =>
+  match (env) {
+    @[] => Err(UnboundVar(owner, origIdx)),
+    @[binding, ...rest] =>
+      if remaining == 0 then
+        match (binding) {
+          @UncapturedBinding => Err(UnboundVar(owner, origIdx)),
+          _ => Ok(binding)
+        }
+      else
+        envLookupAt(rest, remaining - 1, owner, origIdx)
+  }
+
+envLookup: (List(EnvBinding), Int, String) -> Result(EnvBinding, LowerErr)
+envLookup = (env, idx, owner) =>
+  if idx < 0 then
+    Err(NegativeVarIndex(owner, idx))
+  else
+    envLookupAt(env, idx, owner, idx)
+
+addFreeIdx: (Int, FreeVarAcc) -> FreeVarAcc
+addFreeIdx = (outerIdx, acc) =>
+  let @MkFreeVarAcc(seen, revOrder) = acc in
+  if Sets.member<Int>(seen, outerIdx) then
+    acc
+  else
+    MkFreeVarAcc(Sets.insert<Int>(seen, outerIdx), Cons(outerIdx, revOrder))
+
+mutual {
+  collectFreeVarsList: (List(ErasedTerm), Int, FreeVarAcc) -> FreeVarAcc
+  collectFreeVarsList <- (terms, depth, acc) =>
+    match (terms) {
+      @[] => acc,
+      @[t, ...rest] =>
+        collectFreeVarsList(rest, depth, collectFreeVars(t, depth, acc))
+    }
+
+  collectFreeVarsAlts: (List(ErasedAlt), Int, FreeVarAcc) -> FreeVarAcc
+  collectFreeVarsAlts <- (alts, depth, acc) =>
+    match (alts) {
+      @[] => acc,
+      @[alt, ...rest] =>
+        let altDepth = depth + listLenInt<Maybe(String)>(alt.binders) in
+        let acc1 = collectFreeVars(alt.body, altDepth, acc) in
+        collectFreeVarsAlts(rest, depth, acc1)
+    }
+
+  collectFreeVarsRecEntries: (List(ErasedRecEntry), Int, FreeVarAcc) ->
+    FreeVarAcc
+  collectFreeVarsRecEntries <- (entries, depth, acc) =>
+    match (entries) {
+      @[] => acc,
+      @[entry, ...rest] =>
+        let acc1 = collectFreeVars(entry.body, depth, acc) in
+        collectFreeVarsRecEntries(rest, depth, acc1)
+    }
+
+  collectFreeVars: (ErasedTerm, Int, FreeVarAcc) -> FreeVarAcc
+  collectFreeVars <- (term, depth, acc) =>
+    match (term) {
+      @EVar(idx) => if idx >= depth then addFreeIdx(idx - depth, acc) else acc,
+      @EGlobal(_) | @ELiteral(_, _) => acc,
+      @ELam(_, params, _, _, body) =>
+        collectFreeVars(body, depth + listLenInt<Maybe(String)>(params), acc),
+      @EApp(fn, args) =>
+        collectFreeVarsList(args, depth, collectFreeVars(fn, depth, acc)),
+      @ERecord(entries) => collectFreeVarsList(entries, depth, acc),
+      @EProj(obj, _, _) => collectFreeVars(obj, depth, acc),
+      @ELet(_, _, value, body) =>
+        let acc1 = collectFreeVars(value, depth, acc) in
+        collectFreeVars(body, depth + 1, acc1),
+      @ERelease(idx, body) =>
+        let acc1 = if idx >= depth then addFreeIdx(idx - depth, acc) else acc in
+        collectFreeVars(body, depth, acc1),
+      @ECtor(_, _, _, args) => collectFreeVarsList(args, depth, acc),
+      @ECase(scrut, alts) =>
+        collectFreeVarsAlts(alts, depth, collectFreeVars(scrut, depth, acc)),
+      @ERecGroup(entries) =>
+        let groupDepth = depth + listLenInt<ErasedRecEntry>(entries) in
+        collectFreeVarsRecEntries(entries, groupDepth, acc),
+      @EWfRec(_, step, indices) =>
+        collectFreeVarsList(indices, depth, collectFreeVars(step, depth, acc))
+    }
+}
+
+freeVarList: (ErasedTerm, Int) -> List(Int)
+freeVarList = (term, depth) =>
+  let @MkFreeVarAcc(_, revOrder) = collectFreeVars(
+    term,
+    depth,
+    MkFreeVarAcc(Sets.empty<Int>(), Nil)
+  ) in
+  reverse(revOrder)
+
+captureSingleVar: (VarId, Maybe(String), CapState) -> CapState
+captureSingleVar = (vid, name, st) =>
+  let @MkCapState(seen, capMap, revParams, revOuter, nextId) = st in
+  if Sets.member<VarId>(seen, vid) then
+    st
+  else
+    let p = mkParam(nextId, name, TyUnknown, Unrestricted) in
+    MkCapState(
+      Sets.insert<VarId>(seen, vid),
+      Maps.insert<VarId, VarId>(capMap, vid, nextId),
+      Cons(p, revParams),
+      Cons(AVar(vid), revOuter),
+      nextId + 1
+    )
+
+captureAtoms: (List(CirAtom), CapState) -> CapState
+captureAtoms <- (atoms, st) =>
+  match (atoms) {
+    @[] => st,
+    @[@ALit(_), ...rest] => captureAtoms(rest, st),
+    @[@AVar(vid), ...rest] =>
+      captureAtoms(rest, captureSingleVar(vid, None, st))
+  }
+
+captureOuterLoop: (List(Int), List(EnvBinding), String, CapState) ->
+  Result(CapRes, LowerErr)
+captureOuterLoop <- (freeIdxs, env, owner, st) =>
+  match (freeIdxs) {
+    @[] =>
+      let @MkCapState(_, capMap, revParams, revOuter, nextId) = st in
+      Ok(MkCapRes(reverse(revParams), reverse(revOuter), capMap, nextId)),
+    @[outerIdx, ...rest] =>
+      let @Ok(binding) = envLookup(env, outerIdx, owner)
+        else! @Err(e) => Err(e) in
+      let nextSt = match (binding) {
+        @VarBinding(vid, name) => captureSingleVar(vid, name, st),
+        @RecFnBinding(_, capAtoms, _) => captureAtoms(capAtoms, st),
+        @UncapturedBinding => st
+      } in
+      captureOuterLoop(rest, env, owner, nextSt)
+  }
+
+captureOuterVars: (List(Int), List(EnvBinding), String) ->
+  Result(CapRes, LowerErr)
+captureOuterVars = (freeIdxs, env, owner) =>
+  captureOuterLoop(
+    freeIdxs,
+    env,
+    owner,
+    MkCapState(Sets.empty<VarId>(), Maps.empty<VarId, VarId>(), Nil, Nil, 0)
+  )
+
+remapAtomsLoop: (List(CirAtom), Maps.Map(VarId, VarId), List(CirAtom)) ->
+  Maybe(List(CirAtom))
+remapAtomsLoop <- (atoms, capMap, revAcc) =>
+  match (atoms) {
+    @[] => Some(reverse(revAcc)),
+    @[@ALit(lit), ...rest] =>
+      remapAtomsLoop(rest, capMap, Cons(ALit(lit), revAcc)),
+    @[@AVar(vid), ...rest] =>
+      let @Some(newVid) = Maps.lookup<VarId, VarId>(capMap, vid) else None in
+      remapAtomsLoop(rest, capMap, Cons(AVar(newVid), revAcc))
+  }
+
+remapBinding: (EnvBinding, Maps.Map(VarId, VarId)) -> EnvBinding
+remapBinding = (binding, capMap) =>
+  match (binding) {
+    @VarBinding(vid, name) =>
+      let @Some(newVid) = Maps.lookup<VarId, VarId>(capMap, vid)
+        else UncapturedBinding in
+      VarBinding(newVid, name),
+    @RecFnBinding(fnId, capAtoms, arity) =>
+      let @Some(remapped) = remapAtomsLoop(capAtoms, capMap, Nil)
+        else UncapturedBinding in
+      RecFnBinding(fnId, remapped, arity),
+    @UncapturedBinding => UncapturedBinding
+  }
+
+remapEnv: (List(EnvBinding), Maps.Map(VarId, VarId)) -> List(EnvBinding)
+remapEnv = (env, capMap) => map(env, b => remapBinding(b, capMap))
+
+paramsToAtoms: List(CirParam) -> List(CirAtom)
+paramsToAtoms = params => map(params, p => AVar(p.id))
+
+varIdsSeq: (Int, Int, List(CirParam)) -> List(CirParam)
+varIdsSeq <- (cur, count, revAcc) =>
+  if count <= 0 then
+    reverse(revAcc)
+  else
+    let p = mkParam(cur, None, TyUnknown, Unrestricted) in
+    varIdsSeq(cur + 1, count - 1, Cons(p, revAcc))
+
+ensureOracleStub: (String, Int, ModState) -> FnIdAlloc
+ensureOracleStub = (oracleId, arity, modSt) =>
+  let @MkModState(_, _, _, stubs, _) = modSt in
+  let @Some(existing) = Maps.lookup<String, FnId>(stubs, oracleId)
+    else let @MkFnIdAlloc(stubId, modSt1) = allocFnId(
+      modSt,
+      "$oracle$" + oracleId
+    ) in
+    let params = varIdsSeq(0, arity, Nil) in
+    let resParam = mkParam(arity, None, TyUnknown, Unrestricted) in
+    let stubBody = BLet(
+      resParam,
+      EOracleCall(oracleId, paramsToAtoms(params)),
+      BReturn(AVar(resParam.id))
+    ) as CirBlock in
+    let stubFn = {
+      id = stubId,
+      name = Some(oracleId),
+      params = params,
+      retType = TyUnknown,
+      body = stubBody
+    } as CirFn in
+    let @MkModState(used, nextNum, revFns, stubs1, wfFix) = emitFn(
+      modSt1,
+      stubFn
+    ) in
+    MkFnIdAlloc(
+      stubId,
+      MkModState(
+        used,
+        nextNum,
+        revFns,
+        Maps.insert<String, FnId>(stubs1, oracleId, stubId),
+        wfFix
+      )
+    ) in
+  MkFnIdAlloc(existing, modSt)
+
+ensureWfFixFn: (Int, ModState) -> FnIdAlloc
+ensureWfFixFn = (arity, modSt) =>
+  let @MkModState(_, _, _, _, wfFix) = modSt in
+  let @Some(existing) = Maps.lookup<Int, FnId>(wfFix, arity)
+    else let @MkFnIdAlloc(fixId, modSt1) = allocFnId(
+      modSt,
+      "$wf_fix_" + show(arity)
+    ) in
+    let fParam = mkParam(0, Some("f"), TyFn, Unrestricted) in
+    let argParams = varIdsSeq(1, arity, Nil) in
+    let recParam = mkParam(arity + 1, Some("rec"), TyFn, Unrestricted) in
+    let fixBody = BLet(
+      recParam,
+      EMakeClosure(fixId, [AVar(fParam.id)]),
+      BTailCallIndirect(
+        AVar(fParam.id),
+        appendList<CirAtom>(paramsToAtoms(argParams), [AVar(recParam.id)])
+      )
+    ) as CirBlock in
+    let fixFn = {
+      id = fixId,
+      name = Some(fixId),
+      params = Cons(fParam, argParams),
+      retType = TyUnknown,
+      body = fixBody
+    } as CirFn in
+    let @MkModState(used, nextNum, revFns, stubs, wfFix1) = emitFn(
+      modSt1,
+      fixFn
+    ) in
+    MkFnIdAlloc(
+      fixId,
+      MkModState(
+        used,
+        nextNum,
+        revFns,
+        stubs,
+        Maps.insert<Int, FnId>(wfFix1, arity, fixId)
+      )
+    ) in
+  MkFnIdAlloc(existing, modSt)
+
+applyCont: (Cont, CirAtom, FnState, ModState) -> Result(BlockRes, LowerErr)
+applyCont <- (cont, atom, fnSt, modSt) =>
+  match (cont) {
+    @KReturn => Ok(MkBlockRes(BReturn(atom), fnSt, modSt)),
+    @KJump(jpId) => Ok(MkBlockRes(BJump(jpId, [atom]), fnSt, modSt)),
+    @KReleaseThen(varId, inner) =>
+      let @Ok(@MkBlockRes(nextBlk, fnSt1, modSt1)) = applyCont(
+        inner,
+        atom,
+        fnSt,
+        modSt
+      )
+        else! @Err(e) => Err(e) in
+      Ok(MkBlockRes(BRelease(varId, nextBlk), fnSt1, modSt1)),
+    @KBind(k) => k(atom, fnSt, modSt)
+  }
+
+emitExpr: (CirExpr, Cont, FnState, ModState) -> Result(BlockRes, LowerErr)
+emitExpr = (expr, cont, fnSt, modSt) =>
+  match (expr) {
+    @EAtom(atom) => applyCont(cont, atom, fnSt, modSt),
+    _ =>
+      let @MkVarAlloc(tmp, fnSt1) = freshTemp(fnSt) in
+      let @Ok(@MkBlockRes(nextBlk, fnSt2, modSt1)) = applyCont(
+        cont,
+        AVar(tmp.id),
+        fnSt1,
+        modSt
+      )
+        else! @Err(e) => Err(e) in
+      Ok(MkBlockRes(BLet(tmp, expr, nextBlk), fnSt2, modSt1))
+  }
+
+emitDirectCall: (FnId, List(CirAtom), Cont, FnState, ModState) ->
+  Result(BlockRes, LowerErr)
+emitDirectCall = (fnId, args, cont, fnSt, modSt) =>
+  match (cont) {
+    @KReturn => Ok(MkBlockRes(BTailCallDirect(fnId, args), fnSt, modSt)),
+    _ => emitExpr(ECallDirect(fnId, args), cont, fnSt, modSt)
+  }
+
+emitIndirectCall: (CirAtom, List(CirAtom), Cont, FnState, ModState) ->
+  Result(BlockRes, LowerErr)
+emitIndirectCall = (callee, args, cont, fnSt, modSt) =>
+  match (cont) {
+    @KReturn => Ok(MkBlockRes(BTailCallIndirect(callee, args), fnSt, modSt)),
+    _ => emitExpr(ECallIndirect(callee, args), cont, fnSt, modSt)
+  }
+
+ownerOf: FnState -> String
+ownerOf = @MkFnState(owner, _, _) => owner
+
+// Rec-group analysis helpers (shared by all-lambda and mixed groups).
+
+buildRecEntryInfos: (List(ErasedRecEntry), Int, List(RecEntryInfo)) ->
+  List(RecEntryInfo)
+buildRecEntryInfos <- (entries, pos, revAcc) =>
+  match (entries) {
+    @[] => reverse(revAcc),
+    @[entry, ...rest] =>
+      let isLam = match (entry.body) {
+        @ELam(_, _, _, _, _) => True,
+        _ => False
+      } in
+      buildRecEntryInfos(
+        rest,
+        pos + 1,
+        Cons(MkRecEntryInfo(pos, entry.name, entry.body, isLam), revAcc)
+      )
+  }
+
+insertInfosByPos: (List(RecEntryInfo), Maps.Map(Int, RecEntryInfo)) ->
+  Maps.Map(Int, RecEntryInfo)
+insertInfosByPos <- (infos, acc) =>
+  match (infos) {
+    @[] => acc,
+    @[info, ...rest] =>
+      let @MkRecEntryInfo(pos, _, _, _) = info in
+      insertInfosByPos(rest, Maps.insert<Int, RecEntryInfo>(acc, pos, info))
+  }
+
+collectGroupDepsLoop: (
+  List(Int),
+  Int,
+  Maps.Map(Int, RecEntryInfo),
+  Sets.Set(Int),
+  Sets.Set(Int)
+) -> RecDeps
+collectGroupDepsLoop <- (freeIdxs, groupSize, infoByPos, lamDeps, valDeps) =>
+  match (freeIdxs) {
+    @[] => MkRecDeps(lamDeps, valDeps),
+    @[outerIdx, ...rest] =>
+      if outerIdx < groupSize then
+        let targetPos = groupSize - 1 - outerIdx in
+        match (Maps.lookup<Int, RecEntryInfo>(infoByPos, targetPos)) {
+          @Some(@MkRecEntryInfo(_, _, _, @True)) =>
+            collectGroupDepsLoop(
+              rest,
+              groupSize,
+              infoByPos,
+              Sets.insert<Int>(lamDeps, targetPos),
+              valDeps
+            ),
+          @Some(@MkRecEntryInfo(_, _, _, @False)) =>
+            collectGroupDepsLoop(
+              rest,
+              groupSize,
+              infoByPos,
+              lamDeps,
+              Sets.insert<Int>(valDeps, targetPos)
+            ),
+          @None =>
+            collectGroupDepsLoop(rest, groupSize, infoByPos, lamDeps, valDeps)
+        }
+      else
+        collectGroupDepsLoop(rest, groupSize, infoByPos, lamDeps, valDeps)
+  }
+
+entryGroupDeps: (RecEntryInfo, Int, Maps.Map(Int, RecEntryInfo)) -> RecDeps
+entryGroupDeps = (info, groupSize, infoByPos) =>
+  let @MkRecEntryInfo(_, _, body, _) = info in
+  let freeIdxs = freeVarList(body, 0) in
+  collectGroupDepsLoop(
+    freeIdxs,
+    groupSize,
+    infoByPos,
+    Sets.empty<Int>(),
+    Sets.empty<Int>()
+  )
+
+lookupSetOrEmpty: (Maps.Map(Int, Sets.Set(Int)), Int) -> Sets.Set(Int)
+lookupSetOrEmpty = (m, k) =>
+  let @Some(s) = Maps.lookup<Int, Sets.Set(Int)>(m, k) else Sets.empty<Int>() in
+  s
+
+unionLamCaps: (List(Int), Maps.Map(Int, Sets.Set(Int)), Sets.Set(Int)) ->
+  Sets.Set(Int)
+unionLamCaps <- (lamList, caps, acc) =>
+  match (lamList) {
+    @[] => acc,
+    @[lPos, ...rest] =>
+      unionLamCaps(
+        rest,
+        caps,
+        Sets.union<Int>(acc, lookupSetOrEmpty(caps, lPos))
+      )
+  }
+
+setSizeInt: Sets.Set(Int) -> Int
+setSizeInt = s => listLenInt<Int>(Sets.toList<Int>(s))
+
+computeLamCapsPass: (
+  List(Int),
+  Maps.Map(Int, Sets.Set(Int)),
+  Maps.Map(Int, Sets.Set(Int)),
+  Bool
+) -> LamCapsStep
+computeLamCapsPass <- (lamPositions, lamDirectDeps, caps, changed) =>
+  match (lamPositions) {
+    @[] => MkLamCapsStep(caps, changed),
+    @[lPos, ...rest] =>
+      let cur = lookupSetOrEmpty(caps, lPos) in
+      let next = unionLamCaps(
+        Sets.toList<Int>(lookupSetOrEmpty(lamDirectDeps, lPos)),
+        caps,
+        cur
+      ) in
+      let didGrow = setSizeInt(next) > setSizeInt(cur) in
+      computeLamCapsPass(
+        rest,
+        lamDirectDeps,
+        Maps.insert<Int, Sets.Set(Int)>(caps, lPos, next),
+        changed || didGrow
+      )
+  }
+
+computeLamCapsFixpoint: (
+  List(Int),
+  Maps.Map(Int, Sets.Set(Int)),
+  Maps.Map(Int, Sets.Set(Int))
+) -> Maps.Map(Int, Sets.Set(Int))
+computeLamCapsFixpoint <- (lamPositions, lamDirectDeps, caps) =>
+  let @MkLamCapsStep(nextCaps, changed) = computeLamCapsPass(
+    lamPositions,
+    lamDirectDeps,
+    caps,
+    False
+  ) in
+  if changed then
+    computeLamCapsFixpoint(lamPositions, lamDirectDeps, nextCaps)
+  else
+    nextCaps
+
+initLamDeps: (
+  List(RecEntryInfo),
+  Int,
+  Maps.Map(Int, RecEntryInfo),
+  List(Int),
+  Maps.Map(Int, Sets.Set(Int)),
+  Maps.Map(Int, Sets.Set(Int))
+) -> Pair(
+    List(Int),
+    Pair(Maps.Map(Int, Sets.Set(Int)), Maps.Map(Int, Sets.Set(Int)))
+  )
+initLamDeps <- (infos, groupSize, infoByPos, revLams, lamDirect, valCapsInit) =>
+  match (infos) {
+    @[] => {
+      first = reverse(revLams),
+      second = { first = lamDirect, second = valCapsInit }
+    },
+    @[info, ...rest] =>
+      let @MkRecEntryInfo(pos, _, _, isLam) = info in
+      if isLam then
+        let @MkRecDeps(ld, vd) = entryGroupDeps(info, groupSize, infoByPos) in
+        initLamDeps(
+          rest,
+          groupSize,
+          infoByPos,
+          Cons(pos, revLams),
+          Maps.insert<Int, Sets.Set(Int)>(lamDirect, pos, ld),
+          Maps.insert<Int, Sets.Set(Int)>(valCapsInit, pos, vd)
+        )
+      else
+        initLamDeps(rest, groupSize, infoByPos, revLams, lamDirect, valCapsInit)
+  }
+
+entryNameOf: (Maps.Map(Int, RecEntryInfo), Int) -> String
+entryNameOf = (infoByPos, pos) =>
+  let @Some(@MkRecEntryInfo(_, name, _, _)) = Maps.lookup<Int, RecEntryInfo>(
+    infoByPos,
+    pos
+  )
+    else "<entry>" in
+  name
+
+mutual {
+  topoVisitList: (
+    List(Int),
+    Int,
+    Maps.Map(Int, RecEntryInfo),
+    Maps.Map(Int, Sets.Set(Int)),
+    String,
+    TopoState
+  ) -> Result(TopoState, LowerErr)
+  topoVisitList <- (deps, groupSize, infoByPos, lamValCaps, owner, st) =>
+    match (deps) {
+      @[] => Ok(st),
+      @[dep, ...rest] =>
+        let @Ok(st1) = topoVisitVal(
+          dep,
+          groupSize,
+          infoByPos,
+          lamValCaps,
+          owner,
+          st
+        )
+          else! @Err(e) => Err(e) in
+        topoVisitList(rest, groupSize, infoByPos, lamValCaps, owner, st1)
+    }
+
+  topoVisitVal: (
+    Int,
+    Int,
+    Maps.Map(Int, RecEntryInfo),
+    Maps.Map(Int, Sets.Set(Int)),
+    String,
+    TopoState
+  ) -> Result(TopoState, LowerErr)
+  topoVisitVal <- (pos, groupSize, infoByPos, lamValCaps, owner, st) =>
+    let @MkTopoState(visiting, visited, revOrder) = st in
+    if Sets.member<Int>(visited, pos) then
+      Ok(st)
+    else if Sets.member<Int>(visiting, pos) then
+      Err(CyclicRecGroupValue(owner, entryNameOf(infoByPos, pos)))
+    else
+      let @Some(info) = Maps.lookup<Int, RecEntryInfo>(infoByPos, pos)
+        else Ok(st) in
+      let @MkRecDeps(lamDeps, valDeps) = entryGroupDeps(
+        info,
+        groupSize,
+        infoByPos
+      ) in
+      let effDeps = unionLamCaps(
+        Sets.toList<Int>(lamDeps),
+        lamValCaps,
+        valDeps
+      ) in
+      let st1 = MkTopoState(
+        Sets.insert<Int>(visiting, pos),
+        visited,
+        revOrder
+      ) as TopoState in
+      let @Ok(@MkTopoState(visiting2, visited2, revOrder2)) = topoVisitList(
+        Sets.toList<Int>(effDeps),
+        groupSize,
+        infoByPos,
+        lamValCaps,
+        owner,
+        st1
+      )
+        else! @Err(e) => Err(e) in
+      Ok(
+        MkTopoState(
+          Sets.delete<Int>(visiting2, pos),
+          Sets.insert<Int>(visited2, pos),
+          Cons(pos, revOrder2)
+        )
+      )
+}
+
+collectValPositions: (List(RecEntryInfo), List(Int)) -> List(Int)
+collectValPositions <- (infos, revAcc) =>
+  match (infos) {
+    @[] => reverse(revAcc),
+    @[info, ...rest] =>
+      let @MkRecEntryInfo(pos, _, _, isLam) = info in
+      if isLam then
+        collectValPositions(rest, revAcc)
+      else
+        collectValPositions(rest, Cons(pos, revAcc))
+  }
+
+prepareRecGroup: (List(RecEntryInfo), String) -> Result(RecGroupPrep, LowerErr)
+prepareRecGroup = (infos, owner) =>
+  let groupSize = listLenInt<RecEntryInfo>(infos) in
+  let infoByPos = insertInfosByPos(infos, Maps.empty<Int, RecEntryInfo>()) in
+  let ldRes = initLamDeps(
+    infos,
+    groupSize,
+    infoByPos,
+    Nil,
+    Maps.empty<Int, Sets.Set(Int)>(),
+    Maps.empty<Int, Sets.Set(Int)>()
+  ) in
+  let lamPositions = ldRes.first in
+  let lamDirect = ldRes.second.first in
+  let valCapsInit = ldRes.second.second in
+  let lamValCaps = computeLamCapsFixpoint(
+    lamPositions,
+    lamDirect,
+    valCapsInit
+  ) in
+  let valPositions = collectValPositions(infos, Nil) in
+  let @Ok(@MkTopoState(_, _, revValOrder)) = topoVisitList(
+    valPositions,
+    groupSize,
+    infoByPos,
+    lamValCaps,
+    owner,
+    MkTopoState(Sets.empty<Int>(), Sets.empty<Int>(), Nil)
+  )
+    else! @Err(e) => Err(e) in
+  Ok(MkRecGroupPrep(reverse(revValOrder), lamValCaps, infoByPos))
+
+isSubsetInt: (Sets.Set(Int), Sets.Set(Int)) -> Bool
+isSubsetInt = (sub, sup) =>
+  all<Int>(Sets.toList<Int>(sub), x => Sets.member<Int>(sup, x))
+
+findReadyLams: (
+  List(RecEntryInfo),
+  Sets.Set(Int),
+  Sets.Set(Int),
+  Maps.Map(Int, Sets.Set(Int)),
+  List(RecEntryInfo)
+) -> List(RecEntryInfo)
+findReadyLams <- (infos, liftedLams, boundValSet, lamValCaps, revAcc) =>
+  match (infos) {
+    @[] => reverse(revAcc),
+    @[info, ...rest] =>
+      let @MkRecEntryInfo(pos, _, _, isLam) = info in
+      if isLam && !Sets.member<Int>(liftedLams, pos) then
+        let req = lookupSetOrEmpty(lamValCaps, pos) in
+        if isSubsetInt(req, boundValSet) then
+          findReadyLams(
+            rest,
+            liftedLams,
+            boundValSet,
+            lamValCaps,
+            Cons(info, revAcc)
+          )
+        else
+          findReadyLams(rest, liftedLams, boundValSet, lamValCaps, revAcc)
+      else
+        findReadyLams(rest, liftedLams, boundValSet, lamValCaps, revAcc)
+  }
+
+buildGroupEnvTail: (
+  Int,
+  Int,
+  Maps.Map(Int, EnvBinding),
+  Sets.Set(Int),
+  List(EnvBinding)
+) -> List(EnvBinding)
+buildGroupEnvTail <- (pos, groupSize, groupEnvMap, skipSet, env) =>
+  if pos >= groupSize then
+    env
+  else
+    let binding = if Sets.member<Int>(skipSet, pos) then
+      UncapturedBinding as EnvBinding
+    else
+      let @Some(b) = Maps.lookup<Int, EnvBinding>(groupEnvMap, pos)
+        else UncapturedBinding as EnvBinding in
+      b in
+    buildGroupEnvTail(
+      pos + 1,
+      groupSize,
+      groupEnvMap,
+      skipSet,
+      Cons(binding, env)
+    )
+
+collectBatchFreeVars: (List(BatchLamSpec), FreeVarAcc) -> FreeVarAcc
+collectBatchFreeVars <- (specs, acc) =>
+  match (specs) {
+    @[] => acc,
+    @[spec, ...rest] =>
+      let @MkBatchLamSpec(_, _, _, params, body) = spec in
+      let acc1 = collectFreeVars(
+        body,
+        listLenInt<Maybe(String)>(params),
+        acc
+      ) in
+      collectBatchFreeVars(rest, acc1)
+  }
+
+allocBatchLamSpecs: (
+  List(RecEntryInfo),
+  String,
+  ModState,
+  List(BatchLamSpec)
+) -> Pair(List(BatchLamSpec), ModState)
+allocBatchLamSpecs <- (ready, owner, modSt, revAcc) =>
+  match (ready) {
+    @[] => { first = reverse(revAcc), second = modSt },
+    @[info, ...rest] =>
+      let @MkRecEntryInfo(pos, name, body, _) = info in
+      let @ELam(lamName, params, _, _, lamBody) = body
+        else allocBatchLamSpecs(rest, owner, modSt, revAcc) in
+      let @MkFnIdAlloc(fnId, modSt1) = allocGenFnId(modSt, owner + "$rec") in
+      let resolvedName = match (lamName) {
+        @Some(_) => lamName,
+        @None => Some(name)
+      } as Maybe(String) in
+      allocBatchLamSpecs(
+        rest,
+        owner,
+        modSt1,
+        Cons(MkBatchLamSpec(pos, fnId, resolvedName, params, lamBody), revAcc)
+      )
+  }
+
+insertBatchBindings: (
+  List(BatchLamSpec),
+  List(CirAtom),
+  Maps.Map(Int, EnvBinding)
+) -> Maps.Map(Int, EnvBinding)
+insertBatchBindings <- (specs, capAtoms, acc) =>
+  match (specs) {
+    @[] => acc,
+    @[spec, ...rest] =>
+      let @MkBatchLamSpec(pos, fnId, _, params, _) = spec in
+      let arity = listLenInt<Maybe(String)>(params) in
+      insertBatchBindings(
+        rest,
+        capAtoms,
+        Maps.insert<Int, EnvBinding>(
+          acc,
+          pos,
+          RecFnBinding(fnId, capAtoms, arity)
+        )
+      )
+  }
+
+remapGroupEnvMap: (Maps.Map(Int, EnvBinding), Maps.Map(VarId, VarId)) ->
+  Maps.Map(Int, EnvBinding)
+remapGroupEnvMap = (groupEnvMap, capMap) =>
+  foldl<Pair(Int, EnvBinding), Maps.Map(Int, EnvBinding)>(
+    Maps.toList<Int, EnvBinding>(groupEnvMap),
+    Maps.empty<Int, EnvBinding>(),
+    (acc, entry) =>
+      Maps.insert<Int, EnvBinding>(
+        acc,
+        entry.first,
+        remapBinding(entry.second, capMap)
+      )
+  )
+
+mutual {
+  lowerTerms: (
+    ProgInfo,
+    List(ErasedTerm),
+    List(EnvBinding),
+    List(CirAtom),
+    (List(CirAtom), FnState, ModState) -> Result(BlockRes, LowerErr),
+    FnState,
+    ModState
+  ) -> Result(BlockRes, LowerErr)
+  lowerTerms <- (info, terms, env, revAcc, k, fnSt, modSt) =>
+    match (terms) {
+      @[] => k(reverse(revAcc), fnSt, modSt),
+      @[t, ...rest] =>
+        lowerTerm(
+          info,
+          t,
+          env,
+          KBind(
+            (atom, fnSt1, modSt1) =>
+              lowerTerms(info, rest, env, Cons(atom, revAcc), k, fnSt1, modSt1)
+          ),
+          fnSt,
+          modSt
+        )
+    }
+
+  lowerAlts: (
+    ProgInfo,
+    List(ErasedAlt),
+    List(EnvBinding),
+    Cont,
+    FnState,
+    ModState,
+    List(CirAlt)
+  ) -> Result(AltListRes, LowerErr)
+  lowerAlts <- (info, alts, env, branchCont, fnSt, modSt, revAcc) =>
+    match (alts) {
+      @[] => Ok(MkAltListRes(reverse(revAcc), fnSt, modSt)),
+      @[alt, ...rest] =>
+        let @MkParamListAlloc(binders, fnSt1) = allocNamedParams(
+          alt.binders,
+          fnSt
+        ) in
+        let altEnv = pushParamsToEnv(binders, env) in
+        let @Ok(@MkBlockRes(altBody, fnSt2, modSt1)) = lowerTerm(
+          info,
+          alt.body,
+          altEnv,
+          branchCont,
+          fnSt1,
+          modSt
+        )
+          else! @Err(e) => Err(e) in
+        let cirAlt = {
+          tag = alt.tag,
+          ctorName = Some(alt.ctorName),
+          uniqueId = alt.ctorUniqueId,
+          binders = binders,
+          body = altBody
+        } as CirAlt in
+        lowerAlts(
+          info,
+          rest,
+          env,
+          branchCont,
+          fnSt2,
+          modSt1,
+          Cons(cirAlt, revAcc)
+        )
+    }
+
+  lowerBatchLamBodies: (
+    ProgInfo,
+    List(BatchLamSpec),
+    List(EnvBinding),
+    List(CirParam),
+    VarId,
+    ModState
+  ) -> Result(ModState, LowerErr)
+  lowerBatchLamBodies <- (
+    info,
+    specs,
+    batchBodyEnv,
+    capParams,
+    afterCapVarId,
+    modSt
+  ) =>
+    match (specs) {
+      @[] => Ok(modSt),
+      @[spec, ...rest] =>
+        let @MkBatchLamSpec(_, fnId, lamName, params, body) = spec in
+        let lamFnSt0 = MkFnState(fnId, afterCapVarId, 0) as FnState in
+        let @MkParamListAlloc(argParams, lamFnSt1) = allocNamedParams(
+          params,
+          lamFnSt0
+        ) in
+        let lamEnv = pushParamsToEnv(argParams, batchBodyEnv) in
+        let @Ok(@MkBlockRes(lamBody, _, modSt1)) = lowerTerm(
+          info,
+          body,
+          lamEnv,
+          KReturn,
+          lamFnSt1,
+          modSt
+        )
+          else! @Err(e) => Err(e) in
+        let cirFn = {
+          id = fnId,
+          name = lamName,
+          params = appendList<CirParam>(capParams, argParams),
+          retType = TyUnknown,
+          body = lamBody
+        } as CirFn in
+        lowerBatchLamBodies(
+          info,
+          rest,
+          batchBodyEnv,
+          capParams,
+          afterCapVarId,
+          emitFn(modSt1, cirFn)
+        )
+    }
+
+  liftReadyBatch: (
+    ProgInfo,
+    List(RecEntryInfo),
+    Int,
+    List(EnvBinding),
+    Maps.Map(Int, EnvBinding),
+    Sets.Set(Int),
+    Sets.Set(Int),
+    Maps.Map(Int, Sets.Set(Int)),
+    Maps.Map(Int, Pair(FnId, List(CirAtom))),
+    String,
+    ModState
+  ) -> Result(BatchLiftRes, LowerErr)
+  liftReadyBatch <- (
+    info,
+    infos,
+    groupSize,
+    env,
+    groupEnvMap,
+    liftedLams,
+    boundValSet,
+    lamValCaps,
+    lamClosures,
+    owner,
+    modSt
+  ) =>
+    let ready = findReadyLams(
+      infos,
+      liftedLams,
+      boundValSet,
+      lamValCaps,
+      Nil
+    ) in
+    match (ready) {
+      @[] => Ok(MkBatchLiftRes(groupEnvMap, liftedLams, lamClosures, modSt)),
+      _ =>
+        let specPair = allocBatchLamSpecs(ready, owner, modSt, Nil) in
+        let specs = specPair.first in
+        let modSt1 = specPair.second in
+        let readySet = foldl<BatchLamSpec, Sets.Set(Int)>(
+          specs,
+          Sets.empty<Int>(),
+          (acc, s) =>
+            let @MkBatchLamSpec(pos, _, _, _, _) = s in
+            Sets.insert<Int>(acc, pos)
+        ) in
+        let batchRefEnv0 = buildGroupEnvTail(
+          0,
+          groupSize,
+          groupEnvMap,
+          readySet,
+          env
+        ) in
+        let @MkFreeVarAcc(_, revFreeIdxs) = collectBatchFreeVars(
+          specs,
+          MkFreeVarAcc(Sets.empty<Int>(), Nil)
+        ) in
+        // Exclude entries belonging to readySet (currently being lifted in
+        // this batch); they are bound as RecFnBindings after capture.
+        let externalFreeIdxs = filter<Int>(
+          reverse(revFreeIdxs),
+          idx =>
+            if idx < groupSize then
+              !Sets.member<Int>(readySet, groupSize - 1 - idx)
+            else
+              True
+        ) in
+        let @Ok(
+          @MkCapRes(capParams, outerCapAtoms, capMap, afterCapVarId)
+        ) = captureOuterVars(externalFreeIdxs, batchRefEnv0, owner)
+          else! @Err(e) => Err(e) in
+        let capParamAtoms = paramsToAtoms(capParams) in
+        // Remap earlier-wave entries and outer env first so the current
+        // batch's freshly allocated capture param ids are not remapped.
+        let remappedGroupMap = insertBatchBindings(
+          specs,
+          capParamAtoms,
+          remapGroupEnvMap(groupEnvMap, capMap)
+        ) in
+        let batchBodyEnv = buildGroupEnvTail(
+          0,
+          groupSize,
+          remappedGroupMap,
+          Sets.empty<Int>(),
+          remapEnv(env, capMap)
+        ) in
+        let @Ok(modSt2) = lowerBatchLamBodies(
+          info,
+          specs,
+          batchBodyEnv,
+          capParams,
+          afterCapVarId,
+          modSt1
+        )
+          else! @Err(e) => Err(e) in
+        let nextGroupEnvMap = insertBatchBindings(
+          specs,
+          outerCapAtoms,
+          groupEnvMap
+        ) in
+        let nextLifted = Sets.union<Int>(liftedLams, readySet) in
+        let nextClosures = foldl<
+          BatchLamSpec,
+          Maps.Map(Int, Pair(FnId, List(CirAtom)))
+        >(
+          specs,
+          lamClosures,
+          (acc, s) =>
+            let @MkBatchLamSpec(pos, fnId, _, _, _) = s in
+            Maps.insert<Int, Pair(FnId, List(CirAtom))>(
+              acc,
+              pos,
+              { first = fnId, second = outerCapAtoms }
+            )
+        ) in
+        Ok(MkBatchLiftRes(nextGroupEnvMap, nextLifted, nextClosures, modSt2))
+    }
+
+  materializeRecGroup: (
+    List(RecEntryInfo),
+    Maps.Map(Int, EnvBinding),
+    Maps.Map(Int, Pair(FnId, List(CirAtom))),
+    List(CirAtom),
+    Cont,
+    FnState,
+    ModState
+  ) -> Result(BlockRes, LowerErr)
+  materializeRecGroup <- (
+    infos,
+    groupEnvMap,
+    lamClosures,
+    revSlots,
+    cont,
+    fnSt,
+    modSt
+  ) =>
+    match (infos) {
+      @[] => emitExpr(EMakeRecord(reverse(revSlots)), cont, fnSt, modSt),
+      @[entryInfo, ...rest] =>
+        let @MkRecEntryInfo(pos, name, _, isLam) = entryInfo in
+        if isLam then
+          let @Some(clInfo) = Maps.lookup<Int, Pair(FnId, List(CirAtom))>(
+            lamClosures,
+            pos
+          )
+            else Err(
+              InternalInvariant("missing lifted rec-group lambda closure")
+            ) in
+          let @MkVarAlloc(cParam, fnSt1) = freshVar(
+            fnSt,
+            Some(name),
+            TyFn,
+            Unrestricted
+          ) in
+          let @Ok(@MkBlockRes(nextBlk, fnSt2, modSt1)) = materializeRecGroup(
+            rest,
+            groupEnvMap,
+            lamClosures,
+            Cons(AVar(cParam.id), revSlots),
+            cont,
+            fnSt1,
+            modSt
+          )
+            else! @Err(e) => Err(e) in
+          Ok(
+            MkBlockRes(
+              BLet(cParam, EMakeClosure(clInfo.first, clInfo.second), nextBlk),
+              fnSt2,
+              modSt1
+            )
+          )
+        else
+          let @Some(@VarBinding(vid, _)) = Maps.lookup<Int, EnvBinding>(
+            groupEnvMap,
+            pos
+          )
+            else Err(
+              InternalInvariant("missing lowered rec-group value binding")
+            ) in
+          materializeRecGroup(
+            rest,
+            groupEnvMap,
+            lamClosures,
+            Cons(AVar(vid), revSlots),
+            cont,
+            fnSt,
+            modSt
+          )
+    }
+
+  lowerRecGroupStep: (
+    ProgInfo,
+    List(RecEntryInfo),
+    Int,
+    Maps.Map(Int, RecEntryInfo),
+    Maps.Map(Int, Sets.Set(Int)),
+    List(Int),
+    List(EnvBinding),
+    Maps.Map(Int, EnvBinding),
+    Sets.Set(Int),
+    Sets.Set(Int),
+    Maps.Map(Int, Pair(FnId, List(CirAtom))),
+    Cont,
+    FnState,
+    ModState
+  ) -> Result(BlockRes, LowerErr)
+  lowerRecGroupStep <- (
+    info,
+    infos,
+    groupSize,
+    infoByPos,
+    lamValCaps,
+    valOrder,
+    env,
+    groupEnvMap,
+    liftedLams,
+    boundValSet,
+    lamClosures,
+    cont,
+    fnSt,
+    modSt
+  ) =>
+    let owner = ownerOf(fnSt) in
+    let @Ok(
+      @MkBatchLiftRes(groupEnvMap1, liftedLams1, lamClosures1, modSt1)
+    ) = liftReadyBatch(
+      info,
+      infos,
+      groupSize,
+      env,
+      groupEnvMap,
+      liftedLams,
+      boundValSet,
+      lamValCaps,
+      lamClosures,
+      owner,
+      modSt
+    )
+      else! @Err(e) => Err(e) in
+    match (valOrder) {
+      @[] =>
+        materializeRecGroup(
+          infos,
+          groupEnvMap1,
+          lamClosures1,
+          Nil,
+          cont,
+          fnSt,
+          modSt1
+        ),
+      @[vPos, ...restVals] =>
+        let @Some(
+          @MkRecEntryInfo(_, vName, vBody, _)
+        ) = Maps.lookup<Int, RecEntryInfo>(infoByPos, vPos)
+          else Err(InternalInvariant("missing rec-group value entry")) in
+        let valEnv = buildGroupEnvTail(
+          0,
+          groupSize,
+          groupEnvMap1,
+          Sets.empty<Int>(),
+          env
+        ) in
+        lowerTerm(
+          info,
+          vBody,
+          valEnv,
+          KBind(
+            (valAtom, fnSt1, modSt2) =>
+              match (valAtom) {
+                @AVar(vid) =>
+                  let nextEnvMap = Maps.insert<Int, EnvBinding>(
+                    groupEnvMap1,
+                    vPos,
+                    VarBinding(vid, Some(vName))
+                  ) in
+                  lowerRecGroupStep(
+                    info,
+                    infos,
+                    groupSize,
+                    infoByPos,
+                    lamValCaps,
+                    restVals,
+                    env,
+                    nextEnvMap,
+                    liftedLams1,
+                    Sets.insert<Int>(boundValSet, vPos),
+                    lamClosures1,
+                    cont,
+                    fnSt1,
+                    modSt2
+                  ),
+                @ALit(_) =>
+                  let @MkVarAlloc(vp, fnSt2) = freshVar(
+                    fnSt1,
+                    Some(vName),
+                    TyUnknown,
+                    Unrestricted
+                  ) in
+                  let nextEnvMap = Maps.insert<Int, EnvBinding>(
+                    groupEnvMap1,
+                    vPos,
+                    VarBinding(vp.id, Some(vName))
+                  ) in
+                  let @Ok(
+                    @MkBlockRes(nextBlk, fnSt3, modSt3)
+                  ) = lowerRecGroupStep(
+                    info,
+                    infos,
+                    groupSize,
+                    infoByPos,
+                    lamValCaps,
+                    restVals,
+                    env,
+                    nextEnvMap,
+                    liftedLams1,
+                    Sets.insert<Int>(boundValSet, vPos),
+                    lamClosures1,
+                    cont,
+                    fnSt2,
+                    modSt2
+                  )
+                    else! @Err(e) => Err(e) in
+                  Ok(
+                    MkBlockRes(BLet(vp, EAtom(valAtom), nextBlk), fnSt3, modSt3)
+                  )
+              }
+          ),
+          fnSt,
+          modSt1
+        )
+    }
+
+  lowerRecGroup: (
+    ProgInfo,
+    List(ErasedRecEntry),
+    List(EnvBinding),
+    Cont,
+    FnState,
+    ModState
+  ) -> Result(BlockRes, LowerErr)
+  lowerRecGroup <- (info, entries, env, cont, fnSt, modSt) =>
+    let infos = buildRecEntryInfos(entries, 0, Nil) in
+    let groupSize = listLenInt<RecEntryInfo>(infos) in
+    let @Ok(@MkRecGroupPrep(valOrder, lamValCaps, infoByPos)) = prepareRecGroup(
+      infos,
+      ownerOf(fnSt)
+    )
+      else! @Err(e) => Err(e) in
+    lowerRecGroupStep(
+      info,
+      infos,
+      groupSize,
+      infoByPos,
+      lamValCaps,
+      valOrder,
+      env,
+      Maps.empty<Int, EnvBinding>(),
+      Sets.empty<Int>(),
+      Sets.empty<Int>(),
+      Maps.empty<Int, Pair(FnId, List(CirAtom))>(),
+      cont,
+      fnSt,
+      modSt
+    )
+
+  lowerGlobalValue: (ProgInfo, String, Cont, FnState, ModState) ->
+    Result(BlockRes, LowerErr)
+  lowerGlobalValue <- (info, id, cont, fnSt, modSt) =>
+    let @MkProgInfo(topFnArities, globalConstIds, _, oracleArities, _) = info in
+    if Maps.member<FnId, Int>(topFnArities, id) then
+      emitExpr(EMakeClosure(id, Nil), cont, fnSt, modSt)
+    else if Sets.member<String>(globalConstIds, id) then
+      emitExpr(EGlobalGet(id), cont, fnSt, modSt)
+    else
+      let @Some(arity) = Maps.lookup<String, Int>(oracleArities, id)
+        else Err(UnknownGlobal(id)) in
+      let @MkFnIdAlloc(stubId, modSt1) = ensureOracleStub(id, arity, modSt) in
+      emitExpr(EMakeClosure(stubId, Nil), cont, fnSt, modSt1)
+
+  lowerIndirectGlobalApp: (
+    ProgInfo,
+    String,
+    List(ErasedTerm),
+    List(EnvBinding),
+    Cont,
+    FnState,
+    ModState
+  ) -> Result(BlockRes, LowerErr)
+  lowerIndirectGlobalApp <- (info, id, args, env, cont, fnSt, modSt) =>
+    lowerGlobalValue(
+      info,
+      id,
+      KBind(
+        (calleeAtom, fnSt1, modSt1) =>
+          lowerTerms(
+            info,
+            args,
+            env,
+            Nil,
+            (argAtoms, fnSt2, modSt2) =>
+              emitIndirectCall(calleeAtom, argAtoms, cont, fnSt2, modSt2),
+            fnSt1,
+            modSt1
+          )
+      ),
+      fnSt,
+      modSt
+    )
+
+  lowerGlobalApp: (
+    ProgInfo,
+    String,
+    List(ErasedTerm),
+    List(EnvBinding),
+    Cont,
+    FnState,
+    ModState
+  ) -> Result(BlockRes, LowerErr)
+  lowerGlobalApp <- (info, id, args, env, cont, fnSt, modSt) =>
+    let @MkProgInfo(topFnArities, globalConstIds, _, oracleArities, _) = info in
+    let argCount = listLenInt<ErasedTerm>(args) in
+    let @None = Maps.lookup<FnId, Int>(topFnArities, id)
+      else! @Some(arity) =>
+        if argCount == arity then
+          lowerTerms(
+            info,
+            args,
+            env,
+            Nil,
+            (argAtoms, fnSt1, modSt1) =>
+              emitDirectCall(id, argAtoms, cont, fnSt1, modSt1),
+            fnSt,
+            modSt
+          )
+        else
+          lowerIndirectGlobalApp(info, id, args, env, cont, fnSt, modSt) in
+    if Sets.member<String>(globalConstIds, id) then
+      lowerIndirectGlobalApp(info, id, args, env, cont, fnSt, modSt)
+    else
+      let @Some(arity) = Maps.lookup<String, Int>(oracleArities, id)
+        else lowerIndirectGlobalApp(info, id, args, env, cont, fnSt, modSt) in
+      if argCount == arity then
+        lowerTerms(
+          info,
+          args,
+          env,
+          Nil,
+          (argAtoms, fnSt1, modSt1) =>
+            emitExpr(EOracleCall(id, argAtoms), cont, fnSt1, modSt1),
+          fnSt,
+          modSt
+        )
+      else
+        lowerIndirectGlobalApp(info, id, args, env, cont, fnSt, modSt)
+
+  lowerApp: (
+    ProgInfo,
+    ErasedTerm,
+    List(ErasedTerm),
+    List(EnvBinding),
+    Cont,
+    FnState,
+    ModState
+  ) -> Result(BlockRes, LowerErr)
+  lowerApp <- (info, fnTerm, args, env, cont, fnSt, modSt) =>
+    let argCount = listLenInt<ErasedTerm>(args) in
+    match (fnTerm) {
+      @EVar(idx) =>
+        let @Ok(binding) = envLookup(env, idx, ownerOf(fnSt))
+          else! @Err(e) => Err(e) in
+        match (binding) {
+          @RecFnBinding(targetFnId, captureAtoms, arity) =>
+            if argCount == arity then
+              lowerTerms(
+                info,
+                args,
+                env,
+                Nil,
+                (argAtoms, fnSt1, modSt1) =>
+                  emitDirectCall(
+                    targetFnId,
+                    appendList<CirAtom>(captureAtoms, argAtoms),
+                    cont,
+                    fnSt1,
+                    modSt1
+                  ),
+                fnSt,
+                modSt
+              )
+            else
+              lowerTerms(
+                info,
+                args,
+                env,
+                Nil,
+                (argAtoms, fnSt1, modSt1) =>
+                  let @MkVarAlloc(cl, fnSt2) = freshTemp(fnSt1) in
+                  let @Ok(
+                    @MkBlockRes(callBlk, fnSt3, modSt2)
+                  ) = emitIndirectCall(
+                    AVar(cl.id),
+                    argAtoms,
+                    cont,
+                    fnSt2,
+                    modSt1
+                  )
+                    else! @Err(e) => Err(e) in
+                  Ok(
+                    MkBlockRes(
+                      BLet(cl, EMakeClosure(targetFnId, captureAtoms), callBlk),
+                      fnSt3,
+                      modSt2
+                    )
+                  ),
+                fnSt,
+                modSt
+              ),
+          @VarBinding(vid, _) =>
+            lowerTerms(
+              info,
+              args,
+              env,
+              Nil,
+              (argAtoms, fnSt1, modSt1) =>
+                emitIndirectCall(AVar(vid), argAtoms, cont, fnSt1, modSt1),
+              fnSt,
+              modSt
+            ),
+          @UncapturedBinding => Err(UnboundVar(ownerOf(fnSt), idx))
+        },
+      @EGlobal(id) => lowerGlobalApp(info, id, args, env, cont, fnSt, modSt),
+      _ =>
+        lowerTerm(
+          info,
+          fnTerm,
+          env,
+          KBind(
+            (calleeAtom, fnSt1, modSt1) =>
+              lowerTerms(
+                info,
+                args,
+                env,
+                Nil,
+                (argAtoms, fnSt2, modSt2) =>
+                  emitIndirectCall(calleeAtom, argAtoms, cont, fnSt2, modSt2),
+                fnSt1,
+                modSt1
+              )
+          ),
+          fnSt,
+          modSt
+        )
+    }
+
+  lowerWfRecFast: (
+    ProgInfo,
+    Maybe(String),
+    Maybe(String),
+    List(Maybe(String)),
+    ErasedTerm,
+    List(ErasedTerm),
+    List(EnvBinding),
+    Cont,
+    FnState,
+    ModState
+  ) -> Result(BlockRes, LowerErr)
+  lowerWfRecFast <- (
+    info,
+    wfName,
+    lamName,
+    params,
+    body,
+    indices,
+    env,
+    cont,
+    fnSt,
+    modSt
+  ) =>
+    let owner = ownerOf(fnSt) in
+    let idxCount = listLenInt<ErasedTerm>(indices) in
+    let argNames = take<Maybe(String)>(
+      params,
+      lengthList<ErasedTerm>(indices)
+    ) in
+    let freeIdxs = freeVarList(body, listLenInt<Maybe(String)>(params)) in
+    let @Ok(
+      @MkCapRes(capParams, outerCapAtoms, capMap, afterCapVarId)
+    ) = captureOuterVars(freeIdxs, env, owner)
+      else! @Err(e) => Err(e) in
+    let @MkFnIdAlloc(wfFnId, modSt1) = allocGenFnId(modSt, owner + "$wf") in
+    let wfFnSt0 = MkFnState(wfFnId, afterCapVarId, 0) as FnState in
+    let @MkParamListAlloc(argParams, wfFnSt1) = allocNamedParams(
+      argNames,
+      wfFnSt0
+    ) in
+    let capParamAtoms = paramsToAtoms(capParams) in
+    // CL pushes (append indices (list wf-rec)) in reverse order, so
+    // rec sits at index 0 and argParams[k-1]..argParams[0] at 1..k.
+    let wfEnv = Cons(
+      RecFnBinding(wfFnId, capParamAtoms, idxCount),
+      pushParamsToEnv(argParams, remapEnv(env, capMap))
+    ) as List(EnvBinding) in
+    let @Ok(@MkBlockRes(wfBody, _, modSt2)) = lowerTerm(
+      info,
+      body,
+      wfEnv,
+      KReturn,
+      wfFnSt1,
+      modSt1
+    )
+      else! @Err(e) => Err(e) in
+    let resolvedName = match (wfName) {
+      @Some(_) => wfName,
+      @None => lamName
+    } in
+    let wfFn = {
+      id = wfFnId,
+      name = resolvedName,
+      params = appendList<CirParam>(capParams, argParams),
+      retType = TyUnknown,
+      body = wfBody
+    } as CirFn in
+    let modSt3 = emitFn(modSt2, wfFn) in
+    lowerTerms(
+      info,
+      indices,
+      env,
+      Nil,
+      (idxAtoms, fnSt1, modSt4) =>
+        emitDirectCall(
+          wfFnId,
+          appendList<CirAtom>(outerCapAtoms, idxAtoms),
+          cont,
+          fnSt1,
+          modSt4
+        ),
+      fnSt,
+      modSt3
+    )
+
+  lowerWfRecDynamic: (
+    ProgInfo,
+    ErasedTerm,
+    List(ErasedTerm),
+    List(EnvBinding),
+    Cont,
+    FnState,
+    ModState
+  ) -> Result(BlockRes, LowerErr)
+  lowerWfRecDynamic <- (info, step, indices, env, cont, fnSt, modSt) =>
+    let idxCount = listLenInt<ErasedTerm>(indices) in
+    lowerTerm(
+      info,
+      step,
+      env,
+      KBind(
+        (fAtom, fnSt1, modSt1) =>
+          lowerTerms(
+            info,
+            indices,
+            env,
+            Nil,
+            (idxAtoms, fnSt2, modSt2) =>
+              let @MkFnIdAlloc(fixId, modSt3) = ensureWfFixFn(
+                idxCount,
+                modSt2
+              ) in
+              emitDirectCall(fixId, Cons(fAtom, idxAtoms), cont, fnSt2, modSt3),
+            fnSt1,
+            modSt1
+          )
+      ),
+      fnSt,
+      modSt
+    )
+
+  lowerWfRec: (
+    ProgInfo,
+    Maybe(String),
+    ErasedTerm,
+    List(ErasedTerm),
+    List(EnvBinding),
+    Cont,
+    FnState,
+    ModState
+  ) -> Result(BlockRes, LowerErr)
+  lowerWfRec <- (info, wfName, step, indices, env, cont, fnSt, modSt) =>
+    let idxCount = listLenInt<ErasedTerm>(indices) in
+    let @ELam(lamName, params, _, _, body) = step
+      else lowerWfRecDynamic(info, step, indices, env, cont, fnSt, modSt) in
+    if listLenInt<Maybe(String)>(params) == idxCount + 1 then
+      lowerWfRecFast(
+        info,
+        wfName,
+        lamName,
+        params,
+        body,
+        indices,
+        env,
+        cont,
+        fnSt,
+        modSt
+      )
+    else
+      lowerWfRecDynamic(info, step, indices, env, cont, fnSt, modSt)
+
+  lowerCase: (
+    ProgInfo,
+    ErasedTerm,
+    List(ErasedAlt),
+    List(EnvBinding),
+    Cont,
+    FnState,
+    ModState
+  ) -> Result(BlockRes, LowerErr)
+  lowerCase <- (info, scrut, alts, env, cont, fnSt, modSt) =>
+    lowerTerm(
+      info,
+      scrut,
+      env,
+      KBind(
+        (scrutAtom, fnSt1, modSt1) =>
+          match (cont) {
+            @KReturn | @KJump(_) =>
+              let @Ok(@MkAltListRes(cirAlts, fnSt2, modSt2)) = lowerAlts(
+                info,
+                alts,
+                env,
+                cont,
+                fnSt1,
+                modSt1,
+                Nil
+              )
+                else! @Err(e) => Err(e) in
+              Ok(MkBlockRes(BCase(scrutAtom, cirAlts, None), fnSt2, modSt2)),
+            _ =>
+              let @MkJpAlloc(jpId, fnSt2) = freshJp(fnSt1) in
+              let @MkVarAlloc(resParam, fnSt3) = freshTemp(fnSt2) in
+              let @Ok(@MkBlockRes(jpBody, fnSt4, modSt2)) = applyCont(
+                cont,
+                AVar(resParam.id),
+                fnSt3,
+                modSt1
+              )
+                else! @Err(e) => Err(e) in
+              let @Ok(@MkAltListRes(cirAlts, fnSt5, modSt3)) = lowerAlts(
+                info,
+                alts,
+                env,
+                KJump(jpId),
+                fnSt4,
+                modSt2,
+                Nil
+              )
+                else! @Err(e) => Err(e) in
+              Ok(
+                MkBlockRes(
+                  BJoinDecl(
+                    jpId,
+                    False,
+                    [resParam],
+                    jpBody,
+                    BCase(scrutAtom, cirAlts, None)
+                  ),
+                  fnSt5,
+                  modSt3
+                )
+              )
+          }
+      ),
+      fnSt,
+      modSt
+    )
+
+  lowerTerm: (
+    ProgInfo,
+    ErasedTerm,
+    List(EnvBinding),
+    Cont,
+    FnState,
+    ModState
+  ) -> Result(BlockRes, LowerErr)
+  lowerTerm <- (info, term, env, cont, fnSt, modSt) =>
+    match (term) {
+      @EVar(idx) =>
+        let @Ok(binding) = envLookup(env, idx, ownerOf(fnSt))
+          else! @Err(e) => Err(e) in
+        match (binding) {
+          @VarBinding(vid, _) => applyCont(cont, AVar(vid), fnSt, modSt),
+          @RecFnBinding(fnId, capAtoms, _) =>
+            emitExpr(EMakeClosure(fnId, capAtoms), cont, fnSt, modSt),
+          @UncapturedBinding => Err(UnboundVar(ownerOf(fnSt), idx))
+        },
+      @EGlobal(id) => lowerGlobalValue(info, id, cont, fnSt, modSt),
+      @ELiteral(kind, val) =>
+        applyCont(cont, ALit(lowerLit(kind, val)), fnSt, modSt),
+      @ELam(lamName, params, _, _, body) =>
+        let owner = ownerOf(fnSt) in
+        let freeIdxs = freeVarList(body, listLenInt<Maybe(String)>(params)) in
+        let @Ok(
+          @MkCapRes(capParams, outerCapAtoms, capMap, afterCapVarId)
+        ) = captureOuterVars(freeIdxs, env, owner)
+          else! @Err(e) => Err(e) in
+        let @MkFnIdAlloc(lamFnId, modSt1) = allocGenFnId(
+          modSt,
+          owner + "$lam"
+        ) in
+        let lamFnSt0 = MkFnState(lamFnId, afterCapVarId, 0) as FnState in
+        let @MkParamListAlloc(argParams, lamFnSt1) = allocNamedParams(
+          params,
+          lamFnSt0
+        ) in
+        let lamEnv = pushParamsToEnv(argParams, remapEnv(env, capMap)) in
+        let @Ok(@MkBlockRes(lamBody, _, modSt2)) = lowerTerm(
+          info,
+          body,
+          lamEnv,
+          KReturn,
+          lamFnSt1,
+          modSt1
+        )
+          else! @Err(e) => Err(e) in
+        let lamFn = {
+          id = lamFnId,
+          name = lamName,
+          params = appendList<CirParam>(capParams, argParams),
+          retType = TyUnknown,
+          body = lamBody
+        } as CirFn in
+        emitExpr(
+          EMakeClosure(lamFnId, outerCapAtoms),
+          cont,
+          fnSt,
+          emitFn(modSt2, lamFn)
+        ),
+      @EApp(fnTerm, args) =>
+        lowerApp(info, fnTerm, args, env, cont, fnSt, modSt),
+      @ERecord(entries) =>
+        lowerTerms(
+          info,
+          entries,
+          env,
+          Nil,
+          (entryAtoms, fnSt1, modSt1) =>
+            emitExpr(EMakeRecord(entryAtoms), cont, fnSt1, modSt1),
+          fnSt,
+          modSt
+        ),
+      @EProj(obj, slot, key) =>
+        lowerTerm(
+          info,
+          obj,
+          env,
+          KBind(
+            (objAtom, fnSt1, modSt1) =>
+              emitExpr(EProj(objAtom, slot, Some(key)), cont, fnSt1, modSt1)
+          ),
+          fnSt,
+          modSt
+        ),
+      @ELet(binder, releaseP, value, body) =>
+        lowerTerm(
+          info,
+          value,
+          env,
+          KBind(
+            (valAtom, fnSt1, modSt1) =>
+              if releaseP then
+                let @MkVarAlloc(letParam, fnSt2) = freshVar(
+                  fnSt1,
+                  binder,
+                  TyUnknown,
+                  Unrestricted
+                ) in
+                let bodyEnv = Cons(
+                  VarBinding(letParam.id, binder),
+                  env
+                ) as List(EnvBinding) in
+                let @Ok(@MkBlockRes(bodyBlk, fnSt3, modSt2)) = lowerTerm(
+                  info,
+                  body,
+                  bodyEnv,
+                  KReleaseThen(letParam.id, cont),
+                  fnSt2,
+                  modSt1
+                )
+                  else! @Err(e) => Err(e) in
+                Ok(
+                  MkBlockRes(
+                    BLet(letParam, EAtom(valAtom), bodyBlk),
+                    fnSt3,
+                    modSt2
+                  )
+                )
+              else
+                match (valAtom) {
+                  @AVar(vid) =>
+                    lowerTerm(
+                      info,
+                      body,
+                      Cons(VarBinding(vid, binder), env),
+                      cont,
+                      fnSt1,
+                      modSt1
+                    ),
+                  @ALit(_) =>
+                    let @MkVarAlloc(letParam, fnSt2) = freshVar(
+                      fnSt1,
+                      binder,
+                      TyUnknown,
+                      Unrestricted
+                    ) in
+                    let @Ok(@MkBlockRes(bodyBlk, fnSt3, modSt2)) = lowerTerm(
+                      info,
+                      body,
+                      Cons(VarBinding(letParam.id, binder), env),
+                      cont,
+                      fnSt2,
+                      modSt1
+                    )
+                      else! @Err(e) => Err(e) in
+                    Ok(
+                      MkBlockRes(
+                        BLet(letParam, EAtom(valAtom), bodyBlk),
+                        fnSt3,
+                        modSt2
+                      )
+                    )
+                }
+          ),
+          fnSt,
+          modSt
+        ),
+      @ERelease(idx, body) =>
+        let @Ok(binding) = envLookup(env, idx, ownerOf(fnSt))
+          else! @Err(e) => Err(e) in
+        match (binding) {
+          @VarBinding(vid, _) =>
+            lowerTerm(info, body, env, KReleaseThen(vid, cont), fnSt, modSt),
+          @RecFnBinding(_, _, _) =>
+            lowerTerm(info, body, env, cont, fnSt, modSt),
+          @UncapturedBinding => Err(UnboundVar(ownerOf(fnSt), idx))
+        },
+      @ECtor(tag, name, uniqueId, args) =>
+        lowerTerms(
+          info,
+          args,
+          env,
+          Nil,
+          (argAtoms, fnSt1, modSt1) =>
+            emitExpr(
+              EMakeCtor(tag, Some(name), uniqueId, argAtoms),
+              cont,
+              fnSt1,
+              modSt1
+            ),
+          fnSt,
+          modSt
+        ),
+      @ECase(scrut, alts) =>
+        lowerCase(info, scrut, alts, env, cont, fnSt, modSt),
+      @ERecGroup(entries) =>
+        lowerRecGroup(info, entries, env, cont, fnSt, modSt),
+      @EWfRec(name, step, indices) =>
+        lowerWfRec(info, name, step, indices, env, cont, fnSt, modSt)
+    }
+}
+
+reserveDefIds: (List(ErasedDef), Sets.Set(FnId)) ->
+  Result(Sets.Set(FnId), LowerErr)
+reserveDefIds <- (defs, used) =>
+  match (defs) {
+    @[] => Ok(used),
+    @[def, ...rest] =>
+      if Sets.member<FnId>(used, def.id) then
+        Err(DuplicateDefId(def.id))
+      else
+        reserveDefIds(rest, Sets.insert<FnId>(used, def.id))
+  }
+
+classifyDefs: (
+  List(ErasedDef),
+  Maps.Map(FnId, Int),
+  Sets.Set(String),
+  Maps.Map(String, FnId),
+  List(CirGlobalInit),
+  ModState
+) -> DefClassRes
+classifyDefs <- (
+  defs,
+  topFnArities,
+  globalConstIds,
+  globalInitFnIds,
+  revGlobals,
+  modSt
+) =>
+  match (defs) {
+    @[] =>
+      MkDefClassRes(
+        topFnArities,
+        globalConstIds,
+        globalInitFnIds,
+        revGlobals,
+        modSt
+      ),
+    @[def, ...rest] =>
+      match (def.body) {
+        @ELam(_, params, _, _, _) =>
+          classifyDefs(
+            rest,
+            Maps.insert<FnId, Int>(
+              topFnArities,
+              def.id,
+              listLenInt<Maybe(String)>(params)
+            ),
+            globalConstIds,
+            globalInitFnIds,
+            revGlobals,
+            modSt
+          ),
+        _ =>
+          let @MkFnIdAlloc(initFnId, modSt1) = allocFnId(
+            modSt,
+            def.id + "$init"
+          ) in
+          classifyDefs(
+            rest,
+            topFnArities,
+            Sets.insert<String>(globalConstIds, def.id),
+            Maps.insert<String, FnId>(globalInitFnIds, def.id, initFnId),
+            Cons({ id = def.id, initFnId = initFnId }, revGlobals),
+            modSt1
+          )
+      }
+  }
+
+collectOracleArities: (List(OracleDesc), Maps.Map(String, Int)) ->
+  Maps.Map(String, Int)
+collectOracleArities <- (oracles, acc) =>
+  match (oracles) {
+    @[] => acc,
+    @[o, ...rest] =>
+      let nextAcc = match (o.arity) {
+        @Some(arity) => Maps.insert<String, Int>(acc, o.id, arity),
+        @None => acc
+      } in
+      collectOracleArities(rest, nextAcc)
+  }
+
+lowerTopDefs: (ProgInfo, List(ErasedDef), ModState) ->
+  Result(ModState, LowerErr)
+lowerTopDefs <- (info, defs, modSt) =>
+  match (defs) {
+    @[] => Ok(modSt),
+    @[def, ...rest] =>
+      let @MkProgInfo(_, _, globalInitFnIds, _, layoutTypes) = info in
+      let retType = reprHintToCirType(def.sigHint.result, layoutTypes) in
+      match (def.body) {
+        @ELam(lamName, params, _, _, body) =>
+          let fnSt0 = MkFnState(def.id, 0, 0) as FnState in
+          let @MkParamListAlloc(cirParams, fnSt1) = allocTopParams(
+            params,
+            def.sigHint.params,
+            layoutTypes,
+            fnSt0
+          ) in
+          let fnEnv = pushParamsToEnv(cirParams, Nil) in
+          let @Ok(@MkBlockRes(loweredBody, _, modSt1)) = lowerTerm(
+            info,
+            body,
+            fnEnv,
+            KReturn,
+            fnSt1,
+            modSt
+          )
+            else! @Err(e) => Err(e) in
+          let resolvedName = match (lamName) {
+            @Some(_) => lamName,
+            @None => Some(def.id)
+          } as Maybe(String) in
+          let cirFn = {
+            id = def.id,
+            name = resolvedName,
+            params = cirParams,
+            retType = retType,
+            body = loweredBody
+          } as CirFn in
+          lowerTopDefs(info, rest, emitFn(modSt1, cirFn)),
+        _ =>
+          let @Some(initFnId) = Maps.lookup<String, FnId>(
+            globalInitFnIds,
+            def.id
+          )
+            else Err(
+              InternalInvariant("missing init fn id for global " + def.id)
+            ) in
+          let fnSt0 = MkFnState(initFnId, 0, 0) as FnState in
+          let @Ok(@MkBlockRes(loweredBody, _, modSt1)) = lowerTerm(
+            info,
+            def.body,
+            Nil,
+            KReturn,
+            fnSt0,
+            modSt
+          )
+            else! @Err(e) => Err(e) in
+          let initFn = {
+            id = initFnId,
+            name = Some(def.id),
+            params = Nil,
+            retType = retType,
+            body = loweredBody
+          } as CirFn in
+          lowerTopDefs(info, rest, emitFn(modSt1, initFn))
+      }
+  }
+
+resolveEntry: (ProgInfo, Maybe(String), Maybe(EntryKind), ModState) ->
+  Result(EntryRes, LowerErr)
+resolveEntry = (info, entry, entryKind, modSt) =>
+  let @Some(entryId) = entry else Ok(MkEntryRes(None, modSt)) in
+  let @MkProgInfo(topFnArities, globalConstIds, globalInitFnIds, _, _) = info in
+  if Maps.member<FnId, Int>(topFnArities, entryId) then
+    Ok(MkEntryRes(Some(entryId), modSt))
+  else if Sets.member<String>(globalConstIds, entryId) then
+    match (entryKind) {
+      @Some(@EntryZero) =>
+        let @MkFnIdAlloc(wrapperId, modSt1) = allocFnId(
+          modSt,
+          entryId + "$entry"
+        ) in
+        let fnParam = mkParam(0, Some("entry"), TyFn, Unrestricted) in
+        let wrapperFn = {
+          id = wrapperId,
+          name = Some(entryId),
+          params = Nil,
+          retType = TyUnknown,
+          body = BLet(
+            fnParam,
+            EGlobalGet(entryId),
+            BTailCallIndirect(AVar(fnParam.id), Nil)
+          )
+        } as CirFn in
+        Ok(MkEntryRes(Some(wrapperId), emitFn(modSt1, wrapperFn))),
+      @Some(@EntryOSWorld) =>
+        let @MkFnIdAlloc(wrapperId, modSt1) = allocFnId(
+          modSt,
+          entryId + "$entry"
+        ) in
+        let wParam = mkParam(0, Some("w"), TyUnknown, Affine) in
+        let fnParam = mkParam(1, Some("entry"), TyFn, Unrestricted) in
+        let wrapperFn = {
+          id = wrapperId,
+          name = Some(entryId),
+          params = [wParam],
+          retType = TyUnknown,
+          body = BLet(
+            fnParam,
+            EGlobalGet(entryId),
+            BTailCallIndirect(AVar(fnParam.id), [AVar(wParam.id)])
+          )
+        } as CirFn in
+        Ok(MkEntryRes(Some(wrapperId), emitFn(modSt1, wrapperFn))),
+      @None =>
+        let @Some(initFnId) = Maps.lookup<String, FnId>(
+          globalInitFnIds,
+          entryId
+        )
+          else Err(
+            InternalInvariant("missing init fn id for entry " + entryId)
+          ) in
+        Ok(MkEntryRes(Some(initFnId), modSt))
+    }
+  else
+    Err(UnknownGlobal(entryId))
+
+lowerProgram: ErasedProgram -> Result(CirProgram, LowerErr)
+lowerProgram = prog =>
+  let @Ok(reservedIds) = reserveDefIds(prog.definitions, Sets.empty<FnId>())
+    else! @Err(e) => Err(e) in
+  let modSt0 = MkModState(
+    reservedIds,
+    0,
+    Nil,
+    Maps.empty<String, FnId>(),
+    Maps.empty<Int, FnId>()
+  ) as ModState in
+  let @MkDefClassRes(
+    topFnArities,
+    globalConstIds,
+    globalInitFnIds,
+    revGlobals,
+    modSt1
+  ) = classifyDefs(
+    prog.definitions,
+    Maps.empty<FnId, Int>(),
+    Sets.empty<String>(),
+    Maps.empty<String, FnId>(),
+    Nil,
+    modSt0
+  ) in
+  let oracleArities = collectOracleArities(
+    prog.oracles,
+    Maps.empty<String, Int>()
+  ) in
+  let layoutTypes = collectLayoutTypes(
+    prog.layouts,
+    Maps.empty<String, CirType>()
+  ) in
+  let info = MkProgInfo(
+    topFnArities,
+    globalConstIds,
+    globalInitFnIds,
+    oracleArities,
+    layoutTypes
+  ) as ProgInfo in
+  let @Ok(modSt2) = lowerTopDefs(info, prog.definitions, modSt1)
+    else! @Err(e) => Err(e) in
+  let @Ok(@MkEntryRes(resolvedEntry, modSt3)) = resolveEntry(
+    info,
+    prog.entry,
+    prog.entryKind,
+    modSt2
+  )
+    else! @Err(e) => Err(e) in
+  let @MkModState(_, _, revFns, _, _) = modSt3 in
+  Ok({
+    layouts = prog.layouts,
+    oracles = prog.oracles,
+    ffi = prog.ffi,
+    globals = reverse(revGlobals),
+    fns = reverse(revFns),
+    entry = resolvedEntry,
+    entryKind = prog.entryKind
+  })
+
+export { LowerErr, lowerProgram }
