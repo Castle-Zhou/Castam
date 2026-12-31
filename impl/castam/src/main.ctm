@@ -15,6 +15,7 @@ import impl "cir/validate"
 import impl "cir/oracle"
 @{ RealEvalResult, formatCirVal, evalProgramReal } = import("cir/eval")
 @{ emitClProgram } = import("backend/cl")
+@{ emitCProgram } = import("backend/c")
 @{ CirRcProgram } = import("rc/ast")
 import impl "rc/ast"
 @{ lowerToCirRc } = import("rc/lower")
@@ -32,6 +33,7 @@ Cmd = choice {
   Eval(path: String, childArgs: List(String)),
   DumpCir(path: String),
   EmitCl(path: String, out: Maybe(String)),
+  EmitC(path: String, out: Maybe(String)),
   DumpRc(path: String),
   EvalRc(path: String, stats: Bool, childArgs: List(String))
 }
@@ -56,6 +58,12 @@ emitClParser: Cli.Parser(Cmd) = Cli.map2(
     "Write generated Common Lisp to file"
   ),
   (path, out) => EmitCl(path, out)
+)
+
+emitCParser: Cli.Parser(Cmd) = Cli.map2(
+  Cli.arg("path", "Path to .sexp file"),
+  Cli.optString("out", Some('o'), "FILE", "Write generated C11 source to file"),
+  (path, out) => EmitC(path, out)
 )
 
 dumpRcParser: Cli.Parser(Cmd) = Cli.map(
@@ -88,6 +96,11 @@ cliApp: Cli.App(Cmd) = Cli.subcommands(
       "emit-cl",
       "Emit Common Lisp source from lowered CIR",
       emitClParser
+    ),
+    Cli.subcommand(
+      "emit-c",
+      "Emit C11 source from lowered CIR-RC",
+      emitCParser
     ),
     Cli.subcommand(
       "dump-rc",
@@ -214,6 +227,32 @@ runEmitClCmd = (world, path, out, io) =>
       }
   }
 
+runEmitCCmd: (affine OSWorld(Running), String, Maybe(String), affine IO) ->
+  affine OSWorld(Done)
+runEmitCCmd = (world, path, out, io) =>
+  let readRes = os.readFile(path, io) in
+  match (readRes.result) {
+    @Err(ioErr) => failWith(world, "read error: " + show(ioErr), readRes.io),
+    @Ok(source) =>
+      match (compileCirRc(source)) {
+        @Err(msg) => failWith(world, msg, readRes.io),
+        @Ok(cirRc) =>
+          let cCode = emitCProgram(cirRc) in
+          match (out) {
+            @Some(outPath) =>
+              let wRes = os.writeFile(outPath, cCode, readRes.io) in
+              match (wRes.result) {
+                @Err(ioErr) =>
+                  failWith(world, "write error: " + show(ioErr), wRes.io),
+                @Ok(_) => os.exit(world, wRes.io)
+              },
+            @None =>
+              let pRes = os.print(cCode, readRes.io) in
+              os.exit(world, pRes.io)
+          }
+      }
+  }
+
 runDumpRcCmd: (affine OSWorld(Running), String, affine IO) ->
   affine OSWorld(Done)
 runDumpRcCmd = (world, path, io) =>
@@ -279,6 +318,7 @@ main = w =>
     @Parsed(@Eval(path, childArgs)) => runEvalCmd(world, path, childArgs, io),
     @Parsed(@DumpCir(path)) => runDumpCirCmd(world, path, io),
     @Parsed(@EmitCl(path, out)) => runEmitClCmd(world, path, out, io),
+    @Parsed(@EmitC(path, out)) => runEmitCCmd(world, path, out, io),
     @Parsed(@DumpRc(path)) => runDumpRcCmd(world, path, io),
     @Parsed(@EvalRc(path, stats, childArgs)) =>
       runEvalRcCmd(world, path, stats, childArgs, io),
