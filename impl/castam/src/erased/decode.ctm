@@ -127,12 +127,10 @@ decodeListLoop: <A: Type>(
 ) -> Result(List(A), DecodeErr)
 decodeListLoop <- (items, fn, acc) =>
   match (items) {
-    @Nil => Ok(reverse(acc)),
-    @Cons(x, rest) =>
-      match (fn(x)) {
-        @Err(e) => Err(e),
-        @Ok(v) => decodeListLoop(rest, fn, Cons(v, acc))
-      }
+    @[] => Ok(reverse(acc)),
+    @[x, ...rest] =>
+      let @Ok(v) = fn(x) else! @Err(e) => Err(e) in
+      decodeListLoop(rest, fn, Cons(v, acc))
   }
 
 decodeList: <A: Type>(List(Sexpr), Sexpr -> Result(A, DecodeErr)) ->
@@ -141,15 +139,13 @@ decodeList = (items, fn) => decodeListLoop(items, fn, Nil)
 
 decodeOptStringList: (String, Sexpr) -> Result(List(Maybe(String)), DecodeErr)
 decodeOptStringList = (path, sexpr) =>
-  match (expectList(path, sexpr)) {
-    @Err(e) => Err(e),
-    @Ok(items) => decodeList(items, x => expectOptString(path, x))
-  }
+  let @Ok(items) = expectList(path, sexpr) else! @Err(e) => Err(e) in
+  decodeList(items, x => expectOptString(path, x))
 
 expectTaggedArgs: (String, String, Sexpr) -> Result(List(Sexpr), DecodeErr)
 expectTaggedArgs = (path, tag, sexpr) =>
   match (sexpr) {
-    @SList(@Cons(@Sym(head), rest)) =>
+    @SList(@[@Sym(head), ...rest]) =>
       if head == tag then Ok(rest) else Err(UnknownTag(path, head)),
     other => Err(UnexpectedForm(path, "(" + tag + " ...)", other))
   }
@@ -201,11 +197,10 @@ decodeReprHint = (path, sexpr) =>
     @Sym(":erased") => Ok(ReprErased),
     @Sym(":poly") => Ok(ReprPoly),
     @Sym(":unknown") => Ok(ReprUnknown),
-    @SList(@Cons(@Sym(":ref"), @Cons(idSexpr, @Nil))) =>
-      match (expectString(path + ".ref", idSexpr)) {
-        @Err(e) => Err(e),
-        @Ok(id) => Ok(ReprRef(id))
-      },
+    @SList(@[@Sym(":ref"), idSexpr]) =>
+      let @Ok(id) = expectString(path + ".ref", idSexpr)
+        else! @Err(e) => Err(e) in
+      Ok(ReprRef(id)),
     other => Err(UnknownRepr(path, other))
   }
 
@@ -229,409 +224,244 @@ decodeChoicePrimKind = (path, sexpr) =>
 
 decodeSlotLayout: Sexpr -> Result(SlotLayout, DecodeErr)
 decodeSlotLayout = sexpr =>
-  match (expectTaggedArgs("layout.slot", ":slot", sexpr)) {
-    @Err(e) => Err(e),
-    @Ok(@Cons(idxSexpr, @Cons(multSexpr, @Cons(reprSexpr, @Nil)))) =>
-      match (expectInt("layout.slot.index", idxSexpr)) {
-        @Err(e) => Err(e),
-        @Ok(idx) =>
-          match (decodeMultHint("layout.slot.mult", multSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(mult) =>
-              match (decodeReprHint("layout.slot.repr", reprSexpr)) {
-                @Err(e) => Err(e),
-                @Ok(repr) => Ok({ index = idx, mult = mult, repr = repr })
-              }
-          }
-      },
-    @Ok(_) =>
-      Err(UnexpectedForm("layout.slot", "(:slot index mult repr)", sexpr))
-  }
+  let @Ok(args) = expectTaggedArgs("layout.slot", ":slot", sexpr)
+    else! @Err(e) => Err(e) in
+  let @[idxSexpr, multSexpr, reprSexpr] = args
+    else Err(UnexpectedForm("layout.slot", "(:slot index mult repr)", sexpr)) in
+  let @Ok(idx) = expectInt("layout.slot.index", idxSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(mult) = decodeMultHint("layout.slot.mult", multSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(repr) = decodeReprHint("layout.slot.repr", reprSexpr)
+    else! @Err(e) => Err(e) in
+  Ok({ index = idx, mult = mult, repr = repr })
 
 decodeCtorLayout: Sexpr -> Result(CtorLayout, DecodeErr)
 decodeCtorLayout = sexpr =>
-  match (expectTaggedArgs("layout.ctor", ":ctor-layout", sexpr)) {
-    @Err(e) => Err(e),
-    @Ok(
-      @Cons(
-        tagSexpr,
-        @Cons(nameSexpr, @Cons(uidSexpr, @Cons(payloadsSexpr, @Nil)))
+  let @Ok(args) = expectTaggedArgs("layout.ctor", ":ctor-layout", sexpr)
+    else! @Err(e) => Err(e) in
+  let @[tagSexpr, nameSexpr, uidSexpr, payloadsSexpr] = args
+    else Err(
+      UnexpectedForm(
+        "layout.ctor",
+        "(:ctor-layout tag name unique-id payloads)",
+        sexpr
       )
-    ) =>
-      match (decodeCtorTag("layout.ctor.tag", tagSexpr)) {
-        @Err(e) => Err(e),
-        @Ok(tag) =>
-          match (expectString("layout.ctor.name", nameSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(name) =>
-              match (expectOptString("layout.ctor.unique-id", uidSexpr)) {
-                @Err(e) => Err(e),
-                @Ok(uid) =>
-                  match (expectList("layout.ctor.payloads", payloadsSexpr)) {
-                    @Err(e) => Err(e),
-                    @Ok(payloadItems) =>
-                      match (decodeList(payloadItems, decodeSlotLayout)) {
-                        @Err(e) => Err(e),
-                        @Ok(payloads) =>
-                          Ok({
-                            tag = tag,
-                            name = name,
-                            uniqueId = uid,
-                            payloads = payloads
-                          })
-                      }
-                  }
-              }
-          }
-      },
-    @Ok(_) =>
-      Err(
-        UnexpectedForm(
-          "layout.ctor",
-          "(:ctor-layout tag name unique-id payloads)",
-          sexpr
-        )
-      )
-  }
+    ) in
+  let @Ok(tag) = decodeCtorTag("layout.ctor.tag", tagSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(name) = expectString("layout.ctor.name", nameSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(uid) = expectOptString("layout.ctor.unique-id", uidSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(payloadItems) = expectList("layout.ctor.payloads", payloadsSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(payloads) = decodeList(payloadItems, decodeSlotLayout)
+    else! @Err(e) => Err(e) in
+  Ok({ tag = tag, name = name, uniqueId = uid, payloads = payloads })
 
 decodeFieldLayout: Sexpr -> Result(FieldLayout, DecodeErr)
 decodeFieldLayout = sexpr =>
-  match (expectTaggedArgs("layout.field", ":field-layout", sexpr)) {
-    @Err(e) => Err(e),
-    @Ok(
-      @Cons(
-        slotSexpr,
-        @Cons(nameSexpr, @Cons(multSexpr, @Cons(reprSexpr, @Nil)))
+  let @Ok(args) = expectTaggedArgs("layout.field", ":field-layout", sexpr)
+    else! @Err(e) => Err(e) in
+  let @[slotSexpr, nameSexpr, multSexpr, reprSexpr] = args
+    else Err(
+      UnexpectedForm(
+        "layout.field",
+        "(:field-layout slot name mult repr)",
+        sexpr
       )
-    ) =>
-      match (expectInt("layout.field.slot", slotSexpr)) {
-        @Err(e) => Err(e),
-        @Ok(slot) =>
-          match (expectString("layout.field.name", nameSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(name) =>
-              match (decodeMultHint("layout.field.mult", multSexpr)) {
-                @Err(e) => Err(e),
-                @Ok(mult) =>
-                  match (decodeReprHint("layout.field.repr", reprSexpr)) {
-                    @Err(e) => Err(e),
-                    @Ok(repr) =>
-                      Ok({ slot = slot, name = name, mult = mult, repr = repr })
-                  }
-              }
-          }
-      },
-    @Ok(_) =>
-      Err(
-        UnexpectedForm(
-          "layout.field",
-          "(:field-layout slot name mult repr)",
-          sexpr
-        )
-      )
-  }
+    ) in
+  let @Ok(slot) = expectInt("layout.field.slot", slotSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(name) = expectString("layout.field.name", nameSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(mult) = decodeMultHint("layout.field.mult", multSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(repr) = decodeReprHint("layout.field.repr", reprSexpr)
+    else! @Err(e) => Err(e) in
+  Ok({ slot = slot, name = name, mult = mult, repr = repr })
 
 decodeScalarKind: (String, Sexpr) -> Result(String, DecodeErr)
 decodeScalarKind = (path, sexpr) =>
-  match (expectSym(path, sexpr)) {
-    @Err(e) => Err(e),
-    @Ok(":integer") => Ok(":integer"),
-    @Ok(":float") => Ok(":float"),
-    @Ok(other) => Err(UnknownTag(path, other))
+  let @Ok(sym) = expectSym(path, sexpr) else! @Err(e) => Err(e) in
+  match (sym) {
+    ":integer" => Ok(":integer"),
+    ":float" => Ok(":float"),
+    other => Err(UnknownTag(path, other))
   }
 
 decodeLayoutDef: Sexpr -> Result(LayoutDef, DecodeErr)
 decodeLayoutDef = sexpr =>
   match (sexpr) {
-    @SList(@Cons(@Sym(":scalar-layout"), args)) =>
-      match (args) {
-        @Cons(
-          idSexpr,
-          @Cons(
-            kindSexpr,
-            @Cons(bitsSexpr, @Cons(signedSexpr, @Cons(ffiSexpr, @Nil)))
+    @SList(@[@Sym(":scalar-layout"), ...args]) =>
+      let @[idSexpr, kindSexpr, bitsSexpr, signedSexpr, ffiSexpr] = args
+        else Err(
+          UnexpectedForm(
+            "layout.scalar",
+            "(:scalar-layout id kind bits signed ffi-descriptor)",
+            sexpr
           )
-        ) =>
-          match (expectString("layout.scalar.id", idSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(id) =>
-              match (decodeScalarKind("layout.scalar.kind", kindSexpr)) {
-                @Err(e) => Err(e),
-                @Ok(kind) =>
-                  match (expectOptInt("layout.scalar.bits", bitsSexpr)) {
-                    @Err(e) => Err(e),
-                    @Ok(bits) =>
-                      match (expectBool("layout.scalar.signed", signedSexpr)) {
-                        @Err(e) => Err(e),
-                        @Ok(signed) =>
-                          match (
-                            expectOptString("layout.scalar.ffi", ffiSexpr)
-                          ) {
-                            @Err(e) => Err(e),
-                            @Ok(ffi) =>
-                              Ok(ScalarLayout(id, kind, bits, signed, ffi))
-                          }
-                      }
-                  }
-              }
-          },
-        _ =>
-          Err(
-            UnexpectedForm(
-              "layout.scalar",
-              "(:scalar-layout id kind bits signed ffi-descriptor)",
-              sexpr
-            )
+        ) in
+      let @Ok(id) = expectString("layout.scalar.id", idSexpr)
+        else! @Err(e) => Err(e) in
+      let @Ok(kind) = decodeScalarKind("layout.scalar.kind", kindSexpr)
+        else! @Err(e) => Err(e) in
+      let @Ok(bits) = expectOptInt("layout.scalar.bits", bitsSexpr)
+        else! @Err(e) => Err(e) in
+      let @Ok(signed) = expectBool("layout.scalar.signed", signedSexpr)
+        else! @Err(e) => Err(e) in
+      let @Ok(ffi) = expectOptString("layout.scalar.ffi", ffiSexpr)
+        else! @Err(e) => Err(e) in
+      Ok(ScalarLayout(id, kind, bits, signed, ffi)),
+    @SList(@[@Sym(":choice-layout"), ...args]) =>
+      let @[idSexpr, primSexpr, ctorsSexpr] = args
+        else Err(
+          UnexpectedForm(
+            "layout.choice",
+            "(:choice-layout id prim-kind ctors)",
+            sexpr
           )
-      },
-    @SList(@Cons(@Sym(":choice-layout"), args)) =>
-      match (args) {
-        @Cons(idSexpr, @Cons(primSexpr, @Cons(ctorsSexpr, @Nil))) =>
-          match (expectString("layout.choice.id", idSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(id) =>
-              match (decodeChoicePrimKind("layout.choice.prim", primSexpr)) {
-                @Err(e) => Err(e),
-                @Ok(prim) =>
-                  match (expectList("layout.choice.ctors", ctorsSexpr)) {
-                    @Err(e) => Err(e),
-                    @Ok(ctorItems) =>
-                      match (decodeList(ctorItems, decodeCtorLayout)) {
-                        @Err(e) => Err(e),
-                        @Ok(ctors) => Ok(ChoiceLayout(id, prim, ctors))
-                      }
-                  }
-              }
-          },
-        _ =>
-          Err(
-            UnexpectedForm(
-              "layout.choice",
-              "(:choice-layout id prim-kind ctors)",
-              sexpr
-            )
-          )
-      },
-    @SList(@Cons(@Sym(":newtype-layout"), args)) =>
-      match (args) {
-        @Cons(idSexpr, @Cons(reprSexpr, @Nil)) =>
-          match (expectString("layout.newtype.id", idSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(id) =>
-              match (decodeReprHint("layout.newtype.repr", reprSexpr)) {
-                @Err(e) => Err(e),
-                @Ok(repr) => Ok(NewtypeLayout(id, repr))
-              }
-          },
-        _ =>
-          Err(
-            UnexpectedForm("layout.newtype", "(:newtype-layout id repr)", sexpr)
-          )
-      },
-    @SList(@Cons(@Sym(":record-layout"), args)) =>
-      match (args) {
-        @Cons(idSexpr, @Cons(fieldsSexpr, @Nil)) =>
-          match (expectString("layout.record.id", idSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(id) =>
-              match (expectList("layout.record.fields", fieldsSexpr)) {
-                @Err(e) => Err(e),
-                @Ok(fieldItems) =>
-                  match (decodeList(fieldItems, decodeFieldLayout)) {
-                    @Err(e) => Err(e),
-                    @Ok(fields) => Ok(RecordLayout(id, fields))
-                  }
-              }
-          },
-        _ =>
-          Err(
-            UnexpectedForm("layout.record", "(:record-layout id fields)", sexpr)
-          )
-      },
-    @SList(@Cons(@Sym(tag), _)) => Err(UnknownTag("layout", tag)),
+        ) in
+      let @Ok(id) = expectString("layout.choice.id", idSexpr)
+        else! @Err(e) => Err(e) in
+      let @Ok(prim) = decodeChoicePrimKind("layout.choice.prim", primSexpr)
+        else! @Err(e) => Err(e) in
+      let @Ok(ctorItems) = expectList("layout.choice.ctors", ctorsSexpr)
+        else! @Err(e) => Err(e) in
+      let @Ok(ctors) = decodeList(ctorItems, decodeCtorLayout)
+        else! @Err(e) => Err(e) in
+      Ok(ChoiceLayout(id, prim, ctors)),
+    @SList(@[@Sym(":newtype-layout"), ...args]) =>
+      let @[idSexpr, reprSexpr] = args
+        else Err(
+          UnexpectedForm("layout.newtype", "(:newtype-layout id repr)", sexpr)
+        ) in
+      let @Ok(id) = expectString("layout.newtype.id", idSexpr)
+        else! @Err(e) => Err(e) in
+      let @Ok(repr) = decodeReprHint("layout.newtype.repr", reprSexpr)
+        else! @Err(e) => Err(e) in
+      Ok(NewtypeLayout(id, repr)),
+    @SList(@[@Sym(":record-layout"), ...args]) =>
+      let @[idSexpr, fieldsSexpr] = args
+        else Err(
+          UnexpectedForm("layout.record", "(:record-layout id fields)", sexpr)
+        ) in
+      let @Ok(id) = expectString("layout.record.id", idSexpr)
+        else! @Err(e) => Err(e) in
+      let @Ok(fieldItems) = expectList("layout.record.fields", fieldsSexpr)
+        else! @Err(e) => Err(e) in
+      let @Ok(fields) = decodeList(fieldItems, decodeFieldLayout)
+        else! @Err(e) => Err(e) in
+      Ok(RecordLayout(id, fields)),
+    @SList(@[@Sym(tag), ..._]) => Err(UnknownTag("layout", tag)),
     other => Err(UnexpectedForm("layout", "layout form", other))
   }
 
 decodeOracle: Sexpr -> Result(OracleDesc, DecodeErr)
 decodeOracle = sexpr =>
-  match (expectTaggedArgs("oracle", ":oracle", sexpr)) {
-    @Err(e) => Err(e),
-    @Ok(@Cons(idSexpr, @Cons(aritySexpr, @Cons(domainSexpr, @Nil)))) =>
-      match (expectString("oracle.id", idSexpr)) {
-        @Err(e) => Err(e),
-        @Ok(id) =>
-          match (expectOptInt("oracle.arity", aritySexpr)) {
-            @Err(e) => Err(e),
-            @Ok(arity) =>
-              match (expectOptSym("oracle.domain", domainSexpr)) {
-                @Err(e) => Err(e),
-                @Ok(domain) => Ok({ id = id, arity = arity, domain = domain })
-              }
-          }
-      },
-    @Ok(_) => Err(UnexpectedForm("oracle", "(:oracle id arity domain)", sexpr))
-  }
+  let @Ok(args) = expectTaggedArgs("oracle", ":oracle", sexpr)
+    else! @Err(e) => Err(e) in
+  let @[idSexpr, aritySexpr, domainSexpr] = args
+    else Err(UnexpectedForm("oracle", "(:oracle id arity domain)", sexpr)) in
+  let @Ok(id) = expectString("oracle.id", idSexpr) else! @Err(e) => Err(e) in
+  let @Ok(arity) = expectOptInt("oracle.arity", aritySexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(domain) = expectOptSym("oracle.domain", domainSexpr)
+    else! @Err(e) => Err(e) in
+  Ok({ id = id, arity = arity, domain = domain })
 
 decodeParamHint: Sexpr -> Result(ParamHint, DecodeErr)
 decodeParamHint = sexpr =>
-  match (expectTaggedArgs("sig-hint.param", ":param", sexpr)) {
-    @Err(e) => Err(e),
-    @Ok(@Cons(nameSexpr, @Cons(multSexpr, @Cons(reprSexpr, @Nil)))) =>
-      match (expectOptString("sig-hint.param.name", nameSexpr)) {
-        @Err(e) => Err(e),
-        @Ok(name) =>
-          match (decodeMultHint("sig-hint.param.mult", multSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(mult) =>
-              match (decodeReprHint("sig-hint.param.repr", reprSexpr)) {
-                @Err(e) => Err(e),
-                @Ok(repr) => Ok({ name = name, mult = mult, repr = repr })
-              }
-          }
-      },
-    @Ok(_) =>
-      Err(UnexpectedForm("sig-hint.param", "(:param name mult repr)", sexpr))
-  }
+  let @Ok(args) = expectTaggedArgs("sig-hint.param", ":param", sexpr)
+    else! @Err(e) => Err(e) in
+  let @[nameSexpr, multSexpr, reprSexpr] = args
+    else Err(
+      UnexpectedForm("sig-hint.param", "(:param name mult repr)", sexpr)
+    ) in
+  let @Ok(name) = expectOptString("sig-hint.param.name", nameSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(mult) = decodeMultHint("sig-hint.param.mult", multSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(repr) = decodeReprHint("sig-hint.param.repr", reprSexpr)
+    else! @Err(e) => Err(e) in
+  Ok({ name = name, mult = mult, repr = repr })
 
 decodeSigHint: Sexpr -> Result(SigHint, DecodeErr)
 decodeSigHint = sexpr =>
-  match (expectTaggedArgs("sig-hint", ":sig-hint", sexpr)) {
-    @Err(e) => Err(e),
-    @Ok(@Cons(paramsSexpr, @Cons(resultSexpr, @Nil))) =>
-      match (expectTaggedArgs("sig-hint.params", ":params", paramsSexpr)) {
-        @Err(e) => Err(e),
-        @Ok(paramItems) =>
-          match (decodeList(paramItems, decodeParamHint)) {
-            @Err(e) => Err(e),
-            @Ok(params) =>
-              match (
-                expectTaggedArgs("sig-hint.result", ":result", resultSexpr)
-              ) {
-                @Err(e) => Err(e),
-                @Ok(@Cons(reprSexpr, @Nil)) =>
-                  match (decodeReprHint("sig-hint.result", reprSexpr)) {
-                    @Err(e) => Err(e),
-                    @Ok(result) => Ok({ params = params, result = result })
-                  },
-                @Ok(_) =>
-                  Err(
-                    UnexpectedForm(
-                      "sig-hint.result",
-                      "(:result repr)",
-                      resultSexpr
-                    )
-                  )
-              }
-          }
-      },
-    @Ok(_) =>
-      Err(
-        UnexpectedForm(
-          "sig-hint",
-          "(:sig-hint (:params ...) (:result repr))",
-          sexpr
-        )
+  let @Ok(args) = expectTaggedArgs("sig-hint", ":sig-hint", sexpr)
+    else! @Err(e) => Err(e) in
+  let @[paramsSexpr, resultSexpr] = args
+    else Err(
+      UnexpectedForm(
+        "sig-hint",
+        "(:sig-hint (:params ...) (:result repr))",
+        sexpr
       )
-  }
+    ) in
+  let @Ok(paramItems) = expectTaggedArgs(
+    "sig-hint.params",
+    ":params",
+    paramsSexpr
+  )
+    else! @Err(e) => Err(e) in
+  let @Ok(params) = decodeList(paramItems, decodeParamHint)
+    else! @Err(e) => Err(e) in
+  let @Ok(resultArgs) = expectTaggedArgs(
+    "sig-hint.result",
+    ":result",
+    resultSexpr
+  )
+    else! @Err(e) => Err(e) in
+  let @[reprSexpr] = resultArgs
+    else Err(
+      UnexpectedForm("sig-hint.result", "(:result repr)", resultSexpr)
+    ) in
+  let @Ok(result) = decodeReprHint("sig-hint.result", reprSexpr)
+    else! @Err(e) => Err(e) in
+  Ok({ params = params, result = result })
 
 decodeLiteralVal: (String, Sexpr) -> Result(ErasedLitVal, DecodeErr)
 decodeLiteralVal = (kind, valSexpr) =>
   match (valSexpr) {
-    @SList(@Cons(@Sym(":float-val"), @Cons(bitsSexpr, @Nil))) =>
+    @SList(@[@Sym(":float-val"), bitsSexpr]) =>
       if kind == ":float" || kind == ":float32" || kind == ":float64" then
-        match (expectInt("term.literal.float-val", bitsSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(bits) => Ok(LitFloatBits(bits))
-        }
+        let @Ok(bits) = expectInt("term.literal.float-val", bitsSexpr)
+          else! @Err(e) => Err(e) in
+        Ok(LitFloatBits(bits))
       else
         Err(UnknownLiteralKind("term.literal", kind)),
-    @SList(@Cons(@Sym(":scalar"), @Cons(scalarSexpr, @Nil))) =>
+    @SList(@[@Sym(":scalar"), scalarSexpr]) =>
       match (kind) {
         ":bool" =>
-          match (expectBool("term.literal.bool", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(b) => Ok(LitScalarBool(b))
-          },
+          let @Ok(b) = expectBool("term.literal.bool", scalarSexpr)
+            else! @Err(e) => Err(e) in
+          Ok(LitScalarBool(b)),
         ":unit" =>
           match (scalarSexpr) {
             @Sym("nil") => Ok(LitScalarUnit),
             other => Err(UnexpectedForm("term.literal.unit", "nil", other))
           },
-        ":character" =>
-          match (expectChar("term.literal.char", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(c) => Ok(LitScalarChar(c))
-          },
-        ":char" =>
-          match (expectChar("term.literal.char", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(c) => Ok(LitScalarChar(c))
-          },
+        ":character" | ":char" =>
+          let @Ok(c) = expectChar("term.literal.char", scalarSexpr)
+            else! @Err(e) => Err(e) in
+          Ok(LitScalarChar(c)),
         ":string" =>
-          match (expectString("term.literal.string", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(s) => Ok(LitScalarStr(s))
-          },
-        ":integer" =>
-          match (expectInt("term.literal.int", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(n) => Ok(LitScalarInt(n))
-          },
-        ":int" =>
-          match (expectInt("term.literal.int", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(n) => Ok(LitScalarInt(n))
-          },
-        ":int8" =>
-          match (expectInt("term.literal.int", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(n) => Ok(LitScalarInt(n))
-          },
-        ":int16" =>
-          match (expectInt("term.literal.int", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(n) => Ok(LitScalarInt(n))
-          },
-        ":int32" =>
-          match (expectInt("term.literal.int", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(n) => Ok(LitScalarInt(n))
-          },
-        ":int64" =>
-          match (expectInt("term.literal.int", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(n) => Ok(LitScalarInt(n))
-          },
-        ":uint8" =>
-          match (expectInt("term.literal.int", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(n) => Ok(LitScalarInt(n))
-          },
-        ":uint16" =>
-          match (expectInt("term.literal.int", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(n) => Ok(LitScalarInt(n))
-          },
-        ":uint32" =>
-          match (expectInt("term.literal.int", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(n) => Ok(LitScalarInt(n))
-          },
-        ":uint64" =>
-          match (expectInt("term.literal.int", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(n) => Ok(LitScalarInt(n))
-          },
+          let @Ok(s) = expectString("term.literal.string", scalarSexpr)
+            else! @Err(e) => Err(e) in
+          Ok(LitScalarStr(s)),
+        ":integer" | ":int" | ":int8" | ":int16" | ":int32" | ":int64" | ":uint8" | ":uint16" | ":uint32" | ":uint64" =>
+          let @Ok(n) = expectInt("term.literal.int", scalarSexpr)
+            else! @Err(e) => Err(e) in
+          Ok(LitScalarInt(n)),
         ":nat" =>
-          match (expectInt("term.literal.nat", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(n) => Ok(LitScalarInt(n))
-          },
+          let @Ok(n) = expectInt("term.literal.nat", scalarSexpr)
+            else! @Err(e) => Err(e) in
+          Ok(LitScalarInt(n)),
         ":fin" =>
-          match (expectInt("term.literal.fin", scalarSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(n) => Ok(LitScalarInt(n))
-          },
+          let @Ok(n) = expectInt("term.literal.fin", scalarSexpr)
+            else! @Err(e) => Err(e) in
+          Ok(LitScalarInt(n)),
         other => Err(UnknownLiteralKind("term.literal", other))
       },
     other =>
@@ -649,324 +479,189 @@ mutual {
     Result(List(ErasedTerm), DecodeErr)
   decodeTermListLoop <- (items, acc) =>
     match (items) {
-      @Nil => Ok(reverse(acc)),
-      @Cons(x, rest) =>
-        match (decodeErasedTerm(x)) {
-          @Err(e) => Err(e),
-          @Ok(term) => decodeTermListLoop(rest, Cons(term, acc))
-        }
+      @[] => Ok(reverse(acc)),
+      @[x, ...rest] =>
+        let @Ok(term) = decodeErasedTerm(x) else! @Err(e) => Err(e) in
+        decodeTermListLoop(rest, Cons(term, acc))
     }
 
   decodeAltListLoop: (List(Sexpr), List(ErasedAlt)) ->
     Result(List(ErasedAlt), DecodeErr)
   decodeAltListLoop <- (items, acc) =>
     match (items) {
-      @Nil => Ok(reverse(acc)),
-      @Cons(x, rest) =>
-        match (decodeAlt(x)) {
-          @Err(e) => Err(e),
-          @Ok(alt) => decodeAltListLoop(rest, Cons(alt, acc))
-        }
+      @[] => Ok(reverse(acc)),
+      @[x, ...rest] =>
+        let @Ok(alt) = decodeAlt(x) else! @Err(e) => Err(e) in
+        decodeAltListLoop(rest, Cons(alt, acc))
     }
 
   decodeRecEntryListLoop: (List(Sexpr), List(ErasedRecEntry)) ->
     Result(List(ErasedRecEntry), DecodeErr)
   decodeRecEntryListLoop <- (items, acc) =>
     match (items) {
-      @Nil => Ok(reverse(acc)),
-      @Cons(x, rest) =>
-        match (decodeRecEntry(x)) {
-          @Err(e) => Err(e),
-          @Ok(entry) => decodeRecEntryListLoop(rest, Cons(entry, acc))
-        }
+      @[] => Ok(reverse(acc)),
+      @[x, ...rest] =>
+        let @Ok(entry) = decodeRecEntry(x) else! @Err(e) => Err(e) in
+        decodeRecEntryListLoop(rest, Cons(entry, acc))
     }
 
   decodeAlt: Sexpr -> Result(ErasedAlt, DecodeErr)
   decodeAlt <- sexpr =>
-    match (expectTaggedArgs("term.case.alt", ":alt", sexpr)) {
-      @Err(e) => Err(e),
-      @Ok(
-        @Cons(
-          tagSexpr,
-          @Cons(
-            nameSexpr,
-            @Cons(uidSexpr, @Cons(bindersSexpr, @Cons(bodySexpr, @Nil)))
-          )
+    let @Ok(args) = expectTaggedArgs("term.case.alt", ":alt", sexpr)
+      else! @Err(e) => Err(e) in
+    let @[tagSexpr, nameSexpr, uidSexpr, bindersSexpr, bodySexpr] = args
+      else Err(
+        UnexpectedForm(
+          "term.case.alt",
+          "(:alt tag ctor-name unique-id binders body)",
+          sexpr
         )
-      ) =>
-        match (decodeCtorTag("term.case.alt.tag", tagSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(tag) =>
-            match (expectString("term.case.alt.name", nameSexpr)) {
-              @Err(e) => Err(e),
-              @Ok(name) =>
-                match (expectOptString("term.case.alt.unique-id", uidSexpr)) {
-                  @Err(e) => Err(e),
-                  @Ok(uid) =>
-                    match (
-                      decodeOptStringList("term.case.alt.binders", bindersSexpr)
-                    ) {
-                      @Err(e) => Err(e),
-                      @Ok(binders) =>
-                        match (decodeErasedTerm(bodySexpr)) {
-                          @Err(e) => Err(e),
-                          @Ok(body) =>
-                            Ok({
-                              tag = tag,
-                              ctorName = name,
-                              ctorUniqueId = uid,
-                              binders = binders,
-                              body = body
-                            })
-                        }
-                    }
-                }
-            }
-        },
-      @Ok(_) =>
-        Err(
-          UnexpectedForm(
-            "term.case.alt",
-            "(:alt tag ctor-name unique-id binders body)",
-            sexpr
-          )
-        )
-    }
+      ) in
+    let @Ok(tag) = decodeCtorTag("term.case.alt.tag", tagSexpr)
+      else! @Err(e) => Err(e) in
+    let @Ok(name) = expectString("term.case.alt.name", nameSexpr)
+      else! @Err(e) => Err(e) in
+    let @Ok(uid) = expectOptString("term.case.alt.unique-id", uidSexpr)
+      else! @Err(e) => Err(e) in
+    let @Ok(binders) = decodeOptStringList(
+      "term.case.alt.binders",
+      bindersSexpr
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(body) = decodeErasedTerm(bodySexpr) else! @Err(e) => Err(e) in
+    Ok({
+      tag = tag,
+      ctorName = name,
+      ctorUniqueId = uid,
+      binders = binders,
+      body = body
+    })
 
   decodeRecEntry: Sexpr -> Result(ErasedRecEntry, DecodeErr)
   decodeRecEntry <- sexpr =>
-    match (expectTaggedArgs("term.rec-group.entry", ":rec-entry", sexpr)) {
-      @Err(e) => Err(e),
-      @Ok(@Cons(nameSexpr, @Cons(bodySexpr, @Nil))) =>
-        match (expectString("term.rec-group.entry.name", nameSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(name) =>
-            match (decodeErasedTerm(bodySexpr)) {
-              @Err(e) => Err(e),
-              @Ok(body) => Ok({ name = name, body = body })
-            }
-        },
-      @Ok(_) =>
-        Err(
-          UnexpectedForm(
-            "term.rec-group.entry",
-            "(:rec-entry name body)",
-            sexpr
-          )
-        )
-    }
+    let @Ok(args) = expectTaggedArgs(
+      "term.rec-group.entry",
+      ":rec-entry",
+      sexpr
+    )
+      else! @Err(e) => Err(e) in
+    let @[nameSexpr, bodySexpr] = args
+      else Err(
+        UnexpectedForm("term.rec-group.entry", "(:rec-entry name body)", sexpr)
+      ) in
+    let @Ok(name) = expectString("term.rec-group.entry.name", nameSexpr)
+      else! @Err(e) => Err(e) in
+    let @Ok(body) = decodeErasedTerm(bodySexpr) else! @Err(e) => Err(e) in
+    Ok({ name = name, body = body })
 
   decodeErasedTerm: Sexpr -> Result(ErasedTerm, DecodeErr)
   decodeErasedTerm <- sexpr =>
     match (sexpr) {
-      @SList(@Cons(@Sym(":var"), @Cons(idxSexpr, @Nil))) =>
-        match (expectInt("term.var.index", idxSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(idx) => Ok(EVar(idx))
-        },
-      @SList(@Cons(@Sym(":global"), @Cons(idSexpr, @Nil))) =>
-        match (expectString("term.global.id", idSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(id) => Ok(EGlobal(id))
-        },
+      @SList(@[@Sym(":var"), idxSexpr]) =>
+        let @Ok(idx) = expectInt("term.var.index", idxSexpr)
+          else! @Err(e) => Err(e) in
+        Ok(EVar(idx)),
+      @SList(@[@Sym(":global"), idSexpr]) =>
+        let @Ok(id) = expectString("term.global.id", idSexpr)
+          else! @Err(e) => Err(e) in
+        Ok(EGlobal(id)),
+      @SList(@[@Sym(":literal"), kindSexpr, valSexpr]) =>
+        let @Ok(kind) = expectSym("term.literal.kind", kindSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(val) = decodeLiteralVal(kind, valSexpr)
+          else! @Err(e) => Err(e) in
+        Ok(ELiteral(kind, val)),
       @SList(
-        @Cons(@Sym(":literal"), @Cons(kindSexpr, @Cons(valSexpr, @Nil)))
-      ) =>
-        match (expectSym("term.literal.kind", kindSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(kind) =>
-            match (decodeLiteralVal(kind, valSexpr)) {
-              @Err(e) => Err(e),
-              @Ok(val) => Ok(ELiteral(kind, val))
-            }
-        },
-      @SList(
-        @Cons(
+        @[
           @Sym(":lam"),
-          @Cons(
-            nameSexpr,
-            @Cons(
-              paramsSexpr,
-              @Cons(wfSexpr, @Cons(implicitSexpr, @Cons(bodySexpr, @Nil)))
-            )
-          )
+          nameSexpr,
+          paramsSexpr,
+          wfSexpr,
+          implicitSexpr,
+          bodySexpr
+        ]
+      ) =>
+        let @Ok(name) = expectOptString("term.lam.name", nameSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(params) = decodeOptStringList("term.lam.params", paramsSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(wfStep) = expectBool("term.lam.wf-step-p", wfSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(implicitWrapper) = expectBool(
+          "term.lam.implicit-wrapper-p",
+          implicitSexpr
         )
-      ) =>
-        match (expectOptString("term.lam.name", nameSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(name) =>
-            match (decodeOptStringList("term.lam.params", paramsSexpr)) {
-              @Err(e) => Err(e),
-              @Ok(params) =>
-                match (expectBool("term.lam.wf-step-p", wfSexpr)) {
-                  @Err(e) => Err(e),
-                  @Ok(wfStep) =>
-                    match (
-                      expectBool("term.lam.implicit-wrapper-p", implicitSexpr)
-                    ) {
-                      @Err(e) => Err(e),
-                      @Ok(implicitWrapper) =>
-                        match (decodeErasedTerm(bodySexpr)) {
-                          @Err(e) => Err(e),
-                          @Ok(body) =>
-                            Ok(
-                              ELam(name, params, wfStep, implicitWrapper, body)
-                            )
-                        }
-                    }
-                }
-            }
-        },
-      @SList(@Cons(@Sym(":app"), @Cons(fnSexpr, @Cons(argsSexpr, @Nil)))) =>
-        match (decodeErasedTerm(fnSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(fn) =>
-            match (expectList("term.app.args", argsSexpr)) {
-              @Err(e) => Err(e),
-              @Ok(argItems) =>
-                match (decodeTermListLoop(argItems, Nil)) {
-                  @Err(e) => Err(e),
-                  @Ok(args) => Ok(EApp(fn, args))
-                }
-            }
-        },
-      @SList(@Cons(@Sym(":record"), @Cons(entriesSexpr, @Nil))) =>
-        match (expectList("term.record.entries", entriesSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(entryItems) =>
-            match (decodeTermListLoop(entryItems, Nil)) {
-              @Err(e) => Err(e),
-              @Ok(entries) => Ok(ERecord(entries))
-            }
-        },
-      @SList(
-        @Cons(
-          @Sym(":proj"),
-          @Cons(objSexpr, @Cons(slotSexpr, @Cons(keySexpr, @Nil)))
-        )
-      ) =>
-        match (decodeErasedTerm(objSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(obj) =>
-            match (expectInt("term.proj.slot", slotSexpr)) {
-              @Err(e) => Err(e),
-              @Ok(slot) =>
-                match (expectString("term.proj.key", keySexpr)) {
-                  @Err(e) => Err(e),
-                  @Ok(key) => Ok(EProj(obj, slot, key))
-                }
-            }
-        },
-      @SList(
-        @Cons(
-          @Sym(":let"),
-          @Cons(
-            binderSexpr,
-            @Cons(relSexpr, @Cons(valSexpr, @Cons(bodySexpr, @Nil)))
-          )
-        )
-      ) =>
-        match (expectOptString("term.let.binder", binderSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(binder) =>
-            match (expectBool("term.let.release-p", relSexpr)) {
-              @Err(e) => Err(e),
-              @Ok(rel) =>
-                match (decodeErasedTerm(valSexpr)) {
-                  @Err(e) => Err(e),
-                  @Ok(val) =>
-                    match (decodeErasedTerm(bodySexpr)) {
-                      @Err(e) => Err(e),
-                      @Ok(body) => Ok(ELet(binder, rel, val, body))
-                    }
-                }
-            }
-        },
-      @SList(
-        @Cons(@Sym(":release"), @Cons(idxSexpr, @Cons(bodySexpr, @Nil)))
-      ) =>
-        match (expectInt("term.release.index", idxSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(idx) =>
-            match (decodeErasedTerm(bodySexpr)) {
-              @Err(e) => Err(e),
-              @Ok(body) => Ok(ERelease(idx, body))
-            }
-        },
-      @SList(
-        @Cons(
-          @Sym(":ctor"),
-          @Cons(
-            tagSexpr,
-            @Cons(nameSexpr, @Cons(uidSexpr, @Cons(argsSexpr, @Nil)))
-          )
-        )
-      ) =>
-        match (decodeCtorTag("term.ctor.tag", tagSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(tag) =>
-            match (expectString("term.ctor.name", nameSexpr)) {
-              @Err(e) => Err(e),
-              @Ok(name) =>
-                match (expectOptString("term.ctor.unique-id", uidSexpr)) {
-                  @Err(e) => Err(e),
-                  @Ok(uid) =>
-                    match (expectList("term.ctor.args", argsSexpr)) {
-                      @Err(e) => Err(e),
-                      @Ok(argItems) =>
-                        match (decodeTermListLoop(argItems, Nil)) {
-                          @Err(e) => Err(e),
-                          @Ok(args) => Ok(ECtor(tag, name, uid, args))
-                        }
-                    }
-                }
-            }
-        },
-      @SList(@Cons(@Sym(":case"), @Cons(scrutSexpr, @Cons(altsSexpr, @Nil)))) =>
-        match (decodeErasedTerm(scrutSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(scrut) =>
-            match (expectList("term.case.alts", altsSexpr)) {
-              @Err(e) => Err(e),
-              @Ok(altItems) =>
-                match (decodeAltListLoop(altItems, Nil)) {
-                  @Err(e) => Err(e),
-                  @Ok(alts) => Ok(ECase(scrut, alts))
-                }
-            }
-        },
-      @SList(@Cons(@Sym(":rec-group"), @Cons(entriesSexpr, @Nil))) =>
-        match (expectList("term.rec-group.entries", entriesSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(entryItems) =>
-            match (decodeRecEntryListLoop(entryItems, Nil)) {
-              @Err(e) => Err(e),
-              @Ok(entries) => Ok(ERecGroup(entries))
-            }
-        },
-      @SList(
-        @Cons(
-          @Sym(":wf-rec"),
-          @Cons(nameSexpr, @Cons(stepSexpr, @Cons(indicesSexpr, @Nil)))
-        )
-      ) =>
-        match (expectOptString("term.wf-rec.name", nameSexpr)) {
-          @Err(e) => Err(e),
-          @Ok(name) =>
-            match (decodeErasedTerm(stepSexpr)) {
-              @Err(e) => Err(e),
-              @Ok(step) =>
-                match (expectList("term.wf-rec.indices", indicesSexpr)) {
-                  @Err(e) => Err(e),
-                  @Ok(indexItems) =>
-                    match (decodeTermListLoop(indexItems, Nil)) {
-                      @Err(e) => Err(e),
-                      @Ok(indices) => Ok(EWfRec(name, step, indices))
-                    }
-                }
-            }
-        },
-      @SList(@Cons(@Sym(tag), _)) =>
+          else! @Err(e) => Err(e) in
+        let @Ok(body) = decodeErasedTerm(bodySexpr) else! @Err(e) => Err(e) in
+        Ok(ELam(name, params, wfStep, implicitWrapper, body)),
+      @SList(@[@Sym(":app"), fnSexpr, argsSexpr]) =>
+        let @Ok(fn) = decodeErasedTerm(fnSexpr) else! @Err(e) => Err(e) in
+        let @Ok(argItems) = expectList("term.app.args", argsSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(args) = decodeTermListLoop(argItems, Nil)
+          else! @Err(e) => Err(e) in
+        Ok(EApp(fn, args)),
+      @SList(@[@Sym(":record"), entriesSexpr]) =>
+        let @Ok(entryItems) = expectList("term.record.entries", entriesSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(entries) = decodeTermListLoop(entryItems, Nil)
+          else! @Err(e) => Err(e) in
+        Ok(ERecord(entries)),
+      @SList(@[@Sym(":proj"), objSexpr, slotSexpr, keySexpr]) =>
+        let @Ok(obj) = decodeErasedTerm(objSexpr) else! @Err(e) => Err(e) in
+        let @Ok(slot) = expectInt("term.proj.slot", slotSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(key) = expectString("term.proj.key", keySexpr)
+          else! @Err(e) => Err(e) in
+        Ok(EProj(obj, slot, key)),
+      @SList(@[@Sym(":let"), binderSexpr, relSexpr, valSexpr, bodySexpr]) =>
+        let @Ok(binder) = expectOptString("term.let.binder", binderSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(rel) = expectBool("term.let.release-p", relSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(val) = decodeErasedTerm(valSexpr) else! @Err(e) => Err(e) in
+        let @Ok(body) = decodeErasedTerm(bodySexpr) else! @Err(e) => Err(e) in
+        Ok(ELet(binder, rel, val, body)),
+      @SList(@[@Sym(":release"), idxSexpr, bodySexpr]) =>
+        let @Ok(idx) = expectInt("term.release.index", idxSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(body) = decodeErasedTerm(bodySexpr) else! @Err(e) => Err(e) in
+        Ok(ERelease(idx, body)),
+      @SList(@[@Sym(":ctor"), tagSexpr, nameSexpr, uidSexpr, argsSexpr]) =>
+        let @Ok(tag) = decodeCtorTag("term.ctor.tag", tagSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(name) = expectString("term.ctor.name", nameSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(uid) = expectOptString("term.ctor.unique-id", uidSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(argItems) = expectList("term.ctor.args", argsSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(args) = decodeTermListLoop(argItems, Nil)
+          else! @Err(e) => Err(e) in
+        Ok(ECtor(tag, name, uid, args)),
+      @SList(@[@Sym(":case"), scrutSexpr, altsSexpr]) =>
+        let @Ok(scrut) = decodeErasedTerm(scrutSexpr) else! @Err(e) => Err(e) in
+        let @Ok(altItems) = expectList("term.case.alts", altsSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(alts) = decodeAltListLoop(altItems, Nil)
+          else! @Err(e) => Err(e) in
+        Ok(ECase(scrut, alts)),
+      @SList(@[@Sym(":rec-group"), entriesSexpr]) =>
+        let @Ok(entryItems) = expectList("term.rec-group.entries", entriesSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(entries) = decodeRecEntryListLoop(entryItems, Nil)
+          else! @Err(e) => Err(e) in
+        Ok(ERecGroup(entries)),
+      @SList(@[@Sym(":wf-rec"), nameSexpr, stepSexpr, indicesSexpr]) =>
+        let @Ok(name) = expectOptString("term.wf-rec.name", nameSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(step) = decodeErasedTerm(stepSexpr) else! @Err(e) => Err(e) in
+        let @Ok(indexItems) = expectList("term.wf-rec.indices", indicesSexpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(indices) = decodeTermListLoop(indexItems, Nil)
+          else! @Err(e) => Err(e) in
+        Ok(EWfRec(name, step, indices)),
+      @SList(@[@Sym(tag), ..._]) =>
         if tag == ":var"
           || tag == ":global"
           || tag == ":literal"
@@ -989,53 +684,30 @@ mutual {
 
 decodeDef: Sexpr -> Result(ErasedDef, DecodeErr)
 decodeDef = sexpr =>
-  match (expectTaggedArgs("def", ":def", sexpr)) {
-    @Err(e) => Err(e),
-    @Ok(
-      @Cons(
-        idSexpr,
-        @Cons(multForm, @Cons(sigHintSexpr, @Cons(bodySexpr, @Nil)))
-      )
-    ) =>
-      match (expectString("def.id", idSexpr)) {
-        @Err(e) => Err(e),
-        @Ok(id) =>
-          match (expectTaggedArgs("def.mult", ":mult", multForm)) {
-            @Err(e) => Err(e),
-            @Ok(@Cons(multSexpr, @Nil)) =>
-              match (decodeMultHint("def.mult", multSexpr)) {
-                @Err(e) => Err(e),
-                @Ok(mult) =>
-                  match (decodeSigHint(sigHintSexpr)) {
-                    @Err(e) => Err(e),
-                    @Ok(sigHint) =>
-                      match (decodeErasedTerm(bodySexpr)) {
-                        @Err(e) => Err(e),
-                        @Ok(body) =>
-                          Ok({
-                            id = id,
-                            mult = mult,
-                            sigHint = sigHint,
-                            body = body
-                          })
-                      }
-                  }
-              },
-            @Ok(_) =>
-              Err(UnexpectedForm("def.mult", "(:mult mult-kw)", multForm))
-          }
-      },
-    @Ok(_) =>
-      Err(UnexpectedForm("def", "(:def id (:mult mult) sig-hint body)", sexpr))
-  }
+  let @Ok(args) = expectTaggedArgs("def", ":def", sexpr)
+    else! @Err(e) => Err(e) in
+  let @[idSexpr, multForm, sigHintSexpr, bodySexpr] = args
+    else Err(
+      UnexpectedForm("def", "(:def id (:mult mult) sig-hint body)", sexpr)
+    ) in
+  let @Ok(id) = expectString("def.id", idSexpr) else! @Err(e) => Err(e) in
+  let @Ok(multArgs) = expectTaggedArgs("def.mult", ":mult", multForm)
+    else! @Err(e) => Err(e) in
+  let @[multSexpr] = multArgs
+    else Err(UnexpectedForm("def.mult", "(:mult mult-kw)", multForm)) in
+  let @Ok(mult) = decodeMultHint("def.mult", multSexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(sigHint) = decodeSigHint(sigHintSexpr) else! @Err(e) => Err(e) in
+  let @Ok(body) = decodeErasedTerm(bodySexpr) else! @Err(e) => Err(e) in
+  Ok({ id = id, mult = mult, sigHint = sigHint, body = body })
 
 findField: (List(Sexpr), String) -> Result(Maybe(Sexpr), DecodeErr)
 findField <- (fields, key) =>
   match (fields) {
-    @Nil => Ok(None),
-    @Cons(field, rest) =>
+    @[] => Ok(None),
+    @[field, ...rest] =>
       match (field) {
-        @SList(@Cons(@Sym(head), @Cons(val, @Nil))) =>
+        @SList(@[@Sym(head), val]) =>
           if head == key then Ok(Some(val)) else findField(rest, key),
         other => Err(UnexpectedForm("program.field", "(key value)", other))
       }
@@ -1043,11 +715,9 @@ findField <- (fields, key) =>
 
 requireField: (List(Sexpr), String) -> Result(Sexpr, DecodeErr)
 requireField = (fields, key) =>
-  match (findField(fields, key)) {
-    @Err(e) => Err(e),
-    @Ok(@None) => Err(MissingField(key)),
-    @Ok(@Some(val)) => Ok(val)
-  }
+  let @Ok(opt) = findField(fields, key) else! @Err(e) => Err(e) in
+  let @Some(val) = opt else Err(MissingField(key)) in
+  Ok(val)
 
 decodeOptEntryKind: Maybe(Sexpr) -> Result(Maybe(EntryKind), DecodeErr)
 decodeOptEntryKind =
@@ -1056,157 +726,59 @@ decodeOptEntryKind =
 
 decodeErasedProgram: Sexpr -> Result(ErasedProgram, DecodeErr)
 decodeErasedProgram = sexpr =>
-  match (expectTaggedArgs("program", ":erased-program", sexpr)) {
-    @Err(e) => Err(e),
-    @Ok(fields) =>
-      match (requireField(fields, ":version")) {
-        @Err(e) => Err(e),
-        @Ok(verSexpr) =>
-          match (expectInt("program.version", verSexpr)) {
-            @Err(e) => Err(e),
-            @Ok(version) =>
-              if version != 1 then
-                Err(UnsupportedVersion(version))
-              else
-                match (requireField(fields, ":entry")) {
-                  @Err(e) => Err(e),
-                  @Ok(entrySexpr) =>
-                    match (expectOptString("program.entry", entrySexpr)) {
-                      @Err(e) => Err(e),
-                      @Ok(entry) =>
-                        match (findField(fields, ":entry-kind")) {
-                          @Err(e) => Err(e),
-                          @Ok(entryKindField) =>
-                            match (decodeOptEntryKind(entryKindField)) {
-                              @Err(e) => Err(e),
-                              @Ok(entryKind) =>
-                                match (requireField(fields, ":oracles")) {
-                                  @Err(e) => Err(e),
-                                  @Ok(oraclesSexpr) =>
-                                    match (
-                                      expectList(
-                                        "program.oracles",
-                                        oraclesSexpr
-                                      )
-                                    ) {
-                                      @Err(e) => Err(e),
-                                      @Ok(oracleItems) =>
-                                        match (
-                                          decodeList(oracleItems, decodeOracle)
-                                        ) {
-                                          @Err(e) => Err(e),
-                                          @Ok(oracles) =>
-                                            match (
-                                              requireField(fields, ":ffi")
-                                            ) {
-                                              @Err(e) => Err(e),
-                                              @Ok(ffiSexpr) =>
-                                                match (
-                                                  expectList(
-                                                    "program.ffi",
-                                                    ffiSexpr
-                                                  )
-                                                ) {
-                                                  @Err(e) => Err(e),
-                                                  @Ok(ffi) =>
-                                                    match (
-                                                      requireField(
-                                                        fields,
-                                                        ":layouts"
-                                                      )
-                                                    ) {
-                                                      @Err(e) => Err(e),
-                                                      @Ok(layoutsSexpr) =>
-                                                        match (
-                                                          expectList(
-                                                            "program.layouts",
-                                                            layoutsSexpr
-                                                          )
-                                                        ) {
-                                                          @Err(e) => Err(e),
-                                                          @Ok(layoutItems) =>
-                                                            match (
-                                                              decodeList(
-                                                                layoutItems,
-                                                                decodeLayoutDef
-                                                              )
-                                                            ) {
-                                                              @Err(e) => Err(e),
-                                                              @Ok(layouts) =>
-                                                                match (
-                                                                  requireField(
-                                                                    fields,
-                                                                    ":definitions"
-                                                                  )
-                                                                ) {
-                                                                  @Err(e) =>
-                                                                    Err(e),
-                                                                  @Ok(
-                                                                    defsSexpr
-                                                                  ) =>
-                                                                    match (
-                                                                      expectList(
-                                                                        "program.definitions",
-                                                                        defsSexpr
-                                                                      )
-                                                                    ) {
-                                                                      @Err(e) =>
-                                                                        Err(e),
-                                                                      @Ok(
-                                                                        defItems
-                                                                      ) =>
-                                                                        match (
-                                                                          decodeList(
-                                                                            defItems,
-                                                                            decodeDef
-                                                                          )
-                                                                        ) {
-                                                                          @Err(
-                                                                            e
-                                                                          ) =>
-                                                                            Err(
-                                                                              e
-                                                                            ),
-                                                                          @Ok(
-                                                                            defs
-                                                                          ) =>
-                                                                            Ok({
-                                                                              version = version,
-                                                                              entry = entry,
-                                                                              entryKind = entryKind,
-                                                                              oracles = oracles,
-                                                                              ffi = ffi,
-                                                                              layouts = layouts,
-                                                                              definitions = defs
-                                                                            })
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-          }
-      }
-  }
+  let @Ok(fields) = expectTaggedArgs("program", ":erased-program", sexpr)
+    else! @Err(e) => Err(e) in
+  let @Ok(verSexpr) = requireField(fields, ":version")
+    else! @Err(e) => Err(e) in
+  let @Ok(version) = expectInt("program.version", verSexpr)
+    else! @Err(e) => Err(e) in
+  if version != 1 then
+    Err(UnsupportedVersion(version))
+  else
+    let @Ok(entrySexpr) = requireField(fields, ":entry")
+      else! @Err(e) => Err(e) in
+    let @Ok(entry) = expectOptString("program.entry", entrySexpr)
+      else! @Err(e) => Err(e) in
+    let @Ok(entryKindField) = findField(fields, ":entry-kind")
+      else! @Err(e) => Err(e) in
+    let @Ok(entryKind) = decodeOptEntryKind(entryKindField)
+      else! @Err(e) => Err(e) in
+    let @Ok(oraclesSexpr) = requireField(fields, ":oracles")
+      else! @Err(e) => Err(e) in
+    let @Ok(oracleItems) = expectList("program.oracles", oraclesSexpr)
+      else! @Err(e) => Err(e) in
+    let @Ok(oracles) = decodeList(oracleItems, decodeOracle)
+      else! @Err(e) => Err(e) in
+    let @Ok(ffiSexpr) = requireField(fields, ":ffi") else! @Err(e) => Err(e) in
+    let @Ok(ffi) = expectList("program.ffi", ffiSexpr)
+      else! @Err(e) => Err(e) in
+    let @Ok(layoutsSexpr) = requireField(fields, ":layouts")
+      else! @Err(e) => Err(e) in
+    let @Ok(layoutItems) = expectList("program.layouts", layoutsSexpr)
+      else! @Err(e) => Err(e) in
+    let @Ok(layouts) = decodeList(layoutItems, decodeLayoutDef)
+      else! @Err(e) => Err(e) in
+    let @Ok(defsSexpr) = requireField(fields, ":definitions")
+      else! @Err(e) => Err(e) in
+    let @Ok(defItems) = expectList("program.definitions", defsSexpr)
+      else! @Err(e) => Err(e) in
+    let @Ok(defs) = decodeList(defItems, decodeDef) else! @Err(e) => Err(e) in
+    Ok({
+      version = version,
+      entry = entry,
+      entryKind = entryKind,
+      oracles = oracles,
+      ffi = ffi,
+      layouts = layouts,
+      definitions = defs
+    })
 
 decodeErasedSource: String -> Result(ErasedProgram, String)
 decodeErasedSource = source =>
-  match (parseSexpr(source)) {
-    @Err(parseErr) => Err(show(parseErr)),
-    @Ok(sexpr) =>
-      match (decodeErasedProgram(sexpr)) {
-        @Err(decErr) => Err(show(decErr)),
-        @Ok(program) => Ok(program)
-      }
-  }
+  let @Ok(sexpr) = parseSexpr(source)
+    else! @Err(parseErr) => Err(show(parseErr)) in
+  let @Ok(program) = decodeErasedProgram(sexpr)
+    else! @Err(decErr) => Err(show(decErr)) in
+  Ok(program)
 
 export { DecodeErr, decodeErasedProgram, decodeErasedSource }

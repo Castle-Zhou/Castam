@@ -33,21 +33,17 @@ fail = msg => expectEq(msg, "ok")
 
 expectOkProgram: (String, ErasedProgram -> TestResult) -> TestResult
 expectOkProgram = (src, check) =>
-  match (decodeErasedSource(src)) {
-    @Ok(prog) => check(prog),
-    @Err(msg) => fail("unexpected decode error: " + msg)
-  }
+  let @Ok(prog) = decodeErasedSource(src)
+    else! @Err(msg) => fail("unexpected decode error: " + msg) in
+  check(prog)
 
 expectErrDecode: (String, DecodeErr -> Bool) -> TestResult
 expectErrDecode = (src, pred) =>
-  match (parseSexpr(src)) {
-    @Err(e) => fail("unexpected parse error: " + show(e)),
-    @Ok(sexpr) =>
-      match (decodeErasedProgram(sexpr)) {
-        @Ok(_) => fail("expected decode error, got Ok"),
-        @Err(err) => expectEq(pred(err), True)
-      }
-  }
+  let @Ok(sexpr) = parseSexpr(src)
+    else! @Err(e) => fail("unexpected parse error: " + show(e)) in
+  let @Err(err) = decodeErasedProgram(sexpr)
+    else! @Ok(_) => fail("expected decode error, got Ok") in
+  expectEq(pred(err), True)
 
 entryKindTag: Maybe(EntryKind) -> String
 entryKindTag =
@@ -125,10 +121,9 @@ withSingleDef = (body, check) =>
   expectOkProgram(
     src,
     prog =>
-      match (prog.definitions) {
-        @Cons(d, @Nil) => check(d.body),
-        _ => fail("expected exactly one definition")
-      }
+      let @[d] = prog.definitions
+        else fail("expected exactly one definition") in
+      check(d.body)
   )
 
 tests: List(Test) = [
@@ -190,18 +185,13 @@ tests: List(Test) = [
           test(
             "direct decodeErasedProgram via parseSexpr",
             () =>
-              match (
-                parseSexpr(
-                  "(:erased-program (:version 1) (:entry \"m:f\") (:entry-kind :zero) (:oracles nil) (:ffi nil) (:layouts nil) (:definitions nil))"
-                )
-              ) {
-                @Err(e) => fail("parse failed: " + show(e)),
-                @Ok(sexpr) =>
-                  match (decodeErasedProgram(sexpr)) {
-                    @Err(e) => fail("decode failed: " + show(e)),
-                    @Ok(p) => expectEq(maybeStrTag(p.entry), "some:m:f")
-                  }
-              }
+              let @Ok(sexpr) = parseSexpr(
+                "(:erased-program (:version 1) (:entry \"m:f\") (:entry-kind :zero) (:oracles nil) (:ffi nil) (:layouts nil) (:definitions nil))"
+              )
+                else! @Err(e) => fail("parse failed: " + show(e)) in
+              let @Ok(p) = decodeErasedProgram(sexpr)
+                else! @Err(e) => fail("decode failed: " + show(e)) in
+              expectEq(maybeStrTag(p.entry), "some:m:f")
           )
         ]
       ),
@@ -214,21 +204,19 @@ tests: List(Test) = [
               expectOkProgram(
                 "(:erased-program (:version 1) (:entry nil) (:entry-kind nil) (:oracles ((:oracle \"std:addInt\" 2 nil) (:oracle \"std:addFloat\" 2 :float) (:oracle \"std:opaque\" nil :string))) (:ffi nil) (:layouts nil) (:definitions nil))",
                 p =>
-                  match (p.oracles) {
-                    @Cons(o0, @Cons(o1, @Cons(o2, @Nil))) =>
-                      expectAll([
-                        expectEq(o0.id, "std:addInt"),
-                        expectEq(maybeIntTag(o0.arity), "some:2"),
-                        expectEq(maybeStrTag(o0.domain), "none"),
-                        expectEq(o1.id, "std:addFloat"),
-                        expectEq(maybeIntTag(o1.arity), "some:2"),
-                        expectEq(maybeStrTag(o1.domain), "some::float"),
-                        expectEq(o2.id, "std:opaque"),
-                        expectEq(maybeIntTag(o2.arity), "none"),
-                        expectEq(maybeStrTag(o2.domain), "some::string")
-                      ]),
-                    _ => fail("expected 3 oracles")
-                  }
+                  let @[o0, o1, o2] = p.oracles
+                    else fail("expected 3 oracles") in
+                  expectAll([
+                    expectEq(o0.id, "std:addInt"),
+                    expectEq(maybeIntTag(o0.arity), "some:2"),
+                    expectEq(maybeStrTag(o0.domain), "none"),
+                    expectEq(o1.id, "std:addFloat"),
+                    expectEq(maybeIntTag(o1.arity), "some:2"),
+                    expectEq(maybeStrTag(o1.domain), "some::float"),
+                    expectEq(o2.id, "std:opaque"),
+                    expectEq(maybeIntTag(o2.arity), "none"),
+                    expectEq(maybeStrTag(o2.domain), "some::string")
+                  ])
               )
           ),
           test(
@@ -238,118 +226,82 @@ tests: List(Test) = [
               expectOkProgram(
                 src,
                 p =>
-                  match (p.layouts) {
-                    @Cons(
-                      l0,
-                      @Cons(
-                        l1,
-                        @Cons(
-                          l2,
-                          @Cons(l3, @Cons(l4, @Cons(l5, @Cons(l6, @Nil))))
-                        )
-                      )
-                    ) =>
-                      expectAll([
-                        match (l0) {
-                          @ScalarLayout(id, kind, bits, signed, ffi) =>
-                            expectAll([
-                              expectEq(id, "std:Int"),
-                              expectEq(kind, ":integer"),
-                              expectEq(maybeIntTag(bits), "none"),
-                              expectEq(signed, True),
-                              expectEq(maybeStrTag(ffi), "none")
-                            ]),
-                          _ => fail("expected ScalarLayout for std:Int")
-                        },
-                        match (l1) {
-                          @ScalarLayout(id, kind, bits, signed, ffi) =>
-                            expectAll([
-                              expectEq(id, "std:Float"),
-                              expectEq(kind, ":float"),
-                              expectEq(maybeIntTag(bits), "some:64"),
-                              expectEq(signed, False),
-                              expectEq(maybeStrTag(ffi), "some:f64")
-                            ]),
-                          _ => fail("expected ScalarLayout for std:Float")
-                        },
-                        match (l2) {
-                          @ChoiceLayout(id, primKind, ctors) =>
-                            expectAll([
-                              expectEq(id, "std:Nat"),
-                              expectEq(primKindTag(primKind), "nat"),
-                              expectEq(length(ctors), 2)
-                            ]),
-                          _ => fail("expected ChoiceLayout for std:Nat")
-                        },
-                        match (l3) {
-                          @ChoiceLayout(id, primKind, ctors) =>
-                            expectAll([
-                              expectEq(id, "std:Fin"),
-                              expectEq(primKindTag(primKind), "fin"),
-                              expectEq(length(ctors), 1)
-                            ]),
-                          _ => fail("expected ChoiceLayout for std:Fin")
-                        },
-                        match (l4) {
-                          @ChoiceLayout(id, primKind, ctors) =>
-                            match (ctors) {
-                              @Cons(c0, @Cons(c1, @Nil)) =>
-                                expectAll([
-                                  expectEq(id, "std:List"),
-                                  expectEq(primKindTag(primKind), "choice"),
-                                  expectEq(ctorTagStr(c0.tag), "int:1"),
-                                  expectEq(maybeStrTag(c0.uniqueId), "none"),
-                                  expectEq(ctorTagStr(c1.tag), "int:0"),
-                                  match (c1.payloads) {
-                                    @Cons(s0, @Cons(s1, @Nil)) =>
-                                      expectAll([
-                                        expectEq(s0.index, 0),
-                                        expectEq(multTag(s0.mult), "linear"),
-                                        expectEq(reprTag(s0.repr), "poly"),
-                                        expectEq(s1.index, 1),
-                                        expectEq(multTag(s1.mult), "affine"),
-                                        expectEq(
-                                          reprTag(s1.repr),
-                                          "ref:std:List"
-                                        )
-                                      ]),
-                                    _ => fail("expected 2 slots for Cons")
-                                  }
-                                ]),
-                              _ => fail("expected 2 ctors for std:List")
-                            },
-                          _ => fail("expected ChoiceLayout for std:List")
-                        },
-                        match (l5) {
-                          @NewtypeLayout(id, repr) =>
-                            expectAll([
-                              expectEq(id, "m:UserId"),
-                              expectEq(reprTag(repr), "int64")
-                            ]),
-                          _ => fail("expected NewtypeLayout")
-                        },
-                        match (l6) {
-                          @RecordLayout(id, fields) =>
-                            match (fields) {
-                              @Cons(f0, @Cons(f1, @Nil)) =>
-                                expectAll([
-                                  expectEq(id, "std:Pair"),
-                                  expectEq(f0.slot, 0),
-                                  expectEq(f0.name, "first"),
-                                  expectEq(multTag(f0.mult), "default"),
-                                  expectEq(reprTag(f0.repr), "poly"),
-                                  expectEq(f1.slot, 1),
-                                  expectEq(f1.name, "second"),
-                                  expectEq(multTag(f1.mult), "erased"),
-                                  expectEq(reprTag(f1.repr), "string")
-                                ]),
-                              _ => fail("expected 2 fields for std:Pair")
-                            },
-                          _ => fail("expected RecordLayout")
-                        }
-                      ]),
-                    _ => fail("expected 7 layouts")
-                  }
+                  let @[l0, l1, l2, l3, l4, l5, l6] = p.layouts
+                    else fail("expected 7 layouts") in
+                  expectAll([
+                    let @ScalarLayout(id, kind, bits, signed, ffi) = l0
+                      else fail("expected ScalarLayout for std:Int") in
+                    expectAll([
+                      expectEq(id, "std:Int"),
+                      expectEq(kind, ":integer"),
+                      expectEq(maybeIntTag(bits), "none"),
+                      expectEq(signed, True),
+                      expectEq(maybeStrTag(ffi), "none")
+                    ]),
+                    let @ScalarLayout(id, kind, bits, signed, ffi) = l1
+                      else fail("expected ScalarLayout for std:Float") in
+                    expectAll([
+                      expectEq(id, "std:Float"),
+                      expectEq(kind, ":float"),
+                      expectEq(maybeIntTag(bits), "some:64"),
+                      expectEq(signed, False),
+                      expectEq(maybeStrTag(ffi), "some:f64")
+                    ]),
+                    let @ChoiceLayout(id, primKind, ctors) = l2
+                      else fail("expected ChoiceLayout for std:Nat") in
+                    expectAll([
+                      expectEq(id, "std:Nat"),
+                      expectEq(primKindTag(primKind), "nat"),
+                      expectEq(length(ctors), 2)
+                    ]),
+                    let @ChoiceLayout(id, primKind, ctors) = l3
+                      else fail("expected ChoiceLayout for std:Fin") in
+                    expectAll([
+                      expectEq(id, "std:Fin"),
+                      expectEq(primKindTag(primKind), "fin"),
+                      expectEq(length(ctors), 1)
+                    ]),
+                    let @ChoiceLayout(id, primKind, ctors) = l4
+                      else fail("expected ChoiceLayout for std:List") in
+                    let @[c0, c1] = ctors
+                      else fail("expected 2 ctors for std:List") in
+                    let @[s0, s1] = c1.payloads
+                      else fail("expected 2 slots for Cons") in
+                    expectAll([
+                      expectEq(id, "std:List"),
+                      expectEq(primKindTag(primKind), "choice"),
+                      expectEq(ctorTagStr(c0.tag), "int:1"),
+                      expectEq(maybeStrTag(c0.uniqueId), "none"),
+                      expectEq(ctorTagStr(c1.tag), "int:0"),
+                      expectEq(s0.index, 0),
+                      expectEq(multTag(s0.mult), "linear"),
+                      expectEq(reprTag(s0.repr), "poly"),
+                      expectEq(s1.index, 1),
+                      expectEq(multTag(s1.mult), "affine"),
+                      expectEq(reprTag(s1.repr), "ref:std:List")
+                    ]),
+                    let @NewtypeLayout(id, repr) = l5
+                      else fail("expected NewtypeLayout") in
+                    expectAll([
+                      expectEq(id, "m:UserId"),
+                      expectEq(reprTag(repr), "int64")
+                    ]),
+                    let @RecordLayout(id, fields) = l6
+                      else fail("expected RecordLayout") in
+                    let @[f0, f1] = fields
+                      else fail("expected 2 fields for std:Pair") in
+                    expectAll([
+                      expectEq(id, "std:Pair"),
+                      expectEq(f0.slot, 0),
+                      expectEq(f0.name, "first"),
+                      expectEq(multTag(f0.mult), "default"),
+                      expectEq(reprTag(f0.repr), "poly"),
+                      expectEq(f1.slot, 1),
+                      expectEq(f1.name, "second"),
+                      expectEq(multTag(f1.mult), "erased"),
+                      expectEq(reprTag(f1.repr), "string")
+                    ])
+                  ])
               )
           ),
           test(
@@ -359,16 +311,13 @@ tests: List(Test) = [
               expectOkProgram(
                 src,
                 p =>
-                  match (p.definitions) {
-                    @Cons(d, @Nil) =>
-                      expectAll([
-                        expectEq(d.id, "m:f"),
-                        expectEq(multTag(d.mult), "linear"),
-                        expectEq(length(d.sigHint.params), 26),
-                        expectEq(reprTag(d.sigHint.result), "ref:m:T")
-                      ]),
-                    _ => fail("expected 1 def")
-                  }
+                  let @[d] = p.definitions else fail("expected 1 def") in
+                  expectAll([
+                    expectEq(d.id, "m:f"),
+                    expectEq(multTag(d.mult), "linear"),
+                    expectEq(length(d.sigHint.params), 26),
+                    expectEq(reprTag(d.sigHint.result), "ref:m:T")
+                  ])
               )
           )
         ]
@@ -492,28 +441,21 @@ tests: List(Test) = [
                 withSingleDef(
                   "(:lam \"m:id\" (\"x\" nil) t nil (:var 1))",
                   @ELam(name, params, wfStep, implicitWrapper, body) =>
+                    let @EVar(i) = body else fail("expected EVar body") in
                     expectAll([
                       expectEq(maybeStrTag(name), "some:m:id"),
                       expectEq(length(params), 2),
                       expectEq(wfStep, True),
                       expectEq(implicitWrapper, False),
-                      match (body) {
-                        @EVar(i) => expectEq(i, 1),
-                        _ => fail("expected EVar body")
-                      }
+                      expectEq(i, 1)
                     ])
                   <| _ => fail("expected ELam")
                 ),
                 withSingleDef(
                   "(:app (:global \"m:f\") ((:var 0) (:var 1)))",
                   @EApp(fn, args) =>
-                    expectAll([
-                      match (fn) {
-                        @EGlobal(id) => expectEq(id, "m:f"),
-                        _ => fail("expected EGlobal fn")
-                      },
-                      expectEq(length(args), 2)
-                    ])
+                    let @EGlobal(id) = fn else fail("expected EGlobal fn") in
+                    expectAll([expectEq(id, "m:f"), expectEq(length(args), 2)])
                   <| _ => fail("expected EApp")
                 ),
                 withSingleDef(
@@ -524,11 +466,9 @@ tests: List(Test) = [
                 withSingleDef(
                   "(:proj (:global \"std:Prim\") 76 \"osPrint\")",
                   @EProj(obj, slot, key) =>
+                    let @EGlobal(id) = obj else fail("expected EGlobal obj") in
                     expectAll([
-                      match (obj) {
-                        @EGlobal(id) => expectEq(id, "std:Prim"),
-                        _ => fail("expected EGlobal obj")
-                      },
+                      expectEq(id, "std:Prim"),
                       expectEq(slot, 76),
                       expectEq(key, "osPrint")
                     ])
@@ -543,17 +483,13 @@ tests: List(Test) = [
                 withSingleDef(
                   "(:let \"x\" t (:var 0) (:var 0))",
                   @ELet(binder, rel, val, body) =>
+                    let @EVar(vi) = val else fail("expected EVar val") in
+                    let @EVar(bi) = body else fail("expected EVar body") in
                     expectAll([
                       expectEq(maybeStrTag(binder), "some:x"),
                       expectEq(rel, True),
-                      match (val) {
-                        @EVar(i) => expectEq(i, 0),
-                        _ => fail("expected EVar val")
-                      },
-                      match (body) {
-                        @EVar(i) => expectEq(i, 0),
-                        _ => fail("expected EVar body")
-                      }
+                      expectEq(vi, 0),
+                      expectEq(bi, 0)
                     ])
                   <| _ => fail("expected ELet")
                 ),
@@ -569,13 +505,8 @@ tests: List(Test) = [
                 withSingleDef(
                   "(:release 2 (:var 0))",
                   @ERelease(idx, body) =>
-                    expectAll([
-                      expectEq(idx, 2),
-                      match (body) {
-                        @EVar(i) => expectEq(i, 0),
-                        _ => fail("expected EVar body")
-                      }
-                    ])
+                    let @EVar(i) = body else fail("expected EVar body") in
+                    expectAll([expectEq(idx, 2), expectEq(i, 0)])
                   <| _ => fail("expected ERelease")
                 )
               ])
@@ -620,28 +551,18 @@ tests: List(Test) = [
                 withSingleDef(
                   "(:case (:var 0) ((:alt \"std:True\" \"True\" \"std:True\" nil (:literal :integer (:scalar 1))) (:alt 0 \"Other\" nil (\"a\" nil) (:var 0))))",
                   @ECase(scrut, alts) =>
+                    let @EVar(i) = scrut else fail("expected EVar scrut") in
+                    let @[a0, a1] = alts else fail("expected 2 alts") in
                     expectAll([
-                      match (scrut) {
-                        @EVar(i) => expectEq(i, 0),
-                        _ => fail("expected EVar scrut")
-                      },
-                      match (alts) {
-                        @Cons(a0, @Cons(a1, @Nil)) =>
-                          expectAll([
-                            expectEq(ctorTagStr(a0.tag), "str:std:True"),
-                            expectEq(a0.ctorName, "True"),
-                            expectEq(
-                              maybeStrTag(a0.ctorUniqueId),
-                              "some:std:True"
-                            ),
-                            expectEq(length(a0.binders), 0),
-                            expectEq(ctorTagStr(a1.tag), "int:0"),
-                            expectEq(a1.ctorName, "Other"),
-                            expectEq(maybeStrTag(a1.ctorUniqueId), "none"),
-                            expectEq(length(a1.binders), 2)
-                          ]),
-                        _ => fail("expected 2 alts")
-                      }
+                      expectEq(i, 0),
+                      expectEq(ctorTagStr(a0.tag), "str:std:True"),
+                      expectEq(a0.ctorName, "True"),
+                      expectEq(maybeStrTag(a0.ctorUniqueId), "some:std:True"),
+                      expectEq(length(a0.binders), 0),
+                      expectEq(ctorTagStr(a1.tag), "int:0"),
+                      expectEq(a1.ctorName, "Other"),
+                      expectEq(maybeStrTag(a1.ctorUniqueId), "none"),
+                      expectEq(length(a1.binders), 2)
                     ])
                   <| _ => fail("expected ECase")
                 )
@@ -654,25 +575,21 @@ tests: List(Test) = [
                 withSingleDef(
                   "(:rec-group ((:rec-entry \"even\" (:var 0)) (:rec-entry \"odd\" (:var 1))))",
                   @ERecGroup(entries) =>
-                    match (entries) {
-                      @Cons(e0, @Cons(e1, @Nil)) =>
-                        expectAll([
-                          expectEq(e0.name, "even"),
-                          expectEq(e1.name, "odd")
-                        ]),
-                      _ => fail("expected 2 rec entries")
-                    }
+                    let @[e0, e1] = entries
+                      else fail("expected 2 rec entries") in
+                    expectAll([
+                      expectEq(e0.name, "even"),
+                      expectEq(e1.name, "odd")
+                    ])
                   <| _ => fail("expected ERecGroup")
                 ),
                 withSingleDef(
                   "(:wf-rec \"std:measureRec\" (:var 1) ((:var 0)))",
                   @EWfRec(name, step, indices) =>
+                    let @EVar(i) = step else fail("expected EVar step") in
                     expectAll([
                       expectEq(maybeStrTag(name), "some:std:measureRec"),
-                      match (step) {
-                        @EVar(i) => expectEq(i, 1),
-                        _ => fail("expected EVar step")
-                      },
+                      expectEq(i, 1),
                       expectEq(length(indices), 1)
                     ])
                   <| _ => fail("expected EWfRec")

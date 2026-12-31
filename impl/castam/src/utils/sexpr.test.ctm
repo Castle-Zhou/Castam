@@ -119,24 +119,19 @@ tests: List(Test) = [
           test(
             "tokenize tracks line and col",
             () =>
-              match (tokenize("(:var\n  0)")) {
-                @Ok(toks) =>
-                  match (toks) {
-                    @Cons(t0, @Cons(t1, @Cons(t2, @Cons(t3, @Nil)))) =>
-                      expectAll([
-                        expectEq(t0.line, 1),
-                        expectEq(t0.col, 1),
-                        expectEq(t1.line, 1),
-                        expectEq(t1.col, 2),
-                        expectEq(t2.line, 2),
-                        expectEq(t2.col, 3),
-                        expectEq(t3.line, 2),
-                        expectEq(t3.col, 4)
-                      ]),
-                    _ => expectEq(length(toks), 4)
-                  },
-                @Err(e) => expectEq("ERR: " + show(e), "ok")
-              }
+              let @Ok(toks) = tokenize("(:var\n  0)")
+                else! @Err(e) => expectEq("ERR: " + show(e), "ok") in
+              let @[t0, t1, t2, t3] = toks else expectEq(length(toks), 4) in
+              expectAll([
+                expectEq(t0.line, 1),
+                expectEq(t0.col, 1),
+                expectEq(t1.line, 1),
+                expectEq(t1.col, 2),
+                expectEq(t2.line, 2),
+                expectEq(t2.col, 3),
+                expectEq(t3.line, 2),
+                expectEq(t3.col, 4)
+              ])
           )
         ]
       ),
