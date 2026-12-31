@@ -1,0 +1,1317 @@
+Maps = import("std:map")
+Sets = import("std:set")
+@{ CtorTag } = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  JpId,
+  Mult,
+  CirType,
+  CirAtom
+} = import("cir/ast")
+@{
+  RcOwnership,
+  RcParam,
+  RcExpr,
+  RcAlt,
+  RcBlock,
+  RcFn,
+  CirRcProgram,
+  isStaticallyImmediate
+} = import("rc/ast")
+@{ BorrowInfo, oracleParamModes, fnParamOwnerships } = import("rc/borrow")
+
+VarInfo = {
+  ty: CirType,
+  ownership: RcOwnership,
+  rootId: Maybe(VarId),
+  isResetSlot: Bool
+}
+
+LoopFrame = {
+  jpId: JpId,
+  ownedOuterCaptured: Sets.Set(VarId)
+}
+
+// Liveness-annotated mirror of RcBlock so the top-down insertion pass runs in O(N)
+
+mutual {
+  LiveAlt = {
+    tag: CtorTag,
+    ctorName: Maybe(String),
+    uniqueId: Maybe(String),
+    binders: List(RcParam),
+    body: LiveBlock
+  }
+
+  LiveBlock <- choice {
+    LLet(
+      liveIn: Sets.Set(VarId),
+      var: RcParam,
+      expr: RcExpr,
+      next: LiveBlock
+    ),
+    LInc(
+      liveIn: Sets.Set(VarId),
+      varId: VarId,
+      count: Int,
+      next: LiveBlock
+    ),
+    LDec(liveIn: Sets.Set(VarId), varId: VarId, next: LiveBlock),
+    LMarkShared(liveIn: Sets.Set(VarId), varId: VarId, next: LiveBlock),
+    LRelease(liveIn: Sets.Set(VarId), varId: VarId, next: LiveBlock),
+    LJoinDecl(
+      liveIn: Sets.Set(VarId),
+      jpId: JpId,
+      isLoop: Bool,
+      params: List(RcParam),
+      jpFree: Sets.Set(VarId),
+      jpBody: LiveBlock,
+      next: LiveBlock
+    ),
+    LCase(
+      liveIn: Sets.Set(VarId),
+      scrutinee: CirAtom,
+      alts: List(LiveAlt),
+      default: Maybe(LiveBlock)
+    ),
+    LJump(liveIn: Sets.Set(VarId), jpId: JpId, args: List(CirAtom)),
+    LTailCallDirect(
+      liveIn: Sets.Set(VarId),
+      fnId: FnId,
+      args: List(CirAtom)
+    ),
+    LTailCallIndirect(
+      liveIn: Sets.Set(VarId),
+      callee: CirAtom,
+      args: List(CirAtom)
+    ),
+    LReturn(liveIn: Sets.Set(VarId), atom: CirAtom)
+  }
+}
+
+InsertCtx = {
+  borrowInfo: BorrowInfo,
+  retType: CirType,
+  varEnv: Maps.Map(VarId, VarInfo),
+  jpFreeLive: Maps.Map(JpId, Sets.Set(VarId)),
+  jpLoopDepth: Maps.Map(JpId, Int),
+  enclosingJpFree: Sets.Set(VarId),
+  loopStack: List(LoopFrame)
+}
+
+TailCallTarget = choice {
+  DirectTail(FnId),
+  IndirectTail(CirAtom)
+}
+
+BlockRes = choice { MkBlockRes(block: RcBlock, nextVar: VarId) }
+
+AltsRes = choice { MkAltsRes(alts: List(RcAlt), nextVar: VarId) }
+
+OwnedScanRes = choice {
+  MkOwnedScanRes(incCounts: Maps.Map(VarId, Int), moved: Sets.Set(VarId))
+}
+
+PromoteRes = choice {
+  MkPromoteRes(
+    incCounts: Maps.Map(VarId, Int),
+    varEnv: Maps.Map(VarId, VarInfo)
+  )
+}
+
+CancelRes = choice {
+  MkCancelRes(incCounts: Maps.Map(VarId, Int), decSet: Sets.Set(VarId))
+}
+
+maxInt: (Int, Int) -> Int
+maxInt = (a, b) => if a > b then a else b
+
+listLenInt: <A: Type>(List(A)) -> Int
+listLenInt = xs => natToInt(lengthList(xs))
+
+setEq: (Sets.Set(VarId), Sets.Set(VarId)) -> Bool
+setEq = (a, b) =>
+  Sets.isEmpty(Sets.difference(a, b)) && Sets.isEmpty(Sets.difference(b, a))
+
+addAtomVar: (CirAtom, Sets.Set(VarId)) -> Sets.Set(VarId)
+addAtomVar = (atom, acc) =>
+  let @AVar(v) = atom else acc in
+  Sets.insert(acc, v)
+
+addAtomVars: (List(CirAtom), Sets.Set(VarId)) -> Sets.Set(VarId)
+addAtomVars <- (atoms, acc) =>
+  match (atoms) {
+    @[] => acc,
+    @[a, ...rest] => addAtomVars(rest, addAtomVar(a, acc))
+  }
+
+removeParamIds: (Sets.Set(VarId), List(RcParam)) -> Sets.Set(VarId)
+removeParamIds <- (vars, params) =>
+  match (params) {
+    @[] => vars,
+    @[p, ...rest] => removeParamIds(Sets.delete(vars, p.id), rest)
+  }
+
+// Scan maximum existing VarId in an RcFn so demoted tail-call binders never collide
+
+scanMaxVarParams: (List(RcParam), VarId) -> VarId
+scanMaxVarParams <- (params, maxVar) =>
+  match (params) {
+    @[] => maxVar,
+    @[p, ...rest] => scanMaxVarParams(rest, maxInt(maxVar, p.id))
+  }
+
+mutual {
+  scanMaxVarAlts: (List(RcAlt), VarId) -> VarId
+  scanMaxVarAlts <- (alts, maxVar) =>
+    match (alts) {
+      @[] => maxVar,
+      @[alt, ...rest] =>
+        let m1 = scanMaxVarParams(alt.binders, maxVar) in
+        let m2 = scanMaxVarBlock(alt.body, m1) in
+        scanMaxVarAlts(rest, m2)
+    }
+
+  scanMaxVarBlock: (RcBlock, VarId) -> VarId
+  scanMaxVarBlock <- (block, maxVar) =>
+    match (block) {
+      @RLet(param, _, next) => scanMaxVarBlock(next, maxInt(maxVar, param.id)),
+      @RInc(
+        _,
+        _,
+        next
+      ) | @RDec(_, next) | @RMarkShared(_, next) | @RRelease(_, next) =>
+        scanMaxVarBlock(next, maxVar),
+      @RJoinDecl(_, _, params, jpBody, next) =>
+        let m1 = scanMaxVarParams(params, maxVar) in
+        let m2 = scanMaxVarBlock(jpBody, m1) in
+        scanMaxVarBlock(next, m2),
+      @RCase(_, alts, default) =>
+        let m1 = scanMaxVarAlts(alts, maxVar) in
+        let @Some(defBlock) = default else m1 in
+        scanMaxVarBlock(defBlock, m1),
+      @RJump(
+        _,
+        _
+      ) | @RTailCallDirect(_, _) | @RTailCallIndirect(_, _) | @RReturn(_) =>
+        maxVar
+    }
+}
+
+// Exact per-JP liveness analysis with fixed-point iteration on loop bodies
+
+exprReadVars: RcExpr -> Sets.Set(VarId)
+exprReadVars = expr =>
+  let empty = Sets.empty() in
+  match (expr) {
+    @RAtom(a) => addAtomVar(a, empty),
+    @RMakeCtor(_, _, _, args) => addAtomVars(args, empty),
+    @RMakeRecord(args) => addAtomVars(args, empty),
+    @RProj(obj, _, _) => addAtomVar(obj, empty),
+    @RMakeClosure(_, env) => addAtomVars(env, empty),
+    @RCallDirect(_, args) => addAtomVars(args, empty),
+    @RCallIndirect(callee, args) => addAtomVar(callee, addAtomVars(args, empty)),
+    @ROracleCall(_, args) => addAtomVars(args, empty),
+    @RForeignCall(_, args) => addAtomVars(args, empty),
+    @RGlobalGet(_) => empty,
+    @RReset(varId, _) => Sets.insert(empty, varId),
+    @RResetRecord(varId, _) => Sets.insert(empty, varId),
+    @RReuse(slotVar, _, _, _, args) =>
+      Sets.insert(addAtomVars(args, empty), slotVar),
+    @RReuseRecord(slotVar, args) =>
+      Sets.insert(addAtomVars(args, empty), slotVar)
+  }
+
+liveInOf: LiveBlock -> Sets.Set(VarId)
+liveInOf =
+  @LLet(live, _, _, _) => live
+  <| @LInc(live, _, _, _) => live
+  <| @LDec(live, _, _) => live
+  <| @LMarkShared(live, _, _) => live
+  <| @LRelease(live, _, _) => live
+  <| @LJoinDecl(live, _, _, _, _, _, _) => live
+  <| @LCase(live, _, _, _) => live
+  <| @LJump(live, _, _) => live
+  <| @LTailCallDirect(live, _, _) => live
+  <| @LTailCallIndirect(live, _, _) => live
+  <| @LReturn(live, _) => live
+
+mutual {
+  computeLiveAlts: (List(RcAlt), Maps.Map(JpId, Sets.Set(VarId))) ->
+    Sets.Set(VarId)
+  computeLiveAlts <- (alts, jpFreeLive) =>
+    match (alts) {
+      @[] => Sets.empty(),
+      @[alt, ...rest] =>
+        let altLive = removeParamIds(
+          computeLiveIn(alt.body, jpFreeLive),
+          alt.binders
+        ) in
+        Sets.union(altLive, computeLiveAlts(rest, jpFreeLive))
+    }
+
+  computeLoopFreeFixpoint: (
+    JpId,
+    List(RcParam),
+    RcBlock,
+    Maps.Map(JpId, Sets.Set(VarId)),
+    Sets.Set(VarId)
+  ) -> Sets.Set(VarId)
+  computeLoopFreeFixpoint <- (jpId, params, jpBody, jpFreeLive, curFree) =>
+    let nextMap = Maps.insert(jpFreeLive, jpId, curFree) in
+    let nextFree = removeParamIds(computeLiveIn(jpBody, nextMap), params) in
+    if setEq(curFree, nextFree) then
+      curFree
+    else
+      computeLoopFreeFixpoint(jpId, params, jpBody, jpFreeLive, nextFree)
+
+  computeLiveIn: (RcBlock, Maps.Map(JpId, Sets.Set(VarId))) -> Sets.Set(VarId)
+  computeLiveIn <- (block, jpFreeLive) =>
+    match (block) {
+      @RLet(param, expr, next) =>
+        Sets.union(
+          exprReadVars(expr),
+          Sets.delete(computeLiveIn(next, jpFreeLive), param.id)
+        ),
+      @RInc(varId, _, next) =>
+        Sets.insert(computeLiveIn(next, jpFreeLive), varId),
+      @RDec(varId, next) =>
+        Sets.insert(computeLiveIn(next, jpFreeLive), varId),
+      @RMarkShared(varId, next) =>
+        Sets.insert(computeLiveIn(next, jpFreeLive), varId),
+      @RRelease(varId, next) =>
+        Sets.insert(computeLiveIn(next, jpFreeLive), varId),
+      @RJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        let jpFree = if isLoop then
+          computeLoopFreeFixpoint(jpId, params, jpBody, jpFreeLive, Sets.empty())
+        else
+          removeParamIds(computeLiveIn(jpBody, jpFreeLive), params) in
+        computeLiveIn(next, Maps.insert(jpFreeLive, jpId, jpFree)),
+      @RCase(scrutinee, alts, default) =>
+        let altLive = computeLiveAlts(alts, jpFreeLive) in
+        let defLive = match (default) {
+          @None => Sets.empty(),
+          @Some(defBlock) => computeLiveIn(defBlock, jpFreeLive)
+        } in
+        addAtomVar(scrutinee, Sets.union(altLive, defLive)),
+      @RJump(jpId, args) =>
+        let argVars = addAtomVars(args, Sets.empty()) in
+        let targetFree = match (Maps.lookup(jpFreeLive, jpId)) {
+          @Some(fv) => fv,
+          @None => Sets.empty()
+        } in
+        Sets.union(argVars, targetFree),
+      @RTailCallDirect(_, args) => addAtomVars(args, Sets.empty()),
+      @RTailCallIndirect(callee, args) =>
+        addAtomVar(callee, addAtomVars(args, Sets.empty())),
+      @RReturn(atom) => addAtomVar(atom, Sets.empty())
+    }
+}
+
+unionAltLives: List(LiveAlt) -> Sets.Set(VarId)
+unionAltLives <- alts =>
+  match (alts) {
+    @[] => Sets.empty(),
+    @[alt, ...rest] =>
+      let here = removeParamIds(liveInOf(alt.body), alt.binders) in
+      Sets.union(here, unionAltLives(rest))
+  }
+
+mutual {
+  annotateAlts: (List(RcAlt), Maps.Map(JpId, Sets.Set(VarId))) -> List(LiveAlt)
+  annotateAlts <- (alts, jpFreeLive) =>
+    match (alts) {
+      @[] => [],
+      @[alt, ...rest] =>
+        let liveAlt: LiveAlt = {
+          tag = alt.tag,
+          ctorName = alt.ctorName,
+          uniqueId = alt.uniqueId,
+          binders = alt.binders,
+          body = annotateBlock(alt.body, jpFreeLive)
+        } in
+        [liveAlt, ...annotateAlts(rest, jpFreeLive)]
+    }
+
+  annotateBlock: (RcBlock, Maps.Map(JpId, Sets.Set(VarId))) -> LiveBlock
+  annotateBlock <- (block, jpFreeLive) =>
+    match (block) {
+      @RLet(param, expr, next) =>
+        let annNext = annotateBlock(next, jpFreeLive) in
+        let live = Sets.union(
+          exprReadVars(expr),
+          Sets.delete(liveInOf(annNext), param.id)
+        ) in
+        LLet(live, param, expr, annNext),
+      @RInc(varId, count, next) =>
+        let annNext = annotateBlock(next, jpFreeLive) in
+        LInc(Sets.insert(liveInOf(annNext), varId), varId, count, annNext),
+      @RDec(varId, next) =>
+        let annNext = annotateBlock(next, jpFreeLive) in
+        LDec(Sets.insert(liveInOf(annNext), varId), varId, annNext),
+      @RMarkShared(varId, next) =>
+        let annNext = annotateBlock(next, jpFreeLive) in
+        LMarkShared(Sets.insert(liveInOf(annNext), varId), varId, annNext),
+      @RRelease(varId, next) =>
+        let annNext = annotateBlock(next, jpFreeLive) in
+        LRelease(Sets.insert(liveInOf(annNext), varId), varId, annNext),
+      @RJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        if isLoop then
+          let jpFree = computeLoopFreeFixpoint(
+            jpId,
+            params,
+            jpBody,
+            jpFreeLive,
+            Sets.empty()
+          ) in
+          let innerMap = Maps.insert(jpFreeLive, jpId, jpFree) in
+          let annBody = annotateBlock(jpBody, innerMap) in
+          let annNext = annotateBlock(next, innerMap) in
+          LJoinDecl(
+            liveInOf(annNext),
+            jpId,
+            True,
+            params,
+            jpFree,
+            annBody,
+            annNext
+          )
+        else
+          let annBody = annotateBlock(jpBody, jpFreeLive) in
+          let jpFree = removeParamIds(liveInOf(annBody), params) in
+          let annNext = annotateBlock(
+            next,
+            Maps.insert(jpFreeLive, jpId, jpFree)
+          ) in
+          LJoinDecl(
+            liveInOf(annNext),
+            jpId,
+            False,
+            params,
+            jpFree,
+            annBody,
+            annNext
+          ),
+      @RCase(scrutinee, alts, default) =>
+        let annAlts = annotateAlts(alts, jpFreeLive) in
+        let annDef = match (default) {
+          @None => None,
+          @Some(defBlock) => Some(annotateBlock(defBlock, jpFreeLive))
+        } in
+        let defLive = match (annDef) {
+          @None => Sets.empty(),
+          @Some(d) => liveInOf(d)
+        } in
+        let live = addAtomVar(
+          scrutinee,
+          Sets.union(unionAltLives(annAlts), defLive)
+        ) in
+        LCase(live, scrutinee, annAlts, annDef),
+      @RJump(jpId, args) =>
+        let argVars = addAtomVars(args, Sets.empty()) in
+        let targetFree = match (Maps.lookup(jpFreeLive, jpId)) {
+          @Some(fv) => fv,
+          @None => Sets.empty()
+        } in
+        LJump(Sets.union(argVars, targetFree), jpId, args),
+      @RTailCallDirect(fnId, args) =>
+        LTailCallDirect(addAtomVars(args, Sets.empty()), fnId, args),
+      @RTailCallIndirect(callee, args) =>
+        LTailCallIndirect(
+          addAtomVar(callee, addAtomVars(args, Sets.empty())),
+          callee,
+          args
+        ),
+      @RReturn(atom) => LReturn(addAtomVar(atom, Sets.empty()), atom)
+    }
+}
+
+// Ownership environment, transitive borrow roots, and effective liveness
+
+isManagedInfo: VarInfo -> Bool
+isManagedInfo = info => info.isResetSlot || !isStaticallyImmediate(info.ty)
+
+resolveRoot: (Maps.Map(VarId, VarInfo), VarId) -> VarId
+resolveRoot = (varEnv, varId) =>
+  let @Some(info) = Maps.lookup(varEnv, varId) else varId in
+  let @Some(root) = info.rootId else varId in
+  root
+
+effectiveLive: (Sets.Set(VarId), Maps.Map(VarId, VarInfo)) -> Sets.Set(VarId)
+effectiveLive = (liveSet, varEnv) =>
+  foldl(
+    Sets.toList(liveSet),
+    liveSet,
+    (acc, v) =>
+      let @Some(info) = Maps.lookup(varEnv, v) else acc in
+      if !isManagedInfo(info) then
+        acc
+      else
+        let @Some(root) = info.rootId else acc in
+        Sets.insert(acc, root)
+  )
+
+ownedLiveRoots: (Sets.Set(VarId), Maps.Map(VarId, VarInfo)) -> Sets.Set(VarId)
+ownedLiveRoots = (liveSet, varEnv) =>
+  foldl(
+    Sets.toList(liveSet),
+    Sets.empty(),
+    (acc, v) =>
+      let @Some(info) = Maps.lookup(varEnv, v) else acc in
+      if info.isResetSlot then
+        Sets.insert(acc, v)
+      else if isStaticallyImmediate(info.ty) then
+        acc
+      else
+        let root = resolveRoot(varEnv, v) in
+        let @Some(rootInfo) = Maps.lookup(varEnv, root) else acc in
+        match (rootInfo.ownership) {
+          @Owned =>
+            if isManagedInfo(rootInfo) then Sets.insert(acc, root) else acc,
+          @Borrowed => acc
+        }
+  )
+
+insertParamInfos: (List(RcParam), Maps.Map(VarId, VarInfo)) ->
+  Maps.Map(VarId, VarInfo)
+insertParamInfos <- (params, varEnv) =>
+  match (params) {
+    @[] => varEnv,
+    @[p, ...rest] =>
+      let info: VarInfo = {
+        ty = p.ty,
+        ownership = p.ownership,
+        rootId = None,
+        isResetSlot = False
+      } in
+      insertParamInfos(rest, Maps.insert(varEnv, p.id, info))
+  }
+
+ownedManagedParamIds: (List(RcParam), Sets.Set(VarId)) -> Sets.Set(VarId)
+ownedManagedParamIds <- (params, acc) =>
+  match (params) {
+    @[] => acc,
+    @[p, ...rest] =>
+      let nextAcc = match (p.ownership) {
+        @Owned =>
+          if !isStaticallyImmediate(p.ty) then Sets.insert(acc, p.id) else acc,
+        @Borrowed => acc
+      } in
+      ownedManagedParamIds(rest, nextAcc)
+  }
+
+bindAltParams: (
+  List(RcParam),
+  Maybe(VarId),
+  Maps.Map(VarId, VarInfo)
+) -> Maps.Map(VarId, VarInfo)
+bindAltParams <- (binders, scrutRoot, varEnv) =>
+  match (binders) {
+    @[] => varEnv,
+    @[b, ...rest] =>
+      let info: VarInfo = match (b.ownership) {
+        @Owned =>
+          {
+            ty = b.ty,
+            ownership = Owned,
+            rootId = None,
+            isResetSlot = False
+          },
+        @Borrowed =>
+          {
+            ty = b.ty,
+            ownership = Borrowed,
+            rootId = if isStaticallyImmediate(b.ty) then
+              None
+            else
+              scrutRoot,
+            isResetSlot = False
+          }
+      } in
+      bindAltParams(rest, scrutRoot, Maps.insert(varEnv, b.id, info))
+  }
+
+markVarsBorrowedInEnv: (
+  List(VarId),
+  Maps.Map(VarId, VarInfo)
+) -> Maps.Map(VarId, VarInfo)
+markVarsBorrowedInEnv <- (vars, varEnv) =>
+  match (vars) {
+    @[] => varEnv,
+    @[v, ...rest] =>
+      let nextEnv = match (Maps.lookup(varEnv, v)) {
+        @Some(info) =>
+          Maps.insert(varEnv, v, { ...info, ownership = Borrowed, rootId = None }),
+        @None => varEnv
+      } in
+      markVarsBorrowedInEnv(rest, nextEnv)
+  }
+
+// Operand mode classification and right-to-left Owned move/RInc planning
+
+addIncCount: (Maps.Map(VarId, Int), VarId, Int) -> Maps.Map(VarId, Int)
+addIncCount = (counts, varId, delta) =>
+  let prev = match (Maps.lookup(counts, varId)) {
+    @Some(n) => n,
+    @None => 0
+  } in
+  Maps.insert(counts, varId, prev + delta)
+
+addBorrowedRoot: (
+  CirAtom,
+  Maps.Map(VarId, VarInfo),
+  Sets.Set(VarId)
+) -> Sets.Set(VarId)
+addBorrowedRoot = (atom, varEnv, acc) =>
+  let @AVar(v) = atom else acc in
+  let @Some(info) = Maps.lookup(varEnv, v) else acc in
+  if !isManagedInfo(info) then
+    acc
+  else
+    Sets.insert(acc, resolveRoot(varEnv, v))
+
+collectBorrowedRootsByModes: (
+  List(CirAtom),
+  List(RcOwnership),
+  Maps.Map(VarId, VarInfo),
+  Sets.Set(VarId)
+) -> Sets.Set(VarId)
+collectBorrowedRootsByModes <- (atoms, modes, varEnv, acc) =>
+  match (atoms, modes) {
+    (@[], _) => acc,
+    (@[a, ...restA], @[@Borrowed, ...restM]) =>
+      collectBorrowedRootsByModes(
+        restA,
+        restM,
+        varEnv,
+        addBorrowedRoot(a, varEnv, acc)
+      ),
+    (@[_, ...restA], @[@Owned, ...restM]) =>
+      collectBorrowedRootsByModes(restA, restM, varEnv, acc),
+    (@[_, ...restA], @[]) =>
+      collectBorrowedRootsByModes(restA, [], varEnv, acc)
+  }
+
+collectAllBorrowedRoots: (
+  List(CirAtom),
+  Maps.Map(VarId, VarInfo),
+  Sets.Set(VarId)
+) -> Sets.Set(VarId)
+collectAllBorrowedRoots <- (atoms, varEnv, acc) =>
+  match (atoms) {
+    @[] => acc,
+    @[a, ...rest] =>
+      collectAllBorrowedRoots(rest, varEnv, addBorrowedRoot(a, varEnv, acc))
+  }
+
+collectOwnedAtomsByModes: (List(CirAtom), List(RcOwnership)) -> List(CirAtom)
+collectOwnedAtomsByModes <- (atoms, modes) =>
+  match (atoms, modes) {
+    (@[], _) => [],
+    (@[a, ...restA], @[@Owned, ...restM]) =>
+      [a, ...collectOwnedAtomsByModes(restA, restM)],
+    (@[_, ...restA], @[@Borrowed, ...restM]) =>
+      collectOwnedAtomsByModes(restA, restM),
+    (@[a, ...restA], @[]) => [a, ...collectOwnedAtomsByModes(restA, [])]
+  }
+
+scanOwnedAtomsRev: (
+  List(CirAtom),
+  Sets.Set(VarId),
+  Maps.Map(VarId, VarInfo),
+  Maps.Map(VarId, Int),
+  Sets.Set(VarId)
+) -> OwnedScanRes
+scanOwnedAtomsRev <- (revAtoms, keepAlive, varEnv, incCounts, moved) =>
+  match (revAtoms) {
+    @[] => MkOwnedScanRes(incCounts, moved),
+    @[atom, ...rest] =>
+      let @AVar(v) = atom
+        else scanOwnedAtomsRev(rest, keepAlive, varEnv, incCounts, moved) in
+      let @Some(info) = Maps.lookup(varEnv, v)
+        else scanOwnedAtomsRev(rest, keepAlive, varEnv, incCounts, moved) in
+      if info.isResetSlot || isStaticallyImmediate(info.ty) then
+        scanOwnedAtomsRev(rest, keepAlive, varEnv, incCounts, moved)
+      else
+        let canMove = match (info.ownership) {
+          @Owned => !Sets.member(keepAlive, v) && !Sets.member(moved, v),
+          @Borrowed => False
+        } in
+        if canMove then
+          scanOwnedAtomsRev(
+            rest,
+            keepAlive,
+            varEnv,
+            incCounts,
+            Sets.insert(moved, v)
+          )
+        else
+          scanOwnedAtomsRev(
+            rest,
+            keepAlive,
+            varEnv,
+            addIncCount(incCounts, v, 1),
+            moved
+          )
+  }
+
+planOwnedAtoms: (
+  List(CirAtom),
+  Sets.Set(VarId),
+  Maps.Map(VarId, VarInfo)
+) -> OwnedScanRes
+planOwnedAtoms = (ownedAtoms, keepAlive, varEnv) =>
+  scanOwnedAtomsRev(
+    reverse(ownedAtoms),
+    keepAlive,
+    varEnv,
+    Maps.empty(),
+    Sets.empty()
+  )
+
+// Promote live derived Borrowed vars rooted at rRoot unless captured by an enclosing join point
+promoteDerivedForReset: (
+  VarId,
+  Sets.Set(VarId),
+  Maps.Map(VarId, VarInfo),
+  Sets.Set(VarId)
+) -> PromoteRes
+promoteDerivedForReset = (rRoot, nextLiveIn, varEnv, enclosingJpFree) =>
+  Maps.foldEntries(
+    varEnv,
+    MkPromoteRes(Maps.empty(), varEnv),
+    (acc, entry) =>
+      let @MkPromoteRes(incs, envAcc) = acc in
+      let dId = entry.first in
+      let dInfo = entry.second in
+      let isDerivedOfRoot = match (dInfo.ownership, dInfo.rootId) {
+        (@Borrowed, @Some(root)) => root == rRoot,
+        _ => False
+      } in
+      if isDerivedOfRoot
+        && isManagedInfo(dInfo)
+        && Sets.member(nextLiveIn, dId)
+        && !Sets.member(enclosingJpFree, dId)
+      then
+        MkPromoteRes(
+          addIncCount(incs, dId, 1),
+          Maps.insert(envAcc, dId, { ...dInfo, ownership = Owned, rootId = None })
+        )
+      else
+        acc
+  )
+
+// Loop stack helpers
+
+exitedLoopCapturedTop: (List(LoopFrame), Int, Sets.Set(VarId)) -> Sets.Set(VarId)
+exitedLoopCapturedTop <- (frames, popCount, acc) =>
+  if popCount <= 0 then
+    acc
+  else
+    match (frames) {
+      @[] => acc,
+      @[frame, ...rest] =>
+        exitedLoopCapturedTop(
+          rest,
+          popCount - 1,
+          Sets.union(acc, frame.ownedOuterCaptured)
+        )
+    }
+
+allLoopCaptured: (List(LoopFrame), Sets.Set(VarId)) -> Sets.Set(VarId)
+allLoopCaptured <- (frames, acc) =>
+  match (frames) {
+    @[] => acc,
+    @[frame, ...rest] =>
+      allLoopCaptured(rest, Sets.union(acc, frame.ownedOuterCaptured))
+  }
+
+// Emit RInc and RDec wrappers with direct inc/dec cancellation on terminator boundaries
+
+emitDecList: (List(VarId), RcBlock) -> RcBlock
+emitDecList <- (vars, cont) =>
+  match (vars) {
+    @[] => cont,
+    @[v, ...rest] => RDec(v, emitDecList(rest, cont))
+  }
+
+emitDecSet: (Sets.Set(VarId), RcBlock) -> RcBlock
+emitDecSet = (vars, cont) => emitDecList(Sets.toList(vars), cont)
+
+emitIncEntries: (List({ first: VarId, second: Int }), RcBlock) -> RcBlock
+emitIncEntries <- (entries, cont) =>
+  match (entries) {
+    @[] => cont,
+    @[entry, ...rest] =>
+      if entry.second <= 0 then
+        emitIncEntries(rest, cont)
+      else
+        RInc(entry.first, entry.second, emitIncEntries(rest, cont))
+  }
+
+emitIncMap: (Maps.Map(VarId, Int), RcBlock) -> RcBlock
+emitIncMap = (counts, cont) => emitIncEntries(Maps.toList(counts), cont)
+
+cancelIncsWithDecs: (Maps.Map(VarId, Int), Sets.Set(VarId)) -> CancelRes
+cancelIncsWithDecs = (incCounts, decSet) =>
+  foldl(
+    Sets.toList(decSet),
+    MkCancelRes(incCounts, decSet),
+    (acc, v) =>
+      let @MkCancelRes(curIncs, curDecs) = acc in
+      let @Some(k) = Maps.lookup(curIncs, v) else acc in
+      if k <= 0 then
+        acc
+      else if k == 1 then
+        MkCancelRes(Maps.delete(curIncs, v), Sets.delete(curDecs, v))
+      else
+        MkCancelRes(Maps.insert(curIncs, v, k - 1), Sets.delete(curDecs, v))
+  )
+
+emitPreIncsAndDecs: (Maps.Map(VarId, Int), Sets.Set(VarId), RcBlock) -> RcBlock
+emitPreIncsAndDecs = (incCounts, decSet, cont) =>
+  let @MkCancelRes(finalIncs, finalDecs) = cancelIncsWithDecs(
+    incCounts,
+    decSet
+  ) in
+  emitIncMap(finalIncs, emitDecSet(finalDecs, cont))
+
+// Top-down exact RC insertion pass
+
+emitTailCall: (
+  InsertCtx,
+  Sets.Set(VarId),
+  List(CirAtom),
+  List(RcOwnership),
+  Sets.Set(VarId),
+  TailCallTarget,
+  VarId
+) -> BlockRes
+emitTailCall = (
+  ctx,
+  liveIn,
+  args,
+  modes,
+  extraBorrowedRoots,
+  target,
+  nextVar
+) =>
+  let enteringOwned = ownedLiveRoots(liveIn, ctx.varEnv) in
+  let exitedLoopOwned = allLoopCaptured(ctx.loopStack, Sets.empty()) in
+  let borrowedRoots = collectBorrowedRootsByModes(
+    args,
+    modes,
+    ctx.varEnv,
+    extraBorrowedRoots
+  ) in
+  let ownedArgs = collectOwnedAtomsByModes(args, modes) in
+  let @MkOwnedScanRes(incCounts, moved) = planOwnedAtoms(
+    ownedArgs,
+    borrowedRoots,
+    ctx.varEnv
+  ) in
+  let allToDec = Sets.union(
+    Sets.difference(enteringOwned, moved),
+    exitedLoopOwned
+  ) in
+  let postCallDecs = Sets.filter(allToDec, v => Sets.member(borrowedRoots, v)) in
+  let preCallDecs = Sets.difference(allToDec, postCallDecs) in
+  if Sets.isEmpty(postCallDecs) then
+    let term = match (target) {
+      @DirectTail(fnId) => RTailCallDirect(fnId, args),
+      @IndirectTail(calleeAtom) => RTailCallIndirect(calleeAtom, args)
+    } in
+    MkBlockRes(emitPreIncsAndDecs(incCounts, preCallDecs, term), nextVar)
+  else
+    let retId = nextVar in
+    let retParam: RcParam = {
+      id = retId,
+      name = Some("tail_ret"),
+      ty = ctx.retType,
+      mult = Unrestricted,
+      ownership = Owned
+    } in
+    let callExpr = match (target) {
+      @DirectTail(fnId) => RCallDirect(fnId, args),
+      @IndirectTail(calleeAtom) => RCallIndirect(calleeAtom, args)
+    } in
+    let demoted = RLet(
+      retParam,
+      callExpr,
+      emitDecSet(postCallDecs, RReturn(AVar(retId)))
+    ) in
+    MkBlockRes(
+      emitPreIncsAndDecs(incCounts, preCallDecs, demoted),
+      retId + 1
+    )
+
+mutual {
+  transformAlts: (
+    InsertCtx,
+    Sets.Set(VarId),
+    Maybe(VarId),
+    List(LiveAlt),
+    VarId
+  ) -> AltsRes
+  transformAlts <- (ctx, enteringOwned, scrutRoot, alts, nextVar) =>
+    match (alts) {
+      @[] => MkAltsRes([], nextVar),
+      @[alt, ...rest] =>
+        let altVarEnv = bindAltParams(alt.binders, scrutRoot, ctx.varEnv) in
+        let newOwnedBinders = ownedManagedParamIds(alt.binders, Sets.empty()) in
+        let altOwnedLive = ownedLiveRoots(liveInOf(alt.body), altVarEnv) in
+        let branchDecs = Sets.difference(
+          Sets.union(enteringOwned, newOwnedBinders),
+          altOwnedLive
+        ) in
+        let altCtx: InsertCtx = { ...ctx, varEnv = altVarEnv } in
+        let @MkBlockRes(bodyRc, nextVar1) = transformBlock(
+          altCtx,
+          alt.body,
+          nextVar
+        ) in
+        let rcAlt: RcAlt = {
+          tag = alt.tag,
+          ctorName = alt.ctorName,
+          uniqueId = alt.uniqueId,
+          binders = alt.binders,
+          body = emitDecSet(branchDecs, bodyRc)
+        } in
+        let @MkAltsRes(restAlts, nextVar2) = transformAlts(
+          ctx,
+          enteringOwned,
+          scrutRoot,
+          rest,
+          nextVar1
+        ) in
+        MkAltsRes([rcAlt, ...restAlts], nextVar2)
+    }
+
+  transformLet: (
+    InsertCtx,
+    Sets.Set(VarId),
+    RcParam,
+    RcExpr,
+    LiveBlock,
+    VarId
+  ) -> BlockRes
+  transformLet <- (ctx, liveIn, param, expr, next, nextVar) =>
+    let enteringOwned = ownedLiveRoots(liveIn, ctx.varEnv) in
+    let nextLiveIn = liveInOf(next) in
+    match (expr) {
+      @RReset(r, _) | @RResetRecord(r, _) =>
+        let rRoot = resolveRoot(ctx.varEnv, r) in
+        let @MkPromoteRes(promoteIncs, promotedEnv) = promoteDerivedForReset(
+          rRoot,
+          nextLiveIn,
+          ctx.varEnv,
+          ctx.enclosingJpFree
+        ) in
+        let slotInfo: VarInfo = {
+          ty = param.ty,
+          ownership = Owned,
+          rootId = None,
+          isResetSlot = True
+        } in
+        let nextVarEnv = Maps.insert(promotedEnv, param.id, slotInfo) in
+        let exitingOwned = ownedLiveRoots(nextLiveIn, nextVarEnv) in
+        let rScan: OwnedScanRes = match (Maps.lookup(promotedEnv, r)) {
+          @Some(rInfo) =>
+            if !isManagedInfo(rInfo) || rInfo.isResetSlot then
+              MkOwnedScanRes(promoteIncs, Sets.empty())
+            else
+              match (rInfo.ownership) {
+                @Owned =>
+                  if Sets.member(exitingOwned, r) then
+                    MkOwnedScanRes(addIncCount(promoteIncs, r, 1), Sets.empty())
+                  else
+                    MkOwnedScanRes(promoteIncs, Sets.insert(Sets.empty(), r)),
+                @Borrowed =>
+                  MkOwnedScanRes(addIncCount(promoteIncs, r, 1), Sets.empty())
+              },
+          @None => MkOwnedScanRes(promoteIncs, Sets.empty())
+        } in
+        let @MkOwnedScanRes(finalIncs, moved) = rScan in
+        let afterOwned = Sets.insert(
+          Sets.difference(enteringOwned, moved),
+          param.id
+        ) in
+        let postDecs = Sets.difference(afterOwned, exitingOwned) in
+        let nextCtx: InsertCtx = { ...ctx, varEnv = nextVarEnv } in
+        let @MkBlockRes(nextRc, nextVar1) = transformBlock(
+          nextCtx,
+          next,
+          nextVar
+        ) in
+        MkBlockRes(
+          emitIncMap(
+            finalIncs,
+            RLet(param, expr, emitDecSet(postDecs, nextRc))
+          ),
+          nextVar1
+        ),
+      @RProj(obj, _, _) =>
+        let projRoot = if isStaticallyImmediate(param.ty) then
+          None
+        else
+          match (obj) {
+            @AVar(objId) => Some(resolveRoot(ctx.varEnv, objId)),
+            @ALit(_) => None
+          } in
+        let paramInfo: VarInfo = {
+          ty = param.ty,
+          ownership = Borrowed,
+          rootId = projRoot,
+          isResetSlot = False
+        } in
+        let nextVarEnv = Maps.insert(ctx.varEnv, param.id, paramInfo) in
+        let exitingOwned = ownedLiveRoots(nextLiveIn, nextVarEnv) in
+        let postDecs = Sets.difference(enteringOwned, exitingOwned) in
+        let nextCtx: InsertCtx = { ...ctx, varEnv = nextVarEnv } in
+        let @MkBlockRes(nextRc, nextVar1) = transformBlock(
+          nextCtx,
+          next,
+          nextVar
+        ) in
+        MkBlockRes(RLet(param, expr, emitDecSet(postDecs, nextRc)), nextVar1),
+      _ =>
+        let paramInfo: VarInfo = {
+          ty = param.ty,
+          ownership = Owned,
+          rootId = None,
+          isResetSlot = False
+        } in
+        let nextVarEnv = Maps.insert(ctx.varEnv, param.id, paramInfo) in
+        let exitingOwned = ownedLiveRoots(nextLiveIn, nextVarEnv) in
+        let borrowedRoots = match (expr) {
+          @RCallDirect(fnId, args) =>
+            let modes = fnParamOwnerships(
+              ctx.borrowInfo,
+              fnId,
+              listLenInt(args)
+            ) in
+            collectBorrowedRootsByModes(args, modes, ctx.varEnv, Sets.empty()),
+          @RCallIndirect(callee, _) =>
+            addBorrowedRoot(callee, ctx.varEnv, Sets.empty()),
+          @ROracleCall(oracleId, args) =>
+            let modes = oracleParamModes(oracleId, listLenInt(args)) in
+            collectBorrowedRootsByModes(args, modes, ctx.varEnv, Sets.empty()),
+          @RForeignCall(_, args) =>
+            collectAllBorrowedRoots(args, ctx.varEnv, Sets.empty()),
+          _ => Sets.empty()
+        } in
+        let ownedAtoms = match (expr) {
+          @RAtom(a) => [a],
+          @RMakeCtor(_, _, _, args) => args,
+          @RMakeRecord(args) => args,
+          @RMakeClosure(_, env) => env,
+          @RCallDirect(fnId, args) =>
+            let modes = fnParamOwnerships(
+              ctx.borrowInfo,
+              fnId,
+              listLenInt(args)
+            ) in
+            collectOwnedAtomsByModes(args, modes),
+          @RCallIndirect(_, args) => args,
+          @ROracleCall(oracleId, args) =>
+            let modes = oracleParamModes(oracleId, listLenInt(args)) in
+            collectOwnedAtomsByModes(args, modes),
+          @RReuse(_, _, _, _, args) => args,
+          @RReuseRecord(_, args) => args,
+          _ => []
+        } in
+        let keepAlive = Sets.union(exitingOwned, borrowedRoots) in
+        let @MkOwnedScanRes(incCounts, argMoved) = planOwnedAtoms(
+          ownedAtoms,
+          keepAlive,
+          ctx.varEnv
+        ) in
+        let moved = match (expr) {
+          @RReuse(slotVar, _, _, _, _) | @RReuseRecord(slotVar, _) =>
+            Sets.insert(argMoved, slotVar),
+          _ => argMoved
+        } in
+        let afterOwnedBase = Sets.difference(enteringOwned, moved) in
+        let afterOwned = if !isStaticallyImmediate(param.ty) then
+          Sets.insert(afterOwnedBase, param.id)
+        else
+          afterOwnedBase in
+        let postDecs = Sets.difference(afterOwned, exitingOwned) in
+        let nextCtx: InsertCtx = { ...ctx, varEnv = nextVarEnv } in
+        let @MkBlockRes(nextRc, nextVar1) = transformBlock(
+          nextCtx,
+          next,
+          nextVar
+        ) in
+        MkBlockRes(
+          emitIncMap(
+            incCounts,
+            RLet(param, expr, emitDecSet(postDecs, nextRc))
+          ),
+          nextVar1
+        )
+    }
+
+  transformBlock: (InsertCtx, LiveBlock, VarId) -> BlockRes
+  transformBlock <- (ctx, block, nextVar) =>
+    match (block) {
+      @LLet(liveIn, param, expr, next) =>
+        transformLet(ctx, liveIn, param, expr, next, nextVar),
+      @LInc(_, varId, count, next) =>
+        let @MkBlockRes(nextRc, nv) = transformBlock(ctx, next, nextVar) in
+        MkBlockRes(RInc(varId, count, nextRc), nv),
+      @LDec(_, varId, next) =>
+        let @MkBlockRes(nextRc, nv) = transformBlock(ctx, next, nextVar) in
+        MkBlockRes(RDec(varId, nextRc), nv),
+      @LMarkShared(_, varId, next) =>
+        let @MkBlockRes(nextRc, nv) = transformBlock(ctx, next, nextVar) in
+        MkBlockRes(RMarkShared(varId, nextRc), nv),
+      @LRelease(liveIn, varId, next) =>
+        let enteringOwned = ownedLiveRoots(liveIn, ctx.varEnv) in
+        let exitingOwned = ownedLiveRoots(liveInOf(next), ctx.varEnv) in
+        let postDecs = Sets.difference(enteringOwned, exitingOwned) in
+        let @MkBlockRes(nextRc, nv) = transformBlock(ctx, next, nextVar) in
+        MkBlockRes(RRelease(varId, emitDecSet(postDecs, nextRc)), nv),
+      @LJoinDecl(_, jpId, isLoop, params, jpFree, jpBody, next) =>
+        let curDepth = listLenInt(ctx.loopStack) in
+        let nextJpFreeLive = Maps.insert(ctx.jpFreeLive, jpId, jpFree) in
+        let nextEnclosingFree = Sets.union(ctx.enclosingJpFree, jpFree) in
+        let jpParamOwned = ownedManagedParamIds(params, Sets.empty()) in
+        let bodyCtx: InsertCtx = if isLoop then
+          let ownedOuterCaptured = ownedLiveRoots(jpFree, ctx.varEnv) in
+          let borrowedOuterEnv = markVarsBorrowedInEnv(
+            Sets.toList(ownedOuterCaptured),
+            ctx.varEnv
+          ) in
+          let bodyVarEnv = insertParamInfos(params, borrowedOuterEnv) in
+          let frame: LoopFrame = {
+            jpId = jpId,
+            ownedOuterCaptured = ownedOuterCaptured
+          } in
+          {
+            ...ctx,
+            varEnv = bodyVarEnv,
+            jpFreeLive = nextJpFreeLive,
+            jpLoopDepth = Maps.insert(ctx.jpLoopDepth, jpId, curDepth + 1),
+            enclosingJpFree = nextEnclosingFree,
+            loopStack = [frame, ...ctx.loopStack]
+          }
+        else
+          let bodyVarEnv = insertParamInfos(params, ctx.varEnv) in
+          { ...ctx, varEnv = bodyVarEnv } in
+        let bodyLiveOwned = ownedLiveRoots(liveInOf(jpBody), bodyCtx.varEnv) in
+        let unusedJpParams = Sets.difference(jpParamOwned, bodyLiveOwned) in
+        let @MkBlockRes(jpBodyRc, nextVar1) = transformBlock(
+          bodyCtx,
+          jpBody,
+          nextVar
+        ) in
+        let nextCtx: InsertCtx = {
+          ...ctx,
+          jpFreeLive = nextJpFreeLive,
+          jpLoopDepth = Maps.insert(ctx.jpLoopDepth, jpId, curDepth),
+          enclosingJpFree = nextEnclosingFree
+        } in
+        let @MkBlockRes(nextRc, nextVar2) = transformBlock(
+          nextCtx,
+          next,
+          nextVar1
+        ) in
+        MkBlockRes(
+          RJoinDecl(
+            jpId,
+            isLoop,
+            params,
+            emitDecSet(unusedJpParams, jpBodyRc),
+            nextRc
+          ),
+          nextVar2
+        ),
+      @LCase(liveIn, scrutinee, alts, default) =>
+        let enteringOwned = ownedLiveRoots(liveIn, ctx.varEnv) in
+        let scrutRoot = match (scrutinee) {
+          @AVar(sv) => Some(resolveRoot(ctx.varEnv, sv)),
+          @ALit(_) => None
+        } in
+        let @MkAltsRes(rcAlts, nextVar1) = transformAlts(
+          ctx,
+          enteringOwned,
+          scrutRoot,
+          alts,
+          nextVar
+        ) in
+        match (default) {
+          @None => MkBlockRes(RCase(scrutinee, rcAlts, None), nextVar1),
+          @Some(defBlock) =>
+            let defOwnedLive = ownedLiveRoots(liveInOf(defBlock), ctx.varEnv) in
+            let defDecs = Sets.difference(enteringOwned, defOwnedLive) in
+            let @MkBlockRes(defRc, nextVar2) = transformBlock(
+              ctx,
+              defBlock,
+              nextVar1
+            ) in
+            MkBlockRes(
+              RCase(scrutinee, rcAlts, Some(emitDecSet(defDecs, defRc))),
+              nextVar2
+            )
+        },
+      @LJump(liveIn, jpId, args) =>
+        let enteringOwned = ownedLiveRoots(liveIn, ctx.varEnv) in
+        let targetFree = match (Maps.lookup(ctx.jpFreeLive, jpId)) {
+          @Some(fv) => fv,
+          @None => Sets.empty()
+        } in
+        let targetOwnedLive = ownedLiveRoots(targetFree, ctx.varEnv) in
+        let targetEffectiveAll = effectiveLive(targetFree, ctx.varEnv) in
+        let curDepth = listLenInt(ctx.loopStack) in
+        let targetDepth = match (Maps.lookup(ctx.jpLoopDepth, jpId)) {
+          @Some(d) => d,
+          @None => 0
+        } in
+        let popCount = if curDepth > targetDepth then
+          curDepth - targetDepth
+        else
+          0 in
+        let exitedLoopOwned = Sets.difference(
+          exitedLoopCapturedTop(ctx.loopStack, popCount, Sets.empty()),
+          targetEffectiveAll
+        ) in
+        let @MkOwnedScanRes(incCounts, moved) = planOwnedAtoms(
+          args,
+          targetOwnedLive,
+          ctx.varEnv
+        ) in
+        let preDecs = Sets.union(
+          Sets.difference(Sets.difference(enteringOwned, moved), targetOwnedLive),
+          exitedLoopOwned
+        ) in
+        MkBlockRes(
+          emitPreIncsAndDecs(incCounts, preDecs, RJump(jpId, args)),
+          nextVar
+        ),
+      @LTailCallDirect(liveIn, fnId, args) =>
+        let modes = fnParamOwnerships(ctx.borrowInfo, fnId, listLenInt(args)) in
+        emitTailCall(
+          ctx,
+          liveIn,
+          args,
+          modes,
+          Sets.empty(),
+          DirectTail(fnId),
+          nextVar
+        ),
+      @LTailCallIndirect(liveIn, callee, args) =>
+        let calleeRoots = addBorrowedRoot(callee, ctx.varEnv, Sets.empty()) in
+        emitTailCall(
+          ctx,
+          liveIn,
+          args,
+          [],
+          calleeRoots,
+          IndirectTail(callee),
+          nextVar
+        ),
+      @LReturn(liveIn, atom) =>
+        let enteringOwned = ownedLiveRoots(liveIn, ctx.varEnv) in
+        let exitedLoopOwned = allLoopCaptured(ctx.loopStack, Sets.empty()) in
+        let @MkOwnedScanRes(incCounts, moved) = planOwnedAtoms(
+          [atom],
+          Sets.empty(),
+          ctx.varEnv
+        ) in
+        let preDecs = Sets.union(
+          Sets.difference(enteringOwned, moved),
+          exitedLoopOwned
+        ) in
+        MkBlockRes(
+          emitPreIncsAndDecs(incCounts, preDecs, RReturn(atom)),
+          nextVar
+        )
+    }
+}
+
+// Peephole cleanup: merge adjacent RInc on the same var and cancel RInc(v, k) + RDec(v)
+
+mkPeepholeInc: (VarId, Int, RcBlock) -> RcBlock
+mkPeepholeInc = (varId, count, next) =>
+  if count <= 0 then
+    next
+  else
+    match (next) {
+      @RInc(v2, c2, rest) =>
+        if v2 == varId then
+          RInc(varId, count + c2, rest)
+        else
+          RInc(varId, count, next),
+      @RDec(v2, rest) =>
+        if v2 == varId then
+          if count == 1 then rest else RInc(varId, count - 1, rest)
+        else
+          RInc(varId, count, next),
+      _ => RInc(varId, count, next)
+    }
+
+mutual {
+  peepholeAlts: List(RcAlt) -> List(RcAlt)
+  peepholeAlts <- alts =>
+    match (alts) {
+      @[] => [],
+      @[alt, ...rest] =>
+        [{ ...alt, body = peepholeBlock(alt.body) }, ...peepholeAlts(rest)]
+    }
+
+  peepholeBlock: RcBlock -> RcBlock
+  peepholeBlock <- block =>
+    match (block) {
+      @RLet(param, expr, next) => RLet(param, expr, peepholeBlock(next)),
+      @RInc(varId, count, next) =>
+        mkPeepholeInc(varId, count, peepholeBlock(next)),
+      @RDec(varId, next) => RDec(varId, peepholeBlock(next)),
+      @RMarkShared(varId, next) => RMarkShared(varId, peepholeBlock(next)),
+      @RRelease(varId, next) => RRelease(varId, peepholeBlock(next)),
+      @RJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        RJoinDecl(
+          jpId,
+          isLoop,
+          params,
+          peepholeBlock(jpBody),
+          peepholeBlock(next)
+        ),
+      @RCase(scrutinee, alts, default) =>
+        let cleanDef = match (default) {
+          @None => None,
+          @Some(defBlock) => Some(peepholeBlock(defBlock))
+        } in
+        RCase(scrutinee, peepholeAlts(alts), cleanDef),
+      @RJump(_, _) | @RTailCallDirect(_, _) | @RTailCallIndirect(_, _) | @RReturn(_) =>
+        block
+    }
+}
+
+insertRcFn: (BorrowInfo, RcFn) -> RcFn
+insertRcFn = (borrowInfo, fn) =>
+  let maxVar = scanMaxVarBlock(fn.body, scanMaxVarParams(fn.params, -1)) in
+  let annBody = annotateBlock(fn.body, Maps.empty()) in
+  let initVarEnv = insertParamInfos(fn.params, Maps.empty()) in
+  let ownedParams = ownedManagedParamIds(fn.params, Sets.empty()) in
+  let entryLiveOwned = ownedLiveRoots(liveInOf(annBody), initVarEnv) in
+  let unusedOwnedParams = Sets.difference(ownedParams, entryLiveOwned) in
+  let ctx: InsertCtx = {
+    borrowInfo = borrowInfo,
+    retType = fn.retType,
+    varEnv = initVarEnv,
+    jpFreeLive = Maps.empty(),
+    jpLoopDepth = Maps.empty(),
+    enclosingJpFree = Sets.empty(),
+    loopStack = []
+  } in
+  let @MkBlockRes(rawBody, _) = transformBlock(ctx, annBody, maxVar + 1) in
+  let cleanBody = peepholeBlock(emitDecSet(unusedOwnedParams, rawBody)) in
+  { ...fn, body = cleanBody }
+
+insertRc: (CirRcProgram, BorrowInfo) -> CirRcProgram
+insertRc = (prog, borrowInfo) =>
+  { ...prog, fns = map(prog.fns, fn => insertRcFn(borrowInfo, fn)) }
+
+export { insertRc }

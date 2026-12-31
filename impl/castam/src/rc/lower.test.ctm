@@ -1,0 +1,1305 @@
+Maps = import("std:map")
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectAll
+} = import("std:test")
+@{ CtorTag, LayoutDef } = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  Mult,
+  ScalarKind,
+  CirType,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirProgram
+} = import("cir/ast")
+@{
+  RcOwnership,
+  RcParam,
+  RcExpr,
+  RcAlt,
+  RcBlock,
+  RcFn,
+  CirRcProgram
+} = import("rc/ast")
+import impl "rc/ast"
+@{ validateCirRc } = import("rc/validate")
+import impl "rc/validate"
+@{ insertRc } = import("rc/insert")
+@{ lowerToCirRc } = import("rc/lower")
+
+mkParam: (VarId, String, CirType) -> CirParam
+mkParam = (id, name, ty) => {
+  id = id,
+  name = Some(name),
+  ty = ty,
+  mult = Unrestricted
+}
+
+mkIntParam: (VarId, String) -> CirParam
+mkIntParam = (id, name) => mkParam(id, name, TyInt)
+
+mkChoiceParam: (VarId, String) -> CirParam
+mkChoiceParam = (id, name) => mkParam(id, name, TyChoice(None))
+
+mkRecordParam: (VarId, String) -> CirParam
+mkRecordParam = (id, name) => mkParam(id, name, TyRecord(None))
+
+mkProgram: (List(LayoutDef), List(CirFn), Maybe(FnId)) -> CirProgram
+mkProgram = (layouts, fns, entry) => {
+  layouts = layouts,
+  oracles = [],
+  ffi = [],
+  globals = [],
+  fns = fns,
+  entry = entry,
+  entryKind = None
+}
+
+mkFn: (FnId, List(CirParam), CirType, CirBlock) -> CirFn
+mkFn = (id, params, retType, body) => {
+  id = id,
+  name = Some(id),
+  params = params,
+  retType = retType,
+  body = body
+}
+
+expectValidRc: CirRcProgram -> TestResult
+expectValidRc = prog =>
+  let @Ok(_) = validateCirRc(prog)
+    else! @Err(errs) => expectEq(show(map(errs, show)), "[]") in
+  expectTrue(True)
+
+findRcFn: (List(RcFn), FnId) -> Maybe(RcFn)
+findRcFn <- (fns, target) =>
+  match (fns) {
+    @[] => None,
+    @[f, ...rest] => if f.id == target then Some(f) else findRcFn(rest, target)
+  }
+
+// Structural inspection helpers for emitted CIR-RC blocks
+
+mutual {
+  countBlockAlts: (List(RcAlt), RcBlock -> Bool) -> Int
+  countBlockAlts <- (alts, pred) =>
+    match (alts) {
+      @[] => 0,
+      @[alt, ...rest] =>
+        countBlock(alt.body, pred) + countBlockAlts(rest, pred)
+    }
+
+  countBlock: (RcBlock, RcBlock -> Bool) -> Int
+  countBlock <- (block, pred) =>
+    let here = if pred(block) then 1 else 0 in
+    let rest = match (block) {
+      @RLet(_, _, next) => countBlock(next, pred),
+      @RInc(
+        _,
+        _,
+        next
+      ) | @RDec(_, next) | @RMarkShared(_, next) | @RRelease(_, next) =>
+        countBlock(next, pred),
+      @RJoinDecl(_, _, _, jpBody, next) =>
+        countBlock(jpBody, pred) + countBlock(next, pred),
+      @RCase(_, alts, default) =>
+        countBlockAlts(alts, pred)
+          + match (default) {
+            @None => 0,
+            @Some(defBlock) => countBlock(defBlock, pred)
+          },
+      @RJump(
+        _,
+        _
+      ) | @RTailCallDirect(_, _) | @RTailCallIndirect(_, _) | @RReturn(_) => 0
+    } in
+    here + rest
+}
+
+isAnyInc: RcBlock -> Bool
+isAnyInc = @RInc(_, _, _) => True <| _ => False
+
+isAnyDec: RcBlock -> Bool
+isAnyDec = @RDec(_, _) => True <| _ => False
+
+isIncOf: (VarId, Int) -> RcBlock -> Bool
+isIncOf = (v, k) => block =>
+  match (block) {
+    @RInc(id, count, _) => id == v && count == k,
+    _ => False
+  }
+
+isIncVar: VarId -> RcBlock -> Bool
+isIncVar = v => block =>
+  match (block) {
+    @RInc(id, _, _) => id == v,
+    _ => False
+  }
+
+isDecVar: VarId -> RcBlock -> Bool
+isDecVar = v => block =>
+  match (block) {
+    @RDec(id, _) => id == v,
+    _ => False
+  }
+
+isMarkSharedVar: VarId -> RcBlock -> Bool
+isMarkSharedVar = v => block =>
+  match (block) {
+    @RMarkShared(id, _) => id == v,
+    _ => False
+  }
+
+isAnyMarkShared: RcBlock -> Bool
+isAnyMarkShared = @RMarkShared(_, _) => True <| _ => False
+
+isTailCallDirect: FnId -> RcBlock -> Bool
+isTailCallDirect = target => block =>
+  match (block) {
+    @RTailCallDirect(fnId, _) => fnId == target,
+    _ => False
+  }
+
+isTailCallIndirect: RcBlock -> Bool
+isTailCallIndirect = @RTailCallIndirect(_, _) => True <| _ => False
+
+isDirectCallLet: FnId -> RcBlock -> Bool
+isDirectCallLet = target => block =>
+  match (block) {
+    @RLet(_, @RCallDirect(fnId, _), _) => fnId == target,
+    _ => False
+  }
+
+isIndirectCallLet: RcBlock -> Bool
+isIndirectCallLet =
+  @RLet(_, @RCallIndirect(_, _), _) => True
+  <| _ => False
+
+hasIncBeforeReset: (VarId, VarId) -> RcBlock -> Bool
+hasIncBeforeReset = (derivedVar, rootVar) => block =>
+  match (block) {
+    @RInc(v, 1, @RLet(_, @RReset(r, _), _)) => v == derivedVar && r == rootVar,
+    _ => False
+  }
+
+hasIncBeforeResetRecord: (VarId, VarId) -> RcBlock -> Bool
+hasIncBeforeResetRecord = (derivedVar, rootVar) => block =>
+  match (block) {
+    @RInc(v, 1, @RLet(_, @RResetRecord(r, _), _)) =>
+      v == derivedVar && r == rootVar,
+    _ => False
+  }
+
+hasDecAfterRelease: VarId -> RcBlock -> Bool
+hasDecAfterRelease = v => block =>
+  match (block) {
+    @RRelease(h, @RDec(d, _)) => h == v && d == v,
+    _ => False
+  }
+
+// Check that a call has an RInc(v, 1) immediately before and an RDec(v) immediately after
+hasIncAroundCallWithDec: VarId -> RcBlock -> Bool
+hasIncAroundCallWithDec = v => block =>
+  match (block) {
+    @RInc(incV, 1, @RLet(_, @RCallDirect(_, _), @RDec(decV, _))) =>
+      incV == v && decV == v,
+    @RInc(incV, 1, @RLet(_, @RCallIndirect(_, _), @RDec(decV, _))) =>
+      incV == v && decV == v,
+    _ => False
+  }
+
+// Check that a demoted tail call binds ret, decs targetVar, and returns ret
+hasDemotedTailCallWithDec: VarId -> RcBlock -> Bool
+hasDemotedTailCallWithDec = decTarget => block =>
+  match (block) {
+    @RLet(
+      retP,
+      @RCallDirect(_, _),
+      @RDec(d, @RReturn(@AVar(retV)))
+    ) => d == decTarget && retV == retP.id,
+    @RLet(
+      retP,
+      @RCallIndirect(_, _),
+      @RDec(d, @RReturn(@AVar(retV)))
+    ) => d == decTarget && retV == retP.id,
+    _ => False
+  }
+
+// Last-use move produces 0 RInc; multi-use merges adjacent RInc(v, 1) into RInc(v, 2)
+testLastUseMoveAndMergedMultiUseInc: Test
+testLastUseMoveAndMergedMultiUseInc = test(
+  "last-use move emits 0 RInc and 3-way Owned use merges adjacent RInc into RInc(v, 2)",
+  () =>
+    let lastUseFn = mkFn(
+      "moveOnce",
+      [mkIntParam(0, "x")],
+      TyChoice(None),
+      BLet(
+        mkChoiceParam(1, "box"),
+        EMakeCtor(IntTag(0), Some("Box"), None, [AVar(0)]),
+        BReturn(AVar(1))
+      )
+    ) in
+    let tripleUseFn = mkFn(
+      "tripleUse",
+      [mkIntParam(0, "x")],
+      TyRecord(None),
+      BLet(
+        mkRecordParam(1, "r"),
+        EMakeRecord([AVar(0), AVar(0), AVar(0)]),
+        BReturn(AVar(1))
+      )
+    ) in
+    let prog = mkProgram([], [lastUseFn, tripleUseFn], None) in
+    let rcProg = lowerToCirRc(prog) in
+    let @Some(fMove) = findRcFn(rcProg.fns, "moveOnce")
+      else expectEq("missing", "moveOnce") in
+    let @Some(fTriple) = findRcFn(rcProg.fns, "tripleUse")
+      else expectEq("missing", "tripleUse") in
+    expectAll([
+      expectValidRc(rcProg),
+      expectEq(countBlock(fMove.body, isAnyInc), 0),
+      expectEq(countBlock(fMove.body, isAnyDec), 0),
+      expectEq(countBlock(fTriple.body, isIncOf(0, 2)), 1),
+      expectEq(countBlock(fTriple.body, isAnyInc), 1),
+      expectEq(countBlock(fTriple.body, isAnyDec), 0)
+    ])
+)
+
+// RCase dead-branch release emits RDec; unconsumed ResetSlot in a branch emits RDec(slotVar)
+testCaseDeadBranchAndUnconsumedResetSlot: Test
+testCaseDeadBranchAndUnconsumedResetSlot = test(
+  "RCase drops parent-live Owned vars in dead branch and drops unconsumed ResetSlot",
+  () =>
+    let deadBranchFn = mkFn(
+      "deadBranch",
+      [mkParam(0, "flag", TyBool), mkParam(1, "s", TyString)],
+      TyString,
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = StrTag("std:True"),
+            ctorName = Some("True"),
+            uniqueId = Some("std:True"),
+            binders = [],
+            body = BReturn(AVar(1))
+          },
+          {
+            tag = StrTag("std:False"),
+            ctorName = Some("False"),
+            uniqueId = Some("std:False"),
+            binders = [],
+            body = BReturn(ALit(LitString("fallback")))
+          }
+        ],
+        None
+      )
+    ) in
+    let partialReuseFn = mkFn(
+      "partialReuse",
+      [mkChoiceParam(0, "xs"), mkParam(1, "flag", TyBool)],
+      TyChoice(None),
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = IntTag(0),
+            ctorName = Some("Cons"),
+            uniqueId = Some("std:List:Cons"),
+            binders = [mkIntParam(2, "h"), mkChoiceParam(3, "t")],
+            body = BCase(
+              AVar(1),
+              [
+                {
+                  tag = StrTag("std:True"),
+                  ctorName = Some("True"),
+                  uniqueId = Some("std:True"),
+                  binders = [],
+                  body = BLet(
+                    mkChoiceParam(4, "c"),
+                    EMakeCtor(
+                      IntTag(0),
+                      Some("Cons"),
+                      Some("std:List:Cons"),
+                      [AVar(2), AVar(3)]
+                    ),
+                    BReturn(AVar(4))
+                  )
+                },
+                {
+                  tag = StrTag("std:False"),
+                  ctorName = Some("False"),
+                  uniqueId = Some("std:False"),
+                  binders = [],
+                  body = BReturn(AVar(3))
+                }
+              ],
+              None
+            )
+          }
+        ],
+        None
+      )
+    ) in
+    let prog = mkProgram([], [deadBranchFn, partialReuseFn], None) in
+    let rcProg = lowerToCirRc(prog) in
+    let @Some(fDead) = findRcFn(rcProg.fns, "deadBranch")
+      else expectEq("missing", "deadBranch") in
+    let @Some(fPartial) = findRcFn(rcProg.fns, "partialReuse")
+      else expectEq("missing", "partialReuse") in
+    let deadFalseDecsS = match (fDead.body) {
+      @RCase(_, @[trueAlt, falseAlt], _) =>
+        countBlock(trueAlt.body, isDecVar(1)) == 0
+          && countBlock(falseAlt.body, isDecVar(1)) == 1,
+      _ => False
+    } in
+    let slotDecInFalse = match (fPartial.body) {
+      @RCase(_, @[consAlt], _) =>
+        match (consAlt.body) {
+          @RInc(
+            _,
+            _,
+            @RInc(
+              _,
+              _,
+              @RLet(
+                slotP,
+                @RReset(0, 2),
+                @RCase(_, @[trueAlt, falseAlt], _)
+              )
+            )
+          ) =>
+            countBlock(trueAlt.body, isDecVar(slotP.id)) == 0
+              && countBlock(falseAlt.body, isDecVar(slotP.id)) == 1,
+          _ => False
+        },
+      _ => False
+    } in
+    expectAll([
+      expectValidRc(rcProg),
+      expectTrue(deadFalseDecsS),
+      expectTrue(slotDecInFalse)
+    ])
+)
+
+// Multi-hop borrow chain across RReset and RResetRecord
+testMultiHopBorrowAcrossReset: Test
+testMultiHopBorrowAcrossReset = test(
+  "multi-hop RCase->RProj across RReset and RProj->RProj across RResetRecord promote derived var before reset",
+  () =>
+    let ctorChainFn = mkFn(
+      "ctorChain",
+      [mkChoiceParam(0, "gp")],
+      TyChoice(None),
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = IntTag(0),
+            ctorName = Some("Cons"),
+            uniqueId = Some("std:List:Cons"),
+            binders = [mkRecordParam(1, "rec"), mkChoiceParam(2, "tail")],
+            body = BLet(
+              mkChoiceParam(3, "next"),
+              EMakeCtor(
+                IntTag(0),
+                Some("Cons"),
+                Some("std:List:Cons"),
+                [ALit(LitInt(9)), AVar(2)]
+              ),
+              BLet(
+                mkParam(4, "f", TyString),
+                EProj(AVar(1), 0, Some("field")),
+                BLet(
+                  mkChoiceParam(5, "pair"),
+                  EMakeCtor(
+                    IntTag(2),
+                    Some("Pair"),
+                    None,
+                    [AVar(4), AVar(3)]
+                  ),
+                  BReturn(AVar(5))
+                )
+              )
+            )
+          }
+        ],
+        None
+      )
+    ) in
+    let recChainFn = mkFn(
+      "recChain",
+      [mkRecordParam(0, "outer")],
+      TyRecord(None),
+      BLet(
+        mkRecordParam(1, "inner"),
+        EProj(AVar(0), 0, Some("inner")),
+        BLet(
+          mkParam(2, "leaf", TyString),
+          EProj(AVar(1), 0, Some("leaf")),
+          BLet(
+            mkRecordParam(3, "rebuilt"),
+            EMakeRecord([AVar(2), ALit(LitInt(1))]),
+            BReturn(AVar(3))
+          )
+        )
+      )
+    ) in
+    let prog = mkProgram([], [ctorChainFn, recChainFn], None) in
+    let rcProg = lowerToCirRc(prog) in
+    let @Some(fCtor) = findRcFn(rcProg.fns, "ctorChain")
+      else expectEq("missing", "ctorChain") in
+    let @Some(fRec) = findRcFn(rcProg.fns, "recChain")
+      else expectEq("missing", "recChain") in
+    // In ctorChain, rec (1) and tail (2) are live across RReset(0, 2), so both are promoted before RReset
+    // and rec (1) is released after RProj(1, 0) since f (4) gets RInc before rec is dropped
+    let ctorPromotesBeforeReset = match (fCtor.body) {
+      @RCase(_, @[consAlt], _) =>
+        let inc1 = countBlock(consAlt.body, isIncOf(1, 1)) in
+        let inc2 = countBlock(consAlt.body, isIncOf(2, 1)) in
+        let dec1 = countBlock(consAlt.body, isDecVar(1)) in
+        let dec0 = countBlock(consAlt.body, isDecVar(0)) in
+        inc1 == 1 && inc2 == 1 && dec1 == 1 && dec0 == 0,
+      _ => False
+    } in
+    // In recChain, EProj(0, 0) -> inner (1) triggers RResetRecord(0, 2) right after last use of outer (0)
+    // Inner (1) has root 0 and is still live for EProj(1, 0), so RInc(1, 1) runs before RResetRecord(0, 2)
+    let recPromotesBeforeReset =
+      countBlock(fRec.body, hasIncBeforeResetRecord(1, 0)) == 1
+        && countBlock(fRec.body, isDecVar(1)) == 1
+        && countBlock(fRec.body, isDecVar(0)) == 0 in
+    expectAll([
+      expectValidRc(rcProg),
+      expectTrue(ctorPromotesBeforeReset),
+      expectTrue(recPromotesBeforeReset)
+    ])
+)
+
+// Two-hop RProj(RProj(outer, 0), 0) where only the leaf survives across RResetRecord(outer)
+testMultiHopLeafPromotedAcrossResetRecord: Test
+testMultiHopLeafPromotedAcrossResetRecord = test(
+  "two-hop RProj(RProj(outer, 0), 0) where only leaf survives across RResetRecord(outer) promotes leaf before reset",
+  () =>
+    let twoHopFn = mkFn(
+      "twoHop",
+      [mkRecordParam(0, "outer")],
+      TyRecord(None),
+      BLet(
+        mkRecordParam(1, "inner"),
+        EProj(AVar(0), 0, Some("inner")),
+        BLet(
+          mkParam(2, "leaf", TyString),
+          EProj(AVar(1), 0, Some("leaf")),
+          BLet(
+            mkIntParam(3, "tag"),
+            EProj(AVar(0), 1, Some("tag")),
+            BLet(
+              mkRecordParam(4, "rebuilt"),
+              EMakeRecord([AVar(2), AVar(3)]),
+              BReturn(AVar(4))
+            )
+          )
+        )
+      )
+    ) in
+    let prog = mkProgram([], [twoHopFn], None) in
+    let rcProg = lowerToCirRc(prog) in
+    let @Some(fTwoHop) = findRcFn(rcProg.fns, "twoHop")
+      else expectEq("missing", "twoHop") in
+    // outer (0) last used at EProj(0, 1) -> tag (3); both leaf (2) (2 hops from 0) and tag (3) (1 hop from 0)
+    // must be RInc'd before RResetRecord(0, 2), while inner (1) is dead and must NOT be RInc'd
+    let promotedExact =
+      countBlock(fTwoHop.body, isIncOf(2, 1)) == 1
+        && countBlock(fTwoHop.body, isIncOf(3, 1)) == 1
+        && countBlock(fTwoHop.body, isIncVar(1)) == 0
+        && countBlock(fTwoHop.body, isDecVar(0)) == 0 in
+    expectAll([
+      expectValidRc(rcProg),
+      expectTrue(promotedExact)
+    ])
+)
+
+// Mixed Owned + Borrowed aliasing in direct and indirect calls
+testMixedOwnedBorrowedAliasing: Test
+testMixedOwnedBorrowedAliasing = test(
+  "mixed Borrowed+Owned aliasing in g(x, x) and RCallIndirect(f, [f]) emits RInc before and RDec after",
+  () =>
+    let mixCallee = mkFn(
+      "mixCallee",
+      [mkParam(0, "ro", TyString), mkParam(1, "owned", TyString)],
+      TyString,
+      BReturn(AVar(1))
+    ) in
+    let callMixFn = mkFn(
+      "callMix",
+      [mkParam(0, "x", TyString)],
+      TyString,
+      BLet(
+        mkParam(1, "res", TyString),
+        ECallDirect("mixCallee", [AVar(0), AVar(0)]),
+        BReturn(AVar(1))
+      )
+    ) in
+    let selfApplyFn = mkFn(
+      "selfApply",
+      [mkParam(0, "f", TyFn)],
+      TyInt,
+      BLet(
+        mkIntParam(1, "res"),
+        ECallIndirect(AVar(0), [AVar(0)]),
+        BReturn(AVar(1))
+      )
+    ) in
+    let prog = mkProgram([], [mixCallee, callMixFn, selfApplyFn], Some("callMix")) in
+    let rcProg = lowerToCirRc(prog) in
+    let @Some(fMix) = findRcFn(rcProg.fns, "callMix")
+      else expectEq("missing", "callMix") in
+    let @Some(fApply) = findRcFn(rcProg.fns, "selfApply")
+      else expectEq("missing", "selfApply") in
+    // Also force selfApply param to Owned by making it entry in a second program
+    let rcProg2 = lowerToCirRc(mkProgram([], [selfApplyFn], Some("selfApply"))) in
+    let @Some(fApplyOwned) = findRcFn(rcProg2.fns, "selfApply")
+      else expectEq("missing", "selfApply") in
+    expectAll([
+      expectValidRc(rcProg),
+      expectValidRc(rcProg2),
+      expectEq(countBlock(fMix.body, hasIncAroundCallWithDec(0)), 1),
+      // When selfApply is non-entry, f is Owned (because passed as Owned arg to ECallIndirect)
+      expectEq(countBlock(fApply.body, hasIncAroundCallWithDec(0)), 1),
+      expectEq(countBlock(fApplyOwned.body, hasIncAroundCallWithDec(0)), 1)
+    ])
+)
+
+// Tail-call demotion when post-call decs exist vs true tail call when none exist
+testTailCallDemotionAndPreservation: Test
+testTailCallDemotionAndPreservation = test(
+  "tail calls with borrowed dead Owned args or Owned callee demote; clean consuming tail calls stay RTailCallDirect",
+  () =>
+    let readOnlyFn = mkFn(
+      "readOnly",
+      [mkParam(0, "s", TyString)],
+      TyInt,
+      BReturn(ALit(LitInt(7)))
+    ) in
+    let consumingFn = mkFn(
+      "consume",
+      [mkParam(0, "s", TyString)],
+      TyString,
+      BReturn(AVar(0))
+    ) in
+    let demoteDirectFn = mkFn(
+      "tailReadOnly",
+      [mkParam(0, "x", TyString)],
+      TyInt,
+      BTailCallDirect("readOnly", [AVar(0)])
+    ) in
+    let demoteIndirectFn = mkFn(
+      "tailIndirect",
+      [mkParam(0, "f", TyFn), mkIntParam(1, "arg")],
+      TyInt,
+      BTailCallIndirect(AVar(0), [AVar(1)])
+    ) in
+    let keepTailFn = mkFn(
+      "tailConsume",
+      [mkParam(0, "x", TyString)],
+      TyString,
+      BTailCallDirect("consume", [AVar(0)])
+    ) in
+    let prog = mkProgram(
+      [],
+      [readOnlyFn, consumingFn, demoteDirectFn, demoteIndirectFn, keepTailFn],
+      Some("tailReadOnly")
+    ) in
+    // Make tailIndirect entry in a second program so f is Owned
+    let progInd = mkProgram([], [demoteIndirectFn], Some("tailIndirect")) in
+    let rcProg = lowerToCirRc(prog) in
+    let rcProgInd = lowerToCirRc(progInd) in
+    let @Some(fDemDirect) = findRcFn(rcProg.fns, "tailReadOnly")
+      else expectEq("missing", "tailReadOnly") in
+    let @Some(fDemInd) = findRcFn(rcProgInd.fns, "tailIndirect")
+      else expectEq("missing", "tailIndirect") in
+    let @Some(fKeep) = findRcFn(rcProg.fns, "tailConsume")
+      else expectEq("missing", "tailConsume") in
+    expectAll([
+      expectValidRc(rcProg),
+      expectValidRc(rcProgInd),
+      expectEq(countBlock(fDemDirect.body, isTailCallDirect("readOnly")), 0),
+      expectEq(countBlock(fDemDirect.body, isDirectCallLet("readOnly")), 1),
+      expectEq(countBlock(fDemDirect.body, hasDemotedTailCallWithDec(0)), 1),
+      expectEq(countBlock(fDemInd.body, isTailCallIndirect), 0),
+      expectEq(countBlock(fDemInd.body, isIndirectCallLet), 1),
+      expectEq(countBlock(fDemInd.body, hasDemotedTailCallWithDec(0)), 1),
+      expectEq(countBlock(fKeep.body, isTailCallDirect("consume")), 1),
+      expectEq(countBlock(fKeep.body, isAnyDec), 0)
+    ])
+)
+
+// Loop outer-capture protection and exact jpFreeLive exit release
+testLoopOuterCaptureAndExactJpFreeLive: Test
+testLoopOuterCaptureAndExactJpFreeLive = test(
+  "loop protects outer Owned cfg with RInc on consuming uses, RDecs on non-backedge exits, and drops immediately in non-jumping sibling",
+  () =>
+    let consumeStr = mkFn(
+      "consumeStr",
+      [mkParam(0, "s", TyString)],
+      TyString,
+      BReturn(AVar(0))
+    ) in
+    // outerExitLive uses cfg (so jumping to outerExitLive must NOT RDec cfg)
+    // outerExitDead ignores cfg (so jumping to outerExitDead MUST RDec cfg)
+    // sibling False branch never jumps to loop (must RDec cfg immediately)
+    let loopFn = mkFn(
+      "loopCapture",
+      [
+        mkParam(0, "cfg", TyString),
+        mkParam(1, "runLoop", TyBool),
+        mkIntParam(2, "n")
+      ],
+      TyString,
+      BJoinDecl(
+        10,
+        False,
+        [mkParam(3, "v1", TyString)],
+        BLet(
+          mkParam(4, "u", TyString),
+          ECallDirect("consumeStr", [AVar(0)]),
+          BReturn(AVar(4))
+        ),
+        BJoinDecl(
+          11,
+          False,
+          [mkParam(5, "v2", TyString)],
+          BReturn(AVar(5)),
+          BJoinDecl(
+            12,
+            True,
+            [mkIntParam(6, "i")],
+            BLet(
+              mkParam(7, "tmp", TyString),
+              ECallDirect("consumeStr", [AVar(0)]),
+              BLet(
+                mkParam(8, "isZero", TyBool),
+                EOracleCall("std:eqInt", [AVar(6), ALit(LitInt(0))]),
+                BCase(
+                  AVar(8),
+                  [
+                    {
+                      tag = StrTag("std:True"),
+                      ctorName = Some("True"),
+                      uniqueId = Some("std:True"),
+                      binders = [],
+                      body = BJump(10, [AVar(7)])
+                    },
+                    {
+                      tag = StrTag("std:False"),
+                      ctorName = Some("False"),
+                      uniqueId = Some("std:False"),
+                      binders = [],
+                      body = BLet(
+                        mkParam(9, "isOne", TyBool),
+                        EOracleCall("std:eqInt", [AVar(6), ALit(LitInt(1))]),
+                        BCase(
+                          AVar(9),
+                          [
+                            {
+                              tag = StrTag("std:True"),
+                              ctorName = Some("True"),
+                              uniqueId = Some("std:True"),
+                              binders = [],
+                              body = BJump(11, [AVar(7)])
+                            },
+                            {
+                              tag = StrTag("std:False"),
+                              ctorName = Some("False"),
+                              uniqueId = Some("std:False"),
+                              binders = [],
+                              body = BLet(
+                                mkIntParam(10, "iNext"),
+                                EOracleCall(
+                                  "std:subInt",
+                                  [AVar(6), ALit(LitInt(1))]
+                                ),
+                                BJump(12, [AVar(10)])
+                              )
+                            }
+                          ],
+                          None
+                        )
+                      )
+                    }
+                  ],
+                  None
+                )
+              )
+            ),
+            BCase(
+              AVar(1),
+              [
+                {
+                  tag = StrTag("std:True"),
+                  ctorName = Some("True"),
+                  uniqueId = Some("std:True"),
+                  binders = [],
+                  body = BJump(12, [AVar(2)])
+                },
+                {
+                  tag = StrTag("std:False"),
+                  ctorName = Some("False"),
+                  uniqueId = Some("std:False"),
+                  binders = [],
+                  body = BReturn(ALit(LitString("skipped")))
+                }
+              ],
+              None
+            )
+          )
+        )
+      )
+    ) in
+    let prog = mkProgram([], [consumeStr, loopFn], Some("loopCapture")) in
+    let rcProg = lowerToCirRc(prog) in
+    let @Some(fLoop) = findRcFn(rcProg.fns, "loopCapture")
+      else expectEq("missing", "loopCapture") in
+    let checksOk = match (fLoop.body) {
+      @RJoinDecl(
+        10,
+        @False,
+        _,
+        _,
+        @RJoinDecl(
+          11,
+          @False,
+          _,
+          _,
+          @RJoinDecl(
+            12,
+            @True,
+            _,
+            loopBody,
+            @RCase(_, @[enterLoopAlt, skipLoopAlt], _)
+          )
+        )
+      ) =>
+        // Inside loopBody: consumeStr(cfg) must RInc(0, 1) before calling
+        let loopIncsCfg = countBlock(loopBody, isIncOf(0, 1)) == 1 in
+        // Exactly one exit inside loopBody (jump 11, not jump 10 and not backedge 12) RDecs cfg (0)
+        let loopExitDecsCfg = countBlock(loopBody, isDecVar(0)) == 1 in
+        // In next: enterLoopAlt keeps cfg alive (0 RDec), skipLoopAlt drops cfg immediately (1 RDec)
+        let enterNoDec = countBlock(enterLoopAlt.body, isDecVar(0)) == 0 in
+        let skipDecs = countBlock(skipLoopAlt.body, isDecVar(0)) == 1 in
+        loopIncsCfg && loopExitDecsCfg && enterNoDec && skipDecs,
+      _ => False
+    } in
+    expectAll([
+      expectValidRc(rcProg),
+      expectTrue(checksOk)
+    ])
+)
+
+// SInt64/SUInt64/TyInt/TyNatPrim emit RC; TyBool/SInt32/SFloat64 skip RC; Nat::S binder is Owned
+testImmediateTypesAndNatSuccOwned: Test
+testImmediateTypesAndNatSuccOwned = test(
+  "TyInt/TyNatPrim/SInt64/SUInt64 emit RC, TyBool/SInt32/SFloat64 emit 0 RC, and std:Nat:ctor:S binder is Owned",
+  () =>
+    let heapNumFn = mkFn(
+      "heapNums",
+      [
+        mkParam(0, "a", TyInt),
+        mkParam(1, "b", TyNatPrim),
+        mkParam(2, "c", TyScalar(SInt64)),
+        mkParam(3, "d", TyScalar(SUInt64))
+      ],
+      TyRecord(None),
+      BLet(
+        mkRecordParam(4, "r"),
+        EMakeRecord([
+          AVar(0),
+          AVar(0),
+          AVar(1),
+          AVar(1),
+          AVar(2),
+          AVar(2),
+          AVar(3),
+          AVar(3)
+        ]),
+        BReturn(AVar(4))
+      )
+    ) in
+    let immFn = mkFn(
+      "immScalars",
+      [
+        mkParam(0, "b", TyBool),
+        mkParam(1, "i32", TyScalar(SInt32)),
+        mkParam(2, "f64", TyScalar(SFloat64))
+      ],
+      TyRecord(None),
+      BLet(
+        mkRecordParam(3, "r"),
+        EMakeRecord([
+          AVar(0),
+          AVar(0),
+          AVar(1),
+          AVar(1),
+          AVar(2),
+          AVar(2)
+        ]),
+        BReturn(AVar(3))
+      )
+    ) in
+    let natDropFn = mkFn(
+      "natDropPred",
+      [mkParam(0, "n", TyNatPrim)],
+      TyBool,
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = StrTag("std:Nat:ctor:Z"),
+            ctorName = Some("Z"),
+            uniqueId = Some("std:Nat:ctor:Z"),
+            binders = [],
+            body = BReturn(ALit(LitBool(True)))
+          },
+          {
+            tag = StrTag("std:Nat:ctor:S"),
+            ctorName = Some("S"),
+            uniqueId = Some("std:Nat:ctor:S"),
+            binders = [mkParam(1, "pred", TyNatPrim)],
+            body = BReturn(ALit(LitBool(False)))
+          }
+        ],
+        None
+      )
+    ) in
+    let prog = mkProgram([], [heapNumFn, immFn, natDropFn], None) in
+    let rcProg = lowerToCirRc(prog) in
+    let @Some(fHeap) = findRcFn(rcProg.fns, "heapNums")
+      else expectEq("missing", "heapNums") in
+    let @Some(fImm) = findRcFn(rcProg.fns, "immScalars")
+      else expectEq("missing", "immScalars") in
+    let @Some(fNat) = findRcFn(rcProg.fns, "natDropPred")
+      else expectEq("missing", "natDropPred") in
+    let natSuccDropsPred = match (fNat.body) {
+      @RCase(_, @[_, succAlt], _) =>
+        match (succAlt.binders) {
+          @[predP] =>
+            let isOwned = match (predP.ownership) {
+              @Owned => True,
+              @Borrowed => False
+            } in
+            isOwned && countBlock(succAlt.body, isDecVar(1)) == 1,
+          _ => False
+        },
+      _ => False
+    } in
+    expectAll([
+      expectValidRc(rcProg),
+      expectEq(countBlock(fHeap.body, isIncOf(0, 1)), 1),
+      expectEq(countBlock(fHeap.body, isIncOf(1, 1)), 1),
+      expectEq(countBlock(fHeap.body, isIncOf(2, 1)), 1),
+      expectEq(countBlock(fHeap.body, isIncOf(3, 1)), 1),
+      expectEq(countBlock(fImm.body, isAnyInc), 0),
+      expectEq(countBlock(fImm.body, isAnyDec), 0),
+      expectTrue(natSuccDropsPred)
+    ])
+)
+
+// Direct RCase -> RProj -> RReset on root and defensive Borrowed guard on RReset
+testDirectCaseProjAcrossResetAndBorrowedGuard: Test
+testDirectCaseProjAcrossResetAndBorrowedGuard = test(
+  "direct RCase->RProj->RReset promotes f before RReset and Borrowed RReset inserts defensive RInc",
+  () =>
+    let mkRcParam: (VarId, String, CirType, RcOwnership) -> RcParam = (
+      id,
+      name,
+      ty,
+      own
+    ) => {
+      id = id,
+      name = Some(name),
+      ty = ty,
+      mult = Unrestricted,
+      ownership = own
+    } in
+    let fnCaseProjReset: RcFn = {
+      id = "caseProjReset",
+      name = Some("caseProjReset"),
+      params = [mkRcParam(0, "gp", TyChoice(None), Owned)],
+      retType = TyChoice(None),
+      body = RCase(
+        AVar(0),
+        [
+          {
+            tag = IntTag(0),
+            ctorName = Some("Cons"),
+            uniqueId = Some("std:List:Cons"),
+            binders = [
+              mkRcParam(1, "rec", TyRecord(None), Borrowed),
+              mkRcParam(2, "tail", TyChoice(None), Borrowed)
+            ],
+            body = RLet(
+              mkRcParam(3, "f", TyString, Borrowed),
+              RProj(AVar(1), 0, Some("field")),
+              RLet(
+                mkRcParam(4, "slot", TyUnknown, Owned),
+                RReset(0, 2),
+                RLet(
+                  mkRcParam(5, "out", TyChoice(None), Owned),
+                  RReuse(
+                    4,
+                    IntTag(0),
+                    Some("Cons"),
+                    Some("std:List:Cons"),
+                    [AVar(3), ALit(LitInt(0))]
+                  ),
+                  RReturn(AVar(5))
+                )
+              )
+            )
+          }
+        ],
+        None
+      )
+    } in
+    let fnBorrowedReset: RcFn = {
+      id = "borrowedReset",
+      name = Some("borrowedReset"),
+      params = [mkRcParam(0, "b", TyChoice(None), Borrowed)],
+      retType = TyChoice(None),
+      body = RLet(
+        mkRcParam(1, "slot", TyUnknown, Owned),
+        RReset(0, 1),
+        RLet(
+          mkRcParam(2, "out", TyChoice(None), Owned),
+          RReuse(1, IntTag(0), Some("Box"), None, [ALit(LitInt(1))]),
+          RReturn(AVar(2))
+        )
+      )
+    } in
+    let rawProg: CirRcProgram = {
+      layouts = [],
+      oracles = [],
+      ffi = [],
+      globals = [],
+      fns = [fnCaseProjReset, fnBorrowedReset],
+      entry = None,
+      entryKind = None
+    } in
+    let outProg = insertRc(rawProg, { fnParamModes = Maps.empty() }) in
+    let @Some(f1) = findRcFn(outProg.fns, "caseProjReset")
+      else expectEq("missing", "caseProjReset") in
+    let @Some(f2) = findRcFn(outProg.fns, "borrowedReset")
+      else expectEq("missing", "borrowedReset") in
+    expectAll([
+      expectValidRc(outProg),
+      expectEq(countBlock(f1.body, hasIncBeforeReset(3, 0)), 1),
+      expectEq(countBlock(f1.body, isIncVar(1)), 0),
+      expectEq(countBlock(f1.body, isIncVar(2)), 0),
+      expectEq(countBlock(f1.body, isDecVar(0)), 0),
+      expectEq(countBlock(f2.body, hasIncBeforeReset(0, 0)), 1),
+      expectEq(countBlock(f2.body, isDecVar(0)), 0)
+    ])
+)
+
+// Enclosing join-point captured derived Borrowed var must not be promoted before RResetRecord
+testEnclosingJpCapturedDerivedNotPromotedOnReset: Test
+testEnclosingJpCapturedDerivedNotPromotedOnReset = test(
+  "EProj captured by enclosing BJoinDecl stays Borrowed across RResetRecord and emits RInc(root, 1) before reset",
+  () =>
+    let projJoinResetFn = mkFn(
+      "projJoinReset",
+      [mkRecordParam(0, "r")],
+      TyString,
+      BLet(
+        mkParam(1, "d", TyString),
+        EProj(AVar(0), 0, None),
+        BJoinDecl(
+          0,
+          False,
+          [mkRecordParam(2, "rec")],
+          BReturn(AVar(1)),
+          BLet(
+            mkIntParam(3, "d2"),
+            EProj(AVar(0), 1, None),
+            BLet(
+              mkRecordParam(4, "built"),
+              EMakeRecord([AVar(3), ALit(LitInt(1))]),
+              BJump(0, [AVar(4)])
+            )
+          )
+        )
+      )
+    ) in
+    let prog = mkProgram([], [projJoinResetFn], Some("projJoinReset")) in
+    let rcProg = lowerToCirRc(prog) in
+    let @Some(rcFn) = findRcFn(rcProg.fns, "projJoinReset")
+      else expectEq("missing", "projJoinReset") in
+    let shapeOk = match (rcFn.body) {
+      @RLet(_, @RProj(@AVar(0), 0, _), @RJoinDecl(0, @False, _, jpBody, nextBlock)) =>
+        let rootIncBeforeReset = match (nextBlock) {
+          @RLet(
+            _,
+            @RProj(@AVar(0), 1, _),
+            @RInc(0, 1, @RInc(3, 1, @RLet(_, @RResetRecord(0, 2), _)))
+          ) => True,
+          _ => False
+        } in
+        let noPromoteOf1InNext = countBlock(nextBlock, isIncVar(1)) == 0 in
+        let noDecOf0InNext = countBlock(nextBlock, isDecVar(0)) == 0 in
+        let jpBodyExact =
+          countBlock(jpBody, isIncOf(1, 1)) == 1
+            && countBlock(jpBody, isDecVar(0)) == 1
+            && countBlock(jpBody, isDecVar(2)) == 1 in
+        rootIncBeforeReset && noPromoteOf1InNext && noDecOf0InNext && jpBodyExact,
+      _ => False
+    } in
+    expectAll([
+      expectValidRc(rcProg),
+      expectTrue(shapeOk)
+    ])
+)
+
+// Parent Owned + derived child Borrowed aliasing in the same call
+testParentOwnedAndChildBorrowedAliasing: Test
+testParentOwnedAndChildBorrowedAliasing = test(
+  "calling g(parent: Owned, child: Borrowed) keeps parent alive with RInc before and RDec after",
+  () =>
+    let parentChildCallee = mkFn(
+      "takeParentAndChild",
+      [mkRecordParam(0, "parent"), mkParam(1, "child", TyString)],
+      TyRecord(None),
+      BReturn(AVar(0))
+    ) in
+    let callerFn = mkFn(
+      "callParentChild",
+      [mkRecordParam(0, "r")],
+      TyRecord(None),
+      BLet(
+        mkParam(1, "f", TyString),
+        EProj(AVar(0), 0, Some("field")),
+        BLet(
+          mkRecordParam(2, "res"),
+          ECallDirect("takeParentAndChild", [AVar(0), AVar(1)]),
+          BReturn(AVar(2))
+        )
+      )
+    ) in
+    let prog = mkProgram(
+      [],
+      [parentChildCallee, callerFn],
+      Some("callParentChild")
+    ) in
+    let rcProg = lowerToCirRc(prog) in
+    let @Some(fCaller) = findRcFn(rcProg.fns, "callParentChild")
+      else expectEq("missing", "callParentChild") in
+    expectAll([
+      expectValidRc(rcProg),
+      expectEq(countBlock(fCaller.body, hasIncAroundCallWithDec(0)), 1)
+    ])
+)
+
+// Loop exit via RTailCallDirect demotes when cfg is borrowed and cancels when cfg is consumed
+testLoopExitTailCallDemotionAndCancellation: Test
+testLoopExitTailCallDemotionAndCancellation = test(
+  "loop exit tail call borrowing outer cfg demotes to RLet+RDec+RReturn; consuming cfg cancels RInc+RDec and stays tail call",
+  () =>
+    let roFn = mkFn(
+      "roCfg",
+      [mkParam(0, "s", TyString)],
+      TyString,
+      BReturn(ALit(LitString("done")))
+    ) in
+    let consumeFn = mkFn(
+      "consumeCfg",
+      [mkParam(0, "s", TyString)],
+      TyString,
+      BReturn(AVar(0))
+    ) in
+    let loopTailFn = mkFn(
+      "loopTailExit",
+      [mkParam(0, "cfg", TyString), mkIntParam(1, "n")],
+      TyString,
+      BJoinDecl(
+        0,
+        True,
+        [mkIntParam(2, "i")],
+        BLet(
+          mkParam(3, "isZero", TyBool),
+          EOracleCall("std:eqInt", [AVar(2), ALit(LitInt(0))]),
+          BCase(
+            AVar(3),
+            [
+              {
+                tag = StrTag("std:True"),
+                ctorName = Some("True"),
+                uniqueId = Some("std:True"),
+                binders = [],
+                body = BTailCallDirect("roCfg", [AVar(0)])
+              },
+              {
+                tag = StrTag("std:False"),
+                ctorName = Some("False"),
+                uniqueId = Some("std:False"),
+                binders = [],
+                body = BLet(
+                  mkParam(4, "isOne", TyBool),
+                  EOracleCall("std:eqInt", [AVar(2), ALit(LitInt(1))]),
+                  BCase(
+                    AVar(4),
+                    [
+                      {
+                        tag = StrTag("std:True"),
+                        ctorName = Some("True"),
+                        uniqueId = Some("std:True"),
+                        binders = [],
+                        body = BTailCallDirect("consumeCfg", [AVar(0)])
+                      },
+                      {
+                        tag = StrTag("std:False"),
+                        ctorName = Some("False"),
+                        uniqueId = Some("std:False"),
+                        binders = [],
+                        body = BLet(
+                          mkIntParam(5, "iNext"),
+                          EOracleCall(
+                            "std:subInt",
+                            [AVar(2), ALit(LitInt(1))]
+                          ),
+                          BJump(0, [AVar(5)])
+                        )
+                      }
+                    ],
+                    None
+                  )
+                )
+              }
+            ],
+            None
+          )
+        ),
+        BJump(0, [AVar(1)])
+      )
+    ) in
+    let prog = mkProgram([], [roFn, consumeFn, loopTailFn], Some("loopTailExit")) in
+    let rcProg = lowerToCirRc(prog) in
+    let @Some(fLoopTail) = findRcFn(rcProg.fns, "loopTailExit")
+      else expectEq("missing", "loopTailExit") in
+    expectAll([
+      expectValidRc(rcProg),
+      expectEq(countBlock(fLoopTail.body, isTailCallDirect("roCfg")), 0),
+      expectEq(countBlock(fLoopTail.body, hasDemotedTailCallWithDec(0)), 1),
+      expectEq(countBlock(fLoopTail.body, isTailCallDirect("consumeCfg")), 1),
+      expectEq(countBlock(fLoopTail.body, isIncVar(0)), 0)
+    ])
+)
+
+// RRelease keeps var alive until after RRelease; RMarkShared inserted on cross-thread AVar args only
+testReleaseAndMarkShared: Test
+testReleaseAndMarkShared = test(
+  "RRelease delays RDec until after RRelease and insertMarkShared marks spawn/actorSend/channelSend AVar args only",
+  () =>
+    let releaseDeadFn = mkFn(
+      "releaseDead",
+      [mkRecordParam(0, "h")],
+      TyInt,
+      BRelease(0, BReturn(ALit(LitInt(0))))
+    ) in
+    let concurrencyFn = mkFn(
+      "concurrency",
+      [
+        mkRecordParam(0, "initState"),
+        mkParam(1, "handler", TyFn),
+        mkParam(2, "io", TyUnknown),
+        mkParam(3, "actor", TyUnknown),
+        mkParam(4, "msg", TyString),
+        mkParam(5, "chan", TyUnknown),
+        mkParam(9, "chanMsg", TyString)
+      ],
+      TyInt,
+      BLet(
+        mkParam(6, "spawned", TyUnknown),
+        EOracleCall("std:spawn", [AVar(0), AVar(1), AVar(2)]),
+        BLet(
+          mkParam(7, "sentActor", TyUnknown),
+          EOracleCall("std:actorSend", [AVar(3), AVar(4), AVar(2)]),
+          BLet(
+            mkParam(8, "sentChanVar", TyUnknown),
+            EOracleCall("std:channelSend", [AVar(5), AVar(9), AVar(2)]),
+            BLet(
+              mkParam(10, "sentChanLit", TyUnknown),
+              EOracleCall(
+                "std:channelSend",
+                [AVar(5), ALit(LitString("immortal_lit")), AVar(2)]
+              ),
+              BLet(
+                mkParam(11, "spawnLit", TyUnknown),
+                EOracleCall(
+                  "std:spawn",
+                  [ALit(LitInt(0)), AVar(1), AVar(2)]
+                ),
+                BReturn(ALit(LitInt(0)))
+              )
+            )
+          )
+        )
+      )
+    ) in
+    let prog = mkProgram(
+      [],
+      [releaseDeadFn, concurrencyFn],
+      Some("releaseDead")
+    ) in
+    let rcProg = lowerToCirRc(prog) in
+    let @Some(fRel) = findRcFn(rcProg.fns, "releaseDead")
+      else expectEq("missing", "releaseDead") in
+    let @Some(fConc) = findRcFn(rcProg.fns, "concurrency")
+      else expectEq("missing", "concurrency") in
+    expectAll([
+      expectValidRc(rcProg),
+      expectEq(countBlock(fRel.body, hasDecAfterRelease(0)), 1),
+      expectEq(countBlock(fConc.body, isMarkSharedVar(0)), 1),
+      expectEq(countBlock(fConc.body, isMarkSharedVar(1)), 2),
+      expectEq(countBlock(fConc.body, isMarkSharedVar(4)), 1),
+      expectEq(countBlock(fConc.body, isMarkSharedVar(9)), 1),
+      expectEq(countBlock(fConc.body, isMarkSharedVar(2)), 0),
+      expectEq(countBlock(fConc.body, isMarkSharedVar(3)), 0),
+      expectEq(countBlock(fConc.body, isMarkSharedVar(5)), 0),
+      expectEq(countBlock(fConc.body, isAnyMarkShared), 5)
+    ])
+)
+
+tests: List(Test)
+tests = [
+  suite(
+    "rc/lower",
+    [
+      testLastUseMoveAndMergedMultiUseInc,
+      testCaseDeadBranchAndUnconsumedResetSlot,
+      testMultiHopBorrowAcrossReset,
+      testMultiHopLeafPromotedAcrossResetRecord,
+      testDirectCaseProjAcrossResetAndBorrowedGuard,
+      testEnclosingJpCapturedDerivedNotPromotedOnReset,
+      testMixedOwnedBorrowedAliasing,
+      testParentOwnedAndChildBorrowedAliasing,
+      testTailCallDemotionAndPreservation,
+      testLoopExitTailCallDemotionAndCancellation,
+      testLoopOuterCaptureAndExactJpFreeLive,
+      testImmediateTypesAndNatSuccOwned,
+      testReleaseAndMarkShared
+    ]
+  )
+]
+
+export { tests }

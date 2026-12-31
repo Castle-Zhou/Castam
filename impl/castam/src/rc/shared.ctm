@@ -1,0 +1,92 @@
+Sets = import("std:set")
+@{ VarId, CirAtom } = import("cir/ast")
+@{
+  RcExpr,
+  RcAlt,
+  RcBlock,
+  RcFn,
+  CirRcProgram
+} = import("rc/ast")
+
+nthAtom: (List(CirAtom), Int) -> Maybe(CirAtom)
+nthAtom <- (atoms, idx) =>
+  match (atoms) {
+    @[] => None,
+    @[a, ...rest] => if idx == 0 then Some(a) else nthAtom(rest, idx - 1)
+  }
+
+// Collect AVar arguments at cross-thread handoff positions, skipping immortal ALit
+collectSharedArgVars: (List(CirAtom), List(Int), Sets.Set(VarId)) -> List(VarId)
+collectSharedArgVars <- (args, indices, seen) =>
+  match (indices) {
+    @[] => [],
+    @[idx, ...rest] =>
+      let @Some(@AVar(v)) = nthAtom(args, idx)
+        else collectSharedArgVars(args, rest, seen) in
+      if Sets.member(seen, v) then
+        collectSharedArgVars(args, rest, seen)
+      else
+        [v, ...collectSharedArgVars(args, rest, Sets.insert(seen, v))]
+  }
+
+sharedArgIndices: String -> List(Int)
+sharedArgIndices =
+  "std:spawn" => [0, 1]
+  <| "std:actorSend" => [1]
+  <| "std:channelSend" => [1]
+  <| _ => []
+
+wrapMarkShared: (List(VarId), RcBlock) -> RcBlock
+wrapMarkShared <- (vars, block) =>
+  match (vars) {
+    @[] => block,
+    @[v, ...rest] => RMarkShared(v, wrapMarkShared(rest, block))
+  }
+
+mutual {
+  markSharedAlts: List(RcAlt) -> List(RcAlt)
+  markSharedAlts <- alts =>
+    match (alts) {
+      @[] => [],
+      @[alt, ...rest] =>
+        [{ ...alt, body = markSharedBlock(alt.body) }, ...markSharedAlts(rest)]
+    }
+
+  markSharedBlock: RcBlock -> RcBlock
+  markSharedBlock <- block =>
+    match (block) {
+      @RLet(param, expr, next) =>
+        let nextMarked = markSharedBlock(next) in
+        let letNode = RLet(param, expr, nextMarked) in
+        let @ROracleCall(oracleId, args) = expr else letNode in
+        let indices = sharedArgIndices(oracleId) in
+        let vars = collectSharedArgVars(args, indices, Sets.empty()) in
+        wrapMarkShared(vars, letNode),
+      @RInc(varId, count, next) => RInc(varId, count, markSharedBlock(next)),
+      @RDec(varId, next) => RDec(varId, markSharedBlock(next)),
+      @RMarkShared(varId, next) => RMarkShared(varId, markSharedBlock(next)),
+      @RRelease(varId, next) => RRelease(varId, markSharedBlock(next)),
+      @RJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        RJoinDecl(
+          jpId,
+          isLoop,
+          params,
+          markSharedBlock(jpBody),
+          markSharedBlock(next)
+        ),
+      @RCase(scrutinee, alts, default) =>
+        let markedDef = match (default) {
+          @None => None,
+          @Some(defBlock) => Some(markSharedBlock(defBlock))
+        } in
+        RCase(scrutinee, markSharedAlts(alts), markedDef),
+      @RJump(_, _) | @RTailCallDirect(_, _) | @RTailCallIndirect(_, _) | @RReturn(_) =>
+        block
+    }
+}
+
+insertMarkShared: CirRcProgram -> CirRcProgram
+insertMarkShared = prog =>
+  { ...prog, fns = map(prog.fns, fn => { ...fn, body = markSharedBlock(fn.body) }) }
+
+export { insertMarkShared }

@@ -1,0 +1,15 @@
+@{ CirProgram } = import("cir/ast")
+@{ CirRcProgram } = import("rc/ast")
+@{ inferBorrows } = import("rc/borrow")
+@{ insertReuse } = import("rc/reuse")
+@{ insertRc } = import("rc/insert")
+@{ insertMarkShared } = import("rc/shared")
+
+lowerToCirRc: CirProgram -> CirRcProgram
+lowerToCirRc = prog =>
+  let borrowInfo = inferBorrows(prog) in
+  insertReuse(prog, borrowInfo)
+    |> (rcProg => insertRc(rcProg, borrowInfo))
+    |> insertMarkShared
+
+export { lowerToCirRc }
