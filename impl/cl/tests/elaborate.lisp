@@ -2440,3 +2440,109 @@ g = r => let @Ok(n) = r else! `_` in Ok(n == 0)")))
   (elab-ok "handleErr: Result(Int, String) -> Result(Int, String) = r => r
 f: Result(Int, String) -> Result(Int, String)
 f = r => let @Ok(n) = r else! handleErr in Ok(n + 1)"))
+
+(test elaborate-meta-scope-unreferenced-pi-env
+  ;; Curried apply in a let binding without explicit type arguments
+  (elab-ok "Box = (A: Type) => choice { MkBox(A) }
+pureBox: <A: Type>(A) -> Box(A) = <A>(x) => MkBox(x)
+applyBox: <A: Type, B: Type>(Box(A -> B), Box(A)) -> Box(B)
+applyBox = <A, B>(@MkBox(f), @MkBox(x)) => MkBox(f(x))
+mk2: Bool -> String -> Pair(Bool, String) = a => b => { first = a, second = b }
+run: (Box(Bool), Box(String)) -> Box(Pair(Bool, String))
+run = (p1, p2) =>
+  let step1 = applyBox(pureBox(mk2), p1) in
+  applyBox(step1, p2)")
+  ;; Section pipeline without explicit type arguments
+  (elab-ok "Box = (A: Type) => choice { MkBox(A) }
+pureBox: <A: Type>(A) -> Box(A) = <A>(x) => MkBox(x)
+applyBox: <A: Type, B: Type>(Box(A -> B), Box(A)) -> Box(B)
+applyBox = <A, B>(@MkBox(f), @MkBox(x)) => MkBox(f(x))
+mk2: Bool -> String -> Pair(Bool, String) = a => b => { first = a, second = b }
+run: (Box(Bool), Box(String)) -> Box(Pair(Bool, String))
+run = (p1, p2) =>
+  pureBox(mk2) |> `applyBox(_, p1)` |> `applyBox(_, p2)`")
+  ;; Direct semantic check: genuine scope escape must still be rejected
+  (let* ((env (elab-ok-prelude-kernel-env))
+         (nat-core (castam::make-core-global :id "std:Nat"))
+         (int-core (castam::make-core-global :id "std:Int"))
+         (type0-core (castam::make-core-universe
+                      :level (castam::make-core-global :id "std:Z")))
+         (type0-sem (castam::eval-core type0-core nil env))
+         (make-vect-core
+           (lambda (index)
+             (castam::make-core-app-group
+              :function (castam::make-core-global :id "std:Vect")
+              :arguments (list (castam::make-core-var :index index) int-core))))
+         (make-nat-binder
+           (lambda (name)
+             (castam::make-core-binder
+              :name name :type nat-core
+              :multiplicity :default :visibility :explicit))))
+    ;; (n: Nat) -> ?B vs (n: Nat) -> Vect(n, Int)
+    (let* ((state (castam::make-elaboration-state
+                   :module-name "t" :global-env env))
+           (meta-b (castam::fresh-elab-meta
+                    state type0-sem (castam::empty-kernel-context)
+                    nil :scope-direct))
+           (meta-cell (castam::core-meta-cell meta-b))
+           (left (castam::eval-core
+                  (castam::make-core-pi-group
+                   :binders (list (funcall make-nat-binder "n"))
+                   :result meta-b)
+                  nil env))
+           (right (castam::eval-core
+                   (castam::make-core-pi-group
+                    :binders (list (funcall make-nat-binder "n"))
+                    :result (funcall make-vect-core 0))
+                   nil env)))
+      (is (equal '(nil :meta-scope-violation)
+                 (multiple-value-list
+                  (castam::unify-elab-values
+                   state left right (castam::empty-kernel-context) 0 nil))))
+      (is (eq :unsolved (castam::meta-cell-status meta-cell))))
+    ;; (n: Nat) -> ?B vs (n: Nat) -> ((m: Nat) -> Vect(n, Int))
+    (let* ((state (castam::make-elaboration-state
+                   :module-name "t" :global-env env))
+           (meta-b (castam::fresh-elab-meta
+                    state type0-sem (castam::empty-kernel-context)
+                    nil :scope-nested))
+           (meta-cell (castam::core-meta-cell meta-b))
+           (left (castam::eval-core
+                  (castam::make-core-pi-group
+                   :binders (list (funcall make-nat-binder "n"))
+                   :result meta-b)
+                  nil env))
+           (right (castam::eval-core
+                   (castam::make-core-pi-group
+                    :binders (list (funcall make-nat-binder "n"))
+                    :result (castam::make-core-pi-group
+                             :binders (list (funcall make-nat-binder "m"))
+                             :result (funcall make-vect-core 1)))
+                   nil env)))
+      (is (equal '(nil :meta-scope-violation)
+                 (multiple-value-list
+                  (castam::unify-elab-values
+                   state left right (castam::empty-kernel-context) 0 nil))))
+      (is (eq :unsolved (castam::meta-cell-status meta-cell))))
+    ;; (n: Nat) -> ?B vs (n: Nat) -> ((m: Nat) -> Vect(m, Int))
+    (let* ((state (castam::make-elaboration-state
+                   :module-name "t" :global-env env))
+           (meta-b (castam::fresh-elab-meta
+                    state type0-sem (castam::empty-kernel-context)
+                    nil :scope-inner-only))
+           (meta-cell (castam::core-meta-cell meta-b))
+           (left (castam::eval-core
+                  (castam::make-core-pi-group
+                   :binders (list (funcall make-nat-binder "n"))
+                   :result meta-b)
+                  nil env))
+           (right (castam::eval-core
+                   (castam::make-core-pi-group
+                    :binders (list (funcall make-nat-binder "n"))
+                    :result (castam::make-core-pi-group
+                             :binders (list (funcall make-nat-binder "m"))
+                             :result (funcall make-vect-core 0)))
+                   nil env)))
+      (is (eq t (castam::unify-elab-values
+                 state left right (castam::empty-kernel-context) 0 nil)))
+      (is (eq :solved (castam::meta-cell-status meta-cell))))))

@@ -137,7 +137,28 @@
 
 (defun semantic-contains-out-of-scope-level-p (value limit &optional allowed-levels)
   (let ((visited (make-hash-table :test #'eq)))
-    (labels ((visit (value)
+    (labels ((term-references-out-of-scope-p (term env local-allowed &optional (start-depth 0))
+               (block check-term
+                 (core-visit-term
+                  term
+                  (lambda (node d)
+                    (cond
+                      ((core-var-p node)
+                       (let ((env-index (- (core-var-index node) d)))
+                         (when (>= env-index 0)
+                           (when (or (>= env-index (length env))
+                                     (visit (nth env-index env) local-allowed))
+                             (return-from check-term t)))))
+                      ((core-meta-p node)
+                       (let ((other (core-meta-cell node)))
+                         (when (and (meta-cell-solved-p other)
+                                    (visit (meta-cell-solution-value other)
+                                           local-allowed))
+                           (return-from check-term t))))))
+                  :depth start-depth
+                  :visit-role-data-p t)
+                 nil))
+             (visit (value local-allowed)
                (setf value (force-semantic-value value))
                (cond
                  ((or (null value) (numberp value) (stringp value)
@@ -147,8 +168,9 @@
                  ((sem-meta-p value)
                   (let ((other (sem-meta-cell value)))
                     (or (when (meta-cell-solved-p other)
-                          (visit (meta-cell-solution-value other)))
-                        (some #'visit (sem-meta-arguments value)))))
+                          (visit (meta-cell-solution-value other) local-allowed))
+                        (some (lambda (arg) (visit arg local-allowed))
+                              (sem-meta-arguments value)))))
                  ((progn (setf (gethash value visited) t) nil) nil)
                  ((sem-neutral-p value)
                   (let* ((head (sem-neutral-head value))
@@ -157,37 +179,80 @@
                     (or (and (eq kind :var)
                              (integerp head-value)
                              (>= head-value limit)
-                             (not (member head-value allowed-levels)))
+                             (not (member head-value local-allowed)))
                         (and (eq kind :blocked)
-                             (visit head-value))
+                             (visit head-value local-allowed))
                         (some (lambda (frame)
                                 (and (sem-neutral-app-p frame)
-                                     (some #'visit
+                                     (some (lambda (arg)
+                                             (visit arg local-allowed))
                                            (sem-neutral-app-arguments frame))))
                               (sem-neutral-spine value)))))
-                 ((some #'visit (semantic-type-source-arguments value))
+                 ((some (lambda (arg) (visit arg local-allowed))
+                        (semantic-type-source-arguments value))
                   t)
                  ((sem-pi-group-p value)
-                  (or (some #'visit (sem-pi-group-env value))
-                      (some (lambda (binder)
-                              (visit (core-binder-type binder)))
-                            (core-pi-group-binders
-                             (sem-pi-group-term value)))))
+                  ;; Instantiate domains and result instead of scanning raw closure env
+                  ;; so unreferenced variables captured from enclosing scopes do not trigger
+                  ;; false scope violations
+                  (when (null (semantic-type-source value))
+                    (block check-pi
+                      (let* ((count (length (core-pi-group-binders
+                                             (sem-pi-group-term value))))
+                             (base (when (plusp count)
+                                     (allocate-synthetic-levels count)))
+                             (prior-values nil)
+                             (pi-allowed local-allowed))
+                        (handler-case
+                            (progn
+                              (loop for i from 0 below count
+                                    do (when (visit (instantiate-pi-domain
+                                                     value prior-values)
+                                                    pi-allowed)
+                                         (return-from check-pi t))
+                                       (let ((level (+ base i)))
+                                         (push level pi-allowed)
+                                         (setf prior-values
+                                               (append prior-values
+                                                       (list (make-sem-neutral-var
+                                                              level))))))
+                              (visit (instantiate-pi-result value prior-values)
+                                     pi-allowed))
+                          (core-eval-error () t))))))
                  ((sem-record-type-p value)
-                  (or (some #'visit (sem-record-type-env value))
-                      (some (lambda (field)
-                              (visit (core-field-type field)))
-                            (core-record-type-fields
-                             (sem-record-type-term value)))))
+                  (when (null (semantic-type-source value))
+                    (block check-record
+                      (let* ((count (length (core-record-type-fields
+                                             (sem-record-type-term value))))
+                             (base (when (plusp count)
+                                     (allocate-synthetic-levels count)))
+                             (prior-values nil)
+                             (rec-allowed local-allowed))
+                        (handler-case
+                            (progn
+                              (loop for i from 0 below count
+                                    do (when (visit (instantiate-record-field-type
+                                                     value i prior-values)
+                                                    rec-allowed)
+                                         (return-from check-record t))
+                                       (let ((level (+ base i)))
+                                         (push level rec-allowed)
+                                         (setf prior-values
+                                               (append prior-values
+                                                       (list (make-sem-neutral-var
+                                                              level))))))
+                              nil)
+                          (core-eval-error () t))))))
                  ((sem-choice-type-p value)
-                  (or (some #'visit (sem-choice-type-env value))
-                      (when (null (sem-choice-type-source-global-id value))
-                        (some (lambda (constructor)
+                  (when (null (sem-choice-type-source-global-id value))
+                    (some (lambda (constructor)
+                            (handler-case
                                 (or (some (lambda (payload)
                                             (visit (eval-core
                                                     payload
                                                     (sem-choice-type-env value)
-                                                    (sem-choice-type-global-env value))))
+                                                    (sem-choice-type-global-env value))
+                                                   local-allowed))
                                           (core-constructor-spec-payload-types
                                            constructor))
                                     (let* ((runtime-count
@@ -199,12 +264,16 @@
                                       (when proof-binders
                                         (let* ((base (allocate-synthetic-levels
                                                       (+ runtime-count (length proof-binders))))
+                                               (choice-allowed local-allowed)
+                                               (runtime-values
+                                                 (loop for i from 0 below runtime-count
+                                                       for level = (+ base i)
+                                                       do (push level choice-allowed)
+                                                       collect (make-sem-neutral-var level)))
                                                (penv
                                                  (semantic-env-extend
                                                   (sem-choice-type-env value)
-                                                  (loop for i from 0 below runtime-count
-                                                        collect (make-sem-neutral-var
-                                                                 (+ base i))))))
+                                                  runtime-values)))
                                           (loop for pb in proof-binders
                                                 for j from 0
                                                 thereis
@@ -213,47 +282,74 @@
                                                      (eval-core
                                                       (core-binder-type pb)
                                                       penv
-                                                      (sem-choice-type-global-env value)))
-                                                  (setf penv
-                                                        (semantic-env-extend
-                                                         penv
-                                                         (list (make-sem-neutral-var
-                                                                (+ base runtime-count j))))))))))))
-                              (sem-choice-constructor-specs value)))))
+                                                      (sem-choice-type-global-env value))
+                                                     choice-allowed)
+                                                  (let ((level (+ base runtime-count j)))
+                                                    (push level choice-allowed)
+                                                    (setf penv
+                                                          (semantic-env-extend
+                                                           penv
+                                                           (list (make-sem-neutral-var
+                                                                  level)))))))))))
+                              (core-eval-error () t)))
+                          (sem-choice-constructor-specs value))))
                  ((sem-newtype-type-p value)
-                  (or (visit (sem-newtype-type-underlying value))
-                      (some #'visit (sem-newtype-type-env value))))
+                  (visit (sem-newtype-type-underlying value) local-allowed))
                  ((sem-multiplicity-type-p value)
-                  (visit (sem-multiplicity-type-type value)))
+                  (visit (sem-multiplicity-type-type value) local-allowed))
                  ((sem-lam-group-p value)
-                  (or (some #'visit (sem-lam-group-env value))
-                      (some (lambda (binder)
-                              (visit (core-binder-type binder)))
-                            (sem-lam-group-binders value))))
+                  ;; Inspect free variables without evaluating the body so recursive
+                  ;; closures cannot unfold indefinitely on synthetic neutrals
+                  (let* ((binders (sem-lam-group-binders value))
+                         (env (sem-lam-group-env value)))
+                    (or (loop for binder in binders
+                              for i from 0
+                              thereis (term-references-out-of-scope-p
+                                       (core-binder-type binder)
+                                       env local-allowed i))
+                        (term-references-out-of-scope-p
+                         (sem-lam-group-body value)
+                         env local-allowed (length binders)))))
                  ((sem-constructor-p value)
-                  (or (visit (sem-constructor-owner value))
-                      (some #'visit (sem-constructor-arguments value))))
+                  (or (visit (sem-constructor-owner value) local-allowed)
+                      (some (lambda (arg) (visit arg local-allowed))
+                            (sem-constructor-arguments value))))
                  ((sem-record-value-p value)
                   (some (lambda (entry)
-                          (visit (sem-record-entry-value entry)))
+                          (visit (sem-record-entry-value entry) local-allowed))
                         (sem-record-value-entries value)))
                  ((sem-blocked-case-p value)
-                  (or (visit (sem-blocked-case-scrutinee value))
-                      (some #'visit (sem-blocked-case-env value))))
+                  (or (visit (sem-blocked-case-scrutinee value) local-allowed)
+                      (let* ((term (sem-blocked-case-term value))
+                             (base-env (sem-blocked-case-env value)))
+                        (or (term-references-out-of-scope-p
+                             (core-case-scrutinee-type term)
+                             base-env local-allowed)
+                            (term-references-out-of-scope-p
+                             (core-case-result-type term)
+                             base-env local-allowed)
+                            (when (core-case-motive term)
+                              (term-references-out-of-scope-p
+                               (core-case-motive term)
+                               base-env local-allowed))
+                            (some (lambda (alternative)
+                                    (term-references-out-of-scope-p
+                                     alternative base-env local-allowed))
+                                  (core-case-alternatives term))))))
                  ((sem-literal-p value) nil)
                  ((sem-equal-type-p value)
-                  (or (visit (sem-equal-type-type value))
-                      (visit (sem-equal-type-left value))
-                      (visit (sem-equal-type-right value))))
+                  (or (visit (sem-equal-type-type value) local-allowed)
+                      (visit (sem-equal-type-left value) local-allowed)
+                      (visit (sem-equal-type-right value) local-allowed)))
                  ((sem-refl-p value)
-                  (or (visit (sem-refl-type value))
-                      (visit (sem-refl-value value))))
+                  (or (visit (sem-refl-type value) local-allowed)
+                      (visit (sem-refl-value value) local-allowed)))
                  ((sem-blocked-rewrite-p value)
-                  (or (visit (sem-blocked-rewrite-motive value))
-                      (visit (sem-blocked-rewrite-proof value))
-                      (visit (sem-blocked-rewrite-value value))))
+                  (or (visit (sem-blocked-rewrite-motive value) local-allowed)
+                      (visit (sem-blocked-rewrite-proof value) local-allowed)
+                      (visit (sem-blocked-rewrite-value value) local-allowed)))
                  (t nil))))
-      (visit value))))
+      (visit value allowed-levels))))
 
 (declaim (ftype (function (t t t t t t) (values t t)) unify-elab-types)
          (ftype (function (t t t t t t &key (:type t) (:variable-types t))
