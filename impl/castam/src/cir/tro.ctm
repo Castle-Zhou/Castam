@@ -1,0 +1,272 @@
+Maps = import("std:map")
+@{
+  VarId,
+  FnId,
+  JpId,
+  CirParam,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirProgram
+} = import("cir/ast")
+
+// Single-constructor choice types hold internal pass state and results
+// to avoid the impl/cl kernel NbE not-a-record quirk and allow flat bindings.
+
+IdBounds = choice { MkIdBounds(maxVar: VarId, maxJp: JpId) }
+
+LoopParamAlloc = choice {
+  MkLoopParamAlloc(params: List(CirParam), subst: Maps.Map(VarId, VarId))
+}
+
+maxInt: (Int, Int) -> Int
+maxInt = (a, b) => if a > b then a else b
+
+listLenInt: <A: Type>(List(A)) -> Int
+listLenInt = <A: Type>(xs) => natToInt(lengthList<A>(xs))
+
+mutual {
+  hasSelfTailCallAlts: (FnId, Int, List(CirAlt)) -> Bool
+  hasSelfTailCallAlts <- (fnId, paramCount, alts) =>
+    match (alts) {
+      @[] => False,
+      @[alt, ...rest] =>
+        hasSelfTailCallBlock(fnId, paramCount, alt.body)
+          || hasSelfTailCallAlts(fnId, paramCount, rest)
+    }
+
+  hasSelfTailCallBlock: (FnId, Int, CirBlock) -> Bool
+  hasSelfTailCallBlock <- (fnId, paramCount, block) =>
+    match (block) {
+      @BLet(_, _, next) | @BRelease(_, next) =>
+        hasSelfTailCallBlock(fnId, paramCount, next),
+      @BJoinDecl(_, _, _, jpBody, next) =>
+        hasSelfTailCallBlock(fnId, paramCount, jpBody)
+          || hasSelfTailCallBlock(fnId, paramCount, next),
+      @BCase(_, alts, default) =>
+        hasSelfTailCallAlts(fnId, paramCount, alts)
+          || match (default) {
+            @None => False,
+            @Some(defBlock) => hasSelfTailCallBlock(fnId, paramCount, defBlock)
+          },
+      @BTailCallDirect(targetId, args) =>
+        targetId == fnId && listLenInt<CirAtom>(args) == paramCount,
+      @BJump(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) => False
+    }
+}
+
+scanParams: (List(CirParam), IdBounds) -> IdBounds
+scanParams <- (params, bounds) =>
+  match (params) {
+    @[] => bounds,
+    @[p, ...rest] =>
+      let @MkIdBounds(maxVar, maxJp) = bounds in
+      scanParams(rest, MkIdBounds(maxInt(maxVar, p.id), maxJp))
+  }
+
+mutual {
+  scanAlts: (List(CirAlt), IdBounds) -> IdBounds
+  scanAlts <- (alts, bounds) =>
+    match (alts) {
+      @[] => bounds,
+      @[alt, ...rest] =>
+        let b1 = scanParams(alt.binders, bounds) in
+        let b2 = scanBlock(alt.body, b1) in
+        scanAlts(rest, b2)
+    }
+
+  scanBlock: (CirBlock, IdBounds) -> IdBounds
+  scanBlock <- (block, bounds) =>
+    match (block) {
+      @BLet(param, _, next) =>
+        let @MkIdBounds(maxVar, maxJp) = bounds in
+        scanBlock(next, MkIdBounds(maxInt(maxVar, param.id), maxJp)),
+      @BRelease(_, next) => scanBlock(next, bounds),
+      @BJoinDecl(jpId, _, params, jpBody, next) =>
+        let @MkIdBounds(maxVar, maxJp) = bounds in
+        let b1 = MkIdBounds(maxVar, maxInt(maxJp, jpId)) as IdBounds in
+        let b2 = scanParams(params, b1) in
+        let b3 = scanBlock(jpBody, b2) in
+        scanBlock(next, b3),
+      @BCase(_, alts, default) =>
+        let b1 = scanAlts(alts, bounds) in
+        let @Some(defBlock) = default else b1 in
+        scanBlock(defBlock, b1),
+      @BJump(
+        _,
+        _
+      ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) =>
+        bounds
+    }
+}
+
+allocLoopParamsLoop: (
+  List(CirParam),
+  VarId,
+  List(CirParam),
+  Maps.Map(VarId, VarId)
+) -> LoopParamAlloc
+allocLoopParamsLoop <- (params, nextVar, revAcc, subst) =>
+  match (params) {
+    @[] => MkLoopParamAlloc(reverse(revAcc), subst),
+    @[p, ...rest] =>
+      let loopParam = {
+        id = nextVar,
+        name = p.name,
+        ty = p.ty,
+        mult = p.mult
+      } as CirParam in
+      allocLoopParamsLoop(
+        rest,
+        nextVar + 1,
+        Cons(loopParam, revAcc),
+        Maps.insert<VarId, VarId>(subst, p.id, nextVar)
+      )
+  }
+
+substVar: (Maps.Map(VarId, VarId), VarId) -> VarId
+substVar = (subst, varId) =>
+  let @Some(mapped) = Maps.lookup<VarId, VarId>(subst, varId) else varId in
+  mapped
+
+substAtom: (Maps.Map(VarId, VarId), CirAtom) -> CirAtom
+substAtom = (subst, atom) =>
+  match (atom) {
+    @AVar(varId) => AVar(substVar(subst, varId)),
+    @ALit(_) => atom
+  }
+
+substAtoms: (Maps.Map(VarId, VarId), List(CirAtom)) -> List(CirAtom)
+substAtoms = (subst, atoms) => map(atoms, a => substAtom(subst, a))
+
+substExpr: (Maps.Map(VarId, VarId), CirExpr) -> CirExpr
+substExpr = (subst, expr) =>
+  match (expr) {
+    @EAtom(atom) => EAtom(substAtom(subst, atom)),
+    @EMakeCtor(tag, name, uniqueId, args) =>
+      EMakeCtor(tag, name, uniqueId, substAtoms(subst, args)),
+    @EMakeRecord(args) => EMakeRecord(substAtoms(subst, args)),
+    @EProj(obj, slot, key) => EProj(substAtom(subst, obj), slot, key),
+    @EMakeClosure(fnId, env) => EMakeClosure(fnId, substAtoms(subst, env)),
+    @ECallDirect(fnId, args) => ECallDirect(fnId, substAtoms(subst, args)),
+    @ECallIndirect(callee, args) =>
+      ECallIndirect(substAtom(subst, callee), substAtoms(subst, args)),
+    @EOracleCall(oracleId, args) =>
+      EOracleCall(oracleId, substAtoms(subst, args)),
+    @EForeignCall(ffiId, args) => EForeignCall(ffiId, substAtoms(subst, args)),
+    @EGlobalGet(_) => expr
+  }
+
+mutual {
+  rewriteAlts: (FnId, Int, JpId, Maps.Map(VarId, VarId), List(CirAlt)) ->
+    List(CirAlt)
+  rewriteAlts <- (fnId, paramCount, loopJpId, subst, alts) =>
+    match (alts) {
+      @[] => Nil,
+      @[alt, ...rest] =>
+        let rewrittenAlt = {
+          tag = alt.tag,
+          ctorName = alt.ctorName,
+          uniqueId = alt.uniqueId,
+          binders = alt.binders,
+          body = rewriteBlock(fnId, paramCount, loopJpId, subst, alt.body)
+        } as CirAlt in
+        Cons(rewrittenAlt, rewriteAlts(fnId, paramCount, loopJpId, subst, rest))
+    }
+
+  rewriteBlock: (FnId, Int, JpId, Maps.Map(VarId, VarId), CirBlock) -> CirBlock
+  rewriteBlock <- (fnId, paramCount, loopJpId, subst, block) =>
+    match (block) {
+      @BLet(param, expr, next) =>
+        BLet(
+          param,
+          substExpr(subst, expr),
+          rewriteBlock(fnId, paramCount, loopJpId, subst, next)
+        ),
+      @BRelease(varId, next) =>
+        BRelease(
+          substVar(subst, varId),
+          rewriteBlock(fnId, paramCount, loopJpId, subst, next)
+        ),
+      @BJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        BJoinDecl(
+          jpId,
+          isLoop,
+          params,
+          rewriteBlock(fnId, paramCount, loopJpId, subst, jpBody),
+          rewriteBlock(fnId, paramCount, loopJpId, subst, next)
+        ),
+      @BCase(scrutinee, alts, default) =>
+        BCase(
+          substAtom(subst, scrutinee),
+          rewriteAlts(fnId, paramCount, loopJpId, subst, alts),
+          match (default) {
+            @None => None,
+            @Some(defBlock) =>
+              Some(rewriteBlock(fnId, paramCount, loopJpId, subst, defBlock))
+          }
+        ),
+      @BJump(jpId, args) => BJump(jpId, substAtoms(subst, args)),
+      @BTailCallDirect(targetId, args) =>
+        let rewrittenArgs = substAtoms(subst, args) in
+        if targetId == fnId && listLenInt<CirAtom>(args) == paramCount then
+          BJump(loopJpId, rewrittenArgs)
+        else
+          BTailCallDirect(targetId, rewrittenArgs),
+      @BTailCallIndirect(callee, args) =>
+        BTailCallIndirect(substAtom(subst, callee), substAtoms(subst, args)),
+      @BReturn(atom) => BReturn(substAtom(subst, atom))
+    }
+}
+
+optimizeTailRecFn: CirFn -> CirFn
+optimizeTailRecFn = fn =>
+  let paramCount = listLenInt<CirParam>(fn.params) in
+  let @True = hasSelfTailCallBlock(fn.id, paramCount, fn.body) else fn in
+  let initBounds = MkIdBounds(-1, -1) as IdBounds in
+  let @MkIdBounds(maxVar, maxJp) = scanBlock(
+    fn.body,
+    scanParams(fn.params, initBounds)
+  ) in
+  let loopJpId = maxJp + 1 in
+  let @MkLoopParamAlloc(loopParams, subst) = allocLoopParamsLoop(
+    fn.params,
+    maxVar + 1,
+    Nil,
+    Maps.empty<VarId, VarId>()
+  ) in
+  let rewrittenBody = rewriteBlock(
+    fn.id,
+    paramCount,
+    loopJpId,
+    subst,
+    fn.body
+  ) in
+  {
+    id = fn.id,
+    name = fn.name,
+    params = fn.params,
+    retType = fn.retType,
+    body = BJoinDecl(
+      loopJpId,
+      True,
+      loopParams,
+      rewrittenBody,
+      BJump(loopJpId, map(fn.params, p => AVar(p.id)))
+    )
+  }
+
+optimizeTailRec: CirProgram -> CirProgram
+optimizeTailRec = prog => {
+  layouts = prog.layouts,
+  oracles = prog.oracles,
+  ffi = prog.ffi,
+  globals = prog.globals,
+  fns = map(prog.fns, optimizeTailRecFn),
+  entry = prog.entry,
+  entryKind = prog.entryKind
+}
+
+export { optimizeTailRec, optimizeTailRecFn }

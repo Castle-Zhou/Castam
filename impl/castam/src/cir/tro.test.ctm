@@ -1,0 +1,520 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectAll
+} = import("std:test")
+import("utils/sexpr")
+import impl "utils/sexpr"
+@{ decodeErasedSource } = import("erased/decode")
+@{ CtorTag, EntryKind, ReprHint, LayoutDef } = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  JpId,
+  Mult,
+  CirType,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirProgram
+} = import("cir/ast")
+import impl "cir/ast"
+@{ validateCir } = import("cir/validate")
+import impl "cir/validate"
+@{ lowerProgram } = import("cir/lower")
+import impl "cir/lower"
+@{ optimizeTailRec, optimizeTailRecFn } = import("cir/tro")
+
+mkParam: (VarId, Maybe(String), CirType, Mult) -> CirParam
+mkParam = (id, name, ty, mult) => { id = id, name = name, ty = ty, mult = mult }
+
+mkIntParam: (VarId, String) -> CirParam
+mkIntParam = (id, name) => mkParam(id, Some(name), TyInt, Unrestricted)
+
+mkProg: (List(CirFn), Maybe(FnId)) -> CirProgram
+mkProg = (fns, entry) => {
+  layouts = Nil,
+  oracles = Nil,
+  ffi = Nil,
+  globals = Nil,
+  fns = fns,
+  entry = entry,
+  entryKind = None
+}
+
+expectValid: CirProgram -> TestResult
+expectValid = prog =>
+  let @Ok(_) = validateCir(prog)
+    else! @Err(errs) => expectEq(show(map(errs, show)), "[]") in
+  expectTrue(True)
+
+findFn: (List(CirFn), FnId) -> Maybe(CirFn)
+findFn <- (fns, id) =>
+  match (fns) {
+    @[] => None,
+    @[f, ...rest] => if f.id == id then Some(f) else findFn(rest, id)
+  }
+
+findFnByPred: (List(CirFn), CirFn -> Bool) -> Maybe(CirFn)
+findFnByPred <- (fns, pred) =>
+  match (fns) {
+    @[] => None,
+    @[f, ...rest] => if pred(f) then Some(f) else findFnByPred(rest, pred)
+  }
+
+mutual {
+  blockAny: (CirBlock, CirBlock -> Bool) -> Bool
+  blockAny <- (blk, pred) =>
+    if pred(blk) then
+      True
+    else
+      match (blk) {
+        @BLet(_, _, next) | @BRelease(_, next) => blockAny(next, pred),
+        @BJoinDecl(_, _, _, jpBody, next) =>
+          blockAny(jpBody, pred) || blockAny(next, pred),
+        @BCase(_, alts, def) =>
+          altsAny(alts, pred)
+            || match (def) {
+              @None => False,
+              @Some(d) => blockAny(d, pred)
+            },
+        @BJump(
+          _,
+          _
+        ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) =>
+          False
+      }
+
+  altsAny: (List(CirAlt), CirBlock -> Bool) -> Bool
+  altsAny <- (alts, pred) =>
+    match (alts) {
+      @[] => False,
+      @[alt, ...rest] => blockAny(alt.body, pred) || altsAny(rest, pred)
+    }
+}
+
+hasTailCallTo: (CirBlock, FnId) -> Bool
+hasTailCallTo = (blk, fnId) =>
+  blockAny(
+    blk,
+    b =>
+      match (b) {
+        @BTailCallDirect(tid, _) => tid == fnId,
+        _ => False
+      }
+  )
+
+hasLoopJumpTo: (CirBlock, JpId) -> Bool
+hasLoopJumpTo = (blk, jpId) =>
+  blockAny(
+    blk,
+    b =>
+      match (b) {
+        @BJump(target, _) => target == jpId,
+        _ => False
+      }
+  )
+
+wrapProg: (String, String, String, String) -> String
+wrapProg = (entry, entryKind, oracles, defs) =>
+  "(:erased-program (:version 1) (:entry "
+    + entry
+    + ") (:entry-kind "
+    + entryKind
+    + ") (:oracles ("
+    + oracles
+    + ")) (:ffi ()) (:layouts ()) (:definitions ("
+    + defs
+    + ")))"
+
+tests: List(Test) = [
+  suite(
+    "cir tro",
+    [
+      test(
+        "rewrites self-tail-recursive sum(n, acc) to loop join point and preserves metadata",
+        () =>
+          let sumFn = {
+            id = "sum",
+            name = Some("sum"),
+            params = [
+              mkParam(0, Some("n"), TyInt, Affine),
+              mkParam(1, Some("acc"), TyInt, Linear)
+            ],
+            retType = TyInt,
+            body = BCase(
+              AVar(0),
+              [
+                {
+                  tag = IntTag(0),
+                  ctorName = Some("Z"),
+                  uniqueId = None,
+                  binders = Nil,
+                  body = BReturn(AVar(1))
+                },
+                {
+                  tag = IntTag(1),
+                  ctorName = Some("S"),
+                  uniqueId = None,
+                  binders = [mkIntParam(2, "prev")],
+                  body = BLet(
+                    mkIntParam(3, "acc1"),
+                    EOracleCall("std:addInt", [AVar(1), AVar(0)]),
+                    BTailCallDirect("sum", [AVar(2), AVar(3)])
+                  )
+                }
+              ],
+              Some(BTailCallDirect("sum", [AVar(0), AVar(1)]))
+            )
+          } as CirFn in
+          let prog = {
+            layouts = [NewtypeLayout("Wrap", ReprInt)],
+            oracles = [{ id = "std:addInt", arity = Some(2), domain = None }],
+            ffi = [SList([Sym("ffi"), Sym("noop")])],
+            globals = [{ id = "g0", initFnId = "init_g" }],
+            fns = [
+              {
+                id = "init_g",
+                name = Some("init_g"),
+                params = Nil,
+                retType = TyInt,
+                body = BReturn(ALit(LitInt(0)))
+              },
+              sumFn
+            ],
+            entry = Some("sum"),
+            entryKind = Some(EntryZero)
+          } as CirProgram in
+          let out = optimizeTailRec(prog) in
+          let @Some(optSum) = findFn(out.fns, "sum")
+            else expectEq("missing", "sum") in
+          match (optSum.body) {
+            @BJoinDecl(
+              loopJp,
+              @True,
+              @[lp0, lp1],
+              rewrittenBody,
+              @BJump(entryJp, @[@AVar(ea0), @AVar(ea1)])
+            ) =>
+              expectAll([
+                expectValid(out),
+                expectEq(loopJp, 0),
+                expectEq(entryJp, loopJp),
+                expectEq(ea0, 0),
+                expectEq(ea1, 1),
+                expectEq(lp0.id, 4),
+                expectEq(lp0.name, Some("n")),
+                expectEq(show(lp0.ty), "int"),
+                expectEq(show(lp0.mult), "affine"),
+                expectEq(lp1.id, 5),
+                expectEq(lp1.name, Some("acc")),
+                expectEq(show(lp1.ty), "int"),
+                expectEq(show(lp1.mult), "linear"),
+                expectEq(hasTailCallTo(rewrittenBody, "sum"), False),
+                expectTrue(hasLoopJumpTo(rewrittenBody, loopJp)),
+                expectEq(
+                  show(
+                    toSexpr(
+                      {
+                        layouts = out.layouts,
+                        oracles = out.oracles,
+                        ffi = out.ffi,
+                        globals = out.globals,
+                        fns = Nil,
+                        entry = out.entry,
+                        entryKind = out.entryKind
+                      } as CirProgram
+                    )
+                  ),
+                  show(
+                    toSexpr(
+                      {
+                        layouts = prog.layouts,
+                        oracles = prog.oracles,
+                        ffi = prog.ffi,
+                        globals = prog.globals,
+                        fns = Nil,
+                        entry = prog.entry,
+                        entryKind = prog.entryKind
+                      } as CirProgram
+                    )
+                  )
+                )
+              ]),
+            other => expectEq(show(other), "BJoinDecl(0, True, ...)")
+          }
+      ),
+      test(
+        "converts lowered EWfRec self-tail-recursion into loop join point",
+        () =>
+          let oracles = "(:oracle \"std:addInt\" 2 nil)" in
+          let defs = "(:def \"sumTo\" (:mult :default) (:sig-hint (:params (:param \"n\" :default :nat) (:param \"acc\" :default :int)) (:result :int)) (:lam \"sumTo\" (\"n\" \"acc\") nil nil (:wf-rec \"sumLoop\" (:lam \"step\" (\"k\" \"a\" \"rec\") t nil (:case (:var 2) ((:alt 0 \"Z\" nil () (:var 1)) (:alt 1 \"S\" nil (\"prev\") (:app (:var 1) ((:var 0) (:app (:global \"std:addInt\") ((:var 2) (:literal :integer (:scalar 1)))))))))) ((:var 1) (:var 0)))))" in
+          let src = wrapProg("\"sumTo\"", ":zero", oracles, defs) in
+          let @Ok(erased) = decodeErasedSource(src)
+            else! @Err(e) => expectEq(e, "Ok") in
+          let @Ok(cir) = lowerProgram(erased)
+            else! @Err(e) => expectEq(show(e), "Ok") in
+          let @Some(rawWf) = findFnByPred(
+            cir.fns,
+            f => f.name == Some("sumLoop")
+          )
+            else expectEq("missing", "sumLoop") in
+          let out = optimizeTailRec(cir) in
+          let @Some(optWf) = findFn(out.fns, rawWf.id)
+            else expectEq("missing", rawWf.id) in
+          match (optWf.body) {
+            @BJoinDecl(
+              loopJp,
+              @True,
+              loopParams,
+              rewrittenBody,
+              @BJump(ejp, _)
+            ) =>
+              expectAll([
+                expectValid(out),
+                expectTrue(hasTailCallTo(rawWf.body, rawWf.id)),
+                expectEq(ejp, loopJp),
+                expectEq(length(loopParams), length(rawWf.params)),
+                expectEq(hasTailCallTo(rewrittenBody, rawWf.id), False),
+                expectTrue(hasLoopJumpTo(rewrittenBody, loopJp))
+              ]),
+            other => expectEq(show(other), "loop BJoinDecl for wfRec")
+          }
+      ),
+      test(
+        "leaves non-tail self-recursion and cross-function tail call unchanged",
+        () =>
+          let helperFn = {
+            id = "g",
+            name = Some("g"),
+            params = [mkIntParam(0, "x")],
+            retType = TyInt,
+            body = BReturn(AVar(0))
+          } as CirFn in
+          let factFn = {
+            id = "fact",
+            name = Some("fact"),
+            params = [mkIntParam(0, "n")],
+            retType = TyInt,
+            body = BCase(
+              AVar(0),
+              [
+                {
+                  tag = IntTag(0),
+                  ctorName = Some("Z"),
+                  uniqueId = None,
+                  binders = Nil,
+                  body = BReturn(ALit(LitInt(1)))
+                },
+                {
+                  tag = IntTag(1),
+                  ctorName = Some("S"),
+                  uniqueId = None,
+                  binders = [mkIntParam(1, "prev")],
+                  body = BLet(
+                    mkIntParam(2, "sub"),
+                    ECallDirect("fact", [AVar(1)]),
+                    BLet(
+                      mkIntParam(3, "prod"),
+                      EOracleCall("std:mulInt", [AVar(0), AVar(2)]),
+                      BReturn(AVar(3))
+                    )
+                  )
+                }
+              ],
+              None
+            )
+          } as CirFn in
+          let tailOtherFn = {
+            id = "fwd",
+            name = Some("fwd"),
+            params = [mkIntParam(0, "x")],
+            retType = TyInt,
+            body = BTailCallDirect("g", [AVar(0)])
+          } as CirFn in
+          let prog = mkProg([helperFn, factFn, tailOtherFn], Some("fact")) in
+          let out = optimizeTailRec(prog) in
+          let @Some(optFact) = findFn(out.fns, "fact")
+            else expectEq("missing", "fact") in
+          let @Some(optFwd) = findFn(out.fns, "fwd")
+            else expectEq("missing", "fwd") in
+          expectAll([
+            expectValid(out),
+            expectEq(show(optFact), show(factFn)),
+            expectEq(show(optFwd), show(tailOtherFn))
+          ])
+      ),
+      test(
+        "leaves self-call followed by BRelease untouched and substitutes BRelease on tail-call fn",
+        () =>
+          let nonTailRel = {
+            id = "f",
+            name = Some("f"),
+            params = [mkIntParam(0, "h")],
+            retType = TyInt,
+            body = BLet(
+              mkIntParam(1, "r"),
+              ECallDirect("f", [AVar(0)]),
+              BRelease(0, BReturn(AVar(1)))
+            )
+          } as CirFn in
+          let tailRel = {
+            id = "loopRel",
+            name = Some("loopRel"),
+            params = [mkIntParam(0, "h")],
+            retType = TyInt,
+            body = BCase(
+              AVar(0),
+              [
+                {
+                  tag = IntTag(0),
+                  ctorName = Some("Done"),
+                  uniqueId = None,
+                  binders = Nil,
+                  body = BRelease(0, BReturn(ALit(LitInt(0))))
+                },
+                {
+                  tag = IntTag(1),
+                  ctorName = Some("Step"),
+                  uniqueId = None,
+                  binders = [mkIntParam(1, "next")],
+                  body = BRelease(0, BTailCallDirect("loopRel", [AVar(1)]))
+                }
+              ],
+              None
+            )
+          } as CirFn in
+          let prog = mkProg([nonTailRel, tailRel], Some("f")) in
+          let out = optimizeTailRec(prog) in
+          let @Some(optNonTail) = findFn(out.fns, "f")
+            else expectEq("missing", "f") in
+          let @Some(optTailRel) = findFn(out.fns, "loopRel")
+            else expectEq("missing", "loopRel") in
+          let relSubsted = match (optTailRel.body) {
+            @BJoinDecl(
+              0,
+              @True,
+              @[lp],
+              @BCase(@AVar(s), @[alt0, alt1], @None),
+              @BJump(0, @[@AVar(0)])
+            ) =>
+              match (alt0.body, alt1.body) {
+                (@BRelease(r0, _), @BRelease(r1, @BJump(0, @[@AVar(1)]))) =>
+                  lp.id == 2 && s == 2 && r0 == 2 && r1 == 2,
+                _ => False
+              },
+            _ => False
+          } in
+          expectAll([
+            expectValid(out),
+            expectEq(show(optNonTail), show(nonTailRel)),
+            expectTrue(relSubsted)
+          ])
+      ),
+      test(
+        "allocates fresh JpId and VarIds when function already contains BJoinDecl",
+        () =>
+          let fn = {
+            id = "withJoin",
+            name = Some("withJoin"),
+            params = [mkIntParam(0, "n"), mkIntParam(1, "acc")],
+            retType = TyInt,
+            body = BJoinDecl(
+              5,
+              False,
+              [mkIntParam(10, "step")],
+              BTailCallDirect("withJoin", [AVar(10), AVar(1)]),
+              BCase(
+                AVar(0),
+                [
+                  {
+                    tag = IntTag(0),
+                    ctorName = Some("Z"),
+                    uniqueId = None,
+                    binders = Nil,
+                    body = BReturn(AVar(1))
+                  },
+                  {
+                    tag = IntTag(1),
+                    ctorName = Some("S"),
+                    uniqueId = None,
+                    binders = [mkIntParam(7, "prev")],
+                    body = BJump(5, [AVar(7)])
+                  }
+                ],
+                Some(BTailCallDirect("withJoin", [AVar(0), AVar(1)]))
+              )
+            )
+          } as CirFn in
+          let out = optimizeTailRec(mkProg([fn], Some("withJoin"))) in
+          let @Some(optFn) = findFn(out.fns, "withJoin")
+            else expectEq("missing", "withJoin") in
+          match (optFn.body) {
+            @BJoinDecl(
+              loopJp,
+              @True,
+              @[lp0, lp1],
+              rewrittenBody,
+              @BJump(entryJp, @[@AVar(0), @AVar(1)])
+            ) =>
+              expectAll([
+                expectValid(out),
+                expectEq(loopJp, 6),
+                expectEq(entryJp, 6),
+                expectEq(lp0.id, 11),
+                expectEq(lp1.id, 12),
+                expectEq(hasTailCallTo(rewrittenBody, "withJoin"), False),
+                expectTrue(hasLoopJumpTo(rewrittenBody, 6)),
+                expectTrue(hasLoopJumpTo(rewrittenBody, 5))
+              ]),
+            other => expectEq(show(other), "BJoinDecl(6, True, ...)")
+          }
+      ),
+      test(
+        "handles 0-arg self-tail-recursive function",
+        () =>
+          let spinFn = {
+            id = "spin",
+            name = Some("spin"),
+            params = Nil,
+            retType = TyUnit,
+            body = BTailCallDirect("spin", Nil)
+          } as CirFn in
+          let out = optimizeTailRec(mkProg([spinFn], Some("spin"))) in
+          let @Some(optSpin) = findFn(out.fns, "spin")
+            else expectEq("missing", "spin") in
+          match (optSpin.body) {
+            @BJoinDecl(0, @True, @[], @BJump(0, @[]), @BJump(0, @[])) =>
+              expectValid(out),
+            other =>
+              expectEq(
+                show(other),
+                "BJoinDecl(0, True, [], BJump(0, []), BJump(0, []))"
+              )
+          }
+      ),
+      test(
+        "optimizeTailRecFn leaves non-recursive function identical",
+        () =>
+          let idFn = {
+            id = "id",
+            name = Some("id"),
+            params = [mkIntParam(0, "x")],
+            retType = TyInt,
+            body = BReturn(AVar(0))
+          } as CirFn in
+          expectEq(show(optimizeTailRecFn(idFn)), show(idFn))
+      )
+    ]
+  )
+]
+
+export { tests }
