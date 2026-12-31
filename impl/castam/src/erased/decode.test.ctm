@@ -1,0 +1,720 @@
+@{ Test, TestResult, suite, test, expectEq, expectAll } = import("std:test")
+@{ parseSexpr } = import("utils/sexpr")
+import impl "utils/sexpr"
+@{
+  EntryKind,
+  MultHint,
+  ReprHint,
+  CtorTag,
+  ChoicePrimKind,
+  SlotLayout,
+  CtorLayout,
+  FieldLayout,
+  LayoutDef,
+  OracleDesc,
+  ParamHint,
+  SigHint,
+  ErasedLitVal,
+  ErasedAlt,
+  ErasedRecEntry,
+  ErasedTerm,
+  ErasedDef,
+  ErasedProgram
+} = import("erased/ast")
+@{
+  DecodeErr,
+  decodeErasedProgram,
+  decodeErasedSource
+} = import("erased/decode")
+import impl "erased/decode"
+
+fail: String -> TestResult
+fail = msg => expectEq(msg, "ok")
+
+expectOkProgram: (String, ErasedProgram -> TestResult) -> TestResult
+expectOkProgram = (src, check) =>
+  match (decodeErasedSource(src)) {
+    @Ok(prog) => check(prog),
+    @Err(msg) => fail("unexpected decode error: " + msg)
+  }
+
+expectErrDecode: (String, DecodeErr -> Bool) -> TestResult
+expectErrDecode = (src, pred) =>
+  match (parseSexpr(src)) {
+    @Err(e) => fail("unexpected parse error: " + show(e)),
+    @Ok(sexpr) =>
+      match (decodeErasedProgram(sexpr)) {
+        @Ok(_) => fail("expected decode error, got Ok"),
+        @Err(err) => expectEq(pred(err), True)
+      }
+  }
+
+entryKindTag: Maybe(EntryKind) -> String
+entryKindTag =
+  @None => "none"
+  <| @Some(@EntryZero) => "zero"
+  <| @Some(@EntryOSWorld) => "osworld"
+
+multTag: MultHint -> String
+multTag =
+  @MultDefault => "default"
+  <| @MultAffine => "affine"
+  <| @MultLinear => "linear"
+  <| @MultErased => "erased"
+
+primKindTag: ChoicePrimKind -> String
+primKindTag = @PrimNat => "nat" <| @PrimFin => "fin" <| @PrimChoice => "choice"
+
+ctorTagStr: CtorTag -> String
+ctorTagStr =
+  @IntTag(n) => "int:" + show(n)
+  <| @StrTag(s) => "str:" + s
+  <| @UnitTag => "unit"
+
+reprTag: ReprHint -> String
+reprTag =
+  @ReprInt => "int"
+  <| @ReprInt8 => "int8"
+  <| @ReprInt16 => "int16"
+  <| @ReprInt32 => "int32"
+  <| @ReprInt64 => "int64"
+  <| @ReprUInt8 => "uint8"
+  <| @ReprUInt16 => "uint16"
+  <| @ReprUInt32 => "uint32"
+  <| @ReprUInt64 => "uint64"
+  <| @ReprFloat32 => "float32"
+  <| @ReprFloat64 => "float64"
+  <| @ReprScalar => "scalar"
+  <| @ReprBool => "bool"
+  <| @ReprChar => "char"
+  <| @ReprString => "string"
+  <| @ReprUnit => "unit"
+  <| @ReprNat => "nat"
+  <| @ReprFin => "fin"
+  <| @ReprArray => "array"
+  <| @ReprMutArray => "mut-array"
+  <| @ReprFn => "fn"
+  <| @ReprRecord => "record"
+  <| @ReprChoice => "choice"
+  <| @ReprNewtype => "newtype"
+  <| @ReprErased => "erased"
+  <| @ReprPoly => "poly"
+  <| @ReprUnknown => "unknown"
+  <| @ReprRef(id) => "ref:" + id
+
+maybeStrTag: Maybe(String) -> String
+maybeStrTag = @None => "none" <| @Some(s) => "some:" + s
+
+maybeIntTag: Maybe(Int) -> String
+maybeIntTag = @None => "none" <| @Some(n) => "some:" + show(n)
+
+litValTag: ErasedLitVal -> String
+litValTag =
+  @LitScalarInt(n) => "int:" + show(n)
+  <| @LitScalarBool(b) => "bool:" + show(b)
+  <| @LitScalarChar(c) => "char:" + show(c)
+  <| @LitScalarStr(s) => "str:" + s
+  <| @LitScalarUnit => "unit"
+  <| @LitFloatBits(bits) => "float-bits:" + show(bits)
+
+withSingleDef: (String, ErasedTerm -> TestResult) -> TestResult
+withSingleDef = (body, check) =>
+  let src = "(:erased-program (:version 1) (:entry \"m:main\") (:entry-kind :zero) (:oracles nil) (:ffi nil) (:layouts nil) (:definitions ((:def \"m:main\" (:mult :default) (:sig-hint (:params) (:result :unknown)) "
+    + body
+    + "))))" in
+  expectOkProgram(
+    src,
+    prog =>
+      match (prog.definitions) {
+        @Cons(d, @Nil) => check(d.body),
+        _ => fail("expected exactly one definition")
+      }
+  )
+
+tests: List(Test) = [
+  suite(
+    "erased decode",
+    [
+      suite(
+        "program header and empty lists",
+        [
+          test(
+            "entry-kind :zero, :osworld, nil, and omitted",
+            () =>
+              expectAll([
+                expectOkProgram(
+                  "(:erased-program (:version 1) (:entry \"m:main\") (:entry-kind :zero) (:oracles nil) (:ffi nil) (:layouts nil) (:definitions nil))",
+                  p =>
+                    expectAll([
+                      expectEq(p.version, 1),
+                      expectEq(maybeStrTag(p.entry), "some:m:main"),
+                      expectEq(entryKindTag(p.entryKind), "zero"),
+                      expectEq(length(p.oracles), 0),
+                      expectEq(length(p.ffi), 0),
+                      expectEq(length(p.layouts), 0),
+                      expectEq(length(p.definitions), 0)
+                    ])
+                ),
+                expectOkProgram(
+                  "(:erased-program (:version 1) (:entry \"m:main\") (:entry-kind :osworld) (:oracles nil) (:ffi nil) (:layouts nil) (:definitions nil))",
+                  p => expectEq(entryKindTag(p.entryKind), "osworld")
+                ),
+                expectOkProgram(
+                  "(:erased-program (:version 1) (:entry nil) (:entry-kind nil) (:oracles nil) (:ffi nil) (:layouts nil) (:definitions nil))",
+                  p =>
+                    expectAll([
+                      expectEq(maybeStrTag(p.entry), "none"),
+                      expectEq(entryKindTag(p.entryKind), "none")
+                    ])
+                ),
+                expectOkProgram(
+                  "(:erased-program (:version 1) (:entry \"m:main\") (:oracles nil) (:ffi nil) (:layouts nil) (:definitions nil))",
+                  p => expectEq(entryKindTag(p.entryKind), "none")
+                )
+              ])
+          ),
+          test(
+            "empty lists accepted as both nil and ()",
+            () =>
+              expectOkProgram(
+                "(:erased-program (:version 1) (:entry nil) (:entry-kind nil) (:oracles ()) (:ffi ()) (:layouts ()) (:definitions ()))",
+                p =>
+                  expectAll([
+                    expectEq(length(p.oracles), 0),
+                    expectEq(length(p.ffi), 0),
+                    expectEq(length(p.layouts), 0),
+                    expectEq(length(p.definitions), 0)
+                  ])
+              )
+          ),
+          test(
+            "direct decodeErasedProgram via parseSexpr",
+            () =>
+              match (
+                parseSexpr(
+                  "(:erased-program (:version 1) (:entry \"m:f\") (:entry-kind :zero) (:oracles nil) (:ffi nil) (:layouts nil) (:definitions nil))"
+                )
+              ) {
+                @Err(e) => fail("parse failed: " + show(e)),
+                @Ok(sexpr) =>
+                  match (decodeErasedProgram(sexpr)) {
+                    @Err(e) => fail("decode failed: " + show(e)),
+                    @Ok(p) => expectEq(maybeStrTag(p.entry), "some:m:f")
+                  }
+              }
+          )
+        ]
+      ),
+      suite(
+        "oracles and layouts",
+        [
+          test(
+            "oracles decode integer arity and nil or keyword domain",
+            () =>
+              expectOkProgram(
+                "(:erased-program (:version 1) (:entry nil) (:entry-kind nil) (:oracles ((:oracle \"std:addInt\" 2 nil) (:oracle \"std:addFloat\" 2 :float) (:oracle \"std:opaque\" nil :string))) (:ffi nil) (:layouts nil) (:definitions nil))",
+                p =>
+                  match (p.oracles) {
+                    @Cons(o0, @Cons(o1, @Cons(o2, @Nil))) =>
+                      expectAll([
+                        expectEq(o0.id, "std:addInt"),
+                        expectEq(maybeIntTag(o0.arity), "some:2"),
+                        expectEq(maybeStrTag(o0.domain), "none"),
+                        expectEq(o1.id, "std:addFloat"),
+                        expectEq(maybeIntTag(o1.arity), "some:2"),
+                        expectEq(maybeStrTag(o1.domain), "some::float"),
+                        expectEq(o2.id, "std:opaque"),
+                        expectEq(maybeIntTag(o2.arity), "none"),
+                        expectEq(maybeStrTag(o2.domain), "some::string")
+                      ]),
+                    _ => fail("expected 3 oracles")
+                  }
+              )
+          ),
+          test(
+            "all 4 LayoutDef kinds decode accurately",
+            () =>
+              let src = "(:erased-program (:version 1) (:entry nil) (:entry-kind nil) (:oracles nil) (:ffi nil) (:layouts ((:scalar-layout \"std:Int\" :integer nil t nil) (:scalar-layout \"std:Float\" :float 64 nil \"f64\") (:choice-layout \"std:Nat\" :nat ((:ctor-layout \"std:Nat:ctor:Z\" \"Z\" \"std:Nat:ctor:Z\" nil) (:ctor-layout \"std:Nat:ctor:S\" \"S\" \"std:Nat:ctor:S\" ((:slot 0 :default :nat))))) (:choice-layout \"std:Fin\" :fin ((:ctor-layout \"std:Fin:ctor:FZ\" \"FZ\" \"std:Fin:ctor:FZ\" nil))) (:choice-layout \"std:List\" :choice ((:ctor-layout 1 \"Nil\" nil nil) (:ctor-layout 0 \"Cons\" nil ((:slot 0 :linear :poly) (:slot 1 :affine (:ref \"std:List\")))))) (:newtype-layout \"m:UserId\" :int64) (:record-layout \"std:Pair\" ((:field-layout 0 \"first\" :default :poly) (:field-layout 1 \"second\" :erased :string))))) (:definitions nil))" in
+              expectOkProgram(
+                src,
+                p =>
+                  match (p.layouts) {
+                    @Cons(
+                      l0,
+                      @Cons(
+                        l1,
+                        @Cons(
+                          l2,
+                          @Cons(l3, @Cons(l4, @Cons(l5, @Cons(l6, @Nil))))
+                        )
+                      )
+                    ) =>
+                      expectAll([
+                        match (l0) {
+                          @ScalarLayout(id, kind, bits, signed, ffi) =>
+                            expectAll([
+                              expectEq(id, "std:Int"),
+                              expectEq(kind, ":integer"),
+                              expectEq(maybeIntTag(bits), "none"),
+                              expectEq(signed, True),
+                              expectEq(maybeStrTag(ffi), "none")
+                            ]),
+                          _ => fail("expected ScalarLayout for std:Int")
+                        },
+                        match (l1) {
+                          @ScalarLayout(id, kind, bits, signed, ffi) =>
+                            expectAll([
+                              expectEq(id, "std:Float"),
+                              expectEq(kind, ":float"),
+                              expectEq(maybeIntTag(bits), "some:64"),
+                              expectEq(signed, False),
+                              expectEq(maybeStrTag(ffi), "some:f64")
+                            ]),
+                          _ => fail("expected ScalarLayout for std:Float")
+                        },
+                        match (l2) {
+                          @ChoiceLayout(id, primKind, ctors) =>
+                            expectAll([
+                              expectEq(id, "std:Nat"),
+                              expectEq(primKindTag(primKind), "nat"),
+                              expectEq(length(ctors), 2)
+                            ]),
+                          _ => fail("expected ChoiceLayout for std:Nat")
+                        },
+                        match (l3) {
+                          @ChoiceLayout(id, primKind, ctors) =>
+                            expectAll([
+                              expectEq(id, "std:Fin"),
+                              expectEq(primKindTag(primKind), "fin"),
+                              expectEq(length(ctors), 1)
+                            ]),
+                          _ => fail("expected ChoiceLayout for std:Fin")
+                        },
+                        match (l4) {
+                          @ChoiceLayout(id, primKind, ctors) =>
+                            match (ctors) {
+                              @Cons(c0, @Cons(c1, @Nil)) =>
+                                expectAll([
+                                  expectEq(id, "std:List"),
+                                  expectEq(primKindTag(primKind), "choice"),
+                                  expectEq(ctorTagStr(c0.tag), "int:1"),
+                                  expectEq(maybeStrTag(c0.uniqueId), "none"),
+                                  expectEq(ctorTagStr(c1.tag), "int:0"),
+                                  match (c1.payloads) {
+                                    @Cons(s0, @Cons(s1, @Nil)) =>
+                                      expectAll([
+                                        expectEq(s0.index, 0),
+                                        expectEq(multTag(s0.mult), "linear"),
+                                        expectEq(reprTag(s0.repr), "poly"),
+                                        expectEq(s1.index, 1),
+                                        expectEq(multTag(s1.mult), "affine"),
+                                        expectEq(
+                                          reprTag(s1.repr),
+                                          "ref:std:List"
+                                        )
+                                      ]),
+                                    _ => fail("expected 2 slots for Cons")
+                                  }
+                                ]),
+                              _ => fail("expected 2 ctors for std:List")
+                            },
+                          _ => fail("expected ChoiceLayout for std:List")
+                        },
+                        match (l5) {
+                          @NewtypeLayout(id, repr) =>
+                            expectAll([
+                              expectEq(id, "m:UserId"),
+                              expectEq(reprTag(repr), "int64")
+                            ]),
+                          _ => fail("expected NewtypeLayout")
+                        },
+                        match (l6) {
+                          @RecordLayout(id, fields) =>
+                            match (fields) {
+                              @Cons(f0, @Cons(f1, @Nil)) =>
+                                expectAll([
+                                  expectEq(id, "std:Pair"),
+                                  expectEq(f0.slot, 0),
+                                  expectEq(f0.name, "first"),
+                                  expectEq(multTag(f0.mult), "default"),
+                                  expectEq(reprTag(f0.repr), "poly"),
+                                  expectEq(f1.slot, 1),
+                                  expectEq(f1.name, "second"),
+                                  expectEq(multTag(f1.mult), "erased"),
+                                  expectEq(reprTag(f1.repr), "string")
+                                ]),
+                              _ => fail("expected 2 fields for std:Pair")
+                            },
+                          _ => fail("expected RecordLayout")
+                        }
+                      ]),
+                    _ => fail("expected 7 layouts")
+                  }
+              )
+          ),
+          test(
+            "signature hints decode all repr hints and multiplicities",
+            () =>
+              let src = "(:erased-program (:version 1) (:entry nil) (:entry-kind nil) (:oracles nil) (:ffi nil) (:layouts nil) (:definitions ((:def \"m:f\" (:mult :linear) (:sig-hint (:params (:param nil :default :int) (:param \"a\" :affine :int8) (:param \"b\" :linear :int16) (:param \"c\" :erased :int32) (:param \"d\" :default :int64) (:param \"e\" :default :uint8) (:param \"f\" :default :uint16) (:param \"g\" :default :uint32) (:param \"h\" :default :uint64) (:param \"i\" :default :float32) (:param \"j\" :default :float64) (:param \"k\" :default :scalar) (:param \"l\" :default :bool) (:param \"m\" :default :char) (:param \"n\" :default :string) (:param \"o\" :default :unit) (:param \"p\" :default :nat) (:param \"q\" :default :fin) (:param \"r\" :default :array) (:param \"s\" :default :mut-array) (:param \"t\" :default :fn) (:param \"u\" :default :record) (:param \"v\" :default :choice) (:param \"w\" :default :newtype) (:param \"x\" :default :erased) (:param \"y\" :default :poly)) (:result (:ref \"m:T\"))) (:var 0)))))" in
+              expectOkProgram(
+                src,
+                p =>
+                  match (p.definitions) {
+                    @Cons(d, @Nil) =>
+                      expectAll([
+                        expectEq(d.id, "m:f"),
+                        expectEq(multTag(d.mult), "linear"),
+                        expectEq(length(d.sigHint.params), 26),
+                        expectEq(reprTag(d.sigHint.result), "ref:m:T")
+                      ]),
+                    _ => fail("expected 1 def")
+                  }
+              )
+          )
+        ]
+      ),
+      suite(
+        "all 13 erased term forms",
+        [
+          test(
+            "var, global, and all literal forms including float bits",
+            () =>
+              expectAll([
+                withSingleDef(
+                  "(:var 3)",
+                  @EVar(idx) => expectEq(idx, 3)
+                  <| _ => fail("expected EVar")
+                ),
+                withSingleDef(
+                  "(:global \"std:addInt\")",
+                  @EGlobal(id) => expectEq(id, "std:addInt")
+                  <| _ => fail("expected EGlobal")
+                ),
+                withSingleDef(
+                  "(:literal :integer (:scalar -42))",
+                  @ELiteral(k, v) =>
+                    expectAll([
+                      expectEq(k, ":integer"),
+                      expectEq(litValTag(v), "int:-42")
+                    ])
+                  <| _ => fail("expected integer ELiteral")
+                ),
+                withSingleDef(
+                  "(:literal :nat (:scalar 7))",
+                  @ELiteral(k, v) =>
+                    expectAll([
+                      expectEq(k, ":nat"),
+                      expectEq(litValTag(v), "int:7")
+                    ])
+                  <| _ => fail("expected nat ELiteral")
+                ),
+                withSingleDef(
+                  "(:literal :fin (:scalar 2))",
+                  @ELiteral(k, v) =>
+                    expectAll([
+                      expectEq(k, ":fin"),
+                      expectEq(litValTag(v), "int:2")
+                    ])
+                  <| _ => fail("expected fin ELiteral")
+                ),
+                withSingleDef(
+                  "(:literal :bool (:scalar t))",
+                  @ELiteral(k, v) =>
+                    expectAll([
+                      expectEq(k, ":bool"),
+                      expectEq(litValTag(v), "bool:True")
+                    ])
+                  <| _ => fail("expected bool true ELiteral")
+                ),
+                withSingleDef(
+                  "(:literal :bool (:scalar nil))",
+                  @ELiteral(k, v) =>
+                    expectAll([
+                      expectEq(k, ":bool"),
+                      expectEq(litValTag(v), "bool:False")
+                    ])
+                  <| _ => fail("expected bool false ELiteral")
+                ),
+                withSingleDef(
+                  "(:literal :unit (:scalar nil))",
+                  @ELiteral(k, v) =>
+                    expectAll([
+                      expectEq(k, ":unit"),
+                      expectEq(litValTag(v), "unit")
+                    ])
+                  <| _ => fail("expected unit ELiteral")
+                ),
+                withSingleDef(
+                  "(:literal :character (:scalar #\\a))",
+                  @ELiteral(k, v) =>
+                    expectAll([
+                      expectEq(k, ":character"),
+                      expectEq(litValTag(v), "char:'a'")
+                    ])
+                  <| _ => fail("expected char ELiteral")
+                ),
+                withSingleDef(
+                  "(:literal :string (:scalar \"hi\"))",
+                  @ELiteral(k, v) =>
+                    expectAll([
+                      expectEq(k, ":string"),
+                      expectEq(litValTag(v), "str:hi")
+                    ])
+                  <| _ => fail("expected string ELiteral")
+                ),
+                withSingleDef(
+                  "(:literal :float (:float-val 4614253070214989087))",
+                  @ELiteral(k, v) =>
+                    expectAll([
+                      expectEq(k, ":float"),
+                      expectEq(litValTag(v), "float-bits:4614253070214989087")
+                    ])
+                  <| _ => fail("expected positive float bits ELiteral")
+                ),
+                withSingleDef(
+                  "(:literal :float (:float-val 9223372036854775808))",
+                  @ELiteral(k, v) =>
+                    expectEq(litValTag(v), "float-bits:9223372036854775808")
+                  <| _ => fail("expected -0.0 float bits ELiteral")
+                ),
+                withSingleDef(
+                  "(:literal :float (:float-val 13837625107069764895))",
+                  @ELiteral(k, v) =>
+                    expectEq(litValTag(v), "float-bits:13837625107069764895")
+                  <| _ => fail("expected -3.14 float bits ELiteral")
+                )
+              ])
+          ),
+          test(
+            "lam, app, record, proj",
+            () =>
+              expectAll([
+                withSingleDef(
+                  "(:lam \"m:id\" (\"x\" nil) t nil (:var 1))",
+                  @ELam(name, params, wfStep, implicitWrapper, body) =>
+                    expectAll([
+                      expectEq(maybeStrTag(name), "some:m:id"),
+                      expectEq(length(params), 2),
+                      expectEq(wfStep, True),
+                      expectEq(implicitWrapper, False),
+                      match (body) {
+                        @EVar(i) => expectEq(i, 1),
+                        _ => fail("expected EVar body")
+                      }
+                    ])
+                  <| _ => fail("expected ELam")
+                ),
+                withSingleDef(
+                  "(:app (:global \"m:f\") ((:var 0) (:var 1)))",
+                  @EApp(fn, args) =>
+                    expectAll([
+                      match (fn) {
+                        @EGlobal(id) => expectEq(id, "m:f"),
+                        _ => fail("expected EGlobal fn")
+                      },
+                      expectEq(length(args), 2)
+                    ])
+                  <| _ => fail("expected EApp")
+                ),
+                withSingleDef(
+                  "(:record ((:var 0) (:literal :integer (:scalar 1))))",
+                  @ERecord(entries) => expectEq(length(entries), 2)
+                  <| _ => fail("expected ERecord")
+                ),
+                withSingleDef(
+                  "(:proj (:global \"std:Prim\") 76 \"osPrint\")",
+                  @EProj(obj, slot, key) =>
+                    expectAll([
+                      match (obj) {
+                        @EGlobal(id) => expectEq(id, "std:Prim"),
+                        _ => fail("expected EGlobal obj")
+                      },
+                      expectEq(slot, 76),
+                      expectEq(key, "osPrint")
+                    ])
+                  <| _ => fail("expected EProj")
+                )
+              ])
+          ),
+          test(
+            "let with release t/nil and release node",
+            () =>
+              expectAll([
+                withSingleDef(
+                  "(:let \"x\" t (:var 0) (:var 0))",
+                  @ELet(binder, rel, val, body) =>
+                    expectAll([
+                      expectEq(maybeStrTag(binder), "some:x"),
+                      expectEq(rel, True),
+                      match (val) {
+                        @EVar(i) => expectEq(i, 0),
+                        _ => fail("expected EVar val")
+                      },
+                      match (body) {
+                        @EVar(i) => expectEq(i, 0),
+                        _ => fail("expected EVar body")
+                      }
+                    ])
+                  <| _ => fail("expected ELet")
+                ),
+                withSingleDef(
+                  "(:let nil nil (:var 0) (:var 0))",
+                  @ELet(binder, rel, _, _) =>
+                    expectAll([
+                      expectEq(maybeStrTag(binder), "none"),
+                      expectEq(rel, False)
+                    ])
+                  <| _ => fail("expected ELet")
+                ),
+                withSingleDef(
+                  "(:release 2 (:var 0))",
+                  @ERelease(idx, body) =>
+                    expectAll([
+                      expectEq(idx, 2),
+                      match (body) {
+                        @EVar(i) => expectEq(i, 0),
+                        _ => fail("expected EVar body")
+                      }
+                    ])
+                  <| _ => fail("expected ERelease")
+                )
+              ])
+          ),
+          test(
+            "ctor with IntTag, StrTag, UnitTag and case",
+            () =>
+              expectAll([
+                withSingleDef(
+                  "(:ctor 0 \"Cons\" nil ((:var 0) (:var 1)))",
+                  @ECtor(tag, name, uid, args) =>
+                    expectAll([
+                      expectEq(ctorTagStr(tag), "int:0"),
+                      expectEq(name, "Cons"),
+                      expectEq(maybeStrTag(uid), "none"),
+                      expectEq(length(args), 2)
+                    ])
+                  <| _ => fail("expected ECtor IntTag")
+                ),
+                withSingleDef(
+                  "(:ctor \"std:True\" \"True\" \"std:True\" nil)",
+                  @ECtor(tag, name, uid, args) =>
+                    expectAll([
+                      expectEq(ctorTagStr(tag), "str:std:True"),
+                      expectEq(name, "True"),
+                      expectEq(maybeStrTag(uid), "some:std:True"),
+                      expectEq(length(args), 0)
+                    ])
+                  <| _ => fail("expected ECtor StrTag")
+                ),
+                withSingleDef(
+                  "(:ctor nil \"MkBox\" nil ((:var 0)))",
+                  @ECtor(tag, name, uid, args) =>
+                    expectAll([
+                      expectEq(ctorTagStr(tag), "unit"),
+                      expectEq(name, "MkBox"),
+                      expectEq(maybeStrTag(uid), "none"),
+                      expectEq(length(args), 1)
+                    ])
+                  <| _ => fail("expected ECtor UnitTag")
+                ),
+                withSingleDef(
+                  "(:case (:var 0) ((:alt \"std:True\" \"True\" \"std:True\" nil (:literal :integer (:scalar 1))) (:alt 0 \"Other\" nil (\"a\" nil) (:var 0))))",
+                  @ECase(scrut, alts) =>
+                    expectAll([
+                      match (scrut) {
+                        @EVar(i) => expectEq(i, 0),
+                        _ => fail("expected EVar scrut")
+                      },
+                      match (alts) {
+                        @Cons(a0, @Cons(a1, @Nil)) =>
+                          expectAll([
+                            expectEq(ctorTagStr(a0.tag), "str:std:True"),
+                            expectEq(a0.ctorName, "True"),
+                            expectEq(
+                              maybeStrTag(a0.ctorUniqueId),
+                              "some:std:True"
+                            ),
+                            expectEq(length(a0.binders), 0),
+                            expectEq(ctorTagStr(a1.tag), "int:0"),
+                            expectEq(a1.ctorName, "Other"),
+                            expectEq(maybeStrTag(a1.ctorUniqueId), "none"),
+                            expectEq(length(a1.binders), 2)
+                          ]),
+                        _ => fail("expected 2 alts")
+                      }
+                    ])
+                  <| _ => fail("expected ECase")
+                )
+              ])
+          ),
+          test(
+            "rec-group and wf-rec",
+            () =>
+              expectAll([
+                withSingleDef(
+                  "(:rec-group ((:rec-entry \"even\" (:var 0)) (:rec-entry \"odd\" (:var 1))))",
+                  @ERecGroup(entries) =>
+                    match (entries) {
+                      @Cons(e0, @Cons(e1, @Nil)) =>
+                        expectAll([
+                          expectEq(e0.name, "even"),
+                          expectEq(e1.name, "odd")
+                        ]),
+                      _ => fail("expected 2 rec entries")
+                    }
+                  <| _ => fail("expected ERecGroup")
+                ),
+                withSingleDef(
+                  "(:wf-rec \"std:measureRec\" (:var 1) ((:var 0)))",
+                  @EWfRec(name, step, indices) =>
+                    expectAll([
+                      expectEq(maybeStrTag(name), "some:std:measureRec"),
+                      match (step) {
+                        @EVar(i) => expectEq(i, 1),
+                        _ => fail("expected EVar step")
+                      },
+                      expectEq(length(indices), 1)
+                    ])
+                  <| _ => fail("expected EWfRec")
+                )
+              ])
+          )
+        ]
+      ),
+      suite(
+        "errors",
+        [
+          test(
+            "rejects unsupported version",
+            () =>
+              expectErrDecode(
+                "(:erased-program (:version 2) (:entry nil) (:entry-kind nil) (:oracles nil) (:ffi nil) (:layouts nil) (:definitions nil))",
+                @UnsupportedVersion(v) => v == 2
+                <| _ => False
+              )
+          ),
+          test(
+            "rejects unknown term tag",
+            () =>
+              expectErrDecode(
+                "(:erased-program (:version 1) (:entry nil) (:entry-kind nil) (:oracles nil) (:ffi nil) (:layouts nil) (:definitions ((:def \"m:bad\" (:mult :default) (:sig-hint (:params) (:result :unknown)) (:bogus-term 1)))))",
+                @UnknownTag(_, tag) => tag == ":bogus-term"
+                <| _ => False
+              )
+          ),
+          test(
+            "rejects malformed def",
+            () =>
+              expectErrDecode(
+                "(:erased-program (:version 1) (:entry nil) (:entry-kind nil) (:oracles nil) (:ffi nil) (:layouts nil) (:definitions ((:def \"m:bad\" (:mult :default)))))",
+                @UnexpectedForm(_, _, _) => True
+                <| _ => False
+              )
+          )
+        ]
+      )
+    ]
+  )
+]
+
+export { tests }

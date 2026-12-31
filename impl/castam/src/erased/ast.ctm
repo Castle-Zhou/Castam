@@ -1,0 +1,169 @@
+@{ Sexpr } = import("utils/sexpr")
+
+EntryKind = choice { EntryZero, EntryOSWorld }
+
+MultHint = choice {
+  MultDefault,
+  MultAffine,
+  MultLinear,
+  MultErased
+}
+
+ReprHint = choice {
+  ReprInt,
+  ReprInt8,
+  ReprInt16,
+  ReprInt32,
+  ReprInt64,
+  ReprUInt8,
+  ReprUInt16,
+  ReprUInt32,
+  ReprUInt64,
+  ReprFloat32,
+  ReprFloat64,
+  ReprScalar,
+  ReprBool,
+  ReprChar,
+  ReprString,
+  ReprUnit,
+  ReprNat,
+  ReprFin,
+  ReprArray,
+  ReprMutArray,
+  ReprFn,
+  ReprRecord,
+  ReprChoice,
+  ReprNewtype,
+  ReprErased,
+  ReprPoly,
+  ReprUnknown,
+  ReprRef(id: String)
+}
+
+CtorTag = choice {
+  IntTag(Int),
+  StrTag(String),
+  UnitTag
+}
+
+ChoicePrimKind = choice {
+  PrimNat,
+  PrimFin,
+  PrimChoice
+}
+
+SlotLayout = { index: Int, mult: MultHint, repr: ReprHint }
+
+CtorLayout = {
+  tag: CtorTag,
+  name: String,
+  uniqueId: Maybe(String),
+  payloads: List(SlotLayout)
+}
+
+FieldLayout = { slot: Int, name: String, mult: MultHint, repr: ReprHint }
+
+LayoutDef = choice {
+  ScalarLayout(
+    id: String,
+    kind: String,
+    bits: Maybe(Int),
+    signed: Bool,
+    ffiDescriptor: Maybe(String)
+  ),
+  ChoiceLayout(id: String, primKind: ChoicePrimKind, ctors: List(CtorLayout)),
+  NewtypeLayout(id: String, repr: ReprHint),
+  RecordLayout(id: String, fields: List(FieldLayout))
+}
+
+OracleDesc = { id: String, arity: Maybe(Int), domain: Maybe(String) }
+
+ParamHint = { name: Maybe(String), mult: MultHint, repr: ReprHint }
+
+SigHint = { params: List(ParamHint), result: ReprHint }
+
+ErasedLitVal = choice {
+  LitScalarInt(Int),
+  LitScalarBool(Bool),
+  LitScalarChar(Char),
+  LitScalarStr(String),
+  LitScalarUnit,
+  LitFloatBits(Int)
+}
+
+mutual {
+  ErasedAlt = {
+    tag: CtorTag,
+    ctorName: String,
+    ctorUniqueId: Maybe(String),
+    binders: List(Maybe(String)),
+    body: ErasedTerm
+  }
+
+  ErasedRecEntry = { name: String, body: ErasedTerm }
+
+  ErasedTerm <- choice {
+    EVar(index: Int),
+    EGlobal(id: String),
+    ELiteral(kind: String, value: ErasedLitVal),
+    ELam(
+      name: Maybe(String),
+      params: List(Maybe(String)),
+      wfStep: Bool,
+      implicitWrapper: Bool,
+      body: ErasedTerm
+    ),
+    EApp(fn: ErasedTerm, args: List(ErasedTerm)),
+    ERecord(entries: List(ErasedTerm)),
+    EProj(object: ErasedTerm, slot: Int, key: String),
+    ELet(
+      binder: Maybe(String),
+      release: Bool,
+      value: ErasedTerm,
+      body: ErasedTerm
+    ),
+    ERelease(index: Int, body: ErasedTerm),
+    ECtor(
+      tag: CtorTag,
+      name: String,
+      uniqueId: Maybe(String),
+      args: List(ErasedTerm)
+    ),
+    ECase(scrutinee: ErasedTerm, alts: List(ErasedAlt)),
+    ERecGroup(entries: List(ErasedRecEntry)),
+    EWfRec(name: Maybe(String), step: ErasedTerm, indices: List(ErasedTerm))
+  }
+}
+
+ErasedDef = { id: String, mult: MultHint, sigHint: SigHint, body: ErasedTerm }
+
+ErasedProgram = {
+  version: Int,
+  entry: Maybe(String),
+  entryKind: Maybe(EntryKind),
+  oracles: List(OracleDesc),
+  ffi: List(Sexpr),
+  layouts: List(LayoutDef),
+  definitions: List(ErasedDef)
+}
+
+export {
+  EntryKind,
+  MultHint,
+  ReprHint,
+  CtorTag,
+  ChoicePrimKind,
+  SlotLayout,
+  CtorLayout,
+  FieldLayout,
+  LayoutDef,
+  OracleDesc,
+  ParamHint,
+  SigHint,
+  ErasedLitVal,
+  ErasedAlt,
+  ErasedRecEntry,
+  ErasedTerm,
+  ErasedDef,
+  ErasedProgram
+}
