@@ -1,0 +1,1005 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectAll
+} = import("std:test")
+Strings = import("std:string")
+Chars = import("std:char")
+@{ Sexpr, parseSexpr } = import("utils/sexpr")
+@{ CtorTag, EntryKind } = import("erased/ast")
+@{ decodeErasedSource } = import("erased/decode")
+import impl "erased/decode"
+@{
+  VarId,
+  FnId,
+  JpId,
+  Mult,
+  CirType,
+  CirLit,
+  CirAtom,
+  CirGlobalInit
+} = import("cir/ast")
+@{ lowerProgram } = import("cir/lower")
+import impl "cir/lower"
+@{ optimizeTailRec } = import("cir/tro")
+@{ pureOracleIds, effectOracleIds, concurrencyOracleIds } = import("cir/oracle")
+@{
+  RcOwnership,
+  RcParam,
+  RcExpr,
+  RcAlt,
+  RcBlock,
+  RcFn,
+  CirRcProgram
+} = import("rc/ast")
+@{ lowerToCirRc } = import("rc/lower")
+@{ validateCirRc } = import("rc/validate")
+import impl "rc/validate"
+@{ oracleToCOp, emitCProgram } = import("backend/c")
+
+mkParam: (VarId, Maybe(String), CirType, Mult, RcOwnership) -> RcParam
+mkParam = (id, name, ty, mult, ownership) => {
+  id = id,
+  name = name,
+  ty = ty,
+  mult = mult,
+  ownership = ownership
+}
+
+mkIntParam: (VarId, String) -> RcParam
+mkIntParam = (id, name) => mkParam(id, Some(name), TyInt, Unrestricted, Owned)
+
+mkProg: (
+  List(Sexpr),
+  List(CirGlobalInit),
+  List(RcFn),
+  Maybe(FnId),
+  Maybe(EntryKind)
+) -> CirRcProgram
+mkProg = (ffi, globals, fns, entry, entryKind) => {
+  layouts = Nil,
+  oracles = Nil,
+  ffi = ffi,
+  globals = globals,
+  fns = fns,
+  entry = entry,
+  entryKind = entryKind
+}
+
+mkFn: (FnId, List(RcParam), RcBlock) -> RcFn
+mkFn = (id, params, body) => {
+  id = id,
+  name = Some(id),
+  params = params,
+  retType = TyInt,
+  body = body
+}
+
+expectContains: (String, String) -> TestResult
+expectContains = (haystack, needle) =>
+  expectTrue(Strings.contains(haystack, needle))
+
+expectNotContains: (String, String) -> TestResult
+expectNotContains = (haystack, needle) =>
+  expectEq(Strings.contains(haystack, needle), False)
+
+allCharsPrintableAsciiOrNewline: List(Char) -> Bool
+allCharsPrintableAsciiOrNewline <-
+  @[] => True
+  <| @[c, ...rest] =>
+    let code = Chars.toInt(c) in
+    (code == 10 || code >= 32 && code <= 126)
+      && allCharsPrintableAsciiOrNewline(rest)
+
+isPureAsciiOutput: String -> Bool
+isPureAsciiOutput = s => allCharsPrintableAsciiOrNewline(Strings.toChars(s))
+
+allOraclesMapToCOp: List(String) -> Bool
+allOraclesMapToCOp <-
+  @[] => True
+  <| @[id, ...rest] =>
+    let expected = "ctm_op_"
+      + Strings.substring(id, 4, natSub(Strings.length(id), 4)) in
+    match (oracleToCOp(id)) {
+      @Some(op) => op == expected && allOraclesMapToCOp(rest),
+      @None => False
+    }
+
+listLenInt: <A: Type>(List(A)) -> Int
+listLenInt = xs => natToInt(lengthList(xs))
+
+repeatStrAcc: (String, Int, List(String)) -> String
+repeatStrAcc <- (s, n, acc) =>
+  if n <= 0 then
+    Strings.join(acc, "")
+  else
+    repeatStrAcc(s, n - 1, [s, ...acc])
+
+parseFfiSexpr: String -> Sexpr
+parseFfiSexpr = src =>
+  match (parseSexpr(src)) {
+    @Ok(s) => s,
+    @Err(_) => Sym("nil")
+  }
+
+wrapErased: (String, String, String, String, String) -> String
+wrapErased = (entry, entryKind, oracles, ffi, defs) =>
+  "(:erased-program (:version 1) (:entry "
+    + entry
+    + ") (:entry-kind "
+    + entryKind
+    + ") (:oracles ("
+    + oracles
+    + ")) (:ffi ("
+    + ffi
+    + ")) (:layouts ()) (:definitions ("
+    + defs
+    + ")))"
+
+tests: List(Test)
+tests = [
+  suite(
+    "backend/c",
+    [
+      test(
+        "emits top-level layout, immortal literal pool, prototypes, apply shims, globals, and EntryZero main",
+        () =>
+          let initFn = mkFn(
+            "init:x",
+            [],
+            RLet(
+              mkIntParam(0, "s"),
+              RAtom(ALit(LitString("hi"))),
+              RLet(
+                mkIntParam(1, "bigi"),
+                RAtom(ALit(LitInt(2305843009213693952))),
+                RLet(
+                  mkIntParam(2, "negbig"),
+                  RAtom(ALit(LitInt(-2305843009213693953))),
+                  RLet(
+                    mkIntParam(3, "bignat"),
+                    RAtom(ALit(LitNat(4611686018427387904))),
+                    RLet(
+                      mkIntParam(4, "bigfin"),
+                      RAtom(ALit(LitFin(288230376151711744))),
+                      RLet(
+                        mkIntParam(5, "flt"),
+                        RAtom(ALit(LitFloatBits(4607182418800017408))),
+                        RReturn(ALit(LitInt(42)))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          ) in
+          let addFn = mkFn(
+            "add",
+            [mkIntParam(0, "a"), mkIntParam(1, "b")],
+            RReturn(AVar(0))
+          ) in
+          let mainFn = mkFn(
+            "main",
+            [],
+            RLet(
+              mkIntParam(0, "g"),
+              RGlobalGet("mod:x"),
+              RReturn(AVar(0))
+            )
+          ) in
+          let prog = mkProg(
+            [],
+            [{ id = "mod:x", initFnId = "init:x" }],
+            [initFn, addFn, mainFn],
+            Some("main"),
+            Some(EntryZero)
+          ) in
+          let out = emitCProgram(prog) in
+          expectAll([
+            expectContains(out, "/* Generated by castam-cir (C11 backend) */"),
+            expectContains(out, "#include \"castam_rt.h\""),
+            expectNotContains(out, "CTM_LINK_LIBS"),
+            expectContains(out, "ctm_lit_str_0"),
+            expectContains(out, "CTM_FLAG_IMMORTAL | 1ULL"),
+            expectContains(out, "CTM_OBJ_STRING"),
+            expectContains(out, "(char)0x68, (char)0x69, (char)0x00"),
+            expectContains(out, "ctm_lit_int_0"),
+            expectContains(out, "CTM_OBJ_BIGINT"),
+            expectContains(out, "ctm_lit_int_1"),
+            expectContains(out, "ctm_lit_nat_0"),
+            expectContains(out, "CTM_BIGNAT_NAT"),
+            expectContains(out, "ctm_lit_fin_0"),
+            expectContains(out, "CTM_BIGNAT_FIN"),
+            expectContains(out, "ctm_lit_flt_0"),
+            expectContains(out, "CTM_OBJ_FLOAT"),
+            expectContains(out, "UINT64_C(0x3ff0000000000000)"),
+            expectContains(out, "ctm_make_small_int(INT64_C(42))"),
+            expectContains(out, "static ctm_val_t ctm_fn_0(void);"),
+            expectContains(
+              out,
+              "static ctm_val_t ctm_fn_1(ctm_val_t v_0, ctm_val_t v_1);"
+            ),
+            expectContains(
+              out,
+              "static ctm_val_t ctm_fn_0_apply(const ctm_val_t* argv)"
+            ),
+            expectContains(out, "(void)argv;"),
+            expectContains(out, "return ctm_fn_1(argv[0], argv[1]);"),
+            expectContains(out, "static ctm_global_cell_t ctm_glob_0 = {"),
+            expectContains(out, ".init_fn = ctm_fn_0"),
+            expectContains(out, "ctm_global_get(&ctm_glob_0)"),
+            expectContains(out, "int main(int argc, char** argv)"),
+            expectContains(out, "ctm_runtime_init(argc, argv);"),
+            expectContains(out, "ctm_val_t _res = ctm_resolve(ctm_fn_2());"),
+            expectContains(out, "ctm_val_t _fmt = ctm_format_value(_res);"),
+            expectContains(
+              out,
+              "fwrite(_fstr->bytes, 1, _fstr->byte_len, stdout)"
+            ),
+            expectContains(out, "ctm_dec(_fmt);"),
+            expectContains(out, "ctm_dec(_res);"),
+            expectContains(out, "ctm_check_leaks_on_exit();"),
+            expectNotContains(out, "ctm_val_t _a[0]"),
+            expectNotContains(out, "ctm_val_t _ja[0]"),
+            expectNotContains(out, "ctm_val_t _ta[0]"),
+            expectNotContains(out, "bytes[0]"),
+            expectNotContains(out, "limbs[0]"),
+            expectTrue(isPureAsciiOutput(out))
+          ])
+      ),
+      test(
+        "emits main for EntryOSWorld, Some(entry) with None entryKind, and entry = None",
+        () =>
+          let osFn = mkFn("app", [mkIntParam(0, "w")], RReturn(AVar(0))) in
+          let zeroFn = mkFn("run", [], RReturn(ALit(LitUnit))) in
+          let osOut = emitCProgram(
+            mkProg([], [], [osFn], Some("app"), Some(EntryOSWorld))
+          ) in
+          let noneKindOut = emitCProgram(
+            mkProg([], [], [zeroFn], Some("run"), None)
+          ) in
+          let noEntryOut = emitCProgram(mkProg([], [], [], None, None)) in
+          expectAll([
+            expectContains(
+              osOut,
+              "ctm_val_t _res = ctm_resolve(ctm_fn_0(CTM_OSWORLD_READY));"
+            ),
+            expectContains(osOut, "ctm_dec(_res);"),
+            expectContains(osOut, "ctm_check_leaks_on_exit();"),
+            expectContains(osOut, "return ctm_exit_code;"),
+            expectNotContains(osOut, "ctm_format_value"),
+            expectContains(
+              noneKindOut,
+              "ctm_val_t _res = ctm_resolve(ctm_fn_0());"
+            ),
+            expectNotContains(noneKindOut, "ctm_format_value"),
+            expectContains(noneKindOut, "ctm_dec(_res);"),
+            expectContains(noneKindOut, "return 0;"),
+            expectContains(noEntryOut, "ctm_runtime_init(argc, argv);"),
+            expectContains(noEntryOut, "ctm_check_leaks_on_exit();"),
+            expectContains(noEntryOut, "return 0;"),
+            expectNotContains(noEntryOut, "ctm_resolve")
+          ])
+      ),
+      test(
+        "oracleToCOp covers all 163 pure and 38 effect oracles and rejects unknown IDs",
+        () =>
+          expectAll([
+            expectEq(listLenInt(pureOracleIds), 163),
+            expectEq(listLenInt(effectOracleIds), 38),
+            expectEq(oracleToCOp("std:addInt"), Some("ctm_op_addInt")),
+            expectEq(oracleToCOp("std:osStart"), Some("ctm_op_osStart")),
+            expectEq(oracleToCOp("std:channel"), Some("ctm_op_channel")),
+            expectEq(oracleToCOp("std:doesNotExist"), None),
+            expectEq(oracleToCOp("custom:addInt"), None),
+            expectEq(oracleToCOp(""), None),
+            expectTrue(allOraclesMapToCOp(pureOracleIds)),
+            expectTrue(allOraclesMapToCOp(effectOracleIds)),
+            expectTrue(allOraclesMapToCOp(concurrencyOracleIds))
+          ])
+      ),
+      test(
+        "emits all RcExpr and RC instructions including reuse, primitive ctors, and strict RCase",
+        () =>
+          let helper = mkFn(
+            "helper",
+            [mkIntParam(0, "a"), mkIntParam(1, "b")],
+            RReturn(AVar(0))
+          ) in
+          let driver = mkFn(
+            "driver",
+            [mkIntParam(0, "x"), mkIntParam(1, "y")],
+            RInc(
+              0,
+              2,
+              RMarkShared(
+                1,
+                RLet(
+                  mkIntParam(10, "bt"),
+                  RMakeCtor(IntTag(1), Some("True"), Some("std:True"), []),
+                  RLet(
+                    mkIntParam(11, "bf"),
+                    RMakeCtor(StrTag("std:False"), Some("False"), None, []),
+                    RLet(
+                      mkIntParam(12, "nz"),
+                      RMakeCtor(
+                        IntTag(0),
+                        Some("Z"),
+                        Some("std:Nat:ctor:Z"),
+                        []
+                      ),
+                      RLet(
+                        mkIntParam(13, "ns"),
+                        RMakeCtor(
+                          IntTag(1),
+                          Some("S"),
+                          Some("std:Nat:ctor:S"),
+                          [AVar(12)]
+                        ),
+                        RLet(
+                          mkIntParam(14, "fz"),
+                          RMakeCtor(
+                            IntTag(0),
+                            Some("FZ"),
+                            Some("std:Fin:ctor:FZ"),
+                            []
+                          ),
+                          RLet(
+                            mkIntParam(15, "fs"),
+                            RMakeCtor(
+                              IntTag(1),
+                              Some("FS"),
+                              Some("std:Fin:ctor:FS"),
+                              [AVar(14)]
+                            ),
+                            RLet(
+                              mkIntParam(16, "c0"),
+                              RMakeCtor(IntTag(0), Some("Empty"), None, []),
+                              RLet(
+                                mkIntParam(17, "c2"),
+                                RMakeCtor(
+                                  UnitTag,
+                                  Some("Pair"),
+                                  None,
+                                  [AVar(0), AVar(1)]
+                                ),
+                                RLet(
+                                  mkIntParam(18, "r0"),
+                                  RMakeRecord([]),
+                                  RLet(
+                                    mkIntParam(19, "r2"),
+                                    RMakeRecord([AVar(0), AVar(1)]),
+                                    RLet(
+                                      mkIntParam(20, "p1"),
+                                      RProj(AVar(19), 1, Some("snd")),
+                                      RLet(
+                                        mkIntParam(21, "cl0"),
+                                        RMakeClosure("helper", []),
+                                        RLet(
+                                          mkIntParam(22, "cl1"),
+                                          RMakeClosure("helper", [AVar(0)]),
+                                          RLet(
+                                            mkIntParam(23, "cd"),
+                                            RCallDirect(
+                                              "helper",
+                                              [AVar(0), AVar(1)]
+                                            ),
+                                            RLet(
+                                              mkIntParam(24, "ci0"),
+                                              RCallIndirect(AVar(21), []),
+                                              RLet(
+                                                mkIntParam(25, "ci1"),
+                                                RCallIndirect(
+                                                  AVar(22),
+                                                  [AVar(1)]
+                                                ),
+                                                RLet(
+                                                  mkIntParam(26, "op"),
+                                                  ROracleCall(
+                                                    "std:addInt",
+                                                    [AVar(0), AVar(1)]
+                                                  ),
+                                                  RLet(
+                                                    mkIntParam(27, "slotC"),
+                                                    RReset(17, 2),
+                                                    RLet(
+                                                      mkIntParam(28, "reC"),
+                                                      RReuse(
+                                                        27,
+                                                        IntTag(3),
+                                                        Some("Box2"),
+                                                        None,
+                                                        [AVar(0), AVar(1)]
+                                                      ),
+                                                      RLet(
+                                                        mkIntParam(29, "slotR"),
+                                                        RResetRecord(19, 2),
+                                                        RLet(
+                                                          mkIntParam(30, "reR"),
+                                                          RReuseRecord(
+                                                            29,
+                                                            [AVar(1), AVar(0)]
+                                                          ),
+                                                          RRelease(
+                                                            1,
+                                                            RDec(
+                                                              0,
+                                                              RReturn(AVar(26))
+                                                            )
+                                                          )
+                                                        )
+                                                      )
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          ) in
+          let natCaseFn = mkFn(
+            "natCase",
+            [mkIntParam(0, "n")],
+            RCase(
+              AVar(0),
+              [
+                {
+                  tag = IntTag(0),
+                  ctorName = Some("Z"),
+                  uniqueId = Some("std:Nat:ctor:Z"),
+                  binders = [],
+                  body = RReturn(ALit(LitInt(0)))
+                },
+                {
+                  tag = IntTag(1),
+                  ctorName = Some("S"),
+                  uniqueId = Some("std:Nat:ctor:S"),
+                  binders = [mkIntParam(1, "pred")],
+                  body = RReturn(AVar(1))
+                }
+              ],
+              None
+            )
+          ) in
+          let finCaseFn = mkFn(
+            "finCase",
+            [mkIntParam(0, "f")],
+            RCase(
+              AVar(0),
+              [
+                {
+                  tag = IntTag(0),
+                  ctorName = Some("FZ"),
+                  uniqueId = Some("std:Fin:ctor:FZ"),
+                  binders = [],
+                  body = RReturn(ALit(LitInt(0)))
+                },
+                {
+                  tag = IntTag(1),
+                  ctorName = Some("FS"),
+                  uniqueId = Some("std:Fin:ctor:FS"),
+                  binders = [mkIntParam(1, "fp")],
+                  body = RReturn(AVar(1))
+                }
+              ],
+              None
+            )
+          ) in
+          let boolCaseFn = mkFn(
+            "boolCase",
+            [mkIntParam(0, "b")],
+            RCase(
+              AVar(0),
+              [
+                {
+                  tag = IntTag(1),
+                  ctorName = Some("True"),
+                  uniqueId = Some("std:True"),
+                  binders = [],
+                  body = RReturn(ALit(LitInt(1)))
+                }
+              ],
+              Some(RReturn(ALit(LitInt(0))))
+            )
+          ) in
+          let userZSFn = mkFn(
+            "userZS",
+            [mkIntParam(0, "u")],
+            RCase(
+              AVar(0),
+              [
+                {
+                  tag = IntTag(0),
+                  ctorName = Some("Z"),
+                  uniqueId = None,
+                  binders = [],
+                  body = RReturn(ALit(LitInt(10)))
+                },
+                {
+                  tag = IntTag(1),
+                  ctorName = Some("S"),
+                  uniqueId = None,
+                  binders = [mkIntParam(1, "inner")],
+                  body = RReturn(AVar(1))
+                }
+              ],
+              None
+            )
+          ) in
+          let out = emitCProgram(
+            mkProg(
+              [],
+              [],
+              [helper, driver, natCaseFn, finCaseFn, boolCaseFn, userZSFn],
+              None,
+              None
+            )
+          ) in
+          let outUserOnly = emitCProgram(
+            mkProg([], [], [userZSFn], None, None)
+          ) in
+          expectAll([
+            expectContains(out, "ctm_inc(v_0, 2ULL);"),
+            expectContains(out, "ctm_mark_shared(v_1);"),
+            expectContains(out, "v_10 = CTM_TRUE;"),
+            expectContains(out, "v_11 = CTM_FALSE;"),
+            expectContains(out, "v_12 = ctm_make_small_nat(UINT64_C(0));"),
+            expectContains(out, "v_13 = ctm_nat_succ_consume(v_12);"),
+            expectContains(out, "v_14 = ctm_make_small_fin(UINT64_C(0));"),
+            expectContains(out, "v_15 = ctm_fin_succ_consume(v_14);"),
+            expectContains(
+              out,
+              "ctm_alloc_ctor(CTM_TAG_KIND_INT, INT64_C(0), NULL, \"Empty\", NULL, 0U, NULL)"
+            ),
+            expectContains(
+              out,
+              "ctm_alloc_ctor(CTM_TAG_KIND_UNIT, INT64_C(0), NULL, \"Pair\", NULL, 2U, _a)"
+            ),
+            expectContains(out, "v_18 = ctm_alloc_record(0U, NULL);"),
+            expectContains(out, "v_19 = ctm_alloc_record(2U, _a);"),
+            expectContains(out, "v_20 = ctm_proj(v_19, 1U);"),
+            expectContains(
+              out,
+              "v_21 = ctm_alloc_closure(ctm_fn_0_apply, 2U, 0U, NULL);"
+            ),
+            expectContains(
+              out,
+              "v_22 = ctm_alloc_closure(ctm_fn_0_apply, 2U, 1U, _a);"
+            ),
+            expectContains(out, "v_23 = ctm_resolve(ctm_fn_0(v_0, v_1));"),
+            expectContains(out, "v_24 = ctm_call_indirect(v_21, 0U, NULL);"),
+            expectContains(out, "v_25 = ctm_call_indirect(v_22, 1U, _a);"),
+            expectContains(out, "v_26 = ctm_op_addInt(v_0, v_1);"),
+            expectContains(out, "v_27 = ctm_reset_ctor(v_17, 2U);"),
+            expectContains(
+              out,
+              "ctm_reuse_ctor(v_27, CTM_TAG_KIND_INT, INT64_C(3), NULL, \"Box2\", NULL, 2U, _a)"
+            ),
+            expectContains(out, "v_29 = ctm_reset_record(v_19, 2U);"),
+            expectContains(out, "v_30 = ctm_reuse_record(v_29, 2U, _a);"),
+            expectContains(out, "ctm_release(v_1);"),
+            expectContains(out, "ctm_dec(v_0);"),
+            expectContains(out, "if (ctm_nat_is_zero(v_0))"),
+            expectContains(out, "v_1 = ctm_nat_pred_owned(v_0);"),
+            expectContains(out, "if (ctm_fin_is_zero(v_0))"),
+            expectContains(out, "v_1 = ctm_fin_pred_owned(v_0);"),
+            expectContains(out, "if (ctm_bool_val(v_0))"),
+            expectContains(
+              outUserOnly,
+              "ctm_ctor_matches(v_0, CTM_TAG_KIND_INT, INT64_C(0), NULL, \"Z\", NULL)"
+            ),
+            expectContains(
+              outUserOnly,
+              "ctm_ctor_matches(v_0, CTM_TAG_KIND_INT, INT64_C(1), NULL, \"S\", NULL)"
+            ),
+            expectContains(outUserOnly, "v_1 = ctm_ctor_slot(v_0, 0U);"),
+            expectContains(
+              outUserOnly,
+              "ctm_trap(\"non-exhaustive case match\");"
+            ),
+            expectNotContains(outUserOnly, "ctm_nat_is_zero"),
+            expectNotContains(outUserOnly, "ctm_nat_pred_owned")
+          ])
+      ),
+      test(
+        "emits RJoinDecl (skipping unjumped non-loop labels), RJump N=0/1/2+, and tail calls",
+        () =>
+          let target0 = mkFn("t0", [], RReturn(ALit(LitInt(1)))) in
+          let target2 = mkFn(
+            "t2",
+            [mkIntParam(0, "a"), mkIntParam(1, "b")],
+            RReturn(AVar(0))
+          ) in
+          let joinFn = mkFn(
+            "joins",
+            [mkIntParam(0, "n"), mkIntParam(1, "acc")],
+            RJoinDecl(
+              99,
+              False,
+              [mkIntParam(9, "dead")],
+              RReturn(AVar(9)),
+              RJoinDecl(
+                1,
+                False,
+                [],
+                RReturn(AVar(1)),
+                RJoinDecl(
+                  2,
+                  False,
+                  [mkIntParam(2, "one")],
+                  RJump(1, []),
+                  RJoinDecl(
+                    3,
+                    True,
+                    [mkIntParam(3, "k"), mkIntParam(4, "s")],
+                    RCase(
+                      AVar(3),
+                      [
+                        {
+                          tag = IntTag(0),
+                          ctorName = Some("Z"),
+                          uniqueId = Some("std:Nat:ctor:Z"),
+                          binders = [],
+                          body = RJump(2, [AVar(4)])
+                        },
+                        {
+                          tag = IntTag(1),
+                          ctorName = Some("S"),
+                          uniqueId = Some("std:Nat:ctor:S"),
+                          binders = [mkIntParam(5, "prev")],
+                          body = RJump(3, [AVar(5), AVar(4)])
+                        }
+                      ],
+                      None
+                    ),
+                    RJump(3, [AVar(0), AVar(1)])
+                  )
+                )
+              )
+            )
+          ) in
+          let tailFn = mkFn(
+            "tails",
+            [mkIntParam(0, "b"), mkIntParam(1, "f"), mkIntParam(2, "x")],
+            RCase(
+              AVar(0),
+              [
+                {
+                  tag = IntTag(1),
+                  ctorName = Some("True"),
+                  uniqueId = Some("std:True"),
+                  binders = [],
+                  body = RTailCallDirect("t0", [])
+                },
+                {
+                  tag = IntTag(0),
+                  ctorName = Some("False"),
+                  uniqueId = Some("std:False"),
+                  binders = [],
+                  body = RTailCallDirect("t2", [AVar(1), AVar(2)])
+                }
+              ],
+              None
+            )
+          ) in
+          let tailIndFn = mkFn(
+            "tailInd",
+            [mkIntParam(0, "b"), mkIntParam(1, "f"), mkIntParam(2, "x")],
+            RCase(
+              AVar(0),
+              [
+                {
+                  tag = IntTag(1),
+                  ctorName = Some("True"),
+                  uniqueId = Some("std:True"),
+                  binders = [],
+                  body = RTailCallIndirect(AVar(1), [])
+                },
+                {
+                  tag = IntTag(0),
+                  ctorName = Some("False"),
+                  uniqueId = Some("std:False"),
+                  binders = [],
+                  body = RTailCallIndirect(AVar(1), [AVar(2)])
+                }
+              ],
+              None
+            )
+          ) in
+          let out = emitCProgram(
+            mkProg(
+              [],
+              [],
+              [target0, target2, joinFn, tailFn, tailIndFn],
+              None,
+              None
+            )
+          ) in
+          expectAll([
+            expectNotContains(out, "jp_99:"),
+            expectContains(out, "jp_1: ;"),
+            expectContains(out, "jp_2: ;"),
+            expectContains(out, "jp_3: ;"),
+            expectContains(out, "goto jp_1;"),
+            expectContains(out, "v_2 = v_4;"),
+            expectContains(out, "goto jp_2;"),
+            expectContains(out, "ctm_val_t _ja[2] = { v_5, v_4 };"),
+            expectContains(out, "v_3 = _ja[0];"),
+            expectContains(out, "v_4 = _ja[1];"),
+            expectContains(out, "goto jp_3;"),
+            expectContains(out, "if (ctm_tail_budget > 0)"),
+            expectContains(out, "ctm_tail_budget--;"),
+            expectContains(
+              out,
+              "return ctm_bounce_v(ctm_fn_0_apply, 0U, NULL);"
+            ),
+            expectContains(out, "ctm_val_t _ta[2] = { v_1, v_2 };"),
+            expectContains(
+              out,
+              "return ctm_bounce_v(ctm_fn_1_apply, 2U, _ta);"
+            ),
+            expectContains(
+              out,
+              "return ctm_tail_call_indirect(v_1, 0U, NULL);"
+            ),
+            expectContains(
+              out,
+              "return ctm_tail_call_indirect(v_1, 1U, _ta);"
+            ),
+            expectNotContains(out, "ctm_val_t _ja[0]"),
+            expectNotContains(out, "ctm_val_t _ta[0]"),
+            expectNotContains(out, "ctm_val_t _a[0]")
+          ])
+      ),
+      test(
+        "emits pure ASCII on non-ASCII, NUL, trigraph, >4095B strings; FFI; and full pipeline",
+        () =>
+          let utf8Str = Strings.fromChars(['中', '文', '\0', '?', '?', '!']) in
+          let longStr = repeatStrAcc("abcdefghij", 420, []) in
+          let strFn = mkFn(
+            "strs",
+            [],
+            RLet(
+              mkIntParam(0, "s1"),
+              RAtom(ALit(LitString(utf8Str))),
+              RLet(
+                mkIntParam(1, "s2"),
+                RAtom(ALit(LitString(longStr))),
+                RReturn(AVar(0))
+              )
+            )
+          ) in
+          let strOut = emitCProgram(mkProg([], [], [strFn], None, None)) in
+          let ffiSqrt = parseFfiSexpr(
+            "(:ffi-oracle \"math:cSqrt\" \"m\" \"sqrt\" \"c\" \"pure\" (\"f64\") \"f64\" \"none\")"
+          ) in
+          let ffiBadLib = parseFfiSexpr(
+            "(:ffi-oracle \"bad:lib\" \"m;rm\" \"puts\" \"c\" \"pure\" (\"string\") \"i32\" \"none\")"
+          ) in
+          let ffiEff = parseFfiSexpr(
+            "(:ffi-oracle \"eff:fn\" \"z\" \"eff_fn\" \"c\" \"effect\" (\"i32\") \"unit\" \"none\")"
+          ) in
+          let ffiStr = parseFfiSexpr(
+            "(:ffi-oracle \"c:dup\" \"c\" \"c_dup\" \"c\" \"pure\" (\"string\" \"i32\") \"string\" \"none\")"
+          ) in
+          let ffiCaller = mkFn(
+            "callFfi",
+            [mkIntParam(0, "x"), mkIntParam(1, "s"), mkIntParam(2, "n")],
+            RLet(
+              mkIntParam(3, "r1"),
+              RForeignCall("math:cSqrt", [AVar(0)]),
+              RLet(
+                mkIntParam(4, "r2"),
+                RForeignCall("c:dup", [AVar(1), AVar(2)]),
+                RLet(
+                  mkIntParam(5, "r3"),
+                  RForeignCall("eff:fn", [AVar(2)]),
+                  RReturn(AVar(3))
+                )
+              )
+            )
+          ) in
+          let ffiOut = emitCProgram(
+            mkProg(
+              [ffiSqrt, ffiBadLib, ffiEff, ffiStr],
+              [],
+              [ffiCaller],
+              None,
+              None
+            )
+          ) in
+          let erasedSrc = wrapErased(
+            "\"main\"",
+            ":zero",
+            "",
+            "(:ffi-oracle \"math:cSqrt\" \"m\" \"sqrt\" \"c\" \"pure\" (\"f64\") \"f64\" \"none\")",
+            "(:def \"main\" (:mult :default) (:sig-hint (:params) (:result :float64)) (:lam \"main\" () nil nil (:app (:global \"math:cSqrt\") ((:literal :float (:float-val 4625196817309499392))))))"
+          ) in
+          let pipeRes = match (decodeErasedSource(erasedSrc)) {
+            @Err(e) => Err("decode: " + show(e)),
+            @Ok(ep) =>
+              match (lowerProgram(ep)) {
+                @Err(e) => Err("lower: " + show(e)),
+                @Ok(cir) =>
+                  let rc = lowerToCirRc(optimizeTailRec(cir)) in
+                  match (validateCirRc(rc)) {
+                    @Err(errs) => Err("validate: " + show(errs)),
+                    @Ok(_) => Ok(emitCProgram(rc))
+                  }
+              }
+          } in
+          let pipeChecks = match (pipeRes) {
+            @Ok(cSrc) =>
+              expectAll([
+                expectContains(cSrc, "/* CTM_LINK_LIBS: m */"),
+                expectContains(cSrc, "extern double sqrt(double);"),
+                expectContains(cSrc, "double _fr = sqrt(_fa_0);"),
+                expectContains(cSrc, "ctm_make_float(_fr)"),
+                expectContains(cSrc, "UINT64_C(0x4030000000000000)"),
+                expectTrue(isPureAsciiOutput(cSrc))
+              ]),
+            @Err(msg) => expectEq(msg, "ok")
+          } in
+          expectAll([
+            expectTrue(isPureAsciiOutput(strOut)),
+            expectNotContains(strOut, "??!"),
+            expectContains(strOut, ".byte_len = 10U"),
+            expectContains(strOut, ".char_len = 6U"),
+            expectContains(strOut, "(char)0xe4, (char)0xb8, (char)0xad"),
+            expectContains(strOut, ".byte_len = 4200U"),
+            expectContains(strOut, ".char_len = 4200U"),
+            expectContains(ffiOut, "/* CTM_LINK_LIBS: c m */"),
+            expectNotContains(ffiOut, "m;rm"),
+            expectContains(ffiOut, "extern double sqrt(double);"),
+            expectContains(
+              ffiOut,
+              "extern const char* c_dup(const char*, int32_t);"
+            ),
+            expectNotContains(ffiOut, "extern void eff_fn"),
+            expectContains(ffiOut, "double _fa_0 = ctm_float_val(v_0);"),
+            expectContains(ffiOut, "double _fr = sqrt(_fa_0);"),
+            expectContains(ffiOut, "v_3 = ctm_make_float(_fr);"),
+            expectContains(
+              ffiOut,
+              "const char* _fa_0 = ctm_as_string(v_1, \"ffi\")->bytes;"
+            ),
+            expectContains(ffiOut, "v_4 = ctm_string_from_cstr(_fr);"),
+            expectContains(
+              ffiOut,
+              "ctm_trap(\"unsupported foreign call: eff:fn\");"
+            ),
+            expectTrue(isPureAsciiOutput(ffiOut)),
+            pipeChecks
+          ])
+      ),
+      test(
+        "avoids unused literal pool entries on unsupported FFI, empty/exhaustive cases, dead nested loops, negative INT64_C, empty strings, and unit/utf8 FFI",
+        () =>
+          let effFfi = parseFfiSexpr(
+            "(:ffi-oracle \"eff:log\" \"c\" \"puts\" \"c\" \"effect\" (\"string\") \"unit\" \"none\")"
+          ) in
+          let unitFfi = parseFfiSexpr(
+            "(:ffi-oracle \"c:noop\" \"c\" \"c_noop\" \"c\" \"pure\" (\"unit\") \"unit\" \"none\")"
+          ) in
+          let utf8Ffi = parseFfiSexpr(
+            "(:ffi-oracle \"c:echo\" \"c\" \"c_echo\" \"c\" \"pure\" (\"utf8-string\") \"utf8string\" \"none\")"
+          ) in
+          let deadLitFn = mkFn(
+            "deadLits",
+            [mkIntParam(0, "b")],
+            RJoinDecl(
+              10,
+              False,
+              [],
+              RReturn(ALit(LitString("dead-outer"))),
+              RJoinDecl(
+                11,
+                False,
+                [],
+                RJoinDecl(
+                  12,
+                  True,
+                  [],
+                  RJump(10, []),
+                  RJump(12, [])
+                ),
+                RLet(
+                  mkIntParam(1, "u"),
+                  RForeignCall("eff:log", [ALit(LitString("never-pooled"))]),
+                  RCase(
+                    AVar(0),
+                    [
+                      {
+                        tag = IntTag(1),
+                        ctorName = Some("True"),
+                        uniqueId = Some("std:True"),
+                        binders = [],
+                        body = RCase(
+                          ALit(LitString("empty-alts-scrut")),
+                          [],
+                          Some(RReturn(ALit(LitInt(-42))))
+                        )
+                      },
+                      {
+                        tag = IntTag(0),
+                        ctorName = Some("False"),
+                        uniqueId = Some("std:False"),
+                        binders = [],
+                        body = RReturn(ALit(LitInt(-1)))
+                      }
+                    ],
+                    Some(RReturn(ALit(LitString("redundant-bool-default"))))
+                  )
+                )
+              )
+            )
+          ) in
+          let deadOut = emitCProgram(
+            mkProg([effFfi], [], [deadLitFn], None, None)
+          ) in
+          let edgeFn = mkFn(
+            "edges",
+            [mkIntParam(0, "u")],
+            RLet(
+              mkIntParam(1, "empty"),
+              RAtom(ALit(LitString(""))),
+              RLet(
+                mkIntParam(2, "noop"),
+                RForeignCall("c:noop", [AVar(0)]),
+                RLet(
+                  mkIntParam(3, "echo"),
+                  RForeignCall("c:echo", [AVar(1)]),
+                  RReturn(AVar(3))
+                )
+              )
+            )
+          ) in
+          let edgeOut = emitCProgram(
+            mkProg([unitFfi, utf8Ffi], [], [edgeFn], None, None)
+          ) in
+          expectAll([
+            expectNotContains(deadOut, "ctm_lit_str_"),
+            expectNotContains(deadOut, "jp_10:"),
+            expectNotContains(deadOut, "jp_11:"),
+            expectNotContains(deadOut, "jp_12:"),
+            expectContains(deadOut, "ctm_make_small_int((-INT64_C(42)))"),
+            expectContains(deadOut, "ctm_make_small_int((-INT64_C(1)))"),
+            expectContains(
+              deadOut,
+              "ctm_trap(\"unsupported foreign call: eff:log\");"
+            ),
+            expectContains(edgeOut, "char bytes[1];"),
+            expectContains(edgeOut, ".byte_len = 0U"),
+            expectContains(edgeOut, ".char_len = 0U"),
+            expectContains(edgeOut, "extern void c_noop(void);"),
+            expectContains(edgeOut, "c_noop();"),
+            expectContains(edgeOut, "v_2 = CTM_UNIT;"),
+            expectContains(edgeOut, "extern const char* c_echo(const char*);"),
+            expectContains(edgeOut, "v_3 = ctm_string_from_cstr(_fr);"),
+            expectTrue(isPureAsciiOutput(deadOut)),
+            expectTrue(isPureAsciiOutput(edgeOut))
+          ])
+      )
+    ]
+  )
+]
+
+export { tests }

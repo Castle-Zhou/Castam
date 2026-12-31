@@ -1,0 +1,2544 @@
+Strings = import("std:string")
+Chars = import("std:char")
+Maps = import("std:map")
+Sets = import("std:set")
+@{ Sexpr } = import("utils/sexpr")
+@{ CtorTag, EntryKind, FfiDescriptor, FfiOracleDesc } = import("erased/ast")
+@{ decodeFfiOracles } = import("erased/decode")
+@{ VarId, FnId, JpId, CirLit, CirAtom, CirGlobalInit } = import("cir/ast")
+@{ pureOracleIds, effectOracleIds } = import("cir/oracle")
+@{
+  RcParam,
+  RcExpr,
+  RcAlt,
+  RcBlock,
+  RcFn,
+  CirRcProgram,
+  matchesPrimTag
+} = import("rc/ast")
+
+// Linear-time chunk buffer helpers
+
+ChunkBuf = List(String)
+
+pushChunk: (ChunkBuf, String) -> ChunkBuf
+pushChunk = (buf, s) => [s, ...buf]
+
+pushChunks: (ChunkBuf, List(String)) -> ChunkBuf
+pushChunks <- (buf, chunks) =>
+  match (chunks) {
+    @[] => buf,
+    @[c, ...rest] => pushChunks([c, ...buf], rest)
+  }
+
+pushSep: (ChunkBuf, List(String), String, Bool) -> ChunkBuf
+pushSep <- (buf, items, sep, needSep) =>
+  match (items) {
+    @[] => buf,
+    @[h, ...t] =>
+      let next = if needSep then
+        pushChunks(buf, [sep, h])
+      else
+        pushChunk(buf, h) in
+      pushSep(next, t, sep, True)
+  }
+
+pushIndent: (ChunkBuf, Int) -> ChunkBuf
+pushIndent <- (buf, depth) =>
+  if depth <= 0 then buf else pushIndent(pushChunk(buf, "  "), depth - 1)
+
+pushLinePrefix: (ChunkBuf, Int) -> ChunkBuf
+pushLinePrefix = (buf, depth) => pushIndent(buf, depth)
+
+listLenInt: <A: Type>(List(A)) -> Int
+listLenInt = xs => natToInt(lengthList(xs))
+
+isEmpty: <A: Type>(List(A)) -> Bool
+isEmpty = @[] => True <| _ => False
+
+// Oracle mapping synchronized with cir/oracle inventories
+
+knownOracleIds: Sets.Set(String)
+knownOracleIds = Sets.union(
+  Sets.fromList(pureOracleIds),
+  Sets.fromList(effectOracleIds)
+)
+
+oracleToCOp: String -> Maybe(String)
+oracleToCOp = id =>
+  if Sets.member(knownOracleIds, id) && Strings.startsWith(id, "std:") then
+    let suffixLen = natSub(Strings.length(id), 4) in
+    Some("ctm_op_" + Strings.substring(id, 4, suffixLen))
+  else
+    None
+
+// Numeric constants and pure-ASCII formatting helpers
+
+smallIntMin: Int
+smallIntMin = -2305843009213693952
+
+smallIntMax: Int
+smallIntMax = 2305843009213693951
+
+smallNatMax: Int
+smallNatMax = 4611686018427387903
+
+smallFinMax: Int
+smallFinMax = 288230376151711743
+
+u32Base: Int
+u32Base = 4294967296
+
+u64Base: Int
+u64Base = 18446744073709551616
+
+isSmallIntLit: Int -> Bool
+isSmallIntLit = n => n >= smallIntMin && n <= smallIntMax
+
+isSmallNatLit: Int -> Bool
+isSmallNatLit = n => n >= 0 && n <= smallNatMax
+
+isSmallFinLit: Int -> Bool
+isSmallFinLit = n => n >= 0 && n <= smallFinMax
+
+normalizeU64: Int -> Int
+normalizeU64 = n =>
+  let r = mod(n, u64Base) in
+  if r < 0 then r + u64Base else r
+
+hexDigitChar: Int -> Char
+hexDigitChar = n =>
+  match (n) {
+    0 => '0',
+    1 => '1',
+    2 => '2',
+    3 => '3',
+    4 => '4',
+    5 => '5',
+    6 => '6',
+    7 => '7',
+    8 => '8',
+    9 => '9',
+    10 => 'a',
+    11 => 'b',
+    12 => 'c',
+    13 => 'd',
+    14 => 'e',
+    _ => 'f'
+  }
+
+octalDigitChar: Int -> Char
+octalDigitChar = n =>
+  match (n) {
+    0 => '0',
+    1 => '1',
+    2 => '2',
+    3 => '3',
+    4 => '4',
+    5 => '5',
+    6 => '6',
+    _ => '7'
+  }
+
+formatFixedHexAcc: (Int, Int, List(Char)) -> String
+formatFixedHexAcc <- (val, digitsLeft, acc) =>
+  if digitsLeft <= 0 then
+    Strings.fromChars(acc)
+  else
+    let d = mod(val, 16) in
+    formatFixedHexAcc(div(val, 16), digitsLeft - 1, [hexDigitChar(d), ...acc])
+
+formatByteHex: Int -> String
+formatByteHex = b => "(char)0x" + formatFixedHexAcc(b, 2, [])
+
+formatU32Hex: Int -> String
+formatU32Hex = w => "0x" + formatFixedHexAcc(w, 8, []) + "U"
+
+formatU64Hex: Int -> String
+formatU64Hex = bits => "UINT64_C(0x" + formatFixedHexAcc(bits, 16, []) + ")"
+
+formatInt64Lit: Int -> String
+formatInt64Lit = n =>
+  if n < 0 then
+    "(-INT64_C(" + show(0 - n) + "))"
+  else
+    "INT64_C(" + show(n) + ")"
+
+formatByteOctalEscape: Int -> List(Char)
+formatByteOctalEscape = b =>
+  let d0 = div(b, 64) in
+  let d1 = mod(div(b, 8), 8) in
+  let d2 = mod(b, 8) in
+  ['\\', octalDigitChar(d0), octalDigitChar(d1), octalDigitChar(d2)]
+
+encodeUtf8Codepoint: Int -> List(Int)
+encodeUtf8Codepoint = cp =>
+  if cp <= 127 then
+    [cp]
+  else if cp <= 2047 then
+    [192 + div(cp, 64), 128 + mod(cp, 64)]
+  else if cp <= 65535 then
+    [
+      224 + div(cp, 4096),
+      128 + mod(div(cp, 64), 64),
+      128 + mod(cp, 64)
+    ]
+  else
+    [
+      240 + div(cp, 262144),
+      128 + mod(div(cp, 4096), 64),
+      128 + mod(div(cp, 64), 64),
+      128 + mod(cp, 64)
+    ]
+
+prependBytesRev: (List(Int), List(Int)) -> List(Int)
+prependBytesRev <- (bs, revAcc) =>
+  match (bs) {
+    @[] => revAcc,
+    @[b, ...rest] => prependBytesRev(rest, [b, ...revAcc])
+  }
+
+Utf8Encoded = { bytes: List(Int), byteLen: Int, charLen: Int }
+
+encodeUtf8CharsAcc: (List(Char), Int, Int, List(Int)) -> Utf8Encoded
+encodeUtf8CharsAcc <- (chars, byteCount, charCount, revBytes) =>
+  match (chars) {
+    @[] =>
+      { bytes = reverse(revBytes), byteLen = byteCount, charLen = charCount },
+    @[c, ...rest] =>
+      let encoded = encodeUtf8Codepoint(Chars.toInt(c)) in
+      encodeUtf8CharsAcc(
+        rest,
+        byteCount + listLenInt(encoded),
+        charCount + 1,
+        prependBytesRev(encoded, revBytes)
+      )
+  }
+
+encodeUtf8String: String -> Utf8Encoded
+encodeUtf8String = s => encodeUtf8CharsAcc(Strings.toChars(s), 0, 0, [])
+
+prependCharsRev: (List(Char), List(Char)) -> List(Char)
+prependCharsRev <- (cs, revAcc) =>
+  match (cs) {
+    @[] => revAcc,
+    @[c, ...rest] => prependCharsRev(rest, [c, ...revAcc])
+  }
+
+escapeCBytesAcc: (List(Int), List(Char)) -> List(Char)
+escapeCBytesAcc <- (bytes, revAcc) =>
+  match (bytes) {
+    @[] => reverse(revAcc),
+    @[b, ...rest] =>
+      if b == 92 then
+        escapeCBytesAcc(rest, ['\\', '\\', ...revAcc])
+      else if b == 34 then
+        escapeCBytesAcc(rest, ['"', '\\', ...revAcc])
+      else if b == 63 then
+        escapeCBytesAcc(rest, ['?', '\\', ...revAcc])
+      else if b >= 32 && b <= 126 then
+        match (Chars.fromInt(b)) {
+          @Some(ch) => escapeCBytesAcc(rest, [ch, ...revAcc]),
+          @None =>
+            escapeCBytesAcc(
+              rest,
+              prependCharsRev(formatByteOctalEscape(b), revAcc)
+            )
+        }
+      else
+        escapeCBytesAcc(
+          rest,
+          prependCharsRev(formatByteOctalEscape(b), revAcc)
+        )
+  }
+
+emitCStringLit: String -> String
+emitCStringLit = s =>
+  let encoded = encodeUtf8String(s) in
+  "\"" + Strings.fromChars(escapeCBytesAcc(encoded.bytes, [])) + "\""
+
+emitMaybeCStr: Maybe(String) -> String
+emitMaybeCStr = @Some(s) => emitCStringLit(s) <| @None => "NULL"
+
+decomposeLimbsAcc: (Int, List(Int)) -> List(Int)
+decomposeLimbsAcc <- (mag, revAcc) =>
+  if mag <= 0 then
+    reverse(revAcc)
+  else
+    decomposeLimbsAcc(div(mag, u32Base), [mod(mag, u32Base), ...revAcc])
+
+decomposeLimbs: Int -> List(Int)
+decomposeLimbs = mag =>
+  if mag <= 0 then [0] else decomposeLimbsAcc(mag, [])
+
+varName: VarId -> String
+varName = id => "v_" + show(id)
+
+fnName: Int -> String
+fnName = idx => "ctm_fn_" + show(idx)
+
+fnApplyName: Int -> String
+fnApplyName = idx => "ctm_fn_" + show(idx) + "_apply"
+
+globName: Int -> String
+globName = idx => "ctm_glob_" + show(idx)
+
+// FFI validation and C ABI type helpers
+
+isAsciiAlpha: Int -> Bool
+isAsciiAlpha = c => c >= 65 && c <= 90 || c >= 97 && c <= 122
+
+isAsciiDigit: Int -> Bool
+isAsciiDigit = c => c >= 48 && c <= 57
+
+isLinkLibChar: Char -> Bool
+isLinkLibChar = c =>
+  let code = Chars.toInt(c) in
+  isAsciiAlpha(code)
+    || isAsciiDigit(code)
+    || code == 95
+    || code == 43
+    || code == 45
+
+allCharsPred: (List(Char), Char -> Bool) -> Bool
+allCharsPred <- (cs, pred) =>
+  match (cs) {
+    @[] => True,
+    @[c, ...rest] => pred(c) && allCharsPred(rest, pred)
+  }
+
+isValidLinkLib: String -> Bool
+isValidLinkLib = lib =>
+  let cs = Strings.toChars(lib) in
+  !isEmpty(cs) && allCharsPred(cs, isLinkLibChar)
+
+isCIdentTailChar: Char -> Bool
+isCIdentTailChar = c =>
+  let code = Chars.toInt(c) in
+  isAsciiAlpha(code) || isAsciiDigit(code) || code == 95
+
+isValidCIdent: String -> Bool
+isValidCIdent = sym =>
+  match (Strings.toChars(sym)) {
+    @[] => False,
+    @[first, ...rest] =>
+      let code = Chars.toInt(first) in
+      (isAsciiAlpha(code) || code == 95) && allCharsPred(rest, isCIdentTailChar)
+  }
+
+ffiScalarCType: String -> Maybe(String)
+ffiScalarCType =
+  "f64" => Some("double")
+  <| "f32" => Some("float")
+  <| "i8" => Some("int8_t")
+  <| "i16" => Some("int16_t")
+  <| "i32" => Some("int32_t")
+  <| "i64" => Some("int64_t")
+  <| "u8" => Some("uint8_t")
+  <| "u16" => Some("uint16_t")
+  <| "u32" => Some("uint32_t")
+  <| "u64" => Some("uint64_t")
+  <| "bool" => Some("bool")
+  <| "string" | "utf8-string" | "utf8string" => Some("const char*")
+  <| "unit" => Some("void")
+  <| _ => None
+
+isSupportedNonUnitArgDesc: FfiDescriptor -> Bool
+isSupportedNonUnitArgDesc =
+  @FfiScalarDesc(name) => name != "unit" && ffiScalarCType(name) != None
+  <| @FfiHandleDesc(_) => False
+
+allSupportedNonUnitArgs: List(FfiDescriptor) -> Bool
+allSupportedNonUnitArgs <-
+  @[] => True
+  <| @[d, ...rest] =>
+    isSupportedNonUnitArgDesc(d) && allSupportedNonUnitArgs(rest)
+
+isSupportedFfiArgList: List(FfiDescriptor) -> Bool
+isSupportedFfiArgList = args =>
+  match (args) {
+    @[] => True,
+    @[@FfiScalarDesc("unit")] => True,
+    _ => allSupportedNonUnitArgs(args)
+  }
+
+isSupportedFfiResultDesc: FfiDescriptor -> Bool
+isSupportedFfiResultDesc =
+  @FfiScalarDesc(name) => ffiScalarCType(name) != None
+  <| @FfiHandleDesc(_) => False
+
+isSupportedFfiDesc: FfiOracleDesc -> Bool
+isSupportedFfiDesc = desc =>
+  desc.abi == "c"
+    && desc.purity == "pure"
+    && isValidCIdent(desc.symbol)
+    && (desc.library == "" || isValidLinkLib(desc.library))
+    && isSupportedFfiArgList(desc.args)
+    && isSupportedFfiResultDesc(desc.result)
+
+lookupSupportedFfiCall: (
+  Maps.Map(String, FfiOracleDesc),
+  String,
+  Int
+) -> Maybe(FfiOracleDesc)
+lookupSupportedFfiCall = (ffiById, ffiId, argc) =>
+  match (Maps.lookup(ffiById, ffiId)) {
+    @Some(desc) =>
+      if isSupportedFfiDesc(desc) && listLenInt(desc.args) == argc then
+        Some(desc)
+      else
+        None,
+    @None => None
+  }
+
+ffiDescCType: FfiDescriptor -> String
+ffiDescCType =
+  @FfiScalarDesc(name) =>
+    match (ffiScalarCType(name)) {
+      @Some(ct) => ct,
+      @None => "void"
+    }
+  <| @FfiHandleDesc(_) => "void"
+
+// Static literal pool and program-level indexing
+
+FnInfo = { idx: Int, arity: Int }
+
+LitPool = {
+  strMap: Maps.Map(String, Int),
+  strList: List(String),
+  nextStr: Int,
+  intMap: Maps.Map(Int, Int),
+  intList: List(Int),
+  nextInt: Int,
+  natMap: Maps.Map(Int, Int),
+  natList: List(Int),
+  nextNat: Int,
+  finMap: Maps.Map(Int, Int),
+  finList: List(Int),
+  nextFin: Int,
+  fltMap: Maps.Map(Int, Int),
+  fltList: List(Int),
+  nextFlt: Int
+}
+
+emptyLitPool: Unit -> LitPool
+emptyLitPool = _ => {
+  strMap = Maps.empty(),
+  strList = [],
+  nextStr = 0,
+  intMap = Maps.empty(),
+  intList = [],
+  nextInt = 0,
+  natMap = Maps.empty(),
+  natList = [],
+  nextNat = 0,
+  finMap = Maps.empty(),
+  finList = [],
+  nextFin = 0,
+  fltMap = Maps.empty(),
+  fltList = [],
+  nextFlt = 0
+}
+
+addStrLit: (LitPool, String) -> LitPool
+addStrLit = (pool, s) =>
+  if Maps.member(pool.strMap, s) then
+    pool
+  else
+    {
+      ...pool,
+      strMap = Maps.insert(pool.strMap, s, pool.nextStr),
+      strList = [s, ...pool.strList],
+      nextStr = pool.nextStr + 1
+    }
+
+addBigIntLit: (LitPool, Int) -> LitPool
+addBigIntLit = (pool, n) =>
+  if isSmallIntLit(n) || Maps.member(pool.intMap, n) then
+    pool
+  else
+    {
+      ...pool,
+      intMap = Maps.insert(pool.intMap, n, pool.nextInt),
+      intList = [n, ...pool.intList],
+      nextInt = pool.nextInt + 1
+    }
+
+addBigNatLit: (LitPool, Int) -> LitPool
+addBigNatLit = (pool, n) =>
+  if isSmallNatLit(n) || Maps.member(pool.natMap, n) then
+    pool
+  else
+    {
+      ...pool,
+      natMap = Maps.insert(pool.natMap, n, pool.nextNat),
+      natList = [n, ...pool.natList],
+      nextNat = pool.nextNat + 1
+    }
+
+addBigFinLit: (LitPool, Int) -> LitPool
+addBigFinLit = (pool, n) =>
+  if isSmallFinLit(n) || Maps.member(pool.finMap, n) then
+    pool
+  else
+    {
+      ...pool,
+      finMap = Maps.insert(pool.finMap, n, pool.nextFin),
+      finList = [n, ...pool.finList],
+      nextFin = pool.nextFin + 1
+    }
+
+addFloatLit: (LitPool, Int) -> LitPool
+addFloatLit = (pool, rawBits) =>
+  let bits = normalizeU64(rawBits) in
+  if Maps.member(pool.fltMap, bits) then
+    pool
+  else
+    {
+      ...pool,
+      fltMap = Maps.insert(pool.fltMap, bits, pool.nextFlt),
+      fltList = [bits, ...pool.fltList],
+      nextFlt = pool.nextFlt + 1
+    }
+
+addLitFromAtom: (LitPool, CirAtom) -> LitPool
+addLitFromAtom = (pool, atom) =>
+  match (atom) {
+    @AVar(_) => pool,
+    @ALit(@LitString(s)) => addStrLit(pool, s),
+    @ALit(@LitInt(n)) => addBigIntLit(pool, n),
+    @ALit(@LitNat(n)) => addBigNatLit(pool, n),
+    @ALit(@LitFin(n)) => addBigFinLit(pool, n),
+    @ALit(@LitFloatBits(bits)) => addFloatLit(pool, bits),
+    _ => pool
+  }
+
+addLitsFromAtoms: (LitPool, List(CirAtom)) -> LitPool
+addLitsFromAtoms <- (pool, atoms) =>
+  match (atoms) {
+    @[] => pool,
+    @[a, ...rest] => addLitsFromAtoms(addLitFromAtom(pool, a), rest)
+  }
+
+// Shared RCase alt matching and reachability helpers
+
+findAltMatching: (List(RcAlt), RcAlt -> Bool) -> Maybe(RcAlt)
+findAltMatching <- (alts, pred) =>
+  match (alts) {
+    @[] => None,
+    @[alt, ...rest] =>
+      if pred(alt) then Some(alt) else findAltMatching(rest, pred)
+  }
+
+anyAltMatching: (List(RcAlt), RcAlt -> Bool) -> Bool
+anyAltMatching <- (alts, pred) =>
+  match (alts) {
+    @[] => False,
+    @[alt, ...rest] => pred(alt) || anyAltMatching(rest, pred)
+  }
+
+altMatchesPrim: (RcAlt, String) -> Bool
+altMatchesPrim = (alt, uid) => matchesPrimTag(uid, alt.tag, alt.uniqueId)
+
+isPrimTwoBranchCase: (List(RcAlt), String, String) -> Bool
+isPrimTwoBranchCase = (alts, uidA, uidB) =>
+  anyAltMatching(
+    alts,
+    alt => altMatchesPrim(alt, uidA) || altMatchesPrim(alt, uidB)
+  )
+
+primCaseReachableAlts: (List(RcAlt), String, String) -> List(RcAlt)
+primCaseReachableAlts = (alts, uidA, uidB) =>
+  let branchA = match (findAltMatching(alts, alt => altMatchesPrim(alt, uidA))) {
+    @Some(a) => [a],
+    @None => []
+  } in
+  let branchB = match (findAltMatching(alts, alt => altMatchesPrim(alt, uidB))) {
+    @Some(b) => [b],
+    @None => []
+  } in
+  append(branchA, branchB)
+
+primCaseUsesDefault: (List(RcAlt), String, String) -> Bool
+primCaseUsesDefault = (alts, uidA, uidB) =>
+  !anyAltMatching(alts, alt => altMatchesPrim(alt, uidA))
+    || !anyAltMatching(alts, alt => altMatchesPrim(alt, uidB))
+
+CaseReachability = {
+  usesScrut: Bool,
+  alts: List(RcAlt),
+  default: Maybe(RcBlock)
+}
+
+classifyCaseReachability: (List(RcAlt), Maybe(RcBlock)) -> CaseReachability
+classifyCaseReachability = (alts, default) =>
+  if isPrimTwoBranchCase(alts, "std:True", "std:False") then
+    {
+      usesScrut = True,
+      alts = primCaseReachableAlts(alts, "std:True", "std:False"),
+      default =
+        if primCaseUsesDefault(alts, "std:True", "std:False") then
+          default
+        else
+          None
+    }
+  else if isPrimTwoBranchCase(alts, "std:Nat:ctor:Z", "std:Nat:ctor:S") then
+    {
+      usesScrut = True,
+      alts = primCaseReachableAlts(alts, "std:Nat:ctor:Z", "std:Nat:ctor:S"),
+      default =
+        if primCaseUsesDefault(alts, "std:Nat:ctor:Z", "std:Nat:ctor:S") then
+          default
+        else
+          None
+    }
+  else if isPrimTwoBranchCase(alts, "std:Fin:ctor:FZ", "std:Fin:ctor:FS") then
+    {
+      usesScrut = True,
+      alts = primCaseReachableAlts(alts, "std:Fin:ctor:FZ", "std:Fin:ctor:FS"),
+      default =
+        if primCaseUsesDefault(alts, "std:Fin:ctor:FZ", "std:Fin:ctor:FS") then
+          default
+        else
+          None
+    }
+  else if isEmpty(alts) then
+    { usesScrut = False, alts = [], default = default }
+  else
+    { usesScrut = True, alts = alts, default = default }
+
+// Per-function join-point reachability and local variable analysis
+
+JpTable = {
+  bodies: Maps.Map(JpId, RcBlock),
+  params: Maps.Map(JpId, List(VarId))
+}
+
+FnAnalysis = {
+  usedJps: Sets.Set(JpId),
+  jpParams: Maps.Map(JpId, List(VarId)),
+  localVars: List(VarId)
+}
+
+paramIds: List(RcParam) -> List(VarId)
+paramIds = ps => map(ps, p => p.id)
+
+mutual {
+  collectJpsInAlts: (List(RcAlt), JpTable) -> JpTable
+  collectJpsInAlts <- (alts, tbl) =>
+    match (alts) {
+      @[] => tbl,
+      @[alt, ...rest] =>
+        collectJpsInAlts(rest, collectJpsInBlock(alt.body, tbl))
+    }
+
+  collectJpsInBlock: (RcBlock, JpTable) -> JpTable
+  collectJpsInBlock <- (blk, tbl) =>
+    match (blk) {
+      @RLet(_, _, next) => collectJpsInBlock(next, tbl),
+      @RInc(_, _, next) => collectJpsInBlock(next, tbl),
+      @RDec(_, next) => collectJpsInBlock(next, tbl),
+      @RMarkShared(_, next) => collectJpsInBlock(next, tbl),
+      @RRelease(_, next) => collectJpsInBlock(next, tbl),
+      @RJoinDecl(jpId, _, params, jpBody, next) =>
+        let withEntry: JpTable = {
+          bodies = Maps.insert(tbl.bodies, jpId, jpBody),
+          params = Maps.insert(tbl.params, jpId, paramIds(params))
+        } in
+        withEntry
+          |> `collectJpsInBlock(jpBody, _)`
+          |> `collectJpsInBlock(next, _)`,
+      @RCase(_, alts, default) =>
+        let afterAlts = collectJpsInAlts(alts, tbl) in
+        match (default) {
+          @Some(defBlk) => collectJpsInBlock(defBlk, afterAlts),
+          @None => afterAlts
+        },
+      _ => tbl
+    }
+}
+
+mutual {
+  collectDirectJumpsAlts: (List(RcAlt), List(JpId)) -> List(JpId)
+  collectDirectJumpsAlts <- (alts, acc) =>
+    match (alts) {
+      @[] => acc,
+      @[alt, ...rest] =>
+        collectDirectJumpsAlts(rest, collectDirectJumps(alt.body, acc))
+    }
+
+  // Collect jumps and loop join decls reachable in this block without stepping into nested jpBody blocks
+  collectDirectJumps: (RcBlock, List(JpId)) -> List(JpId)
+  collectDirectJumps <- (blk, acc) =>
+    match (blk) {
+      @RLet(_, _, next) => collectDirectJumps(next, acc),
+      @RInc(_, _, next) => collectDirectJumps(next, acc),
+      @RDec(_, next) => collectDirectJumps(next, acc),
+      @RMarkShared(_, next) => collectDirectJumps(next, acc),
+      @RRelease(_, next) => collectDirectJumps(next, acc),
+      @RJoinDecl(jpId, isLoop, _, _, next) =>
+        let nextAcc = if isLoop then [jpId, ...acc] else acc in
+        collectDirectJumps(next, nextAcc),
+      @RCase(_, alts, default) =>
+        let reach = classifyCaseReachability(alts, default) in
+        let afterAlts = collectDirectJumpsAlts(reach.alts, acc) in
+        match (reach.default) {
+          @Some(defBlk) => collectDirectJumps(defBlk, afterAlts),
+          @None => afterAlts
+        },
+      @RJump(jpId, _) => [jpId, ...acc],
+      _ => acc
+    }
+}
+
+resolveReachableJps: (
+  List(JpId),
+  Maps.Map(JpId, RcBlock),
+  Sets.Set(JpId)
+) -> Sets.Set(JpId)
+resolveReachableJps <- (worklist, bodies, visited) =>
+  match (worklist) {
+    @[] => visited,
+    @[jpId, ...rest] =>
+      if Sets.member(visited, jpId) then
+        resolveReachableJps(rest, bodies, visited)
+      else
+        let nextVisited = Sets.insert(visited, jpId) in
+        let nextWork = match (Maps.lookup(bodies, jpId)) {
+          @Some(body) => collectDirectJumps(body, rest),
+          @None => rest
+        } in
+        resolveReachableJps(nextWork, bodies, nextVisited)
+  }
+
+insertParamVarIds: (List(RcParam), Sets.Set(VarId)) -> Sets.Set(VarId)
+insertParamVarIds <- (params, acc) =>
+  match (params) {
+    @[] => acc,
+    @[p, ...rest] => insertParamVarIds(rest, Sets.insert(acc, p.id))
+  }
+
+mutual {
+  collectVarsInAlts: (List(RcAlt), Sets.Set(JpId), Sets.Set(VarId)) ->
+    Sets.Set(VarId)
+  collectVarsInAlts <- (alts, usedJps, acc) =>
+    match (alts) {
+      @[] => acc,
+      @[alt, ...rest] =>
+        let afterAlt = acc
+          |> `insertParamVarIds(alt.binders, _)`
+          |> `collectVarsInBlock(alt.body, usedJps, _)` in
+        collectVarsInAlts(rest, usedJps, afterAlt)
+    }
+
+  collectVarsInBlock: (RcBlock, Sets.Set(JpId), Sets.Set(VarId)) ->
+    Sets.Set(VarId)
+  collectVarsInBlock <- (blk, usedJps, acc) =>
+    match (blk) {
+      @RLet(param, _, next) =>
+        collectVarsInBlock(next, usedJps, Sets.insert(acc, param.id)),
+      @RInc(_, _, next) => collectVarsInBlock(next, usedJps, acc),
+      @RDec(_, next) => collectVarsInBlock(next, usedJps, acc),
+      @RMarkShared(_, next) => collectVarsInBlock(next, usedJps, acc),
+      @RRelease(_, next) => collectVarsInBlock(next, usedJps, acc),
+      @RJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        let afterBody = if !isLoop && !Sets.member(usedJps, jpId) then
+          acc
+        else
+          acc
+            |> `insertParamVarIds(params, _)`
+            |> `collectVarsInBlock(jpBody, usedJps, _)` in
+        collectVarsInBlock(next, usedJps, afterBody),
+      @RCase(_, alts, default) =>
+        let reach = classifyCaseReachability(alts, default) in
+        let afterAlts = collectVarsInAlts(reach.alts, usedJps, acc) in
+        match (reach.default) {
+          @Some(defBlk) => collectVarsInBlock(defBlk, usedJps, afterAlts),
+          @None => afterAlts
+        },
+      _ => acc
+    }
+}
+
+analyzeFn: RcFn -> FnAnalysis
+analyzeFn = fn =>
+  let initTbl: JpTable = {
+    bodies = Maps.empty(),
+    params = Maps.empty()
+  } in
+  let tbl = collectJpsInBlock(fn.body, initTbl) in
+  let seeds = collectDirectJumps(fn.body, []) in
+  let usedJps = resolveReachableJps(seeds, tbl.bodies, Sets.empty()) in
+  let allBound = collectVarsInBlock(fn.body, usedJps, Sets.empty()) in
+  let fnParamSet = insertParamVarIds(fn.params, Sets.empty()) in
+  let locals = Sets.toList(Sets.difference(allBound, fnParamSet)) in
+  { usedJps = usedJps, jpParams = tbl.params, localVars = locals }
+
+// Whole-program scan for literal pool and reference tracking
+
+ScanState = {
+  pool: LitPool,
+  usedFns: Sets.Set(Int),
+  usedApplies: Sets.Set(Int),
+  usedGlobals: Sets.Set(Int)
+}
+
+ScanCtx = {
+  fnInfoMap: Maps.Map(FnId, FnInfo),
+  globalIdxMap: Maps.Map(String, Int),
+  ffiById: Maps.Map(String, FfiOracleDesc),
+  usedJps: Sets.Set(JpId),
+  jpParams: Maps.Map(JpId, List(VarId))
+}
+
+markFnUsed: (ScanState, Maps.Map(FnId, FnInfo), FnId) -> ScanState
+markFnUsed = (st, fnInfoMap, fnId) =>
+  match (Maps.lookup(fnInfoMap, fnId)) {
+    @Some(info) => { ...st, usedFns = Sets.insert(st.usedFns, info.idx) },
+    @None => st
+  }
+
+markApplyUsed: (ScanState, Maps.Map(FnId, FnInfo), FnId) -> ScanState
+markApplyUsed = (st, fnInfoMap, fnId) =>
+  match (Maps.lookup(fnInfoMap, fnId)) {
+    @Some(info) =>
+      {
+        ...st,
+        usedFns = Sets.insert(st.usedFns, info.idx),
+        usedApplies = Sets.insert(st.usedApplies, info.idx)
+      },
+    @None => st
+  }
+
+markGlobalUsed: (ScanState, Maps.Map(String, Int), String) -> ScanState
+markGlobalUsed = (st, globalIdxMap, globalId) =>
+  match (Maps.lookup(globalIdxMap, globalId)) {
+    @Some(idx) => { ...st, usedGlobals = Sets.insert(st.usedGlobals, idx) },
+    @None => st
+  }
+
+scanExpr: (ScanCtx, RcExpr, ScanState) -> ScanState
+scanExpr = (ctx, expr, st) =>
+  match (expr) {
+    @RAtom(atom) => { ...st, pool = addLitFromAtom(st.pool, atom) },
+    @RMakeCtor(_, _, _, args) =>
+      { ...st, pool = addLitsFromAtoms(st.pool, args) },
+    @RMakeRecord(args) => { ...st, pool = addLitsFromAtoms(st.pool, args) },
+    @RProj(obj, _, _) => { ...st, pool = addLitFromAtom(st.pool, obj) },
+    @RMakeClosure(fnId, env) =>
+      if Maps.member(ctx.fnInfoMap, fnId) then
+        let marked = markApplyUsed(st, ctx.fnInfoMap, fnId) in
+        { ...marked, pool = addLitsFromAtoms(marked.pool, env) }
+      else
+        st,
+    @RCallDirect(fnId, args) =>
+      if Maps.member(ctx.fnInfoMap, fnId) then
+        let marked = markFnUsed(st, ctx.fnInfoMap, fnId) in
+        { ...marked, pool = addLitsFromAtoms(marked.pool, args) }
+      else
+        st,
+    @RCallIndirect(callee, args) =>
+      let nextPool = addLitsFromAtoms(addLitFromAtom(st.pool, callee), args) in
+      { ...st, pool = nextPool },
+    @ROracleCall(oracleId, args) =>
+      match (oracleToCOp(oracleId)) {
+        @Some(_) => { ...st, pool = addLitsFromAtoms(st.pool, args) },
+        @None => st
+      },
+    @RForeignCall(ffiId, args) =>
+      match (lookupSupportedFfiCall(ctx.ffiById, ffiId, listLenInt(args))) {
+        @Some(_) => { ...st, pool = addLitsFromAtoms(st.pool, args) },
+        @None => st
+      },
+    @RGlobalGet(globalId) => markGlobalUsed(st, ctx.globalIdxMap, globalId),
+    @RReset(_, _) => st,
+    @RReuse(_, _, _, _, args) =>
+      { ...st, pool = addLitsFromAtoms(st.pool, args) },
+    @RResetRecord(_, _) => st,
+    @RReuseRecord(_, args) => { ...st, pool = addLitsFromAtoms(st.pool, args) }
+  }
+
+mutual {
+  scanAlts: (ScanCtx, List(RcAlt), ScanState) -> ScanState
+  scanAlts <- (ctx, alts, st) =>
+    match (alts) {
+      @[] => st,
+      @[alt, ...rest] => scanAlts(ctx, rest, scanBlock(ctx, alt.body, st))
+    }
+
+  scanBlock: (ScanCtx, RcBlock, ScanState) -> ScanState
+  scanBlock <- (ctx, blk, st) =>
+    match (blk) {
+      @RLet(_, expr, next) => scanBlock(ctx, next, scanExpr(ctx, expr, st)),
+      @RInc(_, _, next) => scanBlock(ctx, next, st),
+      @RDec(_, next) => scanBlock(ctx, next, st),
+      @RMarkShared(_, next) => scanBlock(ctx, next, st),
+      @RRelease(_, next) => scanBlock(ctx, next, st),
+      @RJoinDecl(jpId, isLoop, _, jpBody, next) =>
+        let afterBody = if !isLoop && !Sets.member(ctx.usedJps, jpId) then
+          st
+        else
+          scanBlock(ctx, jpBody, st) in
+        scanBlock(ctx, next, afterBody),
+      @RCase(scrut, alts, default) =>
+        let reach = classifyCaseReachability(alts, default) in
+        let withScrut = if reach.usesScrut then
+          { ...st, pool = addLitFromAtom(st.pool, scrut) }
+        else
+          st in
+        let afterAlts = scanAlts(ctx, reach.alts, withScrut) in
+        match (reach.default) {
+          @Some(defBlk) => scanBlock(ctx, defBlk, afterAlts),
+          @None => afterAlts
+        },
+      @RJump(jpId, args) =>
+        match (Maps.lookup(ctx.jpParams, jpId)) {
+          @Some(pIds) =>
+            if listLenInt(pIds) == listLenInt(args) then
+              { ...st, pool = addLitsFromAtoms(st.pool, args) }
+            else
+              st,
+          @None => st
+        },
+      @RTailCallDirect(fnId, args) =>
+        if Maps.member(ctx.fnInfoMap, fnId) then
+          let marked = markApplyUsed(st, ctx.fnInfoMap, fnId) in
+          { ...marked, pool = addLitsFromAtoms(marked.pool, args) }
+        else
+          st,
+      @RTailCallIndirect(callee, args) =>
+        let nextPool = addLitsFromAtoms(addLitFromAtom(st.pool, callee), args) in
+        { ...st, pool = nextPool },
+      @RReturn(atom) => { ...st, pool = addLitFromAtom(st.pool, atom) }
+    }
+}
+
+FnAnalyzed = { fn: RcFn, idx: Int, analysis: FnAnalysis }
+
+buildFnIndexAcc: (
+  List(RcFn),
+  Int,
+  Maps.Map(FnId, FnInfo),
+  List(FnAnalyzed)
+) -> { fnInfoMap: Maps.Map(FnId, FnInfo), analyzed: List(FnAnalyzed) }
+buildFnIndexAcc <- (fns, idx, infoMap, revAnalyzed) =>
+  match (fns) {
+    @[] => { fnInfoMap = infoMap, analyzed = reverse(revAnalyzed) },
+    @[fn, ...rest] =>
+      let info: FnInfo = { idx = idx, arity = listLenInt(fn.params) } in
+      let entry: FnAnalyzed = { fn = fn, idx = idx, analysis = analyzeFn(fn) } in
+      buildFnIndexAcc(
+        rest,
+        idx + 1,
+        Maps.insert(infoMap, fn.id, info),
+        [entry, ...revAnalyzed]
+      )
+  }
+
+buildGlobalIndexAcc: (List(CirGlobalInit), Int, Maps.Map(String, Int)) ->
+  Maps.Map(String, Int)
+buildGlobalIndexAcc <- (globals, idx, acc) =>
+  match (globals) {
+    @[] => acc,
+    @[g, ...rest] =>
+      buildGlobalIndexAcc(rest, idx + 1, Maps.insert(acc, g.id, idx))
+  }
+
+markGlobalInitsUsed: (
+  List(CirGlobalInit),
+  Maps.Map(FnId, FnInfo),
+  ScanState
+) -> ScanState
+markGlobalInitsUsed <- (globals, fnInfoMap, st) =>
+  match (globals) {
+    @[] => st,
+    @[g, ...rest] =>
+      markGlobalInitsUsed(
+        rest,
+        fnInfoMap,
+        markFnUsed(st, fnInfoMap, g.initFnId)
+      )
+  }
+
+scanAnalyzedFns: (
+  List(FnAnalyzed),
+  Maps.Map(FnId, FnInfo),
+  Maps.Map(String, Int),
+  Maps.Map(String, FfiOracleDesc),
+  ScanState
+) -> ScanState
+scanAnalyzedFns <- (items, fnInfoMap, globalIdxMap, ffiById, st) =>
+  match (items) {
+    @[] => st,
+    @[item, ...rest] =>
+      let ctx: ScanCtx = {
+        fnInfoMap = fnInfoMap,
+        globalIdxMap = globalIdxMap,
+        ffiById = ffiById,
+        usedJps = item.analysis.usedJps,
+        jpParams = item.analysis.jpParams
+      } in
+      scanAnalyzedFns(
+        rest,
+        fnInfoMap,
+        globalIdxMap,
+        ffiById,
+        scanBlock(ctx, item.fn.body, st)
+      )
+  }
+
+// FFI table construction
+
+FfiTable = {
+  byId: Maps.Map(String, FfiOracleDesc),
+  supported: List(FfiOracleDesc),
+  linkLibs: List(String)
+}
+
+buildFfiTableAcc: (
+  List(FfiOracleDesc),
+  Maps.Map(String, FfiOracleDesc),
+  List(FfiOracleDesc),
+  Sets.Set(String)
+) -> FfiTable
+buildFfiTableAcc <- (items, byId, revSupported, libs) =>
+  match (items) {
+    @[] =>
+      {
+        byId = byId,
+        supported = reverse(revSupported),
+        linkLibs = Sets.toList(libs)
+      },
+    @[desc, ...rest] =>
+      let nextById = Maps.insert(byId, desc.id, desc) in
+      if isSupportedFfiDesc(desc) then
+        let nextLibs = if isValidLinkLib(desc.library) then
+          Sets.insert(libs, desc.library)
+        else
+          libs in
+        buildFfiTableAcc(rest, nextById, [desc, ...revSupported], nextLibs)
+      else
+        buildFfiTableAcc(rest, nextById, revSupported, libs)
+  }
+
+buildFfiTable: List(Sexpr) -> FfiTable
+buildFfiTable = rawFfi =>
+  let descs: List(FfiOracleDesc) = match (decodeFfiOracles(rawFfi)) {
+    @Ok(xs) => xs,
+    @Err(_) => []
+  } in
+  buildFfiTableAcc(descs, Maps.empty(), [], Sets.empty())
+
+// Literal pool emission
+
+pushByteArrayElems: (ChunkBuf, List(Int), Int) -> ChunkBuf
+pushByteArrayElems <- (buf, bytes, col) =>
+  match (bytes) {
+    @[] => pushChunk(buf, "(char)0x00"),
+    @[b, ...rest] =>
+      let nextBuf = if col > 0 && mod(col, 16) == 0 then
+        pushChunks(buf, [formatByteHex(b), ",\n    "])
+      else
+        pushChunks(buf, [formatByteHex(b), ", "]) in
+      pushByteArrayElems(nextBuf, rest, col + 1)
+  }
+
+emitStrLitEntries: (ChunkBuf, List(String), Int) -> ChunkBuf
+emitStrLitEntries <- (buf, items, idx) =>
+  match (items) {
+    @[] => buf,
+    @[s, ...rest] =>
+      let enc = encodeUtf8String(s) in
+      let arrLen = enc.byteLen + 1 in
+      buf
+        |> `pushChunks(
+          _,
+          [
+            "static struct {\n  ctm_obj_t hdr;\n  uint32_t byte_len;\n  uint32_t char_len;\n  char bytes[",
+            show(arrLen),
+            "];\n} ctm_lit_str_",
+            show(idx),
+            " = {\n  .hdr = { .rc_flags = CTM_FLAG_IMMORTAL | 1ULL, .kind = CTM_OBJ_STRING, .subkind = 0, .arity = 0, .size = ",
+            show(enc.byteLen),
+            "U },\n  .byte_len = ",
+            show(enc.byteLen),
+            "U,\n  .char_len = ",
+            show(enc.charLen),
+            "U,\n  .bytes = {\n    "
+          ]
+        )`
+        |> `pushByteArrayElems(_, enc.bytes, 0)`
+        |> `pushChunk(_, "\n  }\n};\n\n")`
+        |> `emitStrLitEntries(_, rest, idx + 1)`
+  }
+
+emitBigLitEntries: (ChunkBuf, List(Int), Int, String, String, String) ->
+  ChunkBuf
+emitBigLitEntries <- (buf, items, idx, prefix, objKind, posSubkind) =>
+  match (items) {
+    @[] => buf,
+    @[n, ...rest] =>
+      let isNeg = n < 0 in
+      let mag = if isNeg then 0 - n else n in
+      let subkindStr = if isNeg then "1U" else posSubkind in
+      let limbs = decomposeLimbs(mag) in
+      let nlimbs = listLenInt(limbs) in
+      buf
+        |> `pushChunks(
+          _,
+          [
+            "static struct {\n  ctm_obj_t hdr;\n  uint32_t limbs[",
+            show(nlimbs),
+            "];\n} ",
+            prefix,
+            show(idx),
+            " = {\n  .hdr = { .rc_flags = CTM_FLAG_IMMORTAL | 1ULL, .kind = ",
+            objKind,
+            ", .subkind = ",
+            subkindStr,
+            ", .arity = 0, .size = ",
+            show(nlimbs),
+            "U },\n  .limbs = { "
+          ]
+        )`
+        |> `pushSep(_, map(limbs, formatU32Hex), ", ", False)`
+        |> `pushChunk(_, " }\n};\n\n")`
+        |> `emitBigLitEntries(_, rest, idx + 1, prefix, objKind, posSubkind)`
+  }
+
+emitFloatLitEntries: (ChunkBuf, List(Int), Int) -> ChunkBuf
+emitFloatLitEntries <- (buf, items, idx) =>
+  match (items) {
+    @[] => buf,
+    @[bits, ...rest] =>
+      buf
+        |> `pushChunks(
+          _,
+          [
+            "static struct {\n  ctm_obj_t hdr;\n  union {\n    uint64_t bits;\n    double value;\n  } u;\n} ctm_lit_flt_",
+            show(idx),
+            " = {\n  .hdr = { .rc_flags = CTM_FLAG_IMMORTAL | 1ULL, .kind = CTM_OBJ_FLOAT, .subkind = CTM_FLOAT_64, .arity = 0, .size = 0 },\n  .u = { .bits = ",
+            formatU64Hex(bits),
+            " }\n};\n\n"
+          ]
+        )`
+        |> `emitFloatLitEntries(_, rest, idx + 1)`
+  }
+
+emitLitPool: (ChunkBuf, LitPool) -> ChunkBuf
+emitLitPool = (buf, pool) =>
+  buf
+    |> `emitStrLitEntries(_, reverse(pool.strList), 0)`
+    |> `emitBigLitEntries(_, reverse(pool.intList), 0, "ctm_lit_int_", "CTM_OBJ_BIGINT", "0U")`
+    |> `emitBigLitEntries(_, reverse(pool.natList), 0, "ctm_lit_nat_", "CTM_OBJ_BIGNAT", "CTM_BIGNAT_NAT")`
+    |> `emitBigLitEntries(_, reverse(pool.finList), 0, "ctm_lit_fin_", "CTM_OBJ_BIGNAT", "CTM_BIGNAT_FIN")`
+    |> `emitFloatLitEntries(_, reverse(pool.fltList), 0)`
+
+// FFI header and extern prototypes
+
+emitLinkLibsHeader: (ChunkBuf, List(String)) -> ChunkBuf
+emitLinkLibsHeader = (buf, libs) =>
+  match (libs) {
+    @[] => buf,
+    _ =>
+      buf
+        |> `pushChunk(_, "/* CTM_LINK_LIBS: ")`
+        |> `pushSep(_, libs, " ", False)`
+        |> `pushChunk(_, " */\n")`
+  }
+
+emitFfiArgTypes: List(FfiDescriptor) -> String
+emitFfiArgTypes = args =>
+  match (args) {
+    @[] => "void",
+    @[@FfiScalarDesc("unit")] => "void",
+    _ => Strings.join(map(args, ffiDescCType), ", ")
+  }
+
+emitFfiExternsAcc: (ChunkBuf, List(FfiOracleDesc), Sets.Set(String)) ->
+  ChunkBuf
+emitFfiExternsAcc <- (buf, descs, seenSyms) =>
+  match (descs) {
+    @[] => buf,
+    @[desc, ...rest] =>
+      if Sets.member(seenSyms, desc.symbol) then
+        emitFfiExternsAcc(buf, rest, seenSyms)
+      else
+        let nextBuf = pushChunks(
+          buf,
+          [
+            "extern ",
+            ffiDescCType(desc.result),
+            " ",
+            desc.symbol,
+            "(",
+            emitFfiArgTypes(desc.args),
+            ");\n"
+          ]
+        ) in
+        emitFfiExternsAcc(nextBuf, rest, Sets.insert(seenSyms, desc.symbol))
+  }
+
+emitFfiExterns: (ChunkBuf, List(FfiOracleDesc)) -> ChunkBuf
+emitFfiExterns = (buf, descs) =>
+  match (descs) {
+    @[] => buf,
+    _ => emitFfiExternsAcc(buf, descs, Sets.empty()) |> `pushChunk(_, "\n")`
+  }
+
+// Expression and block emission context
+
+EmitCtx = {
+  pool: LitPool,
+  fnInfoMap: Maps.Map(FnId, FnInfo),
+  globalIdxMap: Maps.Map(String, Int),
+  ffiById: Maps.Map(String, FfiOracleDesc),
+  usedJps: Sets.Set(JpId),
+  jpParams: Maps.Map(JpId, List(VarId))
+}
+
+emitAtom: (EmitCtx, CirAtom) -> String
+emitAtom = (ctx, atom) =>
+  match (atom) {
+    @AVar(id) => varName(id),
+    @ALit(@LitUnit) => "CTM_UNIT",
+    @ALit(@LitBool(@True)) => "CTM_TRUE",
+    @ALit(@LitBool(@False)) => "CTM_FALSE",
+    @ALit(@LitChar(c)) => "ctm_make_char(" + show(Chars.toInt(c)) + "U)",
+    @ALit(@LitInt(n)) =>
+      if isSmallIntLit(n) then
+        "ctm_make_small_int(" + formatInt64Lit(n) + ")"
+      else
+        match (Maps.lookup(ctx.pool.intMap, n)) {
+          @Some(idx) => "ctm_from_ptr(&ctm_lit_int_" + show(idx) + ")",
+          @None => "CTM_UNIT"
+        },
+    @ALit(@LitNat(n)) =>
+      if isSmallNatLit(n) then
+        "ctm_make_small_nat(UINT64_C(" + show(n) + "))"
+      else
+        match (Maps.lookup(ctx.pool.natMap, n)) {
+          @Some(idx) => "ctm_from_ptr(&ctm_lit_nat_" + show(idx) + ")",
+          @None => "CTM_UNIT"
+        },
+    @ALit(@LitFin(n)) =>
+      if isSmallFinLit(n) then
+        "ctm_make_small_fin(UINT64_C(" + show(n) + "))"
+      else
+        match (Maps.lookup(ctx.pool.finMap, n)) {
+          @Some(idx) => "ctm_from_ptr(&ctm_lit_fin_" + show(idx) + ")",
+          @None => "CTM_UNIT"
+        },
+    @ALit(@LitFloatBits(rawBits)) =>
+      let bits = normalizeU64(rawBits) in
+      match (Maps.lookup(ctx.pool.fltMap, bits)) {
+        @Some(idx) => "ctm_from_ptr(&ctm_lit_flt_" + show(idx) + ")",
+        @None => "CTM_UNIT"
+      },
+    @ALit(@LitString(s)) =>
+      match (Maps.lookup(ctx.pool.strMap, s)) {
+        @Some(idx) => "ctm_from_ptr(&ctm_lit_str_" + show(idx) + ")",
+        @None => "CTM_UNIT"
+      }
+  }
+
+emitAtomList: (EmitCtx, List(CirAtom)) -> List(String)
+emitAtomList = (ctx, atoms) => map(atoms, a => emitAtom(ctx, a))
+
+emitCtorTagArgs: CtorTag -> String
+emitCtorTagArgs =
+  @IntTag(n) => "CTM_TAG_KIND_INT, " + formatInt64Lit(n) + ", NULL"
+  <| @StrTag(s) => "CTM_TAG_KIND_STR, INT64_C(0), " + emitCStringLit(s)
+  <| @UnitTag => "CTM_TAG_KIND_UNIT, INT64_C(0), NULL"
+
+emitCtorMetaArgs: (CtorTag, Maybe(String), Maybe(String)) -> String
+emitCtorMetaArgs = (tag, name, uniqueId) =>
+  emitCtorTagArgs(tag)
+    + ", "
+    + emitMaybeCStr(name)
+    + ", "
+    + emitMaybeCStr(uniqueId)
+
+emitSliceAssign: (
+  ChunkBuf,
+  EmitCtx,
+  Int,
+  String,
+  List(CirAtom),
+  String,
+  String
+) -> ChunkBuf
+emitSliceAssign = (buf, ctx, indent, lhs, args, callPrefix, callSuffix) =>
+  match (args) {
+    @[] =>
+      buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(_, [lhs, " = ", callPrefix, "0U, NULL", callSuffix, ";\n"])`,
+    _ =>
+      let n = listLenInt(args) in
+      buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(_, ["{ ctm_val_t _a[", show(n), "] = { "])`
+        |> `pushSep(_, emitAtomList(ctx, args), ", ", False)`
+        |> `pushChunks(
+          _,
+          [" }; ", lhs, " = ", callPrefix, show(n), "U, _a", callSuffix, "; }\n"]
+        )`
+  }
+
+emitFfiUnboxArg: (ChunkBuf, Int, Int, String, String) -> ChunkBuf
+emitFfiUnboxArg = (buf, indent, idx, descName, atomStr) =>
+  let argVar = "_fa_" + show(idx) in
+  let tmpVar = "_ft_" + show(idx) in
+  buf
+    |> `pushLinePrefix(_, indent)`
+    |> `pushChunk(
+      _,
+      match (descName) {
+        "f64" => "double " + argVar + " = ctm_float_val(" + atomStr + ");\n",
+        "f32" => "float " + argVar + " = ctm_float32_val(" + atomStr + ");\n",
+        "i8" =>
+          "int64_t "
+            + tmpVar
+            + " = 0; if (!ctm_int_to_i64_checked("
+            + atomStr
+            + ", &"
+            + tmpVar
+            + ") || "
+            + tmpVar
+            + " < INT8_MIN || "
+            + tmpVar
+            + " > INT8_MAX) ctm_trap(\"ffi i8 out of range\"); int8_t "
+            + argVar
+            + " = (int8_t)"
+            + tmpVar
+            + ";\n",
+        "i16" =>
+          "int64_t "
+            + tmpVar
+            + " = 0; if (!ctm_int_to_i64_checked("
+            + atomStr
+            + ", &"
+            + tmpVar
+            + ") || "
+            + tmpVar
+            + " < INT16_MIN || "
+            + tmpVar
+            + " > INT16_MAX) ctm_trap(\"ffi i16 out of range\"); int16_t "
+            + argVar
+            + " = (int16_t)"
+            + tmpVar
+            + ";\n",
+        "i32" =>
+          "int64_t "
+            + tmpVar
+            + " = 0; if (!ctm_int_to_i64_checked("
+            + atomStr
+            + ", &"
+            + tmpVar
+            + ") || "
+            + tmpVar
+            + " < INT32_MIN || "
+            + tmpVar
+            + " > INT32_MAX) ctm_trap(\"ffi i32 out of range\"); int32_t "
+            + argVar
+            + " = (int32_t)"
+            + tmpVar
+            + ";\n",
+        "i64" =>
+          "int64_t "
+            + argVar
+            + " = 0; if (!ctm_int_to_i64_checked("
+            + atomStr
+            + ", &"
+            + argVar
+            + ")) ctm_trap(\"ffi i64 out of range\");\n",
+        "u8" =>
+          "uint64_t "
+            + tmpVar
+            + " = 0; if (!ctm_int_to_u64_checked("
+            + atomStr
+            + ", &"
+            + tmpVar
+            + ") || "
+            + tmpVar
+            + " > UINT8_MAX) ctm_trap(\"ffi u8 out of range\"); uint8_t "
+            + argVar
+            + " = (uint8_t)"
+            + tmpVar
+            + ";\n",
+        "u16" =>
+          "uint64_t "
+            + tmpVar
+            + " = 0; if (!ctm_int_to_u64_checked("
+            + atomStr
+            + ", &"
+            + tmpVar
+            + ") || "
+            + tmpVar
+            + " > UINT16_MAX) ctm_trap(\"ffi u16 out of range\"); uint16_t "
+            + argVar
+            + " = (uint16_t)"
+            + tmpVar
+            + ";\n",
+        "u32" =>
+          "uint64_t "
+            + tmpVar
+            + " = 0; if (!ctm_int_to_u64_checked("
+            + atomStr
+            + ", &"
+            + tmpVar
+            + ") || "
+            + tmpVar
+            + " > UINT32_MAX) ctm_trap(\"ffi u32 out of range\"); uint32_t "
+            + argVar
+            + " = (uint32_t)"
+            + tmpVar
+            + ";\n",
+        "u64" =>
+          "uint64_t "
+            + argVar
+            + " = 0; if (!ctm_int_to_u64_checked("
+            + atomStr
+            + ", &"
+            + argVar
+            + ")) ctm_trap(\"ffi u64 out of range\");\n",
+        "bool" =>
+          "if (!ctm_is_bool("
+            + atomStr
+            + ")) ctm_trap(\"ffi expected bool\"); bool "
+            + argVar
+            + " = ctm_bool_val("
+            + atomStr
+            + ");\n",
+        "string" | "utf8-string" | "utf8string" =>
+          "const char* "
+            + argVar
+            + " = ctm_as_string("
+            + atomStr
+            + ", \"ffi\")->bytes;\n",
+        _ => "(void)(" + atomStr + ");\n"
+      }
+    )`
+
+emitFfiUnboxArgs: (
+  ChunkBuf,
+  EmitCtx,
+  Int,
+  Int,
+  List(FfiDescriptor),
+  List(CirAtom),
+  List(String)
+) -> { buf: ChunkBuf, cArgs: List(String) }
+emitFfiUnboxArgs <- (buf, ctx, idx, indent, descs, atoms, revCArgs) =>
+  match (descs, atoms) {
+    (@[], @[]) => { buf = buf, cArgs = reverse(revCArgs) },
+    (@[@FfiScalarDesc("unit")], @[atom]) =>
+      let nextBuf = buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(_, ["(void)(", emitAtom(ctx, atom), ");\n"])` in
+      { buf = nextBuf, cArgs = reverse(revCArgs) },
+    (@[@FfiScalarDesc(name), ...dRest], @[atom, ...aRest]) =>
+      let nextBuf = emitFfiUnboxArg(buf, indent, idx, name, emitAtom(ctx, atom)) in
+      emitFfiUnboxArgs(
+        nextBuf,
+        ctx,
+        idx + 1,
+        indent,
+        dRest,
+        aRest,
+        ["_fa_" + show(idx), ...revCArgs]
+      ),
+    _ => { buf = buf, cArgs = reverse(revCArgs) }
+  }
+
+emitFfiBoxResult: (ChunkBuf, Int, String, String, String, List(String)) ->
+  ChunkBuf
+emitFfiBoxResult = (buf, indent, lhs, symbol, resDescName, cArgs) =>
+  let callStr = symbol + "(" + Strings.join(cArgs, ", ") + ")" in
+  match (resDescName) {
+    "unit" =>
+      buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(_, [callStr, ";\n"])`
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(_, [lhs, " = CTM_UNIT;\n"])`,
+    _ =>
+      let cType = match (ffiScalarCType(resDescName)) {
+        @Some(ct) => ct,
+        @None => "int64_t"
+      } in
+      let boxExpr = match (resDescName) {
+        "f64" => "ctm_make_float(_fr)",
+        "f32" => "ctm_make_float32(_fr)",
+        "i8" | "i16" | "i32" => "ctm_int_from_i64((int64_t)_fr)",
+        "i64" => "ctm_int_from_i64(_fr)",
+        "u8" | "u16" | "u32" => "ctm_int_from_u64((uint64_t)_fr)",
+        "u64" => "ctm_int_from_u64(_fr)",
+        "bool" => "ctm_make_bool(_fr)",
+        "string" | "utf8-string" | "utf8string" => "ctm_string_from_cstr(_fr)",
+        _ => "CTM_UNIT"
+      } in
+      buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(_, [cType, " _fr = ", callStr, ";\n"])`
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(_, [lhs, " = ", boxExpr, ";\n"])`
+  }
+
+emitForeignCallStmt: (ChunkBuf, EmitCtx, Int, String, String, List(CirAtom)) ->
+  ChunkBuf
+emitForeignCallStmt = (buf, ctx, indent, lhs, ffiId, args) =>
+  match (lookupSupportedFfiCall(ctx.ffiById, ffiId, listLenInt(args))) {
+    @Some(desc) =>
+      match (desc.result) {
+        @FfiScalarDesc(resName) =>
+          let openBuf = buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunk(_, "{\n")` in
+          let unboxed = emitFfiUnboxArgs(
+            openBuf,
+            ctx,
+            0,
+            indent + 1,
+            desc.args,
+            args,
+            []
+          ) in
+          unboxed.buf
+            |> `emitFfiBoxResult(
+              _,
+              indent + 1,
+              lhs,
+              desc.symbol,
+              resName,
+              unboxed.cArgs
+            )`
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunk(_, "}\n")`,
+        @FfiHandleDesc(_) =>
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunks(
+              _,
+              [
+                "ctm_trap(",
+                emitCStringLit("unsupported foreign call: " + ffiId),
+                ");\n"
+              ]
+            )`
+      },
+    @None =>
+      buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(
+          _,
+          [
+            "ctm_trap(",
+            emitCStringLit("unsupported foreign call: " + ffiId),
+            ");\n"
+          ]
+        )`
+  }
+
+emitLetExpr: (ChunkBuf, EmitCtx, Int, VarId, RcExpr) -> ChunkBuf
+emitLetExpr = (buf, ctx, indent, targetVar, expr) =>
+  let lhs = varName(targetVar) in
+  match (expr) {
+    @RAtom(atom) =>
+      buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(_, [lhs, " = ", emitAtom(ctx, atom), ";\n"])`,
+    @RMakeCtor(tag, name, uniqueId, args) =>
+      if matchesPrimTag("std:True", tag, uniqueId) && isEmpty(args) then
+        buf
+          |> `pushLinePrefix(_, indent)`
+          |> `pushChunks(_, [lhs, " = CTM_TRUE;\n"])`
+      else if matchesPrimTag("std:False", tag, uniqueId) && isEmpty(args) then
+        buf
+          |> `pushLinePrefix(_, indent)`
+          |> `pushChunks(_, [lhs, " = CTM_FALSE;\n"])`
+      else if matchesPrimTag("std:Nat:ctor:Z", tag, uniqueId)
+        && isEmpty(args) then
+        buf
+          |> `pushLinePrefix(_, indent)`
+          |> `pushChunks(_, [lhs, " = ctm_make_small_nat(UINT64_C(0));\n"])`
+      else if matchesPrimTag("std:Nat:ctor:S", tag, uniqueId) then
+        match (args) {
+          @[x] =>
+            buf
+              |> `pushLinePrefix(_, indent)`
+              |> `pushChunks(
+                _,
+                [lhs, " = ctm_nat_succ_consume(", emitAtom(ctx, x), ");\n"]
+              )`,
+          _ =>
+            emitSliceAssign(
+              buf,
+              ctx,
+              indent,
+              lhs,
+              args,
+              "ctm_alloc_ctor(" + emitCtorMetaArgs(tag, name, uniqueId) + ", ",
+              ")"
+            )
+        }
+      else if matchesPrimTag("std:Fin:ctor:FZ", tag, uniqueId)
+        && isEmpty(args) then
+        buf
+          |> `pushLinePrefix(_, indent)`
+          |> `pushChunks(_, [lhs, " = ctm_make_small_fin(UINT64_C(0));\n"])`
+      else if matchesPrimTag("std:Fin:ctor:FS", tag, uniqueId) then
+        match (args) {
+          @[x] =>
+            buf
+              |> `pushLinePrefix(_, indent)`
+              |> `pushChunks(
+                _,
+                [lhs, " = ctm_fin_succ_consume(", emitAtom(ctx, x), ");\n"]
+              )`,
+          _ =>
+            emitSliceAssign(
+              buf,
+              ctx,
+              indent,
+              lhs,
+              args,
+              "ctm_alloc_ctor(" + emitCtorMetaArgs(tag, name, uniqueId) + ", ",
+              ")"
+            )
+        }
+      else
+        emitSliceAssign(
+          buf,
+          ctx,
+          indent,
+          lhs,
+          args,
+          "ctm_alloc_ctor(" + emitCtorMetaArgs(tag, name, uniqueId) + ", ",
+          ")"
+        ),
+    @RMakeRecord(args) =>
+      emitSliceAssign(buf, ctx, indent, lhs, args, "ctm_alloc_record(", ")"),
+    @RProj(obj, slot, _) =>
+      buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(
+          _,
+          [lhs, " = ctm_proj(", emitAtom(ctx, obj), ", ", show(slot), "U);\n"]
+        )`,
+    @RMakeClosure(fnId, env) =>
+      match (Maps.lookup(ctx.fnInfoMap, fnId)) {
+        @Some(info) =>
+          emitSliceAssign(
+            buf,
+            ctx,
+            indent,
+            lhs,
+            env,
+            "ctm_alloc_closure("
+              + fnApplyName(info.idx)
+              + ", "
+              + show(info.arity)
+              + "U, ",
+            ")"
+          ),
+        @None =>
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunks(
+              _,
+              [
+                "ctm_trap(",
+                emitCStringLit("unknown closure target: " + fnId),
+                ");\n"
+              ]
+            )`
+      },
+    @RCallDirect(fnId, args) =>
+      match (Maps.lookup(ctx.fnInfoMap, fnId)) {
+        @Some(info) =>
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunks(_, [lhs, " = ctm_resolve(", fnName(info.idx), "("])`
+            |> `pushSep(_, emitAtomList(ctx, args), ", ", False)`
+            |> `pushChunk(_, "));\n")`,
+        @None =>
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunks(
+              _,
+              [
+                "ctm_trap(",
+                emitCStringLit("unknown call target: " + fnId),
+                ");\n"
+              ]
+            )`
+      },
+    @RCallIndirect(callee, args) =>
+      emitSliceAssign(
+        buf,
+        ctx,
+        indent,
+        lhs,
+        args,
+        "ctm_call_indirect(" + emitAtom(ctx, callee) + ", ",
+        ")"
+      ),
+    @ROracleCall(oracleId, args) =>
+      match (oracleToCOp(oracleId)) {
+        @Some(opFn) =>
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunks(_, [lhs, " = ", opFn, "("])`
+            |> `pushSep(_, emitAtomList(ctx, args), ", ", False)`
+            |> `pushChunk(_, ");\n")`,
+        @None =>
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunks(
+              _,
+              [
+                "ctm_trap(",
+                emitCStringLit("unknown oracle: " + oracleId),
+                ");\n"
+              ]
+            )`
+      },
+    @RForeignCall(ffiId, args) =>
+      emitForeignCallStmt(buf, ctx, indent, lhs, ffiId, args),
+    @RGlobalGet(globalId) =>
+      match (Maps.lookup(ctx.globalIdxMap, globalId)) {
+        @Some(idx) =>
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunks(_, [lhs, " = ctm_global_get(&", globName(idx), ");\n"])`,
+        @None =>
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunks(
+              _,
+              [
+                "ctm_trap(",
+                emitCStringLit("undeclared global: " + globalId),
+                ");\n"
+              ]
+            )`
+      },
+    @RReset(varId, expectedSlots) =>
+      buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(
+          _,
+          [
+            lhs,
+            " = ctm_reset_ctor(",
+            varName(varId),
+            ", ",
+            show(expectedSlots),
+            "U);\n"
+          ]
+        )`,
+    @RReuse(slotVar, tag, name, uniqueId, args) =>
+      emitSliceAssign(
+        buf,
+        ctx,
+        indent,
+        lhs,
+        args,
+        "ctm_reuse_ctor("
+          + varName(slotVar)
+          + ", "
+          + emitCtorMetaArgs(tag, name, uniqueId)
+          + ", ",
+        ")"
+      ),
+    @RResetRecord(varId, expectedSlots) =>
+      buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(
+          _,
+          [
+            lhs,
+            " = ctm_reset_record(",
+            varName(varId),
+            ", ",
+            show(expectedSlots),
+            "U);\n"
+          ]
+        )`,
+    @RReuseRecord(slotVar, args) =>
+      emitSliceAssign(
+        buf,
+        ctx,
+        indent,
+        lhs,
+        args,
+        "ctm_reuse_record(" + varName(slotVar) + ", ",
+        ")"
+      )
+  }
+
+// Block and case emission
+
+pushJumpParamAssigns: (ChunkBuf, Int, List(VarId), Int) -> ChunkBuf
+pushJumpParamAssigns <- (buf, indent, pIds, idx) =>
+  match (pIds) {
+    @[] => buf,
+    @[pid, ...rest] =>
+      buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(_, [varName(pid), " = _ja[", show(idx), "];\n"])`
+        |> `pushJumpParamAssigns(_, indent, rest, idx + 1)`
+  }
+
+pushCtorSlotBindings: (ChunkBuf, Int, String, List(RcParam), Int) -> ChunkBuf
+pushCtorSlotBindings <- (buf, indent, scrut, binders, idx) =>
+  match (binders) {
+    @[] => buf,
+    @[b, ...rest] =>
+      buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(
+          _,
+          [varName(b.id), " = ctm_ctor_slot(", scrut, ", ", show(idx), "U);\n"]
+        )`
+        |> `pushCtorSlotBindings(_, indent, scrut, rest, idx + 1)`
+  }
+
+mutual {
+  emitFallback: (ChunkBuf, EmitCtx, Int, Maybe(RcBlock)) -> ChunkBuf
+  emitFallback <- (buf, ctx, indent, default) =>
+    match (default) {
+      @Some(defBlk) => emitBlock(buf, ctx, indent, defBlk),
+      @None =>
+        buf
+          |> `pushLinePrefix(_, indent)`
+          |> `pushChunk(_, "ctm_trap(\"non-exhaustive case match\");\n")`
+    }
+
+  emitAltOrFallback: (ChunkBuf, EmitCtx, Int, Maybe(RcAlt), Maybe(RcBlock)) ->
+    ChunkBuf
+  emitAltOrFallback <- (buf, ctx, indent, altOpt, default) =>
+    match (altOpt) {
+      @Some(alt) => emitBlock(buf, ctx, indent, alt.body),
+      @None => emitFallback(buf, ctx, indent, default)
+    }
+
+  emitSuccBranch: (
+    ChunkBuf,
+    EmitCtx,
+    Int,
+    String,
+    String,
+    Maybe(RcAlt),
+    Maybe(RcBlock)
+  ) -> ChunkBuf
+  emitSuccBranch <- (buf, ctx, indent, scrut, predFn, succAlt, default) =>
+    match (succAlt) {
+      @Some(alt) =>
+        let boundBuf = match (alt.binders) {
+          @[b] =>
+            buf
+              |> `pushLinePrefix(_, indent)`
+              |> `pushChunks(
+                _,
+                [varName(b.id), " = ", predFn, "(", scrut, ");\n"]
+              )`,
+          _ => buf
+        } in
+        emitBlock(boundBuf, ctx, indent, alt.body),
+      @None => emitFallback(buf, ctx, indent, default)
+    }
+
+  emitNatOrFinCase: (
+    ChunkBuf,
+    EmitCtx,
+    Int,
+    String,
+    List(RcAlt),
+    Maybe(RcBlock),
+    String,
+    String,
+    String,
+    String
+  ) -> ChunkBuf
+  emitNatOrFinCase <- (
+    buf,
+    ctx,
+    indent,
+    scrut,
+    alts,
+    default,
+    zUid,
+    sUid,
+    isZeroFn,
+    predFn
+  ) =>
+    let zeroAlt = findAltMatching(alts, alt => altMatchesPrim(alt, zUid)) in
+    let succAlt = findAltMatching(alts, alt => altMatchesPrim(alt, sUid)) in
+    buf
+      |> `pushLinePrefix(_, indent)`
+      |> `pushChunks(_, ["if (", isZeroFn, "(", scrut, ")) {\n"])`
+      |> `emitAltOrFallback(_, ctx, indent + 1, zeroAlt, default)`
+      |> `pushLinePrefix(_, indent)`
+      |> `pushChunk(_, "} else {\n")`
+      |> `emitSuccBranch(_, ctx, indent + 1, scrut, predFn, succAlt, default)`
+      |> `pushLinePrefix(_, indent)`
+      |> `pushChunk(_, "}\n")`
+
+  emitGeneralCaseAlts: (
+    ChunkBuf,
+    EmitCtx,
+    Int,
+    String,
+    List(RcAlt),
+    Bool
+  ) -> ChunkBuf
+  emitGeneralCaseAlts <- (buf, ctx, indent, scrut, alts, isFirst) =>
+    match (alts) {
+      @[] => buf,
+      @[alt, ...rest] =>
+        let kw = if isFirst then "if (" else "} else if (" in
+        buf
+          |> `pushLinePrefix(_, indent)`
+          |> `pushChunks(
+            _,
+            [
+              kw,
+              "ctm_ctor_matches(",
+              scrut,
+              ", ",
+              emitCtorMetaArgs(alt.tag, alt.ctorName, alt.uniqueId),
+              ")) {\n"
+            ]
+          )`
+          |> `pushCtorSlotBindings(_, indent + 1, scrut, alt.binders, 0)`
+          |> `emitBlock(_, ctx, indent + 1, alt.body)`
+          |> `emitGeneralCaseAlts(_, ctx, indent, scrut, rest, False)`
+    }
+
+  emitCase: (
+    ChunkBuf,
+    EmitCtx,
+    Int,
+    CirAtom,
+    List(RcAlt),
+    Maybe(RcBlock)
+  ) -> ChunkBuf
+  emitCase <- (buf, ctx, indent, scrutinee, alts, default) =>
+    let scrut = emitAtom(ctx, scrutinee) in
+    if anyAltMatching(
+      alts,
+      alt =>
+        altMatchesPrim(alt, "std:True") || altMatchesPrim(alt, "std:False")
+    ) then
+      let trueAlt = findAltMatching(
+        alts,
+        alt => altMatchesPrim(alt, "std:True")
+      ) in
+      let falseAlt = findAltMatching(
+        alts,
+        alt => altMatchesPrim(alt, "std:False")
+      ) in
+      buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(_, ["if (ctm_bool_val(", scrut, ")) {\n"])`
+        |> `emitAltOrFallback(_, ctx, indent + 1, trueAlt, default)`
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunk(_, "} else {\n")`
+        |> `emitAltOrFallback(_, ctx, indent + 1, falseAlt, default)`
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunk(_, "}\n")`
+    else if anyAltMatching(
+      alts,
+      alt =>
+        altMatchesPrim(alt, "std:Nat:ctor:Z")
+          || altMatchesPrim(alt, "std:Nat:ctor:S")
+    ) then
+      emitNatOrFinCase(
+        buf,
+        ctx,
+        indent,
+        scrut,
+        alts,
+        default,
+        "std:Nat:ctor:Z",
+        "std:Nat:ctor:S",
+        "ctm_nat_is_zero",
+        "ctm_nat_pred_owned"
+      )
+    else if anyAltMatching(
+      alts,
+      alt =>
+        altMatchesPrim(alt, "std:Fin:ctor:FZ")
+          || altMatchesPrim(alt, "std:Fin:ctor:FS")
+    ) then
+      emitNatOrFinCase(
+        buf,
+        ctx,
+        indent,
+        scrut,
+        alts,
+        default,
+        "std:Fin:ctor:FZ",
+        "std:Fin:ctor:FS",
+        "ctm_fin_is_zero",
+        "ctm_fin_pred_owned"
+      )
+    else
+      match (alts) {
+        @[] => emitFallback(buf, ctx, indent, default),
+        _ =>
+          buf
+            |> `emitGeneralCaseAlts(_, ctx, indent, scrut, alts, True)`
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunk(_, "} else {\n")`
+            |> `emitFallback(_, ctx, indent + 1, default)`
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunk(_, "}\n")`
+      }
+
+  emitBlock: (ChunkBuf, EmitCtx, Int, RcBlock) -> ChunkBuf
+  emitBlock <- (buf, ctx, indent, blk) =>
+    match (blk) {
+      @RLet(param, expr, next) =>
+        buf
+          |> `emitLetExpr(_, ctx, indent, param.id, expr)`
+          |> `emitBlock(_, ctx, indent, next)`,
+      @RInc(varId, count, next) =>
+        buf
+          |> `pushLinePrefix(_, indent)`
+          |> `pushChunks(
+            _,
+            ["ctm_inc(", varName(varId), ", ", show(count), "ULL);\n"]
+          )`
+          |> `emitBlock(_, ctx, indent, next)`,
+      @RDec(varId, next) =>
+        buf
+          |> `pushLinePrefix(_, indent)`
+          |> `pushChunks(_, ["ctm_dec(", varName(varId), ");\n"])`
+          |> `emitBlock(_, ctx, indent, next)`,
+      @RMarkShared(varId, next) =>
+        buf
+          |> `pushLinePrefix(_, indent)`
+          |> `pushChunks(_, ["ctm_mark_shared(", varName(varId), ");\n"])`
+          |> `emitBlock(_, ctx, indent, next)`,
+      @RRelease(varId, next) =>
+        buf
+          |> `pushLinePrefix(_, indent)`
+          |> `pushChunks(_, ["ctm_release(", varName(varId), ");\n"])`
+          |> `emitBlock(_, ctx, indent, next)`,
+      @RJoinDecl(jpId, isLoop, _, jpBody, next) =>
+        if !isLoop && !Sets.member(ctx.usedJps, jpId) then
+          emitBlock(buf, ctx, indent, next)
+        else
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunk(_, "if (0) {\n")`
+            |> `pushLinePrefix(_, indent + 1)`
+            |> `pushChunks(_, ["jp_", show(jpId), ": ;\n"])`
+            |> `emitBlock(_, ctx, indent + 1, jpBody)`
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunk(_, "}\n")`
+            |> `emitBlock(_, ctx, indent, next)`,
+      @RCase(scrutinee, alts, default) =>
+        emitCase(buf, ctx, indent, scrutinee, alts, default),
+      @RJump(jpId, args) =>
+        match (Maps.lookup(ctx.jpParams, jpId)) {
+          @None =>
+            buf
+              |> `pushLinePrefix(_, indent)`
+              |> `pushChunks(
+                _,
+                [
+                  "ctm_trap(",
+                  emitCStringLit("unbound join point " + show(jpId)),
+                  ");\n"
+                ]
+              )`,
+          @Some(pIds) =>
+            let nParams = listLenInt(pIds) in
+            let nArgs = listLenInt(args) in
+            if nParams != nArgs then
+              buf
+                |> `pushLinePrefix(_, indent)`
+                |> `pushChunks(
+                  _,
+                  [
+                    "ctm_trap(",
+                    emitCStringLit(
+                      "jump arity mismatch for join point " + show(jpId)
+                    ),
+                    ");\n"
+                  ]
+                )`
+            else
+              match (pIds, args) {
+                (@[], @[]) =>
+                  buf
+                    |> `pushLinePrefix(_, indent)`
+                    |> `pushChunks(_, ["goto jp_", show(jpId), ";\n"])`,
+                (@[p0], @[a0]) =>
+                  buf
+                    |> `pushLinePrefix(_, indent)`
+                    |> `pushChunks(
+                      _,
+                      [varName(p0), " = ", emitAtom(ctx, a0), ";\n"]
+                    )`
+                    |> `pushLinePrefix(_, indent)`
+                    |> `pushChunks(_, ["goto jp_", show(jpId), ";\n"])`,
+                _ =>
+                  buf
+                    |> `pushLinePrefix(_, indent)`
+                    |> `pushChunk(_, "{\n")`
+                    |> `pushLinePrefix(_, indent + 1)`
+                    |> `pushChunks(
+                      _,
+                      ["ctm_val_t _ja[", show(nArgs), "] = { "]
+                    )`
+                    |> `pushSep(_, emitAtomList(ctx, args), ", ", False)`
+                    |> `pushChunk(_, " };\n")`
+                    |> `pushJumpParamAssigns(_, indent + 1, pIds, 0)`
+                    |> `pushLinePrefix(_, indent + 1)`
+                    |> `pushChunks(_, ["goto jp_", show(jpId), ";\n"])`
+                    |> `pushLinePrefix(_, indent)`
+                    |> `pushChunk(_, "}\n")`
+              }
+        },
+      @RTailCallDirect(fnId, args) =>
+        match (Maps.lookup(ctx.fnInfoMap, fnId)) {
+          @None =>
+            buf
+              |> `pushLinePrefix(_, indent)`
+              |> `pushChunks(
+                _,
+                [
+                  "ctm_trap(",
+                  emitCStringLit("unknown tail call target: " + fnId),
+                  ");\n"
+                ]
+              )`,
+          @Some(info) =>
+            let fastBuf = buf
+              |> `pushLinePrefix(_, indent)`
+              |> `pushChunk(_, "if (ctm_tail_budget > 0) {\n")`
+              |> `pushLinePrefix(_, indent + 1)`
+              |> `pushChunk(_, "ctm_tail_budget--;\n")`
+              |> `pushLinePrefix(_, indent + 1)`
+              |> `pushChunks(_, ["return ", fnName(info.idx), "("])`
+              |> `pushSep(_, emitAtomList(ctx, args), ", ", False)`
+              |> `pushChunk(_, ");\n")`
+              |> `pushLinePrefix(_, indent)`
+              |> `pushChunk(_, "}\n")` in
+            match (args) {
+              @[] =>
+                fastBuf
+                  |> `pushLinePrefix(_, indent)`
+                  |> `pushChunks(
+                    _,
+                    [
+                      "return ctm_bounce_v(",
+                      fnApplyName(info.idx),
+                      ", 0U, NULL);\n"
+                    ]
+                  )`,
+              _ =>
+                let n = listLenInt(args) in
+                fastBuf
+                  |> `pushLinePrefix(_, indent)`
+                  |> `pushChunk(_, "{\n")`
+                  |> `pushLinePrefix(_, indent + 1)`
+                  |> `pushChunks(_, ["ctm_val_t _ta[", show(n), "] = { "])`
+                  |> `pushSep(_, emitAtomList(ctx, args), ", ", False)`
+                  |> `pushChunk(_, " };\n")`
+                  |> `pushLinePrefix(_, indent + 1)`
+                  |> `pushChunks(
+                    _,
+                    [
+                      "return ctm_bounce_v(",
+                      fnApplyName(info.idx),
+                      ", ",
+                      show(n),
+                      "U, _ta);\n"
+                    ]
+                  )`
+                  |> `pushLinePrefix(_, indent)`
+                  |> `pushChunk(_, "}\n")`
+            }
+        },
+      @RTailCallIndirect(callee, args) =>
+        match (args) {
+          @[] =>
+            buf
+              |> `pushLinePrefix(_, indent)`
+              |> `pushChunks(
+                _,
+                [
+                  "return ctm_tail_call_indirect(",
+                  emitAtom(ctx, callee),
+                  ", 0U, NULL);\n"
+                ]
+              )`,
+          _ =>
+            let n = listLenInt(args) in
+            buf
+              |> `pushLinePrefix(_, indent)`
+              |> `pushChunk(_, "{\n")`
+              |> `pushLinePrefix(_, indent + 1)`
+              |> `pushChunks(_, ["ctm_val_t _ta[", show(n), "] = { "])`
+              |> `pushSep(_, emitAtomList(ctx, args), ", ", False)`
+              |> `pushChunk(_, " };\n")`
+              |> `pushLinePrefix(_, indent + 1)`
+              |> `pushChunks(
+                _,
+                [
+                  "return ctm_tail_call_indirect(",
+                  emitAtom(ctx, callee),
+                  ", ",
+                  show(n),
+                  "U, _ta);\n"
+                ]
+              )`
+              |> `pushLinePrefix(_, indent)`
+              |> `pushChunk(_, "}\n")`
+        },
+      @RReturn(atom) =>
+        buf
+          |> `pushLinePrefix(_, indent)`
+          |> `pushChunks(_, ["return ", emitAtom(ctx, atom), ";\n"])`
+    }
+}
+
+// Function prototypes, definitions, apply shims, globals, and main
+
+emitFnParamSig: List(RcParam) -> String
+emitFnParamSig = params =>
+  match (params) {
+    @[] => "void",
+    _ => Strings.join(map(params, p => "ctm_val_t " + varName(p.id)), ", ")
+  }
+
+emitPrototypesAcc: (ChunkBuf, List(FnAnalyzed)) -> ChunkBuf
+emitPrototypesAcc <- (buf, items) =>
+  match (items) {
+    @[] => buf,
+    @[item, ...rest] =>
+      let sig = emitFnParamSig(item.fn.params) in
+      buf
+        |> `pushChunks(
+          _,
+          [
+            "static ctm_val_t ",
+            fnName(item.idx),
+            "(",
+            sig,
+            ");\nstatic ctm_val_t ",
+            fnApplyName(item.idx),
+            "(const ctm_val_t* argv);\n"
+          ]
+        )`
+        |> `emitPrototypesAcc(_, rest)`
+  }
+
+emitPrototypes: (ChunkBuf, List(FnAnalyzed)) -> ChunkBuf
+emitPrototypes = (buf, items) =>
+  match (items) {
+    @[] => buf,
+    _ => emitPrototypesAcc(buf, items) |> `pushChunk(_, "\n")`
+  }
+
+emitGlobalsAcc: (
+  ChunkBuf,
+  List(CirGlobalInit),
+  Int,
+  Maps.Map(FnId, FnInfo)
+) -> ChunkBuf
+emitGlobalsAcc <- (buf, globals, idx, fnInfoMap) =>
+  match (globals) {
+    @[] => buf,
+    @[g, ...rest] =>
+      let initRef = match (Maps.lookup(fnInfoMap, g.initFnId)) {
+        @Some(info) => fnName(info.idx),
+        @None => "NULL"
+      } in
+      buf
+        |> `pushChunks(
+          _,
+          [
+            "static ctm_global_cell_t ",
+            globName(idx),
+            " = {\n  .name = ",
+            emitCStringLit(g.id),
+            ",\n  .init_fn = ",
+            initRef,
+            ",\n  .state = 0,\n  .value = CTM_UNIT\n};\n\n"
+          ]
+        )`
+        |> `emitGlobalsAcc(_, rest, idx + 1, fnInfoMap)`
+  }
+
+pushUnusedParamVoids: (ChunkBuf, List(RcParam)) -> ChunkBuf
+pushUnusedParamVoids <- (buf, params) =>
+  match (params) {
+    @[] => buf,
+    @[p, ...rest] =>
+      buf
+        |> `pushChunks(_, ["  (void)", varName(p.id), ";\n"])`
+        |> `pushUnusedParamVoids(_, rest)`
+  }
+
+pushLocalVarDecls: (ChunkBuf, List(VarId)) -> ChunkBuf
+pushLocalVarDecls <- (buf, varIds) =>
+  match (varIds) {
+    @[] => buf,
+    @[vid, ...rest] =>
+      let vn = varName(vid) in
+      buf
+        |> `pushChunks(_, ["  ctm_val_t ", vn, " = CTM_UNIT; (void)", vn, ";\n"])`
+        |> `pushLocalVarDecls(_, rest)`
+  }
+
+makeArgvElemsAcc: (Int, Int, List(String)) -> List(String)
+makeArgvElemsAcc <- (idx, arity, revAcc) =>
+  if idx >= arity then
+    reverse(revAcc)
+  else
+    makeArgvElemsAcc(idx + 1, arity, ["argv[" + show(idx) + "]", ...revAcc])
+
+emitFnDefAndApply: (
+  ChunkBuf,
+  LitPool,
+  Maps.Map(FnId, FnInfo),
+  Maps.Map(String, Int),
+  Maps.Map(String, FfiOracleDesc),
+  FnAnalyzed
+) -> ChunkBuf
+emitFnDefAndApply = (buf, pool, fnInfoMap, globalIdxMap, ffiById, item) =>
+  let ctx: EmitCtx = {
+    pool = pool,
+    fnInfoMap = fnInfoMap,
+    globalIdxMap = globalIdxMap,
+    ffiById = ffiById,
+    usedJps = item.analysis.usedJps,
+    jpParams = item.analysis.jpParams
+  } in
+  let arity = listLenInt(item.fn.params) in
+  let applyBody = if arity == 0 then
+    "  (void)argv;\n  return " + fnName(item.idx) + "();\n"
+  else
+    "  return "
+      + fnName(item.idx)
+      + "("
+      + Strings.join(makeArgvElemsAcc(0, arity, []), ", ")
+      + ");\n" in
+  buf
+    |> `pushChunks(
+      _,
+      [
+        "static ctm_val_t ",
+        fnName(item.idx),
+        "(",
+        emitFnParamSig(item.fn.params),
+        ") {\n"
+      ]
+    )`
+    |> `pushUnusedParamVoids(_, item.fn.params)`
+    |> `pushLocalVarDecls(_, item.analysis.localVars)`
+    |> `emitBlock(_, ctx, 1, item.fn.body)`
+    |> `pushChunks(
+      _,
+      [
+        "}\n\nstatic ctm_val_t ",
+        fnApplyName(item.idx),
+        "(const ctm_val_t* argv) {\n",
+        applyBody,
+        "}\n\n"
+      ]
+    )`
+
+emitAllFns: (
+  ChunkBuf,
+  LitPool,
+  Maps.Map(FnId, FnInfo),
+  Maps.Map(String, Int),
+  Maps.Map(String, FfiOracleDesc),
+  List(FnAnalyzed)
+) -> ChunkBuf
+emitAllFns <- (buf, pool, fnInfoMap, globalIdxMap, ffiById, items) =>
+  match (items) {
+    @[] => buf,
+    @[item, ...rest] =>
+      emitAllFns(
+        emitFnDefAndApply(buf, pool, fnInfoMap, globalIdxMap, ffiById, item),
+        pool,
+        fnInfoMap,
+        globalIdxMap,
+        ffiById,
+        rest
+      )
+  }
+
+emitUnusedFnRefs: (ChunkBuf, List(FnAnalyzed), Sets.Set(Int), Sets.Set(Int)) ->
+  ChunkBuf
+emitUnusedFnRefs <- (buf, items, usedFns, usedApplies) =>
+  match (items) {
+    @[] => buf,
+    @[item, ...rest] =>
+      let withFn = if Sets.member(usedFns, item.idx) then
+        buf
+      else
+        pushChunks(buf, ["  (void)", fnName(item.idx), ";\n"]) in
+      let withApply = if Sets.member(usedApplies, item.idx) then
+        withFn
+      else
+        pushChunks(withFn, ["  (void)", fnApplyName(item.idx), ";\n"]) in
+      emitUnusedFnRefs(withApply, rest, usedFns, usedApplies)
+  }
+
+emitUnusedGlobalRefs: (ChunkBuf, Int, Int, Sets.Set(Int)) -> ChunkBuf
+emitUnusedGlobalRefs <- (buf, idx, count, usedGlobals) =>
+  if idx >= count then
+    buf
+  else
+    let nextBuf = if Sets.member(usedGlobals, idx) then
+      buf
+    else
+      pushChunks(buf, ["  (void)", globName(idx), ";\n"]) in
+    emitUnusedGlobalRefs(nextBuf, idx + 1, count, usedGlobals)
+
+emitMainFn: (
+  ChunkBuf,
+  Maybe(FnId),
+  Maybe(EntryKind),
+  Maps.Map(FnId, FnInfo),
+  List(FnAnalyzed),
+  Int,
+  ScanState
+) -> ChunkBuf
+emitMainFn = (
+  buf,
+  entry,
+  entryKind,
+  fnInfoMap,
+  analyzed,
+  numGlobals,
+  scanSt
+) =>
+  let headBuf = buf
+    |> `pushChunk(_, "int main(int argc, char** argv) {\n  ctm_runtime_init(argc, argv);\n")`
+    |> `emitUnusedFnRefs(_, analyzed, scanSt.usedFns, scanSt.usedApplies)`
+    |> `emitUnusedGlobalRefs(_, 0, numGlobals, scanSt.usedGlobals)` in
+  match (entry) {
+    @None =>
+      pushChunk(headBuf, "  ctm_check_leaks_on_exit();\n  return 0;\n}\n"),
+    @Some(entryId) =>
+      match (Maps.lookup(fnInfoMap, entryId)) {
+        @None =>
+          pushChunk(headBuf, "  ctm_trap(\"missing entry function\");\n}\n"),
+        @Some(info) =>
+          match (entryKind) {
+            @Some(@EntryOSWorld) =>
+              if info.arity == 1 then
+                pushChunks(
+                  headBuf,
+                  [
+                    "  ctm_val_t _res = ctm_resolve(",
+                    fnName(info.idx),
+                    "(CTM_OSWORLD_READY));\n  ctm_dec(_res);\n  ctm_check_leaks_on_exit();\n  return ctm_exit_code;\n}\n"
+                  ]
+                )
+              else
+                pushChunk(
+                  headBuf,
+                  "  ctm_trap(\"entry function arity mismatch\");\n}\n"
+                ),
+            @Some(@EntryZero) =>
+              if info.arity == 0 then
+                pushChunks(
+                  headBuf,
+                  [
+                    "  ctm_val_t _res = ctm_resolve(",
+                    fnName(info.idx),
+                    "());\n  ctm_val_t _fmt = ctm_format_value(_res);\n  const ctm_string_t* _fstr = ctm_as_string(_fmt, \"main\");\n  if (_fstr->byte_len > 0U) {\n    (void)fwrite(_fstr->bytes, 1, _fstr->byte_len, stdout);\n  }\n  (void)fputc('\\n', stdout);\n  (void)fflush(stdout);\n  ctm_dec(_fmt);\n  ctm_dec(_res);\n  ctm_check_leaks_on_exit();\n  return 0;\n}\n"
+                  ]
+                )
+              else
+                pushChunk(
+                  headBuf,
+                  "  ctm_trap(\"entry function arity mismatch\");\n}\n"
+                ),
+            @None =>
+              if info.arity == 0 then
+                pushChunks(
+                  headBuf,
+                  [
+                    "  ctm_val_t _res = ctm_resolve(",
+                    fnName(info.idx),
+                    "());\n  ctm_dec(_res);\n  ctm_check_leaks_on_exit();\n  return 0;\n}\n"
+                  ]
+                )
+              else
+                pushChunk(
+                  headBuf,
+                  "  ctm_trap(\"entry function arity mismatch\");\n}\n"
+                )
+          }
+      }
+  }
+
+emitCProgram: CirRcProgram -> String
+emitCProgram = prog =>
+  let indexed = buildFnIndexAcc(prog.fns, 0, Maps.empty(), []) in
+  let globalIdxMap = buildGlobalIndexAcc(prog.globals, 0, Maps.empty()) in
+  let ffiTable = buildFfiTable(prog.ffi) in
+  let initScan: ScanState = {
+    pool = emptyLitPool({}),
+    usedFns = Sets.empty(),
+    usedApplies = Sets.empty(),
+    usedGlobals = Sets.empty()
+  } in
+  let scanWithEntry = match (prog.entry) {
+    @Some(entryId) => markFnUsed(initScan, indexed.fnInfoMap, entryId),
+    @None => initScan
+  } in
+  let scanWithGlobals = markGlobalInitsUsed(
+    prog.globals,
+    indexed.fnInfoMap,
+    scanWithEntry
+  ) in
+  let scanFinal = scanAnalyzedFns(
+    indexed.analyzed,
+    indexed.fnInfoMap,
+    globalIdxMap,
+    ffiTable.byId,
+    scanWithGlobals
+  ) in
+  let chunks = ["/* Generated by castam-cir (C11 backend) */\n"]
+    |> `emitLinkLibsHeader(_, ffiTable.linkLibs)`
+    |> `pushChunk(_, "#include \"castam_rt.h\"\n\n")`
+    |> `emitFfiExterns(_, ffiTable.supported)`
+    |> `emitLitPool(_, scanFinal.pool)`
+    |> `emitPrototypes(_, indexed.analyzed)`
+    |> `emitGlobalsAcc(_, prog.globals, 0, indexed.fnInfoMap)`
+    |> `emitAllFns(
+      _,
+      scanFinal.pool,
+      indexed.fnInfoMap,
+      globalIdxMap,
+      ffiTable.byId,
+      indexed.analyzed
+    )`
+    |> `emitMainFn(
+      _,
+      prog.entry,
+      prog.entryKind,
+      indexed.fnInfoMap,
+      indexed.analyzed,
+      listLenInt(prog.globals),
+      scanFinal
+    )` in
+  Strings.join(reverse(chunks), "")
+
+export { oracleToCOp, emitCProgram }
