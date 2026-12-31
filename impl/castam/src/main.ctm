@@ -15,11 +15,25 @@ import impl "cir/validate"
 import impl "cir/oracle"
 @{ RealEvalResult, formatCirVal, evalProgramReal } = import("cir/eval")
 @{ emitClProgram } = import("backend/cl")
+@{ CirRcProgram } = import("rc/ast")
+import impl "rc/ast"
+@{ lowerToCirRc } = import("rc/lower")
+@{ validateCirRc } = import("rc/validate")
+import impl "rc/validate"
+@{
+  RcStats,
+  RealRcEvalResult,
+  evalProgramRcReal,
+  formatRcStats
+} = import("rc/eval")
+import impl "rc/eval"
 
 Cmd = choice {
   Eval(path: String, childArgs: List(String)),
   DumpCir(path: String),
-  EmitCl(path: String, out: Maybe(String))
+  EmitCl(path: String, out: Maybe(String)),
+  DumpRc(path: String),
+  EvalRc(path: String, stats: Bool, childArgs: List(String))
 }
 
 evalParser: Cli.Parser(Cmd) = Cli.map2(
@@ -44,6 +58,18 @@ emitClParser: Cli.Parser(Cmd) = Cli.map2(
   (path, out) => EmitCl(path, out)
 )
 
+dumpRcParser: Cli.Parser(Cmd) = Cli.map(
+  Cli.arg("path", "Path to erased S-expression file"),
+  path => DumpRc(path)
+)
+
+evalRcParser: Cli.Parser(Cmd) = Cli.map3(
+  Cli.arg("path", "Path to erased S-expression file"),
+  Cli.flag("stats", None, "Print RC statistics to stderr"),
+  Cli.rest("args", "Arguments forwarded to the program"),
+  (path, stats, childArgs) => EvalRc(path, stats, childArgs)
+)
+
 cliApp: Cli.App(Cmd) = Cli.subcommands(
   "castam-cir",
   "Castam CIR toolchain",
@@ -62,6 +88,16 @@ cliApp: Cli.App(Cmd) = Cli.subcommands(
       "emit-cl",
       "Emit Common Lisp source from lowered CIR",
       emitClParser
+    ),
+    Cli.subcommand(
+      "dump-rc",
+      "Lower and print CIR-RC for an erased S-expression program",
+      dumpRcParser
+    ),
+    Cli.subcommand(
+      "eval-rc",
+      "Evaluate an erased S-expression program with RC verification",
+      evalRcParser
     )
   ]
 )
@@ -78,10 +114,27 @@ compileCir = source =>
       Err("validate error: " + Strings.join(map(errs, show), "; ")) in
   Ok(cir)
 
+compileCirRc: String -> Result(CirRcProgram, String)
+compileCirRc = source =>
+  let @Ok(cir) = compileCir(source) else! @Err(msg) => Err(msg) in
+  let cirRc = lowerToCirRc(cir) in
+  let @Ok(_) = validateCirRc(cirRc)
+    else! @Err(errs) =>
+      Err("rc validate error: " + Strings.join(map(errs, show), "; ")) in
+  Ok(cirRc)
+
 failWith: (affine OSWorld(Running), String, affine IO) -> affine OSWorld(Done)
 failWith = (world, msg, io) =>
   let r = os.printlnErr(msg, io) in
   os.exitWithCode(world, 1, r.io)
+
+maybePrintStats: (Bool, RcStats, affine IO) -> affine IO
+maybePrintStats = (showStats, stats, io) =>
+  if showStats then
+    let r = os.printlnErr(formatRcStats(stats), io) in
+    r.io
+  else
+    io
 
 runEvalCmd: (affine OSWorld(Running), String, List(String), affine IO) ->
   affine OSWorld(Done)
@@ -161,6 +214,64 @@ runEmitClCmd = (world, path, out, io) =>
       }
   }
 
+runDumpRcCmd: (affine OSWorld(Running), String, affine IO) ->
+  affine OSWorld(Done)
+runDumpRcCmd = (world, path, io) =>
+  let readRes = os.readFile(path, io) in
+  match (readRes.result) {
+    @Err(ioErr) => failWith(world, "read error: " + show(ioErr), readRes.io),
+    @Ok(source) =>
+      match (compileCirRc(source)) {
+        @Err(msg) => failWith(world, msg, readRes.io),
+        @Ok(cirRc) =>
+          let r = os.println(show(toSexpr(cirRc)), readRes.io) in
+          os.exit(world, r.io)
+      }
+  }
+
+runEvalRcCmd: (
+  affine OSWorld(Running),
+  String,
+  Bool,
+  List(String),
+  affine IO
+) -> affine OSWorld(Done)
+runEvalRcCmd = (world, path, stats, childArgs, io) =>
+  let readRes = os.readFile(path, io) in
+  match (readRes.result) {
+    @Err(ioErr) => failWith(world, "read error: " + show(ioErr), readRes.io),
+    @Ok(source) =>
+      match (compileCirRc(source)) {
+        @Err(msg) => failWith(world, msg, readRes.io),
+        @Ok(cirRc) =>
+          let @MkRealRcEvalResult(outcome, exitCode, io2) = evalProgramRcReal(
+            cirRc,
+            childArgs,
+            readRes.io
+          ) in
+          match (outcome) {
+            @Err(rcErr) => failWith(world, "rc error: " + show(rcErr), io2),
+            @Ok(res) =>
+              match (cirRc.entryKind) {
+                @Some(@EntryOSWorld) =>
+                  let io3 = maybePrintStats(stats, res.stats, io2) in
+                  let code = match (exitCode) {
+                    @Some(c) => c,
+                    @None => 0
+                  } in
+                  if code == 0 then
+                    os.exit(world, io3)
+                  else
+                    os.exitWithCode(world, code, io3),
+                _ =>
+                  let r = os.println(res.formatted, io2) in
+                  let io3 = maybePrintStats(stats, res.stats, r.io) in
+                  os.exit(world, io3)
+              }
+          }
+      }
+  }
+
 main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w =>
   let @{ io, world, args } = os.start(w) in
@@ -168,6 +279,9 @@ main = w =>
     @Parsed(@Eval(path, childArgs)) => runEvalCmd(world, path, childArgs, io),
     @Parsed(@DumpCir(path)) => runDumpCirCmd(world, path, io),
     @Parsed(@EmitCl(path, out)) => runEmitClCmd(world, path, out, io),
+    @Parsed(@DumpRc(path)) => runDumpRcCmd(world, path, io),
+    @Parsed(@EvalRc(path, stats, childArgs)) =>
+      runEvalRcCmd(world, path, stats, childArgs, io),
     @ShowHelp(text) =>
       let r = os.println(text, io) in
       os.exit(world, r.io),
