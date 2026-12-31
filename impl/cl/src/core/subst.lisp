@@ -445,41 +445,62 @@
     ((sem-neutral-p value)
      (let ((head (sem-neutral-head value))
            (spine (sem-neutral-spine value)))
-       (if (and (eq (sem-neutral-head-kind head) :var)
-                (integerp (sem-neutral-head-value head))
-                (= (sem-neutral-head-value head) target))
-           (let ((result replacement))
-             (dolist (frame spine result)
-               (cond
-                 ((sem-neutral-app-p frame)
-                  (setf result
-                        (apply-semantic-function
-                         result
-                         (kernel-subst-map-list
-                          (lambda (argument)
-                            (kernel-subst-semantic
-                             argument target replacement))
-                          (sem-neutral-app-arguments frame)))))
-                 ((sem-neutral-projection-p frame)
-                  (setf result
-                        (project-semantic-record
-                         result
-                         (sem-neutral-projection-key frame)))))))
-           (let ((new-spine
+       (cond
+         ((and (eq (sem-neutral-head-kind head) :var)
+               (integerp (sem-neutral-head-value head))
+               (= (sem-neutral-head-value head) target))
+          (let ((result replacement))
+            (dolist (frame spine result)
+              (cond
+                ((sem-neutral-app-p frame)
+                 (setf result
+                       (apply-semantic-function
+                        result
+                        (kernel-subst-map-list
+                         (lambda (argument)
+                           (kernel-subst-semantic
+                            argument target replacement))
+                         (sem-neutral-app-arguments frame)))))
+                ((sem-neutral-projection-p frame)
+                 (setf result
+                       (project-semantic-record
+                        result
+                        (sem-neutral-projection-key frame))))))))
+         ((eq (sem-neutral-head-kind head) :blocked)
+          (let* ((old-head-val (sem-neutral-head-value head))
+                 (new-head-val
+                   (kernel-subst-semantic old-head-val target replacement))
+                 (new-spine
                    (kernel-subst-map-list
                     (lambda (frame)
                       (kernel-copy-neutral-frame
                        frame target replacement))
                     spine)))
-             (if (eq new-spine spine)
-                 value
-                 (let ((neutral
-                         (make-sem-neutral
-                          :head head
-                          :spine new-spine
-                          :global-env (sem-neutral-global-env value))))
-                   (or (kernel-try-reduce-neutral-application neutral)
-                       neutral)))))))
+            (cond
+              ((not (eq new-head-val old-head-val))
+               (apply-neutral-spine new-head-val new-spine))
+              ((eq new-spine spine) value)
+              (t
+               (make-sem-neutral
+                :head head
+                :spine new-spine
+                :global-env (sem-neutral-global-env value))))))
+         (t
+          (let ((new-spine
+                  (kernel-subst-map-list
+                   (lambda (frame)
+                     (kernel-copy-neutral-frame
+                      frame target replacement))
+                   spine)))
+            (if (eq new-spine spine)
+                value
+                (let ((neutral
+                        (make-sem-neutral
+                         :head head
+                         :spine new-spine
+                         :global-env (sem-neutral-global-env value))))
+                  (or (kernel-try-reduce-neutral-application neutral)
+                      neutral))))))))
     ((or (sem-level-zero-p value)
          (sem-level-succ-p value)
          (sem-level-max-p value)

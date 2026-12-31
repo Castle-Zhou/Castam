@@ -42,9 +42,45 @@
          (definition-source-expandable-p definition)
          :kind (core-definition-kind definition)))))
 
+(defun semantic-stuck-value-p (value)
+  (or (sem-blocked-case-p value)
+      (sem-blocked-rewrite-p value)
+      (sem-blocked-wf-rec-p value)
+      (sem-meta-p value)))
+
+(defun semantic-stuck-global-env (value)
+  (when (sem-blocked-case-p value)
+    (sem-blocked-case-global-env value)))
+
+(defun apply-neutral-spine (value spine)
+  (let ((result value))
+    (dolist (frame spine result)
+      (cond
+        ((sem-neutral-app-p frame)
+         (setf result
+               (apply-semantic-function
+                result (sem-neutral-app-arguments frame))))
+        ((sem-neutral-projection-p frame)
+         (setf result
+               (project-semantic-record
+                result (sem-neutral-projection-key frame))))
+        (t
+         (error 'core-eval-error
+                :kind :invalid-neutral-frame
+                :message "unknown semantic neutral spine frame"))))))
+
 (defun force-semantic-value (value)
   (loop
     (cond
+      ((and (sem-neutral-p value)
+            (eq (sem-neutral-head-kind (sem-neutral-head value)) :blocked))
+       (let* ((raw-inner (sem-neutral-head-value (sem-neutral-head value)))
+              (forced-inner (force-semantic-value raw-inner)))
+         (if (eq forced-inner raw-inner)
+             (return value)
+             (setf value
+                   (apply-neutral-spine forced-inner
+                                        (sem-neutral-spine value))))))
       ((sem-meta-p value)
        (let ((cell (sem-meta-cell value)))
          (if (eq (meta-cell-status cell) :solved)
@@ -206,6 +242,13 @@
               (evidence (apply-semantic-function below arguments)))
          (eval-wf-rec-value evidence step indices
                             (sem-wf-rec-closure-span function)))))
+    ((or (sem-blocked-case-p function)
+         (sem-blocked-rewrite-p function)
+         (sem-blocked-wf-rec-p function))
+     (make-sem-neutral
+      :head (make-sem-neutral-head :kind :blocked :value function)
+      :spine (list (make-sem-neutral-app :arguments arguments))
+      :global-env (semantic-stuck-global-env function)))
     (t
      (error 'core-eval-error
             :kind :not-a-function
@@ -255,6 +298,11 @@
                       (list (make-sem-neutral-projection :key key)))
        :global-env (sem-neutral-global-env record))
       (semantic-type-source record)))
+    ((semantic-stuck-value-p record)
+     (make-sem-neutral
+      :head (make-sem-neutral-head :kind :blocked :value record)
+      :spine (list (make-sem-neutral-projection :key key))
+      :global-env (semantic-stuck-global-env record)))
     (t
      (error 'core-eval-error
             :kind :not-a-record

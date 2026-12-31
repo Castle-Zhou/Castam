@@ -1909,3 +1909,108 @@
     (is (not (castam::level-equal-p
               (castam::make-sem-level-neutral a)
               (castam::make-sem-level-neutral c))))))
+
+(test core-eval-project-and-apply-blocked-values
+  (let* ((cond-var (castam::make-core-var :index 0))
+         (rec-true (castam::make-core-record-value
+                    :entries (list (castam::make-core-record-entry
+                                    :name "x"
+                                    :value (cv-literal :integer 1)))))
+         (rec-false (castam::make-core-record-value
+                     :entries (list (castam::make-core-record-entry
+                                     :name "x"
+                                     :value (cv-literal :integer 2)))))
+         (blocked-rec (castam::eval-core
+                       (cv-bool-case cond-var rec-true rec-false)
+                       (list (castam::make-sem-neutral-var 0))
+                       nil))
+         (projected (castam::project-semantic-record blocked-rec "x"))
+         (projected-copy (castam::project-semantic-record blocked-rec "x"))
+         (projected-other (castam::project-semantic-record blocked-rec "y")))
+    (is (castam::sem-blocked-case-p blocked-rec))
+    (is (castam::sem-neutral-p projected))
+    (is (eq :blocked
+            (castam::sem-neutral-head-kind (castam::sem-neutral-head projected))))
+    ;; Readback produces core-projection over core-case
+    (let ((rb (castam::readback-value projected 1)))
+      (is (castam::core-projection-p rb))
+      (is (string= "x" (castam::core-projection-key rb)))
+      (is (castam::core-case-p (castam::core-projection-object rb))))
+    ;; Conversion compares blocked heads semantically
+    (multiple-value-bind (ok reason)
+        (castam::convert-canonical projected projected-copy)
+      (is (not (null ok)))
+      (is (eq :equal reason)))
+    (multiple-value-bind (ok reason)
+        (castam::convert-canonical projected projected-other)
+      (declare (ignore reason))
+      (is (not ok)))
+    ;; Substitution unblocks the case and reduces the projection
+    (let ((unblocked
+            (castam::kernel-subst-semantic
+             projected 0 (castam::eval-core (cv-bool t) nil nil))))
+      (is (castam::sem-literal-p unblocked))
+      (is (= 1 (castam::sem-literal-value unblocked)))))
+  ;; Blocked case returning a function applied to an argument
+  (let* ((cond-var (castam::make-core-var :index 0))
+         (lam-true (castam::make-core-lam-group
+                    :binders (list (castam::make-core-binder
+                                    :name "n"
+                                    :type (cv-global-term "std:Int")))
+                    :body (castam::make-core-var :index 0)))
+         (lam-false (castam::make-core-lam-group
+                     :binders (list (castam::make-core-binder
+                                     :name "n"
+                                     :type (cv-global-term "std:Int")))
+                     :body (cv-literal :integer 99)))
+         (blocked-fn (castam::eval-core
+                      (cv-bool-case cond-var lam-true lam-false)
+                      (list (castam::make-sem-neutral-var 0))
+                      nil))
+         (applied (castam::apply-semantic-function
+                   blocked-fn
+                   (list (castam::eval-core (cv-literal :integer 7) nil nil)))))
+    (is (castam::sem-neutral-p applied))
+    (is (castam::core-app-group-p (castam::readback-value applied 1)))
+    (let ((unblocked
+            (castam::kernel-subst-semantic
+             applied 0 (castam::eval-core (cv-bool t) nil nil))))
+      (is (castam::sem-literal-p unblocked))
+      (is (= 7 (castam::sem-literal-value unblocked)))))
+  ;; Unsolved meta projected with .x reduces once solved
+  (let* ((cell (castam::make-meta-cell :id 9999 :status :unsolved))
+         (meta (castam::make-sem-meta :cell cell))
+         (projected (castam::project-semantic-record meta "x")))
+    (is (castam::sem-neutral-p projected))
+    (is (eq projected (castam::force-semantic-value projected)))
+    (setf (castam::meta-cell-status cell) :solved
+          (castam::meta-cell-solution-value cell)
+          (castam::make-sem-record-value
+           :entries (list (castam::make-sem-record-entry
+                           :name "x"
+                           :value (castam::eval-core
+                                   (cv-literal :integer 42) nil nil)))))
+    (let ((forced (castam::force-semantic-value projected)))
+      (is (castam::sem-literal-p forced))
+      (is (= 42 (castam::sem-literal-value forced))))))
+
+(test core-check-project-record-from-higher-order-blocked-case
+  ;; Regression for map(xs, f) where f returns a record from an opaque-oracle branch
+  (let ((checked
+          (castam::check-source
+           "Item = { name: String, value: Int }
+Box = { items: List(Item) }
+rewriteItem: Item -> Item
+rewriteItem = item =>
+  if item.name == \"a\" then
+    { name = item.name, value = item.value + 1 }
+  else
+    item
+rewriteBox: Box -> Box
+rewriteBox = box => { items = map(box.items, rewriteItem) }
+checkFirst: () -> Int
+checkFirst = () =>
+  let out = rewriteBox({ items = [{ name = \"a\", value = 1 }] }) in
+  let @[first] = out.items else 0 in
+  first.value")))
+    (is (castam::checked-program-p checked))))

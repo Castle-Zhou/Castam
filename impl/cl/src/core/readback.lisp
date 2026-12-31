@@ -61,6 +61,8 @@
          (make-core-var :index index)))
       ((eq kind :global)
        (make-core-global :id value))
+      ((eq kind :blocked)
+       (readback-value value depth))
       (t
        (error 'core-eval-error
               :kind :invalid-neutral-head

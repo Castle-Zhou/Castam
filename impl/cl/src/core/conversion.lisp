@@ -1046,13 +1046,19 @@
     (return-from %convert-neutral (values nil :head-mismatch)))
   (let ((left-head (sem-neutral-head left))
         (right-head (sem-neutral-head right)))
-    (unless
-        (and
-         (eq (sem-neutral-head-kind left-head)
-             (sem-neutral-head-kind right-head))
-         (equal (sem-neutral-head-value left-head)
-                (sem-neutral-head-value right-head)))
-      (return-from %convert-neutral (values nil :head-mismatch))))
+    (unless (eq (sem-neutral-head-kind left-head)
+                (sem-neutral-head-kind right-head))
+      (return-from %convert-neutral (values nil :head-mismatch)))
+    (if (eq (sem-neutral-head-kind left-head) :blocked)
+        (multiple-value-bind (ok reason)
+            (%convert-canonical (sem-neutral-head-value left-head)
+                                (sem-neutral-head-value right-head)
+                                context)
+          (unless ok
+            (return-from %convert-neutral (values nil reason))))
+        (unless (equal (sem-neutral-head-value left-head)
+                       (sem-neutral-head-value right-head))
+          (return-from %convert-neutral (values nil :head-mismatch)))))
   (let* ((left-spine (sem-neutral-spine left))
          (right-spine (sem-neutral-spine right))
          (variable-types

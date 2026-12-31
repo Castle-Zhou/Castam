@@ -158,6 +158,8 @@
                              (integerp head-value)
                              (>= head-value limit)
                              (not (member head-value allowed-levels)))
+                        (and (eq kind :blocked)
+                             (visit head-value))
                         (some (lambda (frame)
                                 (and (sem-neutral-app-p frame)
                                      (some #'visit
@@ -1063,11 +1065,24 @@
            (values t :equal)
            (values nil :literal-mismatch)))
       ((and (sem-neutral-p left) (sem-neutral-p right))
-       (unless (and (eq (sem-neutral-head-kind (sem-neutral-head left))
-                        (sem-neutral-head-kind (sem-neutral-head right)))
-                    (equal (sem-neutral-head-value (sem-neutral-head left))
-                           (sem-neutral-head-value (sem-neutral-head right))))
-         (return-from unify-elab-values (values nil :head-mismatch)))
+       (let ((left-head (sem-neutral-head left))
+             (right-head (sem-neutral-head right)))
+         (unless (eq (sem-neutral-head-kind left-head)
+                     (sem-neutral-head-kind right-head))
+           (return-from unify-elab-values (values nil :head-mismatch)))
+         (if (eq (sem-neutral-head-kind left-head) :blocked)
+             (multiple-value-bind (ok reason)
+                 (unify-elab-values state
+                                    (sem-neutral-head-value left-head)
+                                    (sem-neutral-head-value right-head)
+                                    context depth span
+                                    :variable-types variable-types)
+               (unless ok
+                 (return-from unify-elab-values
+                   (values nil (or reason :head-mismatch)))))
+             (unless (equal (sem-neutral-head-value left-head)
+                            (sem-neutral-head-value right-head))
+               (return-from unify-elab-values (values nil :head-mismatch)))))
        (let ((left-spine (sem-neutral-spine left))
              (right-spine (sem-neutral-spine right))
              (left-domain-frames

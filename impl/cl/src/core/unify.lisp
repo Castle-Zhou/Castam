@@ -14,6 +14,9 @@
        (let ((head (sem-neutral-head value)))
          (or (and (eq (sem-neutral-head-kind head) :var)
                   (eql (sem-neutral-head-value head) level))
+             (and (eq (sem-neutral-head-kind head) :blocked)
+                  (kernel-semantic-contains-level-p
+                   (sem-neutral-head-value head) level))
              (some (lambda (frame)
                      (cond
                        ((sem-neutral-app-p frame)
