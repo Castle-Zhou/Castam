@@ -23,7 +23,11 @@ Sets = import("std:set")
   RcBlock,
   RcFn,
   CirRcProgram,
-  isStaticallyImmediate
+  isStaticallyImmediate,
+  isPrimitiveCtor,
+  isPrimitiveScrutType,
+  isNatSuccTag,
+  collectRecordArities
 } = import("rc/ast")
 @{ BorrowInfo, fnParamOwnerships } = import("rc/borrow")
 
@@ -44,9 +48,10 @@ AltsConvertRes = choice {
 ReuseCtx = {
   recordArities: Maps.Map(String, Int),
   varTypes: Maps.Map(VarId, CirType),
-  localOwned: Sets.Set(VarId),
   currentLoopOwned: Sets.Set(VarId),
   jpFreeVars: Maps.Map(JpId, Sets.Set(VarId)),
+  enclosingJpFree: Sets.Set(VarId),
+  derivedRoots: Maps.Map(VarId, VarId),
   maxProjSlot: Maps.Map(VarId, Int),
   ctorSlots: List(ActiveSlot),
   recSlots: List(ActiveSlot)
@@ -76,55 +81,29 @@ mkSlotParam = id => {
   ownership = Owned
 }
 
-isPrimUid: String -> Bool
-isPrimUid = uid =>
-  uid == "std:True"
-    || uid == "std:False"
-    || uid == "std:Nat:ctor:Z"
-    || uid == "std:Nat:ctor:S"
-    || uid == "std:Fin:ctor:FZ"
-    || uid == "std:Fin:ctor:FS"
-
-isPrimitiveCtor: (CtorTag, Maybe(String)) -> Bool
-isPrimitiveCtor = (tag, uniqueId) =>
-  let uidPrim = match (uniqueId) {
-    @Some(uid) => isPrimUid(uid),
-    @None => False
-  } in
-  let tagPrim = match (tag) {
-    @StrTag(s) => isPrimUid(s),
-    _ => False
-  } in
-  uidPrim || tagPrim
-
-isPrimitiveScrutType: CirType -> Bool
-isPrimitiveScrutType =
-  @TyBool | @TyNatPrim | @TyFinPrim => True
-  <| _ => False
-
 isNatPrimType: CirType -> Bool
 isNatPrimType = @TyNatPrim => True <| _ => False
 
-isNatSuccAlt: (CirAlt, Bool) -> Bool
-isNatSuccAlt = (alt, scrutIsNatPrim) =>
-  alt.uniqueId == Some("std:Nat:ctor:S")
-    || match (alt.tag) {
-      @StrTag(s) => s == "std:Nat:ctor:S",
-      _ => False
-    }
-    || scrutIsNatPrim && alt.ctorName == Some("S")
+resolveDerivedRoot: (Maps.Map(VarId, VarId), VarId) -> VarId
+resolveDerivedRoot = (roots, varId) =>
+  let @Some(root) = Maps.lookup(roots, varId) else varId in
+  root
 
-collectRecordArities: (List(LayoutDef), Maps.Map(String, Int)) ->
-  Maps.Map(String, Int)
-collectRecordArities <- (layouts, acc) =>
-  match (layouts) {
+insertDerivedBinders: (
+  List(CirParam),
+  Maybe(VarId),
+  Maps.Map(VarId, VarId)
+) -> Maps.Map(VarId, VarId)
+insertDerivedBinders <- (binders, rootOpt, acc) =>
+  let @Some(root) = rootOpt else acc in
+  match (binders) {
     @[] => acc,
-    @[layout, ...rest] =>
-      let nextAcc = match (layout) {
-        @RecordLayout(id, fields) => Maps.insert(acc, id, listLenInt(fields)),
-        _ => acc
-      } in
-      collectRecordArities(rest, nextAcc)
+    @[b, ...rest] =>
+      let nextAcc = if isStaticallyImmediate(b.ty) then
+        acc
+      else
+        Maps.insert(acc, b.id, root) in
+      insertDerivedBinders(rest, rootOpt, nextAcc)
   }
 
 // Compute maximum existing VarId in a CirFn so fresh reset slot IDs never collide
@@ -257,9 +236,40 @@ mutual {
     }
 }
 
-varUsedInBlock: (VarId, CirBlock, Maps.Map(JpId, Sets.Set(VarId))) -> Bool
-varUsedInBlock = (varId, block, jpFreeVars) =>
-  Sets.member(blockUsedVars(block, jpFreeVars), varId)
+hasCapturedDerivedInSet: (
+  VarId,
+  Sets.Set(VarId),
+  Sets.Set(VarId),
+  Maps.Map(VarId, VarId)
+) -> Bool
+hasCapturedDerivedInSet = (rootVar, usedVars, enclosingJpFree, derivedRoots) =>
+  Maps.foldEntries(
+    derivedRoots,
+    False,
+    (found, entry) =>
+      found
+        || (entry.second == rootVar
+          && Sets.member(enclosingJpFree, entry.first)
+          && Sets.member(usedVars, entry.first))
+  )
+
+varUsedOrCapturedInBlock: (
+  VarId,
+  CirBlock,
+  Maps.Map(JpId, Sets.Set(VarId)),
+  Sets.Set(VarId),
+  Maps.Map(VarId, VarId)
+) -> Bool
+varUsedOrCapturedInBlock = (
+  varId,
+  block,
+  jpFreeVars,
+  enclosingJpFree,
+  derivedRoots
+) =>
+  let used = blockUsedVars(block, jpFreeVars) in
+  Sets.member(used, varId)
+    || hasCapturedDerivedInSet(varId, used, enclosingJpFree, derivedRoots)
 
 // Active reuse-slot list helpers
 
@@ -468,18 +478,27 @@ mutual {
     match (alts) {
       @[] => MkAltsConvertRes([], nextVar),
       @[alt, ...rest] =>
-        let natSucc = isNatSuccAlt(alt, scrutIsNat) in
+        let natSucc = isNatSuccTag(
+          alt.tag,
+          alt.ctorName,
+          alt.uniqueId,
+          scrutIsNat
+        ) in
         let binderOwnership = if natSucc then Owned else Borrowed in
         let rcBinders = map(alt.binders, b => toRcParam(b, binderOwnership)) in
         let altVarTypes = insertParamTypes(alt.binders, ctx.varTypes) in
-        let altLocalOwned = if natSucc then
-          insertParamIds(alt.binders, ctx.localOwned)
-        else
-          ctx.localOwned in
         let altLoopOwned = if natSucc then
           insertParamIds(alt.binders, ctx.currentLoopOwned)
         else
           ctx.currentLoopOwned in
+        let scrutRoot = match (scrutVar) {
+          @Some(v) => Some(resolveDerivedRoot(ctx.derivedRoots, v)),
+          @None => None
+        } in
+        let altDerivedRoots = if natSucc then
+          ctx.derivedRoots
+        else
+          insertDerivedBinders(alt.binders, scrutRoot, ctx.derivedRoots) in
         let k = listLenInt(alt.binders) in
         let resetVar = match (scrutVar) {
           @Some(x) =>
@@ -489,7 +508,13 @@ mutual {
               && Sets.member(ctx.currentLoopOwned, x)
               && !isStaticallyImmediate(varTypeOf(ctx.varTypes, x))
               && !hasSlotWithArity(ctx.ctorSlots, k)
-              && !varUsedInBlock(x, alt.body, ctx.jpFreeVars)
+              && !varUsedOrCapturedInBlock(
+                x,
+                alt.body,
+                ctx.jpFreeVars,
+                ctx.enclosingJpFree,
+                ctx.derivedRoots
+              )
               && hasMatchingCtorInRegion(alt.body, k)
             then
               Some(x)
@@ -503,8 +528,8 @@ mutual {
             let bodyCtx: ReuseCtx = {
               ...ctx,
               varTypes = altVarTypes,
-              localOwned = Sets.delete(altLocalOwned, x),
               currentLoopOwned = Sets.delete(altLoopOwned, x),
+              derivedRoots = altDerivedRoots,
               ctorSlots = [
                 { slotVar = slotId, expectedSlots = k },
                 ...ctx.ctorSlots
@@ -523,8 +548,8 @@ mutual {
             let bodyCtx: ReuseCtx = {
               ...ctx,
               varTypes = altVarTypes,
-              localOwned = altLocalOwned,
-              currentLoopOwned = altLoopOwned
+              currentLoopOwned = altLoopOwned,
+              derivedRoots = altDerivedRoots
             } in
             convertBlock(bodyCtx, alt.body, nextVar)
         } in
@@ -555,7 +580,19 @@ mutual {
         match (expr) {
           @EProj(obj, slot, key) =>
             let rcParam = toRcParam(param, Borrowed) in
-            let projRes = match (obj) {
+            let nextDerivedRoots = if isStaticallyImmediate(param.ty) then
+              ctx.derivedRoots
+            else
+              match (obj) {
+                @AVar(objId) =>
+                  Maps.insert(
+                    ctx.derivedRoots,
+                    param.id,
+                    resolveDerivedRoot(ctx.derivedRoots, objId)
+                  ),
+                @ALit(_) => ctx.derivedRoots
+              } in
+            match (obj) {
               @AVar(r) =>
                 let prevMax = match (Maps.lookup(ctx.maxProjSlot, r)) {
                   @Some(m) => m,
@@ -566,7 +603,13 @@ mutual {
                 let rTy = varTypeOf(ctx.varTypes, r) in
                 let canResetRec = Sets.member(ctx.currentLoopOwned, r)
                   && !isStaticallyImmediate(rTy)
-                  && !varUsedInBlock(r, next, ctx.jpFreeVars) in
+                  && !varUsedOrCapturedInBlock(
+                    r,
+                    next,
+                    ctx.jpFreeVars,
+                    ctx.enclosingJpFree,
+                    nextDerivedRoots
+                  ) in
                 let recArity = if canResetRec then
                   findMatchingRecArityInRegion(
                     next,
@@ -582,8 +625,8 @@ mutual {
                     let nextCtx: ReuseCtx = {
                       ...ctx,
                       varTypes = nextVarTypes,
-                      localOwned = Sets.delete(ctx.localOwned, r),
                       currentLoopOwned = Sets.delete(ctx.currentLoopOwned, r),
+                      derivedRoots = nextDerivedRoots,
                       maxProjSlot = nextMaxProj,
                       recSlots = [
                         { slotVar = slotId, expectedSlots = k },
@@ -607,6 +650,7 @@ mutual {
                     let nextCtx: ReuseCtx = {
                       ...ctx,
                       varTypes = nextVarTypes,
+                      derivedRoots = nextDerivedRoots,
                       maxProjSlot = nextMaxProj
                     } in
                     let @MkBlockConvertRes(nextRc, nv) = convertBlock(
@@ -614,21 +658,29 @@ mutual {
                       next,
                       nextVar
                     ) in
-                    MkBlockConvertRes(RLet(rcParam, RProj(obj, slot, key), nextRc), nv)
+                    MkBlockConvertRes(
+                      RLet(rcParam, RProj(obj, slot, key), nextRc),
+                      nv
+                    )
                 },
               @ALit(_) =>
-                let nextCtx: ReuseCtx = { ...ctx, varTypes = nextVarTypes } in
+                let nextCtx: ReuseCtx = {
+                  ...ctx,
+                  varTypes = nextVarTypes,
+                  derivedRoots = nextDerivedRoots
+                } in
                 let @MkBlockConvertRes(nextRc, nv) = convertBlock(
                   nextCtx,
                   next,
                   nextVar
                 ) in
-                MkBlockConvertRes(RLet(rcParam, RProj(obj, slot, key), nextRc), nv)
-            } in
-            projRes,
+                MkBlockConvertRes(
+                  RLet(rcParam, RProj(obj, slot, key), nextRc),
+                  nv
+                )
+            },
           @EMakeCtor(tag, name, uniqueId, args) =>
             let rcParam = toRcParam(param, Owned) in
-            let nextOwned = Sets.insert(ctx.localOwned, param.id) in
             let nextLoop = Sets.insert(ctx.currentLoopOwned, param.id) in
             let slotMatch = if isPrimitiveCtor(tag, uniqueId) then
               None
@@ -639,7 +691,6 @@ mutual {
                 let nextCtx: ReuseCtx = {
                   ...ctx,
                   varTypes = nextVarTypes,
-                  localOwned = nextOwned,
                   currentLoopOwned = nextLoop,
                   ctorSlots = restCtorSlots
                 } in
@@ -660,7 +711,6 @@ mutual {
                 let nextCtx: ReuseCtx = {
                   ...ctx,
                   varTypes = nextVarTypes,
-                  localOwned = nextOwned,
                   currentLoopOwned = nextLoop
                 } in
                 let @MkBlockConvertRes(nextRc, nv) = convertBlock(
@@ -675,14 +725,12 @@ mutual {
             },
           @EMakeRecord(args) =>
             let rcParam = toRcParam(param, Owned) in
-            let nextOwned = Sets.insert(ctx.localOwned, param.id) in
             let nextLoop = Sets.insert(ctx.currentLoopOwned, param.id) in
             match (takeMatchingSlot(ctx.recSlots, listLenInt(args))) {
               @Some(@MkTakeSlot(slotVar, restRecSlots)) =>
                 let nextCtx: ReuseCtx = {
                   ...ctx,
                   varTypes = nextVarTypes,
-                  localOwned = nextOwned,
                   currentLoopOwned = nextLoop,
                   recSlots = restRecSlots
                 } in
@@ -699,7 +747,6 @@ mutual {
                 let nextCtx: ReuseCtx = {
                   ...ctx,
                   varTypes = nextVarTypes,
-                  localOwned = nextOwned,
                   currentLoopOwned = nextLoop
                 } in
                 let @MkBlockConvertRes(nextRc, nv) = convertBlock(
@@ -713,15 +760,6 @@ mutual {
             let rcParam = toRcParam(param, Owned) in
             let rcExpr = convertPlainExpr(expr) in
             // Exclude borrowed aliases, literals, and immortal globals from resettable ownership
-            let nextOwned = match (expr) {
-              @EAtom(@AVar(src)) =>
-                if Sets.member(ctx.localOwned, src) then
-                  Sets.insert(ctx.localOwned, param.id)
-                else
-                  ctx.localOwned,
-              @EAtom(@ALit(_)) | @EGlobalGet(_) => ctx.localOwned,
-              _ => Sets.insert(ctx.localOwned, param.id)
-            } in
             let nextLoop = match (expr) {
               @EAtom(@AVar(src)) =>
                 if Sets.member(ctx.currentLoopOwned, src) then
@@ -734,7 +772,6 @@ mutual {
             let nextCtx: ReuseCtx = {
               ...ctx,
               varTypes = nextVarTypes,
-              localOwned = nextOwned,
               currentLoopOwned = nextLoop
             } in
             let @MkBlockConvertRes(nextRc, nv) = convertBlock(
@@ -753,11 +790,11 @@ mutual {
           blockUsedVars(jpBody, ctx.jpFreeVars),
           params
         ) in
+        let nextEnclosingFree = Sets.union(ctx.enclosingJpFree, jpFree) in
         let paramIdSet = insertParamIds(params, Sets.empty()) in
         let bodyCtx: ReuseCtx = {
           ...ctx,
           varTypes = insertParamTypes(params, ctx.varTypes),
-          localOwned = Sets.union(ctx.localOwned, paramIdSet),
           currentLoopOwned = if isLoop then
             paramIdSet
           else
@@ -766,6 +803,10 @@ mutual {
             Maps.insert(ctx.jpFreeVars, jpId, jpFree)
           else
             ctx.jpFreeVars,
+          enclosingJpFree = if isLoop then
+            nextEnclosingFree
+          else
+            ctx.enclosingJpFree,
           ctorSlots = [],
           recSlots = []
         } in
@@ -777,6 +818,7 @@ mutual {
         let nextCtx: ReuseCtx = {
           ...ctx,
           jpFreeVars = Maps.insert(ctx.jpFreeVars, jpId, jpFree),
+          enclosingJpFree = nextEnclosingFree,
           ctorSlots = [],
           recSlots = []
         } in
@@ -841,9 +883,10 @@ convertFn = (borrowInfo, recordArities, fn) =>
   let ctx: ReuseCtx = {
     recordArities = recordArities,
     varTypes = initTypes,
-    localOwned = initOwned,
     currentLoopOwned = initOwned,
     jpFreeVars = Maps.empty(),
+    enclosingJpFree = Sets.empty(),
+    derivedRoots = Maps.empty(),
     maxProjSlot = Maps.empty(),
     ctorSlots = [],
     recSlots = []

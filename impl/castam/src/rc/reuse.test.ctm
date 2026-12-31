@@ -726,9 +726,56 @@ testNoReuseAcrossAnyJoinDecl = test(
         )
       )
     ) in
+    let recLoopJoin = mkFn(
+      "recLoopJoin",
+      [mkRecordParam(0, "r")],
+      TyRecord(None),
+      BLet(
+        mkIntParam(1, "x"),
+        EProj(AVar(0), 0, Some("x")),
+        BLet(
+          mkIntParam(2, "y"),
+          EProj(AVar(0), 1, Some("y")),
+          BJoinDecl(
+            0,
+            True,
+            [mkIntParam(3, "n")],
+            BLet(
+              mkRecordParam(4, "r2"),
+              EMakeRecord([AVar(1), AVar(2)]),
+              BLet(
+                mkParam(5, "done", TyBool),
+                EOracleCall("std:eqInt", [AVar(3), ALit(LitInt(0))]),
+                BCase(
+                  AVar(5),
+                  [
+                    {
+                      tag = StrTag("std:True"),
+                      ctorName = Some("True"),
+                      uniqueId = Some("std:True"),
+                      binders = [],
+                      body = BReturn(AVar(4))
+                    },
+                    {
+                      tag = StrTag("std:False"),
+                      ctorName = Some("False"),
+                      uniqueId = Some("std:False"),
+                      binders = [],
+                      body = BJump(0, [ALit(LitInt(0))])
+                    }
+                  ],
+                  None
+                )
+              )
+            ),
+            BJump(0, [AVar(1)])
+          )
+        )
+      )
+    ) in
     let prog = mkProgram(
       [],
-      [ctorNonLoopJoin, ctorLoopJoin, recNonLoopJoin],
+      [ctorNonLoopJoin, ctorLoopJoin, recNonLoopJoin, recLoopJoin],
       Some("ctorNonLoopJoin")
     ) in
     let rcProg = runReuseAllOwned(prog) in
@@ -738,17 +785,22 @@ testNoReuseAcrossAnyJoinDecl = test(
       else expectEq("missing", "ctorLoopJoin") in
     let @Some(f3) = findRcFn(rcProg.fns, "recNonLoopJoin")
       else expectEq("missing", "recNonLoopJoin") in
+    let @Some(f4) = findRcFn(rcProg.fns, "recLoopJoin")
+      else expectEq("missing", "recLoopJoin") in
     expectAll([
       expectValidRc(rcProg),
       expectTrue(firstParamOwned(f1)),
       expectTrue(firstParamOwned(f2)),
       expectTrue(firstParamOwned(f3)),
+      expectTrue(firstParamOwned(f4)),
       expectEq(countExprBlock(f1.body, isResetExpr), 0),
       expectEq(countExprBlock(f1.body, isReuseExpr), 0),
       expectEq(countExprBlock(f2.body, isResetExpr), 0),
       expectEq(countExprBlock(f2.body, isReuseExpr), 0),
       expectEq(countExprBlock(f3.body, isResetRecordExpr), 0),
-      expectEq(countExprBlock(f3.body, isReuseRecordExpr), 0)
+      expectEq(countExprBlock(f3.body, isReuseRecordExpr), 0),
+      expectEq(countExprBlock(f4.body, isResetRecordExpr), 0),
+      expectEq(countExprBlock(f4.body, isReuseRecordExpr), 0)
     ])
 )
 
@@ -997,6 +1049,295 @@ testPrimitiveCasesExcludedAndNatSuccOwned = test(
     ])
 )
 
+testSiblingBranchSlotClearing: Test
+testSiblingBranchSlotClearing = test(
+  "active ctor and record slots are cleared across BJoinDecl in sibling branch jpBody and next",
+  () =>
+    let ctorSiblingFn = mkFn(
+      "ctorSiblingJoin",
+      [mkChoiceParam(0, "xs"), mkParam(1, "flag", TyBool)],
+      TyChoice(None),
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = IntTag(0),
+            ctorName = Some("Cons"),
+            uniqueId = Some("std:List:Cons"),
+            binders = [mkIntParam(2, "h"), mkChoiceParam(3, "t")],
+            body = BCase(
+              AVar(1),
+              [
+                {
+                  tag = StrTag("std:True"),
+                  ctorName = Some("True"),
+                  uniqueId = Some("std:True"),
+                  binders = [],
+                  body = BLet(
+                    mkChoiceParam(4, "c1"),
+                    EMakeCtor(
+                      IntTag(0),
+                      Some("Cons"),
+                      Some("std:List:Cons"),
+                      [AVar(2), AVar(3)]
+                    ),
+                    BReturn(AVar(4))
+                  )
+                },
+                {
+                  tag = StrTag("std:False"),
+                  ctorName = Some("False"),
+                  uniqueId = Some("std:False"),
+                  binders = [],
+                  body = BJoinDecl(
+                    0,
+                    False,
+                    [mkChoiceParam(5, "arg")],
+                    BLet(
+                      mkChoiceParam(6, "cJp"),
+                      EMakeCtor(
+                        IntTag(0),
+                        Some("Cons"),
+                        Some("std:List:Cons"),
+                        [AVar(2), AVar(5)]
+                      ),
+                      BReturn(AVar(6))
+                    ),
+                    BLet(
+                      mkChoiceParam(7, "cNext"),
+                      EMakeCtor(
+                        IntTag(0),
+                        Some("Cons"),
+                        Some("std:List:Cons"),
+                        [ALit(LitInt(0)), AVar(3)]
+                      ),
+                      BJump(0, [AVar(7)])
+                    )
+                  )
+                }
+              ],
+              None
+            )
+          }
+        ],
+        None
+      )
+    ) in
+    let recSiblingFn = mkFn(
+      "recSiblingJoin",
+      [mkRecordParam(0, "r"), mkParam(1, "flag", TyBool)],
+      TyRecord(None),
+      BLet(
+        mkIntParam(2, "x"),
+        EProj(AVar(0), 0, Some("x")),
+        BLet(
+          mkIntParam(3, "y"),
+          EProj(AVar(0), 1, Some("y")),
+          BCase(
+            AVar(1),
+            [
+              {
+                tag = StrTag("std:True"),
+                ctorName = Some("True"),
+                uniqueId = Some("std:True"),
+                binders = [],
+                body = BLet(
+                  mkRecordParam(4, "r1"),
+                  EMakeRecord([AVar(2), AVar(3)]),
+                  BReturn(AVar(4))
+                )
+              },
+              {
+                tag = StrTag("std:False"),
+                ctorName = Some("False"),
+                uniqueId = Some("std:False"),
+                binders = [],
+                body = BJoinDecl(
+                  0,
+                  False,
+                  [mkRecordParam(5, "arg")],
+                  BLet(
+                    mkRecordParam(6, "rJp"),
+                    EMakeRecord([AVar(2), AVar(5)]),
+                    BReturn(AVar(6))
+                  ),
+                  BLet(
+                    mkRecordParam(7, "rNext"),
+                    EMakeRecord([ALit(LitInt(0)), AVar(3)]),
+                    BJump(0, [AVar(7)])
+                  )
+                )
+              }
+            ],
+            None
+          )
+        )
+      )
+    ) in
+    let rcProg = runReuseAllOwned(
+      mkProgram([], [ctorSiblingFn, recSiblingFn], Some("ctorSiblingJoin"))
+    ) in
+    let @Some(fCtor) = findRcFn(rcProg.fns, "ctorSiblingJoin")
+      else expectEq("missing", "ctorSiblingJoin") in
+    let @Some(fRec) = findRcFn(rcProg.fns, "recSiblingJoin")
+      else expectEq("missing", "recSiblingJoin") in
+    expectAll([
+      expectValidRc(rcProg),
+      expectEq(countExprBlock(fCtor.body, hasResetFor(0, 2)), 1),
+      expectEq(countExprBlock(fCtor.body, isReuseExpr), 1),
+      expectEq(countExprBlock(fCtor.body, isMakeCtorExpr), 2),
+      expectEq(countExprBlock(fRec.body, hasResetRecordFor(0, 2)), 1),
+      expectEq(countExprBlock(fRec.body, isReuseRecordExpr), 1),
+      expectEq(countExprBlock(fRec.body, isMakeRecordExpr), 2)
+    ])
+)
+
+testJpFreeVarsDerivedBorrowNoReset: Test
+testJpFreeVarsDerivedBorrowNoReset = test(
+  "derived borrow captured in enclosing BJoinDecl jpFreeVars skips guaranteed-miss reset",
+  () =>
+    let directProjJpFn = mkFn(
+      "directProjJp",
+      [mkRecordParam(0, "r")],
+      TyString,
+      BLet(
+        mkParam(1, "d", TyString),
+        EProj(AVar(0), 0, None),
+        BJoinDecl(
+          0,
+          False,
+          [mkRecordParam(2, "rec")],
+          BReturn(AVar(1)),
+          BLet(
+            mkIntParam(3, "d2"),
+            EProj(AVar(0), 1, None),
+            BLet(
+              mkRecordParam(4, "built"),
+              EMakeRecord([AVar(3), ALit(LitInt(1))]),
+              BJump(0, [AVar(4)])
+            )
+          )
+        )
+      )
+    ) in
+    let multiHopProjJpFn = mkFn(
+      "multiHopProjJp",
+      [mkRecordParam(0, "outer")],
+      TyString,
+      BLet(
+        mkRecordParam(1, "inner"),
+        EProj(AVar(0), 0, None),
+        BLet(
+          mkParam(2, "leaf", TyString),
+          EProj(AVar(1), 0, None),
+          BJoinDecl(
+            0,
+            False,
+            [mkRecordParam(3, "rec")],
+            BReturn(AVar(2)),
+            BLet(
+              mkIntParam(4, "tag"),
+              EProj(AVar(0), 1, None),
+              BLet(
+                mkRecordParam(5, "built"),
+                EMakeRecord([AVar(4), ALit(LitInt(2))]),
+                BJump(0, [AVar(5)])
+              )
+            )
+          )
+        )
+      )
+    ) in
+    let ctorDerivedJpFn = mkFn(
+      "ctorDerivedJp",
+      [mkChoiceParam(0, "xs")],
+      TyString,
+      BLet(
+        mkParam(1, "d", TyString),
+        EProj(AVar(0), 0, None),
+        BJoinDecl(
+          0,
+          False,
+          [mkChoiceParam(2, "c")],
+          BReturn(AVar(1)),
+          BCase(
+            AVar(0),
+            [
+              {
+                tag = IntTag(0),
+                ctorName = Some("Cons"),
+                uniqueId = Some("std:List:Cons"),
+                binders = [mkParam(3, "h", TyString), mkChoiceParam(4, "t")],
+                body = BLet(
+                  mkChoiceParam(5, "rebuilt"),
+                  EMakeCtor(
+                    IntTag(0),
+                    Some("Cons"),
+                    Some("std:List:Cons"),
+                    [AVar(3), AVar(4)]
+                  ),
+                  BJump(0, [AVar(5)])
+                )
+              }
+            ],
+            None
+          )
+        )
+      )
+    ) in
+    // Immediate derived projection (TyBool) does not pin root, so reset still fires
+    let immProjJpFn = mkFn(
+      "immProjJp",
+      [mkRecordParam(0, "r")],
+      TyBool,
+      BLet(
+        mkParam(1, "flag", TyBool),
+        EProj(AVar(0), 0, None),
+        BJoinDecl(
+          0,
+          False,
+          [mkRecordParam(2, "rec")],
+          BReturn(AVar(1)),
+          BLet(
+            mkIntParam(3, "d2"),
+            EProj(AVar(0), 1, None),
+            BLet(
+              mkRecordParam(4, "built"),
+              EMakeRecord([AVar(3), ALit(LitInt(1))]),
+              BJump(0, [AVar(4)])
+            )
+          )
+        )
+      )
+    ) in
+    let rcProg = runReuseAllOwned(
+      mkProgram(
+        [],
+        [directProjJpFn, multiHopProjJpFn, ctorDerivedJpFn, immProjJpFn],
+        Some("directProjJp")
+      )
+    ) in
+    let @Some(f1) = findRcFn(rcProg.fns, "directProjJp")
+      else expectEq("missing", "directProjJp") in
+    let @Some(f2) = findRcFn(rcProg.fns, "multiHopProjJp")
+      else expectEq("missing", "multiHopProjJp") in
+    let @Some(f3) = findRcFn(rcProg.fns, "ctorDerivedJp")
+      else expectEq("missing", "ctorDerivedJp") in
+    let @Some(f4) = findRcFn(rcProg.fns, "immProjJp")
+      else expectEq("missing", "immProjJp") in
+    expectAll([
+      expectValidRc(rcProg),
+      expectEq(countExprBlock(f1.body, isResetRecordExpr), 0),
+      expectEq(countExprBlock(f1.body, isReuseRecordExpr), 0),
+      expectEq(countExprBlock(f2.body, isResetRecordExpr), 0),
+      expectEq(countExprBlock(f2.body, isReuseRecordExpr), 0),
+      expectEq(countExprBlock(f3.body, isResetExpr), 0),
+      expectEq(countExprBlock(f3.body, isReuseExpr), 0),
+      expectEq(countExprBlock(f4.body, hasResetRecordFor(0, 2)), 1),
+      expectEq(countExprBlock(f4.body, isReuseRecordExpr), 1)
+    ])
+)
+
 tests: List(Test)
 tests = [
   suite(
@@ -1007,6 +1348,8 @@ tests = [
       testRecordGuardExclusions,
       testLoopOuterVarNotReset,
       testNoReuseAcrossAnyJoinDecl,
+      testSiblingBranchSlotClearing,
+      testJpFreeVarsDerivedBorrowNoReset,
       testExclusiveBranchesAndSequentialLinearity,
       testPrimitiveCasesExcludedAndNatSuccOwned
     ]

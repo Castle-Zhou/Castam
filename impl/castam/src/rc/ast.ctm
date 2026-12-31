@@ -1,3 +1,4 @@
+Maps = import("std:map")
 import("utils/sexpr")
 import impl "utils/sexpr"
 @{
@@ -120,7 +121,7 @@ isStaticallyImmediate =
   @TyUnit => True
   <| @TyBool => True
   <| @TyChar => True
-  <| @TyFinPrim => True
+  <| @TyFinPrim => False
   <| @TyErased => True
   <| @TyScalar(kind) =>
     match (kind) {
@@ -130,8 +131,8 @@ isStaticallyImmediate =
       @SUInt8 => True,
       @SUInt16 => True,
       @SUInt32 => True,
-      @SFloat32 => True,
-      @SFloat64 => True,
+      @SFloat32 => False,
+      @SFloat64 => False,
       @SInt64 => False,
       @SUInt64 => False
     }
@@ -146,6 +147,67 @@ isStaticallyImmediate =
   <| @TyNewtype(_) => False
   <| @TyPoly => False
   <| @TyUnknown => False
+
+// Shared primitive constructor and record arity helpers across RC passes
+
+isPrimUid: String -> Bool
+isPrimUid = uid =>
+  uid == "std:True"
+    || uid == "std:False"
+    || uid == "std:Nat:ctor:Z"
+    || uid == "std:Nat:ctor:S"
+    || uid == "std:Fin:ctor:FZ"
+    || uid == "std:Fin:ctor:FS"
+
+matchesPrimTag: (String, CtorTag, Maybe(String)) -> Bool
+matchesPrimTag = (expectedUid, tag, uniqueId) =>
+  uniqueId == Some(expectedUid)
+    || match (tag) {
+      @StrTag(s) => s == expectedUid,
+      _ => False
+    }
+
+isPrimitiveCtor: (CtorTag, Maybe(String)) -> Bool
+isPrimitiveCtor = (tag, uniqueId) =>
+  let uidPrim = match (uniqueId) {
+    @Some(uid) => isPrimUid(uid),
+    @None => False
+  } in
+  let tagPrim = match (tag) {
+    @StrTag(s) => isPrimUid(s),
+    _ => False
+  } in
+  uidPrim || tagPrim
+
+isPrimitiveScrutType: CirType -> Bool
+isPrimitiveScrutType =
+  @TyBool | @TyNatPrim | @TyFinPrim => True
+  <| _ => False
+
+isNatSuccTag: (CtorTag, Maybe(String), Maybe(String), Bool) -> Bool
+isNatSuccTag = (tag, ctorName, uniqueId, scrutIsNatPrim) =>
+  matchesPrimTag("std:Nat:ctor:S", tag, uniqueId)
+    || scrutIsNatPrim
+      && uniqueId == None
+      && ctorName == Some("S")
+      && match (tag) {
+        @StrTag(s) => s == "S",
+        _ => True
+      }
+
+collectRecordArities: (List(LayoutDef), Maps.Map(String, Int)) ->
+  Maps.Map(String, Int)
+collectRecordArities <- (layouts, acc) =>
+  match (layouts) {
+    @[] => acc,
+    @[layout, ...rest] =>
+      let nextAcc = match (layout) {
+        @RecordLayout(id, fields) =>
+          Maps.insert(acc, id, natToInt(lengthList(fields))),
+        _ => acc
+      } in
+      collectRecordArities(rest, nextAcc)
+  }
 
 // Local S-expr helpers for reused erased/ast types to avoid orphan instances
 
@@ -438,5 +500,11 @@ export {
   RcBlock,
   RcFn,
   CirRcProgram,
-  isStaticallyImmediate
+  isStaticallyImmediate,
+  isPrimUid,
+  matchesPrimTag,
+  isPrimitiveCtor,
+  isPrimitiveScrutType,
+  isNatSuccTag,
+  collectRecordArities
 }

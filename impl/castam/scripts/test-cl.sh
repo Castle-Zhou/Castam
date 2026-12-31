@@ -49,15 +49,18 @@ cleanup() {
   fi
   rm -rf "$tmp_dir"
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM HUP
 
-# Resolve target test files, module root, and generate a combined Castam test runner
-runner_ctm=$(python3 - "$target" "$$" <<'PY'
+# Resolve target test files, module root, and generate batched Castam test runners
+runner_ctm=$(python3 - "$target" "$$" "$tmp_dir" "${CASTAM_TEST_CL_BATCH_SIZE:-3}" <<'PY'
+import json
 import os
 import sys
 
 target = os.path.abspath(sys.argv[1])
 pid = sys.argv[2]
+tmp_dir = sys.argv[3]
+batch_size = max(1, int(sys.argv[4]))
 
 skip_dirs = {"dist", "node_modules", "_build"}
 
@@ -75,7 +78,6 @@ def find_project_root(start_dir):
 
 if os.path.isfile(target):
     files = [target]
-    base_dir = os.path.dirname(target)
 else:
     files = []
     for root, dirs, names in os.walk(target):
@@ -84,7 +86,6 @@ else:
             if name.endswith(".test.ctm"):
                 files.append(os.path.join(root, name))
     files.sort()
-    base_dir = target
 
 if not files:
     sys.stderr.write(f"no *.test.ctm files found: {target}\n")
@@ -96,19 +97,20 @@ if mod_root is None or not all(os.path.commonpath([mod_root, f]) == mod_root for
 
 runner_path = os.path.join(mod_root, f"__test_cl_runner_{pid}.ctm")
 
-imports = []
-suite_entries = []
-for idx, f in enumerate(files):
-    rel = os.path.relpath(f, mod_root).replace(os.sep, "/")
-    if not rel.endswith(".ctm"):
-        sys.stderr.write(f"unexpected test file extension: {f}\n")
-        sys.exit(1)
-    mod_name = rel[:-4]
-    alias = f"T{idx}"
-    imports.append(f'{alias} = import("{mod_name}")')
-    suite_entries.append(f"  {alias}.tests")
+def write_batch(batch_idx, batch_files):
+    imports = []
+    suite_entries = []
+    for idx, f in enumerate(batch_files):
+        rel = os.path.relpath(f, mod_root).replace(os.sep, "/")
+        if not rel.endswith(".ctm"):
+            sys.stderr.write(f"unexpected test file extension: {f}\n")
+            sys.exit(1)
+        mod_name = rel[:-4]
+        alias = f"T{idx}"
+        imports.append(f"{alias} = import({json.dumps(mod_name, ensure_ascii=False)})")
+        suite_entries.append(f"  {alias}.tests")
 
-runner_src = f"""Strings = import("std:string")
+    runner_src = f"""Strings = import("std:string")
 @{{ Test, TestResult }} = import("std:test")
 {chr(10).join(imports)}
 
@@ -221,9 +223,12 @@ main = w =>
   else
     os.exitWithCode(world, 1, r2.io)
 """
+    batch_path = os.path.join(tmp_dir, f"batch_{batch_idx:04d}.ctm")
+    with open(batch_path, "w", encoding="utf-8") as fh:
+        fh.write(runner_src)
 
-with open(runner_path, "w", encoding="utf-8") as fh:
-    fh.write(runner_src)
+for batch_idx, start in enumerate(range(0, len(files), batch_size)):
+    write_batch(batch_idx, files[start:start + batch_size])
 
 print(runner_path)
 PY
@@ -231,17 +236,88 @@ PY
 
 sexp_file="$tmp_dir/tests.sexp"
 lisp_file="$tmp_dir/tests.lisp"
+out_file="$tmp_dir/batch.out"
 
-"$castam_bin" export-erased "$runner_ctm" --out "$sexp_file"
+batch_count=0
+for b in "$tmp_dir"/batch_*.ctm; do
+  batch_count=$((batch_count + 1))
+done
 
-if [ -x "$cir_bin" ]; then
-  "$cir_bin" emit-cl "$sexp_file" -o "$lisp_file"
-else
-  "$castam_bin" run "$repo_root/impl/castam/src/main.ctm" -- emit-cl "$sexp_file" -o "$lisp_file"
+run_one_batch() {
+  batch_src=$1
+  rm -f "$sexp_file" "$lisp_file"
+  cp "$batch_src" "$runner_ctm" &&
+  "$castam_bin" export-erased "$runner_ctm" --out "$sexp_file" &&
+  if [ -x "$cir_bin" ]; then
+    "$cir_bin" emit-cl "$sexp_file" -o "$lisp_file"
+  else
+    "$castam_bin" run "$repo_root/impl/castam/src/main.ctm" -- emit-cl "$sexp_file" -o "$lisp_file"
+  fi &&
+  if [ -n "$filter" ]; then
+    "$run_cl" "$lisp_file" -- "$filter"
+  else
+    "$run_cl" "$lisp_file"
+  fi
+}
+
+if [ "$batch_count" -eq 1 ]; then
+  run_one_batch "$tmp_dir/batch_0000.ctm"
+  exit 0
 fi
 
-if [ -n "$filter" ]; then
-  "$run_cl" "$lisp_file" -- "$filter"
-else
-  "$run_cl" "$lisp_file"
+total_passed=0
+total_failed=0
+total_skipped=0
+abnormal_fail=0
+
+for batch_src in "$tmp_dir"/batch_*.ctm; do
+  set +e
+  run_one_batch "$batch_src" >"$out_file"
+  status=$?
+  set -e
+
+  python3 - "$out_file" "$tmp_dir/parsed.txt" <<'PY'
+import re
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    lines = fh.read().splitlines()
+
+if lines:
+    m = re.fullmatch(r"(\d+) passed, (\d+) failed, (\d+) skipped", lines[-1])
+else:
+    m = None
+
+if m:
+    body = lines[:-1]
+    if body and body[-1] == "":
+        body = body[:-1]
+    for line in body:
+        print(line)
+    summary = f"ok {m.group(1)} {m.group(2)} {m.group(3)}\n"
+else:
+    for line in lines:
+        print(line)
+    summary = "err 0 0 0\n"
+
+with open(sys.argv[2], "w", encoding="utf-8") as fh:
+    fh.write(summary)
+PY
+
+  read -r tag p f s < "$tmp_dir/parsed.txt"
+  if [ "$tag" = "ok" ]; then
+    total_passed=$((total_passed + p))
+    total_failed=$((total_failed + f))
+    total_skipped=$((total_skipped + s))
+    if [ "$status" -ne 0 ] && [ "$f" -eq 0 ]; then
+      abnormal_fail=1
+    fi
+  else
+    abnormal_fail=1
+  fi
+done
+
+printf '\n%s passed, %s failed, %s skipped\n' "$total_passed" "$total_failed" "$total_skipped"
+if [ "$total_failed" -ne 0 ] || [ "$abnormal_fail" -ne 0 ]; then
+  exit 1
 fi

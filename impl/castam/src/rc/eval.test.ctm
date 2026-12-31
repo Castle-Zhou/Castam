@@ -1505,6 +1505,117 @@ tests = [
           ])
       ),
       test(
+        "negative: passing freed RVRef to unused Borrowed parameter returns UseAfterFree",
+        () =>
+          let ignoreBorrowedFn: RcFn = {
+            id = "ignoreBorrowed",
+            name = Some("ignoreBorrowed"),
+            params = [mkRcParam(0, "unused", TyRecord(None), Borrowed)],
+            retType = TyInt,
+            body = RReturn(ALit(LitInt(42)))
+          } in
+          let directCallMain: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = RLet(
+              mkRcParam(0, "r", TyRecord(None), Owned),
+              RMakeRecord([ALit(LitInt(7))]),
+              RDec(
+                0,
+                RLet(
+                  mkRcParam(1, "out", TyInt, Owned),
+                  RCallDirect("ignoreBorrowed", [AVar(0)]),
+                  RReturn(AVar(1))
+                )
+              )
+            )
+          } in
+          let tailCallMain: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = RLet(
+              mkRcParam(0, "r", TyRecord(None), Owned),
+              RMakeRecord([ALit(LitInt(7))]),
+              RDec(0, RTailCallDirect("ignoreBorrowed", [AVar(0)]))
+            )
+          } in
+          let r1 = evalProgramRcVirtual(
+            mkRcProg([ignoreBorrowedFn, directCallMain], Some("main"), Some(EntryZero)),
+            emptyVirtualIo([], [])
+          ) in
+          let r2 = evalProgramRcVirtual(
+            mkRcProg([ignoreBorrowedFn, tailCallMain], Some("main"), Some(EntryZero)),
+            emptyVirtualIo([], [])
+          ) in
+          expectAll([
+            match (r1) {
+              @Err(@UseAfterFree(id, op)) =>
+                expectAll([expectEq(id, 1), expectEq(op, "call-direct")]),
+              @Err(e) => expectEq(show(e), "UseAfterFree(1, call-direct)"),
+              @Ok(r) =>
+                expectEq("Ok(" + r.formatted + ")", "UseAfterFree(1, call-direct)")
+            },
+            match (r2) {
+              @Err(@UseAfterFree(id, op)) =>
+                expectAll([expectEq(id, 1), expectEq(op, "tail-call-direct")]),
+              @Err(e) => expectEq(show(e), "UseAfterFree(1, tail-call-direct)"),
+              @Ok(r) =>
+                expectEq(
+                  "Ok(" + r.formatted + ")",
+                  "UseAfterFree(1, tail-call-direct)"
+                )
+            }
+          ])
+      ),
+      test(
+        "StrTag-only Nat and Fin primitive ctors normalize consistently with rc/ast",
+        () =>
+          let mainFn: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = RLet(
+              mkRcParam(0, "z", TyNatPrim, Owned),
+              RMakeCtor(StrTag("std:Nat:ctor:Z"), None, None, []),
+              RLet(
+                mkRcParam(1, "one", TyNatPrim, Owned),
+                RMakeCtor(StrTag("std:Nat:ctor:S"), None, None, [AVar(0)]),
+                RLet(
+                  mkRcParam(2, "fz", TyFinPrim, Owned),
+                  RMakeCtor(StrTag("std:Fin:ctor:FZ"), None, None, []),
+                  RLet(
+                    mkRcParam(3, "fs", TyFinPrim, Owned),
+                    RMakeCtor(StrTag("std:Fin:ctor:FS"), None, None, [AVar(2)]),
+                    RLet(
+                      mkRcParam(4, "pair", TyRecord(None), Owned),
+                      RMakeRecord([AVar(1), AVar(3)]),
+                      RReturn(AVar(4))
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          match (
+            evalProgramRcVirtual(
+              mkRcProg([mainFn], Some("main"), Some(EntryZero)),
+              emptyVirtualIo([], [])
+            )
+          ) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(res.formatted, "{1, 1}"),
+                expectEq(res.stats.finalLive, 0)
+              ]),
+            @Err(e) => expectEq(show(e), "Ok")
+          }
+      ),
+      test(
         "negative: omitting RDec on unused allocated object returns MemoryLeak with leaked ObjId",
         () =>
           let mainFn: RcFn = {

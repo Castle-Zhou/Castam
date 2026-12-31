@@ -18,7 +18,8 @@ Strings = import("std:string")
   RcAlt,
   RcBlock,
   RcFn,
-  CirRcProgram
+  CirRcProgram,
+  matchesPrimTag
 } = import("rc/ast")
 @{
   HandleKind,
@@ -401,31 +402,29 @@ heapDerefObj = (heap, id, op) =>
       _ => Ok(obj)
     }
 
-ensureNotResetSlot: (Heap, RcVal, String) -> Result(Unit, RcError)
-ensureNotResetSlot = (heap, val, op) =>
+ensureLiveNonSlot: (Heap, RcVal, String) -> Result(Unit, RcError)
+ensureLiveNonSlot = (heap, val, op) =>
   match (val) {
     @RVResetSlot(@Some(id)) =>
       Err(InvalidResetSlot(id, "reset slot cannot be used in " + op)),
     @RVResetSlot(@None) =>
       Err(InvalidResetSlot(0, "null reset slot cannot be used in " + op)),
     @RVRef(id) =>
-      match (Maps.lookup(heap.objs, id)) {
-        @Some(obj) =>
-          if obj.alive then
-            match (obj.payload) {
-              @HSlotToken(_, _) =>
-                Err(
-                  InvalidResetSlot(
-                    id,
-                    "reset slot token cannot be used in " + op
-                  )
-                ),
-              _ => Ok({})
-            }
-          else
-            Ok({}),
-        @None => Ok({})
-      },
+      let @Some(obj) = Maps.lookup(heap.objs, id)
+        else Err(UseAfterFree(id, op)) in
+      if !obj.alive then
+        Err(UseAfterFree(id, op))
+      else
+        match (obj.payload) {
+          @HSlotToken(_, _) =>
+            Err(
+              InvalidResetSlot(
+                id,
+                "reset slot token cannot be used in " + op
+              )
+            ),
+          _ => Ok({})
+        },
     _ => Ok({})
   }
 
@@ -908,7 +907,7 @@ evalAtomRc = (heap, atom, env, op) =>
     @AVar(id) =>
       let @Some(val) = lookupLocal(env, id)
         else Err(EvalFailure(RuntimeTrap("unbound var " + show(id)))) in
-      let @Ok(_) = ensureNotResetSlot(heap, val, op)
+      let @Ok(_) = ensureLiveNonSlot(heap, val, op)
         else! @Err(e) => Err(e) in
       Ok({ val = val, heap = heap }),
     @ALit(lit) => Ok(evalLitRc(heap, lit))
@@ -941,14 +940,6 @@ recordSlotAtRc <- (slots, idx) =>
         recordSlotAtRc(rest, idx - 1)
   }
 
-isBoolTag: (String, CtorTag, Maybe(String)) -> Bool
-isBoolTag = (uid, tag, uniqueId) =>
-  uniqueId == Some(uid)
-    || match (tag) {
-      @StrTag(s) => s == uid,
-      _ => False
-    }
-
 extractNatForCtorS: (Heap, RcVal) -> Result(Int, RcError)
 extractNatForCtorS = (heap, val) =>
   match (val) {
@@ -975,7 +966,7 @@ extractNatForCtorS = (heap, val) =>
 makeCtorRc: (Heap, CtorTag, Maybe(String), Maybe(String), List(RcVal)) ->
   Result(RcValHeap, RcError)
 makeCtorRc = (heap, tag, name, uniqueId, vals) =>
-  if uniqueId == Some("std:Nat:ctor:Z") then
+  if matchesPrimTag("std:Nat:ctor:Z", tag, uniqueId) then
     match (vals) {
       @[] => Ok({ val = RVSmallNat(0), heap = heap }),
       _ =>
@@ -985,7 +976,7 @@ makeCtorRc = (heap, tag, name, uniqueId, vals) =>
           )
         )
     }
-  else if uniqueId == Some("std:Nat:ctor:S") then
+  else if matchesPrimTag("std:Nat:ctor:S", tag, uniqueId) then
     match (vals) {
       @[x] =>
         let @Ok(n) = extractNatForCtorS(heap, x) else! @Err(e) => Err(e) in
@@ -1000,7 +991,7 @@ makeCtorRc = (heap, tag, name, uniqueId, vals) =>
           )
         )
     }
-  else if uniqueId == Some("std:Fin:ctor:FZ") then
+  else if matchesPrimTag("std:Fin:ctor:FZ", tag, uniqueId) then
     match (vals) {
       @[] => Ok({ val = RVFin(0), heap = heap }),
       _ =>
@@ -1010,7 +1001,7 @@ makeCtorRc = (heap, tag, name, uniqueId, vals) =>
           )
         )
     }
-  else if uniqueId == Some("std:Fin:ctor:FS") then
+  else if matchesPrimTag("std:Fin:ctor:FS", tag, uniqueId) then
     match (vals) {
       @[@RVFin(n)] =>
         if n < 0 then
@@ -1026,13 +1017,13 @@ makeCtorRc = (heap, tag, name, uniqueId, vals) =>
           )
         )
     }
-  else if isBoolTag("std:True", tag, uniqueId) then
+  else if matchesPrimTag("std:True", tag, uniqueId) then
     match (vals) {
       @[] => Ok({ val = RVBool(True), heap = heap }),
       _ =>
         Err(EvalFailure(OracleArityMismatch("std:True", 0, listLenInt(vals))))
     }
-  else if isBoolTag("std:False", tag, uniqueId) then
+  else if matchesPrimTag("std:False", tag, uniqueId) then
     match (vals) {
       @[] => Ok({ val = RVBool(False), heap = heap }),
       _ =>
@@ -1052,9 +1043,13 @@ eqCtorTag = (a, b) =>
 
 altMatchesPrimCtor: (RcAlt, String, String) -> Bool
 altMatchesPrimCtor = (alt, expectedUid, expectedName) =>
-  alt.uniqueId == Some(expectedUid)
-    || eqCtorTag(alt.tag, StrTag(expectedUid))
-    || alt.ctorName == Some(expectedName)
+  matchesPrimTag(expectedUid, alt.tag, alt.uniqueId)
+    || alt.uniqueId == None
+      && alt.ctorName == Some(expectedName)
+      && match (alt.tag) {
+        @StrTag(s) => s == expectedName,
+        _ => True
+      }
 
 findPrimAlt: (List(RcAlt), String, String) -> Maybe(RcAlt)
 findPrimAlt <- (alts, expectedUid, expectedName) =>

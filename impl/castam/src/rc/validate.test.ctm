@@ -167,26 +167,26 @@ tests: List(Test) = [
                 expectTrue(isStaticallyImmediate(TyUnit)),
                 expectTrue(isStaticallyImmediate(TyBool)),
                 expectTrue(isStaticallyImmediate(TyChar)),
-                expectTrue(isStaticallyImmediate(TyFinPrim)),
                 expectTrue(isStaticallyImmediate(TyErased)),
                 expectTrue(isStaticallyImmediate(TyScalar(SInt8))),
                 expectTrue(isStaticallyImmediate(TyScalar(SInt16))),
                 expectTrue(isStaticallyImmediate(TyScalar(SInt32))),
                 expectTrue(isStaticallyImmediate(TyScalar(SUInt8))),
                 expectTrue(isStaticallyImmediate(TyScalar(SUInt16))),
-                expectTrue(isStaticallyImmediate(TyScalar(SUInt32))),
-                expectTrue(isStaticallyImmediate(TyScalar(SFloat32))),
-                expectTrue(isStaticallyImmediate(TyScalar(SFloat64)))
+                expectTrue(isStaticallyImmediate(TyScalar(SUInt32)))
               ])
           ),
           test(
-            "returns False for heap-allocated or 64-bit integer and unknown types",
+            "returns False for heap-allocated, boxed float or Fin, 64-bit integer, and unknown types",
             () =>
               expectAll([
                 expectFalse(isStaticallyImmediate(TyInt)),
                 expectFalse(isStaticallyImmediate(TyNatPrim)),
+                expectFalse(isStaticallyImmediate(TyFinPrim)),
                 expectFalse(isStaticallyImmediate(TyScalar(SInt64))),
                 expectFalse(isStaticallyImmediate(TyScalar(SUInt64))),
+                expectFalse(isStaticallyImmediate(TyScalar(SFloat32))),
+                expectFalse(isStaticallyImmediate(TyScalar(SFloat64))),
                 expectFalse(isStaticallyImmediate(TyString)),
                 expectFalse(isStaticallyImmediate(TyArray)),
                 expectFalse(isStaticallyImmediate(TyMutArray)),

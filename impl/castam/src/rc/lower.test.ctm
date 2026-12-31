@@ -808,10 +808,10 @@ testLoopOuterCaptureAndExactJpFreeLive = test(
     ])
 )
 
-// SInt64/SUInt64/TyInt/TyNatPrim emit RC; TyBool/SInt32/SFloat64 skip RC; Nat::S binder is Owned
+// Boxed numeric and Fin types emit RC; TyBool/TyChar/SInt32/SUInt32 skip RC; Nat::S binder is Owned
 testImmediateTypesAndNatSuccOwned: Test
 testImmediateTypesAndNatSuccOwned = test(
-  "TyInt/TyNatPrim/SInt64/SUInt64 emit RC, TyBool/SInt32/SFloat64 emit 0 RC, and std:Nat:ctor:S binder is Owned",
+  "TyInt/TyNatPrim/TyFinPrim/SInt64/SUInt64/SFloat32/SFloat64 emit RC, TyBool/TyChar/SInt32/SUInt32 emit 0 RC, and std:Nat:ctor:S binder is Owned",
   () =>
     let heapNumFn = mkFn(
       "heapNums",
@@ -819,7 +819,40 @@ testImmediateTypesAndNatSuccOwned = test(
         mkParam(0, "a", TyInt),
         mkParam(1, "b", TyNatPrim),
         mkParam(2, "c", TyScalar(SInt64)),
-        mkParam(3, "d", TyScalar(SUInt64))
+        mkParam(3, "d", TyScalar(SUInt64)),
+        mkParam(4, "f32", TyScalar(SFloat32)),
+        mkParam(5, "f64", TyScalar(SFloat64)),
+        mkParam(6, "fin", TyFinPrim)
+      ],
+      TyRecord(None),
+      BLet(
+        mkRecordParam(7, "r"),
+        EMakeRecord([
+          AVar(0),
+          AVar(0),
+          AVar(1),
+          AVar(1),
+          AVar(2),
+          AVar(2),
+          AVar(3),
+          AVar(3),
+          AVar(4),
+          AVar(4),
+          AVar(5),
+          AVar(5),
+          AVar(6),
+          AVar(6)
+        ]),
+        BReturn(AVar(7))
+      )
+    ) in
+    let immFn = mkFn(
+      "immScalars",
+      [
+        mkParam(0, "b", TyBool),
+        mkParam(1, "c", TyChar),
+        mkParam(2, "i32", TyScalar(SInt32)),
+        mkParam(3, "u32", TyScalar(SUInt32))
       ],
       TyRecord(None),
       BLet(
@@ -835,27 +868,6 @@ testImmediateTypesAndNatSuccOwned = test(
           AVar(3)
         ]),
         BReturn(AVar(4))
-      )
-    ) in
-    let immFn = mkFn(
-      "immScalars",
-      [
-        mkParam(0, "b", TyBool),
-        mkParam(1, "i32", TyScalar(SInt32)),
-        mkParam(2, "f64", TyScalar(SFloat64))
-      ],
-      TyRecord(None),
-      BLet(
-        mkRecordParam(3, "r"),
-        EMakeRecord([
-          AVar(0),
-          AVar(0),
-          AVar(1),
-          AVar(1),
-          AVar(2),
-          AVar(2)
-        ]),
-        BReturn(AVar(3))
       )
     ) in
     let natDropFn = mkFn(
@@ -910,6 +922,9 @@ testImmediateTypesAndNatSuccOwned = test(
       expectEq(countBlock(fHeap.body, isIncOf(1, 1)), 1),
       expectEq(countBlock(fHeap.body, isIncOf(2, 1)), 1),
       expectEq(countBlock(fHeap.body, isIncOf(3, 1)), 1),
+      expectEq(countBlock(fHeap.body, isIncOf(4, 1)), 1),
+      expectEq(countBlock(fHeap.body, isIncOf(5, 1)), 1),
+      expectEq(countBlock(fHeap.body, isIncOf(6, 1)), 1),
       expectEq(countBlock(fImm.body, isAnyInc), 0),
       expectEq(countBlock(fImm.body, isAnyDec), 0),
       expectTrue(natSuccDropsPred)
@@ -1016,34 +1031,59 @@ testDirectCaseProjAcrossResetAndBorrowedGuard = test(
 // Enclosing join-point captured derived Borrowed var must not be promoted before RResetRecord
 testEnclosingJpCapturedDerivedNotPromotedOnReset: Test
 testEnclosingJpCapturedDerivedNotPromotedOnReset = test(
-  "EProj captured by enclosing BJoinDecl stays Borrowed across RResetRecord and emits RInc(root, 1) before reset",
+  "insertRc keeps EProj captured by enclosing RJoinDecl Borrowed across explicit RResetRecord and emits RInc(root, 1) before reset",
   () =>
-    let projJoinResetFn = mkFn(
-      "projJoinReset",
-      [mkRecordParam(0, "r")],
-      TyString,
-      BLet(
-        mkParam(1, "d", TyString),
-        EProj(AVar(0), 0, None),
-        BJoinDecl(
+    let mkRcParam: (VarId, String, CirType, RcOwnership) -> RcParam = (
+      id,
+      name,
+      ty,
+      own
+    ) => {
+      id = id,
+      name = Some(name),
+      ty = ty,
+      mult = Unrestricted,
+      ownership = own
+    } in
+    let projJoinResetFn: RcFn = {
+      id = "projJoinReset",
+      name = Some("projJoinReset"),
+      params = [mkRcParam(0, "r", TyRecord(None), Owned)],
+      retType = TyString,
+      body = RLet(
+        mkRcParam(1, "d", TyString, Borrowed),
+        RProj(AVar(0), 0, None),
+        RJoinDecl(
           0,
           False,
-          [mkRecordParam(2, "rec")],
-          BReturn(AVar(1)),
-          BLet(
-            mkIntParam(3, "d2"),
-            EProj(AVar(0), 1, None),
-            BLet(
-              mkRecordParam(4, "built"),
-              EMakeRecord([AVar(3), ALit(LitInt(1))]),
-              BJump(0, [AVar(4)])
+          [mkRcParam(2, "rec", TyRecord(None), Owned)],
+          RReturn(AVar(1)),
+          RLet(
+            mkRcParam(3, "d2", TyInt, Borrowed),
+            RProj(AVar(0), 1, None),
+            RLet(
+              mkRcParam(5, "slot", TyUnknown, Owned),
+              RResetRecord(0, 2),
+              RLet(
+                mkRcParam(4, "built", TyRecord(None), Owned),
+                RReuseRecord(5, [AVar(3), ALit(LitInt(1))]),
+                RJump(0, [AVar(4)])
+              )
             )
           )
         )
       )
-    ) in
-    let prog = mkProgram([], [projJoinResetFn], Some("projJoinReset")) in
-    let rcProg = lowerToCirRc(prog) in
+    } in
+    let rawProg: CirRcProgram = {
+      layouts = [],
+      oracles = [],
+      ffi = [],
+      globals = [],
+      fns = [projJoinResetFn],
+      entry = Some("projJoinReset"),
+      entryKind = None
+    } in
+    let rcProg = insertRc(rawProg, { fnParamModes = Maps.empty() }) in
     let @Some(rcFn) = findRcFn(rcProg.fns, "projJoinReset")
       else expectEq("missing", "projJoinReset") in
     let shapeOk = match (rcFn.body) {
