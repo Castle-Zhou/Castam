@@ -622,7 +622,16 @@
              (sym-name (string-upcase (concatenate 'string "OP-" suffix)))
              (expected (concatenate 'string "unsupported concurrency oracle: " id)))
         (check-rt-error (format nil "concurrency oracle ~A" id) expected
-                        (apply (symbol-function (rt-sym sym-name)) nil))))))
+                        (apply (symbol-function (rt-sym sym-name)) nil))))
+    (let* ((oc (rt-call "MAKE-ORACLE-CLOSURE" (lambda (a b) (+ a b)) 2))
+           (oc0 (funcall oc))
+           (oc1 (funcall oc 10)))
+      (check-equal "oracle closure 0-arg returns self" oc oc0)
+      (check-equal "oracle closure partial 0-arg returns self" oc1 (funcall oc1))
+      (check-equal "oracle closure full call" 30 (funcall oc 10 20))
+      (check-equal "oracle closure partial then finish" 30 (funcall oc1 20))
+      (check-rt-error "oracle closure over-application" "oracle expects 2 arguments, got 3"
+                      (funcall oc 1 2 3)))))
 
 (defun run-all ()
   (load-runtime-cleanly)

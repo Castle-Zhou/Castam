@@ -841,6 +841,52 @@ tests = [
             expectContains(cl, "(cir-rt:run-entry #'|fn:sumTo| :zero args))"),
             expectTrue(isPureAsciiOutput(cl))
           ])
+      ),
+      test(
+        "wraps first-class oracle stub closures in cir-rt:make-oracle-closure",
+        () =>
+          let oracleStub = mkFn(
+            "$oracle$std:arrayAt",
+            [mkIntParam(0, "a"), mkIntParam(1, "i")],
+            BLet(
+              mkIntParam(2, "r"),
+              EOracleCall("std:arrayAt", [AVar(0), AVar(1)]),
+              BReturn(AVar(2))
+            )
+          ) in
+          let regularFn = mkFn(
+            "regular",
+            [mkIntParam(0, "x")],
+            BReturn(AVar(0))
+          ) in
+          let entryFn = mkFn(
+            "main",
+            [],
+            BLet(
+              mkIntParam(0, "oc"),
+              EMakeClosure("$oracle$std:arrayAt", []),
+              BLet(
+                mkIntParam(1, "rf"),
+                EMakeClosure("regular", []),
+                BReturn(AVar(0))
+              )
+            )
+          ) in
+          let cl = emitClProgram(
+            mkProg(
+              [],
+              [oracleStub, regularFn, entryFn],
+              Some("main"),
+              Some(EntryZero)
+            )
+          ) in
+          expectAll([
+            expectContains(
+              cl,
+              "(cir-rt:make-oracle-closure #'|fn:$oracle$std:arrayAt| 2)"
+            ),
+            expectContains(cl, "(lambda (c0) (|fn:regular| c0))")
+          ])
       )
     ]
   )

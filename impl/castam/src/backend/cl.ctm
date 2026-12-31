@@ -354,14 +354,20 @@ emitExprToBuf = (buf, ctx, expr) =>
         @None => envLen
       } in
       let rem = if totalArity > envLen then totalArity - envLen else 0 in
-      let closureParams = makeClosureParamsAcc(0, rem, []) in
-      buf
-        |> `pushChunk(_, "(lambda (")`
-        |> `pushSpaceSep(_, closureParams, False)`
-        |> `pushChunks(_, [") (", fnSym(fnId)])`
-        |> `pushAtoms(_, env, True)`
-        |> `pushSpaceSep(_, closureParams, True)`
-        |> `pushChunk(_, "))")`,
+      if Strings.startsWith(fnId, "$oracle$") && rem > 0 && isEmpty(env) then
+        pushChunks(
+          buf,
+          ["(cir-rt:make-oracle-closure #'", fnSym(fnId), " ", show(rem), ")"]
+        )
+      else
+        let closureParams = makeClosureParamsAcc(0, rem, []) in
+        buf
+          |> `pushChunk(_, "(lambda (")`
+          |> `pushSpaceSep(_, closureParams, False)`
+          |> `pushChunks(_, [") (", fnSym(fnId)])`
+          |> `pushAtoms(_, env, True)`
+          |> `pushSpaceSep(_, closureParams, True)`
+          |> `pushChunk(_, "))")`,
     @ECallDirect(fnId, args) => emitDirectCallToBuf(buf, fnId, args),
     @ECallIndirect(callee, args) => emitIndirectCallToBuf(buf, callee, args),
     @EOracleCall(oracleId, args) =>

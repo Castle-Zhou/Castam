@@ -73,6 +73,7 @@
    #:default-cli-args
    #:run-entry
    #:call-oracle
+   #:make-oracle-closure
    ;; Pure oracles (163)
    #:op-eqInt
    #:op-ltInt
@@ -692,6 +693,31 @@
     (unless fn
       (runtime-error (format nil "unknown oracle: ~A" id)))
     (apply fn args)))
+
+;; Wraps an oracle stub closure so 0-arg erased type/implicit applications
+;; return the oracle unchanged and partial applications accumulate arguments,
+;; matching impl/cl's rt-primitive semantics
+(defun make-oracle-closure (fn arity)
+  (labels ((wrap (supplied)
+             (let ((self nil))
+               (setf self
+                     (lambda (&rest args)
+                       (if (null args)
+                           self
+                           (let* ((all (if (null supplied)
+                                           args
+                                           (append supplied args)))
+                                  (len (length all)))
+                             (cond
+                               ((< len arity) (wrap all))
+                               ((= len arity) (apply fn all))
+                               (t (runtime-error
+                                   (format nil "oracle expects ~D argument~:P, got ~D"
+                                           arity len))))))))
+               self)))
+    (if (<= arity 0)
+        fn
+        (wrap nil))))
 
 ;; Primitive-runtime bridge helpers (table lookup happens once at load time)
 

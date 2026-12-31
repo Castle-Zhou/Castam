@@ -64,6 +64,7 @@ sbcl --noinform --disable-debugger --non-interactive \
              out-bin
              :toplevel (symbol-function (find-symbol "CIR-MAIN" "CIR-PROG"))
              :executable t
+             :save-runtime-options t
              :compression nil))' \
   --end-toplevel-options \
   "$pr_lisp" "$rt_lisp" "$prog_lisp" "$tmp_dir" "$out_bin_abs"
