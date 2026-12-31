@@ -1,0 +1,162 @@
+// Sequential IO demo covering env, clock, randomness, file, and stream APIs
+
+demoFilePath: String = "/tmp/castam-seq-io-demo.txt"
+
+demoStreamPath: String = "/tmp/castam-seq-io-stream.txt"
+
+demoFileName: String = "castam-seq-io-demo.txt"
+
+containsString: (List(String), String) -> Bool
+containsString <- (items, target) =>
+  match (items) {
+    @Nil => False,
+    @Cons(head, tail) =>
+      if head == target then True else containsString(tail, target)
+  }
+
+eqStringList: (List(String), List(String)) -> Bool
+eqStringList <-
+  (@Nil, @Nil) => True
+  <| (@Cons(a, restA), @Cons(b, restB)) =>
+    if a == b then eqStringList(restA, restB) else False
+  <| (_, _) => False
+
+failWith: (affine OSWorld(Running), affine IO, String) -> affine OSWorld(Done)
+failWith = (world, io, message) =>
+  do (io) {
+    let! _ = os.printlnErr(message, io) in
+    os.exitFailure(world, 1, io)
+  }
+
+checkReadAllLines: (affine OSWorld(Running), affine IO, String) ->
+  affine OSWorld(Done)
+checkReadAllLines = (world, io, path) =>
+  do (io) {
+    let! @OpenedReader(reader) = os.openRead(path, io)
+      else! @OpenReaderFailed(err) =>
+        failWith(world, io, "openRead lines failed: " + show(err)) in
+    do (io, reader) {
+      let! linesResult = os.reader.readAllLines(reader, io) in
+      let! @Ok(_) = os.reader.close(reader, io)
+        else! @Err(err) =>
+          failWith(world, io, "reader close lines failed: " + show(err)) in
+      let linesOk = match (linesResult) {
+        @Ok(lines) => eqStringList(lines, ["line-1", "line-2"]),
+        @Err(_) => False
+      } in
+      let! _ = os.println("stream_readAllLines_ok: " + show(linesOk), io) in
+      if !linesOk then
+        failWith(world, io, "stream readAllLines mismatch")
+      else
+        os.exit(world, io)
+    }
+  }
+
+checkReadStream: (affine OSWorld(Running), affine IO, String) ->
+  affine OSWorld(Done)
+checkReadStream = (world, io, path) =>
+  do (io) {
+    let! @OpenedReader(reader) = os.openRead(path, io)
+      else! @OpenReaderFailed(err) =>
+        failWith(world, io, "openRead failed: " + show(err)) in
+    do (io, reader) {
+      let! firstLine = os.reader.readLine(reader, io) in
+      let! restResult = os.reader.readAll(reader, io) in
+      let! @Ok(_) = os.reader.close(reader, io)
+        else! @Err(err) =>
+          failWith(world, io, "reader close failed: " + show(err)) in
+      let firstOk = firstLine == Line("line-1") in
+      let restOk = match (restResult) {
+        @Ok(text) => text == "line-2\n",
+        @Err(_) => False
+      } in
+      let! _ = os.println("stream_readLine_ok: " + show(firstOk), io) in
+      let! _ = os.println("stream_readAll_ok: " + show(restOk), io) in
+      if !(firstOk && restOk) then
+        failWith(world, io, "stream readLine/readAll mismatch")
+      else
+        checkReadAllLines(world, io, path)
+    }
+  }
+
+checkWriteStream: (affine OSWorld(Running), affine IO, String) ->
+  affine OSWorld(Done)
+checkWriteStream = (world, io, path) =>
+  do (io) {
+    let! @OpenedWriter(writer) = os.openWrite(path, io)
+      else! @OpenWriterFailed(err) =>
+        failWith(world, io, "openWrite failed: " + show(err)) in
+    do (io, writer) {
+      let! @Ok(_) = os.writer.writeLine(writer, "line-1", io)
+        else! @Err(err) =>
+          do (io) {
+            let! _ = os.writer.close(writer, io) in
+            failWith(world, io, "writeLine failed: " + show(err))
+          } in
+      let! @Ok(_) = os.writer.writeString(writer, "line-2\n", io)
+        else! @Err(err) =>
+          do (io) {
+            let! _ = os.writer.close(writer, io) in
+            failWith(world, io, "writeString failed: " + show(err))
+          } in
+      let! @Ok(_) = os.writer.flush(writer, io)
+        else! @Err(err) =>
+          do (io) {
+            let! _ = os.writer.close(writer, io) in
+            failWith(world, io, "flush failed: " + show(err))
+          } in
+      let! @Ok(_) = os.writer.close(writer, io)
+        else! @Err(err) =>
+          failWith(world, io, "writer close failed: " + show(err)) in
+      checkReadStream(world, io, path)
+    }
+  }
+
+main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ world, io, _ = args } = os.start(w0) in
+  do (io, world) {
+    let! envValue = os.getEnv("CASTAM_SEQ_IO_DEMO_UNSET", io) in
+    let envText = valueOr(envValue, "unset") in
+    let! _ = os.println("env: " + envText, io) in
+    let! ts = os.currentTimeMillis(io) in
+    let timeOk = ts > 0 in
+    let! _ = os.println("time_ok: " + show(timeOk), io) in
+    if !timeOk then
+      failWith(world, io, "currentTimeMillis returned non-positive value")
+    else
+      do (io) {
+        let! randValue = os.randomInt(0, 99, io) in
+        let randomOk = randValue >= 0 && randValue < 100 in
+        let! _ = os.println("random_ok: " + show(randomOk), io) in
+        if !randomOk then
+          failWith(world, io, "randomInt out of range")
+        else
+          do (io) {
+            let! @Ok(_) = os.writeFile(demoFilePath, "alpha\n", io)
+              else! @Err(err) =>
+                failWith(world, io, "writeFile failed: " + show(err)) in
+            let! @Ok(_) = os.appendFile(demoFilePath, "beta\n", io)
+              else! @Err(err) =>
+                failWith(world, io, "appendFile failed: " + show(err)) in
+            let! @Ok(fileExists) = os.exists(demoFilePath, io)
+              else! @Err(err) =>
+                failWith(world, io, "exists failed: " + show(err)) in
+            let! @Ok(content) = os.readFile(demoFilePath, io)
+              else! @Err(err) =>
+                failWith(world, io, "readFile failed: " + show(err)) in
+            let! @Ok(entries) = os.listDir("/tmp", io)
+              else! @Err(err) =>
+                failWith(world, io, "listDir failed: " + show(err)) in
+            let contentOk = content == "alpha\nbeta\n" in
+            let listed = containsString(entries, demoFileName) in
+            let! _ = os.println("exists: " + show(fileExists), io) in
+            let! _ = os.println("content_ok: " + show(contentOk), io) in
+            let! _ = os.println("listed: " + show(listed), io) in
+            if !(fileExists && contentOk && listed) then
+              failWith(world, io, "file IO verification failed")
+            else
+              checkWriteStream(world, io, demoStreamPath)
+          }
+      }
+  }
