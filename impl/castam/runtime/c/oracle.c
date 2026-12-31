@@ -385,6 +385,331 @@ ctm_val_t ctm_op_prefetchArray(ctm_val_t arr_val, ctm_val_t idx_val) {
   return CTM_UNIT;
 }
 
+/* Affine MutArray and scoped ReadSlice oracles */
+
+static ctm_array_t* ctm_as_mut_array(ctm_val_t v, const char* op) {
+  if (!ctm_is_ptr(v)) {
+    char msg[128];
+    (void)snprintf(msg, sizeof(msg), "expected MutArray in %s", op);
+    ctm_trap(msg);
+  }
+  ctm_obj_t* obj = ctm_as_ptr(v);
+  if (obj->kind == CTM_OBJ_SLOT_TOKEN) {
+    ctm_trap("mut-array op on reset slot token");
+  }
+  if (obj->kind != CTM_OBJ_MUT_ARRAY) {
+    char msg[128];
+    (void)snprintf(msg, sizeof(msg), "expected MutArray in %s", op);
+    ctm_trap(msg);
+  }
+  return (ctm_array_t*)obj;
+}
+
+static const ctm_array_t* ctm_as_read_slice_backing(ctm_val_t v, const char* op) {
+  if (!ctm_is_ptr(v)) {
+    char msg[128];
+    (void)snprintf(msg, sizeof(msg), "expected ReadSlice in %s", op);
+    ctm_trap(msg);
+  }
+  ctm_obj_t* obj = ctm_as_ptr(v);
+  if (obj->kind == CTM_OBJ_SLOT_TOKEN) {
+    ctm_trap("read-slice op on reset slot token");
+  }
+  if (obj->kind != CTM_OBJ_READ_SLICE) {
+    char msg[128];
+    (void)snprintf(msg, sizeof(msg), "expected ReadSlice in %s", op);
+    ctm_trap(msg);
+  }
+  const ctm_read_slice_t* rs = (const ctm_read_slice_t*)obj;
+  if (!ctm_is_ptr(rs->backing) || ctm_as_ptr(rs->backing)->kind != CTM_OBJ_MUT_ARRAY) {
+    ctm_trap("corrupt ReadSlice backing");
+  }
+  return (const ctm_array_t*)ctm_as_ptr(rs->backing);
+}
+
+static ctm_val_t ctm_alloc_read_slice(ctm_val_t backing) {
+  ctm_read_slice_t* rs = (ctm_read_slice_t*)ctm_alloc_obj(
+      sizeof(ctm_read_slice_t), CTM_OBJ_READ_SLICE, 0, 0, 0);
+  rs->backing = backing;
+  return ctm_from_ptr(rs);
+}
+
+static bool ctm_mut_array_is_unique(ctm_array_t* arr) {
+  uint64_t rf = atomic_load_explicit(&arr->hdr.rc_flags, memory_order_relaxed);
+  if (!(rf & CTM_FLAG_IMMORTAL) && (rf & CTM_RC_MASK) == 1ULL) {
+    if (rf & CTM_FLAG_SHARED) {
+      atomic_thread_fence(memory_order_acquire);
+      atomic_store_explicit(&arr->hdr.rc_flags, 1ULL, memory_order_relaxed);
+    }
+    return true;
+  }
+  return false;
+}
+
+static void ctm_copy_elems_restrict(ctm_val_t* restrict dst,
+                                    const ctm_val_t* restrict src,
+                                    uint32_t len) {
+  for (uint32_t i = 0; i < len; i++) {
+    ctm_val_t sv = src[i];
+    ctm_inc(sv, 1);
+    ctm_val_t old = dst[i];
+    dst[i] = sv;
+    ctm_dec(old);
+  }
+}
+
+static ctm_val_t ctm_mut_array_copy_range(ctm_val_t dst_val, ctm_val_t dst_off_val,
+                                          const ctm_array_t* src, ctm_val_t src_off_val,
+                                          ctm_val_t len_val, const char* op) {
+  ctm_array_t* dst = ctm_as_mut_array(dst_val, op);
+  bool unique = ctm_mut_array_is_unique(dst);
+  uint64_t dst_off = 0ULL;
+  uint64_t src_off = 0ULL;
+  uint64_t len = 0ULL;
+  uint64_t dst_len = (uint64_t)dst->hdr.size;
+  uint64_t src_len = (uint64_t)src->hdr.size;
+  if (!ctm_nat_to_u64_checked(dst_off_val, &dst_off) ||
+      !ctm_nat_to_u64_checked(src_off_val, &src_off) ||
+      !ctm_nat_to_u64_checked(len_val, &len) ||
+      len > dst_len || dst_off > dst_len - len ||
+      len > src_len || src_off > src_len - len) {
+    ctm_val_t slots[2] = { CTM_FALSE, dst_val };
+    return ctm_alloc_record(2, slots);
+  }
+  if ((const void*)dst == (const void*)src) {
+    ctm_trap("aliased MutArray copy");
+  }
+  if (unique) {
+    if (len > 0ULL) {
+      ctm_copy_elems_restrict(
+          dst->elems + (uint32_t)dst_off,
+          src->elems + (uint32_t)src_off,
+          (uint32_t)len);
+    }
+    ctm_val_t slots[2] = { CTM_TRUE, dst_val };
+    return ctm_alloc_record(2, slots);
+  }
+  uint32_t n = dst->hdr.size;
+  size_t bytes = sizeof(ctm_array_t) + (size_t)n * sizeof(ctm_val_t);
+  ctm_array_t* out = (ctm_array_t*)ctm_alloc_obj(bytes, CTM_OBJ_MUT_ARRAY, 0, 0, n);
+  for (uint32_t i = 0; i < (uint32_t)dst_off; i++) {
+    ctm_val_t elem = dst->elems[i];
+    ctm_inc(elem, 1);
+    out->elems[i] = elem;
+  }
+  for (uint32_t i = 0; i < (uint32_t)len; i++) {
+    ctm_val_t elem = src->elems[(uint32_t)src_off + i];
+    ctm_inc(elem, 1);
+    out->elems[(uint32_t)dst_off + i] = elem;
+  }
+  for (uint32_t i = (uint32_t)(dst_off + len); i < n; i++) {
+    ctm_val_t elem = dst->elems[i];
+    ctm_inc(elem, 1);
+    out->elems[i] = elem;
+  }
+  ctm_dec(dst_val);
+  ctm_val_t slots[2] = { CTM_TRUE, ctm_from_ptr(out) };
+  return ctm_alloc_record(2, slots);
+}
+
+ctm_val_t ctm_op_mutArrayNew(ctm_val_t n_val, ctm_val_t init) {
+  uint64_t n64 = 0ULL;
+  if (!ctm_nat_to_u64_checked(n_val, &n64) || n64 > UINT32_MAX ||
+      n64 > (SIZE_MAX - sizeof(ctm_array_t)) / sizeof(ctm_val_t)) {
+    ctm_trap("mutArrayNew size out of range");
+  }
+  uint32_t n = (uint32_t)n64;
+  size_t bytes = sizeof(ctm_array_t) + (size_t)n * sizeof(ctm_val_t);
+  ctm_array_t* arr = (ctm_array_t*)ctm_alloc_obj(bytes, CTM_OBJ_MUT_ARRAY, 0, 0, n);
+  if (n > 0) {
+    ctm_inc(init, (uint64_t)n);
+    for (uint32_t i = 0; i < n; i++) {
+      arr->elems[i] = init;
+    }
+  }
+  return ctm_from_ptr(arr);
+}
+
+ctm_val_t ctm_op_mutArrayThaw(ctm_val_t arr_val) {
+  const ctm_array_t* src = ctm_as_array(arr_val, "std:mutArrayThaw");
+  uint32_t n = src->hdr.size;
+  size_t bytes = sizeof(ctm_array_t) + (size_t)n * sizeof(ctm_val_t);
+  ctm_array_t* out = (ctm_array_t*)ctm_alloc_obj(bytes, CTM_OBJ_MUT_ARRAY, 0, 0, n);
+  for (uint32_t i = 0; i < n; i++) {
+    ctm_val_t elem = src->elems[i];
+    ctm_inc(elem, 1);
+    out->elems[i] = elem;
+  }
+  return ctm_from_ptr(out);
+}
+
+ctm_val_t ctm_op_mutArrayFreeze(ctm_val_t arr_val) {
+  ctm_array_t* arr = ctm_as_mut_array(arr_val, "std:mutArrayFreeze");
+  if (ctm_mut_array_is_unique(arr)) {
+    arr->hdr.kind = CTM_OBJ_ARRAY;
+    return arr_val;
+  }
+  uint32_t n = arr->hdr.size;
+  size_t bytes = sizeof(ctm_array_t) + (size_t)n * sizeof(ctm_val_t);
+  ctm_array_t* out = (ctm_array_t*)ctm_alloc_obj(bytes, CTM_OBJ_ARRAY, 0, 0, n);
+  for (uint32_t i = 0; i < n; i++) {
+    ctm_val_t elem = arr->elems[i];
+    ctm_inc(elem, 1);
+    out->elems[i] = elem;
+  }
+  ctm_dec(arr_val);
+  return ctm_from_ptr(out);
+}
+
+ctm_val_t ctm_op_mutArrayDispose(ctm_val_t arr_val) {
+  (void)ctm_as_mut_array(arr_val, "std:mutArrayDispose");
+  ctm_dec(arr_val);
+  return CTM_UNIT;
+}
+
+ctm_val_t ctm_op_mutArrayGet(ctm_val_t arr_val, ctm_val_t idx_val) {
+  ctm_array_t* arr = ctm_as_mut_array(arr_val, "std:mutArrayGet");
+  (void)ctm_mut_array_is_unique(arr);
+  uint64_t idx = 0ULL;
+  if (!ctm_fin_to_u64_checked(idx_val, &idx) || idx >= (uint64_t)arr->hdr.size) {
+    ctm_trap("array index is out of bounds");
+  }
+  ctm_val_t elem = arr->elems[idx];
+  ctm_inc(elem, 1);
+  ctm_val_t slots[2] = { elem, arr_val };
+  return ctm_alloc_record(2, slots);
+}
+
+ctm_val_t ctm_op_mutArraySet(ctm_val_t arr_val, ctm_val_t idx_val, ctm_val_t new_val) {
+  ctm_array_t* arr = ctm_as_mut_array(arr_val, "std:mutArraySet");
+  bool unique = ctm_mut_array_is_unique(arr);
+  uint64_t idx = 0ULL;
+  if (!ctm_fin_to_u64_checked(idx_val, &idx) || idx >= (uint64_t)arr->hdr.size) {
+    ctm_trap("array index is out of bounds");
+  }
+  if (unique) {
+    ctm_val_t old = arr->elems[idx];
+    arr->elems[idx] = new_val;
+    ctm_dec(old);
+    return arr_val;
+  }
+  uint32_t len = arr->hdr.size;
+  size_t bytes = sizeof(ctm_array_t) + (size_t)len * sizeof(ctm_val_t);
+  ctm_array_t* out = (ctm_array_t*)ctm_alloc_obj(bytes, CTM_OBJ_MUT_ARRAY, 0, 0, len);
+  for (uint32_t i = 0; i < len; i++) {
+    if (i == (uint32_t)idx) {
+      out->elems[i] = new_val;
+    } else {
+      ctm_val_t elem = arr->elems[i];
+      ctm_inc(elem, 1);
+      out->elems[i] = elem;
+    }
+  }
+  ctm_dec(arr_val);
+  return ctm_from_ptr(out);
+}
+
+ctm_val_t ctm_op_mutArraySwap(ctm_val_t arr_val, ctm_val_t idx_val, ctm_val_t new_val) {
+  ctm_array_t* arr = ctm_as_mut_array(arr_val, "std:mutArraySwap");
+  bool unique = ctm_mut_array_is_unique(arr);
+  uint64_t idx = 0ULL;
+  if (!ctm_fin_to_u64_checked(idx_val, &idx) || idx >= (uint64_t)arr->hdr.size) {
+    ctm_trap("array index is out of bounds");
+  }
+  if (unique) {
+    ctm_val_t old = arr->elems[idx];
+    arr->elems[idx] = new_val;
+    ctm_val_t slots[2] = { old, arr_val };
+    return ctm_alloc_record(2, slots);
+  }
+  ctm_val_t old = arr->elems[idx];
+  ctm_inc(old, 1);
+  uint32_t len = arr->hdr.size;
+  size_t bytes = sizeof(ctm_array_t) + (size_t)len * sizeof(ctm_val_t);
+  ctm_array_t* out = (ctm_array_t*)ctm_alloc_obj(bytes, CTM_OBJ_MUT_ARRAY, 0, 0, len);
+  for (uint32_t i = 0; i < len; i++) {
+    if (i == (uint32_t)idx) {
+      out->elems[i] = new_val;
+    } else {
+      ctm_val_t elem = arr->elems[i];
+      ctm_inc(elem, 1);
+      out->elems[i] = elem;
+    }
+  }
+  ctm_dec(arr_val);
+  ctm_val_t slots[2] = { old, ctm_from_ptr(out) };
+  return ctm_alloc_record(2, slots);
+}
+
+ctm_val_t ctm_op_mutArrayCopyFromArray(ctm_val_t dst, ctm_val_t dst_off,
+                                       ctm_val_t src_val, ctm_val_t src_off,
+                                       ctm_val_t len) {
+  const ctm_array_t* src = ctm_as_array(src_val, "std:mutArrayCopyFromArray");
+  return ctm_mut_array_copy_range(
+      dst, dst_off, src, src_off, len, "std:mutArrayCopyFromArray");
+}
+
+ctm_val_t ctm_op_mutArrayCopyFromSlice(ctm_val_t dst, ctm_val_t dst_off,
+                                       ctm_val_t slice_val, ctm_val_t src_off,
+                                       ctm_val_t len) {
+  const ctm_array_t* src = ctm_as_read_slice_backing(slice_val, "std:mutArrayCopyFromSlice");
+  return ctm_mut_array_copy_range(
+      dst, dst_off, src, src_off, len, "std:mutArrayCopyFromSlice");
+}
+
+ctm_val_t ctm_op_readSliceAt(ctm_val_t slice_val, ctm_val_t idx_val) {
+  const ctm_array_t* backing = ctm_as_read_slice_backing(slice_val, "std:readSliceAt");
+  uint64_t idx = 0ULL;
+  if (!ctm_fin_to_u64_checked(idx_val, &idx) || idx >= (uint64_t)backing->hdr.size) {
+    ctm_trap("array index is out of bounds");
+  }
+  ctm_val_t elem = backing->elems[idx];
+  ctm_inc(elem, 1);
+  return elem;
+}
+
+ctm_val_t ctm_op_prefetchRead(ctm_val_t slice_val, ctm_val_t idx_val) {
+  const ctm_array_t* backing = ctm_as_read_slice_backing(slice_val, "std:prefetchRead");
+  uint64_t idx = 0ULL;
+  if (ctm_fin_to_u64_checked(idx_val, &idx) && idx < (uint64_t)backing->hdr.size) {
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(&backing->elems[idx], 0, 3);
+#endif
+  }
+  return CTM_UNIT;
+}
+
+ctm_val_t ctm_op_mutArrayWithReadView(ctm_val_t arr_val, ctm_val_t fn) {
+  ctm_array_t* arr = ctm_as_mut_array(arr_val, "std:mutArrayWithReadView");
+  ctm_inc(arr_val, 1);
+  ctm_val_t view = ctm_alloc_read_slice(arr_val);
+  ctm_val_t res = ctm_call_indirect(fn, 1, &view);
+  ctm_dec(fn);
+  (void)ctm_mut_array_is_unique(arr);
+  ctm_val_t slots[2] = { res, arr_val };
+  return ctm_alloc_record(2, slots);
+}
+
+ctm_val_t ctm_op_mutArrayWithReadViewIO(ctm_val_t arr_val, ctm_val_t fn, ctm_val_t io) {
+  ctm_array_t* arr = ctm_as_mut_array(arr_val, "std:mutArrayWithReadViewIO");
+  if (io != CTM_IO) {
+    ctm_trap("expected IO token in std:mutArrayWithReadViewIO");
+  }
+  ctm_inc(arr_val, 1);
+  ctm_val_t view = ctm_alloc_read_slice(arr_val);
+  ctm_val_t cb_args[2] = { view, io };
+  ctm_val_t cb_rec = ctm_call_indirect(fn, 2, cb_args);
+  ctm_dec(fn);
+  ctm_val_t r = ctm_proj(cb_rec, 0);
+  ctm_val_t out_io = ctm_proj(cb_rec, 1);
+  ctm_inc(r, 1);
+  ctm_inc(out_io, 1);
+  ctm_dec(cb_rec);
+  (void)ctm_mut_array_is_unique(arr);
+  ctm_val_t slots[3] = { r, arr_val, out_io };
+  return ctm_alloc_record(3, slots);
+}
+
 /* Value formatting matching impl/castam/runtime/cl/runtime.lisp format-value */
 
 typedef struct {
@@ -630,6 +955,12 @@ static void ctm_format_into(ctm_buf_t* b, ctm_val_t v) {
       ctm_buf_append_char(b, ']');
       return;
     }
+    case CTM_OBJ_MUT_ARRAY:
+      ctm_buf_append(b, "#<mut-array>", 12);
+      return;
+    case CTM_OBJ_READ_SLICE:
+      ctm_buf_append(b, "#<read-slice>", 13);
+      return;
     case CTM_OBJ_CTOR: {
       const ctm_ctor_t* c = (const ctm_ctor_t*)obj;
       if (c->unique_id != NULL) {

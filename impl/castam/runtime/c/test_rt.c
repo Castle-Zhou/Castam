@@ -885,6 +885,151 @@ static void test_arrays(void) {
   assert(live_after == live_before);
 }
 
+static ctm_val_t mut_view_cb_apply(const ctm_val_t* argv) {
+  ctm_val_t view = argv[0];
+  /* Exercise prefetchRead, readSliceAt, copyFromSlice (in-bounds & OOB), and SHARED marking. */
+  assert(ctm_op_prefetchRead(view, ctm_make_small_fin(0)) == CTM_UNIT);
+  assert(ctm_op_prefetchRead(view, ctm_make_small_fin(99)) == CTM_UNIT);
+  ctm_mark_shared(view);
+  ctm_val_t s0 = ctm_op_readSliceAt(view, ctm_make_small_fin(0));
+  ctm_val_t s2 = ctm_op_readSliceAt(view, ctm_make_small_fin(2));
+  ctm_val_t joined = ctm_op_concatString(s0, s2);
+  ctm_dec(s0);
+  ctm_dec(s2);
+
+  ctm_val_t fill = ctm_string_from_cstr("_");
+  ctm_val_t dst = ctm_op_mutArrayNew(ctm_make_small_nat(3), fill);
+  ctm_dec(fill);
+  ctm_val_t c_ok = ctm_op_mutArrayCopyFromSlice(
+      dst, ctm_make_small_nat(1), view, ctm_make_small_nat(0), ctm_make_small_nat(2));
+  assert(ctm_proj(c_ok, 0) == CTM_TRUE);
+  ctm_val_t dst1 = ctm_proj(c_ok, 1);
+  ctm_inc(dst1, 1);
+  ctm_dec(c_ok);
+  ctm_val_t c_oob = ctm_op_mutArrayCopyFromSlice(
+      dst1, ctm_make_small_nat(2), view, ctm_make_small_nat(0), ctm_make_small_nat(2));
+  assert(ctm_proj(c_oob, 0) == CTM_FALSE);
+  ctm_val_t dst2 = ctm_proj(c_oob, 1);
+  ctm_inc(dst2, 1);
+  ctm_dec(c_oob);
+  ctm_val_t dst_arr = ctm_op_mutArrayFreeze(dst2);
+  ctm_val_t fmt = ctm_format_value(dst_arr);
+  assert_str_eq(fmt, "[\"_\", \"ALPHA\", \"b\"]");
+  ctm_dec(fmt);
+  ctm_dec(dst_arr);
+
+  ctm_dec(view);
+  return joined;
+}
+
+static ctm_val_t mut_view_io_cb_apply(const ctm_val_t* argv) {
+  ctm_val_t view = argv[0];
+  ctm_val_t io = argv[1];
+  ctm_val_t s1 = ctm_op_readSliceAt(view, ctm_make_small_fin(1));
+  ctm_dec(view);
+  ctm_val_t slots[2] = { s1, io };
+  return ctm_alloc_record(2, slots);
+}
+
+static void test_mut_arrays(void) {
+  int64_t live_before = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+
+  /* new (including length 0), set, get, swap with heap Strings. */
+  ctm_val_t init0 = ctm_string_from_cstr("init");
+  ctm_val_t empty_m = ctm_op_mutArrayNew(ctm_make_small_nat(0), init0);
+  assert(ctm_op_mutArrayDispose(empty_m) == CTM_UNIT);
+
+  ctm_val_t m0 = ctm_op_mutArrayNew(ctm_make_small_nat(3), init0);
+  ctm_dec(init0);
+  ctm_val_t fm = ctm_format_value(m0);
+  assert_str_eq(fm, "#<mut-array>");
+  ctm_dec(fm);
+
+  ctm_val_t sa = ctm_string_from_cstr("a");
+  ctm_val_t sb = ctm_string_from_cstr("b");
+  ctm_val_t sc = ctm_string_from_cstr("c");
+  ctm_val_t m1 = ctm_op_mutArraySet(m0, ctm_make_small_fin(0), sa);
+  assert(m1 == m0);
+  ctm_val_t m2 = ctm_op_mutArraySet(m1, ctm_make_small_fin(1), sb);
+  ctm_val_t m3 = ctm_op_mutArraySet(m2, ctm_make_small_fin(2), sc);
+
+  ctm_val_t gr = ctm_op_mutArrayGet(m3, ctm_make_small_fin(1));
+  assert_str_eq(ctm_proj(gr, 0), "b");
+  ctm_val_t m4 = ctm_proj(gr, 1);
+  ctm_inc(m4, 1);
+  ctm_dec(gr);
+
+  ctm_val_t s_alpha = ctm_string_from_cstr("ALPHA");
+  ctm_val_t sw = ctm_op_mutArraySwap(m4, ctm_make_small_fin(0), s_alpha);
+  assert_str_eq(ctm_proj(sw, 0), "a");
+  ctm_val_t m5 = ctm_proj(sw, 1);
+  ctm_inc(m5, 1);
+  ctm_dec(sw);
+
+  /* withReadView (also marks backing SHARED inside cb and verifies uniqueness recovery). */
+  ctm_val_t cb = ctm_alloc_closure(mut_view_cb_apply, 1, 0, NULL);
+  ctm_val_t vr = ctm_op_mutArrayWithReadView(m5, cb);
+  assert_str_eq(ctm_proj(vr, 0), "ALPHAc");
+  ctm_val_t m6 = ctm_proj(vr, 1);
+  ctm_inc(m6, 1);
+  ctm_dec(vr);
+  uint64_t rf_after_view = atomic_load_explicit(&ctm_as_ptr(m6)->rc_flags, memory_order_relaxed);
+  assert((rf_after_view & CTM_FLAG_SHARED) == 0ULL);
+
+  /* withReadViewIO. */
+  ctm_val_t io_cb = ctm_alloc_closure(mut_view_io_cb_apply, 2, 0, NULL);
+  ctm_val_t vio = ctm_op_mutArrayWithReadViewIO(m6, io_cb, CTM_IO);
+  assert_str_eq(ctm_proj(vio, 0), "b");
+  assert(ctm_proj(vio, 2) == CTM_IO);
+  ctm_val_t m7 = ctm_proj(vio, 1);
+  ctm_inc(m7, 1);
+  ctm_dec(vio);
+
+  /* In-place freeze (O(1), same pointer!). */
+  ctm_val_t frozen_inplace = ctm_op_mutArrayFreeze(m7);
+  assert(frozen_inplace == m7);
+  assert(ctm_as_ptr(frozen_inplace)->kind == CTM_OBJ_ARRAY);
+  ctm_val_t ffmt = ctm_format_value(frozen_inplace);
+  assert_str_eq(ffmt, "[\"ALPHA\", \"b\", \"c\"]");
+  ctm_dec(ffmt);
+
+  /* thaw, copyFromArray (in-bounds & OOB), and shared freeze (rc == 2 copies). */
+  ctm_val_t thawed = ctm_op_mutArrayThaw(frozen_inplace);
+  ctm_val_t fill2 = ctm_string_from_cstr("x");
+  ctm_val_t d0 = ctm_op_mutArrayNew(ctm_make_small_nat(3), fill2);
+  ctm_dec(fill2);
+  ctm_val_t cfa_ok = ctm_op_mutArrayCopyFromArray(
+      d0, ctm_make_small_nat(0), frozen_inplace, ctm_make_small_nat(1), ctm_make_small_nat(2));
+  assert(ctm_proj(cfa_ok, 0) == CTM_TRUE);
+  ctm_val_t d1 = ctm_proj(cfa_ok, 1);
+  ctm_inc(d1, 1);
+  ctm_dec(cfa_ok);
+  ctm_val_t cfa_oob = ctm_op_mutArrayCopyFromArray(
+      d1, ctm_make_small_nat(2), frozen_inplace, ctm_make_small_nat(0), ctm_make_small_nat(2));
+  assert(ctm_proj(cfa_oob, 0) == CTM_FALSE);
+  ctm_val_t d2 = ctm_proj(cfa_oob, 1);
+  ctm_inc(d2, 1);
+  ctm_dec(cfa_oob);
+  ctm_val_t d2_frozen = ctm_op_mutArrayFreeze(d2);
+  ctm_val_t d2_fmt = ctm_format_value(d2_frozen);
+  assert_str_eq(d2_fmt, "[\"b\", \"c\", \"x\"]");
+  ctm_dec(d2_fmt);
+  ctm_dec(d2_frozen);
+
+  /* Shared freeze (rc == 2) allocates a fresh CTM_OBJ_ARRAY without mutating thawed. */
+  ctm_inc(thawed, 1);
+  ctm_val_t shared_frozen = ctm_op_mutArrayFreeze(thawed);
+  assert(shared_frozen != thawed);
+  assert(ctm_as_ptr(thawed)->kind == CTM_OBJ_MUT_ARRAY);
+  assert(ctm_as_ptr(shared_frozen)->kind == CTM_OBJ_ARRAY);
+  ctm_dec(shared_frozen);
+  ctm_dec(thawed);
+  ctm_dec(frozen_inplace);
+
+  int64_t live_after = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  assert(live_after == live_before);
+}
+
 static void test_io_and_release(void) {
   char* fake_argv[] = { "test_rt", "arg1", "arg2" };
   ctm_runtime_init(3, fake_argv);
@@ -1052,6 +1197,7 @@ int main(void) {
   test_rc_and_reuse();
   test_closures_trampoline_globals();
   test_arrays();
+  test_mut_arrays();
   test_io_and_release();
 
   int64_t live = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);

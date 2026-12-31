@@ -1639,6 +1639,258 @@ tests = [
             @Err(e) => expectEq(show(e), "MemoryLeak([1])"),
             @Ok(r) => expectEq("Ok(" + r.formatted + ")", "MemoryLeak([1])")
           }
+      ),
+      test(
+        "MutArray new, set, swap, withReadView, copyFromSlice, and freeze with heap Strings finish with zero leaks",
+        () =>
+          let viewCb: CirFn = {
+            id = "viewCb",
+            name = Some("viewCb"),
+            params = [mkParam(0, "view", TyUnknown)],
+            retType = TyString,
+            body = BLet(
+              mkParam(1, "p", TyUnit),
+              EOracleCall("std:prefetchRead", [AVar(0), ALit(LitFin(0))]),
+              BLet(
+                mkParam(2, "s0", TyString),
+                EOracleCall("std:readSliceAt", [AVar(0), ALit(LitFin(0))]),
+                BLet(
+                  mkParam(3, "s1", TyString),
+                  EOracleCall("std:readSliceAt", [AVar(0), ALit(LitFin(1))]),
+                  BLet(
+                    mkParam(4, "dst0", TyUnknown),
+                    EOracleCall(
+                      "std:mutArrayNew",
+                      [ALit(LitNat(2)), ALit(LitString("z"))]
+                    ),
+                    BLet(
+                      mkParam(5, "cp", TyRecord(None)),
+                      EOracleCall(
+                        "std:mutArrayCopyFromSlice",
+                        [
+                          AVar(4),
+                          ALit(LitNat(0)),
+                          AVar(0),
+                          ALit(LitNat(0)),
+                          ALit(LitNat(2))
+                        ]
+                      ),
+                      BLet(
+                        mkParam(6, "dst1", TyUnknown),
+                        EProj(AVar(5), 1, Some("array")),
+                        BLet(
+                          mkParam(7, "disp", TyUnit),
+                          EOracleCall("std:mutArrayDispose", [AVar(6)]),
+                          BLet(
+                            mkParam(8, "joined", TyString),
+                            EOracleCall(
+                              "std:concatString",
+                              [AVar(2), AVar(3)]
+                            ),
+                            BReturn(AVar(8))
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(0, "initS", TyString),
+              EOracleCall(
+                "std:concatString",
+                [ALit(LitString("a")), ALit(LitString("0"))]
+              ),
+              BLet(
+                mkParam(1, "m0", TyUnknown),
+                EOracleCall("std:mutArrayNew", [ALit(LitNat(2)), AVar(0)]),
+                BLet(
+                  mkParam(2, "v1", TyString),
+                  EOracleCall(
+                    "std:concatString",
+                    [ALit(LitString("b")), ALit(LitString("1"))]
+                  ),
+                  BLet(
+                    mkParam(3, "m1", TyUnknown),
+                    EOracleCall(
+                      "std:mutArraySet",
+                      [AVar(1), ALit(LitFin(1)), AVar(2)]
+                    ),
+                    BLet(
+                      mkParam(4, "v2", TyString),
+                      EOracleCall(
+                        "std:concatString",
+                        [ALit(LitString("c")), ALit(LitString("2"))]
+                      ),
+                      BLet(
+                        mkParam(5, "sw", TyRecord(None)),
+                        EOracleCall(
+                          "std:mutArraySwap",
+                          [AVar(3), ALit(LitFin(0)), AVar(4)]
+                        ),
+                        BLet(
+                          mkParam(6, "old0", TyString),
+                          EProj(AVar(5), 0, Some("result")),
+                          BLet(
+                            mkParam(7, "m2", TyUnknown),
+                            EProj(AVar(5), 1, Some("array")),
+                            BLet(
+                              mkParam(8, "cb", TyFn),
+                              EMakeClosure("viewCb", []),
+                              BLet(
+                                mkParam(9, "vr", TyRecord(None)),
+                                EOracleCall(
+                                  "std:mutArrayWithReadView",
+                                  [AVar(7), AVar(8)]
+                                ),
+                                BLet(
+                                  mkParam(10, "viewSum", TyString),
+                                  EProj(AVar(9), 0, Some("result")),
+                                  BLet(
+                                    mkParam(11, "m3", TyUnknown),
+                                    EProj(AVar(9), 1, Some("array")),
+                                    BLet(
+                                      mkParam(12, "frozen", TyUnknown),
+                                      EOracleCall(
+                                        "std:mutArrayFreeze",
+                                        [AVar(11)]
+                                      ),
+                                      BLet(
+                                        mkParam(13, "out", TyRecord(None)),
+                                        EMakeRecord([
+                                          AVar(6),
+                                          AVar(10),
+                                          AVar(12)
+                                        ]),
+                                        BReturn(AVar(13))
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          expectLoweredOk(
+            mkCirProg([viewCb, mainFn], [], Some("main"), Some(EntryZero)),
+            "{\"a0\", \"c2b1\", [\"c2\", \"b1\"]}"
+          )
+      ),
+      test(
+        "MutArray withReadViewIO threads virtual IO and heap Strings with zero leaks",
+        () =>
+          let ioCb: CirFn = {
+            id = "ioCb",
+            name = Some("ioCb"),
+            params = [
+              mkParam(0, "view", TyUnknown),
+              mkParam(1, "io", TyUnknown)
+            ],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(2, "s0", TyString),
+              EOracleCall("std:readSliceAt", [AVar(0), ALit(LitFin(0))]),
+              BLet(
+                mkParam(3, "pr", TyRecord(None)),
+                EOracleCall("std:osPrintLine", [AVar(2), AVar(1)]),
+                BLet(
+                  mkParam(4, "io1", TyUnknown),
+                  EProj(AVar(3), 1, Some("io")),
+                  BLet(
+                    mkParam(5, "ret", TyRecord(None)),
+                    EMakeRecord([AVar(2), AVar(4)]),
+                    BReturn(AVar(5))
+                  )
+                )
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [mkParam(0, "w", TyUnknown)],
+            retType = TyUnknown,
+            body = BLet(
+              mkParam(1, "st", TyRecord(None)),
+              EOracleCall("std:osStart", [AVar(0)]),
+              BLet(
+                mkParam(2, "w1", TyUnknown),
+                EProj(AVar(1), 0, Some("world")),
+                BLet(
+                  mkParam(3, "io0", TyUnknown),
+                  EProj(AVar(1), 1, Some("io")),
+                  BLet(
+                    mkParam(4, "msg", TyString),
+                    EOracleCall(
+                      "std:concatString",
+                      [ALit(LitString("hi")), ALit(LitString("-io"))]
+                    ),
+                    BLet(
+                      mkParam(5, "m0", TyUnknown),
+                      EOracleCall("std:mutArrayNew", [ALit(LitNat(1)), AVar(4)]),
+                      BLet(
+                        mkParam(6, "cb", TyFn),
+                        EMakeClosure("ioCb", []),
+                        BLet(
+                          mkParam(7, "vr", TyRecord(None)),
+                          EOracleCall(
+                            "std:mutArrayWithReadViewIO",
+                            [AVar(5), AVar(6), AVar(3)]
+                          ),
+                          BLet(
+                            mkParam(8, "m1", TyUnknown),
+                            EProj(AVar(7), 1, Some("array")),
+                            BLet(
+                              mkParam(9, "io1", TyUnknown),
+                              EProj(AVar(7), 2, Some("io")),
+                              BLet(
+                                mkParam(10, "disp", TyUnit),
+                                EOracleCall("std:mutArrayDispose", [AVar(8)]),
+                                BLet(
+                                  mkParam(11, "done", TyUnknown),
+                                  EOracleCall("std:osExit", [AVar(2), AVar(9)]),
+                                  BReturn(AVar(11))
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          match (
+            runLoweredVirtual(
+              mkCirProg([ioCb, mainFn], [], Some("main"), Some(EntryOSWorld)),
+              [],
+              []
+            )
+          ) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(res.io.stdout, ["hi-io\n"]),
+                expectEq(res.io.exitCode, Some(0)),
+                expectEq(res.stats.finalLive, 0)
+              ]),
+            @Err(msg) => expectEq(msg, "Ok")
+          }
       )
     ]
   )

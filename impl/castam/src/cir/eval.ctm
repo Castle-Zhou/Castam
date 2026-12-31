@@ -183,6 +183,8 @@ formatCirVal <-
   <| @VUnit => "{}"
   <| @VRecord(slots) => "{" + Strings.join(map(slots, formatCirVal), ", ") + "}"
   <| @VArray(elems) => "[" + Strings.join(map(elems, formatCirVal), ", ") + "]"
+  <| @VMutArray(_) => "#<mut-array>"
+  <| @VReadSlice(_) => "#<read-slice>"
   <| @VCtor(tag, name, uniqueId, slots) =>
     if uniqueId == Some("std:True") then
       "True"
@@ -307,12 +309,31 @@ evalAtoms = (atoms, env) =>
 
 tryFastPureOracle: (String, List(CirVal)) -> Maybe(Result(CirVal, EvalError))
 tryFastPureOracle = (oracleId, argVals) =>
-  match (oracleId, argVals) {
-    ("std:addInt", @[@VInt(a), @VInt(b)]) => Some(Ok(VInt(a + b))),
-    ("std:eqInt", @[@VInt(a), @VInt(b)]) => Some(Ok(VBool(a == b))),
-    ("std:ltInt", @[@VInt(a), @VInt(b)]) => Some(Ok(VBool(a < b))),
-    ("std:mulInt", @[@VInt(a), @VInt(b)]) => Some(Ok(VInt(a * b))),
-    ("std:negInt", @[@VInt(a)]) => Some(Ok(VInt(-a))),
+  match (argVals) {
+    @[va] =>
+      if oracleId == "std:negInt" then
+        match (va) {
+          @VInt(a) => Some(Ok(VInt(-a))),
+          _ => None
+        }
+      else
+        None,
+    @[va, vb] =>
+      match (va) {
+        @VInt(a) =>
+          match (vb) {
+            @VInt(b) =>
+              match (oracleId) {
+                "std:addInt" => Some(Ok(VInt(a + b))),
+                "std:eqInt" => Some(Ok(VBool(a == b))),
+                "std:ltInt" => Some(Ok(VBool(a < b))),
+                "std:mulInt" => Some(Ok(VInt(a * b))),
+                _ => None
+              },
+            _ => None
+          },
+        _ => None
+      },
     _ => None
   }
 
@@ -455,7 +476,7 @@ mutual {
     match (val) {
       @VHandle(@HReader(_)) | @VHandle(@HWriter(_)) =>
         releaseHandleVirtual(val, io),
-      @VRecord(slots) | @VCtor(_, _, _, slots) | @VArray(slots) =>
+      @VRecord(slots) | @VCtor(_, _, _, slots) | @VArray(slots) | @VMutArray(slots) =>
         releaseValsVirtual(slots, io),
       _ => Ok(io)
     }
@@ -470,6 +491,100 @@ mutual {
         releaseValsVirtual(rest, io1)
     }
 }
+
+ReadViewDispatch = choice {
+  RVNotReadView,
+  RVPure(elems: List(CirVal), fn: CirFn, fullArgs: List(CirVal)),
+  RVIo(elems: List(CirVal), fn: CirFn, fullArgs: List(CirVal)),
+  RVPartial(elems: List(CirVal), partialVal: CirVal),
+  RVError(EvalError)
+}
+
+resolveReadViewCallback: (EvalCtx, CirVal, List(CirVal), List(CirVal), Bool) ->
+  ReadViewDispatch
+resolveReadViewCallback = (ctx, fnVal, callArgs, elems, isIo) =>
+  let @VClosure(fnId, envVals) = fnVal
+    else RVError(RuntimeTrap("indirect call on non-closure value")) in
+  let @Some(fn) = Maps.lookup(ctx.fns, fnId)
+    else RVError(RuntimeTrap("unknown closure fn: " + fnId)) in
+  let fullArgs = append(envVals, callArgs) in
+  let expected = listLenInt(fn.params) in
+  let actual = listLenInt(fullArgs) in
+  if actual == expected then
+    if isIo then RVIo(elems, fn, fullArgs) else RVPure(elems, fn, fullArgs)
+  else if actual < expected && !isIo then
+    RVPartial(elems, VClosure(fnId, fullArgs))
+  else
+    RVError(
+      RuntimeTrap(
+        "closure arity mismatch for "
+          + fnId
+          + ": expected "
+          + show(expected)
+          + ", got "
+          + show(actual)
+      )
+    )
+
+classifyReadViewOracle: (EvalCtx, String, List(CirVal)) -> ReadViewDispatch
+classifyReadViewOracle = (ctx, oracleId, argVals) =>
+  if oracleId == "std:mutArrayWithReadView" then
+    match (argVals) {
+      @[arrVal, fnVal] =>
+        match (arrVal) {
+          @VMutArray(elems) =>
+            resolveReadViewCallback(ctx, fnVal, [VReadSlice(elems)], elems, False),
+          _ => RVError(OracleTypeError(oracleId, "expected MutArray"))
+        },
+      _ =>
+        RVError(OracleArityMismatch(oracleId, 2, listLenInt(argVals)))
+    }
+  else if oracleId == "std:mutArrayWithReadViewIO" then
+    match (argVals) {
+      @[arrVal, fnVal, ioVal] =>
+        match (arrVal) {
+          @VMutArray(elems) =>
+            match (ioVal) {
+              @VHandle(@HIO) =>
+                resolveReadViewCallback(
+                  ctx,
+                  fnVal,
+                  [VReadSlice(elems), ioVal],
+                  elems,
+                  True
+                ),
+              _ => RVError(OracleTypeError(oracleId, "expected IO token"))
+            },
+          _ => RVError(OracleTypeError(oracleId, "expected MutArray"))
+        },
+      _ =>
+        RVError(OracleArityMismatch(oracleId, 3, listLenInt(argVals)))
+    }
+  else
+    RVNotReadView
+
+wrapReadViewIOResult: (List(CirVal), CirVal) -> Result(CirVal, EvalError)
+wrapReadViewIOResult = (elems, cbRes) =>
+  match (cbRes) {
+    @VRecord(slots) =>
+      match (slots) {
+        @[res, outIo] => Ok(VRecord([res, VMutArray(elems), outIo])),
+        _ =>
+          Err(
+            OracleTypeError(
+              "std:mutArrayWithReadViewIO",
+              "callback must return { result, io } record"
+            )
+          )
+      },
+    _ =>
+      Err(
+        OracleTypeError(
+          "std:mutArrayWithReadViewIO",
+          "callback must return { result, io } record"
+        )
+      )
+  }
 
 evalOracleVirtual: (String, List(CirVal), GlobalState, VirtualIoState) ->
   VirtualExprRes
@@ -592,7 +707,26 @@ mutual {
       @EOracleCall(oracleId, args) =>
         let @Ok(argVals) = evalAtoms(args, env)
           else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
-        evalOracleVirtual(oracleId, argVals, globals, io),
+        match (classifyReadViewOracle(ctx, oracleId, argVals)) {
+          @RVNotReadView => evalOracleVirtual(oracleId, argVals, globals, io),
+          @RVError(e) => MkVirtualExprRes(Err(e), globals, io),
+          @RVPartial(elems, pval) =>
+            MkVirtualExprRes(Ok(VRecord([pval, VMutArray(elems)])), globals, io),
+          @RVPure(elems, fn, fullArgs) =>
+            match (runFnVirtual(ctx, fn, fullArgs, globals, io)) {
+              @MkVirtualExprRes(@Ok(res), g1, io1) =>
+                MkVirtualExprRes(Ok(VRecord([res, VMutArray(elems)])), g1, io1),
+              @MkVirtualExprRes(@Err(e), g1, io1) =>
+                MkVirtualExprRes(Err(e), g1, io1)
+            },
+          @RVIo(elems, fn, fullArgs) =>
+            match (runFnVirtual(ctx, fn, fullArgs, globals, io)) {
+              @MkVirtualExprRes(@Ok(cbRes), g1, io1) =>
+                MkVirtualExprRes(wrapReadViewIOResult(elems, cbRes), g1, io1),
+              @MkVirtualExprRes(@Err(e), g1, io1) =>
+                MkVirtualExprRes(Err(e), g1, io1)
+            }
+        },
       @EForeignCall(ffiId, _) =>
         MkVirtualExprRes(
           Err(RuntimeTrap("unsupported foreign call: " + ffiId)),
@@ -841,7 +975,7 @@ mutual {
     match (val) {
       @VHandle(@HReader(_)) | @VHandle(@HWriter(_)) =>
         releaseHandleReal(val, state),
-      @VRecord(slots) | @VCtor(_, _, _, slots) | @VArray(slots) =>
+      @VRecord(slots) | @VCtor(_, _, _, slots) | @VArray(slots) | @VMutArray(slots) =>
         releaseValsReal(slots, state),
       _ => MkRealOracleRes(Ok(VUnit), state)
     }
@@ -1006,8 +1140,36 @@ mutual {
         },
       @EOracleCall(oracleId, args) =>
         match (evalAtoms(args, env)) {
-          @Ok(argVals) => evalOracleReal(oracleId, argVals, globals, state),
-          @Err(e) => MkRealExprRes(Err(e), globals, state)
+          @Err(e) => MkRealExprRes(Err(e), globals, state),
+          @Ok(argVals) =>
+            match (classifyReadViewOracle(ctx, oracleId, argVals)) {
+              @RVNotReadView => evalOracleReal(oracleId, argVals, globals, state),
+              @RVError(e) => MkRealExprRes(Err(e), globals, state),
+              @RVPartial(elems, pval) =>
+                MkRealExprRes(Ok(VRecord([pval, VMutArray(elems)])), globals, state),
+              @RVPure(elems, fn, fullArgs) =>
+                match (runFnReal(ctx, fn, fullArgs, globals, state)) {
+                  @MkRealExprRes(@Ok(res), g1, state1) =>
+                    MkRealExprRes(
+                      Ok(VRecord([res, VMutArray(elems)])),
+                      g1,
+                      state1
+                    ),
+                  @MkRealExprRes(@Err(e), g1, state1) =>
+                    MkRealExprRes(Err(e), g1, state1)
+                },
+              @RVIo(elems, fn, fullArgs) =>
+                match (runFnReal(ctx, fn, fullArgs, globals, state)) {
+                  @MkRealExprRes(@Ok(cbRes), g1, state1) =>
+                    MkRealExprRes(
+                      wrapReadViewIOResult(elems, cbRes),
+                      g1,
+                      state1
+                    ),
+                  @MkRealExprRes(@Err(e), g1, state1) =>
+                    MkRealExprRes(Err(e), g1, state1)
+                }
+            }
         },
       @EForeignCall(ffiId, _) =>
         MkRealExprRes(

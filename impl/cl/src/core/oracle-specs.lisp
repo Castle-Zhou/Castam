@@ -81,8 +81,8 @@
   semantics-domain)
 
 (defparameter *prelude-opaque-oracle-names*
-  '("Reader" "Writer" "Array" "Seed" "Actor" "Join" "Sender" "Receiver"
-    "Positive"))
+  '("Reader" "Writer" "Array" "MutArray" "ReadSlice" "Seed" "Actor" "Join"
+    "Sender" "Receiver" "Positive"))
 
 (defparameter *prelude-effect-oracle-qualified-names*
   '("osPrint" "osReadLine" "osRandomInt" "osStart"
@@ -95,7 +95,8 @@
     "readerReadLine" "readerReadAll" "readerReadAllLines" "readerClose"
     "writerWriteString" "writerWriteLine" "writerFlush" "writerClose"
     "spawn" "actorSend" "actorStop" "actorJoin"
-    "channel" "channelSend" "channelRecv"))
+    "channel" "channelSend" "channelRecv"
+    "mutArrayWithReadViewIO"))
 
 (defparameter *prelude-pure-function-oracle-names*
   '("eqString" "ltString" "concatString" "formatFloatFixed"
@@ -106,6 +107,10 @@
     "seedFromInt" "seedNext"
     "arrayFromVect" "arrayToVect" "arrayAt" "arrayModify" "arraySlice"
     "uint64ToFin" "natToFin" "prefetchArray"
+    "mutArrayNew" "mutArrayThaw" "mutArrayFreeze" "mutArrayDispose"
+    "mutArrayGet" "mutArraySet" "mutArraySwap"
+    "mutArrayCopyFromArray" "mutArrayCopyFromSlice"
+    "readSliceAt" "mutArrayWithReadView" "prefetchRead"
     "stringLength" "stringCharAt" "stringToChars" "stringFromChars"
     "stringSubstring" "stringLines" "stringWords" "stringSplit"
     "stringJoin" "stringTrim" "stringStartsWith" "stringEndsWith"
@@ -144,7 +149,8 @@
                       :id (concatenate 'string "std:" name)
                       :purity :pure
                       :total-p t
-                      :unrestricted-p (string= name "Actor")
+                      :unrestricted-p (not (null (member name '("Actor" "ReadSlice")
+                                                         :test #'string=)))
                       :runtime-handler-p nil
                       :kind :prelude-opaque
                       :semantics-domain nil))

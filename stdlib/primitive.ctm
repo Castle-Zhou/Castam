@@ -198,6 +198,78 @@ natToFin: total ((Nat, n: Nat) -> Maybe(Fin(n))) = oracle
 
 prefetchArray: <A: Type, n: erase Nat>(Array(n, A), Fin(n)) -> Unit = oracle
 
+MutArray: (Nat, Type) -> Type = oracle
+
+ReadSlice: (erase Nat, Nat, Type) -> Type = oracle
+
+mutArrayNew: <A: Type | Unrestricted(A)>(n: Nat, init: A) ->
+  affine MutArray(n, A) = oracle
+
+mutArrayThaw: <A: Type, n: erase Nat | Unrestricted(A)>(Array(n, A)) ->
+  affine MutArray(n, A) = oracle
+
+mutArrayFreeze: <A: Type, n: erase Nat>(affine MutArray(n, A)) ->
+  Array(n, A) = oracle
+
+mutArrayDispose: <A: Type, n: erase Nat | Unrestricted(A)>(
+  affine MutArray(n, A)
+) -> Unit = oracle
+
+mutArrayGet: <A: Type, n: erase Nat | Unrestricted(A)>(
+  affine MutArray(n, A),
+  Fin(n)
+) -> { result: A, array: affine MutArray(n, A) } = oracle
+
+mutArraySet: <A: Type, n: erase Nat | Unrestricted(A)>(
+  affine MutArray(n, A),
+  Fin(n),
+  A
+) -> affine MutArray(n, A) = oracle
+
+mutArraySwap: <A: Type, n: erase Nat>(
+  affine MutArray(n, A),
+  Fin(n),
+  linear A
+) -> { result: linear A, array: affine MutArray(n, A) } = oracle
+
+mutArrayCopyFromArray: <A: Type, dstN: erase Nat, srcN: erase Nat | Unrestricted(A)>(
+  affine MutArray(dstN, A),
+  Nat,
+  Array(srcN, A),
+  Nat,
+  Nat
+) -> { result: Bool, array: affine MutArray(dstN, A) } = oracle
+
+mutArrayCopyFromSlice: <tag: erase Nat, A: Type, dstN: erase Nat, srcN: erase Nat | Unrestricted(A)>(
+  affine MutArray(dstN, A),
+  Nat,
+  ReadSlice(tag, srcN, A),
+  Nat,
+  Nat
+) -> { result: Bool, array: affine MutArray(dstN, A) } = oracle
+
+readSliceAt: <tag: erase Nat, A: Type, n: erase Nat | Unrestricted(A)>(
+  ReadSlice(tag, n, A),
+  Fin(n)
+) -> A = oracle
+
+mutArrayWithReadView: <A: Type, n: erase Nat, R: Type>(
+  affine MutArray(n, A),
+  linear ((tag: erase Nat, view: ReadSlice(tag, n, A)) -> linear R)
+) -> { result: linear R, array: affine MutArray(n, A) } = oracle
+
+mutArrayWithReadViewIO: <A: Type, n: erase Nat, R: Type>(
+  affine MutArray(n, A),
+  linear ((tag: erase Nat, view: ReadSlice(tag, n, A), io: affine IO) ->
+    linear { result: linear R, io: affine IO }),
+  affine IO
+) -> { result: linear R, array: affine MutArray(n, A), io: affine IO } = oracle
+
+prefetchRead: <tag: erase Nat, A: Type, n: erase Nat>(
+  ReadSlice(tag, n, A),
+  Fin(n)
+) -> Unit = oracle
+
 intParse: String -> Maybe(Int) = oracle
 
 floatParse: String -> Maybe(Float) = oracle

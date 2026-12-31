@@ -71,7 +71,9 @@ enum ctm_obj_kind {
   CTM_OBJ_FLOAT      = 8,
   CTM_OBJ_SEED       = 9,
   CTM_OBJ_HANDLE     = 10,
-  CTM_OBJ_SLOT_TOKEN = 11
+  CTM_OBJ_SLOT_TOKEN = 11,
+  CTM_OBJ_MUT_ARRAY  = 12,
+  CTM_OBJ_READ_SLICE = 13
 };
 
 enum ctm_ctor_tag_kind {
@@ -137,6 +139,11 @@ typedef struct {
   ctm_obj_t hdr;
   ctm_val_t elems[];
 } ctm_array_t;
+
+typedef struct {
+  ctm_obj_t hdr;
+  ctm_val_t backing;
+} ctm_read_slice_t;
 
 typedef struct {
   ctm_obj_t hdr;
@@ -439,7 +446,7 @@ float ctm_bigint_to_float32(ctm_val_t v);
 ctm_val_t ctm_format_value(ctm_val_t v);
 void ctm_print_value(ctm_val_t v);
 
-/* Pure oracles (258) */
+/* Pure oracles (270) */
 
 ctm_val_t ctm_op_eqInt(ctm_val_t a, ctm_val_t b);
 ctm_val_t ctm_op_ltInt(ctm_val_t a, ctm_val_t b);
@@ -582,6 +589,22 @@ ctm_val_t ctm_op_arrayAt(ctm_val_t arr, ctm_val_t idx);
 ctm_val_t ctm_op_arrayModify(ctm_val_t arr, ctm_val_t idx, ctm_val_t val);
 ctm_val_t ctm_op_arraySlice(ctm_val_t bound, ctm_val_t arr, ctm_val_t start, ctm_val_t count);
 ctm_val_t ctm_op_prefetchArray(ctm_val_t arr, ctm_val_t idx);
+ctm_val_t ctm_op_mutArrayNew(ctm_val_t n, ctm_val_t init);
+ctm_val_t ctm_op_mutArrayThaw(ctm_val_t arr);
+ctm_val_t ctm_op_mutArrayFreeze(ctm_val_t arr);
+ctm_val_t ctm_op_mutArrayDispose(ctm_val_t arr);
+ctm_val_t ctm_op_mutArrayGet(ctm_val_t arr, ctm_val_t idx);
+ctm_val_t ctm_op_mutArraySet(ctm_val_t arr, ctm_val_t idx, ctm_val_t val);
+ctm_val_t ctm_op_mutArraySwap(ctm_val_t arr, ctm_val_t idx, ctm_val_t val);
+ctm_val_t ctm_op_mutArrayCopyFromArray(ctm_val_t dst, ctm_val_t dst_off,
+                                       ctm_val_t src, ctm_val_t src_off,
+                                       ctm_val_t len);
+ctm_val_t ctm_op_mutArrayCopyFromSlice(ctm_val_t dst, ctm_val_t dst_off,
+                                       ctm_val_t src, ctm_val_t src_off,
+                                       ctm_val_t len);
+ctm_val_t ctm_op_readSliceAt(ctm_val_t slice, ctm_val_t idx);
+ctm_val_t ctm_op_mutArrayWithReadView(ctm_val_t arr, ctm_val_t fn);
+ctm_val_t ctm_op_prefetchRead(ctm_val_t slice, ctm_val_t idx);
 
 ctm_val_t ctm_op_stringLength(ctm_val_t s);
 ctm_val_t ctm_op_stringCharAt(ctm_val_t s, ctm_val_t idx);
@@ -651,7 +674,9 @@ CTM_DECL_BITS_FAMILY(UInt32);
 CTM_DECL_BITS_FAMILY(UInt64);
 #undef CTM_DECL_BITS_FAMILY
 
-/* Sequential effect oracles (31) */
+/* Sequential effect oracles (32) */
+
+ctm_val_t ctm_op_mutArrayWithReadViewIO(ctm_val_t arr, ctm_val_t fn, ctm_val_t io);
 
 ctm_val_t ctm_op_osStart(ctm_val_t world);
 ctm_val_t ctm_op_osPrint(ctm_val_t text, ctm_val_t io);

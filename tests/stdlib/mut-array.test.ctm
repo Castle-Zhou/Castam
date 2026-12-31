@@ -1,0 +1,188 @@
+import("std:test")
+MA = import("std:mut-array")
+Arr = import("std:array")
+
+Box = (A: Type) => choice { MkBox(A) }
+
+ViewSummary = choice {
+  MkViewSummary(
+    summary: String,
+    copiedOk: Bool,
+    copiedBad: Bool,
+    copied: Array(3, String)
+  )
+}
+
+IoViewSummary = choice {
+  MkIoViewSummary(text: String, validTime: Bool)
+}
+
+readTwoStrings: <tag: erase Nat>(
+  MA.ReadSlice(tag, 3, String),
+  MA.ReadSlice(tag, 3, String)
+) -> String
+readTwoStrings = <tag: erase Nat>(v1, v2) =>
+  let _ = MA.prefetchRead(v1, FZ) in
+  let _ = MA.prefetchRead(v2, FS(FS(FZ))) in
+  MA.readAt(v1, FZ) + ":" + MA.readAt(v2, FS(FS(FZ)))
+
+tests: List(Test) = [
+  suite(
+    "std:mut-array",
+    [
+      test(
+        "new, get, set, freeze, and dispose on integers and empty arrays",
+        () =>
+          let a0 = MA.new(4, 10) in
+          let a1 = MA.set(a0, FS(FZ), 25) in
+          let a2 = MA.set(a1, FS(FS(FS(FZ))), 40) in
+          let g1 = MA.get(a2, FS(FZ)) in
+          let g2 = MA.get(g1.array, FZ) in
+          let frozen = MA.freeze(g2.array) in
+          let empty0 = MA.new(0, 7) in
+          let emptyFrozen = MA.freeze(empty0) in
+          let empty1 = MA.new(0, 9) in
+          let _ = MA.dispose(empty1) in
+          let disposed = MA.new(2, 1) in
+          let _ = MA.dispose(disposed) in
+          expectAll([
+            expectEq(g1.result, 25),
+            expectEq(g2.result, 10),
+            expectEq(Arr.at(frozen, FZ), 10),
+            expectEq(Arr.at(frozen, FS(FZ)), 25),
+            expectEq(Arr.at(frozen, FS(FS(FZ))), 10),
+            expectEq(Arr.at(frozen, FS(FS(FS(FZ)))), 40),
+            expectEq(Arr.length(emptyFrozen), 0)
+          ])
+      ),
+      test(
+        "thaw preserves original immutable Array when MutArray is mutated",
+        () =>
+          let orig: Array(3, Int) = [1, 2, 3] in
+          let m0 = MA.thaw(orig) in
+          let m1 = MA.set(m0, FS(FZ), 99) in
+          let frozen = MA.freeze(m1) in
+          expectAll([
+            expectEq(Arr.at(orig, FZ), 1),
+            expectEq(Arr.at(orig, FS(FZ)), 2),
+            expectEq(Arr.at(orig, FS(FS(FZ))), 3),
+            expectEq(Arr.at(frozen, FZ), 1),
+            expectEq(Arr.at(frozen, FS(FZ)), 99),
+            expectEq(Arr.at(frozen, FS(FS(FZ))), 3)
+          ])
+      ),
+      test(
+        "swap exchanges heap String elements cleanly",
+        () =>
+          let m0 = MA.new(3, MkBox("init")) in
+          let m1 = MA.set(m0, FZ, MkBox("alpha")) in
+          let m2 = MA.set(m1, FS(FZ), MkBox("beta")) in
+          let m3 = MA.set(m2, FS(FS(FZ)), MkBox("gamma")) in
+          let @{ r1 = result, a1 = array } = MA.swap(m3, FS(FZ), MkBox("BETA")) in
+          let @MkBox(old1) = r1 in
+          let @{ r2 = result, a2 = array } = MA.swap(a1, FZ, MkBox("ALPHA")) in
+          let @MkBox(old2) = r2 in
+          let frozen = MA.freeze(a2) in
+          let @MkBox(f0) = Arr.at(frozen, FZ) in
+          let @MkBox(f1) = Arr.at(frozen, FS(FZ)) in
+          let @MkBox(f2) = Arr.at(frozen, FS(FS(FZ))) in
+          expectAll([
+            expectEq(old1, "beta"),
+            expectEq(old2, "alpha"),
+            expectEq(f0, "ALPHA"),
+            expectEq(f1, "BETA"),
+            expectEq(f2, "gamma")
+          ])
+      ),
+      test(
+        "copyFromArray handles in-bounds, zero-length, and out-of-bounds",
+        () =>
+          let src: Array(4, String) = ["a", "b", "c", "d"] in
+          let d0 = MA.new(4, "_") in
+          let c1 = MA.copyFromArray(d0, 1, src, 1, 2) in
+          let cZero = MA.copyFromArray(c1.array, 4, src, 4, 0) in
+          let cOobDst = MA.copyFromArray(cZero.array, 3, src, 0, 2) in
+          let cOobSrc = MA.copyFromArray(cOobDst.array, 0, src, 3, 2) in
+          let frozen = MA.freeze(cOobSrc.array) in
+          expectAll([
+            expectTrue(c1.result),
+            expectTrue(cZero.result),
+            expectEq(cOobDst.result, False),
+            expectEq(cOobSrc.result, False),
+            expectEq(Arr.at(frozen, FZ), "_"),
+            expectEq(Arr.at(frozen, FS(FZ)), "b"),
+            expectEq(Arr.at(frozen, FS(FS(FZ))), "c"),
+            expectEq(Arr.at(frozen, FS(FS(FS(FZ)))), "_")
+          ])
+      ),
+      test(
+        "withReadView allows Unrestricted ReadSlice copying, copyFromSlice, prefetchRead, and post-scope mutation",
+        () =>
+          let src0 = MA.new(3, "x") in
+          let src1 = MA.set(src0, FZ, "one") in
+          let src2 = MA.set(src1, FS(FZ), "two") in
+          let src3 = MA.set(src2, FS(FS(FZ)), "three") in
+          let @{ vr = result, srcBack = array } = MA.withReadView(
+            src3,
+            (_, view) =>
+              let summary = readTwoStrings(view, view) in
+              let dst0 = MA.new(3, "-") in
+              let cOk = MA.copyFromSlice(dst0, 1, view, 0, 2) in
+              let cBad = MA.copyFromSlice(cOk.array, 2, view, 0, 2) in
+              let dstFrozen = MA.freeze(cBad.array) in
+              MkViewSummary(summary, cOk.result, cBad.result, dstFrozen)
+          ) in
+          let @MkViewSummary(summary, copiedOk, copiedBad, copied) = vr in
+          let mutated = MA.set(srcBack, FZ, "ONE") in
+          let srcFrozen = MA.freeze(mutated) in
+          expectAll([
+            expectEq(summary, "one:three"),
+            expectTrue(copiedOk),
+            expectEq(copiedBad, False),
+            expectEq(Arr.at(copied, FZ), "-"),
+            expectEq(Arr.at(copied, FS(FZ)), "one"),
+            expectEq(Arr.at(copied, FS(FS(FZ))), "two"),
+            expectEq(Arr.at(srcFrozen, FZ), "ONE"),
+            expectEq(Arr.at(srcFrozen, FS(FZ)), "two"),
+            expectEq(Arr.at(srcFrozen, FS(FS(FZ))), "three")
+          ])
+      ),
+      testIO(
+        "withReadViewIO threads affine IO, reads ReadSlice, and restores mutable array",
+        io =>
+          let a0 = MA.new(3, "v0") in
+          let a1 = MA.set(a0, FS(FZ), "v1") in
+          let a2 = MA.set(a1, FS(FS(FZ)), "v2") in
+          let @{ vr = result, aBack = array, ioBack = io } = MA.withReadViewIO(
+            a2,
+            (_, view, io0) =>
+              let _ = MA.prefetchRead(view, FS(FZ)) in
+              let joined = MA.readAt(view, FZ)
+                + ","
+                + MA.readAt(view, FS(FZ))
+                + ","
+                + MA.readAt(view, FS(FS(FZ))) in
+              let t = os.currentTimeMillis(io0) in
+              {
+                result = MkIoViewSummary(joined, t.result > 0),
+                io = t.io
+              },
+            io
+          ) in
+          let @MkIoViewSummary(text, validTime) = vr in
+          let a3 = MA.set(aBack, FS(FZ), "V1") in
+          let frozen = MA.freeze(a3) in
+          {
+            result = expectAll([
+              expectEq(text, "v0,v1,v2"),
+              expectTrue(validTime),
+              expectEq(Arr.at(frozen, FS(FZ)), "V1")
+            ]),
+            io = ioBack
+          }
+      )
+    ]
+  )
+]
+
+export { tests }

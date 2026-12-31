@@ -329,11 +329,11 @@ tests = [
           ])
       ),
       test(
-        "oracleToClOp covers all 258 pure and 38 effect oracles and rejects unknown ids",
+        "oracleToClOp covers all 270 pure and 39 effect oracles and rejects unknown ids",
         () =>
           expectAll([
-            expectEq(listLenInt(pureOracleIds), 258),
-            expectEq(listLenInt(effectOracleIds), 38),
+            expectEq(listLenInt(pureOracleIds), 270),
+            expectEq(listLenInt(effectOracleIds), 39),
             expectEq(oracleToClOp("std:addInt"), Some("cir-rt:op-addInt")),
             expectEq(oracleToClOp("std:osStart"), Some("cir-rt:op-osStart")),
             expectEq(oracleToClOp("std:channel"), Some("cir-rt:op-channel")),

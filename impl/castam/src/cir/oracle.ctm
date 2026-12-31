@@ -131,6 +131,8 @@ CirVal <- choice {
   VRecord(slots: List(CirVal)),
   VClosure(fnId: FnId, env: List(CirVal)),
   VArray(List(CirVal)),
+  VMutArray(List(CirVal)),
+  VReadSlice(List(CirVal)),
   VHandle(HandleKind)
 }
 
@@ -160,6 +162,10 @@ showCirVal <-
   <| @VRecord(slots) => "{" + Strings.join(map(slots, showCirVal), ", ") + "}"
   <| @VClosure(fnId, _) => "<closure " + fnId + ">"
   <| @VArray(elems) => "[" + Strings.join(map(elems, showCirVal), ", ") + "]"
+  <| @VMutArray(elems) =>
+    "MutArray([" + Strings.join(map(elems, showCirVal), ", ") + "])"
+  <| @VReadSlice(elems) =>
+    "ReadSlice([" + Strings.join(map(elems, showCirVal), ", ") + "])"
   <| @VHandle(kind) => "<handle " + show(kind) + ">"
 
 impl Show(CirVal) = {
@@ -423,7 +429,8 @@ effectOracleIds = [
   "std:actorJoin",
   "std:channel",
   "std:channelSend",
-  "std:channelRecv"
+  "std:channelRecv",
+  "std:mutArrayWithReadViewIO"
 ]
 
 fixedBitSuffixes: List(String)
@@ -595,6 +602,18 @@ pureOracleIds = append(
     "std:uint64ToFin",
     "std:natToFin",
     "std:prefetchArray",
+    "std:mutArrayNew",
+    "std:mutArrayThaw",
+    "std:mutArrayFreeze",
+    "std:mutArrayDispose",
+    "std:mutArrayGet",
+    "std:mutArraySet",
+    "std:mutArraySwap",
+    "std:mutArrayCopyFromArray",
+    "std:mutArrayCopyFromSlice",
+    "std:readSliceAt",
+    "std:mutArrayWithReadView",
+    "std:prefetchRead",
     "std:stringLength",
     "std:stringCharAt",
     "std:stringToChars",
@@ -741,6 +760,20 @@ expectArray = (id, v) =>
     _ => Err(OracleTypeError(id, "expected Array"))
   }
 
+expectMutArray: (String, CirVal) -> Result(List(CirVal), EvalError)
+expectMutArray = (id, v) =>
+  match (v) {
+    @VMutArray(elems) => Ok(elems),
+    _ => Err(OracleTypeError(id, "expected MutArray"))
+  }
+
+expectReadSlice: (String, CirVal) -> Result(List(CirVal), EvalError)
+expectReadSlice = (id, v) =>
+  match (v) {
+    @VReadSlice(elems) => Ok(elems),
+    _ => Err(OracleTypeError(id, "expected ReadSlice"))
+  }
+
 expectHandle: (String, CirVal) -> Result(HandleKind, EvalError)
 expectHandle = (id, v) =>
   match (v) {
@@ -880,6 +913,18 @@ expectArg4 = (id, args) =>
     _ => Err(OracleArityMismatch(id, 4, natToInt(length(args))))
   }
 
+expectArg5: (String, List(CirVal)) ->
+  Result({ a: CirVal, b: CirVal, c: CirVal, d: CirVal, e: CirVal }, EvalError)
+expectArg5 = (id, args) =>
+  match (args) {
+    @[a, b, c, d, e] => Ok({ a = a, b = b, c = c, d = d, e = e }),
+    _ => Err(OracleArityMismatch(id, 5, natToInt(length(args))))
+  }
+
+replicateCirValAcc: (Int, CirVal, List(CirVal)) -> List(CirVal)
+replicateCirValAcc <- (n, val, acc) =>
+  if n <= 0 then acc else replicateCirValAcc(n - 1, val, [val, ...acc])
+
 intToHostNat: Int -> Nat
 intToHostNat = n => if n <= 0 then Z else Ints.toNat(n)
 
@@ -936,6 +981,23 @@ listLengthIntAcc <- (xs, acc) =>
 
 listLengthInt: List(CirVal) -> Int
 listLengthInt = xs => listLengthIntAcc(xs, 0)
+
+copyRangeCirVal: (List(CirVal), Int, List(CirVal), Int, Int) ->
+  Maybe(List(CirVal))
+copyRangeCirVal = (dst, dstOff, src, srcOff, count) =>
+  let dstLen = listLengthInt(dst) in
+  let srcLen = listLengthInt(src) in
+  if dstOff >= 0
+    && srcOff >= 0
+    && count >= 0
+    && dstOff + count <= dstLen
+    && srcOff + count <= srcLen then
+    let prefix = listTakeAcc(dst, dstOff, []) in
+    let middle = listTakeAcc(listDrop(src, srcOff), count, []) in
+    let suffix = listDrop(dst, dstOff + count) in
+    Some(append(prefix, append(middle, suffix)))
+  else
+    None
 
 // 2^64 and 2^52 constants for IEEE-754 binary64 checks
 uint64Modulus: Int
@@ -1668,6 +1730,103 @@ evalNatArraySeedOracle = (id, args) =>
         let @Ok(_) = expectArray(id, p.a) else! @Err(e) => Err(e) in
         let @Ok(_) = expectFin(id, p.b) else! @Err(e) => Err(e) in
         Ok(VUnit)
+      ),
+    "std:mutArrayNew" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(n) = expectNat(id, p.a) else! @Err(e) => Err(e) in
+        Ok(VMutArray(replicateCirValAcc(n, p.b, [])))
+      ),
+    "std:mutArrayThaw" =>
+      Some(
+        let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectArray(id, x) else! @Err(e) => Err(e) in
+        Ok(VMutArray(elems))
+      ),
+    "std:mutArrayFreeze" =>
+      Some(
+        let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectMutArray(id, x) else! @Err(e) => Err(e) in
+        Ok(VArray(elems))
+      ),
+    "std:mutArrayDispose" =>
+      Some(
+        let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectMutArray(id, x) else! @Err(e) => Err(e) in
+        Ok(VUnit)
+      ),
+    "std:mutArrayGet" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectMutArray(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(idx) = expectFin(id, p.b) else! @Err(e) => Err(e) in
+        let @Some(v) = listAt(elems, idx) else Err(IndexOutOfBounds(id, idx)) in
+        Ok(VRecord([v, VMutArray(elems)]))
+      ),
+    "std:mutArraySet" =>
+      Some(
+        let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectMutArray(id, t.a) else! @Err(e) => Err(e) in
+        let @Ok(idx) = expectFin(id, t.b) else! @Err(e) => Err(e) in
+        let @Some(updated) = listModifyAcc(elems, idx, t.c, [])
+          else Err(IndexOutOfBounds(id, idx)) in
+        Ok(VMutArray(updated))
+      ),
+    "std:mutArraySwap" =>
+      Some(
+        let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectMutArray(id, t.a) else! @Err(e) => Err(e) in
+        let @Ok(idx) = expectFin(id, t.b) else! @Err(e) => Err(e) in
+        let @Some(oldVal) = listAt(elems, idx)
+          else Err(IndexOutOfBounds(id, idx)) in
+        let @Some(updated) = listModifyAcc(elems, idx, t.c, [])
+          else Err(IndexOutOfBounds(id, idx)) in
+        Ok(VRecord([oldVal, VMutArray(updated)]))
+      ),
+    "std:mutArrayCopyFromArray" =>
+      Some(
+        let @Ok(q) = expectArg5(id, args) else! @Err(e) => Err(e) in
+        let @Ok(dstElems) = expectMutArray(id, q.a) else! @Err(e) => Err(e) in
+        let @Ok(dstOff) = expectNat(id, q.b) else! @Err(e) => Err(e) in
+        let @Ok(srcElems) = expectArray(id, q.c) else! @Err(e) => Err(e) in
+        let @Ok(srcOff) = expectNat(id, q.d) else! @Err(e) => Err(e) in
+        let @Ok(count) = expectNat(id, q.e) else! @Err(e) => Err(e) in
+        match (copyRangeCirVal(dstElems, dstOff, srcElems, srcOff, count)) {
+          @Some(updated) => Ok(VRecord([VBool(True), VMutArray(updated)])),
+          @None => Ok(VRecord([VBool(False), VMutArray(dstElems)]))
+        }
+      ),
+    "std:mutArrayCopyFromSlice" =>
+      Some(
+        let @Ok(q) = expectArg5(id, args) else! @Err(e) => Err(e) in
+        let @Ok(dstElems) = expectMutArray(id, q.a) else! @Err(e) => Err(e) in
+        let @Ok(dstOff) = expectNat(id, q.b) else! @Err(e) => Err(e) in
+        let @Ok(srcElems) = expectReadSlice(id, q.c) else! @Err(e) => Err(e) in
+        let @Ok(srcOff) = expectNat(id, q.d) else! @Err(e) => Err(e) in
+        let @Ok(count) = expectNat(id, q.e) else! @Err(e) => Err(e) in
+        match (copyRangeCirVal(dstElems, dstOff, srcElems, srcOff, count)) {
+          @Some(updated) => Ok(VRecord([VBool(True), VMutArray(updated)])),
+          @None => Ok(VRecord([VBool(False), VMutArray(dstElems)]))
+        }
+      ),
+    "std:readSliceAt" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectReadSlice(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(idx) = expectFin(id, p.b) else! @Err(e) => Err(e) in
+        let @Some(v) = listAt(elems, idx) else Err(IndexOutOfBounds(id, idx)) in
+        Ok(v)
+      ),
+    "std:prefetchRead" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectReadSlice(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(_) = expectFin(id, p.b) else! @Err(e) => Err(e) in
+        Ok(VUnit)
+      ),
+    "std:mutArrayWithReadView" =>
+      Some(
+        Err(RuntimeTrap("std:mutArrayWithReadView requires evaluator dispatch"))
       ),
     "std:half" => Some(nat1Op(id, args, n => Ok(VNat(n / 2)))),
     "std:isOdd" => Some(nat1Op(id, args, n => Ok(VBool(n % 2 == 1)))),

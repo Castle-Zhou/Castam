@@ -2546,3 +2546,33 @@ run = (p1, p2) =>
       (is (eq t (castam::unify-elab-values
                  state left right (castam::empty-kernel-context) 0 nil)))
       (is (eq :solved (castam::meta-cell-status meta-cell))))))
+
+(test elaborate-read-slice-escape-rejected-by-meta-scope-violation
+  (let* ((root (uiop:ensure-directory-pathname
+                (format nil "/tmp/castam-read-slice-escape-~D-~D"
+                        (get-universal-time)
+                        (sb-posix:getpid))))
+         (main-path (merge-pathnames "main.ctm" root)))
+    (ensure-directories-exist main-path)
+    (unwind-protect
+         (progn
+           (with-open-file (out main-path
+                                :direction :output
+                                :if-exists :supersede
+                                :if-does-not-exist :create
+                                :external-format :utf-8)
+             (write-string
+              "MA = import(\"std:mut-array\")
+escape: () -> Int = () =>
+  let a = MA.new(3, 0) in
+  let out = MA.withReadView(a, (_, view) => view) in
+  let _ = MA.dispose(out.array) in
+  0
+"
+              out))
+           (let ((result (castam:check-project root :module "main")))
+             (is (castam::diagnostic-p result))
+             (is (eq :type-mismatch (castam::diagnostic-code result)))
+             (is (eq :meta-scope-violation
+                     (getf (castam::diagnostic-details result) :reason)))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))

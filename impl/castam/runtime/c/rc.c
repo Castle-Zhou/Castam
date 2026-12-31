@@ -140,7 +140,8 @@ void ctm_free_obj(ctm_obj_t* obj) {
         }
         break;
       }
-      case CTM_OBJ_ARRAY: {
+      case CTM_OBJ_ARRAY:
+      case CTM_OBJ_MUT_ARRAY: {
         ctm_array_t* a = (ctm_array_t*)obj;
         uint32_t n = obj->size;
         if (n > 0) {
@@ -149,6 +150,11 @@ void ctm_free_obj(ctm_obj_t* obj) {
           }
           tail = a->elems[n - 1];
         }
+        break;
+      }
+      case CTM_OBJ_READ_SLICE: {
+        ctm_read_slice_t* rs = (ctm_read_slice_t*)obj;
+        tail = rs->backing;
         break;
       }
       case CTM_OBJ_HANDLE: {
@@ -250,7 +256,8 @@ void ctm_mark_shared(ctm_val_t v) {
         }
         break;
       }
-      case CTM_OBJ_ARRAY: {
+      case CTM_OBJ_ARRAY:
+      case CTM_OBJ_MUT_ARRAY: {
         ctm_array_t* a = (ctm_array_t*)obj;
         if (obj->size > 0) {
           for (i = 0; i + 1 < obj->size; i++) {
@@ -258,6 +265,11 @@ void ctm_mark_shared(ctm_val_t v) {
           }
           tail = a->elems[obj->size - 1];
         }
+        break;
+      }
+      case CTM_OBJ_READ_SLICE: {
+        ctm_read_slice_t* rs = (ctm_read_slice_t*)obj;
+        tail = rs->backing;
         break;
       }
       default:
@@ -313,7 +325,8 @@ void ctm_mark_immortal(ctm_val_t v) {
         }
         break;
       }
-      case CTM_OBJ_ARRAY: {
+      case CTM_OBJ_ARRAY:
+      case CTM_OBJ_MUT_ARRAY: {
         ctm_array_t* a = (ctm_array_t*)obj;
         if (obj->size > 0) {
           for (i = 0; i + 1 < obj->size; i++) {
@@ -321,6 +334,11 @@ void ctm_mark_immortal(ctm_val_t v) {
           }
           tail = a->elems[obj->size - 1];
         }
+        break;
+      }
+      case CTM_OBJ_READ_SLICE: {
+        ctm_read_slice_t* rs = (ctm_read_slice_t*)obj;
+        tail = rs->backing;
         break;
       }
       default:

@@ -55,6 +55,31 @@ oracleParamModes: (String, Int) -> List(RcOwnership)
 oracleParamModes = (oracleId, arity) =>
   let base = match (oracleId) {
     "std:arrayModify" => [Borrowed, Borrowed, Owned],
+    "std:mutArrayNew" => [Borrowed, Borrowed],
+    "std:mutArrayThaw" => [Borrowed],
+    "std:mutArrayFreeze" => [Owned],
+    "std:mutArrayDispose" => [Owned],
+    "std:mutArrayGet" => [Owned, Borrowed],
+    "std:mutArraySet" => [Owned, Borrowed, Owned],
+    "std:mutArraySwap" => [Owned, Borrowed, Owned],
+    "std:mutArrayCopyFromArray" => [
+      Owned,
+      Borrowed,
+      Borrowed,
+      Borrowed,
+      Borrowed
+    ],
+    "std:mutArrayCopyFromSlice" => [
+      Owned,
+      Borrowed,
+      Borrowed,
+      Borrowed,
+      Borrowed
+    ],
+    "std:readSliceAt" => [Borrowed, Borrowed],
+    "std:prefetchRead" => [Borrowed, Borrowed],
+    "std:mutArrayWithReadView" => [Owned, Owned],
+    "std:mutArrayWithReadViewIO" => [Owned, Owned, Borrowed],
     "std:spawn" => [Owned, Owned, Borrowed],
     "std:actorSend" => [Borrowed, Owned, Borrowed],
     "std:channelSend" => [Borrowed, Owned, Borrowed],

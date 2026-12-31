@@ -1,0 +1,98 @@
+Prim = import("std:primitive")
+
+MutArray: (Nat, Type) -> Type
+MutArray = Prim.MutArray
+
+ReadSlice: (erase Nat, Nat, Type) -> Type
+ReadSlice = Prim.ReadSlice
+
+new: <A: Type | Unrestricted(A)>(n: Nat, init: A) -> affine MutArray(n, A)
+new = Prim.mutArrayNew
+
+thaw: <A: Type, n: erase Nat | Unrestricted(A)>(Array(n, A)) ->
+  affine MutArray(n, A)
+thaw = Prim.mutArrayThaw
+
+freeze: <A: Type, n: erase Nat>(affine MutArray(n, A)) -> Array(n, A)
+freeze = Prim.mutArrayFreeze
+
+dispose: <A: Type, n: erase Nat | Unrestricted(A)>(affine MutArray(n, A)) ->
+  Unit
+dispose = Prim.mutArrayDispose
+
+get: <A: Type, n: erase Nat | Unrestricted(A)>(affine MutArray(n, A), Fin(n)) ->
+  { result: A, array: affine MutArray(n, A) }
+get = Prim.mutArrayGet
+
+set: <A: Type, n: erase Nat | Unrestricted(A)>(
+  affine MutArray(n, A),
+  Fin(n),
+  A
+) -> affine MutArray(n, A)
+set = Prim.mutArraySet
+
+swap: <A: Type, n: erase Nat>(affine MutArray(n, A), Fin(n), linear A) ->
+  { result: linear A, array: affine MutArray(n, A) }
+swap = Prim.mutArraySwap
+
+copyFromArray: <A: Type, dstN: erase Nat, srcN: erase Nat | Unrestricted(A)>(
+  affine MutArray(dstN, A),
+  Nat,
+  Array(srcN, A),
+  Nat,
+  Nat
+) -> { result: Bool, array: affine MutArray(dstN, A) }
+copyFromArray = Prim.mutArrayCopyFromArray
+
+copyFromSlice: <tag: erase Nat, A: Type, dstN: erase Nat, srcN: erase Nat | Unrestricted(A)>(
+  affine MutArray(dstN, A),
+  Nat,
+  ReadSlice(tag, srcN, A),
+  Nat,
+  Nat
+) -> { result: Bool, array: affine MutArray(dstN, A) }
+copyFromSlice = Prim.mutArrayCopyFromSlice
+
+readAt: <tag: erase Nat, A: Type, n: erase Nat | Unrestricted(A)>(
+  ReadSlice(tag, n, A),
+  Fin(n)
+) -> A
+readAt = Prim.readSliceAt
+
+withReadView: <A: Type, n: erase Nat, R: Type>(
+  affine MutArray(n, A),
+  linear ((tag: erase Nat, view: ReadSlice(tag, n, A)) -> linear R)
+) -> { result: linear R, array: affine MutArray(n, A) }
+withReadView = Prim.mutArrayWithReadView
+
+withReadViewIO: <A: Type, n: erase Nat, R: Type>(
+  affine MutArray(n, A),
+  linear ((tag: erase Nat, view: ReadSlice(tag, n, A), io: affine IO) ->
+    linear { result: linear R, io: affine IO }),
+  affine IO
+) -> { result: linear R, array: affine MutArray(n, A), io: affine IO }
+withReadViewIO = Prim.mutArrayWithReadViewIO
+
+prefetchRead: <tag: erase Nat, A: Type, n: erase Nat>(
+  ReadSlice(tag, n, A),
+  Fin(n)
+) -> Unit
+prefetchRead = Prim.prefetchRead
+
+export {
+  MutArray,
+  ReadSlice,
+  new,
+  thaw,
+  freeze,
+  dispose,
+  get,
+  set,
+  swap,
+  copyFromArray,
+  copyFromSlice,
+  readAt,
+  withReadView,
+  withReadViewIO,
+  prefetchRead
+}

@@ -18,6 +18,12 @@
 (defstruct rt-array
   (elements #()))
 
+(defstruct rt-mut-array
+  (data #()))
+
+(defstruct rt-read-slice
+  (data #()))
+
 (defstruct rt-seed
   state)
 

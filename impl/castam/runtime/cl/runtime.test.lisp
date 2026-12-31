@@ -130,6 +130,10 @@
      "std:seedFromInt" "std:seedNext"
      "std:arrayFromVect" "std:arrayToVect" "std:arrayAt" "std:arrayModify"
      "std:arraySlice" "std:uint64ToFin" "std:natToFin" "std:prefetchArray"
+     "std:mutArrayNew" "std:mutArrayThaw" "std:mutArrayFreeze" "std:mutArrayDispose"
+     "std:mutArrayGet" "std:mutArraySet" "std:mutArraySwap"
+     "std:mutArrayCopyFromArray" "std:mutArrayCopyFromSlice"
+     "std:readSliceAt" "std:mutArrayWithReadView" "std:prefetchRead"
      "std:stringLength" "std:stringCharAt" "std:stringToChars" "std:stringFromChars"
      "std:stringSubstring" "std:stringLines" "std:stringWords" "std:stringSplit"
      "std:stringJoin" "std:stringTrim" "std:stringStartsWith" "std:stringEndsWith"
@@ -160,7 +164,8 @@
     "std:readerClose" "std:writerWriteString" "std:writerWriteLine"
     "std:writerFlush" "std:writerClose"
     "std:spawn" "std:actorSend" "std:actorStop" "std:actorJoin"
-    "std:channel" "std:channelSend" "std:channelRecv"))
+    "std:channel" "std:channelSend" "std:channelRecv"
+    "std:mutArrayWithReadViewIO"))
 
 (defparameter *concurrency-oracle-ids*
   '("std:spawn" "std:actorSend" "std:actorStop" "std:actorJoin"
@@ -194,12 +199,12 @@
 (defun test-packages-and-oracle-coverage ()
   (check "cir-prog package exists" (not (null (find-package :cir-prog))))
   (check "cir-rt package exists" (not (null (find-package :cir-rt))))
-  (check-equal "pure oracle inventory count" 258 (length *pure-oracle-ids*))
-  (check-equal "effect oracle inventory count" 38 (length *effect-oracle-ids*))
+  (check-equal "pure oracle inventory count" 270 (length *pure-oracle-ids*))
+  (check-equal "effect oracle inventory count" 39 (length *effect-oracle-ids*))
   (let ((all-ids (append *pure-oracle-ids* *effect-oracle-ids*))
         (table (symbol-value (rt-sym "*ORACLE-DISPATCH-TABLE*"))))
-    (check-equal "total oracle inventory count" 296 (length all-ids))
-    (check-equal "dispatch table exact count" 296 (hash-table-count table))
+    (check-equal "total oracle inventory count" 309 (length all-ids))
+    (check-equal "dispatch table exact count" 309 (hash-table-count table))
     (dolist (id all-ids)
       (let* ((suffix (subseq id 4))
              (sym-name (string-upcase (concatenate 'string "OP-" suffix))))
@@ -477,6 +482,39 @@
     (check-equal "arrayToVect head" 10 (aref (rt-call "CTOR-SLOTS" vect) 0))
     (check-rt-error "arrayAt OOB" "out of bounds" (rt-call "OP-ARRAYAT" arr 3))
     (check-rt-error "arrayModify OOB" "out of bounds" (rt-call "OP-ARRAYMODIFY" arr 3 1)))
+  (let* ((m0 (rt-call "OP-MUTARRAYNEW" 3 "init"))
+         (m1 (rt-call "OP-MUTARRAYSET" m0 1 "mid"))
+         (g1 (rt-call "OP-MUTARRAYGET" m1 1))
+         (sw (rt-call "OP-MUTARRAYSWAP" (aref g1 1) 0 "head"))
+         (src-arr (rt-call "OP-ARRAYFROMVECT" (make-rt-vect '("x" "y"))))
+         (cp-ok (rt-call "OP-MUTARRAYCOPYFROMARRAY" (aref sw 1) 1 src-arr 0 2))
+         (cp-oob (rt-call "OP-MUTARRAYCOPYFROMARRAY" (aref cp-ok 1) 2 src-arr 0 2))
+         (vw (rt-call "OP-MUTARRAYWITHREADVIEW"
+                      (aref cp-oob 1)
+                      (lambda (sl)
+                        (rt-call "OP-PREFETCHREAD" sl 0)
+                        (let* ((d0 (rt-call "OP-MUTARRAYNEW" 2 "-"))
+                               (d1 (rt-call "OP-MUTARRAYCOPYFROMSLICE" d0 0 sl 1 2))
+                               (df (rt-call "OP-MUTARRAYFREEZE" (aref d1 1))))
+                          (list (rt-call "OP-READSLICEAT" sl 0)
+                                (aref d1 0)
+                                (rt-call "FORMAT-VALUE" df))))))
+         (vw-io (rt-call "OP-MUTARRAYWITHREADVIEWIO"
+                         (aref vw 1)
+                         (lambda (sl io)
+                           (vector (rt-call "OP-READSLICEAT" sl 2) io))
+                         (rt-val "+IO+")))
+         (frozen (rt-call "OP-MUTARRAYFREEZE" (aref vw-io 1)))
+         (thawed (rt-call "OP-MUTARRAYTHAW" frozen)))
+    (check-equal "mutArray format" "#<mut-array>" (rt-call "FORMAT-VALUE" thawed))
+    (check-equal "mutArrayGet" "mid" (aref g1 0))
+    (check-equal "mutArraySwap old" "init" (aref sw 0))
+    (check-equal "mutArrayCopyFromArray ok" t (aref cp-ok 0))
+    (check-equal "mutArrayCopyFromArray oob" nil (aref cp-oob 0))
+    (check-equal "withReadView result" '("head" t "[\"x\", \"y\"]") (aref vw 0))
+    (check-equal "withReadViewIO result" "y" (aref vw-io 0))
+    (check-equal "mutArrayFreeze result" "[\"head\", \"x\", \"y\"]" (rt-call "FORMAT-VALUE" frozen))
+    (check "mutArrayDispose unit" (eq (rt-val "+UNIT+") (rt-call "OP-MUTARRAYDISPOSE" thawed))))
   (let* ((s0 (rt-call "OP-SEEDFROMINT" 12345))
          (r1 (rt-call "OP-SEEDNEXT" s0))
          (r2 (rt-call "OP-SEEDNEXT" s0))

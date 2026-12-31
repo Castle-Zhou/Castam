@@ -1159,6 +1159,111 @@
                     (lambda (args params)
                       (declare (ignore args params))
                       (values nil nil)))
+    (pr-register-op table "std:mutArrayNew" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (let ((n (first args))
+                            (init (second args)))
+                        (if (and (integerp n) (>= n 0))
+                            (values (make-array n :initial-element init) nil)
+                            (values nil
+                                    (list :code :invalid-argument
+                                          :message "mutArrayNew requires a non-negative length"
+                                          :value n))))))
+    (pr-register-op table "std:mutArrayThaw" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (copy-seq (first args)) nil)))
+    (pr-register-op table "std:mutArrayFreeze" 1 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (copy-seq (first args)) nil)))
+    (pr-register-op table "std:mutArrayDispose" 1 nil
+                    (lambda (args params)
+                      (declare (ignore args params))
+                      (values nil nil)))
+    (pr-register-op table "std:mutArrayGet" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (multiple-value-bind (element ok)
+                          (vec-at (first args) (second args))
+                        (if ok
+                            (values element nil)
+                            (values nil
+                                    (list :code :array-index-out-of-range
+                                          :message "array index is out of bounds"
+                                          :value (second args)))))))
+    (pr-register-op table "std:mutArraySet" 3 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (let ((vec (first args))
+                            (idx (second args))
+                            (val (third args)))
+                        (if (and (>= idx 0) (< idx (length vec)))
+                            (progn
+                              (setf (aref vec idx) val)
+                              (values vec nil))
+                            (values nil
+                                    (list :code :array-index-out-of-range
+                                          :message "array index is out of bounds"
+                                          :value idx))))))
+    (pr-register-op table "std:mutArraySwap" 3 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (let ((vec (first args))
+                            (idx (second args))
+                            (val (third args)))
+                        (if (and (>= idx 0) (< idx (length vec)))
+                            (let ((old (aref vec idx)))
+                              (setf (aref vec idx) val)
+                              (values (list old vec) nil))
+                            (values nil
+                                    (list :code :array-index-out-of-range
+                                          :message "array index is out of bounds"
+                                          :value idx))))))
+    (flet ((copy-range-op (args params)
+             (declare (ignore params))
+             (let ((dst (nth 0 args))
+                   (dst-off (nth 1 args))
+                   (src (nth 2 args))
+                   (src-off (nth 3 args))
+                   (len (nth 4 args)))
+               (if (and (>= dst-off 0)
+                        (>= src-off 0)
+                        (>= len 0)
+                        (<= (+ dst-off len) (length dst))
+                        (<= (+ src-off len) (length src)))
+                   (progn
+                     (replace dst src
+                              :start1 dst-off :end1 (+ dst-off len)
+                              :start2 src-off :end2 (+ src-off len))
+                     (values t nil))
+                   (values nil nil)))))
+      (pr-register-op table "std:mutArrayCopyFromArray" 5 nil #'copy-range-op)
+      (pr-register-op table "std:mutArrayCopyFromSlice" 5 nil #'copy-range-op))
+    (pr-register-op table "std:readSliceAt" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (multiple-value-bind (element ok)
+                          (vec-at (first args) (second args))
+                        (if ok
+                            (values element nil)
+                            (values nil
+                                    (list :code :array-index-out-of-range
+                                          :message "array index is out of bounds"
+                                          :value (second args)))))))
+    (pr-register-op table "std:mutArrayWithReadView" 2 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (funcall (second args) (first args)) nil)))
+    (pr-register-op table "std:mutArrayWithReadViewIO" 3 nil
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (funcall (second args) (first args) (third args)) nil)))
+    (pr-register-op table "std:prefetchRead" 2 nil
+                    (lambda (args params)
+                      (declare (ignore args params))
+                      (values nil nil)))
     (pr-register-op table "std:intMeasure" 1 nil
                     (lambda (args params)
                       (declare (ignore params))

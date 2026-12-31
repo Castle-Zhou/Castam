@@ -183,6 +183,10 @@
      (format nil "[~{~A~^, ~}]"
              (mapcar #'cl-format-value
                      (coerce (rt-array-elements value) 'list))))
+    (rt-mut-array
+     "#<mut-array>")
+    (rt-read-slice
+     "#<read-slice>")
     (rt-seed
      (format nil "#<seed ~D>" (rt-seed-state value)))
     (rt-actor-handle
@@ -551,6 +555,20 @@
   (unless (rt-array-p value)
     (signal-runtime-error :invalid-argument
                           "expected an Array value"
+                          :term term :value value))
+  value)
+
+(defun oracle-require-mut-array (value term)
+  (unless (rt-mut-array-p value)
+    (signal-runtime-error :invalid-argument
+                          "expected a MutArray value"
+                          :term term :value value))
+  value)
+
+(defun oracle-require-read-slice (value term)
+  (unless (rt-read-slice-p value)
+    (signal-runtime-error :invalid-argument
+                          "expected a ReadSlice value"
                           :term term :value value))
   value)
 
@@ -1234,11 +1252,163 @@
     (t
      (values nil nil))))
 
+(defun cl-apply-mut-array-oracle (name arguments term exec)
+  (cond
+    ((string= name "std:mutArrayNew")
+     (oracle-require-arguments-count arguments 2 term)
+     (let ((n (oracle-nat-value (nth 0 arguments) term))
+           (init (nth 1 arguments)))
+       (values t (make-rt-mut-array
+                  :data (make-array n :initial-element init)))))
+    ((string= name "std:mutArrayThaw")
+     (oracle-require-arguments-count arguments 1 term)
+     (let ((arr (oracle-require-array (nth 0 arguments) term)))
+       (values t (make-rt-mut-array
+                  :data (copy-seq (rt-array-elements arr))))))
+    ((string= name "std:mutArrayFreeze")
+     (oracle-require-arguments-count arguments 1 term)
+     (let ((marr (oracle-require-mut-array (nth 0 arguments) term)))
+       (values t (make-rt-array :elements (rt-mut-array-data marr)))))
+    ((string= name "std:mutArrayDispose")
+     (oracle-require-arguments-count arguments 1 term)
+     (let ((marr (oracle-require-mut-array (nth 0 arguments) term)))
+       (cl-release-runtime-value marr exec)
+       (values t (make-rt-record :slots nil))))
+    ((string= name "std:mutArrayGet")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((marr (oracle-require-mut-array (nth 0 arguments) term))
+            (idx (oracle-fin-index (nth 1 arguments) term))
+            (data (rt-mut-array-data marr)))
+       (unless (and (>= idx 0) (< idx (length data)))
+         (signal-runtime-error :array-index-out-of-range
+                               "array index is out of bounds"
+                               :term term :value idx))
+       (values t (make-rt-record :slots (list (aref data idx) marr)))))
+    ((string= name "std:mutArraySet")
+     (oracle-require-arguments-count arguments 3 term)
+     (let* ((marr (oracle-require-mut-array (nth 0 arguments) term))
+            (idx (oracle-fin-index (nth 1 arguments) term))
+            (val (nth 2 arguments))
+            (data (rt-mut-array-data marr)))
+       (unless (and (>= idx 0) (< idx (length data)))
+         (signal-runtime-error :array-index-out-of-range
+                               "array index is out of bounds"
+                               :term term :value idx))
+       (setf (aref data idx) val)
+       (values t marr)))
+    ((string= name "std:mutArraySwap")
+     (oracle-require-arguments-count arguments 3 term)
+     (let* ((marr (oracle-require-mut-array (nth 0 arguments) term))
+            (idx (oracle-fin-index (nth 1 arguments) term))
+            (val (nth 2 arguments))
+            (data (rt-mut-array-data marr)))
+       (unless (and (>= idx 0) (< idx (length data)))
+         (signal-runtime-error :array-index-out-of-range
+                               "array index is out of bounds"
+                               :term term :value idx))
+       (let ((old (aref data idx)))
+         (setf (aref data idx) val)
+         (values t (make-rt-record :slots (list old marr))))))
+    ((string= name "std:mutArrayCopyFromArray")
+     (oracle-require-arguments-count arguments 5 term)
+     (let* ((dst (oracle-require-mut-array (nth 0 arguments) term))
+            (dst-off (oracle-nat-value (nth 1 arguments) term))
+            (src (oracle-require-array (nth 2 arguments) term))
+            (src-off (oracle-nat-value (nth 3 arguments) term))
+            (len (oracle-nat-value (nth 4 arguments) term))
+            (dst-data (rt-mut-array-data dst))
+            (src-data (rt-array-elements src))
+            (ok (and (<= (+ dst-off len) (length dst-data))
+                     (<= (+ src-off len) (length src-data)))))
+       (when ok
+         (replace dst-data src-data
+                  :start1 dst-off :end1 (+ dst-off len)
+                  :start2 src-off :end2 (+ src-off len)))
+       (values t (make-rt-record :slots (list (oracle-rt-boolean ok) dst)))))
+    ((string= name "std:mutArrayCopyFromSlice")
+     (oracle-require-arguments-count arguments 5 term)
+     (let* ((dst (oracle-require-mut-array (nth 0 arguments) term))
+            (dst-off (oracle-nat-value (nth 1 arguments) term))
+            (src (oracle-require-read-slice (nth 2 arguments) term))
+            (src-off (oracle-nat-value (nth 3 arguments) term))
+            (len (oracle-nat-value (nth 4 arguments) term))
+            (dst-data (rt-mut-array-data dst))
+            (src-data (rt-read-slice-data src))
+            (ok (and (<= (+ dst-off len) (length dst-data))
+                     (<= (+ src-off len) (length src-data)))))
+       (when ok
+         (replace dst-data src-data
+                  :start1 dst-off :end1 (+ dst-off len)
+                  :start2 src-off :end2 (+ src-off len)))
+       (values t (make-rt-record :slots (list (oracle-rt-boolean ok) dst)))))
+    ((string= name "std:readSliceAt")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((slice (oracle-require-read-slice (nth 0 arguments) term))
+            (idx (oracle-fin-index (nth 1 arguments) term))
+            (data (rt-read-slice-data slice)))
+       (unless (and (>= idx 0) (< idx (length data)))
+         (signal-runtime-error :array-index-out-of-range
+                               "array index is out of bounds"
+                               :term term :value idx))
+       (values t (aref data idx))))
+    ((string= name "std:prefetchRead")
+     (oracle-require-arguments-count arguments 2 term)
+     (oracle-require-read-slice (nth 0 arguments) term)
+     (oracle-fin-index (nth 1 arguments) term)
+     (values t (make-rt-record :slots nil)))
+    ((string= name "std:mutArrayWithReadView")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((marr (oracle-require-mut-array (nth 0 arguments) term))
+            (fn (nth 1 arguments))
+            (slice (make-rt-read-slice :data (rt-mut-array-data marr)))
+            (call-term (make-erased-app
+                        :function (make-erased-runtime-value :value fn)
+                        :arguments (list (make-erased-runtime-value :value slice))))
+            (program (and exec
+                          (runtime-exec-context exec)
+                          (runtime-context-program (runtime-exec-context exec))))
+            (result (eval-erased-term-in-scheduler
+                     call-term program nil exec
+                     "std:mutArrayWithReadView"
+                     (if (span-p term) term nil))))
+       (values t (make-rt-record :slots (list result marr)))))
+    ((string= name "std:mutArrayWithReadViewIO")
+     (oracle-require-arguments-count arguments 3 term)
+     (let* ((marr (oracle-require-mut-array (nth 0 arguments) term))
+            (fn (nth 1 arguments))
+            (io (oracle-require-io (nth 2 arguments) term))
+            (slice (make-rt-read-slice :data (rt-mut-array-data marr)))
+            (call-term (make-erased-app
+                        :function (make-erased-runtime-value :value fn)
+                        :arguments (list (make-erased-runtime-value :value slice)
+                                         (make-erased-runtime-value :value io))))
+            (program (and exec
+                          (runtime-exec-context exec)
+                          (runtime-context-program (runtime-exec-context exec))))
+            (cb-res (eval-erased-term-in-scheduler
+                     call-term program nil exec
+                     "std:mutArrayWithReadViewIO"
+                     (if (span-p term) term nil))))
+       (unless (and (rt-record-p cb-res)
+                    (= 2 (length (rt-record-slots cb-res))))
+         (signal-runtime-error
+          :invalid-argument
+          "mutArrayWithReadViewIO callback must return a { result, io } record"
+          :term term :value cb-res))
+       (let ((slots (rt-record-slots cb-res)))
+         (values t (make-rt-record :slots (list (first slots) marr (second slots)))))))
+    (t
+     (values nil nil))))
+
 (defun cl-apply-prelude-oracle-body (name arguments term exec)
   (let ((exec exec)
         (term term))
     (multiple-value-bind (handled result)
         (cl-apply-stream-oracle name arguments term)
+      (when handled
+        (return-from cl-apply-prelude-oracle-body result)))
+    (multiple-value-bind (handled result)
+        (cl-apply-mut-array-oracle name arguments term exec)
       (when handled
         (return-from cl-apply-prelude-oracle-body result)))
     (cond

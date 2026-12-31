@@ -27,6 +27,14 @@
    #:make-cir-array
    #:cir-array-p
    #:cir-array-data
+   #:cir-mut-array
+   #:make-cir-mut-array
+   #:cir-mut-array-p
+   #:cir-mut-array-data
+   #:cir-read-slice
+   #:make-cir-read-slice
+   #:cir-read-slice-p
+   #:cir-read-slice-data
    #:cir-ctor
    #:make-ctor
    #:cir-ctor-p
@@ -74,7 +82,7 @@
    #:run-entry
    #:call-oracle
    #:make-oracle-closure
-   ;; Pure oracles (258)
+   ;; Pure oracles (270)
    #:op-bitAndInt8 #:op-bitOrInt8 #:op-bitXorInt8 #:op-bitNotInt8
    #:op-shlInt8 #:op-shrInt8 #:op-sarInt8 #:op-rotlInt8 #:op-rotrInt8
    #:op-popcountInt8 #:op-clzInt8 #:op-ctzInt8
@@ -100,6 +108,10 @@
    #:op-shlUInt64 #:op-shrUInt64 #:op-rotlUInt64 #:op-rotrUInt64
    #:op-popcountUInt64 #:op-clzUInt64 #:op-ctzUInt64
    #:op-uint64ToFin #:op-natToFin #:op-prefetchArray
+   #:op-mutArrayNew #:op-mutArrayThaw #:op-mutArrayFreeze #:op-mutArrayDispose
+   #:op-mutArrayGet #:op-mutArraySet #:op-mutArraySwap
+   #:op-mutArrayCopyFromArray #:op-mutArrayCopyFromSlice
+   #:op-readSliceAt #:op-mutArrayWithReadView #:op-prefetchRead
    #:op-eqInt
    #:op-ltInt
    #:op-addInt
@@ -263,7 +275,8 @@
    #:op-half
    #:op-isOdd
    #:op-pred
-   ;; Sequential effect oracles (31)
+   ;; Sequential effect oracles (32)
+   #:op-mutArrayWithReadViewIO
    #:op-osStart
    #:op-osPrint
    #:op-osPrintLine
@@ -380,6 +393,12 @@
 (define-rt-constant +unit+ +empty-slots+)
 
 (defstruct cir-array
+  (data +empty-slots+ :type simple-vector))
+
+(defstruct cir-mut-array
+  (data +empty-slots+ :type simple-vector))
+
+(defstruct cir-read-slice
   (data +empty-slots+ :type simple-vector))
 
 (defstruct (cir-ctor
@@ -592,6 +611,11 @@
     ((cir-array-p value)
      (loop for element across (cir-array-data value) do (release element))
      nil)
+    ((cir-mut-array-p value)
+     (loop for element across (cir-mut-array-data value) do (release element))
+     nil)
+    ((cir-read-slice-p value)
+     nil)
     (t nil)))
 
 (defun format-escaped-string (string)
@@ -656,6 +680,8 @@
     (cir-array
      (format nil "[~{~A~^, ~}]"
              (map 'list #'format-value (cir-array-data value))))
+    (cir-mut-array "#<mut-array>")
+    (cir-read-slice "#<read-slice>")
     (cir-ctor
      (let ((unique-id (ctor-unique-id value))
            (name (ctor-name value))
@@ -1048,6 +1074,122 @@
   +unit+)
 (register-oracle "std:prefetchArray" op-prefetchArray)
 
+(defun require-mut-array (value op-id)
+  (unless (cir-mut-array-p value)
+    (runtime-error (format nil "expected MutArray in ~A" op-id)))
+  value)
+
+(defun require-read-slice (value op-id)
+  (unless (cir-read-slice-p value)
+    (runtime-error (format nil "expected ReadSlice in ~A" op-id)))
+  value)
+
+(defun op-mutArrayNew (n init)
+  (unless (and (integerp n) (>= n 0))
+    (runtime-error "mutArrayNew requires a non-negative length"))
+  (make-cir-mut-array :data (make-array n :initial-element init)))
+(register-oracle "std:mutArrayNew" op-mutArrayNew)
+
+(defun op-mutArrayThaw (arr)
+  (unless (cir-array-p arr)
+    (runtime-error "expected Array in std:mutArrayThaw"))
+  (make-cir-mut-array :data (copy-seq (cir-array-data arr))))
+(register-oracle "std:mutArrayThaw" op-mutArrayThaw)
+
+(defun op-mutArrayFreeze (marr)
+  (require-mut-array marr "std:mutArrayFreeze")
+  (make-cir-array :data (cir-mut-array-data marr)))
+(register-oracle "std:mutArrayFreeze" op-mutArrayFreeze)
+
+(defun op-mutArrayDispose (marr)
+  (require-mut-array marr "std:mutArrayDispose")
+  (release marr)
+  +unit+)
+(register-oracle "std:mutArrayDispose" op-mutArrayDispose)
+
+(defun op-mutArrayGet (marr idx)
+  (require-mut-array marr "std:mutArrayGet")
+  (let ((data (cir-mut-array-data marr)))
+    (unless (and (integerp idx) (>= idx 0) (< idx (length data)))
+      (runtime-error "array index is out of bounds"))
+    (vector (svref data idx) marr)))
+(register-oracle "std:mutArrayGet" op-mutArrayGet)
+
+(defun op-mutArraySet (marr idx val)
+  (require-mut-array marr "std:mutArraySet")
+  (let ((data (cir-mut-array-data marr)))
+    (unless (and (integerp idx) (>= idx 0) (< idx (length data)))
+      (runtime-error "array index is out of bounds"))
+    (setf (svref data idx) val)
+    marr))
+(register-oracle "std:mutArraySet" op-mutArraySet)
+
+(defun op-mutArraySwap (marr idx val)
+  (require-mut-array marr "std:mutArraySwap")
+  (let ((data (cir-mut-array-data marr)))
+    (unless (and (integerp idx) (>= idx 0) (< idx (length data)))
+      (runtime-error "array index is out of bounds"))
+    (let ((old (svref data idx)))
+      (setf (svref data idx) val)
+      (vector old marr))))
+(register-oracle "std:mutArraySwap" op-mutArraySwap)
+
+(defun op-mutArrayCopyFromArray (dst dst-off src src-off len)
+  (require-mut-array dst "std:mutArrayCopyFromArray")
+  (unless (cir-array-p src)
+    (runtime-error "expected Array in std:mutArrayCopyFromArray"))
+  (let* ((dst-data (cir-mut-array-data dst))
+         (src-data (cir-array-data src))
+         (ok (and (integerp dst-off) (>= dst-off 0)
+                  (integerp src-off) (>= src-off 0)
+                  (integerp len) (>= len 0)
+                  (<= (+ dst-off len) (length dst-data))
+                  (<= (+ src-off len) (length src-data)))))
+    (when ok
+      (replace dst-data src-data
+               :start1 dst-off :end1 (+ dst-off len)
+               :start2 src-off :end2 (+ src-off len)))
+    (vector (not (null ok)) dst)))
+(register-oracle "std:mutArrayCopyFromArray" op-mutArrayCopyFromArray)
+
+(defun op-mutArrayCopyFromSlice (dst dst-off src src-off len)
+  (require-mut-array dst "std:mutArrayCopyFromSlice")
+  (require-read-slice src "std:mutArrayCopyFromSlice")
+  (let* ((dst-data (cir-mut-array-data dst))
+         (src-data (cir-read-slice-data src))
+         (ok (and (integerp dst-off) (>= dst-off 0)
+                  (integerp src-off) (>= src-off 0)
+                  (integerp len) (>= len 0)
+                  (<= (+ dst-off len) (length dst-data))
+                  (<= (+ src-off len) (length src-data)))))
+    (when ok
+      (replace dst-data src-data
+               :start1 dst-off :end1 (+ dst-off len)
+               :start2 src-off :end2 (+ src-off len)))
+    (vector (not (null ok)) dst)))
+(register-oracle "std:mutArrayCopyFromSlice" op-mutArrayCopyFromSlice)
+
+(defun op-readSliceAt (slice idx)
+  (require-read-slice slice "std:readSliceAt")
+  (let ((data (cir-read-slice-data slice)))
+    (unless (and (integerp idx) (>= idx 0) (< idx (length data)))
+      (runtime-error "array index is out of bounds"))
+    (svref data idx)))
+(register-oracle "std:readSliceAt" op-readSliceAt)
+
+(defun op-prefetchRead (slice idx)
+  (declare (ignore idx))
+  (require-read-slice slice "std:prefetchRead")
+  +unit+)
+(register-oracle "std:prefetchRead" op-prefetchRead)
+
+(defun op-mutArrayWithReadView (marr fn)
+  (require-mut-array marr "std:mutArrayWithReadView")
+  (let* ((slice (make-cir-read-slice :data (cir-mut-array-data marr)))
+         (res (funcall fn slice)))
+    (vector res marr)))
+(register-oracle "std:mutArrayWithReadView" op-mutArrayWithReadView)
+
 (defun op-pred (n)
   (if (zerop n)
       +none+
@@ -1081,7 +1223,17 @@
     (runtime-error "use after release"))
   value)
 
-;; Sequential effect oracles (31)
+;; Sequential effect oracles (32)
+
+(defun op-mutArrayWithReadViewIO (marr fn io)
+  (require-mut-array marr "std:mutArrayWithReadViewIO")
+  (require-io io)
+  (let* ((slice (make-cir-read-slice :data (cir-mut-array-data marr)))
+         (cb-res (funcall fn slice io)))
+    (unless (and (simple-vector-p cb-res) (= 2 (length cb-res)))
+      (runtime-error "mutArrayWithReadViewIO callback must return { result, io } record"))
+    (vector (svref cb-res 0) marr (svref cb-res 1))))
+(register-oracle "std:mutArrayWithReadViewIO" op-mutArrayWithReadViewIO)
 
 (defun op-osStart (world)
   (require-world world :ready)

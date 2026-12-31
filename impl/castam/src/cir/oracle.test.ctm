@@ -117,8 +117,8 @@ tests = [
         "inventory counts and classification",
         () =>
           expectAll([
-            expectEq(natToInt(length(pureOracleIds)), 258),
-            expectEq(natToInt(length(effectOracleIds)), 38),
+            expectEq(natToInt(length(pureOracleIds)), 270),
+            expectEq(natToInt(length(effectOracleIds)), 39),
             expectEq(natToInt(length(concurrencyOracleIds)), 7),
             expectTrue(isPureOracle("std:addInt")),
             expectTrue(isPureOracle("std:bitAndUInt64")),
@@ -126,6 +126,10 @@ tests = [
             expectTrue(isPureOracle("std:uint64ToFin")),
             expectTrue(isPureOracle("std:natToFin")),
             expectTrue(isPureOracle("std:prefetchArray")),
+            expectTrue(isPureOracle("std:mutArrayNew")),
+            expectTrue(isPureOracle("std:mutArrayWithReadView")),
+            expectTrue(isPureOracle("std:prefetchRead")),
+            expectTrue(isEffectOracle("std:mutArrayWithReadViewIO")),
             expectTrue(isPureOracle("std:seedNext")),
             expectTrue(isEffectOracle("std:osPrintLine")),
             expectTrue(isEffectOracle("std:spawn")),

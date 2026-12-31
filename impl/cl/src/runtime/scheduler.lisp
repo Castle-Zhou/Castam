@@ -762,6 +762,11 @@
       ((rt-array-p value)
        (loop for element across (rt-array-elements value)
              do (cl-release-runtime-value element exec)))
+      ((rt-mut-array-p value)
+       (loop for element across (rt-mut-array-data value)
+             do (cl-release-runtime-value element exec)))
+      ((rt-read-slice-p value)
+       nil)
       (t nil))))
 
 (defun complete-runtime-task (task value scheduler)

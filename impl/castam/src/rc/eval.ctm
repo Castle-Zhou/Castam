@@ -79,6 +79,8 @@ HeapPayload = choice {
   HRecord(slots: List(RcVal)),
   HClosure(fnId: FnId, env: List(RcVal)),
   HArray(List(RcVal)),
+  HMutArray(List(RcVal)),
+  HReadSlice(backing: ObjId),
   HSeed(Seeds.Seed),
   HSlotToken(expectedSlots: Int, isRecord: Bool)
 }
@@ -331,6 +333,8 @@ payloadChildren =
   <| @HRecord(slots) => slots
   <| @HClosure(_, env) => env
   <| @HArray(elems) => elems
+  <| @HMutArray(elems) => elems
+  <| @HReadSlice(backing) => [RVRef(backing)]
   <| @HBigInt(_) | @HBigNat(_) | @HString(_) | @HSeed(_) | @HSlotToken(_, _) =>
     []
 
@@ -779,6 +783,21 @@ mutual {
             let @Ok(cirElems) = rcValsToCirValsAcc(heap, elems, op, [])
               else! @Err(e) => Err(e) in
             Ok(VArray(cirElems)),
+          @HMutArray(elems) =>
+            let @Ok(cirElems) = rcValsToCirValsAcc(heap, elems, op, [])
+              else! @Err(e) => Err(e) in
+            Ok(VMutArray(cirElems)),
+          @HReadSlice(backingId) =>
+            let @Ok(bobj) = heapDerefObj(heap, backingId, op)
+              else! @Err(e) => Err(e) in
+            match (bobj.payload) {
+              @HMutArray(elems) =>
+                let @Ok(cirElems) = rcValsToCirValsAcc(heap, elems, op, [])
+                  else! @Err(e) => Err(e) in
+                Ok(VReadSlice(cirElems)),
+              _ =>
+                Err(EvalFailure(RuntimeTrap("read slice backing is not MutArray")))
+            },
           @HSlotToken(_, _) =>
             Err(InvalidResetSlot(id, "slot token materialized during " + op))
         }
@@ -819,7 +838,17 @@ mutual {
         heapAlloc(converted.heap, HClosure(fnId, converted.vals)),
       @VArray(elems) =>
         let converted = cirValsToRcValsAcc(heap, elems, []) in
-        heapAlloc(converted.heap, HArray(converted.vals))
+        heapAlloc(converted.heap, HArray(converted.vals)),
+      @VMutArray(elems) =>
+        let converted = cirValsToRcValsAcc(heap, elems, []) in
+        heapAlloc(converted.heap, HMutArray(converted.vals)),
+      @VReadSlice(elems) =>
+        let converted = cirValsToRcValsAcc(heap, elems, []) in
+        let backing = heapAlloc(converted.heap, HMutArray(converted.vals)) in
+        match (backing.val) {
+          @RVRef(backingId) => heapAlloc(backing.heap, HReadSlice(backingId)),
+          _ => backing
+        }
     }
 }
 
@@ -1252,6 +1281,75 @@ expectRcArray = (heap, id, val) =>
     _ => Err(EvalFailure(OracleTypeError(id, "expected Array")))
   }
 
+expectRcMutArray: (Heap, String, RcVal) ->
+  Result({ objId: ObjId, obj: HeapObj, elems: List(RcVal) }, RcError)
+expectRcMutArray = (heap, id, val) =>
+  match (val) {
+    @RVRef(objId) =>
+      let @Ok(obj) = heapDerefObj(heap, objId, id) else! @Err(e) => Err(e) in
+      match (obj.payload) {
+        @HMutArray(elems) => Ok({ objId = objId, obj = obj, elems = elems }),
+        _ => Err(EvalFailure(OracleTypeError(id, "expected MutArray")))
+      },
+    @RVResetSlot(@Some(objId)) =>
+      Err(InvalidResetSlot(objId, "reset slot in " + id)),
+    @RVResetSlot(@None) =>
+      Err(InvalidResetSlot(0, "null reset slot in " + id)),
+    _ => Err(EvalFailure(OracleTypeError(id, "expected MutArray")))
+  }
+
+expectRcReadSlice: (Heap, String, RcVal) ->
+  Result({ backingId: ObjId, elems: List(RcVal) }, RcError)
+expectRcReadSlice = (heap, id, val) =>
+  match (val) {
+    @RVRef(objId) =>
+      let @Ok(obj) = heapDerefObj(heap, objId, id) else! @Err(e) => Err(e) in
+      match (obj.payload) {
+        @HReadSlice(backingId) =>
+          let @Ok(bobj) = heapDerefObj(heap, backingId, id)
+            else! @Err(e) => Err(e) in
+          match (bobj.payload) {
+            @HMutArray(elems) => Ok({ backingId = backingId, elems = elems }),
+            _ => Err(EvalFailure(OracleTypeError(id, "corrupt ReadSlice backing")))
+          },
+        _ => Err(EvalFailure(OracleTypeError(id, "expected ReadSlice")))
+      },
+    @RVResetSlot(@Some(objId)) =>
+      Err(InvalidResetSlot(objId, "reset slot in " + id)),
+    @RVResetSlot(@None) =>
+      Err(InvalidResetSlot(0, "null reset slot in " + id)),
+    _ => Err(EvalFailure(OracleTypeError(id, "expected ReadSlice")))
+  }
+
+clearSharedIfUnique: (Heap, ObjId) -> Result(Heap, RcError)
+clearSharedIfUnique = (heap, objId) =>
+  let @Ok(obj) = heapDerefObj(heap, objId, "clear-shared")
+    else! @Err(e) => Err(e) in
+  if !obj.immortal && obj.rc == 1 && obj.shared then
+    Ok({
+      ...heap,
+      objs = Maps.insert(heap.objs, objId, { ...obj, shared = False })
+    })
+  else
+    Ok(heap)
+
+replicateRcValAcc: (Int, RcVal, List(RcVal)) -> List(RcVal)
+replicateRcValAcc <- (n, val, acc) =>
+  if n <= 0 then acc else replicateRcValAcc(n - 1, val, [val, ...acc])
+
+listReplaceAtRcAcc: (List(RcVal), Int, RcVal, List(RcVal)) -> Maybe(List(RcVal))
+listReplaceAtRcAcc <- (xs, idx, newVal, prefix) =>
+  match (xs) {
+    @[] => None,
+    @[h, ...rest] =>
+      if idx < 0 then
+        None
+      else if idx == 0 then
+        Some(append(reverse(prefix), [newVal, ...rest]))
+      else
+        listReplaceAtRcAcc(rest, idx - 1, newVal, [h, ...prefix])
+  }
+
 expectRcVectAcc: (Heap, String, RcVal, List(RcVal)) ->
   Result(List(RcVal), RcError)
 expectRcVectAcc <- (heap, id, val, acc) =>
@@ -1317,6 +1415,71 @@ listTakeRcAcc <- (xs, n, acc) =>
       @[] => reverse(acc),
       @[h, ...rest] => listTakeRcAcc(rest, n - 1, [h, ...acc])
     }
+
+evalMutArrayCopyRangeRc: (
+  Heap,
+  String,
+  RcVal,
+  RcVal,
+  List(RcVal),
+  Maybe(ObjId),
+  RcVal,
+  RcVal
+) -> Result(RcValHeap, RcError)
+evalMutArrayCopyRangeRc = (
+  heap,
+  id,
+  dstVal,
+  dstOffVal,
+  srcElems,
+  srcObjIdOpt,
+  srcOffVal,
+  countVal
+) =>
+  let @Ok(dst) = expectRcMutArray(heap, id, dstVal) else! @Err(e) => Err(e) in
+  let @Ok(dstOff) = expectRcNat(heap, id, dstOffVal) else! @Err(e) => Err(e) in
+  let @Ok(srcOff) = expectRcNat(heap, id, srcOffVal) else! @Err(e) => Err(e) in
+  let @Ok(count) = expectRcNat(heap, id, countVal) else! @Err(e) => Err(e) in
+  let @Ok(h1) = clearSharedIfUnique(heap, dst.objId) else! @Err(e) => Err(e) in
+  let dstLen = listLenInt(dst.elems) in
+  let srcLen = listLenInt(srcElems) in
+  if dstOff < 0
+    || srcOff < 0
+    || count < 0
+    || dstOff + count > dstLen
+    || srcOff + count > srcLen then
+    Ok(heapAlloc(h1, HRecord([RVBool(False), dstVal])))
+  else
+    let aliased = match (srcObjIdOpt) {
+      @Some(sid) => sid == dst.objId,
+      @None => False
+    } in
+    if aliased then
+      Err(EvalFailure(RuntimeTrap("aliased MutArray copy in " + id)))
+    else
+      let prefix = listTakeRcAcc(dst.elems, dstOff, []) in
+      let srcSlice = listTakeRcAcc(listDropRc(srcElems, srcOff), count, []) in
+      let suffix = listDropRc(dst.elems, dstOff + count) in
+      let newElems = append(prefix, append(srcSlice, suffix)) in
+      if !dst.obj.immortal && dst.obj.rc == 1 then
+        let oldRange = listTakeRcAcc(listDropRc(dst.elems, dstOff), count, []) in
+        let @Ok(h2) = heapIncList(h1, srcSlice) else! @Err(e) => Err(e) in
+        let updatedObj: HeapObj = {
+          ...dst.obj,
+          shared = False,
+          payload = HMutArray(newElems)
+        } in
+        let h3: Heap = {
+          ...h2,
+          objs = Maps.insert(h2.objs, dst.objId, updatedObj)
+        } in
+        let @Ok(h4) = heapDecList(h3, oldRange) else! @Err(e) => Err(e) in
+        Ok(heapAlloc(h4, HRecord([RVBool(True), dstVal])))
+      else
+        let @Ok(h2) = heapIncList(h1, newElems) else! @Err(e) => Err(e) in
+        let newDst = heapAlloc(h2, HMutArray(newElems)) in
+        let @Ok(h3) = heapDec(newDst.heap, dstVal) else! @Err(e) => Err(e) in
+        Ok(heapAlloc(h3, HRecord([RVBool(True), newDst.val])))
 
 // Increment every untouched element while moving owned newVal directly into targetIdx
 arrayModifyElemsAcc: (
@@ -1455,6 +1618,254 @@ tryEvalPolyArrayOracle = (heap, id, args) =>
             Err(EvalFailure(OracleArityMismatch(id, 4, listLenInt(args))))
         }
       ),
+    "std:mutArrayNew" =>
+      Some(
+        match (args) {
+          @[nVal, initVal] =>
+            let @Ok(n) = expectRcNat(heap, id, nVal) else! @Err(e) => Err(e) in
+            let @Ok(h1) = if n > 0 then
+              heapInc(heap, initVal, n)
+            else
+              Ok(heap)
+              else! @Err(e) => Err(e) in
+            Ok(heapAlloc(h1, HMutArray(replicateRcValAcc(n, initVal, [])))),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 2, listLenInt(args))))
+        }
+      ),
+    "std:mutArrayThaw" =>
+      Some(
+        match (args) {
+          @[arrVal] =>
+            let @Ok(elems) = expectRcArray(heap, id, arrVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(h1) = heapIncList(heap, elems) else! @Err(e) => Err(e) in
+            Ok(heapAlloc(h1, HMutArray(elems))),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 1, listLenInt(args))))
+        }
+      ),
+    "std:mutArrayFreeze" =>
+      Some(
+        match (args) {
+          @[marrVal] =>
+            let @Ok(marr) = expectRcMutArray(heap, id, marrVal)
+              else! @Err(e) => Err(e) in
+            if !marr.obj.immortal && marr.obj.rc == 1 then
+              let frozenObj: HeapObj = {
+                ...marr.obj,
+                shared = False,
+                payload = HArray(marr.elems)
+              } in
+              let h1: Heap = {
+                ...heap,
+                objs = Maps.insert(heap.objs, marr.objId, frozenObj)
+              } in
+              Ok({ val = marrVal, heap = h1 })
+            else
+              let @Ok(h1) = heapIncList(heap, marr.elems)
+                else! @Err(e) => Err(e) in
+              let arrRes = heapAlloc(h1, HArray(marr.elems)) in
+              let @Ok(h2) = heapDec(arrRes.heap, marrVal)
+                else! @Err(e) => Err(e) in
+              Ok({ val = arrRes.val, heap = h2 }),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 1, listLenInt(args))))
+        }
+      ),
+    "std:mutArrayDispose" =>
+      Some(
+        match (args) {
+          @[marrVal] =>
+            let @Ok(_) = expectRcMutArray(heap, id, marrVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(h1) = heapDec(heap, marrVal) else! @Err(e) => Err(e) in
+            Ok({ val = RVUnit, heap = h1 }),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 1, listLenInt(args))))
+        }
+      ),
+    "std:mutArrayGet" =>
+      Some(
+        match (args) {
+          @[marrVal, idxVal] =>
+            let @Ok(marr) = expectRcMutArray(heap, id, marrVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(idx) = expectRcFin(heap, id, idxVal)
+              else! @Err(e) => Err(e) in
+            let @Some(elem) = recordSlotAtRc(marr.elems, idx)
+              else Err(EvalFailure(IndexOutOfBounds(id, idx))) in
+            let @Ok(h1) = clearSharedIfUnique(heap, marr.objId)
+              else! @Err(e) => Err(e) in
+            let @Ok(h2) = heapInc(h1, elem, 1) else! @Err(e) => Err(e) in
+            Ok(heapAlloc(h2, HRecord([elem, marrVal]))),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 2, listLenInt(args))))
+        }
+      ),
+    "std:mutArraySet" =>
+      Some(
+        match (args) {
+          @[marrVal, idxVal, newVal] =>
+            let @Ok(marr) = expectRcMutArray(heap, id, marrVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(idx) = expectRcFin(heap, id, idxVal)
+              else! @Err(e) => Err(e) in
+            let @Some(oldVal) = recordSlotAtRc(marr.elems, idx)
+              else Err(EvalFailure(IndexOutOfBounds(id, idx))) in
+            if !marr.obj.immortal && marr.obj.rc == 1 then
+              let @Some(updatedElems) = listReplaceAtRcAcc(
+                marr.elems,
+                idx,
+                newVal,
+                []
+              )
+                else Err(EvalFailure(IndexOutOfBounds(id, idx))) in
+              let updatedObj: HeapObj = {
+                ...marr.obj,
+                shared = False,
+                payload = HMutArray(updatedElems)
+              } in
+              let h1: Heap = {
+                ...heap,
+                objs = Maps.insert(heap.objs, marr.objId, updatedObj)
+              } in
+              let @Ok(h2) = heapDec(h1, oldVal) else! @Err(e) => Err(e) in
+              Ok({ val = marrVal, heap = h2 })
+            else
+              let @Ok(updated) = arrayModifyElemsAcc(
+                heap,
+                marr.elems,
+                0,
+                idx,
+                newVal,
+                []
+              )
+                else! @Err(e) => Err(e) in
+              let newMarr = heapAlloc(updated.heap, HMutArray(updated.vals)) in
+              let @Ok(h2) = heapDec(newMarr.heap, marrVal)
+                else! @Err(e) => Err(e) in
+              Ok({ val = newMarr.val, heap = h2 }),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 3, listLenInt(args))))
+        }
+      ),
+    "std:mutArraySwap" =>
+      Some(
+        match (args) {
+          @[marrVal, idxVal, newVal] =>
+            let @Ok(marr) = expectRcMutArray(heap, id, marrVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(idx) = expectRcFin(heap, id, idxVal)
+              else! @Err(e) => Err(e) in
+            let @Some(oldVal) = recordSlotAtRc(marr.elems, idx)
+              else Err(EvalFailure(IndexOutOfBounds(id, idx))) in
+            if !marr.obj.immortal && marr.obj.rc == 1 then
+              let @Some(updatedElems) = listReplaceAtRcAcc(
+                marr.elems,
+                idx,
+                newVal,
+                []
+              )
+                else Err(EvalFailure(IndexOutOfBounds(id, idx))) in
+              let updatedObj: HeapObj = {
+                ...marr.obj,
+                shared = False,
+                payload = HMutArray(updatedElems)
+              } in
+              let h1: Heap = {
+                ...heap,
+                objs = Maps.insert(heap.objs, marr.objId, updatedObj)
+              } in
+              Ok(heapAlloc(h1, HRecord([oldVal, marrVal])))
+            else
+              let @Ok(h1) = heapInc(heap, oldVal, 1) else! @Err(e) => Err(e) in
+              let @Ok(updated) = arrayModifyElemsAcc(
+                h1,
+                marr.elems,
+                0,
+                idx,
+                newVal,
+                []
+              )
+                else! @Err(e) => Err(e) in
+              let newMarr = heapAlloc(updated.heap, HMutArray(updated.vals)) in
+              let @Ok(h2) = heapDec(newMarr.heap, marrVal)
+                else! @Err(e) => Err(e) in
+              Ok(heapAlloc(h2, HRecord([oldVal, newMarr.val]))),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 3, listLenInt(args))))
+        }
+      ),
+    "std:mutArrayCopyFromArray" =>
+      Some(
+        match (args) {
+          @[dstVal, dstOffVal, srcVal, srcOffVal, countVal] =>
+            let @Ok(srcElems) = expectRcArray(heap, id, srcVal)
+              else! @Err(e) => Err(e) in
+            evalMutArrayCopyRangeRc(
+              heap,
+              id,
+              dstVal,
+              dstOffVal,
+              srcElems,
+              None,
+              srcOffVal,
+              countVal
+            ),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 5, listLenInt(args))))
+        }
+      ),
+    "std:mutArrayCopyFromSlice" =>
+      Some(
+        match (args) {
+          @[dstVal, dstOffVal, srcVal, srcOffVal, countVal] =>
+            let @Ok(slice) = expectRcReadSlice(heap, id, srcVal)
+              else! @Err(e) => Err(e) in
+            evalMutArrayCopyRangeRc(
+              heap,
+              id,
+              dstVal,
+              dstOffVal,
+              slice.elems,
+              Some(slice.backingId),
+              srcOffVal,
+              countVal
+            ),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 5, listLenInt(args))))
+        }
+      ),
+    "std:readSliceAt" =>
+      Some(
+        match (args) {
+          @[sliceVal, idxVal] =>
+            let @Ok(slice) = expectRcReadSlice(heap, id, sliceVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(idx) = expectRcFin(heap, id, idxVal)
+              else! @Err(e) => Err(e) in
+            let @Some(elem) = recordSlotAtRc(slice.elems, idx)
+              else Err(EvalFailure(IndexOutOfBounds(id, idx))) in
+            let @Ok(h1) = heapInc(heap, elem, 1) else! @Err(e) => Err(e) in
+            Ok({ val = elem, heap = h1 }),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 2, listLenInt(args))))
+        }
+      ),
+    "std:prefetchRead" =>
+      Some(
+        match (args) {
+          @[sliceVal, idxVal] =>
+            let @Ok(_) = expectRcReadSlice(heap, id, sliceVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(_) = expectRcFin(heap, id, idxVal)
+              else! @Err(e) => Err(e) in
+            Ok({ val = RVUnit, heap = heap }),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 2, listLenInt(args))))
+        }
+      ),
     _ => None
   }
 
@@ -1474,59 +1885,220 @@ extractFastIntRc = (heap, val, op) =>
 tryFastPureOracleRc: (Heap, String, List(RcVal)) ->
   Maybe(Result(RcValHeap, RcError))
 tryFastPureOracleRc = (heap, oracleId, argVals) =>
-  match (oracleId, argVals) {
-    ("std:addInt", @[a, b]) =>
-      match (extractFastIntRc(heap, a, oracleId)) {
-        @Err(e) => Some(Err(e)),
-        @Ok(@Some(na)) =>
-          match (extractFastIntRc(heap, b, oracleId)) {
-            @Err(e) => Some(Err(e)),
-            @Ok(@Some(nb)) => Some(Ok(allocIntVal(heap, na + nb))),
-            @Ok(@None) => None
-          },
-        @Ok(@None) => None
-      },
-    ("std:eqInt", @[a, b]) =>
-      match (extractFastIntRc(heap, a, oracleId)) {
-        @Err(e) => Some(Err(e)),
-        @Ok(@Some(na)) =>
-          match (extractFastIntRc(heap, b, oracleId)) {
-            @Err(e) => Some(Err(e)),
-            @Ok(@Some(nb)) => Some(Ok({ val = RVBool(na == nb), heap = heap })),
-            @Ok(@None) => None
-          },
-        @Ok(@None) => None
-      },
-    ("std:ltInt", @[a, b]) =>
-      match (extractFastIntRc(heap, a, oracleId)) {
-        @Err(e) => Some(Err(e)),
-        @Ok(@Some(na)) =>
-          match (extractFastIntRc(heap, b, oracleId)) {
-            @Err(e) => Some(Err(e)),
-            @Ok(@Some(nb)) => Some(Ok({ val = RVBool(na < nb), heap = heap })),
-            @Ok(@None) => None
-          },
-        @Ok(@None) => None
-      },
-    ("std:mulInt", @[a, b]) =>
-      match (extractFastIntRc(heap, a, oracleId)) {
-        @Err(e) => Some(Err(e)),
-        @Ok(@Some(na)) =>
-          match (extractFastIntRc(heap, b, oracleId)) {
-            @Err(e) => Some(Err(e)),
-            @Ok(@Some(nb)) => Some(Ok(allocIntVal(heap, na * nb))),
-            @Ok(@None) => None
-          },
-        @Ok(@None) => None
-      },
-    ("std:negInt", @[a]) =>
-      match (extractFastIntRc(heap, a, oracleId)) {
-        @Err(e) => Some(Err(e)),
-        @Ok(@Some(na)) => Some(Ok(allocIntVal(heap, -na))),
-        @Ok(@None) => None
-      },
+  match (argVals) {
+    @[a] =>
+      if oracleId == "std:negInt" then
+        match (extractFastIntRc(heap, a, oracleId)) {
+          @Err(e) => Some(Err(e)),
+          @Ok(@Some(na)) => Some(Ok(allocIntVal(heap, -na))),
+          @Ok(@None) => None
+        }
+      else
+        None,
+    @[a, b] =>
+      if oracleId == "std:addInt"
+        || oracleId == "std:eqInt"
+        || oracleId == "std:ltInt"
+        || oracleId == "std:mulInt" then
+        match (extractFastIntRc(heap, a, oracleId)) {
+          @Err(e) => Some(Err(e)),
+          @Ok(@Some(na)) =>
+            match (extractFastIntRc(heap, b, oracleId)) {
+              @Err(e) => Some(Err(e)),
+              @Ok(@Some(nb)) =>
+                match (oracleId) {
+                  "std:addInt" => Some(Ok(allocIntVal(heap, na + nb))),
+                  "std:eqInt" => Some(Ok({ val = RVBool(na == nb), heap = heap })),
+                  "std:ltInt" => Some(Ok({ val = RVBool(na < nb), heap = heap })),
+                  "std:mulInt" => Some(Ok(allocIntVal(heap, na * nb))),
+                  _ => None
+                },
+              @Ok(@None) => None
+            },
+          @Ok(@None) => None
+        }
+      else
+        None,
     _ => None
   }
+
+unpackReadViewIORec: (Heap, String, RcVal, ObjId, RcVal) ->
+  Result(RcValHeap, RcError)
+unpackReadViewIORec = (heap, oracleId, cbRecVal, arrObjId, arrVal) =>
+  let @RVRef(recId) = cbRecVal
+    else Err(
+      EvalFailure(
+        OracleTypeError(
+          oracleId,
+          "callback must return { result, io } record"
+        )
+      )
+    ) in
+  let @Ok(recObj) = heapDerefObj(heap, recId, oracleId)
+    else! @Err(e) => Err(e) in
+  let @HRecord(@[resVal, outIoVal]) = recObj.payload
+    else Err(
+      EvalFailure(
+        OracleTypeError(
+          oracleId,
+          "callback must return { result, io } record"
+        )
+      )
+    ) in
+  let @Ok(h1) = heapInc(heap, resVal, 1) else! @Err(e) => Err(e) in
+  let @Ok(h2) = heapInc(h1, outIoVal, 1) else! @Err(e) => Err(e) in
+  let @Ok(h3) = heapDec(h2, cbRecVal) else! @Err(e) => Err(e) in
+  let @Ok(h4) = clearSharedIfUnique(h3, arrObjId) else! @Err(e) => Err(e) in
+  Ok(heapAlloc(h4, HRecord([resVal, arrVal, outIoVal])))
+
+finishReadViewPure: (Heap, RcVal, RcVal, ObjId, RcVal) ->
+  Result(RcValHeap, RcError)
+finishReadViewPure = (heap, fnVal, resVal, arrObjId, arrVal) =>
+  let @Ok(h1) = heapDec(heap, fnVal) else! @Err(e) => Err(e) in
+  let @Ok(h2) = clearSharedIfUnique(h1, arrObjId) else! @Err(e) => Err(e) in
+  Ok(heapAlloc(h2, HRecord([resVal, arrVal])))
+
+finishReadViewIO: (Heap, String, RcVal, RcVal, ObjId, RcVal) ->
+  Result(RcValHeap, RcError)
+finishReadViewIO = (heap, oracleId, fnVal, cbRecVal, arrObjId, arrVal) =>
+  let @Ok(h1) = heapDec(heap, fnVal) else! @Err(e) => Err(e) in
+  unpackReadViewIORec(h1, oracleId, cbRecVal, arrObjId, arrVal)
+
+prepareReadView: (Heap, String, RcVal) ->
+  Result({ arrObjId: ObjId, viewVal: RcVal, heap: Heap }, RcError)
+prepareReadView = (heap, oracleId, arrVal) =>
+  let @Ok(marr) = expectRcMutArray(heap, oracleId, arrVal)
+    else! @Err(e) => Err(e) in
+  let @Ok(h1) = heapInc(heap, arrVal, 1) else! @Err(e) => Err(e) in
+  let viewRes = heapAlloc(h1, HReadSlice(marr.objId)) in
+  Ok({ arrObjId = marr.objId, viewVal = viewRes.val, heap = viewRes.heap })
+
+RcReadViewDispatch = choice {
+  RcRVNotReadView,
+  RcRVPure(
+    arrObjId: ObjId,
+    arrVal: RcVal,
+    fnVal: RcVal,
+    fn: RcFn,
+    fullArgs: List(RcVal),
+    heap: Heap
+  ),
+  RcRVIo(
+    arrObjId: ObjId,
+    arrVal: RcVal,
+    fnVal: RcVal,
+    fn: RcFn,
+    fullArgs: List(RcVal),
+    heap: Heap
+  ),
+  RcRVError(err: RcError, heap: Heap)
+}
+
+resolveRcReadViewCall: (
+  RcEvalCtx,
+  Heap,
+  ObjId,
+  RcVal,
+  RcVal,
+  List(RcVal),
+  Bool
+) -> RcReadViewDispatch
+resolveRcReadViewCall = (ctx, heap, arrObjId, arrVal, fnVal, callArgs, isIo) =>
+  let @RVRef(cid) = fnVal
+    else RcRVError(
+      EvalFailure(RuntimeTrap("indirect call on non-closure value")),
+      heap
+    ) in
+  let @Ok(cobj) = heapDerefObj(heap, cid, "call-indirect")
+    else! @Err(e) => RcRVError(e, heap) in
+  let @HClosure(fnId, envVals) = cobj.payload
+    else RcRVError(
+      EvalFailure(RuntimeTrap("indirect call on non-closure value")),
+      heap
+    ) in
+  let @Some(fn) = Maps.lookup(ctx.fns, fnId)
+    else RcRVError(
+      EvalFailure(RuntimeTrap("unknown closure fn: " + fnId)),
+      heap
+    ) in
+  let expected = listLenInt(fn.params) in
+  let actual = listLenInt(envVals) + listLenInt(callArgs) in
+  if actual == expected then
+    let @Ok(h1) = heapIncList(heap, envVals)
+      else! @Err(e) => RcRVError(e, heap) in
+    let fullArgs = append(envVals, callArgs) in
+    if isIo then
+      RcRVIo(arrObjId, arrVal, fnVal, fn, fullArgs, h1)
+    else
+      RcRVPure(arrObjId, arrVal, fnVal, fn, fullArgs, h1)
+  else
+    RcRVError(
+      EvalFailure(
+        RuntimeTrap(
+          "closure arity mismatch for "
+            + fnId
+            + ": expected "
+            + show(expected)
+            + ", got "
+            + show(actual)
+        )
+      ),
+      heap
+    )
+
+classifyRcReadViewOracle: (RcEvalCtx, Heap, String, List(RcVal)) ->
+  RcReadViewDispatch
+classifyRcReadViewOracle = (ctx, heap, oracleId, vals) =>
+  if oracleId == "std:mutArrayWithReadView" then
+    match (vals) {
+      @[arrVal, fnVal] =>
+        let @Ok(prep) = prepareReadView(heap, oracleId, arrVal)
+          else! @Err(e) => RcRVError(e, heap) in
+        resolveRcReadViewCall(
+          ctx,
+          prep.heap,
+          prep.arrObjId,
+          arrVal,
+          fnVal,
+          [prep.viewVal],
+          False
+        ),
+      _ =>
+        RcRVError(
+          EvalFailure(OracleArityMismatch(oracleId, 2, listLenInt(vals))),
+          heap
+        )
+    }
+  else if oracleId == "std:mutArrayWithReadViewIO" then
+    match (vals) {
+      @[arrVal, fnVal, ioVal] =>
+        match (ioVal) {
+          @RVHandle(@HIO) =>
+            let @Ok(prep) = prepareReadView(heap, oracleId, arrVal)
+              else! @Err(e) => RcRVError(e, heap) in
+            resolveRcReadViewCall(
+              ctx,
+              prep.heap,
+              prep.arrObjId,
+              arrVal,
+              fnVal,
+              [prep.viewVal, ioVal],
+              True
+            ),
+          _ =>
+            RcRVError(
+              EvalFailure(OracleTypeError(oracleId, "expected IO token")),
+              heap
+            )
+        },
+      _ =>
+        RcRVError(
+          EvalFailure(OracleArityMismatch(oracleId, 3, listLenInt(vals))),
+          heap
+        )
+    }
+  else
+    RcRVNotReadView
 
 // Shared entry resolution and exit leak verification
 
@@ -1626,7 +2198,7 @@ mutual {
         let @Ok(obj) = heapDerefObj(heap, id, "release")
           else! @Err(e) => Err(e) in
         match (obj.payload) {
-          @HRecord(slots) | @HCtor(_, _, _, slots) | @HArray(slots) =>
+          @HRecord(slots) | @HCtor(_, _, _, slots) | @HArray(slots) | @HMutArray(slots) =>
             releaseValsRcVirtual(heap, slots, io),
           _ => Ok(io)
         },
@@ -1851,7 +2423,42 @@ mutual {
       @ROracleCall(oracleId, args) =>
         let @Ok(ar) = evalAtomsRc(heap, args, env, oracleId)
           else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
-        evalOracleRcVirtual(oracleId, ar.vals, globals, ar.heap, io),
+        match (classifyRcReadViewOracle(ctx, ar.heap, oracleId, ar.vals)) {
+          @RcRVNotReadView =>
+            evalOracleRcVirtual(oracleId, ar.vals, globals, ar.heap, io),
+          @RcRVError(e, hErr) => MkRcVirtualExprRes(Err(e), globals, hErr, io),
+          @RcRVPure(arrObjId, arrVal, fnVal, fn, fullArgs, hCall) =>
+            match (runFnRcVirtual(ctx, fn, fullArgs, globals, hCall, io)) {
+              @MkRcVirtualExprRes(@Ok(resVal), g1, h2, io1) =>
+                match (finishReadViewPure(h2, fnVal, resVal, arrObjId, arrVal)) {
+                  @Ok(outRes) =>
+                    MkRcVirtualExprRes(Ok(outRes.val), g1, outRes.heap, io1),
+                  @Err(e) => MkRcVirtualExprRes(Err(e), g1, h2, io1)
+                },
+              @MkRcVirtualExprRes(@Err(e), g1, h2, io1) =>
+                MkRcVirtualExprRes(Err(e), g1, h2, io1)
+            },
+          @RcRVIo(arrObjId, arrVal, fnVal, fn, fullArgs, hCall) =>
+            match (runFnRcVirtual(ctx, fn, fullArgs, globals, hCall, io)) {
+              @MkRcVirtualExprRes(@Ok(cbRecVal), g1, h2, io1) =>
+                match (
+                  finishReadViewIO(
+                    h2,
+                    oracleId,
+                    fnVal,
+                    cbRecVal,
+                    arrObjId,
+                    arrVal
+                  )
+                ) {
+                  @Ok(outRes) =>
+                    MkRcVirtualExprRes(Ok(outRes.val), g1, outRes.heap, io1),
+                  @Err(e) => MkRcVirtualExprRes(Err(e), g1, h2, io1)
+                },
+              @MkRcVirtualExprRes(@Err(e), g1, h2, io1) =>
+                MkRcVirtualExprRes(Err(e), g1, h2, io1)
+            }
+        },
       @RForeignCall(ffiId, _) =>
         MkRcVirtualExprRes(
           Err(EvalFailure(RuntimeTrap("unsupported foreign call: " + ffiId))),
@@ -2315,7 +2922,7 @@ mutual {
           @Err(e) => MkRcRealReleaseRes(Err(e), state),
           @Ok(obj) =>
             match (obj.payload) {
-              @HRecord(slots) | @HCtor(_, _, _, slots) | @HArray(slots) =>
+              @HRecord(slots) | @HCtor(_, _, _, slots) | @HArray(slots) | @HMutArray(slots) =>
                 releaseValsRcReal(heap, slots, state),
               _ => MkRcRealReleaseRes(Ok({}), state)
             }
@@ -2665,7 +3272,50 @@ mutual {
       @ROracleCall(oracleId, args) =>
         match (evalAtomsRc(heap, args, env, oracleId)) {
           @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
-          @Ok(ar) => evalOracleRcReal(oracleId, ar.vals, globals, ar.heap, state)
+          @Ok(ar) =>
+            match (classifyRcReadViewOracle(ctx, ar.heap, oracleId, ar.vals)) {
+              @RcRVNotReadView =>
+                evalOracleRcReal(oracleId, ar.vals, globals, ar.heap, state),
+              @RcRVError(e, hErr) =>
+                MkRcRealExprRes(Err(e), globals, hErr, state),
+              @RcRVPure(arrObjId, arrVal, fnVal, fn, fullArgs, hCall) =>
+                match (
+                  runFnRcReal(ctx, fn, fullArgs, globals, hCall, state)
+                ) {
+                  @MkRcRealExprRes(@Ok(resVal), g1, h2, state1) =>
+                    match (
+                      finishReadViewPure(h2, fnVal, resVal, arrObjId, arrVal)
+                    ) {
+                      @Ok(outRes) =>
+                        MkRcRealExprRes(Ok(outRes.val), g1, outRes.heap, state1),
+                      @Err(e) => MkRcRealExprRes(Err(e), g1, h2, state1)
+                    },
+                  @MkRcRealExprRes(@Err(e), g1, h2, state1) =>
+                    MkRcRealExprRes(Err(e), g1, h2, state1)
+                },
+              @RcRVIo(arrObjId, arrVal, fnVal, fn, fullArgs, hCall) =>
+                match (
+                  runFnRcReal(ctx, fn, fullArgs, globals, hCall, state)
+                ) {
+                  @MkRcRealExprRes(@Ok(cbRecVal), g1, h2, state1) =>
+                    match (
+                      finishReadViewIO(
+                        h2,
+                        oracleId,
+                        fnVal,
+                        cbRecVal,
+                        arrObjId,
+                        arrVal
+                      )
+                    ) {
+                      @Ok(outRes) =>
+                        MkRcRealExprRes(Ok(outRes.val), g1, outRes.heap, state1),
+                      @Err(e) => MkRcRealExprRes(Err(e), g1, h2, state1)
+                    },
+                  @MkRcRealExprRes(@Err(e), g1, h2, state1) =>
+                    MkRcRealExprRes(Err(e), g1, h2, state1)
+                }
+            }
         },
       @RForeignCall(ffiId, _) =>
         MkRcRealExprRes(
