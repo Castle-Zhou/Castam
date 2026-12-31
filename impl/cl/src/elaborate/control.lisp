@@ -43,7 +43,7 @@
              (matrix
                (cons (list pattern)
                      (mapcar #'list patterns))))
-        (unless (patterns-covered-p
+        (unless (branch-patterns-covered-p
                  state
                  (list subject-type)
                  (list subject-value)

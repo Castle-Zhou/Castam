@@ -1276,7 +1276,26 @@ main: Int =
           (elab-code "MType = choice { newtype MTSome(Int), newtype MTNone }
 main: Int =
   let @MTSome(x) = MTSome(1) else! (@MTNone) => \"bad\" in
-  x"))))
+  x")))
+  ;; List literal/spread and or-patterns in let ... else! exhaustiveness
+  (elab-ok "f: List(Int) -> Int
+f = xs =>
+  let @[] = xs else! @[h, ..._] => h in
+  0")
+  (elab-ok "g: List(Int) -> Int
+g = xs =>
+  let @[h, ..._] = xs else! @[] => 0 in
+  h")
+  (elab-ok "OrCov = choice { newtype OA(Int), newtype OB(Int), newtype OC(Int) }
+h: OrCov -> Int
+h = v =>
+  let @OA(x) = v else! (@OB(_) | @OC(_)) => 0 in
+  x")
+  (is (eq :non-exhaustive-pattern
+          (elab-code "bad: List(Int) -> Int
+bad = xs =>
+  let @[a, b] = xs else! @[] => 0 in
+  a"))))
 
 (test elaborate-do-refutable-let-bang
   (elab-ok "main: affine IO -> { result: Unit, io: affine IO } = io =>
