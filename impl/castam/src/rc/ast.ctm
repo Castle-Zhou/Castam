@@ -1,0 +1,442 @@
+import("utils/sexpr")
+import impl "utils/sexpr"
+@{
+  CtorTag,
+  EntryKind,
+  MultHint,
+  ReprHint,
+  ChoicePrimKind,
+  SlotLayout,
+  CtorLayout,
+  FieldLayout,
+  LayoutDef,
+  OracleDesc
+} = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  JpId,
+  Mult,
+  ScalarKind,
+  CirType,
+  CirLit,
+  CirAtom,
+  CirGlobalInit
+} = import("cir/ast")
+import impl "cir/ast"
+
+RcOwnership = choice {
+  Owned,
+  Borrowed
+}
+
+RcParam = {
+  id: VarId,
+  name: Maybe(String),
+  ty: CirType,
+  mult: Mult,
+  ownership: RcOwnership
+}
+
+RcExpr = choice {
+  RAtom(CirAtom),
+  RMakeCtor(
+    tag: CtorTag,
+    name: Maybe(String),
+    uniqueId: Maybe(String),
+    args: List(CirAtom)
+  ),
+  RMakeRecord(args: List(CirAtom)),
+  RProj(obj: CirAtom, slot: Int, key: Maybe(String)),
+  RMakeClosure(fnId: FnId, env: List(CirAtom)),
+  RCallDirect(fnId: FnId, args: List(CirAtom)),
+  RCallIndirect(callee: CirAtom, args: List(CirAtom)),
+  ROracleCall(oracleId: String, args: List(CirAtom)),
+  RForeignCall(ffiId: String, args: List(CirAtom)),
+  RGlobalGet(globalId: String),
+  RReset(varId: VarId, expectedSlots: Int),
+  RReuse(
+    slotVar: VarId,
+    tag: CtorTag,
+    name: Maybe(String),
+    uniqueId: Maybe(String),
+    args: List(CirAtom)
+  ),
+  RResetRecord(varId: VarId, expectedSlots: Int),
+  RReuseRecord(slotVar: VarId, args: List(CirAtom))
+}
+
+mutual {
+  RcAlt = {
+    tag: CtorTag,
+    ctorName: Maybe(String),
+    uniqueId: Maybe(String),
+    binders: List(RcParam),
+    body: RcBlock
+  }
+
+  RcBlock <- choice {
+    RLet(var: RcParam, expr: RcExpr, next: RcBlock),
+    RInc(varId: VarId, count: Int, next: RcBlock),
+    RDec(varId: VarId, next: RcBlock),
+    RMarkShared(varId: VarId, next: RcBlock),
+    RRelease(varId: VarId, next: RcBlock),
+    RJoinDecl(
+      jpId: JpId,
+      isLoop: Bool,
+      params: List(RcParam),
+      jpBody: RcBlock,
+      next: RcBlock
+    ),
+    RCase(scrutinee: CirAtom, alts: List(RcAlt), default: Maybe(RcBlock)),
+    RJump(jpId: JpId, args: List(CirAtom)),
+    RTailCallDirect(fnId: FnId, args: List(CirAtom)),
+    RTailCallIndirect(callee: CirAtom, args: List(CirAtom)),
+    RReturn(CirAtom)
+  }
+}
+
+RcFn = {
+  id: FnId,
+  name: Maybe(String),
+  params: List(RcParam),
+  retType: CirType,
+  body: RcBlock
+}
+
+CirRcProgram = {
+  layouts: List(LayoutDef),
+  oracles: List(OracleDesc),
+  ffi: List(Sexpr),
+  globals: List(CirGlobalInit),
+  fns: List(RcFn),
+  entry: Maybe(FnId),
+  entryKind: Maybe(EntryKind)
+}
+
+// Statically immediate types never allocate heap objects and can skip RC
+isStaticallyImmediate: CirType -> Bool
+isStaticallyImmediate =
+  @TyUnit => True
+  <| @TyBool => True
+  <| @TyChar => True
+  <| @TyFinPrim => True
+  <| @TyErased => True
+  <| @TyScalar(kind) =>
+    match (kind) {
+      @SInt8 => True,
+      @SInt16 => True,
+      @SInt32 => True,
+      @SUInt8 => True,
+      @SUInt16 => True,
+      @SUInt32 => True,
+      @SFloat32 => True,
+      @SFloat64 => True,
+      @SInt64 => False,
+      @SUInt64 => False
+    }
+  <| @TyInt => False
+  <| @TyNatPrim => False
+  <| @TyString => False
+  <| @TyArray => False
+  <| @TyMutArray => False
+  <| @TyFn => False
+  <| @TyRecord(_) => False
+  <| @TyChoice(_) => False
+  <| @TyNewtype(_) => False
+  <| @TyPoly => False
+  <| @TyUnknown => False
+
+// Local S-expr helpers for reused erased/ast types to avoid orphan instances
+
+entryKindToSexpr: Maybe(EntryKind) -> Sexpr
+entryKindToSexpr =
+  @None => Sym("nil")
+  <| @Some(@EntryZero) => Sym(":zero")
+  <| @Some(@EntryOSWorld) => Sym(":osworld")
+
+multHintToSexpr: MultHint -> Sexpr
+multHintToSexpr =
+  @MultDefault => Sym(":default")
+  <| @MultAffine => Sym(":affine")
+  <| @MultLinear => Sym(":linear")
+  <| @MultErased => Sym(":erased")
+
+reprHintToSexpr: ReprHint -> Sexpr
+reprHintToSexpr =
+  @ReprInt => Sym(":int")
+  <| @ReprInt8 => Sym(":int8")
+  <| @ReprInt16 => Sym(":int16")
+  <| @ReprInt32 => Sym(":int32")
+  <| @ReprInt64 => Sym(":int64")
+  <| @ReprUInt8 => Sym(":uint8")
+  <| @ReprUInt16 => Sym(":uint16")
+  <| @ReprUInt32 => Sym(":uint32")
+  <| @ReprUInt64 => Sym(":uint64")
+  <| @ReprFloat32 => Sym(":float32")
+  <| @ReprFloat64 => Sym(":float64")
+  <| @ReprScalar => Sym(":scalar")
+  <| @ReprBool => Sym(":bool")
+  <| @ReprChar => Sym(":char")
+  <| @ReprString => Sym(":string")
+  <| @ReprUnit => Sym(":unit")
+  <| @ReprNat => Sym(":nat")
+  <| @ReprFin => Sym(":fin")
+  <| @ReprArray => Sym(":array")
+  <| @ReprMutArray => Sym(":mut-array")
+  <| @ReprFn => Sym(":fn")
+  <| @ReprRecord => Sym(":record")
+  <| @ReprChoice => Sym(":choice")
+  <| @ReprNewtype => Sym(":newtype")
+  <| @ReprErased => Sym(":erased")
+  <| @ReprPoly => Sym(":poly")
+  <| @ReprUnknown => Sym(":unknown")
+  <| @ReprRef(id) => SList([Sym("ref"), toSexpr(id)])
+
+ctorTagToSexpr: CtorTag -> Sexpr
+ctorTagToSexpr =
+  @IntTag(n) => SList([Sym("int-tag"), toSexpr(n)])
+  <| @StrTag(s) => SList([Sym("str-tag"), toSexpr(s)])
+  <| @UnitTag => Sym("unit-tag")
+
+choicePrimKindToSexpr: ChoicePrimKind -> Sexpr
+choicePrimKindToSexpr =
+  @PrimNat => Sym(":nat")
+  <| @PrimFin => Sym(":fin")
+  <| @PrimChoice => Sym(":choice")
+
+slotLayoutToSexpr: SlotLayout -> Sexpr
+slotLayoutToSexpr = s =>
+  SList([
+    Sym("slot"),
+    toSexpr(s.index),
+    multHintToSexpr(s.mult),
+    reprHintToSexpr(s.repr)
+  ])
+
+ctorLayoutToSexpr: CtorLayout -> Sexpr
+ctorLayoutToSexpr = c =>
+  SList([
+    Sym("ctor"),
+    ctorTagToSexpr(c.tag),
+    toSexpr(c.name),
+    toSexpr(c.uniqueId),
+    SList(map(c.payloads, slotLayoutToSexpr))
+  ])
+
+fieldLayoutToSexpr: FieldLayout -> Sexpr
+fieldLayoutToSexpr = f =>
+  SList([
+    Sym("field"),
+    toSexpr(f.slot),
+    toSexpr(f.name),
+    multHintToSexpr(f.mult),
+    reprHintToSexpr(f.repr)
+  ])
+
+layoutDefToSexpr: LayoutDef -> Sexpr
+layoutDefToSexpr =
+  @ScalarLayout(id, kind, bits, signed, ffiDescriptor) =>
+    SList([
+      Sym("scalar-layout"),
+      toSexpr(id),
+      toSexpr(kind),
+      toSexpr(bits),
+      toSexpr(signed),
+      toSexpr(ffiDescriptor)
+    ])
+  <| @ChoiceLayout(id, primKind, ctors) =>
+    SList([
+      Sym("choice-layout"),
+      toSexpr(id),
+      choicePrimKindToSexpr(primKind),
+      SList(map(ctors, ctorLayoutToSexpr))
+    ])
+  <| @NewtypeLayout(id, repr) =>
+    SList([Sym("newtype-layout"), toSexpr(id), reprHintToSexpr(repr)])
+  <| @RecordLayout(id, fields) =>
+    SList([
+      Sym("record-layout"),
+      toSexpr(id),
+      SList(map(fields, fieldLayoutToSexpr))
+    ])
+
+oracleDescToSexpr: OracleDesc -> Sexpr
+oracleDescToSexpr = o =>
+  SList([Sym("oracle"), toSexpr(o.id), toSexpr(o.arity), toSexpr(o.domain)])
+
+impl ToSexpr(RcOwnership) = {
+  toSexpr =
+    @Owned => Sym("owned")
+    <| @Borrowed => Sym("borrowed")
+}
+
+impl ToSexpr(RcParam) = {
+  toSexpr = p =>
+    SList([
+      Sym("param"),
+      toSexpr(p.id),
+      toSexpr(p.name),
+      toSexpr(p.ty),
+      toSexpr(p.mult),
+      toSexpr(p.ownership)
+    ])
+}
+
+impl ToSexpr(RcExpr) = {
+  toSexpr =
+    @RAtom(atom) => toSexpr(atom)
+    <| @RMakeCtor(tag, name, uniqueId, args) =>
+      SList([
+        Sym("make-ctor"),
+        ctorTagToSexpr(tag),
+        toSexpr(name),
+        toSexpr(uniqueId),
+        toSexpr(args)
+      ])
+    <| @RMakeRecord(args) => SList([Sym("make-record"), toSexpr(args)])
+    <| @RProj(obj, slot, key) =>
+      SList([Sym("proj"), toSexpr(obj), toSexpr(slot), toSexpr(key)])
+    <| @RMakeClosure(fnId, env) =>
+      SList([Sym("make-closure"), toSexpr(fnId), toSexpr(env)])
+    <| @RCallDirect(fnId, args) =>
+      SList([Sym("call-direct"), toSexpr(fnId), toSexpr(args)])
+    <| @RCallIndirect(callee, args) =>
+      SList([Sym("call-indirect"), toSexpr(callee), toSexpr(args)])
+    <| @ROracleCall(oracleId, args) =>
+      SList([Sym("oracle-call"), toSexpr(oracleId), toSexpr(args)])
+    <| @RForeignCall(ffiId, args) =>
+      SList([Sym("foreign-call"), toSexpr(ffiId), toSexpr(args)])
+    <| @RGlobalGet(globalId) => SList([Sym("global-get"), toSexpr(globalId)])
+    <| @RReset(varId, expectedSlots) =>
+      SList([Sym("reset"), toSexpr(varId), toSexpr(expectedSlots)])
+    <| @RReuse(slotVar, tag, name, uniqueId, args) =>
+      SList([
+        Sym("reuse"),
+        toSexpr(slotVar),
+        ctorTagToSexpr(tag),
+        toSexpr(name),
+        toSexpr(uniqueId),
+        toSexpr(args)
+      ])
+    <| @RResetRecord(varId, expectedSlots) =>
+      SList([Sym("reset-record"), toSexpr(varId), toSexpr(expectedSlots)])
+    <| @RReuseRecord(slotVar, args) =>
+      SList([Sym("reuse-record"), toSexpr(slotVar), toSexpr(args)])
+}
+
+mutual {
+  impl ToSexpr(RcAlt) = {
+    toSexpr = alt =>
+      SList([
+        Sym("alt"),
+        ctorTagToSexpr(alt.tag),
+        toSexpr(alt.ctorName),
+        toSexpr(alt.uniqueId),
+        toSexpr(alt.binders),
+        toSexpr(alt.body)
+      ])
+  }
+
+  impl ToSexpr(RcBlock) = {
+    toSexpr =
+      @RLet(param, expr, next) =>
+        SList([Sym("let"), toSexpr(param), toSexpr(expr), toSexpr(next)])
+      <| @RInc(varId, count, next) =>
+        SList([Sym("inc"), toSexpr(varId), toSexpr(count), toSexpr(next)])
+      <| @RDec(varId, next) =>
+        SList([Sym("dec"), toSexpr(varId), toSexpr(next)])
+      <| @RMarkShared(varId, next) =>
+        SList([Sym("mark-shared"), toSexpr(varId), toSexpr(next)])
+      <| @RRelease(varId, next) =>
+        SList([Sym("release"), toSexpr(varId), toSexpr(next)])
+      <| @RJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        let tag = if isLoop then "loop" else "join" in
+        SList([
+          Sym(tag),
+          toSexpr(jpId),
+          toSexpr(params),
+          toSexpr(jpBody),
+          toSexpr(next)
+        ])
+      <| @RCase(scrutinee, alts, default) =>
+        SList([
+          Sym("case"),
+          toSexpr(scrutinee),
+          toSexpr(alts),
+          toSexpr(default)
+        ])
+      <| @RJump(jpId, args) =>
+        SList([Sym("jump"), toSexpr(jpId), toSexpr(args)])
+      <| @RTailCallDirect(fnId, args) =>
+        SList([Sym("tail-call-direct"), toSexpr(fnId), toSexpr(args)])
+      <| @RTailCallIndirect(callee, args) =>
+        SList([Sym("tail-call-indirect"), toSexpr(callee), toSexpr(args)])
+      <| @RReturn(atom) => SList([Sym("return"), toSexpr(atom)])
+  }
+}
+
+impl ToSexpr(RcFn) = {
+  toSexpr = fn =>
+    SList([
+      Sym("fn"),
+      toSexpr(fn.id),
+      toSexpr(fn.name),
+      toSexpr(fn.params),
+      toSexpr(fn.retType),
+      toSexpr(fn.body)
+    ])
+}
+
+impl ToSexpr(CirRcProgram) = {
+  toSexpr = prog =>
+    SList([
+      Sym("cir-rc-program"),
+      SList([Sym("entry"), toSexpr(prog.entry)]),
+      SList([Sym("entry-kind"), entryKindToSexpr(prog.entryKind)]),
+      SList([Sym("layouts"), SList(map(prog.layouts, layoutDefToSexpr))]),
+      SList([Sym("oracles"), SList(map(prog.oracles, oracleDescToSexpr))]),
+      SList([Sym("ffi"), toSexpr(prog.ffi)]),
+      SList([Sym("globals"), toSexpr(prog.globals)]),
+      SList([Sym("fns"), toSexpr(prog.fns)])
+    ])
+}
+
+impl Show(RcOwnership) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(RcParam) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(RcExpr) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(RcAlt) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(RcBlock) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(RcFn) = {
+  show = x => show(toSexpr(x))
+}
+
+impl Show(CirRcProgram) = {
+  show = x => show(toSexpr(x))
+}
+
+export {
+  RcOwnership,
+  RcParam,
+  RcExpr,
+  RcAlt,
+  RcBlock,
+  RcFn,
+  CirRcProgram,
+  isStaticallyImmediate
+}

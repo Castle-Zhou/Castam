@@ -1,0 +1,913 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectFalse,
+  expectAll
+} = import("std:test")
+import("utils/sexpr")
+import impl "utils/sexpr"
+@{ CtorTag, EntryKind, ReprHint, LayoutDef, OracleDesc } = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  JpId,
+  Mult,
+  ScalarKind,
+  CirType,
+  CirLit,
+  CirAtom,
+  CirGlobalInit
+} = import("cir/ast")
+import impl "cir/ast"
+@{
+  RcOwnership,
+  RcParam,
+  RcExpr,
+  RcAlt,
+  RcBlock,
+  RcFn,
+  CirRcProgram,
+  isStaticallyImmediate
+} = import("rc/ast")
+import impl "rc/ast"
+@{ RcValidateError, validateCirRc } = import("rc/validate")
+import impl "rc/validate"
+
+mkParam: (VarId, Maybe(String), CirType, Mult, RcOwnership) -> RcParam
+mkParam = (id, name, ty, mult, ownership) => {
+  id = id,
+  name = name,
+  ty = ty,
+  mult = mult,
+  ownership = ownership
+}
+
+mkOwnedInt: (VarId, String) -> RcParam
+mkOwnedInt = (id, name) => mkParam(id, Some(name), TyInt, Unrestricted, Owned)
+
+mkBorrowedInt: (VarId, String) -> RcParam
+mkBorrowedInt = (id, name) =>
+  mkParam(id, Some(name), TyInt, Unrestricted, Borrowed)
+
+mkSlotParam: (VarId, String) -> RcParam
+mkSlotParam = (id, name) =>
+  mkParam(id, Some(name), TyUnknown, Unrestricted, Owned)
+
+mkEmptyProgram: (List(RcFn), Maybe(FnId)) -> CirRcProgram
+mkEmptyProgram = (fns, entry) => {
+  layouts = [],
+  oracles = [],
+  ffi = [],
+  globals = [],
+  fns = fns,
+  entry = entry,
+  entryKind = None
+}
+
+mkConstFn: (FnId, RcBlock) -> RcFn
+mkConstFn = (id, body) => {
+  id = id,
+  name = Some(id),
+  params = [],
+  retType = TyInt,
+  body = body
+}
+
+hasErrPred: (List(RcValidateError), RcValidateError -> Bool) -> Bool
+hasErrPred <- (errs, pred) =>
+  match (errs) {
+    @[] => False,
+    @[e, ...rest] => if pred(e) then True else hasErrPred(rest, pred)
+  }
+
+expectOkRc: CirRcProgram -> TestResult
+expectOkRc = prog =>
+  let @Ok(_) = validateCirRc(prog)
+    else! @Err(errs) => expectEq(show(map(errs, show)), "[]") in
+  expectTrue(True)
+
+expectErrCount: (CirRcProgram, Nat, List(RcValidateError -> Bool)) -> TestResult
+expectErrCount = (prog, expectedCount, preds) =>
+  let @Err(errs) = validateCirRc(prog)
+    else! @Ok(_) => expectEq("Ok", "Err") in
+  expectAll([
+    expectEq(length(errs), expectedCount),
+    ...map(preds, pred => expectTrue(hasErrPred(errs, pred)))
+  ])
+
+sexprFullProgram: CirRcProgram =
+  let helperFn: RcFn = {
+    id = "helper",
+    name = Some("helper"),
+    params = [mkParam(10, Some("a"), TyNatPrim, Affine, Borrowed)],
+    retType = TyNatPrim,
+    body = RInc(10, 1, RReturn(AVar(10)))
+  } in
+  let initFn: RcFn = mkConstFn("init_g", RReturn(ALit(LitFin(0)))) in
+  let mainFn: RcFn = {
+    id = "main",
+    name = Some("main"),
+    params = [
+      mkParam(0, Some("xs"), TyChoice(None), Unrestricted, Owned),
+      mkParam(1, Some("rec"), TyRecord(None), Unrestricted, Owned)
+    ],
+    retType = TyRecord(None),
+    body = RMarkShared(
+      1,
+      RLet(
+        mkSlotParam(2, "cslot"),
+        RReset(0, 2),
+        RLet(
+          mkOwnedInt(3, "node"),
+          RReuse(
+            2,
+            IntTag(1),
+            Some("Cons"),
+            Some("list:Cons"),
+            [ALit(LitInt(1)), ALit(LitInt(2))]
+          ),
+          RLet(
+            mkSlotParam(4, "rslot"),
+            RResetRecord(1, 2),
+            RLet(
+              mkParam(5, Some("rec2"), TyRecord(None), Unrestricted, Owned),
+              RReuseRecord(4, [AVar(3), ALit(LitInt(3))]),
+              RRelease(3, RDec(3, RReturn(AVar(5))))
+            )
+          )
+        )
+      )
+    )
+  } in
+  {
+    layouts = [NewtypeLayout("Wrap", ReprNat)],
+    oracles = [{ id = "io:read", arity = Some(1), domain = Some("io") }],
+    ffi = [SList([Sym("ffi"), Sym("noop")])],
+    globals = [{ id = "g0", initFnId = "init_g" }],
+    fns = [helperFn, initFn, mainFn],
+    entry = Some("main"),
+    entryKind = Some(EntryZero)
+  }
+
+tests: List(Test) = [
+  suite(
+    "rc ast and validate",
+    [
+      suite(
+        "isStaticallyImmediate",
+        [
+          test(
+            "returns True for statically immediate types",
+            () =>
+              expectAll([
+                expectTrue(isStaticallyImmediate(TyUnit)),
+                expectTrue(isStaticallyImmediate(TyBool)),
+                expectTrue(isStaticallyImmediate(TyChar)),
+                expectTrue(isStaticallyImmediate(TyFinPrim)),
+                expectTrue(isStaticallyImmediate(TyErased)),
+                expectTrue(isStaticallyImmediate(TyScalar(SInt8))),
+                expectTrue(isStaticallyImmediate(TyScalar(SInt16))),
+                expectTrue(isStaticallyImmediate(TyScalar(SInt32))),
+                expectTrue(isStaticallyImmediate(TyScalar(SUInt8))),
+                expectTrue(isStaticallyImmediate(TyScalar(SUInt16))),
+                expectTrue(isStaticallyImmediate(TyScalar(SUInt32))),
+                expectTrue(isStaticallyImmediate(TyScalar(SFloat32))),
+                expectTrue(isStaticallyImmediate(TyScalar(SFloat64)))
+              ])
+          ),
+          test(
+            "returns False for heap-allocated or 64-bit integer and unknown types",
+            () =>
+              expectAll([
+                expectFalse(isStaticallyImmediate(TyInt)),
+                expectFalse(isStaticallyImmediate(TyNatPrim)),
+                expectFalse(isStaticallyImmediate(TyScalar(SInt64))),
+                expectFalse(isStaticallyImmediate(TyScalar(SUInt64))),
+                expectFalse(isStaticallyImmediate(TyString)),
+                expectFalse(isStaticallyImmediate(TyArray)),
+                expectFalse(isStaticallyImmediate(TyMutArray)),
+                expectFalse(isStaticallyImmediate(TyFn)),
+                expectFalse(isStaticallyImmediate(TyRecord(None))),
+                expectFalse(isStaticallyImmediate(TyRecord(Some("Pt")))),
+                expectFalse(isStaticallyImmediate(TyChoice(None))),
+                expectFalse(isStaticallyImmediate(TyChoice(Some("List")))),
+                expectFalse(isStaticallyImmediate(TyNewtype("Wrap"))),
+                expectFalse(isStaticallyImmediate(TyPoly)),
+                expectFalse(isStaticallyImmediate(TyUnknown))
+              ])
+          )
+        ]
+      ),
+      suite(
+        "sexpr formatting",
+        [
+          test(
+            "prints CirRcProgram with RC instructions deterministically",
+            () =>
+              let expected = "(cir-rc-program (entry \"main\") (entry-kind :zero) (layouts ((newtype-layout \"Wrap\" :nat))) (oracles ((oracle \"io:read\" 1 \"io\"))) (ffi ((ffi noop))) (globals ((global \"g0\" \"init_g\"))) (fns ((fn \"helper\" \"helper\" ((param 10 \"a\" nat affine borrowed)) nat (inc 10 1 (return (var 10)))) (fn \"init_g\" \"init_g\" () int (return (fin 0))) (fn \"main\" \"main\" ((param 0 \"xs\" (choice nil) unrestricted owned) (param 1 \"rec\" (record nil) unrestricted owned)) (record nil) (mark-shared 1 (let (param 2 \"cslot\" unknown unrestricted owned) (reset 0 2) (let (param 3 \"node\" int unrestricted owned) (reuse 2 (int-tag 1) \"Cons\" \"list:Cons\" ((int 1) (int 2))) (let (param 4 \"rslot\" unknown unrestricted owned) (reset-record 1 2) (let (param 5 \"rec2\" (record nil) unrestricted owned) (reuse-record 4 ((var 3) (int 3))) (release 3 (dec 3 (return (var 5)))))))))))))" in
+              expectAll([
+                expectOkRc(sexprFullProgram),
+                expectEq(show(toSexpr(sexprFullProgram)), expected),
+                expectEq(show(sexprFullProgram), expected),
+                expectEq(show(Owned), "owned"),
+                expectEq(show(Borrowed), "borrowed")
+              ])
+          )
+        ]
+      ),
+      suite(
+        "valid CIR-RC programs",
+        [
+          test(
+            "accepts mutually exclusive RCase branches each consuming the same slot",
+            () =>
+              let fn: RcFn = {
+                id = "branch_reuse",
+                name = Some("branch_reuse"),
+                params = [
+                  mkOwnedInt(0, "flag"),
+                  mkParam(1, Some("node"), TyChoice(None), Unrestricted, Owned)
+                ],
+                retType = TyChoice(None),
+                body = RLet(
+                  mkSlotParam(2, "slot"),
+                  RReset(1, 2),
+                  RCase(
+                    AVar(0),
+                    [
+                      {
+                        tag = IntTag(0),
+                        ctorName = Some("Left"),
+                        uniqueId = None,
+                        binders = [],
+                        body = RLet(
+                          mkParam(3, Some("r1"), TyChoice(None), Unrestricted, Owned),
+                          RReuse(
+                            2,
+                            IntTag(1),
+                            Some("Pair"),
+                            None,
+                            [ALit(LitInt(1)), ALit(LitInt(2))]
+                          ),
+                          RReturn(AVar(3))
+                        )
+                      },
+                      {
+                        tag = IntTag(1),
+                        ctorName = Some("Right"),
+                        uniqueId = None,
+                        binders = [],
+                        body = RLet(
+                          mkParam(4, Some("r2"), TyChoice(None), Unrestricted, Owned),
+                          RReuse(
+                            2,
+                            IntTag(2),
+                            Some("Swap"),
+                            None,
+                            [ALit(LitInt(3)), ALit(LitInt(4))]
+                          ),
+                          RReturn(AVar(4))
+                        )
+                      }
+                    ],
+                    Some(
+                      RDec(
+                        2,
+                        RLet(
+                          mkParam(5, Some("fallback"), TyChoice(None), Unrestricted, Owned),
+                          RMakeCtor(IntTag(0), Some("Nil"), None, []),
+                          RReturn(AVar(5))
+                        )
+                      )
+                    )
+                  )
+                )
+              } in
+              expectOkRc(mkEmptyProgram([fn], Some("branch_reuse")))
+          ),
+          test(
+            "accepts unused reset slot freed by RDec and slot created inside a loop",
+            () =>
+              let fn: RcFn = {
+                id = "loop_slot",
+                name = Some("loop_slot"),
+                params = [
+                  mkOwnedInt(0, "flag"),
+                  mkParam(1, Some("xs"), TyChoice(None), Unrestricted, Owned),
+                  mkParam(2, Some("fallback"), TyChoice(None), Unrestricted, Owned)
+                ],
+                retType = TyChoice(None),
+                body = RJoinDecl(
+                  1,
+                  True,
+                  [mkParam(3, Some("cur"), TyChoice(None), Unrestricted, Owned)],
+                  RLet(
+                    mkSlotParam(4, "s"),
+                    RReset(3, 1),
+                    RCase(
+                      AVar(0),
+                      [
+                        {
+                          tag = IntTag(0),
+                          ctorName = Some("Stop"),
+                          uniqueId = None,
+                          binders = [],
+                          body = RDec(4, RReturn(AVar(2)))
+                        }
+                      ],
+                      Some(
+                        RLet(
+                          mkParam(5, Some("next"), TyChoice(None), Unrestricted, Owned),
+                          RReuse(4, IntTag(1), Some("Step"), None, [ALit(LitInt(0))]),
+                          RJump(1, [AVar(5)])
+                        )
+                      )
+                    )
+                  ),
+                  RJump(1, [AVar(1)])
+                )
+              } in
+              expectOkRc(mkEmptyProgram([fn], Some("loop_slot")))
+          ),
+          test(
+            "accepts non-loop join consuming outer slot only on paths that did not consume it",
+            () =>
+              let fn: RcFn = {
+                id = "join_slot",
+                name = Some("join_slot"),
+                params = [
+                  mkOwnedInt(0, "cond"),
+                  mkParam(1, Some("rec"), TyRecord(None), Unrestricted, Owned)
+                ],
+                retType = TyRecord(None),
+                body = RLet(
+                  mkSlotParam(2, "rslot"),
+                  RResetRecord(1, 1),
+                  RJoinDecl(
+                    1,
+                    False,
+                    [],
+                    RLet(
+                      mkParam(3, Some("r1"), TyRecord(None), Unrestricted, Owned),
+                      RReuseRecord(2, [AVar(0)]),
+                      RReturn(AVar(3))
+                    ),
+                    RCase(
+                      AVar(0),
+                      [
+                        {
+                          tag = IntTag(0),
+                          ctorName = None,
+                          uniqueId = None,
+                          binders = [],
+                          body = RDec(
+                            2,
+                            RLet(
+                              mkParam(4, Some("r2"), TyRecord(None), Unrestricted, Owned),
+                              RMakeRecord([AVar(0)]),
+                              RReturn(AVar(4))
+                            )
+                          )
+                        }
+                      ],
+                      Some(RJump(1, []))
+                    )
+                  )
+                )
+              } in
+              expectOkRc(mkEmptyProgram([fn], Some("join_slot")))
+          )
+        ]
+      ),
+      suite(
+        "RC-specific validation errors",
+        [
+          test(
+            "rejects RInc with non-positive count",
+            () =>
+              let fn: RcFn = {
+                id = "bad_inc",
+                name = None,
+                params = [mkOwnedInt(0, "x")],
+                retType = TyInt,
+                body = RInc(0, 0, RInc(0, -1, RReturn(AVar(0))))
+              } in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                2,
+                [
+                  @InvalidIncCount("bad_inc", 0, 0) => True
+                  <| _ => False,
+                  @InvalidIncCount("bad_inc", 0, -1) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects RReset and RResetRecord with non-positive expectedSlots",
+            () =>
+              let fn: RcFn = {
+                id = "bad_reset",
+                name = None,
+                params = [mkOwnedInt(0, "x"), mkOwnedInt(1, "r")],
+                retType = TyInt,
+                body = RLet(
+                  mkSlotParam(2, "s1"),
+                  RReset(0, 0),
+                  RLet(
+                    mkSlotParam(3, "s2"),
+                    RResetRecord(1, 0),
+                    RDec(2, RDec(3, RReturn(AVar(0))))
+                  )
+                )
+              } in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                2,
+                [
+                  @InvalidResetSlots("bad_reset", 0, 0) => True
+                  <| _ => False,
+                  @InvalidResetSlots("bad_reset", 1, 0) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects RReuse and RReuseRecord on non-slot variables",
+            () =>
+              let fn: RcFn = {
+                id = "non_slot",
+                name = None,
+                params = [mkOwnedInt(0, "x")],
+                retType = TyRecord(None),
+                body = RLet(
+                  mkOwnedInt(1, "a"),
+                  RReuse(0, IntTag(0), None, None, [AVar(0)]),
+                  RLet(
+                    mkParam(2, Some("b"), TyRecord(None), Unrestricted, Owned),
+                    RReuseRecord(0, [AVar(1)]),
+                    RReturn(AVar(2))
+                  )
+                )
+              } in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                2,
+                [
+                  @ReuseSlotNotFound("non_slot", 0) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects Ctor/Record slot kind mismatch",
+            () =>
+              let fn: RcFn = {
+                id = "kind_mismatch",
+                name = None,
+                params = [mkOwnedInt(0, "c"), mkOwnedInt(1, "r")],
+                retType = TyRecord(None),
+                body = RLet(
+                  mkSlotParam(2, "cslot"),
+                  RReset(0, 2),
+                  RLet(
+                    mkSlotParam(3, "rslot"),
+                    RResetRecord(1, 2),
+                    RLet(
+                      mkOwnedInt(4, "bad_ctor"),
+                      RReuse(3, IntTag(0), None, None, [AVar(0), AVar(1)]),
+                      RLet(
+                        mkParam(5, Some("bad_rec"), TyRecord(None), Unrestricted, Owned),
+                        RReuseRecord(2, [AVar(0), AVar(1)]),
+                        RReturn(AVar(5))
+                      )
+                    )
+                  )
+                )
+              } in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                2,
+                [
+                  @ReuseSlotKindMismatch("kind_mismatch", 3, True, False) => True
+                  <| _ => False,
+                  @ReuseSlotKindMismatch("kind_mismatch", 2, False, True) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects slot arity mismatch for RReuse and RReuseRecord",
+            () =>
+              let fn: RcFn = {
+                id = "arity_mismatch",
+                name = None,
+                params = [mkOwnedInt(0, "c"), mkOwnedInt(1, "r")],
+                retType = TyRecord(None),
+                body = RLet(
+                  mkSlotParam(2, "cslot"),
+                  RReset(0, 2),
+                  RLet(
+                    mkSlotParam(3, "rslot"),
+                    RResetRecord(1, 2),
+                    RLet(
+                      mkOwnedInt(4, "bad_c"),
+                      RReuse(2, IntTag(0), None, None, [AVar(0)]),
+                      RLet(
+                        mkParam(5, Some("bad_r"), TyRecord(None), Unrestricted, Owned),
+                        RReuseRecord(3, [AVar(0), AVar(1), ALit(LitInt(3))]),
+                        RReturn(AVar(5))
+                      )
+                    )
+                  )
+                )
+              } in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                2,
+                [
+                  @ReuseSlotArityMismatch("arity_mismatch", 2, 2, 1) => True
+                  <| _ => False,
+                  @ReuseSlotArityMismatch("arity_mismatch", 3, 2, 3) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects sequential double reuse and reuse followed by dec on same path",
+            () =>
+              let fn: RcFn = {
+                id = "double_use",
+                name = None,
+                params = [mkOwnedInt(0, "c1"), mkOwnedInt(1, "c2")],
+                retType = TyInt,
+                body = RLet(
+                  mkSlotParam(2, "s1"),
+                  RReset(0, 1),
+                  RLet(
+                    mkSlotParam(3, "s2"),
+                    RReset(1, 1),
+                    RLet(
+                      mkOwnedInt(4, "u1"),
+                      RReuse(2, IntTag(0), None, None, [AVar(0)]),
+                      RLet(
+                        mkOwnedInt(5, "u2"),
+                        RReuse(2, IntTag(1), None, None, [AVar(4)]),
+                        RLet(
+                          mkOwnedInt(6, "u3"),
+                          RReuse(3, IntTag(0), None, None, [AVar(5)]),
+                          RDec(3, RReturn(AVar(6)))
+                        )
+                      )
+                    )
+                  )
+                )
+              } in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                2,
+                [
+                  @ReuseSlotUsedMultipleTimes("double_use", 2) => True
+                  <| _ => False,
+                  @ReuseSlotUsedMultipleTimes("double_use", 3) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects consuming outer slot both before RJump and inside target join",
+            () =>
+              let fn: RcFn = {
+                id = "join_double",
+                name = None,
+                params = [mkOwnedInt(0, "x")],
+                retType = TyInt,
+                body = RLet(
+                  mkSlotParam(1, "s"),
+                  RReset(0, 1),
+                  RJoinDecl(
+                    1,
+                    False,
+                    [],
+                    RDec(1, RReturn(AVar(0))),
+                    RLet(
+                      mkOwnedInt(2, "u"),
+                      RReuse(1, IntTag(0), None, None, [AVar(0)]),
+                      RJump(1, [])
+                    )
+                  )
+                )
+              } in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                1,
+                [
+                  @ReuseSlotUsedMultipleTimes("join_double", 1) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects consuming outer slot before jumping to a loop that exits to a join consuming it",
+            () =>
+              let fn: RcFn = {
+                id = "loop_exit_double",
+                name = None,
+                params = [
+                  mkOwnedInt(0, "flag"),
+                  mkParam(1, Some("node"), TyChoice(None), Unrestricted, Owned)
+                ],
+                retType = TyInt,
+                body = RLet(
+                  mkSlotParam(2, "s"),
+                  RReset(1, 1),
+                  RJoinDecl(
+                    1,
+                    False,
+                    [],
+                    RDec(2, RReturn(AVar(0))),
+                    RJoinDecl(
+                      2,
+                      True,
+                      [mkOwnedInt(3, "i")],
+                      RCase(
+                        AVar(3),
+                        [
+                          {
+                            tag = IntTag(0),
+                            ctorName = None,
+                            uniqueId = None,
+                            binders = [],
+                            body = RJump(1, [])
+                          }
+                        ],
+                        Some(RJump(2, [AVar(3)]))
+                      ),
+                      RLet(
+                        mkOwnedInt(4, "u"),
+                        RReuse(2, IntTag(0), None, None, [AVar(0)]),
+                        RJump(2, [AVar(0)])
+                      )
+                    )
+                  )
+                )
+              } in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                1,
+                [
+                  @ReuseSlotUsedMultipleTimes("loop_exit_double", 2) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects RInc, RMarkShared, RRelease, and RReturn on a reset slot",
+            () =>
+              let fn: RcFn = {
+                id = "invalid_slot_ops",
+                name = None,
+                params = [mkOwnedInt(0, "x")],
+                retType = TyUnknown,
+                body = RLet(
+                  mkSlotParam(1, "s"),
+                  RReset(0, 1),
+                  RInc(1, 1, RMarkShared(1, RRelease(1, RReturn(AVar(1)))))
+                )
+              } in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                4,
+                [
+                  @ResetSlotInvalidUse("invalid_slot_ops", 1, "inc") => True
+                  <| _ => False,
+                  @ResetSlotInvalidUse("invalid_slot_ops", 1, "mark-shared") =>
+                    True
+                  <| _ => False,
+                  @ResetSlotInvalidUse("invalid_slot_ops", 1, "release") => True
+                  <| _ => False,
+                  @ResetSlotInvalidUse("invalid_slot_ops", 1, "return") => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects reset slot used across RJoinDecl(isLoop = True) boundary",
+            () =>
+              let fn: RcFn = {
+                id = "loop_escape",
+                name = None,
+                params = [mkOwnedInt(0, "x")],
+                retType = TyInt,
+                body = RLet(
+                  mkSlotParam(1, "s"),
+                  RReset(0, 1),
+                  RJoinDecl(
+                    1,
+                    True,
+                    [mkOwnedInt(2, "acc")],
+                    RLet(
+                      mkOwnedInt(3, "u"),
+                      RReuse(1, IntTag(0), None, None, [AVar(2)]),
+                      RJump(1, [AVar(3)])
+                    ),
+                    RJump(1, [AVar(0)])
+                  )
+                )
+              } in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                1,
+                [
+                  @ResetSlotInvalidUse("loop_escape", 1, _) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects reset slot in RDec across RJoinDecl(isLoop = True) boundary",
+            () =>
+              let fn: RcFn = {
+                id = "loop_dec_escape",
+                name = None,
+                params = [mkOwnedInt(0, "x")],
+                retType = TyInt,
+                body = RLet(
+                  mkSlotParam(1, "s"),
+                  RReset(0, 1),
+                  RJoinDecl(
+                    1,
+                    True,
+                    [mkOwnedInt(2, "acc")],
+                    RDec(1, RJump(1, [AVar(2)])),
+                    RJump(1, [AVar(0)])
+                  )
+                )
+              } in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                1,
+                [
+                  @ResetSlotInvalidUse("loop_dec_escape", 1, _) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects reset slot used in value positions like RMakeCtor, RProj, and RCase",
+            () =>
+              let fn: RcFn = {
+                id = "slot_as_val",
+                name = None,
+                params = [mkOwnedInt(0, "x")],
+                retType = TyInt,
+                body = RLet(
+                  mkSlotParam(1, "s"),
+                  RReset(0, 1),
+                  RLet(
+                    mkOwnedInt(2, "a"),
+                    RMakeCtor(IntTag(0), None, None, [AVar(1)]),
+                    RLet(
+                      mkOwnedInt(3, "b"),
+                      RProj(AVar(1), 0, None),
+                      RCase(AVar(1), [], Some(RReturn(AVar(2))))
+                    )
+                  )
+                )
+              } in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                3,
+                [
+                  @ResetSlotInvalidUse("slot_as_val", 1, _) => True
+                  <| _ => False
+                ]
+              )
+          )
+        ]
+      ),
+      suite(
+        "structural CIR invariants in CIR-RC",
+        [
+          test(
+            "rejects duplicate global id and undeclared RGlobalGet",
+            () =>
+              let prog: CirRcProgram = {
+                layouts = [],
+                oracles = [],
+                ffi = [],
+                globals = [
+                  { id = "dup_g", initFnId = "init_a" },
+                  { id = "dup_g", initFnId = "init_b" }
+                ],
+                fns = [
+                  mkConstFn("init_a", RReturn(ALit(LitInt(1)))),
+                  mkConstFn("init_b", RReturn(ALit(LitInt(2)))),
+                  mkConstFn(
+                    "reader",
+                    RLet(
+                      mkOwnedInt(0, "x"),
+                      RGlobalGet("missing_g"),
+                      RReturn(AVar(0))
+                    )
+                  )
+                ],
+                entry = Some("reader"),
+                entryKind = None
+              } in
+              expectErrCount(
+                prog,
+                2,
+                [
+                  @DuplicateGlobalId("dup_g") => True
+                  <| _ => False,
+                  @UndeclaredGlobal("reader", "missing_g") => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects unbound var, unbound jp, and direct call arity mismatch",
+            () =>
+              let target: RcFn = {
+                id = "t",
+                name = None,
+                params = [mkBorrowedInt(0, "x")],
+                retType = TyInt,
+                body = RReturn(AVar(0))
+              } in
+              let caller: RcFn = mkConstFn(
+                "caller",
+                RLet(
+                  mkOwnedInt(1, "c"),
+                  RCallDirect("t", [ALit(LitInt(1)), ALit(LitInt(2))]),
+                  RInc(99, 1, RJump(77, []))
+                )
+              ) in
+              expectErrCount(
+                mkEmptyProgram([target, caller], Some("caller")),
+                3,
+                [
+                  @CallArityMismatch("caller", "t", 1, 2) => True
+                  <| _ => False,
+                  @UnboundVar("caller", 99) => True
+                  <| _ => False,
+                  @UnboundJp("caller", 77) => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects loop without self-jump, non-loop self-jump, and closure env overflow",
+            () =>
+              let target: RcFn = {
+                id = "t",
+                name = None,
+                params = [mkOwnedInt(0, "x")],
+                retType = TyInt,
+                body = RReturn(AVar(0))
+              } in
+              let bad: RcFn = mkConstFn(
+                "bad",
+                RJoinDecl(
+                  1,
+                  True,
+                  [],
+                  RReturn(ALit(LitInt(0))),
+                  RJoinDecl(
+                    2,
+                    False,
+                    [],
+                    RJump(2, []),
+                    RLet(
+                      mkParam(3, Some("cl"), TyFn, Unrestricted, Owned),
+                      RMakeClosure("t", [ALit(LitInt(1)), ALit(LitInt(2))]),
+                      RJump(1, [])
+                    )
+                  )
+                )
+              ) in
+              expectErrCount(
+                mkEmptyProgram([target, bad], Some("bad")),
+                3,
+                [
+                  @LoopWithoutSelfJump("bad", 1) => True
+                  <| _ => False,
+                  @NonLoopSelfJump("bad", 2) => True
+                  <| _ => False,
+                  @ClosureEnvTooLarge("bad", "t", 1, 2) => True
+                  <| _ => False
+                ]
+              )
+          )
+        ]
+      )
+    ]
+  )
+]
+
+export { tests }

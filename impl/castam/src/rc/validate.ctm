@@ -1,0 +1,770 @@
+Maps = import("std:map")
+Sets = import("std:set")
+@{ VarId, FnId, JpId, CirAtom, CirGlobalInit } = import("cir/ast")
+@{
+  RcParam,
+  RcExpr,
+  RcAlt,
+  RcBlock,
+  RcFn,
+  CirRcProgram
+} = import("rc/ast")
+
+RcValidateError = choice {
+  DuplicateFnId(fnId: FnId),
+  MissingEntryFn(fnId: FnId),
+  DuplicateGlobalId(globalId: String),
+  MissingGlobalInitFn(globalId: String, initFnId: FnId),
+  NonZeroArityGlobalInitFn(globalId: String, initFnId: FnId, arity: Int),
+  UndeclaredGlobal(fnId: FnId, globalId: String),
+  DuplicateVarId(fnId: FnId, varId: VarId),
+  DuplicateJpId(fnId: FnId, jpId: JpId),
+  UnboundVar(fnId: FnId, varId: VarId),
+  UnboundJp(fnId: FnId, jpId: JpId),
+  JumpArityMismatch(fnId: FnId, jpId: JpId, expected: Int, actual: Int),
+  UnknownFn(fnId: FnId, targetFnId: FnId),
+  CallArityMismatch(fnId: FnId, targetFnId: FnId, expected: Int, actual: Int),
+  ClosureEnvTooLarge(fnId: FnId, targetFnId: FnId, maxEnv: Int, actual: Int),
+  LoopWithoutSelfJump(fnId: FnId, jpId: JpId),
+  NonLoopSelfJump(fnId: FnId, jpId: JpId),
+  InvalidIncCount(fnId: FnId, varId: VarId, count: Int),
+  InvalidResetSlots(fnId: FnId, varId: VarId, expectedSlots: Int),
+  ReuseSlotNotFound(fnId: FnId, slotVar: VarId),
+  ReuseSlotKindMismatch(
+    fnId: FnId,
+    slotVar: VarId,
+    expectedRecord: Bool,
+    actualRecord: Bool
+  ),
+  ReuseSlotArityMismatch(fnId: FnId, slotVar: VarId, expected: Int, actual: Int),
+  ReuseSlotUsedMultipleTimes(fnId: FnId, slotVar: VarId),
+  ResetSlotInvalidUse(fnId: FnId, slotVar: VarId, context: String)
+}
+
+slotKindName: Bool -> String
+slotKindName = isRecord => if isRecord then "record" else "ctor"
+
+showRcValidateError: RcValidateError -> String
+showRcValidateError =
+  @DuplicateFnId(fnId) => "duplicate fn id: " + fnId
+  <| @MissingEntryFn(fnId) => "missing entry fn: " + fnId
+  <| @DuplicateGlobalId(globalId) => "duplicate global id: " + globalId
+  <| @MissingGlobalInitFn(globalId, initFnId) =>
+    "global " + globalId + " references missing init fn: " + initFnId
+  <| @NonZeroArityGlobalInitFn(globalId, initFnId, arity) =>
+    "global "
+      + globalId
+      + " init fn "
+      + initFnId
+      + " must take 0 params, got "
+      + show(arity)
+  <| @UndeclaredGlobal(fnId, globalId) =>
+    "fn " + fnId + ": undeclared global " + globalId
+  <| @DuplicateVarId(fnId, varId) =>
+    "fn " + fnId + ": duplicate var id " + show(varId)
+  <| @DuplicateJpId(fnId, jpId) =>
+    "fn " + fnId + ": duplicate join point id " + show(jpId)
+  <| @UnboundVar(fnId, varId) =>
+    "fn " + fnId + ": unbound var id " + show(varId)
+  <| @UnboundJp(fnId, jpId) =>
+    "fn " + fnId + ": jump to unbound join point id " + show(jpId)
+  <| @JumpArityMismatch(fnId, jpId, expected, actual) =>
+    "fn "
+      + fnId
+      + ": jump to join point "
+      + show(jpId)
+      + " expects "
+      + show(expected)
+      + " args, got "
+      + show(actual)
+  <| @UnknownFn(fnId, targetFnId) =>
+    "fn " + fnId + ": unknown target fn " + targetFnId
+  <| @CallArityMismatch(fnId, targetFnId, expected, actual) =>
+    "fn "
+      + fnId
+      + ": call to "
+      + targetFnId
+      + " expects "
+      + show(expected)
+      + " args, got "
+      + show(actual)
+  <| @ClosureEnvTooLarge(fnId, targetFnId, maxEnv, actual) =>
+    "fn "
+      + fnId
+      + ": closure for "
+      + targetFnId
+      + " captures "
+      + show(actual)
+      + " values, exceeds param count "
+      + show(maxEnv)
+  <| @LoopWithoutSelfJump(fnId, jpId) =>
+    "fn "
+      + fnId
+      + ": loop join point "
+      + show(jpId)
+      + " has no self-jump in body"
+  <| @NonLoopSelfJump(fnId, jpId) =>
+    "fn "
+      + fnId
+      + ": non-loop join point "
+      + show(jpId)
+      + " must not jump to itself in body"
+  <| @InvalidIncCount(fnId, varId, count) =>
+    "fn "
+      + fnId
+      + ": inc on var "
+      + show(varId)
+      + " requires count >= 1, got "
+      + show(count)
+  <| @InvalidResetSlots(fnId, varId, expectedSlots) =>
+    "fn "
+      + fnId
+      + ": reset on var "
+      + show(varId)
+      + " requires expectedSlots >= 1, got "
+      + show(expectedSlots)
+  <| @ReuseSlotNotFound(fnId, slotVar) =>
+    "fn " + fnId + ": reuse var " + show(slotVar) + " is not a reset slot"
+  <| @ReuseSlotKindMismatch(fnId, slotVar, expectedRecord, actualRecord) =>
+    "fn "
+      + fnId
+      + ": reuse slot "
+      + show(slotVar)
+      + " expects "
+      + slotKindName(expectedRecord)
+      + " reuse, got "
+      + slotKindName(actualRecord)
+  <| @ReuseSlotArityMismatch(fnId, slotVar, expected, actual) =>
+    "fn "
+      + fnId
+      + ": reuse slot "
+      + show(slotVar)
+      + " expects "
+      + show(expected)
+      + " args, got "
+      + show(actual)
+  <| @ReuseSlotUsedMultipleTimes(fnId, slotVar) =>
+    "fn "
+      + fnId
+      + ": reset slot "
+      + show(slotVar)
+      + " consumed more than once on the same path"
+  <| @ResetSlotInvalidUse(fnId, slotVar, context) =>
+    "fn "
+      + fnId
+      + ": reset slot "
+      + show(slotVar)
+      + " cannot be used in "
+      + context
+
+impl Show(RcValidateError) = {
+  show = showRcValidateError
+}
+
+SlotInfo = { expectedSlots: Int, isRecord: Bool, loopDepth: Int }
+
+// Per-function validation state threads seen IDs and errors monotonically across
+// branches, while lexical scopes and slot consumption live in BlockEnv
+ArityRes = choice { MkArityRes(Maps.Map(FnId, Int), List(RcValidateError)) }
+
+GlobalRes = choice { MkGlobalRes(Sets.Set(String), List(RcValidateError)) }
+
+FnState = choice {
+  MkFnState(Sets.Set(VarId), Sets.Set(JpId), List(RcValidateError))
+}
+
+BindRes = choice { MkBindRes(Sets.Set(VarId), FnState) }
+
+ExprRes = choice { MkExprRes(FnState, Sets.Set(VarId), Sets.Set(VarId)) }
+
+BlockRes = choice { MkBlockRes(FnState, Sets.Set(JpId), Sets.Set(VarId)) }
+
+BlockEnv = {
+  fnId: FnId,
+  arities: Maps.Map(FnId, Int),
+  globalIds: Sets.Set(String),
+  varScope: Sets.Set(VarId),
+  jpScope: Maps.Map(JpId, Int),
+  nonLoopJps: Maps.Map(JpId, Int),
+  slots: Maps.Map(VarId, SlotInfo),
+  consumedSlots: Sets.Set(VarId),
+  jpConsumed: Maps.Map(JpId, Sets.Set(VarId)),
+  loopDepth: Int
+}
+
+addErr: (List(RcValidateError), RcValidateError) -> List(RcValidateError)
+addErr = (errs, err) => [err, ...errs]
+
+addFnErr: (FnState, RcValidateError) -> FnState
+addFnErr = (st, err) =>
+  let @MkFnState(sv, sj, errs) = st in
+  MkFnState(sv, sj, [err, ...errs])
+
+fnStateErrs: FnState -> List(RcValidateError)
+fnStateErrs = @MkFnState(_, _, errs) => errs
+
+markSeenVar: (FnId, VarId, FnState) -> FnState
+markSeenVar = (fnId, varId, st) =>
+  let @MkFnState(sv, sj, errs) = st in
+  if Sets.member(sv, varId) then
+    MkFnState(sv, sj, [DuplicateVarId(fnId, varId), ...errs])
+  else
+    MkFnState(Sets.insert(sv, varId), sj, errs)
+
+markSeenJp: (FnId, JpId, FnState) -> FnState
+markSeenJp = (fnId, jpId, st) =>
+  let @MkFnState(sv, sj, errs) = st in
+  if Sets.member(sj, jpId) then
+    MkFnState(sv, sj, [DuplicateJpId(fnId, jpId), ...errs])
+  else
+    MkFnState(sv, Sets.insert(sj, jpId), errs)
+
+listLenInt: <A: Type>(List(A)) -> Int
+listLenInt = xs => natToInt(lengthList(xs))
+
+collectFnArities: (
+  List(RcFn),
+  Maps.Map(FnId, Int),
+  List(RcValidateError)
+) -> ArityRes
+collectFnArities <- (fns, arities, errs) =>
+  match (fns) {
+    @[] => MkArityRes(arities, errs),
+    @[f, ...rest] =>
+      if Maps.member(arities, f.id) then
+        collectFnArities(rest, arities, addErr(errs, DuplicateFnId(f.id)))
+      else
+        collectFnArities(
+          rest,
+          Maps.insert(arities, f.id, listLenInt(f.params)),
+          errs
+        )
+  }
+
+checkGlobals: (
+  List(CirGlobalInit),
+  Maps.Map(FnId, Int),
+  Sets.Set(String),
+  List(RcValidateError)
+) -> GlobalRes
+checkGlobals <- (globals, arities, globalIds, errs) =>
+  match (globals) {
+    @[] => MkGlobalRes(globalIds, errs),
+    @[g, ...rest] =>
+      let errs1 = if Sets.member(globalIds, g.id) then
+        addErr(errs, DuplicateGlobalId(g.id))
+      else
+        errs in
+      let nextGlobalIds = Sets.insert(globalIds, g.id) in
+      let nextErrs = match (Maps.lookup(arities, g.initFnId)) {
+        @None => addErr(errs1, MissingGlobalInitFn(g.id, g.initFnId)),
+        @Some(arity) =>
+          if arity == 0 then
+            errs1
+          else
+            addErr(errs1, NonZeroArityGlobalInitFn(g.id, g.initFnId, arity))
+      } in
+      checkGlobals(rest, arities, nextGlobalIds, nextErrs)
+  }
+
+bindParams: (FnId, List(RcParam), Sets.Set(VarId), FnState) -> BindRes
+bindParams <- (fnId, params, varScope, st) =>
+  match (params) {
+    @[] => MkBindRes(varScope, st),
+    @[p, ...rest] =>
+      bindParams(
+        fnId,
+        rest,
+        Sets.insert(varScope, p.id),
+        markSeenVar(fnId, p.id, st)
+      )
+  }
+
+checkValueVar: (BlockEnv, VarId, String, FnState) -> FnState
+checkValueVar = (env, varId, context, st) =>
+  if !Sets.member(env.varScope, varId) then
+    addFnErr(st, UnboundVar(env.fnId, varId))
+  else if Maps.member(env.slots, varId) then
+    addFnErr(st, ResetSlotInvalidUse(env.fnId, varId, context))
+  else
+    st
+
+checkValueAtom: (BlockEnv, CirAtom, String, FnState) -> FnState
+checkValueAtom = (env, atom, context, st) =>
+  let @AVar(varId) = atom else st in
+  checkValueVar(env, varId, context, st)
+
+checkValueAtoms: (BlockEnv, List(CirAtom), String, FnState) -> FnState
+checkValueAtoms <- (env, atoms, context, st) =>
+  match (atoms) {
+    @[] => st,
+    @[a, ...rest] =>
+      checkValueAtoms(
+        env,
+        rest,
+        context,
+        checkValueAtom(env, a, context, st)
+      )
+  }
+
+checkDirectCall: (BlockEnv, FnId, List(CirAtom), FnState) -> FnState
+checkDirectCall = (env, targetFnId, args, st) =>
+  let @Some(expected) = Maps.lookup(env.arities, targetFnId)
+    else addFnErr(st, UnknownFn(env.fnId, targetFnId)) in
+  let actual = listLenInt(args) in
+  if actual == expected then
+    st
+  else
+    addFnErr(st, CallArityMismatch(env.fnId, targetFnId, expected, actual))
+
+addMultiConsumeErrs: (FnId, List(VarId), FnState) -> FnState
+addMultiConsumeErrs <- (fnId, slotVars, st) =>
+  match (slotVars) {
+    @[] => st,
+    @[s, ...rest] =>
+      addMultiConsumeErrs(
+        fnId,
+        rest,
+        addFnErr(st, ReuseSlotUsedMultipleTimes(fnId, s))
+      )
+  }
+
+checkReuseSlot: (BlockEnv, VarId, Bool, Int, FnState) -> ExprRes
+checkReuseSlot = (env, slotVar, actualIsRecord, actualArity, st) =>
+  if !Sets.member(env.varScope, slotVar) then
+    MkExprRes(
+      addFnErr(st, UnboundVar(env.fnId, slotVar)),
+      env.consumedSlots,
+      Sets.empty()
+    )
+  else
+    let @Some(info) = Maps.lookup(env.slots, slotVar)
+      else MkExprRes(
+        addFnErr(st, ReuseSlotNotFound(env.fnId, slotVar)),
+        env.consumedSlots,
+        Sets.empty()
+      ) in
+    let st1 = if info.loopDepth < env.loopDepth then
+      addFnErr(
+        st,
+        ResetSlotInvalidUse(env.fnId, slotVar, "reuse across loop boundary")
+      )
+    else
+      st in
+    let st2 = if info.isRecord != actualIsRecord then
+      addFnErr(
+        st1,
+        ReuseSlotKindMismatch(
+          env.fnId,
+          slotVar,
+          info.isRecord,
+          actualIsRecord
+        )
+      )
+    else if actualArity != info.expectedSlots then
+      addFnErr(
+        st1,
+        ReuseSlotArityMismatch(
+          env.fnId,
+          slotVar,
+          info.expectedSlots,
+          actualArity
+        )
+      )
+    else
+      st1 in
+    let alreadyConsumed = Sets.member(env.consumedSlots, slotVar) in
+    let st3 = if alreadyConsumed then
+      addFnErr(st2, ReuseSlotUsedMultipleTimes(env.fnId, slotVar))
+    else
+      st2 in
+    let newlyConsumed = if !alreadyConsumed && info.loopDepth == env.loopDepth then
+      Sets.insert(Sets.empty(), slotVar)
+    else
+      Sets.empty() in
+    MkExprRes(st3, Sets.insert(env.consumedSlots, slotVar), newlyConsumed)
+
+checkExpr: (BlockEnv, RcExpr, FnState) -> ExprRes
+checkExpr = (env, expr, st) =>
+  let noConsume: FnState -> ExprRes = nextSt =>
+    MkExprRes(nextSt, env.consumedSlots, Sets.empty()) in
+  match (expr) {
+    @RAtom(atom) => noConsume(checkValueAtom(env, atom, "atom", st)),
+    @RMakeCtor(_, _, _, args) =>
+      noConsume(checkValueAtoms(env, args, "make-ctor", st)),
+    @RMakeRecord(args) =>
+      noConsume(checkValueAtoms(env, args, "make-record", st)),
+    @RProj(obj, _, _) => noConsume(checkValueAtom(env, obj, "proj", st)),
+    @RMakeClosure(targetFnId, envAtoms) =>
+      let st1 = checkValueAtoms(env, envAtoms, "make-closure", st) in
+      let @Some(maxEnv) = Maps.lookup(env.arities, targetFnId)
+        else noConsume(addFnErr(st1, UnknownFn(env.fnId, targetFnId))) in
+      let actual = listLenInt(envAtoms) in
+      let st2 = if actual <= maxEnv then
+        st1
+      else
+        addFnErr(
+          st1,
+          ClosureEnvTooLarge(env.fnId, targetFnId, maxEnv, actual)
+        ) in
+      noConsume(st2),
+    @RCallDirect(targetFnId, args) =>
+      let st1 = checkValueAtoms(env, args, "call-direct", st) in
+      noConsume(checkDirectCall(env, targetFnId, args, st1)),
+    @RCallIndirect(callee, args) =>
+      let st1 = checkValueAtom(env, callee, "call-indirect", st) in
+      noConsume(checkValueAtoms(env, args, "call-indirect", st1)),
+    @ROracleCall(_, args) =>
+      noConsume(checkValueAtoms(env, args, "oracle-call", st)),
+    @RForeignCall(_, args) =>
+      noConsume(checkValueAtoms(env, args, "foreign-call", st)),
+    @RGlobalGet(globalId) =>
+      let st1 = if Sets.member(env.globalIds, globalId) then
+        st
+      else
+        addFnErr(st, UndeclaredGlobal(env.fnId, globalId)) in
+      noConsume(st1),
+    @RReset(varId, expectedSlots) =>
+      let st1 = checkValueVar(env, varId, "reset", st) in
+      let st2 = if expectedSlots < 1 then
+        addFnErr(st1, InvalidResetSlots(env.fnId, varId, expectedSlots))
+      else
+        st1 in
+      noConsume(st2),
+    @RResetRecord(varId, expectedSlots) =>
+      let st1 = checkValueVar(env, varId, "reset-record", st) in
+      let st2 = if expectedSlots < 1 then
+        addFnErr(st1, InvalidResetSlots(env.fnId, varId, expectedSlots))
+      else
+        st1 in
+      noConsume(st2),
+    @RReuse(slotVar, _, _, _, args) =>
+      let st1 = checkValueAtoms(env, args, "reuse", st) in
+      checkReuseSlot(env, slotVar, False, listLenInt(args), st1),
+    @RReuseRecord(slotVar, args) =>
+      let st1 = checkValueAtoms(env, args, "reuse-record", st) in
+      checkReuseSlot(env, slotVar, True, listLenInt(args), st1)
+  }
+
+bindExprSlot: (
+  Maps.Map(VarId, SlotInfo),
+  VarId,
+  RcExpr,
+  Int
+) -> Maps.Map(VarId, SlotInfo)
+bindExprSlot = (slots, varId, expr, loopDepth) =>
+  match (expr) {
+    @RReset(_, expectedSlots) =>
+      Maps.insert(
+        slots,
+        varId,
+        { expectedSlots = expectedSlots, isRecord = False, loopDepth = loopDepth }
+      ),
+    @RResetRecord(_, expectedSlots) =>
+      Maps.insert(
+        slots,
+        varId,
+        { expectedSlots = expectedSlots, isRecord = True, loopDepth = loopDepth }
+      ),
+    _ => Maps.delete(slots, varId)
+  }
+
+mutual {
+  checkAlts: (
+    BlockEnv,
+    List(RcAlt),
+    FnState,
+    Sets.Set(JpId),
+    Sets.Set(VarId)
+  ) -> BlockRes
+  checkAlts <- (env, alts, st, jumped, consumedAny) =>
+    match (alts) {
+      @[] => MkBlockRes(st, jumped, consumedAny),
+      @[alt, ...rest] =>
+        let @MkBindRes(altVarScope, st1) = bindParams(
+          env.fnId,
+          alt.binders,
+          env.varScope,
+          st
+        ) in
+        let altEnv: BlockEnv = { ...env, varScope = altVarScope } in
+        let @MkBlockRes(altSt, altJumped, altConsumed) = checkBlock(
+          altEnv,
+          alt.body,
+          st1
+        ) in
+        checkAlts(
+          env,
+          rest,
+          altSt,
+          Sets.union(jumped, altJumped),
+          Sets.union(consumedAny, altConsumed)
+        )
+    }
+
+  checkBlock: (BlockEnv, RcBlock, FnState) -> BlockRes
+  checkBlock <- (env, block, st) =>
+    match (block) {
+      @RLet(param, expr, next) =>
+        let @MkExprRes(st1, nextConsumed, exprNewlyConsumed) = checkExpr(
+          env,
+          expr,
+          st
+        ) in
+        let st2 = markSeenVar(env.fnId, param.id, st1) in
+        let nextEnv: BlockEnv = {
+          ...env,
+          varScope = Sets.insert(env.varScope, param.id),
+          slots = bindExprSlot(env.slots, param.id, expr, env.loopDepth),
+          consumedSlots = Sets.delete(nextConsumed, param.id)
+        } in
+        let @MkBlockRes(endSt, jumped, tailConsumed) = checkBlock(
+          nextEnv,
+          next,
+          st2
+        ) in
+        MkBlockRes(
+          endSt,
+          jumped,
+          Sets.union(exprNewlyConsumed, Sets.delete(tailConsumed, param.id))
+        ),
+      @RInc(varId, count, next) =>
+        let st1 = checkValueVar(env, varId, "inc", st) in
+        let st2 = if count < 1 then
+          addFnErr(st1, InvalidIncCount(env.fnId, varId, count))
+        else
+          st1 in
+        checkBlock(env, next, st2),
+      @RDec(varId, next) =>
+        if !Sets.member(env.varScope, varId) then
+          checkBlock(env, next, addFnErr(st, UnboundVar(env.fnId, varId)))
+        else
+          let @Some(info) = Maps.lookup(env.slots, varId)
+            else checkBlock(env, next, st) in
+          let st1 = if info.loopDepth < env.loopDepth then
+            addFnErr(
+              st,
+              ResetSlotInvalidUse(env.fnId, varId, "dec across loop boundary")
+            )
+          else
+            st in
+          let alreadyConsumed = Sets.member(env.consumedSlots, varId) in
+          let st2 = if alreadyConsumed then
+            addFnErr(st1, ReuseSlotUsedMultipleTimes(env.fnId, varId))
+          else
+            st1 in
+          let newlyConsumed = if !alreadyConsumed && info.loopDepth == env.loopDepth then
+            Sets.insert(Sets.empty(), varId)
+          else
+            Sets.empty() in
+          let nextEnv: BlockEnv = {
+            ...env,
+            consumedSlots = Sets.insert(env.consumedSlots, varId)
+          } in
+          let @MkBlockRes(endSt, jumped, tailConsumed) = checkBlock(
+            nextEnv,
+            next,
+            st2
+          ) in
+          MkBlockRes(endSt, jumped, Sets.union(newlyConsumed, tailConsumed)),
+      @RMarkShared(varId, next) =>
+        let st1 = checkValueVar(env, varId, "mark-shared", st) in
+        checkBlock(env, next, st1),
+      @RRelease(varId, next) =>
+        let st1 = checkValueVar(env, varId, "release", st) in
+        checkBlock(env, next, st1),
+      @RJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        let st1 = markSeenJp(env.fnId, jpId, st) in
+        let @MkBindRes(jpVarScope, st2) = bindParams(
+          env.fnId,
+          params,
+          env.varScope,
+          st1
+        ) in
+        let arity = listLenInt(params) in
+        let bodyEnv: BlockEnv = {
+          ...env,
+          varScope = jpVarScope,
+          jpScope = if isLoop then
+            Maps.insert(env.jpScope, jpId, arity)
+          else
+            Maps.delete(env.jpScope, jpId),
+          nonLoopJps = if isLoop then
+            Maps.delete(env.nonLoopJps, jpId)
+          else
+            Maps.insert(env.nonLoopJps, jpId, arity),
+          jpConsumed = Maps.delete(env.jpConsumed, jpId),
+          loopDepth = if isLoop then env.loopDepth + 1 else env.loopDepth
+        } in
+        let @MkBlockRes(bodySt, bodyJumped, bodyConsumed) = checkBlock(
+          bodyEnv,
+          jpBody,
+          st2
+        ) in
+        let st3 = if isLoop && !Sets.member(bodyJumped, jpId) then
+          addFnErr(bodySt, LoopWithoutSelfJump(env.fnId, jpId))
+        else
+          bodySt in
+        let nextEnv: BlockEnv = {
+          ...env,
+          jpScope = Maps.insert(env.jpScope, jpId, arity),
+          nonLoopJps = Maps.delete(env.nonLoopJps, jpId),
+          jpConsumed = Maps.insert(env.jpConsumed, jpId, bodyConsumed)
+        } in
+        let @MkBlockRes(nextSt, nextJumped, nextConsumed) = checkBlock(
+          nextEnv,
+          next,
+          st3
+        ) in
+        MkBlockRes(
+          nextSt,
+          Sets.union(
+            Sets.delete(bodyJumped, jpId),
+            Sets.delete(nextJumped, jpId)
+          ),
+          nextConsumed
+        ),
+      @RCase(scrutinee, alts, default) =>
+        let st1 = checkValueAtom(env, scrutinee, "case", st) in
+        let @MkBlockRes(altsSt, altsJumped, altsConsumed) = checkAlts(
+          env,
+          alts,
+          st1,
+          Sets.empty(),
+          Sets.empty()
+        ) in
+        let @Some(defBlock) = default
+          else MkBlockRes(altsSt, altsJumped, altsConsumed) in
+        let @MkBlockRes(defSt, defJumped, defConsumed) = checkBlock(
+          env,
+          defBlock,
+          altsSt
+        ) in
+        MkBlockRes(
+          defSt,
+          Sets.union(altsJumped, defJumped),
+          Sets.union(altsConsumed, defConsumed)
+        ),
+      @RJump(jpId, args) =>
+        let st1 = checkValueAtoms(env, args, "jump", st) in
+        let actual = listLenInt(args) in
+        let @None = Maps.lookup(env.nonLoopJps, jpId)
+          else! @Some(expected) =>
+            let st2 = addFnErr(st1, NonLoopSelfJump(env.fnId, jpId)) in
+            let st3 = if actual == expected then
+              st2
+            else
+              addFnErr(
+                st2,
+                JumpArityMismatch(env.fnId, jpId, expected, actual)
+              ) in
+            MkBlockRes(st3, Sets.empty(), Sets.empty()) in
+        let @Some(expected) = Maps.lookup(env.jpScope, jpId)
+          else MkBlockRes(
+            addFnErr(st1, UnboundJp(env.fnId, jpId)),
+            Sets.empty(),
+            Sets.empty()
+          ) in
+        let st2 = if actual == expected then
+          st1
+        else
+          addFnErr(st1, JumpArityMismatch(env.fnId, jpId, expected, actual)) in
+        let targetConsumed = match (Maps.lookup(env.jpConsumed, jpId)) {
+          @Some(cs) => cs,
+          @None => Sets.empty()
+        } in
+        let overlap = Sets.toList(
+          Sets.intersection(env.consumedSlots, targetConsumed)
+        ) in
+        let st3 = addMultiConsumeErrs(env.fnId, overlap, st2) in
+        MkBlockRes(st3, Sets.insert(Sets.empty(), jpId), targetConsumed),
+      @RTailCallDirect(targetFnId, args) =>
+        let st1 = checkValueAtoms(env, args, "tail-call-direct", st) in
+        MkBlockRes(
+          checkDirectCall(env, targetFnId, args, st1),
+          Sets.empty(),
+          Sets.empty()
+        ),
+      @RTailCallIndirect(callee, args) =>
+        let st1 = checkValueAtom(env, callee, "tail-call-indirect", st) in
+        let st2 = checkValueAtoms(env, args, "tail-call-indirect", st1) in
+        MkBlockRes(st2, Sets.empty(), Sets.empty()),
+      @RReturn(atom) =>
+        MkBlockRes(
+          checkValueAtom(env, atom, "return", st),
+          Sets.empty(),
+          Sets.empty()
+        )
+    }
+}
+
+checkFn: (
+  RcFn,
+  Maps.Map(FnId, Int),
+  Sets.Set(String),
+  List(RcValidateError)
+) -> List(RcValidateError)
+checkFn = (f, arities, globalIds, errs) =>
+  let initState = MkFnState(Sets.empty(), Sets.empty(), errs) in
+  let @MkBindRes(varScope, st1) = bindParams(
+    f.id,
+    f.params,
+    Sets.empty(),
+    initState
+  ) in
+  let env: BlockEnv = {
+    fnId = f.id,
+    arities = arities,
+    globalIds = globalIds,
+    varScope = varScope,
+    jpScope = Maps.empty(),
+    nonLoopJps = Maps.empty(),
+    slots = Maps.empty(),
+    consumedSlots = Sets.empty(),
+    jpConsumed = Maps.empty(),
+    loopDepth = 0
+  } in
+  let @MkBlockRes(endSt, _, _) = checkBlock(env, f.body, st1) in
+  fnStateErrs(endSt)
+
+checkFns: (
+  List(RcFn),
+  Maps.Map(FnId, Int),
+  Sets.Set(String),
+  List(RcValidateError)
+) -> List(RcValidateError)
+checkFns <- (fns, arities, globalIds, errs) =>
+  match (fns) {
+    @[] => errs,
+    @[f, ...rest] =>
+      checkFns(rest, arities, globalIds, checkFn(f, arities, globalIds, errs))
+  }
+
+validateCirRc: CirRcProgram -> Result(Unit, List(RcValidateError))
+validateCirRc = prog =>
+  let @MkArityRes(arities, errs1) = collectFnArities(
+    prog.fns,
+    Maps.empty(),
+    []
+  ) in
+  let errs2 = match (prog.entry) {
+    @None => errs1,
+    @Some(entryId) =>
+      if Maps.member(arities, entryId) then
+        errs1
+      else
+        addErr(errs1, MissingEntryFn(entryId))
+  } in
+  let @MkGlobalRes(globalIds, errs3) = checkGlobals(
+    prog.globals,
+    arities,
+    Sets.empty(),
+    errs2
+  ) in
+  let errs4 = checkFns(prog.fns, arities, globalIds, errs3) in
+  match (errs4) {
+    @[] => Ok({}),
+    _ => Err(reverse(errs4))
+  }
+
+export { RcValidateError, validateCirRc }
