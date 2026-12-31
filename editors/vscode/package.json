@@ -2,7 +2,7 @@
   "name": "castam",
   "displayName": "Castam",
   "description": "Castam language support for Visual Studio Code",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publisher": "zhouchenyu",
   "license": "MIT",
   "icon": "icons/icon.png",
