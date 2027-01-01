@@ -37,10 +37,13 @@ import impl "core/ast"
 @{
   MetaStatus,
   SemLevel,
+  SemNeutralHead,
+  SemSpineFrame,
   SemVal,
   MetaEntry,
   EvalCtx,
   makeEvalCtx,
+  evalCtxWithGlobals,
   evalCtxRegisterDef,
   evalCtxInsertMeta,
   evalCtxSolveMeta,
@@ -865,7 +868,7 @@ tests: List(Test) = [
           )
             else! @Err(e) => fail("eval Vect(Int, n) failed: " + show(e)) in
           let vectNeutralCheck = match (vectIntN) {
-            @SemNeutral(_, _, _, _) => expectTrue(True),
+            @SemNeutral(_, _, _, _, _) => expectTrue(True),
             _ => fail("expected Vect(Int, n) to remain a neutral global app")
           } in
           let @Ok(@{ sM = value, ctx2 = ctx }) = evalCore(
@@ -1080,6 +1083,410 @@ tests: List(Test) = [
             finChecks,
             altIdxCheck,
             evalIndexedCase
+          ])
+      ),
+      test(
+        "Fin with non-Choice Void leaf on Z branch extracts family schemas cleanly",
+        () =>
+          let sig = PiGroup(
+            [mkBinder("n", natTy)],
+            typeZero,
+            True,
+            Default,
+            Default,
+            None
+          ) in
+          let fzSpec: ConstructorSpec = {
+            name = "FZ",
+            uniqueId = Some("test:RealFin:FZ"),
+            payloadTypes = [],
+            payloadMultiplicities = [],
+            payloadNames = [],
+            proofBinders = [],
+            span = None
+          } in
+          let fsSpec: ConstructorSpec = {
+            name = "FS",
+            uniqueId = Some("test:RealFin:FS"),
+            payloadTypes = [
+              AppGroup(Global("test:RealFin", None), [Var(0, None)], None)
+            ],
+            payloadMultiplicities = [Default],
+            payloadNames = [Some("prev")],
+            proofBinders = [],
+            span = None
+          } in
+          let realFinDef = mkDef(
+            "test:RealFin",
+            DefTypeFamily,
+            sig,
+            LamGroup(
+              [mkBinder("n", natTy)],
+              Case(
+                Var(0, None),
+                natTy,
+                typeZero,
+                None,
+                [
+                  {
+                    constructorName = "Z",
+                    constructorUniqueId = Some("std:Nat:ctor:Z"),
+                    binders = [],
+                    indexBinders = [],
+                    isImpossible = False,
+                    body = Some(Global("std:Void", None)),
+                    span = None
+                  },
+                  {
+                    constructorName = "S",
+                    constructorUniqueId = Some("std:Nat:ctor:S"),
+                    binders = [mkBinder("k", natTy)],
+                    indexBinders = [],
+                    isImpossible = False,
+                    body = Some(Choice(None, [fzSpec, fsSpec], None)),
+                    span = None
+                  }
+                ],
+                None
+              ),
+              None
+            )
+          ) in
+          let ctx0 = evalCtxRegisterDef(
+            makeEvalCtx(standardCoreEnv()),
+            realFinDef
+          ) in
+          let mVar = makeSemNeutralVar(0) in
+          let @Ok(@{ finN = value, ctx1 = ctx }) = evalCore(
+            ctx0,
+            AppGroup(Global("test:RealFin", None), [Var(0, None)], None),
+            [mVar]
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ natZVal = value, ctx2 = ctx }) = evalCore(ctx1, mkNatZ, [])
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ natSZ = value, ctx3 = ctx }) = evalCore(
+            ctx2,
+            mkNatS(mkNatZ),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ natSSZ = value, ctx4 = ctx }) = evalCore(
+            ctx3,
+            mkNatS(mkNatS(mkNatZ)),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let infoRes = extractFamilyCaseSchemas(ctx4, finN) in
+          match (infoRes.info) {
+            @None => fail("expected RealFin with Void leaf to extract schemas"),
+            @Some(info) =>
+              let pFz = familyCaseBranchPlan(
+                infoRes.ctx,
+                info,
+                "FZ",
+                Some("test:RealFin:FZ"),
+                10
+              ) in
+              match (pFz.plan) {
+                @None => fail("missing FZ branch plan"),
+                @Some(pl) =>
+                  let onZ = familyCaseUnifyBranch(pFz.ctx, pl, [natZVal], 10) in
+                  let onSSZ = familyCaseUnifyBranch(
+                    onZ.ctx,
+                    pl,
+                    [natSSZ],
+                    10
+                  ) in
+                  let idxOk = match (onSSZ.indexValues) {
+                    @[idx0] => convertCanonical(onSSZ.ctx, idx0, natSZ, []).ok,
+                    _ => False
+                  } in
+                  expectAll([
+                    expectEq(listLenInt(info.schemas), 1),
+                    expectEq(onZ.status, UnifyImpossible),
+                    expectEq(onSSZ.status, UnifyOk),
+                    expectTrue(idxOk)
+                  ])
+              }
+          }
+      ),
+      test(
+        "forceSem preserves solved meta inside NeutralBlocked even when solution is stuck",
+        () =>
+          let ctx0 = makeEvalCtx(standardCoreEnv()) in
+          let mkMetaEntry: Int -> MetaEntry = id => {
+            id = id,
+            depth = 0,
+            typeCore = Some(intTy),
+            typeSemantic = None,
+            status = MetaUnsolved,
+            solutionCore = None,
+            solutionValue = None,
+            rigidLevels = [],
+            globals = None,
+            span = None,
+            reason = None
+          } in
+          let ctx1 = evalCtxInsertMeta(
+            evalCtxInsertMeta(ctx0, mkMetaEntry(1)),
+            mkMetaEntry(2)
+          ) in
+          let arg5 = SemLiteral(IntVal(5), None) in
+          let blockedMeta1 = SemNeutral(
+            NeutralBlocked(SemMeta(1, [], None, None)),
+            [SpineApp([arg5])],
+            None,
+            0,
+            []
+          ) in
+          let ctxToMeta2 = evalCtxSolveMeta(
+            ctx1,
+            1,
+            Some(Meta(2, None)),
+            SemMeta(2, [], None, None)
+          ) in
+          let meta2Check = match (forceSem(ctxToMeta2, blockedMeta1)) {
+            @Err(e) => fail("forceSem to Meta(2) failed: " + show(e)),
+            @Ok(@{ res = value }) =>
+              match (res) {
+                @SemMeta(2, @[a], _, _) =>
+                  expectTrue(convertCanonical(ctxToMeta2, a, arg5, []).ok),
+                _ =>
+                  fail("expected SemMeta(2, [5]) after forcing blocked Meta(1)")
+              }
+          } in
+          let caseTerm = Case(
+            Var(0, None),
+            natTy,
+            PiGroup(
+              [mkBinder("x", intTy)],
+              intTy,
+              False,
+              Default,
+              Default,
+              None
+            ),
+            None,
+            [
+              {
+                constructorName = "Z",
+                constructorUniqueId = Some("std:Nat:ctor:Z"),
+                binders = [],
+                indexBinders = [],
+                isImpossible = False,
+                body = Some(
+                  LamGroup([mkBinder("x", intTy)], Var(0, None), None)
+                ),
+                span = None
+              }
+            ],
+            None
+          ) in
+          let @Ok(@{ blkCase = value, ctx2 = ctx }) = evalCore(
+            ctx1,
+            caseTerm,
+            [makeSemNeutralVar(0)]
+          )
+            else! @Err(e) => fail(show(e)) in
+          let ctxToCase = evalCtxSolveMeta(ctx2, 1, Some(caseTerm), blkCase) in
+          let caseCheck = match (forceSem(ctxToCase, blockedMeta1)) {
+            @Err(e) => fail("forceSem to SemBlockedCase failed: " + show(e)),
+            @Ok(@{ res = value }) =>
+              match (res) {
+                @SemNeutral(
+                  @NeutralBlocked(@SemBlockedCase(_, _, _, _, _, _)),
+                  @[@SpineApp(@[a])],
+                  _,
+                  _,
+                  _
+                ) =>
+                  expectTrue(convertCanonical(ctxToCase, a, arg5, []).ok),
+                _ =>
+                  fail(
+                    "expected NeutralBlocked(SemBlockedCase) with preserved SpineApp([5])"
+                  )
+              }
+          } in
+          expectAll([meta2Check, caseCheck])
+      ),
+      test(
+        "distinct local RecGroups at identical depth and name do not collide",
+        () =>
+          let ctx0 = makeEvalCtx(standardCoreEnv()) in
+          let entryB: RecEntry = {
+            name = "x",
+            type = intTy,
+            body = Var(1, None),
+            span = None
+          } in
+          let entryA: RecEntry = {
+            name = "x",
+            type = intTy,
+            body = Var(1, None),
+            span = None
+          } in
+          let refB = SemRecRef(
+            2,
+            [entryB],
+            0,
+            [SemLiteral(IntVal(99), None)],
+            ctx0.globals,
+            ctx0.globalEnvTag,
+            None,
+            None,
+            None
+          ) in
+          let refA = SemRecRef(
+            1,
+            [entryA],
+            0,
+            [refB],
+            ctx0.globals,
+            ctx0.globalEnvTag,
+            None,
+            None,
+            None
+          ) in
+          let sameDepthCheck = match (forceSem(ctx0, refA)) {
+            @Ok(@{ v = value }) =>
+              match (v) {
+                @SemLiteral(@IntVal(99), _) => expectTrue(True),
+                _ =>
+                  fail("expected 99 from distinct RecGroups at identical depth")
+              },
+            @Err(e) =>
+              fail(
+                "distinct local RecGroups at identical depth collided: "
+                  + show(e)
+              )
+          } in
+          let innerGroup = RecGroup(
+            [
+              {
+                name = "x",
+                type = intTy,
+                body = Literal(IntVal(99), None),
+                span = None
+              }
+            ],
+            None
+          ) in
+          let outerGroup = RecGroup(
+            [
+              {
+                name = "x",
+                type = intTy,
+                body = Projection(innerGroup, "x", None),
+                span = None
+              }
+            ],
+            None
+          ) in
+          let nestedCheck = match (
+            normalizeCore(ctx0, Projection(outerGroup, "x", None), [], 0)
+          ) {
+            @Ok(r) =>
+              expectEq(show(r.value), "(:literal :integer (:scalar 99))"),
+            @Err(e) => fail("nested local RecGroups collided: " + show(e))
+          } in
+          expectAll([sameDepthCheck, nestedCheck])
+      ),
+      test(
+        "substSem skips tryReduceNeutralApp when neutral global spine did not change",
+        () =>
+          let idDef = mkDef(
+            "test:idFn",
+            DefFunction,
+            PiGroup(
+              [mkBinder("x", intTy)],
+              intTy,
+              True,
+              Default,
+              Default,
+              None
+            ),
+            LamGroup([mkBinder("x", intTy)], Var(0, None), None)
+          ) in
+          let ctx = evalCtxRegisterDef(makeEvalCtx(standardCoreEnv()), idDef) in
+          let neu = SemNeutral(
+            NeutralGlobal("test:idFn"),
+            [SpineApp([makeSemNeutralVar(0)])],
+            Some(ctx.globals),
+            ctx.globalEnvTag,
+            []
+          ) in
+          let unchanged = substSem(ctx, neu, 99, SemLiteral(IntVal(1), None)) in
+          let stayedNeutral = match (unchanged.value) {
+            @SemNeutral(@NeutralGlobal(id), _, _, _, _) =>
+              expectEq(id, "test:idFn"),
+            _ => fail("expected unchanged neutral global app not to unfold")
+          } in
+          let changed = substSem(
+            unchanged.ctx,
+            neu,
+            0,
+            SemLiteral(IntVal(42), None)
+          ) in
+          let reducedOk = match (changed.value) {
+            @SemLiteral(@IntVal(42), _) => expectTrue(True),
+            _ => fail("expected changed neutral global app to reduce to 42")
+          } in
+          expectAll([stayedNeutral, reducedOk])
+      ),
+      test(
+        "closures honor captured globals without polluting caller globalCache",
+        () =>
+          let baseEnv = standardCoreEnv() in
+          let def10 = mkDef(
+            "test:constVal",
+            DefAlias,
+            intTy,
+            Literal(IntVal(10), None)
+          ) in
+          let def20 = mkDef(
+            "test:constVal",
+            DefAlias,
+            intTy,
+            Literal(IntVal(20), None)
+          ) in
+          let ctxA = evalCtxRegisterDef(makeEvalCtx(baseEnv), def10) in
+          let lamTerm = LamGroup(
+            [mkBinder("x", intTy)],
+            Global("test:constVal", None),
+            None
+          ) in
+          let @Ok(@{ fnA = value, ctxA1 = ctx }) = evalCore(ctxA, lamTerm, [])
+            else! @Err(e) => fail(show(e)) in
+          let envB = M.insert<String, CoreDef>(baseEnv, def20.id, def20) in
+          let ctxB0 = evalCtxWithGlobals(ctxA1, envB) in
+          let @Ok(@{ valB1 = value, ctxB1 = ctx }) = evalCore(
+            ctxB0,
+            Global("test:constVal", None),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ applied = value, ctxB2 = ctx }) = applySem(
+            ctxB1,
+            fnA,
+            [SemLiteral(IntVal(0), None)]
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ valB2 = value }) = evalCore(
+            ctxB2,
+            Global("test:constVal", None),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let checkVal: (SemVal, Int) -> TestResult = (v, expected) =>
+            match (v) {
+              @SemLiteral(@IntVal(n), _) => expectEq(n, expected),
+              _ => fail("expected IntVal(" + show(expected) + ")")
+            } in
+          expectAll([
+            checkVal(valB1, 20),
+            checkVal(applied, 10),
+            checkVal(valB2, 20)
           ])
       )
     ]
